@@ -5,9 +5,8 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-app
 yanked = "deny"
 
 [licenses]
-# The tool's own crates are FSL-1.1-ALv2 and `publish = false`: not checked.
-private = { ignore = true }
-allow = ["Apache-2.0", "ISC", "MIT", "Unicode-3.0"]
+# The tool's own license is FSL-1.1-ALv2; it is published, so cargo-deny checks it too.
+allow = ["Apache-2.0", "FSL-1.1-ALv2", "ISC", "MIT", "Unicode-3.0"]
 unused-allowed-license = "allow"
 
 [bans]

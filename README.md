@@ -7,8 +7,18 @@ measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tin
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
 speed. So every change is measured against clippy.
 
+## Install
+
+Each release has binaries for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`
+on its [GitHub release](https://github.com/tinkworks/nagz/releases), named `nagz-<target>-v<version>.tar.gz` with a
+`.sha256` beside each, which `cargo binstall nagz` finds. A tinkworks repository pins it like repo-rules: a
+`nagz` line in `ci/tools.txt` and its SHA-256s, fetched by `scripts/pinned-binary.sh tinkworks/nagz`.
+From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
+
+## Use
+
 ```bash
-cargo run --release -- <root> [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
+nagz <root> [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
 ```
 
 ## The parity scoreboard
