@@ -1,0 +1,32 @@
+name: Scoreboard
+
+# nagz against clippy on auto-mobile-oss/simee at the commit in scoreboard/simee.pin. Too heavy for every
+# pull request (the cold build of simee is about three minutes), so it runs weekly and by hand. The result
+# is the run's summary; the README's "Last simee run" is copied from it.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  simee:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
+        id: setup
+      - name: Check out simee at the pin
+        run: |
+          pin=$(cut -d' ' -f1 scoreboard/simee.pin)
+          git init --quiet "$RUNNER_TEMP/simee"
+          git -C "$RUNNER_TEMP/simee" fetch --quiet --depth 1 https://github.com/auto-mobile-oss/simee "$pin"
+          git -C "$RUNNER_TEMP/simee" checkout --quiet FETCH_HEAD
+      - name: Scoreboard
+        run: |
+          python3 -I scripts/scoreboard.py simee "$RUNNER_TEMP/simee" --jobs 3 | tee -a "$GITHUB_STEP_SUMMARY"

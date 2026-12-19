@@ -14,6 +14,11 @@ unused-allowed-license = "allow"
 # One version of every crate. Skip one only for a duplicate we can't control, with a reason.
 multiple-versions = "deny"
 wildcards = "deny"
+skip = [
+    { crate = "hashbrown@0.14", reason = "rowan 0.18 (ra_ap_syntax) pins 0.14; indexmap uses 0.17" },
+    { crate = "rustc-hash@1", reason = "rowan 0.18 (ra_ap_syntax) pins 1; oxc uses 2" },
+    { crate = "winnow@0.7", reason = "ra_ap_parser (ra_ap_syntax) pins 0.7; toml uses 1" },
+]
 
 [sources]
 unknown-registry = "deny"

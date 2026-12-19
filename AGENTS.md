@@ -2,6 +2,11 @@
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser.
 
+## Owner decisions
+
+- **2026-12-19 — keep iterating on nagz until it matches clippy, and trade no coverage for speed**
+  (tinkworks/mek#363). Every change is measured against clippy by the scoreboard, not by argument.
+
 ## Rules
 
 - Work on a branch and open a pull request. Never push to `main`.
@@ -12,6 +17,12 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
 - A new dependency needs a reason: `default-features = false`, only the features used, one version
   of every crate (`deny.toml`).
 - No `unsafe`.
+- A change to a lint or to the engine runs `scripts/scoreboard.py fixtures --check` and puts the table in
+  the pull request. A lint at parity with clippy stays there; `--update` rewrites `scoreboard/fixtures.json`
+  only when a number improves. A lint that is ported gets a fixture under `fixtures/` with `//~` marks that
+  real clippy agrees with; a lint clippy reports on the simee corpus gets a seeded one, ported or not.
+- The simee corpus is pinned (`scoreboard/simee.pin`); moving the pin is its own pull request, with the
+  new table.
 - Unit tests live in the module. `tests/cli.rs` runs the built binary. Tests write only under
   `CARGO_TARGET_TMPDIR`.
 - A number in the README names the machine, the date and the command that reproduces it.
@@ -26,6 +37,16 @@ CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo sh
 shellcheck and typos. `ci` is the one check to require. `ci/tools.txt` and `ci/tools.sha256` pin repo-rules and
 lock-rules, released binaries that `scripts/pinned-binary.sh` downloads and checks; they are copied from the
 template, so a bump is made there and copied out, never here.
+
+## Map
+
+- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `tree.rs` (a directory, on every core), `config.rs`
+  (levels from `Cargo.toml`), `cache.rs`; `main.rs` is the CLI.
+- `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
+  seeded defect set per lint clippy reports on simee.
+- `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
+- `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README).
+- The design, tiers and measurements: [tinkworks/mek `docs/nagz.md`](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 ## Main is red
 
