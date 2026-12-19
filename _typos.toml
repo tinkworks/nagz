@@ -1,2 +1,6 @@
 [default]
 locale = "en-us"
+
+[default.extend-words]
+# tinkworks/mek, the CI service that runs nagz.
+mek = "mek"
