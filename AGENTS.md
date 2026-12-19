@@ -46,6 +46,8 @@ template, so a bump is made there and copied out, never here.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
+- `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
+  and the recommendation in its README.
 - `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README).
 - `.github/workflows/release.yml`: releases main's newest green commit when dispatched; `green.yml` keeps the
   `green` branch on it.

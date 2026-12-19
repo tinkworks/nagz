@@ -1,0 +1,22 @@
+[package]
+name = "nagz-hir-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "FSL-1.1-ALv2"
+
+# Not part of nagz: the tier 3 spike (tinkworks/nagz#3), its own workspace so nagz's dependencies don't change.
+[workspace]
+
+[profile.release]
+debug = false
+
+[dependencies]
+ra_ap_hir = "=0.0.372"
+ra_ap_ide_db = "=0.0.372"
+ra_ap_hir_def = "=0.0.372"
+ra_ap_load-cargo = "=0.0.372"
+ra_ap_project_model = "=0.0.372"
+ra_ap_syntax = "=0.0.372"
+ra_ap_vfs = "=0.0.372"
+ra_ap_paths = "=0.0.372"
