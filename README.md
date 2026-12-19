@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 8 of clippy's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 10 of clippy's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -48,14 +48,14 @@ top of a file, or on a `mod` above the file (the module tree, `src/modtree.rs`).
 
 ### Last fixtures run
 
-Run at the commit this README was written in, 4 vCPU and 8 GB (Intel Xeon @ 2.20GHz), toolchain 1.100.1, command above:
+Run on 2026-12-19, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, command above:
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::dbg_macro` | 1 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 0 | 0 | 2 |  |
-| `clippy::needless_bool` | 0 | 0 | 3 |  |
-| `clippy::needless_range_loop` | 0 | 0 | 2 |  |
+| `clippy::needless_bool` | 5 | 0 | 0 | parity |
+| `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
 | `clippy::needless_return` | 4 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::todo` | 1 | 0 | 0 | parity |
@@ -63,26 +63,25 @@ Run at the commit this README was written in, 4 vCPU and 8 GB (Intel Xeon @ 2.20
 | `clippy::type_complexity` | 2 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 2 | 0 | 0 | parity |
 | `unsafe_code` | 4 | 0 | 0 | parity |
-| **all** | **17** | **0** | **7** | |
+| **all** | **26** | **0** | **2** | |
 
 ### Last simee run
 
 Run by hand on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), toolchain 1.100.1,
-`python3 -I scripts/scoreboard.py simee <checkout at the pin>` (1 min 36 s of wall time with a cold clippy build):
+`python3 -I scripts/scoreboard.py simee <checkout at the pin>`:
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::needless_bool` | 0 | 0 | 1 |  |
-| `clippy::needless_range_loop` | 0 | 0 | 1 |  |
-| **all** | **0** | **0** | **2** | |
+| `clippy::needless_bool` | 1 | 0 | 0 | parity |
+| `clippy::needless_range_loop` | 1 | 0 | 0 | parity |
+| **all** | **2** | **0** | **0** | |
 
-nagz gives clippy's answer on simee's code: no finding clippy doesn't give. The two clippy-only findings are real,
-in `crates/sim-body/src/body/tests.rs` and `crates/sim-api/src/physical.rs`: lints nagz doesn't port yet. Before
-tier 2 (tinkworks/nagz#2) nagz gave 78 false positives here, from a crate-level `allow` in one file that covers a
-child file, and from `return`s under `cfg`s.
+At the pin, nagz and clippy give the same findings on simee's code, at simee's lint levels: the two real findings
+(`crates/sim-api/src/physical.rs`, `crates/sim-body/src/body/tests.rs`) and nothing else. That is one corpus at one
+commit, not parity with clippy in general: nagz ports 10 lints, and simee's levels turn on only some of clippy's.
 
-`nagz <simee at the pin> [--cache FILE]` on the same VM, 1634 files, 4 threads, three runs each: 0.81 to 0.92 s with
-no cache, 0.12 to 0.14 s with every file in the cache.
+`nagz <simee at the pin> [--cache FILE]` on the same VM, 1632 files, 4 threads, three runs each: 0.84 to 0.89 s with
+no cache, 0.13 to 0.15 s with every file in the cache.
 
 ## License
 

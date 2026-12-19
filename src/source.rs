@@ -72,6 +72,21 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
                     fn_lints(&f, config, &mut at);
                 }
             }
+            SyntaxKind::IF_EXPR => {
+                if let Some(i) = ast::IfExpr::cast(node.clone()) {
+                    crate::needless::needless_bool_if(&i, &mut at);
+                }
+            }
+            SyntaxKind::STMT_LIST => {
+                if let Some(list) = ast::StmtList::cast(node.clone()) {
+                    crate::needless::needless_bool_guard(&list, &mut at);
+                }
+            }
+            SyntaxKind::FOR_EXPR => {
+                if let Some(f) = ast::ForExpr::cast(node.clone()) {
+                    crate::needless::needless_range_loop(&f, &mut at);
+                }
+            }
             SyntaxKind::BLOCK_EXPR => {
                 if ast::BlockExpr::cast(node.clone()).is_some_and(|b| b.unsafe_token().is_some()) {
                     at(Lint::UnsafeCode, &node, "usage of an `unsafe` block".into());

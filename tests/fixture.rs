@@ -18,7 +18,13 @@ fn marks() -> BTreeSet<(u32, String)> {
     FIXTURE
         .lines()
         .enumerate()
-        .filter_map(|(i, l)| l.split_once("//~ ").map(|(_, lint)| (u32::try_from(i + 1).unwrap_or(0), lint.trim().to_string())))
+        .filter_map(|(i, l)| {
+            // `//~^^ lint` marks the line two above: a comment inside some lints' spans hides them.
+            let (_, mark) = l.split_once("//~")?;
+            let up = mark.chars().take_while(|&c| c == '^').count();
+            let line = u32::try_from(i + 1 - up).unwrap_or(0);
+            Some((line, mark[up..].trim().to_string()))
+        })
         .collect()
 }
 

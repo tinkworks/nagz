@@ -98,3 +98,30 @@ pub fn blocks() {
 pub unsafe trait Marker {} //~ unsafe_code
 
 unsafe impl Marker for P {} //~ unsafe_code
+
+pub fn literal_branches(a: bool) -> bool {
+    if a { false } else { true } //~ clippy::needless_bool
+}
+
+pub fn guarded(a: bool) -> Option<bool> {
+    if a {
+        return Some(true);
+    }
+    Some(false) //~^^^ clippy::needless_bool
+}
+
+pub fn summed(v: &[u8]) -> u32 {
+    let mut s = 0;
+    for i in 0..v.len() { //~ clippy::needless_range_loop
+        s += u32::from(v[i]);
+    }
+    s
+}
+
+pub fn enumerated(v: &[u32]) -> u32 {
+    let mut s = 0;
+    for i in 1..v.len() { //~ clippy::needless_range_loop
+        s += v[i] * u32::try_from(i).unwrap_or(0);
+    }
+    s
+}
