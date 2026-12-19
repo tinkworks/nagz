@@ -7,6 +7,7 @@
 //! `mod x;` to `x.rs`, `x/mod.rs` or a `#[path]`, and each file reached gets the attributes above
 //! it. Only attributes that change an answer are kept: `allow`, `expect`, `cfg_attr` and `cfg(test)`.
 
+use crate::files::Files;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, Edition, SourceFile};
 use serde::{Deserialize, Serialize};
@@ -79,24 +80,45 @@ fn path_attr(module: &ast::Module) -> Option<String> {
     })
 }
 
-/// The roots of a package's targets, and whether each is test code.
-fn target_roots(package: &Path) -> Vec<(PathBuf, bool)> {
-    let mut roots = Vec::new();
-    for file in ["src/lib.rs", "src/main.rs", "build.rs"] {
-        roots.push((package.join(file), false));
-    }
+/// The roots of a package's targets, and whether each is test code: `src/lib.rs`, `src/main.rs`,
+/// `build.rs`, and each `.rs` (or `<dir>/main.rs`) directly in `src/bin`, `tests`, `benches` and
+/// `examples`.
+fn target_roots(package: &Path, files: &dyn Files) -> Vec<(PathBuf, bool)> {
+    let mut roots: Vec<(PathBuf, bool)> =
+        ["src/lib.rs", "src/main.rs", "build.rs"].iter().map(|f| (package.join(f), false)).filter(|(p, _)| files.has(p)).collect();
     for (dir, test) in [("src/bin", false), ("tests", true), ("benches", false), ("examples", false)] {
-        let Ok(entries) = std::fs::read_dir(package.join(dir)) else { continue };
-        let mut found: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter_map(|p| if p.is_dir() { Some(p.join("main.rs")) } else { p.extension().is_some_and(|e| e == "rs").then_some(p) })
-            .collect();
-        found.sort();
-        roots.extend(found.into_iter().map(|p| (p, test)));
+        let dir = package.join(dir);
+        for path in files.paths() {
+            let Ok(rest) = path.strip_prefix(&dir) else { continue };
+            let parts: Vec<_> = rest.components().collect();
+            let root = match parts.as_slice() {
+                [file] => file.as_os_str().to_string_lossy().ends_with(".rs"),
+                [_, main] => main.as_os_str() == "main.rs",
+                _ => false,
+            };
+            if root {
+                roots.push((path.clone(), test));
+            }
+        }
     }
-    roots.retain(|(p, _)| p.is_file());
     roots
+}
+
+/// `a/b/../c` as `a/c`: a `#[path]` may climb, and a tree's paths don't.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// One `mod name;` in a file: where it is and what it hands down.
@@ -161,12 +183,12 @@ impl ModTree {
     /// roots, reading each file's [`Summary`] from `summaries`. No file is read: a file with no
     /// summary declares nothing.
     #[must_use]
-    pub fn walk<'a>(packages: impl IntoIterator<Item = &'a Path>, summaries: &HashMap<PathBuf, Summary>) -> ModTree {
+    pub fn walk<'a>(packages: impl IntoIterator<Item = &'a Path>, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> ModTree {
         let mut tree = ModTree::default();
         for package in packages {
-            for (root, test) in target_roots(package) {
+            for (root, test) in target_roots(package, files) {
                 let start = Inherited { attrs: Vec::new(), test };
-                tree.file(&root, true, &start, summaries, 0);
+                tree.file(&root, true, &start, summaries, files, 0);
             }
         }
         tree
@@ -180,7 +202,7 @@ impl ModTree {
 
     /// `file`, which inherits `above`. `root` says its modules live beside it, as a crate
     /// root's, a `mod.rs`'s or a `#[path]` file's do.
-    fn file(&mut self, file: &Path, root: bool, above: &Inherited, summaries: &HashMap<PathBuf, Summary>, depth: usize) {
+    fn file(&mut self, file: &Path, root: bool, above: &Inherited, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files, depth: usize) {
         // A `#[path]` cycle would otherwise never end; real module trees are far shallower.
         if depth > 64 {
             return;
@@ -202,7 +224,7 @@ impl ModTree {
                 Some(path) => vec![nested.join(path)],
                 None => vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")],
             };
-            let Some(child) = candidates.into_iter().find(|c| summaries.contains_key(c) || c.is_file()) else { continue };
+            let Some(child) = candidates.into_iter().map(|c| normalize(&c)).find(|c| files.has(c)) else { continue };
             if self.files.contains_key(&child) {
                 continue;
             }
@@ -210,7 +232,7 @@ impl ModTree {
             inherited.attrs.extend(decl.above.attrs.iter().cloned());
             inherited.test |= decl.above.test;
             self.files.insert(child.clone(), inherited.clone());
-            self.file(&child, decl.path.is_some(), &inherited, summaries, depth + 1);
+            self.file(&child, decl.path.is_some(), &inherited, summaries, files, depth + 1);
         }
     }
 }

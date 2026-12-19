@@ -1,5 +1,6 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
+use crate::files::{Dir, Files};
 use crate::modtree::{Inherited, ModTree, Summary, summarize};
 use crate::{Cache, Config, Finding, lint_source_with};
 use std::collections::HashMap;
@@ -18,31 +19,11 @@ pub struct Report {
     pub findings: Vec<(String, Finding)>,
 }
 
-/// Directories no Rust source worth linting is in.
-const SKIPPED: &[&str] = &["target", "node_modules", "vendor"];
-
-/// Every `.rs` file under `root`, sorted, without `target/` and hidden directories.
-fn rust_files(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_dir() {
-            if !name.starts_with('.') && !SKIPPED.contains(&&*name) {
-                rust_files(&path, out);
-            }
-        } else if kind.is_file() && name.ends_with(".rs") {
-            out.push(path);
-        }
-    }
-}
-
 /// Which lint levels apply to each directory: those of the nearest `Cargo.toml` above it, as
 /// cargo resolves them (`[lints] workspace = true` takes the root's table; no `[lints]` takes
 /// clippy's defaults). A directory in another workspace, or one the root excludes, has none.
-struct Packages {
+struct Packages<'f> {
+    files: &'f dyn Files,
     root: PathBuf,
     workspace: Config,
     excluded: Vec<PathBuf>,
@@ -52,18 +33,19 @@ struct Packages {
     dirs: Vec<PathBuf>,
 }
 
-impl Packages {
-    fn new(root: &Path, base: &Config) -> Packages {
+impl<'f> Packages<'f> {
+    fn new(files: &'f dyn Files, base: &Config) -> Packages<'f> {
+        let root = files.root();
         let mut workspace = base.clone();
         let mut excluded = Vec::new();
-        if let Ok(text) = std::fs::read_to_string(root.join("Cargo.toml")) {
+        if let Some(text) = files.text(&root.join("Cargo.toml")) {
             // A manifest that doesn't parse leaves the defaults; cargo would refuse it first.
             let _ = workspace.apply_manifest(&text, true);
             let doc = text.parse::<toml::Table>().unwrap_or_default();
             let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
             excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
         }
-        Packages { root: root.to_path_buf(), workspace, excluded, configs: Vec::new(), by_dir: HashMap::new(), dirs: Vec::new() }
+        Packages { files, root: root.to_path_buf(), workspace, excluded, configs: Vec::new(), by_dir: HashMap::new(), dirs: Vec::new() }
     }
 
     fn of(&mut self, dir: &Path) -> Option<usize> {
@@ -80,7 +62,7 @@ impl Packages {
             return None;
         }
         let manifest = dir.join("Cargo.toml");
-        if let Ok(text) = std::fs::read_to_string(&manifest) {
+        if let Some(text) = self.files.text(&manifest) {
             let doc = text.parse::<toml::Table>().unwrap_or_default();
             let own_workspace = dir != self.root && doc.contains_key("workspace");
             if own_workspace {
@@ -92,7 +74,7 @@ impl Packages {
                 let _ = config.apply_manifest(&text, false);
             }
             for root_file in ["src/lib.rs", "src/main.rs"] {
-                if let Ok(source) = std::fs::read_to_string(dir.join(root_file)) {
+                if let Some(source) = self.files.text(&dir.join(root_file)) {
                     config.allow_from_crate_root(&source);
                 }
             }
@@ -152,10 +134,15 @@ type Read = (Vec<u8>, String, Summary, bool);
 /// walked in memory, and the second lints each file with what it inherits.
 #[must_use]
 pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -> Report {
-    let mut found_files = Vec::new();
-    rust_files(root, &mut found_files);
-    found_files.sort();
-    let mut packages = Packages::new(root, base);
+    lint_files(&Dir::new(root), base, cache, threads)
+}
+
+/// [`lint_tree`] on any [`Files`]: a directory, or files held in memory ([`crate::Memory`]).
+#[must_use]
+pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Report {
+    let root = source.root();
+    let found_files: Vec<PathBuf> = source.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs")).cloned().collect();
+    let mut packages = Packages::new(source, base);
     packages.configs.push(packages.workspace.clone());
     let mut files = Vec::new();
     for path in found_files {
@@ -166,7 +153,7 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
     }
     let known = &*cache;
     let read: Vec<Option<Read>> = on_threads(&files, threads, |(path, _)| {
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = source.read(path)?;
         let key = Cache::bytes_key(&bytes);
         let (summary, new) = match known.summary(&key) {
             Some(s) => (s.clone(), false),
@@ -181,7 +168,7 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
             r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty() || !s.inner.is_empty()).map(|(_, _, s, _)| (path.clone(), s.clone()))
         })
         .collect();
-    let tree = ModTree::walk(packages.dirs.iter().map(PathBuf::as_path), &summaries);
+    let tree = ModTree::walk(packages.dirs.iter().map(PathBuf::as_path), &summaries, source);
     let configs = &packages.configs;
     let work: Vec<(usize, &Option<Read>, Inherited)> = files
         .iter()
