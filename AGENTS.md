@@ -46,7 +46,16 @@ template, so a bump is made there and copied out, never here.
   seeded defect set per lint clippy reports on simee.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
 - `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README).
+- `.github/workflows/release.yml`: releases main's newest green commit when dispatched; `green.yml` keeps the
+  `green` branch on it.
 - The design, tiers and measurements: [tinkworks/mek `docs/nagz.md`](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
+
+## Releasing
+
+Dispatching the Release workflow publishes main's newest green commit (binaries for Linux x86_64 and aarch64 musl
+and macOS arm64 on the GitHub release, and the crate on crates.io), and its bump pull request moves main to the
+next version. [RELEASING.md](RELEASING.md), which is the same in every tool, says what that takes. Other
+repositories pin a release the way they pin repo-rules: a line in `ci/tools.txt` and its SHA-256s.
 
 ## Main is red
 

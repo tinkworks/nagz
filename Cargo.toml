@@ -8,7 +8,6 @@ license = "FSL-1.1-ALv2"
 repository = "https://github.com/tinkworks/nagz"
 keywords = ["clippy", "lint", "rust-analyzer"]
 categories = ["development-tools"]
-publish = false
 
 [dependencies]
 ra_ap_syntax = { version = "0.0.372", default-features = false }
