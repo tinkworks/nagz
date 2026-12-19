@@ -9,6 +9,7 @@ mod cache;
 mod config;
 mod lints;
 mod modtree;
+mod needless;
 mod source;
 mod tree;
 

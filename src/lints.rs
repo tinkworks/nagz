@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Lint {
     DbgMacro,
+    NeedlessBool,
+    NeedlessRangeLoop,
     NeedlessReturn,
     RedundantFieldNames,
     Todo,
@@ -20,6 +22,8 @@ impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
         Lint::DbgMacro,
+        Lint::NeedlessBool,
+        Lint::NeedlessRangeLoop,
         Lint::NeedlessReturn,
         Lint::RedundantFieldNames,
         Lint::Todo,
@@ -34,6 +38,8 @@ impl Lint {
     pub fn name(self) -> &'static str {
         match self {
             Lint::DbgMacro => "clippy::dbg_macro",
+            Lint::NeedlessBool => "clippy::needless_bool",
+            Lint::NeedlessRangeLoop => "clippy::needless_range_loop",
             Lint::NeedlessReturn => "clippy::needless_return",
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
             Lint::Todo => "clippy::todo",
@@ -55,7 +61,12 @@ impl Lint {
     #[must_use]
     pub fn default_level(self) -> Level {
         match self {
-            Lint::NeedlessReturn | Lint::RedundantFieldNames | Lint::TooManyArguments | Lint::TypeComplexity => Level::Warn,
+            Lint::NeedlessBool
+            | Lint::NeedlessRangeLoop
+            | Lint::NeedlessReturn
+            | Lint::RedundantFieldNames
+            | Lint::TooManyArguments
+            | Lint::TypeComplexity => Level::Warn,
             Lint::DbgMacro | Lint::Todo | Lint::UnsafeCode | Lint::UnwrapUsed => Level::Allow,
         }
     }
@@ -63,8 +74,8 @@ impl Lint {
     /// The groups an `#[allow]` can name instead of the lint.
     pub(crate) fn groups(self) -> &'static [&'static str] {
         match self {
-            Lint::NeedlessReturn | Lint::RedundantFieldNames => &["clippy::all", "clippy::style"],
-            Lint::TooManyArguments | Lint::TypeComplexity => &["clippy::all", "clippy::complexity"],
+            Lint::NeedlessRangeLoop | Lint::NeedlessReturn | Lint::RedundantFieldNames => &["clippy::all", "clippy::style"],
+            Lint::NeedlessBool | Lint::TooManyArguments | Lint::TypeComplexity => &["clippy::all", "clippy::complexity"],
             Lint::DbgMacro | Lint::Todo | Lint::UnwrapUsed => &["clippy::restriction"],
             Lint::UnsafeCode => &[],
         }
@@ -75,6 +86,10 @@ impl Lint {
     pub fn gap(self) -> &'static str {
         match self {
             Lint::DbgMacro | Lint::Todo => "a macro of that name that isn't std's; a call inside another macro's arguments",
+            Lint::NeedlessBool => "an `Ok(true)` guard takes any capitalized call for a tuple constructor, which clippy resolves",
+            Lint::NeedlessRangeLoop => {
+                "the indexed container is assumed to have `.iter()`, which clippy checks by type; a method call that changes it isn't seen"
+            }
             Lint::NeedlessReturn => "a `return` that is the last statement of a closure or of a block whose value is unused",
             Lint::RedundantFieldNames => "none known: purely syntactic",
             Lint::TooManyArguments => "an `extern` function and a trait impl's method are skipped by name, not by resolved ABI",
