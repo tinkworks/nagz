@@ -4,6 +4,7 @@
 //! key has no path in it, so a moved file and a copy hit too, and so does another branch's: the
 //! store can be shared by every checkout of a repository.
 
+use crate::modtree::Summary;
 use crate::{Config, Finding};
 use ring::digest;
 use serde::{Deserialize, Serialize};
@@ -11,26 +12,40 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 1;
+const ALGORITHM: u32 = 2;
+
+/// SHA-256 of `head` then `bytes`, in hex.
+fn hex(head: &[u8], bytes: &[u8]) -> String {
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    ctx.update(head);
+    ctx.update(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in ctx.finish().as_ref() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
 
 /// Findings by key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cache {
     entries: BTreeMap<String, Vec<Finding>>,
+    /// Module-tree summaries, by the hash of the file's bytes alone.
+    #[serde(default)]
+    modules: BTreeMap<String, Summary>,
 }
 
 impl Cache {
     /// The key of `bytes` under `config`: SHA-256, in hex.
     #[must_use]
     pub fn key(config: &Config, bytes: &[u8]) -> String {
-        let mut ctx = digest::Context::new(&digest::SHA256);
-        ctx.update(format!("nagz {ALGORITHM} {}\n{config:?}\n", env!("CARGO_PKG_VERSION")).as_bytes());
-        ctx.update(bytes);
-        let mut hex = String::with_capacity(64);
-        for byte in ctx.finish().as_ref() {
-            let _ = write!(hex, "{byte:02x}");
-        }
-        hex
+        Cache::key_from(config, &Cache::bytes_key(bytes))
+    }
+
+    /// [`Cache::key`] from the file's [`Cache::bytes_key`], so a file is hashed once.
+    #[must_use]
+    pub fn key_from(config: &Config, bytes_key: &str) -> String {
+        hex(format!("nagz {ALGORITHM} {}\n{config:?}\n{bytes_key}", env!("CARGO_PKG_VERSION")).as_bytes(), &[])
     }
 
     /// The findings kept under `key`.
@@ -42,6 +57,23 @@ impl Cache {
     /// Keep `findings` under `key`.
     pub fn insert(&mut self, key: String, findings: Vec<Finding>) {
         self.entries.insert(key, findings);
+    }
+
+    /// The key of `bytes` alone, for what doesn't depend on the levels: a module summary.
+    #[must_use]
+    pub fn bytes_key(bytes: &[u8]) -> String {
+        hex(format!("nagz {ALGORITHM} {}\n", env!("CARGO_PKG_VERSION")).as_bytes(), bytes)
+    }
+
+    /// The module summary kept under `key`.
+    #[must_use]
+    pub fn summary(&self, key: &str) -> Option<&Summary> {
+        self.modules.get(key)
+    }
+
+    /// Keep a module summary under `key`.
+    pub fn insert_summary(&mut self, key: String, summary: Summary) {
+        self.modules.insert(key, summary);
     }
 
     /// How many entries it holds.

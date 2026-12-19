@@ -41,8 +41,10 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   commit, `cargo clippy --all-targets --profile ci` at simee's own levels. The lints clippy reports there have a
   seeded fixture each (`fixtures/seeded/`), so false negatives can be counted on a tree that has no other defect.
 
-Known limits of the numbers: clippy sees one `cfg` set (nagz sees every file), and nagz takes lint levels from
-`Cargo.toml` only, not from `#![warn(..)]` in a file, which is why a fixture crate sets them in a manifest.
+Known limits of the numbers: clippy sees one `cfg` set (nagz sees every file and evaluates no `cfg`), and nagz
+raises lint levels from `Cargo.toml` only, not from `#![warn(..)]` or `#![deny(..)]` in a file, which is why a
+fixture crate sets them in a manifest. An `allow` or `expect` lowers a level wherever it is: on an item, at the
+top of a file, or on a `mod` above the file (the module tree, `src/modtree.rs`).
 
 ### Last fixtures run
 
@@ -65,21 +67,22 @@ Run at the commit this README was written in, 4 vCPU and 8 GB (Intel Xeon @ 2.20
 
 ### Last simee run
 
-Run by hand, same VM, `python3 -I scripts/scoreboard.py simee <checkout at the pin>`, 15 s of wall time with
-simee's `target` warm (a cold clippy build of simee took 3 min 9 s with `-j 3`):
+Run by hand on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), toolchain 1.100.1,
+`python3 -I scripts/scoreboard.py simee <checkout at the pin>` (1 min 36 s of wall time with a cold clippy build):
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::needless_bool` | 0 | 0 | 1 |  |
 | `clippy::needless_range_loop` | 0 | 0 | 1 |  |
-| `clippy::needless_return` | 0 | 14 | 0 |  |
-| `clippy::unwrap_used` | 0 | 64 | 0 |  |
-| **all** | **0** | **78** | **2** | |
+| **all** | **0** | **0** | **2** | |
 
-The 78 rows are 79 findings: one line holds two `unwrap_used`. The two clippy-only findings are real, in
-`crates/sim-body/src/body/tests.rs` and `crates/sim-api/src/physical.rs`: lints nagz doesn't port yet. The 78
-nagz-only findings are the two causes in the design doc, both for tier 2 (tinkworks/nagz#2): a crate-level
-`allow` in one file that covers a child file, and code under a `cfg` that is off for clippy's build.
+nagz gives clippy's answer on simee's code: no finding clippy doesn't give. The two clippy-only findings are real,
+in `crates/sim-body/src/body/tests.rs` and `crates/sim-api/src/physical.rs`: lints nagz doesn't port yet. Before
+tier 2 (tinkworks/nagz#2) nagz gave 78 false positives here, from a crate-level `allow` in one file that covers a
+child file, and from `return`s under `cfg`s.
+
+`nagz <simee at the pin> [--cache FILE]` on the same VM, 1634 files, 4 threads, three runs each: 0.81 to 0.92 s with
+no cache, 0.12 to 0.14 s with every file in the cache.
 
 ## License
 

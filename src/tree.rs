@@ -1,6 +1,7 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
-use crate::{Cache, Config, Finding, lint_source_in};
+use crate::modtree::{Inherited, ModTree, Summary, summarize};
+use crate::{Cache, Config, Finding, lint_source_with};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,7 +18,7 @@ pub struct Report {
     pub findings: Vec<(String, Finding)>,
 }
 
-/// A file's cache key, its findings and whether they came from the cache.\ntype Answer = (String, Vec<Finding>, bool);\n\n/// Directories no Rust source worth linting is in.
+/// Directories no Rust source worth linting is in.
 const SKIPPED: &[&str] = &["target", "node_modules", "vendor"];
 
 /// Every `.rs` file under `root`, sorted, without `target/` and hidden directories.
@@ -47,6 +48,8 @@ struct Packages {
     excluded: Vec<PathBuf>,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
+    /// Every package directory found, for the module tree.
+    dirs: Vec<PathBuf>,
 }
 
 impl Packages {
@@ -60,7 +63,7 @@ impl Packages {
             let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
             excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
         }
-        Packages { root: root.to_path_buf(), workspace, excluded, configs: Vec::new(), by_dir: HashMap::new() }
+        Packages { root: root.to_path_buf(), workspace, excluded, configs: Vec::new(), by_dir: HashMap::new(), dirs: Vec::new() }
     }
 
     fn of(&mut self, dir: &Path) -> Option<usize> {
@@ -93,6 +96,7 @@ impl Packages {
                     config.allow_from_crate_root(&source);
                 }
             }
+            self.dirs.push(dir.to_path_buf());
             let at = self.configs.iter().position(|c| *c == config).unwrap_or_else(|| {
                 self.configs.push(config);
                 self.configs.len() - 1
@@ -114,8 +118,38 @@ fn test_file(path: &Path) -> bool {
     path.components().any(|c| c.as_os_str() == "tests") || path.file_name().is_some_and(|n| n == "tests.rs")
 }
 
+/// `work` on every item of `items`, on `threads` workers; answers in the items' order.
+fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.max(1))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(i) else { break };
+                        mine.push((i, work(item)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
+/// A file read in pass 1: its bytes, their hash, its module summary and whether that is new.
+type Read = (Vec<u8>, String, Summary, bool);
+
 /// Lint every Rust file under `root` with `threads` workers, reading and filling `cache`. The
 /// levels are those of each file's package; `base` is what a manifest's tables are applied to.
+///
+/// Two passes over the files, each on every core: the first reads each file and its module
+/// summary (from the cache, or a parse when it declares `mod name;`), then the module tree is
+/// walked in memory, and the second lints each file with what it inherits.
 #[must_use]
 pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -> Report {
     let mut found_files = Vec::new();
@@ -130,39 +164,55 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
             files.push((path, at));
         }
     }
-    let configs = &packages.configs;
-    let next = AtomicUsize::new(0);
     let known = &*cache;
-    let mut done: Vec<(usize, Option<Answer>)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.max(1))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((path, at)) = files.get(i) else { break };
-                        let config = &configs[*at];
-                        let answer = std::fs::read(path).ok().and_then(|bytes| {
-                            let key = Cache::key(config, &bytes);
-                            // A file's test-ness is its path's: part of the answer, so of the key.
-                            let key = if test_file(path) { format!("t{key}") } else { key };
-                            if let Some(found) = known.get(&key) {
-                                return Some((key, found.to_vec(), true));
-                            }
-                            let text = String::from_utf8(bytes).ok()?;
-                            Some((key, lint_source_in(&text, config, test_file(path)), false))
-                        });
-                        mine.push((i, answer));
-                    }
-                    mine
-                })
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    let read: Vec<Option<Read>> = on_threads(&files, threads, |(path, _)| {
+        let bytes = std::fs::read(path).ok()?;
+        let key = Cache::bytes_key(&bytes);
+        let (summary, new) = match known.summary(&key) {
+            Some(s) => (s.clone(), false),
+            None => (summarize(std::str::from_utf8(&bytes).unwrap_or("")), true),
+        };
+        Some((bytes, key, summary, new))
     });
-    done.sort_by_key(|(i, _)| *i);
+    let summaries: HashMap<PathBuf, Summary> = files
+        .iter()
+        .zip(&read)
+        .filter_map(|((path, _), r)| {
+            r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty() || !s.inner.is_empty()).map(|(_, _, s, _)| (path.clone(), s.clone()))
+        })
+        .collect();
+    let tree = ModTree::walk(packages.dirs.iter().map(PathBuf::as_path), &summaries);
+    let configs = &packages.configs;
+    let work: Vec<(usize, &Option<Read>, Inherited)> = files
+        .iter()
+        .zip(&read)
+        .map(|((path, at), r)| {
+            let mut above = tree.get(path).cloned().unwrap_or_default();
+            above.test |= test_file(path);
+            (*at, r, above)
+        })
+        .collect();
+    let done: Vec<Option<Answer>> = on_threads(&work, threads, |(at, r, above)| {
+        let (bytes, bytes_key, _, _) = r.as_ref()?;
+        let config = &configs[*at];
+        let key = Cache::key_from(config, bytes_key);
+        // What a file inherits (its test-ness, the allows above it) is part of the answer, so
+        // of the key.
+        let key = if above.is_empty() { key } else { format!("{key}{above:?}") };
+        if let Some(found) = known.get(&key) {
+            return Some((key, found.to_vec(), true));
+        }
+        let text = std::str::from_utf8(bytes).ok()?;
+        Some((key, lint_source_with(text, config, above), false))
+    });
     let mut report = Report { files: files.len(), ..Report::default() };
-    for (i, answer) in done {
+    for (r, _) in read.iter().zip(&files) {
+        // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
+        if let Some((_, key, summary, true)) = r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty()) {
+            cache.insert_summary(key.clone(), summary.clone());
+        }
+    }
+    for (i, answer) in done.into_iter().enumerate() {
         let Some((key, found, hit)) = answer else {
             report.unreadable += 1;
             continue;

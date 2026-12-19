@@ -1,5 +1,6 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
+use crate::modtree::{Inherited, attr_text};
 use crate::{Config, Level, Lint};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
@@ -26,6 +27,14 @@ pub fn lint_source(text: &str, config: &Config) -> Vec<Finding> {
 /// [`lint_source`], where `in_test_file` says the whole file is compiled only for tests.
 #[must_use]
 pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Finding> {
+    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: in_test_file })
+}
+
+/// [`lint_source`] for a file that inherits `above` from the modules that declare it: their
+/// `allow`s apply, and a `#[cfg(test)]` among them makes the whole file test code.
+#[must_use]
+pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
+    let in_test_file = above.test;
     let parse = SourceFile::parse(text, Edition::Edition2024);
     let file = parse.tree();
     let lines = LineIndex::new(text);
@@ -33,7 +42,9 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
     let mut at = |lint: Lint, node: &SyntaxNode, message: String| {
         let level = config.level(lint);
         let test = in_test_file || in_test_code(node);
-        let allowed = config.allowed_by_crate(lint, test) || allowed_by_attr(node, lint, in_test_file);
+        let allowed = config.allowed_by_crate(lint, test)
+            || allowed_by_attr(node, lint, in_test_file)
+            || above.attrs.iter().any(|a| text_allows(a, lint, test));
         if level == Level::Allow || (level != Level::Forbid && allowed) {
             return;
         }
@@ -149,16 +160,31 @@ fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
 fn needless_return_in(list: &ast::StmtList, at: &mut Sink<'_>) {
     if let Some(tail) = list.tail_expr() {
         needless_return_expr(&tail, at);
-    } else if let Some(e) = list.statements().last().and_then(|s| match s {
-        ast::Stmt::ExprStmt(s) => s.expr(),
-        _ => None,
-    }) {
+        return;
+    }
+    let Some(last) = list.statements().last() else { return };
+    // clippy skips a block whose last statement is followed by a `#[cfg]`: with that cfg off, the
+    // statement before is the last one. nagz sees every cfg at once, so a last statement under a
+    // `cfg` is that case for some build, and a `return` with attributes is skipped anyway (below).
+    let attrs_of = match &last {
+        ast::Stmt::ExprStmt(s) => s.expr().and_then(|e| ast::AnyHasAttrs::cast(e.syntax().clone())),
+        other => ast::AnyHasAttrs::cast(other.syntax().clone()),
+    };
+    if attrs_of.is_some_and(|s| s.attrs().any(|a| attr_text(&a).starts_with("cfg("))) {
+        return;
+    }
+    if let ast::Stmt::ExprStmt(s) = last
+        && let Some(e) = s.expr()
+    {
         needless_return_expr(&e, at);
     }
 }
 
 fn needless_return_expr(e: &ast::Expr, at: &mut Sink<'_>) {
     match e {
+        // A `return` with attributes is how code puts `#[cfg]` or `#[allow]` on a final
+        // expression: clippy accepts it (clippy#9361), save an `expect` of this lint.
+        ast::Expr::ReturnExpr(r) if has_attrs(r) => {}
         ast::Expr::ReturnExpr(r) => {
             at(Lint::NeedlessReturn, r.syntax(), "unneeded `return` statement".into());
         }
@@ -195,6 +221,11 @@ fn needless_return_expr(e: &ast::Expr, at: &mut Sink<'_>) {
         }
         _ => {}
     }
+}
+
+/// Attributes on a `return` (a statement's attributes are its expression's).
+fn has_attrs(r: &ast::ReturnExpr) -> bool {
+    r.attrs().any(|a| !attr_text(&a).starts_with("expect("))
 }
 
 fn redundant_field(f: &ast::RecordExprField, node: &SyntaxNode, at: &mut Sink<'_>) {
@@ -250,13 +281,6 @@ fn score(node: &SyntaxNode, nest: u64, direct_bound: bool) -> u64 {
     total + node.children().map(|child| score(&child, next, is_bound)).sum::<u64>()
 }
 
-/// An attribute as `name(args)` with no space, brackets or `#`: `allow(clippy::todo)`.
-fn attr_text(attr: &ast::Attr) -> String {
-    let text: String = attr.syntax().text().to_string().chars().filter(|c| !c.is_whitespace()).collect();
-    let body = text.trim_start_matches('#').trim_start_matches('!');
-    body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body).to_string()
-}
-
 /// Is `node` in code that only a test build compiles: under `#[cfg(test)]` or `#[test]`?
 fn in_test_code(node: &SyntaxNode) -> bool {
     node.ancestors()
@@ -271,13 +295,17 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
 /// Does this attribute allow `lint`, by its name or by a group's? A `cfg_attr(test, allow(..))`
 /// counts in test code, where it applies.
 fn attr_allows(attr: &ast::Attr, lint: Lint, test: bool) -> bool {
-    let text = attr_text(attr);
+    text_allows(&attr_text(attr), lint, test)
+}
+
+/// [`attr_allows`] for an attribute's text, as [`attr_text`] gives it.
+fn text_allows(text: &str, lint: Lint, test: bool) -> bool {
     let hit = |list: &str| named_lints(list).any(|w| w == lint.name() || lint.groups().contains(&w));
     let allow = |t: &str| ["allow", "expect"].iter().any(|k| t.strip_prefix(k).is_some_and(|args| args.starts_with('(') && hit(args)));
     if let Some(rest) = text.strip_prefix("cfg_attr(test,") {
         return test && allow(rest);
     }
-    allow(&text)
+    allow(text)
 }
 
 /// Does an attribute on `node` or an ancestor allow `lint`? `in_test_file` says the whole file is
@@ -332,4 +360,35 @@ pub(crate) fn crate_allows(text: &str) -> Vec<(Lint, bool)> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod cfg_return_tests {
+    use super::*;
+
+    fn returns(text: &str) -> usize {
+        lint_source(text, &Config::default()).iter().filter(|f| f.lint == Lint::NeedlessReturn).count()
+    }
+
+    #[test]
+    fn a_return_per_cfg_is_not_needless() {
+        // simee's hostfs.rs shape: clippy sees one of the two, with its attribute, and skips it.
+        assert_eq!(returns("fn f() -> u8 {\n    #[cfg(unix)]\n    return 1;\n    #[cfg(not(unix))]\n    return 2;\n}\n"), 0);
+        assert_eq!(returns("fn f() -> u8 {\n    #[cfg(unix)]\n    return 1;\n}\n"), 0);
+    }
+
+    #[test]
+    fn a_last_statement_under_a_cfg_skips_the_block() {
+        assert_eq!(returns("fn f() -> u8 {\n    return 1;\n    #[cfg(windows)]\n    g();\n}\n"), 0);
+    }
+
+    #[test]
+    fn a_plain_return_and_one_with_an_expect_of_the_lint_are_still_needless() {
+        assert_eq!(returns("fn f() -> u8 {\n    return 1;\n}\n"), 1);
+        let mut c = Config::default();
+        c.set(Lint::NeedlessReturn, Level::Warn);
+        // The expect is fulfilled by the finding, which it then allows: no output, as in clippy.
+        let expect = "fn f() -> u8 {\n    #[expect(clippy::needless_return)]\n    return 1;\n}\n";
+        assert_eq!(lint_source(expect, &c), []);
+    }
 }
