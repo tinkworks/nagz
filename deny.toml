@@ -15,7 +15,7 @@ unused-allowed-license = "allow"
 multiple-versions = "deny"
 wildcards = "deny"
 skip = [
-    { crate = "rustc-hash@1", reason = "rowan 0.18 (ra_ap_syntax) pins 1; oxc uses 2" },
+    { crate = "rustc-hash@1", reason = "rowan 0.18 (ra_ap_syntax) pins 1; ra_ap_syntax itself uses 2" },
     { crate = "winnow@0.7", reason = "ra_ap_parser (ra_ap_syntax) pins 0.7; toml uses 1" },
 ]
 

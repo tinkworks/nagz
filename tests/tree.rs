@@ -13,7 +13,7 @@ impl Dir {
     #[expect(clippy::disallowed_methods, reason = "the one place these tests' temp directory comes from")]
     fn new() -> Dir {
         static N: AtomicU32 = AtomicU32::new(0);
-        let name = format!("mek-test-nagz-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        let name = format!("nagz-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&path).expect("a temp directory");
         Dir(path)
