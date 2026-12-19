@@ -57,7 +57,7 @@ Run at the commit this README was written in, 4 vCPU and 8 GB (Intel Xeon @ 2.20
 
 ### Last simee run
 
-Run by hand on 2026-12-19, a 4 vCPU, 15 GB VM, toolchain 1.100.1,
+Run by hand on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), toolchain 1.100.1,
 `python3 -I scripts/scoreboard.py simee <checkout at the pin>` (1 min 36 s of wall time with a cold clippy build):
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
