@@ -92,3 +92,71 @@ fn a_change_to_the_crate_root_s_allows_lints_the_crate_again() {
     assert_eq!(again.hits, 1);
     assert_eq!(again.findings.len(), 3);
 }
+
+/// A workspace of one package whose lints are `levels` (a `[workspace.lints.clippy]` body).
+fn one_package(levels: &str) -> Dir {
+    let d = Dir::new();
+    d.write("Cargo.toml", &format!("[workspace]\nmembers = [\"a\"]\n[workspace.lints.clippy]\n{levels}"));
+    d.write("a/Cargo.toml", "[package]\nname = \"a\"\n[lints]\nworkspace = true\n");
+    d
+}
+
+fn found(d: &Dir) -> Vec<(String, Lint)> {
+    let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    report.findings.into_iter().map(|(p, f)| (p, f.lint)).collect()
+}
+
+#[test]
+fn an_allow_in_a_parent_file_covers_the_child_file_its_mod_declares() {
+    let d = one_package("unwrap_used = \"warn\"\n");
+    d.write("a/src/lib.rs", "mod parent;\n");
+    // The shape of simee's broker/requirement/tests.rs and tests/ported.rs.
+    d.write("a/src/parent.rs", "#![allow(clippy::unwrap_used)]\nmod child;\n");
+    d.write("a/src/parent/child.rs", UNWRAP);
+    d.write("a/src/other.rs", UNWRAP); // no mod reaches it: linted as before
+    assert_eq!(found(&d), [("a/src/other.rs".to_string(), Lint::UnwrapUsed)]);
+}
+
+#[test]
+fn a_path_attribute_and_an_inline_module_lead_to_the_file_and_hand_down_their_allows() {
+    let d = one_package("unwrap_used = \"warn\"\n");
+    d.write(
+        "a/src/lib.rs",
+        "#[allow(clippy::unwrap_used)]\n#[path = \"elsewhere/x.rs\"]\nmod x;\nmod outer {\n    #![allow(clippy::unwrap_used)]\n    mod inner;\n}\nmod plain;\n",
+    );
+    d.write("a/src/elsewhere/x.rs", UNWRAP);
+    d.write("a/src/outer/inner.rs", UNWRAP);
+    d.write("a/src/plain/mod.rs", UNWRAP);
+    assert_eq!(found(&d), [("a/src/plain/mod.rs".to_string(), Lint::UnwrapUsed)]);
+}
+
+#[test]
+fn a_cfg_test_mod_makes_its_file_test_code_for_cfg_attr_test_allows() {
+    let d = one_package("unwrap_used = \"warn\"\n");
+    d.write("a/src/lib.rs", "#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(test)]\nmod checks;\nmod helpers;\n");
+    d.write("a/src/checks.rs", UNWRAP);
+    d.write("a/src/helpers.rs", UNWRAP);
+    // helpers.rs isn't test code: the crate's test-only allow doesn't reach it.
+    assert_eq!(found(&d), [("a/src/helpers.rs".to_string(), Lint::UnwrapUsed)]);
+}
+
+#[test]
+fn forbid_is_not_lowered_by_an_allow_handed_down() {
+    let d = one_package("unwrap_used = \"forbid\"\n");
+    d.write("a/src/lib.rs", "#[allow(clippy::unwrap_used)]\nmod x;\n");
+    d.write("a/src/x.rs", UNWRAP);
+    assert_eq!(found(&d), [("a/src/x.rs".to_string(), Lint::UnwrapUsed)]);
+}
+
+#[test]
+fn a_change_to_a_parent_s_allow_lints_the_child_again_and_the_cache_knows_it() {
+    let d = one_package("unwrap_used = \"warn\"\n");
+    d.write("a/src/lib.rs", "#[allow(clippy::unwrap_used)]\nmod x;\n");
+    d.write("a/src/x.rs", UNWRAP);
+    let mut cache = Cache::default();
+    assert_eq!(lint_tree(d.path(), &Config::default(), &mut cache, 1).findings, []);
+    d.write("a/src/lib.rs", "mod x;\n");
+    let again = lint_tree(d.path(), &Config::default(), &mut cache, 1);
+    assert_eq!(again.findings.len(), 1);
+    assert_eq!(again.hits, 0);
+}

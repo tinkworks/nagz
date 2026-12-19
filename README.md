@@ -31,8 +31,10 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   commit, `cargo clippy --all-targets --profile ci` at simee's own levels. The lints clippy reports there have a
   seeded fixture each (`fixtures/seeded/`), so false negatives can be counted on a tree that has no other defect.
 
-Known limits of the numbers: clippy sees one `cfg` set (nagz sees every file), and nagz takes lint levels from
-`Cargo.toml` only, not from `#![warn(..)]` in a file, which is why a fixture crate sets them in a manifest.
+Known limits of the numbers: clippy sees one `cfg` set (nagz sees every file and evaluates no `cfg`), and nagz
+raises lint levels from `Cargo.toml` only, not from `#![warn(..)]` or `#![deny(..)]` in a file, which is why a
+fixture crate sets them in a manifest. An `allow` or `expect` lowers a level wherever it is: on an item, at the
+top of a file, or on a `mod` above the file (the module tree, `src/modtree.rs`).
 
 ### Last fixtures run
 
