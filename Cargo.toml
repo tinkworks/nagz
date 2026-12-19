@@ -6,15 +6,28 @@ edition = "2024"
 rust-version = "1.100"
 license = "FSL-1.1-ALv2"
 repository = "https://github.com/tinkworks/nagz"
+keywords = ["clippy", "lint", "rust-analyzer"]
+categories = ["development-tools"]
 publish = false
 
 [dependencies]
-clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+ra_ap_syntax = { version = "0.0.372", default-features = false }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 [lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
 unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(loom)"] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+bare_urls = "warn"
 
 # Pedantic, minus the lints that are noise here. Silence one at the site with
 # `#[expect(lint, reason = "...")]`.
@@ -31,6 +44,11 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 needless_pass_by_value = "allow"
 format_push_string = "allow"
+cast_precision_loss = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+struct_excessive_bools = "allow"
+format_collect = "allow"
 
 [profile.dev]
 debug = "line-tables-only"

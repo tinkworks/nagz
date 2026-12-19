@@ -1,0 +1,57 @@
+{
+  "clippy::dbg_macro": {
+    "both": 1,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::missing_safety_doc": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 2
+  },
+  "clippy::needless_bool": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 3
+  },
+  "clippy::needless_range_loop": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 2
+  },
+  "clippy::needless_return": {
+    "both": 4,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::redundant_field_names": {
+    "both": 1,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::todo": {
+    "both": 1,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::too_many_arguments": {
+    "both": 2,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::type_complexity": {
+    "both": 2,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::unwrap_used": {
+    "both": 2,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "unsafe_code": {
+    "both": 4,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}
