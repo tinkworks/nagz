@@ -40,8 +40,8 @@ template, so a bump is made there and copied out, never here.
 
 ## Map
 
-- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `tree.rs` (a directory, on every core, in two
-  passes), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `config.rs`
+- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `tree.rs` (a tree of files, on every core, in two
+  passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `config.rs`
   (levels from `Cargo.toml`), `cache.rs`; `main.rs` is the CLI.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee.

@@ -7,6 +7,7 @@
 
 mod cache;
 mod config;
+mod files;
 mod lints;
 mod modtree;
 mod needless;
@@ -15,7 +16,8 @@ mod tree;
 
 pub use cache::Cache;
 pub use config::{Config, Level};
+pub use files::{Dir, Files, Memory};
 pub use lints::Lint;
 pub use modtree::{Inherited, ModDecl, ModTree, Summary, summarize};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
-pub use tree::{Report, lint_tree};
+pub use tree::{Report, lint_files, lint_tree};

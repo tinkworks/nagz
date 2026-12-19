@@ -160,3 +160,37 @@ fn a_change_to_a_parent_s_allow_lints_the_child_again_and_the_cache_knows_it() {
     assert_eq!(again.findings.len(), 1);
     assert_eq!(again.hits, 0);
 }
+
+#[test]
+fn files_in_memory_give_the_same_answer_as_the_directory() {
+    let d = workspace();
+    let on_disk = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    let mut held = Vec::new();
+    for rel in [
+        "Cargo.toml",
+        "a/Cargo.toml",
+        "a/src/lib.rs",
+        "a/src/t.rs",
+        "a/tests/it.rs",
+        "b/Cargo.toml",
+        "b/src/lib.rs",
+        "skipped/src/lib.rs",
+        "other/Cargo.toml",
+        "other/src/lib.rs",
+        "target/debug/x.rs",
+    ] {
+        held.push((PathBuf::from(rel), std::fs::read(d.path().join(rel)).expect("a file")));
+    }
+    let in_memory = nagz::lint_files(&nagz::Memory::new(held), &Config::default(), &mut Cache::default(), 2);
+    assert_eq!(in_memory.findings, on_disk.findings);
+    assert_eq!(in_memory.files, on_disk.files);
+}
+
+#[test]
+fn a_path_attribute_that_climbs_finds_its_file() {
+    let d = one_package("unwrap_used = \"warn\"\n");
+    d.write("a/src/lib.rs", "mod inner;\n");
+    d.write("a/src/inner/mod.rs", "#[allow(clippy::unwrap_used)]\n#[path = \"../shared.rs\"]\nmod shared;\n");
+    d.write("a/src/shared.rs", UNWRAP);
+    assert_eq!(found(&d), []);
+}
