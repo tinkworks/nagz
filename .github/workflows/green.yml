@@ -10,7 +10,9 @@ name: Green
 # (RELEASING.md, "Setting up a new tool"): that protection is what holds "never rewrites" for
 # everyone else too.
 on:
-  workflow_run:
+  # Safe here: it runs only after a push run on main, checks out main's own code, and reads no
+  # artifact or input of the run that triggered it.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI]
     types: [completed]
     branches: [main]
@@ -37,8 +39,9 @@ jobs:
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-      # The checkout's credential is that token, so `advance`'s `git push` uses it.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The checkout's credential is that token, so `advance`'s `git push` uses it. No artifact is
+      # uploaded, so the kept credential can't leak through one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
           token: ${{ steps.app.outputs.token }}
           fetch-depth: 0
