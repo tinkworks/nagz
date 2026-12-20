@@ -7,6 +7,7 @@
 pub(crate) mod arguments;
 mod empty_lines;
 mod expressions;
+pub(crate) mod flow;
 mod formatting;
 mod idioms;
 mod items;
@@ -66,6 +67,7 @@ pub(crate) fn lint(
 /// Run the lints on `node` itself. `outside` is the macro call whose arguments `node` is in.
 fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
+    flow::check(node, config, outside, sink);
     idioms::check(node, config, outside, sink);
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),

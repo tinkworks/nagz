@@ -43,7 +43,8 @@ template, so a bump is made there and copied out, never here.
 ## Map
 
 - `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments),
-  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
+  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file;
+  `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
   `outline.rs` is what they need of a file, `krate.rs` the crate's modules, `names.rs` what their names mean and what is exported, `cfg.rs` its predicates),
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),

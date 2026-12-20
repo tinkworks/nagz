@@ -1,0 +1,149 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::unused_unit)]
+
+fn returns_unit() -> () { //~ clippy::unused_unit
+    println!("a");
+}
+
+fn spaced()   ->   () { //~ clippy::unused_unit
+    println!("a");
+}
+
+fn on_lines() //~ clippy::unused_unit
+    ->
+    ()
+{
+    println!("a");
+}
+
+fn nested(f: fn() -> ()) -> () { //~ clippy::unused_unit
+    f();
+}
+
+struct S;
+
+impl S {
+    fn method(&self) -> () { //~ clippy::unused_unit
+        println!("a");
+    }
+    const fn constant() -> () {} //~ clippy::unused_unit
+    async fn asynchronous() -> () {}
+    pub(crate) unsafe fn unsafe_method() -> () {} //~ clippy::unused_unit
+}
+
+trait T {
+    fn declared() -> ();
+    fn provided() -> () {} //~ clippy::unused_unit
+}
+
+impl T for S {
+    fn declared() -> () {} //~ clippy::unused_unit
+}
+
+fn in_a_block() {
+    fn inner() -> () {} //~ clippy::unused_unit
+    let c = || -> () {};
+}
+
+fn returns(a: bool) {
+    if a {
+        return (); //~ clippy::unused_unit
+    }
+    return {}; //~ clippy::unused_unit
+}
+
+fn unit_tail(a: bool) {
+    if a {
+        println!("a");
+        () //~ clippy::unused_unit
+    } else {
+        () //~ clippy::unused_unit
+    }
+}
+
+fn unit_tail_of_a_fn() {
+    println!("a");
+    () //~ clippy::unused_unit
+}
+
+fn breaks() {
+    loop {
+        break (); //~ clippy::unused_unit
+    }
+    let x = loop {
+        break {}; //~ clippy::unused_unit
+    };
+    'a: {
+        break 'a (); //~ clippy::unused_unit
+    }
+}
+
+fn bounds<F: Fn() -> ()>(f: F, g: impl FnMut() -> (), h: Box<dyn FnOnce() -> ()>) { //~ clippy::unused_unit
+    let k: &dyn Fn(u8) -> () = &|_| {}; //~ clippy::unused_unit
+}
+
+fn fine(f: impl Fn() -> u8, g: impl Fn()) -> u8 {
+    let c = |x: u8| -> () {};
+    let u = ();
+    let v: () = ();
+    let tuple = ((), ());
+    unit();
+    {
+        () //~ clippy::unused_unit
+    };
+    f()
+}
+
+fn unit() {}
+
+fn statement_unit() {
+    ();
+    {
+        println!("a");
+        ();
+    }
+}
+
+#[allow(clippy::unused_unit)]
+fn allowed() -> () {
+    ()
+}
+
+// From edition 2024 `-> ()` is left for a function that never returns, and not for one that ends in a loop that ends.
+fn gap_break() -> () { //~ clippy::unused_unit
+    loop { break; }
+}
+fn gap_for(v: Vec<u8>) -> () { //~ clippy::unused_unit
+    for _x in v { gap_call(); }
+}
+fn gap_while() -> () { //~ clippy::unused_unit
+    while gap_test() { }
+}
+fn gap_labeled() -> () { //~ clippy::unused_unit
+    'a: loop { loop { break 'a; } }
+}
+fn gap_never() -> () {
+    loop { gap_call(); }
+}
+fn gap_inner_break() -> () {
+    loop { loop { break; } }
+}
+fn gap_call() {}
+fn gap_test() -> bool { true }
+
+// A loop whose condition or iterable calls what never returns is not left alone for it, but one that may is.
+fn gap_exit() -> () {
+    for _ in std::iter::once(std::process::exit(1)) {}
+}
+fn gap_exit_condition() -> () {
+    while std::convert::identity(std::process::exit(1)) {}
+}
+fn gap_die() -> ! { std::process::exit(1) }
+fn gap_local_never() -> () {
+    for _ in std::iter::once(gap_die()) {}
+}
+fn gap_calls() -> () { //~ clippy::unused_unit
+    for _ in std::iter::once(gap_id(1)) {}
+}
+fn gap_id(x: u8) -> u8 { x }

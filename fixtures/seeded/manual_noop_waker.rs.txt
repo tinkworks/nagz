@@ -1,0 +1,90 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::manual_noop_waker)]
+
+use std::sync::Arc;
+use std::task::Wake;
+
+struct A;
+struct B;
+struct C;
+struct D;
+struct E;
+struct F;
+struct G;
+struct H;
+struct I;
+struct J;
+struct L;
+
+impl Wake for A { //~ clippy::manual_noop_waker
+    fn wake(self: Arc<Self>) {}
+}
+
+impl Wake for B { //~ clippy::manual_noop_waker
+    fn wake(self: Arc<Self>) {}
+    fn wake_by_ref(self: &Arc<Self>) {}
+}
+
+impl std::task::Wake for C { //~ clippy::manual_noop_waker
+    fn wake(self: Arc<Self>) {
+        // Nothing to do.
+    }
+}
+
+impl ::std::task::Wake for D { //~ clippy::manual_noop_waker
+    fn wake(self: Arc<Self>) { }
+}
+
+impl Wake for E { //~ clippy::manual_noop_waker
+    fn wake(self: Arc<Self>) {
+        ;
+    }
+}
+
+impl std::task::Wake for F { //~ clippy::manual_noop_waker
+    fn wake(self: Arc<Self>) {}
+    fn wake_by_ref(self: &Arc<Self>) {}
+}
+
+// Something in a method, or in the second of two.
+impl Wake for G {
+    fn wake(self: Arc<Self>) {
+        println!("woken");
+    }
+}
+
+impl Wake for H {
+    fn wake(self: Arc<Self>) {}
+    fn wake_by_ref(self: &Arc<Self>) {
+        println!("woken");
+    }
+}
+
+impl Wake for I {
+    fn wake(self: Arc<Self>) {
+        ()
+    }
+}
+
+// Another trait of the name.
+mod other {
+    pub trait Wake {
+        fn wake(self);
+    }
+
+    struct K;
+
+    impl Wake for K {
+        fn wake(self) {}
+    }
+}
+
+impl other::Wake for J {
+    fn wake(self) {}
+}
+
+#[allow(clippy::manual_noop_waker)]
+impl Wake for L {
+    fn wake(self: Arc<Self>) {}
+}

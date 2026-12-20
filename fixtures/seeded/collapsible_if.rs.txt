@@ -1,0 +1,174 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). The marks of a span on several
+// lines are on its last, so that no comment is inside the code that the lint reads.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::collapsible_if)]
+
+fn z() {}
+
+fn collapsible(x: bool, y: bool, o: Option<u8>, p: Option<u8>) {
+    if x {
+        if y {
+            z();
+        }
+    } //~^^^^ clippy::collapsible_if
+    if x {
+        if y {
+            z();
+        } // after the inner `if`
+    } //~^^^^ clippy::collapsible_if
+    if x {
+        if y { z(); };
+    } //~^^ clippy::collapsible_if
+    if x {
+        (if y { z(); })
+    } //~^^ clippy::collapsible_if
+    if x {
+        ;
+    }
+    if x { if y { z(); } } //~ clippy::collapsible_if
+    if x { if y { if o.is_some() { z(); } } } //~ clippy::collapsible_if
+    if x && y {
+        if x || y {
+            z();
+        }
+    } //~^^^^ clippy::collapsible_if
+    if x {
+        if y {
+            z();
+            // after a statement in the inner `if`
+        }
+    } //~^^^^^ clippy::collapsible_if
+    if let Some(q) = o {
+        if y { z(); }
+    } //~^^ clippy::collapsible_if
+    if x {
+        if let Some(q) = o { z(); }
+    } //~^^ clippy::collapsible_if
+    if let Some(q) = o {
+        if let Some(r) = p { z(); }
+    } //~^^ clippy::collapsible_if
+    if x {
+        if y {
+            z();
+        }
+    } else if y {
+        if x {
+            z();
+        }
+    } else {
+        if y { z(); }
+    }
+    if x {
+        if y {
+            z();
+        }
+        #[cfg(any())]
+        z();
+    }
+    if x {
+        if y {
+            z();
+        };
+    } //~^^^^ clippy::collapsible_if
+}
+
+fn else_ifs(x: bool, y: bool) {
+    if x {
+        z();
+    } else if y {
+        if x {
+            z();
+        }
+    } //~^^^^ clippy::collapsible_if
+    if x {
+        if y {
+            z();
+        }
+    } else if y {
+        z();
+    }
+}
+
+fn not_collapsible(x: bool, y: bool) {
+    // A comment, or a statement, or an attribute, or an `else`, between or after.
+    if x {
+        // between
+        if y {
+            z();
+        }
+    }
+    if x {
+        /* between */ if y {
+            z();
+        }
+    }
+    if x {
+        let a = 1;
+        if y { z(); }
+    }
+    if x {
+        if y { z(); }
+        z();
+    }
+    if x {
+        if y { z(); } else { z(); }
+    }
+    if x {
+        z();
+    } else {
+        z();
+    }
+    if x {
+        #[allow(clippy::collapsible_if)]
+        if y { z(); }
+    }
+    if x {
+        #[allow(unused)]
+        if y { z(); }
+    }
+    if x {
+        #[cfg(all())]
+        if y { z(); }
+    }
+    if x {
+        if y { z(); }
+        #[cfg(all())]
+        z();
+    }
+    if x {
+        match y { _ => z() }
+    }
+    if x {
+        while y { z(); }
+    }
+    if x {
+        {
+            if y { z(); }
+        }
+    }
+    if x {
+        loop { break; }
+    }
+    if x { return; }
+    // An `if` with an `else` is another lint's.
+    if x {
+        z();
+    } else {
+        if y { z(); }
+    }
+}
+
+#[allow(clippy::collapsible_if)]
+fn allowed(x: bool, y: bool) {
+    if x {
+        if y { z(); }
+    }
+}
+
+// A doc comment before the inner `if` is its attribute.
+fn gap_doc(x: bool, y: bool) {
+    if x {
+        /// doc
+        if y { println!("x"); }
+    }
+}
