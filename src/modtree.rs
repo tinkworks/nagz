@@ -2,12 +2,12 @@
 //!
 //! A file doesn't see the attributes of the file that declares it. rustc does: an
 //! `#![allow(..)]` in `a.rs` covers `a/b.rs` after `mod b;`, and `#[cfg(test)] mod b;` makes all
-//! of `b` test code. So each package's targets are walked from their roots (`src/lib.rs`,
-//! `src/main.rs`, `src/bin/*`, `tests/*`, `benches/*`, `examples/*`, `build.rs`), following
+//! of `b` test code. So each package's targets are walked from their roots ([`crate::targets`]), following
 //! `mod x;` to `x.rs`, `x/mod.rs` or a `#[path]`, and each file reached gets the attributes above
 //! it. Only attributes that change an answer are kept: the lint levels, `cfg_attr` and `cfg(test)`.
 
 use crate::files::Files;
+use crate::targets::targets;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, Edition, SourceFile};
 use serde::{Deserialize, Serialize};
@@ -78,30 +78,6 @@ fn path_attr(module: &ast::Module) -> Option<String> {
         let value = text.strip_prefix("path=")?;
         Some(value.trim_matches('"').to_string())
     })
-}
-
-/// The roots of a package's targets, and whether each is test code: `src/lib.rs`, `src/main.rs`,
-/// `build.rs`, and each `.rs` (or `<dir>/main.rs`) directly in `src/bin`, `tests`, `benches` and
-/// `examples`.
-pub(crate) fn target_roots(package: &Path, files: &dyn Files) -> Vec<(PathBuf, bool)> {
-    let mut roots: Vec<(PathBuf, bool)> =
-        ["src/lib.rs", "src/main.rs", "build.rs"].iter().map(|f| (package.join(f), false)).filter(|(p, _)| files.has(p)).collect();
-    for (dir, test) in [("src/bin", false), ("tests", true), ("benches", false), ("examples", false)] {
-        let dir = package.join(dir);
-        for path in files.paths() {
-            let Ok(rest) = path.strip_prefix(&dir) else { continue };
-            let parts: Vec<_> = rest.components().collect();
-            let root = match parts.as_slice() {
-                [file] => file.as_os_str().to_string_lossy().ends_with(".rs"),
-                [_, main] => main.as_os_str() == "main.rs",
-                _ => false,
-            };
-            if root {
-                roots.push((path.clone(), test));
-            }
-        }
-    }
-    roots
 }
 
 /// `a/b/../c` as `a/c`: a `#[path]` may climb, and a tree's paths don't.
@@ -186,9 +162,9 @@ impl ModTree {
     pub fn walk<'a>(packages: impl IntoIterator<Item = &'a Path>, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> ModTree {
         let mut tree = ModTree::default();
         for package in packages {
-            for (root, test) in target_roots(package, files) {
-                let start = Inherited { attrs: Vec::new(), test };
-                tree.file(&root, true, &start, summaries, files, 0);
+            for target in targets(package, files) {
+                let start = Inherited { attrs: Vec::new(), test: target.test };
+                tree.file(&target.root, true, &start, summaries, files, 0);
             }
         }
         tree

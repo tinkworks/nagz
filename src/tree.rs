@@ -2,7 +2,7 @@
 
 use crate::files::{Dir, Files};
 use crate::modtree::{Inherited, ModTree, Summary, summarize};
-use crate::outline::{Outline, may_have_path, may_need_safety_docs, outline_of};
+use crate::outline::{Outline, outline_of};
 use crate::source::lint_syntax;
 use crate::{Cache, Config, Finding, crate_lints};
 use ra_ap_syntax::{Edition, SourceFile};
@@ -127,7 +127,7 @@ struct Answer {
     key: String,
     found: Vec<Finding>,
     hit: bool,
-    /// Its outline, when the lints of its crate will ask for it: made here, where the file is parsed.
+    /// Its outline, which the lints of its crate may ask for: made here, where the file is parsed.
     outline: Option<Outline>,
 }
 
@@ -238,10 +238,11 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         }
         Some(lint_one(r.as_ref(), &configs[*at], above, known))
     });
+    let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(&read) {
         let outline = answer.as_mut().and_then(Option::as_mut).and_then(|a| a.outline.take());
         if let (Some(outline), Some((_, key, _, _))) = (outline, r) {
-            cache.insert_outline(key.clone(), outline);
+            outlines.insert(key.as_str(), outline);
         }
     }
     let package_levels: Vec<crate_lints::Package<'_>> =
@@ -257,7 +258,7 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
     let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
     let mut crate_wide: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
-    for (path, f) in crate_lints::lint_packages(&package_levels, &sources, source, cache, threads) {
+    for (path, f) in crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads) {
         crate_wide.entry(shown(&path)).or_default().push(f);
     }
     let mut report = Report::default();
@@ -300,7 +301,7 @@ fn lint_one(r: Option<&Read>, config: &Config, above: &Inherited, known: &Cache)
     }
     let text = std::str::from_utf8(bytes).ok()?;
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
-    let wanted = (may_need_safety_docs(text) || may_have_path(text)) && known.outline(bytes_key).is_none();
-    let outline = wanted.then(|| outline_of(text, &file));
+    // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
+    let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
     Some(Answer { key, found: lint_syntax(text, &file, config, above), hit: false, outline })
 }

@@ -99,14 +99,14 @@ Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lin
 
 ### Last fixtures run
 
-Run on 2026-12-19, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command above:
+Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command above:
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::byte_char_slices` | 15 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 3 | 0 | 0 | parity |
-| `clippy::duplicate_mod` | 5 | 0 | 0 | parity |
-| `clippy::missing_safety_doc` | 28 | 0 | 0 | parity |
+| `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
+| `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
 | `clippy::needless_return` | 7 | 0 | 0 | parity |
@@ -116,7 +116,7 @@ Run on 2026-12-19, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 12 | 0 | 0 | parity |
 | `unsafe_code` | 4 | 0 | 0 | parity |
-| **all** | **102** | **0** | **0** | |
+| **all** | **109** | **0** | **0** | |
 
 ### Last simee run
 
@@ -148,9 +148,11 @@ The 35 are code under a `cfg` that is off on a Mac (`target_os = "linux"` and th
 `nagz <simee at the pin> [--cache FILE]` on the same VM, 1632 files, 4 threads, three runs each: 0.84 to 0.89 s with
 no cache, 0.13 to 0.15 s with every file in the cache.
 
-The lints that read a whole crate, `missing_safety_doc` and `duplicate_mod`, have no finding on simee, and cost about
-a tenth. The same command with `--threads 4` on 2026-12-19, Apple M3 Max, under other load, four runs each: 0.75 to
-0.77 s with no cache and 0.13 s cached, where the version without them takes 0.68 to 0.69 s and 0.11 to 0.12 s.
+The lints that read a whole crate, `missing_safety_doc` and `duplicate_mod`, have no finding on simee, and cost less
+than the runs differ by. The same command with `--threads 4` on 2026-12-20, Apple M3 Max, under other load, three runs
+each: 0.74 to 0.84 s with no cache and 0.12 to 0.15 s cached, where the version without them (cfb8672) takes 0.76 to
+0.79 s and 0.18 to 0.19 s. They cost more on a crate of many small modules: `nagz web-sys-0.3.107 --threads 4` (1,727
+files, from crates.io) takes 0.16 s with no cache, and 0.11 to 0.12 s without them.
 
 ## License
 

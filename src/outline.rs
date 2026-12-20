@@ -4,7 +4,7 @@
 use crate::cfg;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
-use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility};
+use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,16 @@ pub(crate) struct Undocumented {
     pub docs: Docs,
 }
 
+/// Who can name an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) enum Vis {
+    /// Its module and those in it.
+    Private,
+    /// `pub(crate)`, `pub(super)` and `pub(in ..)`: some of the crate, taken for all of it.
+    Crate,
+    Public,
+}
+
 /// One item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Item {
@@ -56,12 +66,12 @@ pub(crate) enum Item {
     /// A function: only a value's name, and its safety docs.
     Fn {
         name: String,
-        public: bool,
+        vis: Vis,
         undocumented: Option<Undocumented>,
     },
     Trait {
         name: String,
-        public: bool,
+        vis: Vis,
         attrs: Attrs,
         undocumented: Option<Undocumented>,
         methods: Vec<Undocumented>,
@@ -75,13 +85,14 @@ pub(crate) enum Item {
     /// A type, and the path it is another name for.
     Type {
         name: String,
-        public: bool,
+        vis: Vis,
         alias: Vec<String>,
     },
-    /// A constant or a static.
+    /// A constant, a static, a foreign function or the constructor of a tuple or unit struct: a name that hides
+    /// a glob's.
     Value {
         name: String,
-        public: bool,
+        vis: Vis,
     },
     /// A block with items, such as a function's body: a scope nothing outside it can name.
     Block {
@@ -94,7 +105,7 @@ pub(crate) enum Item {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Mod {
     pub name: String,
-    pub public: bool,
+    pub vis: Vis,
     pub attrs: Attrs,
     /// Where the item starts, its attributes and docs included.
     pub start: At,
@@ -104,12 +115,12 @@ pub(crate) struct Mod {
     pub items: Option<Vec<Item>>,
 }
 
-/// One name a `use` brings in: `use a::{b as c, d::*}` is two.
+/// One name a `use` brings in: `use a::{b as c, d::*}` is two. `extern crate a as b;` is `use ::a as b;`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Use {
-    pub public: bool,
+    pub vis: Vis,
     pub path: Vec<String>,
-    /// The name it has here; `None` for a glob.
+    /// The name it has here; `None` for a glob, empty for `_`.
     pub name: Option<String>,
 }
 
@@ -212,11 +223,19 @@ pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
     out
 }
 
+/// The attributes that [`Attrs`] keeps something of.
+const HANDED_DOWN: &[&str] = &["allow", "cfg", "deny", "doc", "expect", "forbid", "test", "warn"];
+
 /// What `metas` hand down; `None` when a `cfg` among them is off in every clippy run.
 fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
     let mut out = Attrs::default();
     for meta in metas {
         let Meta::Attr(when, meta) = meta else { continue };
+        // Most attributes are none of these, and their texts cost the most here.
+        let named = meta.syntax().first_token().is_some_and(|t| HANDED_DOWN.contains(&t.text()));
+        if !named || matches!(meta, ast::Meta::KeyValueMeta(_)) {
+            continue;
+        }
         let text = squeeze(meta.syntax());
         if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
             let predicate = match when {
@@ -246,8 +265,22 @@ fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
     Some(out)
 }
 
-fn public(item: &impl HasVisibility) -> bool {
-    item.visibility().is_some_and(|v| v.pub_token().is_some() && v.visibility_inner().is_none())
+fn vis(item: &impl HasVisibility) -> Vis {
+    match item.visibility().map(|v| v.kind()) {
+        Some(VisibilityKind::Pub) => Vis::Public,
+        None | Some(VisibilityKind::PubSelf) => Vis::Private,
+        Some(_) => Vis::Crate,
+    }
+}
+
+/// The constructor of a struct that has one, with who can name it: those who can name all its fields.
+fn constructor(s: &ast::Struct) -> Option<Item> {
+    let fields = match s.field_list() {
+        Some(ast::FieldList::RecordFieldList(_)) => return None,
+        Some(ast::FieldList::TupleFieldList(l)) => l.fields().map(|f| vis(&f)).min(),
+        None => None,
+    };
+    Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)) })
 }
 
 fn name(item: &impl HasName) -> String {
@@ -287,7 +320,7 @@ fn type_path(ty: Option<ast::Type>) -> Vec<String> {
     path.as_ref().and_then(segments).unwrap_or_default()
 }
 
-fn uses(tree: &ast::UseTree, above: &[String], public: bool, out: &mut Vec<Item>) {
+fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, out: &mut Vec<Item>) {
     let mut path = above.to_vec();
     if let Some(p) = tree.path() {
         let Some(more) = segments(&p) else { return };
@@ -295,12 +328,12 @@ fn uses(tree: &ast::UseTree, above: &[String], public: bool, out: &mut Vec<Item>
     }
     if let Some(list) = tree.use_tree_list() {
         for tree in list.use_trees() {
-            uses(&tree, &path, public, out);
+            uses(&tree, &path, vis, out);
         }
         return;
     }
     if tree.star_token().is_some() {
-        out.push(Item::Use(Use { public, path, name: None }));
+        out.push(Item::Use(Use { vis, path, name: None }));
         return;
     }
     // `a::{self}` is `a`.
@@ -311,13 +344,13 @@ fn uses(tree: &ast::UseTree, above: &[String], public: bool, out: &mut Vec<Item>
         Some(r) => name(&r),
         None => path.last().cloned().unwrap_or_default(),
     };
-    out.push(Item::Use(Use { public, path, name: Some(name) }));
+    out.push(Item::Use(Use { vis, path, name: Some(name) }));
 }
 
 struct Reader<'a> {
     text: &'a str,
     lines: LineIndex,
-    /// Whether to look for items in blocks.
+    /// Whether to look at methods and for items in blocks: something in the file may need safety docs.
     bodies: bool,
 }
 
@@ -337,12 +370,13 @@ impl Reader<'_> {
     fn function(&self, f: &ast::Fn, attrs: &Attrs) -> Option<Undocumented> {
         let features =
             || metas(f.syntax()).iter().any(|m| matches!(m, Meta::Attr(None, m) if squeeze(m.syntax()).starts_with("target_feature(")));
-        (f.unsafe_token().is_some() || features()).then(|| self.undocumented(f.syntax(), attrs, public(f)))?
+        (f.unsafe_token().is_some() || features()).then(|| self.undocumented(f.syntax(), attrs, vis(f) == Vis::Public))?
     }
 
     /// The methods of a trait or an `impl`, and the blocks in them.
     fn methods(&self, list: Option<ast::AssocItemList>, out: &mut Vec<Item>) -> Vec<Undocumented> {
         let mut methods = Vec::new();
+        let list = list.filter(|_| self.bodies);
         for item in list.into_iter().flat_map(|l| l.assoc_items()) {
             let Some(attrs) = attrs_of(metas(item.syntax())) else { continue };
             if let ast::AssocItem::Fn(f) = &item {
@@ -399,22 +433,22 @@ impl Reader<'_> {
                 let comment = |k| matches!(k, SyntaxKind::COMMENT | SyntaxKind::WHITESPACE);
                 let first = node.children_with_tokens().find(|c| !comment(c.kind()));
                 let start = self.at(first.map_or(node.text_range().start(), |c| c.text_range().start()));
-                out.push(Item::Mod(Mod { name: name(m), public: public(m), attrs, start, paths, items }));
+                out.push(Item::Mod(Mod { name: name(m), vis: vis(m), attrs, start, paths, items }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
-                    uses(&tree, &[], public(u), out);
+                    uses(&tree, &[], vis(u), out);
                 }
             }
             ast::Item::Fn(f) => {
-                out.push(Item::Fn { name: name(f), public: public(f), undocumented: self.function(f, &attrs) });
+                out.push(Item::Fn { name: name(f), vis: vis(f), undocumented: self.function(f, &attrs) });
                 self.block(node, &attrs, out);
             }
             ast::Item::Trait(t) => {
-                let undocumented = t.unsafe_token().and_then(|_| self.undocumented(node, &attrs, public(t)));
+                let undocumented = t.unsafe_token().and_then(|_| self.undocumented(node, &attrs, vis(t) == Vis::Public));
                 let mut blocks = Vec::new();
                 let methods = self.methods(t.assoc_item_list(), &mut blocks);
-                out.push(Item::Trait { name: name(t), public: public(t), attrs: attrs.clone(), undocumented, methods });
+                out.push(Item::Trait { name: name(t), vis: vis(t), attrs: attrs.clone(), undocumented, methods });
                 if !blocks.is_empty() {
                     out.push(Item::Block { attrs, items: blocks });
                 }
@@ -430,16 +464,37 @@ impl Reader<'_> {
                     out.push(Item::Block { attrs, items: blocks });
                 }
             }
-            ast::Item::Struct(s) => out.push(Item::Type { name: name(s), public: public(s), alias: Vec::new() }),
-            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), public: public(e), alias: Vec::new() }),
-            ast::Item::Union(u) => out.push(Item::Type { name: name(u), public: public(u), alias: Vec::new() }),
-            ast::Item::TypeAlias(t) => out.push(Item::Type { name: name(t), public: public(t), alias: type_path(t.ty()) }),
+            ast::Item::Struct(s) => {
+                out.push(Item::Type { name: name(s), vis: vis(s), alias: Vec::new() });
+                out.extend(constructor(s));
+            }
+            ast::Item::ExternCrate(c) => {
+                let Some(of) = c.name_ref().map(|n| bare(n.text())) else { return };
+                let name = c.rename().map_or_else(|| of.clone(), |r| name(&r));
+                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name) }));
+            }
+            ast::Item::ExternBlock(b) => {
+                for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
+                    if attrs_of(metas(item.syntax())).is_none() {
+                        continue;
+                    }
+                    match &item {
+                        ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f) }),
+                        ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s) }),
+                        ast::ExternItem::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), alias: Vec::new() }),
+                        ast::ExternItem::MacroCall(_) => {}
+                    }
+                }
+            }
+            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), vis: vis(e), alias: Vec::new() }),
+            ast::Item::Union(u) => out.push(Item::Type { name: name(u), vis: vis(u), alias: Vec::new() }),
+            ast::Item::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), alias: type_path(t.ty()) }),
             ast::Item::Const(c) => {
-                out.push(Item::Value { name: name(c), public: public(c) });
+                out.push(Item::Value { name: name(c), vis: vis(c) });
                 self.block(node, &attrs, out);
             }
             ast::Item::Static(s) => {
-                out.push(Item::Value { name: name(s), public: public(s) });
+                out.push(Item::Value { name: name(s), vis: vis(s) });
                 self.block(node, &attrs, out);
             }
             _ => {}
@@ -465,7 +520,7 @@ mod tests {
         let items = outline("pub use a::{self, b as c, d::{e, f::*}};\nuse ::g;\n").items;
         let got: Vec<_> = items
             .iter()
-            .filter_map(|i| if let Item::Use(u) = i { Some((u.public, u.path.join("::"), u.name.as_deref())) } else { None })
+            .filter_map(|i| if let Item::Use(u) = i { Some((u.vis == Vis::Public, u.path.join("::"), u.name.as_deref())) } else { None })
             .collect();
         let want = [
             (true, "a", Some("a")),
@@ -484,7 +539,7 @@ mod tests {
         let Some(Item::Mod(m)) = items.last() else { panic!("{items:?}") };
         assert_eq!(m.start, At { line: 2, column: 1 });
         assert_eq!(m.paths, [(Some("windows".to_string()), "win.rs".to_string()), (None, "a b.rs".to_string())]);
-        assert!(m.public && m.items.is_none());
+        assert!(m.vis == Vis::Public && m.items.is_none());
     }
 
     #[test]

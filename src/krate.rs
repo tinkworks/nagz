@@ -1,30 +1,36 @@
-//! A crate as its [`Outline`]s give it: the files its `mod`s load, its modules and the names in them, and what it
-//! exports. The syntax's answer to rustc's `EffectiveVisibilities::is_exported`.
+//! A crate as its [`Outline`]s give it: the files its `mod`s load and its modules. [`crate::names`] is what the names
+//! in them mean.
 //!
 //! [`crate::modtree`] keeps what a file inherits, once per file; here a file is a module each time one loads it.
 
 use crate::files::Files;
 use crate::modtree::normalize;
 use crate::outline::{At, Attrs, Item, Mod, Outline};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// A module, or a block with items in it.
 pub(crate) struct Module<'a> {
     pub(crate) file: &'a Path,
+    /// Empty for the root and for a block.
+    pub(crate) name: &'a str,
     pub(crate) items: &'a [Item],
     /// Its own attributes and those of everything around it, outermost first.
     pub(crate) attrs: Attrs,
-    parent: Option<usize>,
+    pub(crate) parent: Option<usize>,
+    /// The modules in it, at any depth, are those from the next one up to this.
+    pub(crate) end: usize,
     /// A block: a name that isn't in it is looked for in what is around it.
-    block: bool,
+    pub(crate) block: bool,
     /// The module each `mod` item is, by the item's index; several when a `cfg_attr` picks the file.
-    children: HashMap<usize, Vec<usize>>,
+    pub(crate) children: HashMap<usize, Vec<usize>>,
 }
 
 /// A file loaded as a module.
 pub(crate) struct Load {
     pub(crate) file: PathBuf,
+    /// The module it is.
+    pub(crate) module: usize,
     /// The file with the `mod`, and where it starts.
     pub(crate) from: PathBuf,
     pub(crate) at: At,
@@ -39,19 +45,9 @@ pub(crate) struct Crate<'a> {
     pub(crate) loads: Vec<Load>,
     /// Files it loads that weren't in the outlines: it is whole when there are none.
     pub(crate) missing: BTreeSet<PathBuf>,
+    /// Edition 2015, where the path of a `use` starts at the root.
+    pub(crate) edition_2015: bool,
 }
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Space {
-    Type,
-    Value,
-}
-
-/// An item, by its module and its place in it.
-pub(crate) type Place = (usize, usize);
-
-/// The lookups under way: an import that leads back to itself has no answer there.
-type Seen = HashSet<(usize, String, Space, bool)>;
 
 /// Where a module's `mod x;`s are looked for: `dir`, or `dir/<stem>` without a `#[path]`.
 #[derive(Clone)]
@@ -79,206 +75,39 @@ impl<'a> Crate<'a> {
         };
         let dir = Dir { dir: root.parent().unwrap_or(Path::new("")).to_path_buf(), stem: None };
         let mut walk = Walk { outlines, files, out, active: vec![root] };
-        walk.module(root, &outline.items, above.then(&outline.attrs), None, false, &dir);
+        walk.module(Place { file: root, name: "", parent: None, block: false }, &outline.items, above.then(&outline.attrs), &dir);
         walk.out
     }
 
-    /// The nearest module at or around `m` that isn't a block.
-    fn module_of(&self, mut m: usize) -> usize {
-        while self.modules[m].block {
-            let Some(parent) = self.modules[m].parent else { break };
-            m = parent;
+    /// Whether the modules `a` and `b` are never in one build: they are, or are in, two `mod`s of one name in one
+    /// module, which rustc refuses unless a `cfg` takes one of them out.
+    pub(crate) fn alternatives(&self, a: usize, b: usize) -> bool {
+        if self.holds(a, b) || self.holds(b, a) {
+            return false;
         }
-        m
-    }
-
-    /// The items called `name` in the module `m`, through its imports. With `exported`, only what a `pub` gives
-    /// those outside it.
-    fn lookup(&self, m: usize, name: &str, space: Space, exported: bool, seen: &mut Seen) -> Vec<Place> {
-        if !seen.insert((m, name.to_string(), space, exported)) {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let mut named = false;
-        for (i, item) in self.modules[m].items.iter().enumerate() {
-            let (found, public) = match item {
-                Item::Use(u) if u.name.as_deref() == Some(name) => {
-                    let found = self.resolve(m, &u.path, space, seen);
-                    (if u.public { self.only_public(found) } else { found }, u.public)
-                }
-                Item::Mod(x) if x.name == name && space == Space::Type => (vec![(m, i)], x.public),
-                Item::Trait { name: n, public, .. } | Item::Type { name: n, public, .. } if n == name && space == Space::Type => {
-                    (vec![(m, i)], *public)
-                }
-                Item::Fn { name: n, public, .. } | Item::Value { name: n, public } if n == name && space == Space::Value => {
-                    (vec![(m, i)], *public)
-                }
-                _ => continue,
-            };
-            named |= !found.is_empty();
-            if public || !exported {
-                out.extend(found);
+        // Up from each to the one that is directly in the innermost module that holds both.
+        let top = |mut m: usize, other: usize| {
+            while let Some(parent) = self.modules[m].parent.filter(|&p| !self.holds(p, other)) {
+                m = parent;
             }
-        }
-        // A name that a module has itself hides a glob's.
-        if !named {
-            for u in self.globs(m, exported) {
-                for target in self.modules_at(m, u, seen) {
-                    let found = self.lookup(target, name, space, exported, seen);
-                    out.extend(found);
-                }
-            }
-        }
-        seen.remove(&(m, name.to_string(), space, exported));
-        out
-    }
-
-    /// The paths of the globs in `m`, or of its `pub` ones.
-    fn globs(&self, m: usize, public: bool) -> impl Iterator<Item = &'a [String]> {
-        self.modules[m].items.iter().filter_map(move |i| match i {
-            Item::Use(u) if u.name.is_none() && (u.public || !public) => Some(u.path.as_slice()),
-            _ => None,
-        })
-    }
-
-    fn only_public(&self, mut places: Vec<Place>) -> Vec<Place> {
-        places.retain(|&(m, i)| match &self.modules[m].items[i] {
-            Item::Mod(Mod { public, .. })
-            | Item::Fn { public, .. }
-            | Item::Trait { public, .. }
-            | Item::Type { public, .. }
-            | Item::Value { public, .. } => *public,
-            _ => false,
-        });
-        places
-    }
-
-    /// The modules `path` names from `m`.
-    fn modules_at(&self, m: usize, path: &[String], seen: &mut Seen) -> Vec<usize> {
-        match path {
-            // `use crate::*`, `use super::*`: no item, so not one `resolve` finds.
-            [.., last] if matches!(last.as_str(), "crate" | "self" | "super") => {
-                self.start(m, path).map(|(at, _)| at).into_iter().collect()
-            }
-            _ => self.children(&self.resolve(m, path, Space::Type, seen)),
-        }
-    }
-
-    fn children(&self, places: &[Place]) -> Vec<usize> {
-        places.iter().flat_map(|&(m, i)| self.modules[m].children.get(&i).into_iter().flatten().copied()).collect()
-    }
-
-    /// Where a path that starts with `crate`, `self` or `super` goes on from, and how many names that took.
-    fn start(&self, m: usize, path: &[String]) -> Option<(usize, usize)> {
-        let mut at = match path.first()?.as_str() {
-            "crate" => 0,
-            "self" | "super" => self.module_of(m),
-            _ => return None,
+            self.modules[m].name
         };
-        let mut used = usize::from(path[0] != "super");
-        while path.get(used).is_some_and(|s| s == "super") {
-            at = self.module_of(self.modules[at].parent?);
-            used += 1;
-        }
-        Some((at, used))
+        let name = top(a, b);
+        !name.is_empty() && name == top(b, a)
     }
 
-    /// The items `path` names from `m`; none for another crate's.
-    fn resolve(&self, m: usize, path: &[String], space: Space, seen: &mut Seen) -> Vec<Place> {
-        let space_of = |i: usize| if i + 1 == path.len() { space } else { Space::Type };
-        let (mut found, mut next) = if let Some((at, used)) = self.start(m, path) {
-            let Some(name) = path.get(used) else { return Vec::new() };
-            (self.lookup(at, name, space_of(used), false, seen), used + 1)
-        } else {
-            let Some(name) = path.first().filter(|n| !n.is_empty()) else { return Vec::new() };
-            let mut at = m;
-            loop {
-                let found = self.lookup(at, name, space_of(0), false, seen);
-                match self.modules[at].parent {
-                    Some(parent) if found.is_empty() && self.modules[at].block => at = parent,
-                    _ => break (found, 1),
-                }
-            }
-        };
-        while next < path.len() {
-            found = self.children(&found).into_iter().flat_map(|at| self.lookup(at, &path[next], space_of(next), false, seen)).collect();
-            next += 1;
-        }
-        found
+    /// Whether the module `inner` is `outer` or in it.
+    pub(crate) fn holds(&self, outer: usize, inner: usize) -> bool {
+        outer <= inner && inner < self.modules[outer].end
     }
+}
 
-    /// The types and traits `path` names from `m`, through type aliases.
-    pub(crate) fn types(&self, m: usize, path: &[String]) -> Vec<Place> {
-        let mut out = Vec::new();
-        let mut todo = vec![(m, path)];
-        let mut done = HashSet::new();
-        while let Some((m, path)) = todo.pop() {
-            for place in self.resolve(m, path, Space::Type, &mut Seen::new()) {
-                if !done.insert(place) {
-                    continue;
-                }
-                match &self.modules[place.0].items[place.1] {
-                    Item::Type { alias, .. } if !alias.is_empty() => todo.push((place.0, alias)),
-                    _ => out.push(place),
-                }
-            }
-        }
-        out
-    }
-
-    /// Every name a glob of `m` can give, in both spaces.
-    fn names(&self, m: usize, seen: &mut HashSet<usize>, out: &mut BTreeSet<&'a str>) {
-        if !seen.insert(m) {
-            return;
-        }
-        for item in self.modules[m].items {
-            match item {
-                Item::Mod(Mod { name, public: true, .. })
-                | Item::Fn { name, public: true, .. }
-                | Item::Trait { name, public: true, .. }
-                | Item::Type { name, public: true, .. }
-                | Item::Value { name, public: true } => {
-                    out.insert(name);
-                }
-                Item::Use(u) if u.public => match &u.name {
-                    Some(name) => {
-                        out.insert(name);
-                    }
-                    None => {
-                        for target in self.modules_at(m, &u.path, &mut Seen::new()) {
-                            self.names(target, seen, out);
-                        }
-                    }
-                },
-                _ => {}
-            }
-        }
-    }
-
-    /// The items that other crates can name: `pub` ones in modules that they can name, and what those modules
-    /// `pub use`.
-    pub(crate) fn exports(&self) -> HashSet<Place> {
-        let mut out = HashSet::new();
-        let mut done = HashSet::new();
-        let mut todo = vec![0];
-        while let Some(m) = todo.pop() {
-            if m >= self.modules.len() || !done.insert(m) {
-                continue;
-            }
-            let mut names = BTreeSet::new();
-            self.names(m, &mut HashSet::new(), &mut names);
-            for name in names {
-                for space in [Space::Type, Space::Value] {
-                    for place in self.lookup(m, name, space, true, &mut Seen::new()) {
-                        if out.insert(place) {
-                            todo.extend(self.children(&[place]));
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
+/// Where a module is: its file, its name and what it is in.
+struct Place<'a> {
+    file: &'a Path,
+    name: &'a str,
+    parent: Option<usize>,
+    block: bool,
 }
 
 struct Walk<'a, 'f> {
@@ -290,13 +119,14 @@ struct Walk<'a, 'f> {
 }
 
 impl<'a> Walk<'a, '_> {
-    fn module(&mut self, file: &'a Path, items: &'a [Item], attrs: Attrs, parent: Option<usize>, block: bool, dir: &Dir) -> usize {
+    fn module(&mut self, place: Place<'a>, items: &'a [Item], attrs: Attrs, dir: &Dir) -> usize {
+        let Place { file, name, parent, block } = place;
         let me = self.out.modules.len();
-        self.out.modules.push(Module { file, items, attrs: attrs.clone(), parent, block, children: HashMap::new() });
+        self.out.modules.push(Module { file, name, items, attrs: attrs.clone(), parent, end: 0, block, children: HashMap::new() });
         for (i, item) in items.iter().enumerate() {
             match item {
                 Item::Block { attrs: own, items } => {
-                    self.module(file, items, attrs.then(own), Some(me), true, dir);
+                    self.module(Place { file, name: "", parent: Some(me), block: true }, items, attrs.then(own), dir);
                 }
                 Item::Mod(m) => {
                     let children = self.child(file, m, &attrs.then(&m.attrs), me, dir);
@@ -305,6 +135,7 @@ impl<'a> Walk<'a, '_> {
                 _ => {}
             }
         }
+        self.out.modules[me].end = self.out.modules.len();
         me
     }
 
@@ -323,7 +154,7 @@ impl<'a> Walk<'a, '_> {
                     Some(path) => Dir { dir: normalize(&dir.dir.join(path)), stem: None },
                     None => Dir { dir: dir.children().join(&m.name), stem: None },
                 };
-                children.push(self.module(file, items, attrs, Some(parent), false, &dir));
+                children.push(self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, items, attrs, &dir));
             } else if let Some((found, inside)) = self.find(&m.name, path, dir) {
                 children.extend(self.load(file, m, &found, attrs, parent, &inside));
             }
@@ -353,7 +184,7 @@ impl<'a> Walk<'a, '_> {
         self.files.has(&nested).then_some((nested, inside))
     }
 
-    fn load(&mut self, from: &'a Path, m: &Mod, file: &Path, attrs: Attrs, parent: usize, dir: &Dir) -> Option<usize> {
+    fn load(&mut self, from: &'a Path, m: &'a Mod, file: &Path, attrs: Attrs, parent: usize, dir: &Dir) -> Option<usize> {
         let Some((file, outline)) = self.outlines.get_key_value(file) else {
             self.out.missing.insert(file.to_path_buf());
             return None;
@@ -362,9 +193,10 @@ impl<'a> Walk<'a, '_> {
             return None;
         }
         let attrs = attrs.then(&outline.attrs);
-        self.out.loads.push(Load { file: file.clone(), from: from.to_path_buf(), at: m.start, attrs: attrs.clone() });
+        let module = self.out.modules.len();
+        self.out.loads.push(Load { file: file.clone(), module, from: from.to_path_buf(), at: m.start, attrs: attrs.clone() });
         self.active.push(file);
-        let child = self.module(file, &outline.items, attrs, Some(parent), false, dir);
+        let child = self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, &outline.items, attrs, dir);
         self.active.pop();
         Some(child)
     }

@@ -34,6 +34,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut V
             }
             // Loads that no build has together, such as one per platform, are no duplicates.
             let again: Vec<usize> = (i + 1..loads.len())
+                .filter(|&j| !krate.alternatives(first.module, loads[j].module))
                 .filter(|&j| cfg::together(first.attrs.cfg.iter().chain(&loads[j].attrs.cfg).map(String::as_str)))
                 .collect();
             if again.is_empty() {
@@ -88,6 +89,29 @@ mod tests {
         assert_eq!(two("feature = \"a\"", "not(feature = \"a\")"), 0);
         assert_eq!(two("docsrs", "unix"), 0);
         assert_eq!(two("test", "unix"), 1);
+        assert_eq!(two("unix", "target_os = \"wasi\""), 0);
+    }
+
+    #[test]
+    fn two_modules_of_one_name_in_one_module_are_never_both_on() {
+        let pair = |a: &str, b: &str| {
+            let root = format!("#[cfg({a})]\n#[path = \"x.rs\"]\nmod imp;\n#[cfg({b})]\n#[path = \"x.rs\"]\nmod imp;\n");
+            duplicates(&[("src/lib.rs", &root), ("src/x.rs", "#[path = \"y.rs\"]\nmod y;\n"), ("src/y.rs", "")])
+        };
+        // The file that each of them loads is loaded once too.
+        for (a, b) in [
+            ("unix", "target_os = \"wasi\""),
+            ("target_vendor = \"apple\"", "target_os = \"linux\""),
+            ("target_arch = \"x86\"", "target_feature = \"neon\""),
+            ("feature = \"a\"", "feature = \"b\""),
+        ] {
+            assert_eq!(pair(a, b), [""; 0], "{a} {b}");
+        }
+        // In two modules, or under two names, they can be.
+        let apart = "mod a {\n#[path = \"../x.rs\"]\nmod imp;\n}\nmod b {\n#[path = \"../x.rs\"]\nmod imp;\n}\n";
+        assert_eq!(duplicates(&[("src/lib.rs", apart), ("src/x.rs", "")]), ["src/lib.rs:2"]);
+        let within = "#[cfg(unix)]\nmod a {\n#[path = \"../x.rs\"]\nmod b;\n#[path = \"../x.rs\"]\nmod c;\n}\n#[cfg(windows)]\nmod a {}\n";
+        assert_eq!(duplicates(&[("src/lib.rs", within), ("src/x.rs", "")]), ["src/lib.rs:3"]);
     }
 
     #[test]

@@ -1,0 +1,3 @@
+// Loaded by one of two modules called `imp`, and so is the file it loads.
+#[path = "imp_inner.rs"]
+mod inner;

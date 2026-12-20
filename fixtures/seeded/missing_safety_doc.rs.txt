@@ -3,6 +3,7 @@
 // line may have a finding from clippy.
 #![allow(dead_code, unused, unsafe_code)]
 #![allow(clippy::suspicious_doc_comments, clippy::empty_docs, clippy::mixed_attributes_style, clippy::tabs_in_doc_comments)]
+#![allow(hidden_glob_reexports, non_camel_case_types)]
 
 pub unsafe fn no_docs() {} //~ clippy::missing_safety_doc
 
@@ -197,6 +198,77 @@ mod globbed {
 }
 pub use globbed::*;
 pub fn hidden_by_a_name() {}
+
+// A name that the module has from elsewhere hides a glob's too, in the space that it is in.
+mod shadowed {
+    pub unsafe fn read() {}
+    pub unsafe fn renamed_import() {}
+    pub unsafe fn strlen() {}
+    pub unsafe fn foreign_static() {}
+    pub unsafe fn unit() {}
+    pub unsafe fn tuple() {}
+    pub unsafe fn partly_foreign() {}
+    pub unsafe fn record() {} //~ clippy::missing_safety_doc
+    pub unsafe fn module() {} //~ clippy::missing_safety_doc
+    pub unsafe fn imported_module() {} //~ clippy::missing_safety_doc
+    pub struct Vec;
+    impl Vec {
+        pub unsafe fn f() {}
+    }
+    pub mod alloc {
+        pub unsafe fn f() {}
+    }
+}
+pub mod shadowing {
+    pub use super::shadowed::*;
+    pub use std::ptr::{read, write as renamed_import};
+    pub use std::vec::Vec;
+    extern crate alloc;
+    unsafe extern "C" {
+        pub fn strlen(s: *const std::ffi::c_char) -> usize;
+        static foreign_static: u8;
+    }
+    pub struct unit;
+    pub struct tuple(u8);
+    pub struct record {}
+    pub mod module {}
+    mod inner {
+        pub mod imported_module {}
+        pub mod partly_foreign {}
+        pub use std::ptr::write as partly_foreign;
+    }
+    pub use inner::{imported_module, partly_foreign};
+}
+
+// A glob brings in what its module can use: not the private module of the same name.
+mod has_a_private_one {
+    mod helper {
+        pub unsafe fn helped() {}
+    }
+}
+mod has_a_public_one {
+    pub mod helper {
+        pub unsafe fn helped() {} //~ clippy::missing_safety_doc
+    }
+}
+use has_a_private_one::*;
+use has_a_public_one::*;
+pub use helper::helped;
+
+// Each `_` is a name of its own.
+mod unnamed {
+    pub trait One {
+        unsafe fn f(); //~ clippy::missing_safety_doc
+    }
+    pub trait Two {
+        unsafe fn f(); //~ clippy::missing_safety_doc
+    }
+    pub mod more {
+        pub use super::One as _;
+    }
+}
+pub use unnamed::Two as _;
+pub use unnamed::more::*;
 
 #[path = "missing_safety_doc/reexported.rs"]
 mod reexported;

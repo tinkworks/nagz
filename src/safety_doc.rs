@@ -2,10 +2,11 @@
 //! or trait whose docs have no `# Safety` heading.
 //!
 //! An unsafe trait is a finding wherever it is. A function, a trait's method or a method of an inherent `impl` is
-//! one only when the crate exports it ([`crate::krate`]) and no item around it is `#[doc(hidden)]`, unless
+//! one only when the crate exports it ([`crate::names`]) and no item around it is `#[doc(hidden)]`, unless
 //! `check-private-items` is on. Clippy also looks at unsafe fields, which the pinned compiler doesn't accept.
 
 use crate::krate::Crate;
+use crate::names::Names;
 use crate::outline::{At, Attrs, Item, Meta, Undocumented};
 use crate::{Config, Finding, Level, Lint};
 use pulldown_cmark::{BrokenLink, CowStr, Event, Options, Parser, Tag, TagEnd};
@@ -270,8 +271,9 @@ const FUNCTION: &str = "unsafe function's docs are missing a `# Safety` section"
 /// Every finding in a crate, with its file.
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> Option<String>, out: &mut Vec<(PathBuf, Finding)>) {
     // Resolving names costs more than the rest, so only when a finding depends on it.
-    let exports = std::cell::OnceCell::new();
-    let exported = |module: usize, item: usize| exports.get_or_init(|| krate.exports()).contains(&(module, item));
+    let names = std::cell::OnceCell::new();
+    let names = || names.get_or_init(|| Names::new(krate));
+    let exported = |module: usize, item: usize| names().exported(module, item);
     for (at, module) in krate.modules.iter().enumerate() {
         let mut report = |u: &Undocumented, between: &Attrs, message: &str| {
             let attrs = between.then(&u.attrs);
@@ -301,7 +303,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
                     }
                 }
                 Item::Impl { of, attrs, methods } => {
-                    let reached = || !module.attrs.hidden && !attrs.hidden && krate.types(at, of).iter().any(|&(m, i)| exported(m, i));
+                    let reached = || !module.attrs.hidden && !attrs.hidden && names().types(at, of).iter().any(|&(m, i)| exported(m, i));
                     let reached = private || (methods.iter().any(|u| u.public) && reached());
                     for u in methods.iter().filter(|u| private || (u.public && reached)) {
                         report(u, attrs, FUNCTION);

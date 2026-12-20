@@ -10,12 +10,12 @@
     "clippy_only": 0
   },
   "clippy::duplicate_mod": {
-    "both": 5,
+    "both": 6,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::missing_safety_doc": {
-    "both": 28,
+    "both": 34,
     "nagz_only": 0,
     "clippy_only": 0
   },

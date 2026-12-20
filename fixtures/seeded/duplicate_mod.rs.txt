@@ -46,6 +46,22 @@ mod on_unix;
 #[path = "duplicate_mod/per_platform.rs"]
 mod elsewhere;
 
+// Two modules of one name are never both on, whatever their `cfg`s are.
+#[cfg(target_vendor = "apple")]
+#[path = "duplicate_mod/imp.rs"]
+mod imp;
+#[cfg(target_os = "linux")]
+#[path = "duplicate_mod/imp.rs"]
+mod imp;
+
+// Both loads in one inline module.
+mod inline {
+    #[path = "twice.rs"] //~ clippy::duplicate_mod
+    mod one;
+    #[path = "twice.rs"]
+    mod two;
+}
+
 // `by_name` is found by its name in the directory of this file's, from an inline module too.
 mod by_name; //~ clippy::duplicate_mod
 mod deep {

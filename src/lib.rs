@@ -17,10 +17,12 @@ pub mod git;
 mod krate;
 mod lints;
 mod modtree;
+mod names;
 mod needless;
 mod outline;
 mod safety_doc;
 mod source;
+mod targets;
 mod tokens;
 mod tree;
 

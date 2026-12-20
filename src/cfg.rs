@@ -96,15 +96,43 @@ fn atoms<'a>(cfg: &Cfg<'a>, out: &mut BTreeSet<&'a str>) {
     }
 }
 
+/// Some `target_os` values whose targets are all Unix, and some whose targets are neither Unix nor Windows, as
+/// `rustc --print cfg --target ..` says of each target in `rustc --print target-list` (1.100.1).
+const UNIX: &[&str] = &[
+    "aix",
+    "android",
+    "cygwin",
+    "dragonfly",
+    "emscripten",
+    "espidf",
+    "freebsd",
+    "fuchsia",
+    "haiku",
+    "hurd",
+    "illumos",
+    "ios",
+    "linux",
+    "macos",
+    "netbsd",
+    "nuttx",
+    "openbsd",
+    "redox",
+    "solaris",
+    "tvos",
+    "visionos",
+    "vxworks",
+    "watchos",
+];
+const NEITHER: &[&str] = &["hermit", "none", "uefi", "unknown", "wasi"];
+
 /// The operating system family an atom says: `unix`, `target_family="unix"` and the `target_os` values of one.
 fn family(atom: &str) -> Option<&'static str> {
     let os = atom.strip_prefix("target_os=").map(|v| v.trim_matches('"'));
     match (atom, os) {
         ("unix" | "target_family=\"unix\"", _) => Some("unix"),
         ("windows" | "target_family=\"windows\"", _) | (_, Some("windows")) => Some("windows"),
-        (_, Some("linux" | "macos" | "android" | "ios" | "freebsd" | "netbsd" | "openbsd" | "dragonfly" | "illumos" | "solaris")) => {
-            Some("unix")
-        }
+        (_, Some(os)) if UNIX.contains(&os) => Some("unix"),
+        (_, Some(os)) if NEITHER.contains(&os) => Some("neither"),
         _ => None,
     }
 }
@@ -169,5 +197,9 @@ mod tests {
         assert!(!together(["target_os=\"linux\"", "target_os=\"macos\""]));
         assert!(!together(["target_arch=\"x86_64\"", "all(test,target_arch=\"aarch64\")"]));
         assert!(!together(["docsrs"]));
+        assert!(!together(["windows", "target_os=\"redox\""]));
+        assert!(!together(["unix", "target_os=\"wasi\""]));
+        assert!(together(["not(unix)", "target_os=\"wasi\""]));
+        assert!(together(["unix", "target_os=\"horizon\""]));
     }
 }

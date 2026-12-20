@@ -5,8 +5,9 @@
 
 use crate::files::{Files, Memory};
 use crate::krate::Crate;
-use crate::modtree::{Inherited, ModDecl, normalize, target_roots};
-use crate::outline::{Attrs, Item, Outline, may_have_path, may_need_safety_docs, outline};
+use crate::modtree::{Inherited, ModDecl, normalize};
+use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
+use crate::targets::{Target, targets};
 use crate::tree::on_threads;
 use crate::{Cache, Config, Finding, duplicate_mod, safety_doc};
 use std::borrow::Cow;
@@ -28,10 +29,12 @@ pub(crate) struct Source<'a> {
 }
 
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
-/// `#[path]` loads from elsewhere is read.
+/// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
+/// the cache gets the ones that are used.
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
+    made: HashMap<&str, Outline>,
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
@@ -44,7 +47,10 @@ pub(crate) fn lint_packages(
     let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
     let mut outlines = HashMap::new();
     let looked_at = sources.iter().zip(&scans).filter(|(_, scan)| scan.0 || scan.1).map(|(s, _)| s.path.to_path_buf());
-    load(looked_at.collect(), &by_path, files, cache, threads, &mut outlines);
+    let mut load = |paths: Vec<PathBuf>, outlines: &mut HashMap<PathBuf, Outline>| {
+        load(paths, &by_path, &made, files, cache, threads, outlines);
+    };
+    load(looked_at.collect(), &mut outlines);
     let mut chosen = may_load_twice(sources, &outlines, &package_of);
     for s in sources {
         if let Some(package) = package_of(s.path)
@@ -53,27 +59,33 @@ pub(crate) fn lint_packages(
             chosen.insert(package);
         }
     }
-    let roots: Vec<(PathBuf, bool, Config)> = chosen
+    // At once, where the rounds below would take one for each level of modules.
+    let more = sources.iter().filter(|s| !outlines.contains_key(s.path) && package_of(s.path).is_some_and(|p| chosen.contains(&p)));
+    load(more.map(|s| s.path.to_path_buf()).collect(), &mut outlines);
+    let roots: Vec<(Target, Config)> = chosen
         .into_iter()
         .flat_map(|i| {
             let (dir, config) = packages[i];
-            target_roots(dir, files).into_iter().map(|(root, test)| (root, test, config.without_crate_root()))
+            targets(dir, files).into_iter().map(|target| (target, config.without_crate_root()))
         })
         .collect();
     // Each round reads the files that the one before found to be loaded, until every crate is whole.
     loop {
         let missing: BTreeSet<PathBuf> = roots
             .iter()
-            .flat_map(|(root, test, _)| Crate::walk(root, &start(*test), &outlines, files).missing)
+            .flat_map(|(target, _)| Crate::walk(&target.root, &start(target), &outlines, files).missing)
             .filter(|p| !outlines.contains_key(p))
             .collect();
         if missing.is_empty() {
             break;
         }
-        load(missing.into_iter().collect(), &by_path, files, cache, threads, &mut outlines);
+        load(missing.into_iter().collect(), &mut outlines);
     }
-    let found =
-        on_threads(&roots, threads, |(root, test, config)| lint_crate(&Crate::walk(root, &start(*test), &outlines, files), config, files));
+    let found = on_threads(&roots, threads, |(target, config)| {
+        let mut krate = Crate::walk(&target.root, &start(target), &outlines, files);
+        krate.edition_2015 = target.edition_2015;
+        lint_crate(&krate, config, files)
+    });
     let mut out: Vec<(PathBuf, Finding)> = Vec::new();
     // Two crates that share a file find the same thing in it.
     let mut known = BTreeSet::new();
@@ -105,26 +117,28 @@ fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> Vec<(Pat
     out
 }
 
-/// The files that the `#[path]`s among `items` may name. A module's `mod`s are beside its file or in the directory
-/// of its name, which only the walk knows, so `dirs` has both. False when an inline module has a `#[path]`.
-fn path_targets(items: &[Item], dirs: &[PathBuf], top: bool, out: &mut BTreeSet<PathBuf>) -> bool {
-    items.iter().all(|item| {
-        let m = match item {
-            Item::Mod(m) => m,
-            Item::Block { items, .. } => return path_targets(items, dirs, top, out),
-            _ => return true,
-        };
-        if let Some(items) = &m.items {
-            let dirs: Vec<PathBuf> = dirs.iter().map(|d| d.join(&m.name)).collect();
-            return m.paths.is_empty() && path_targets(items, &dirs, false, out);
+/// The files that the `#[path]`s among `items` may name, for each `mod` by itself. A module's `mod`s are beside its
+/// file or in the directory of its name, which only the walk knows, so `dirs` has both. False when an inline module
+/// has a `#[path]`.
+fn path_targets(items: &[Item], dirs: &[PathBuf], top: bool, out: &mut Vec<BTreeSet<PathBuf>>) -> bool {
+    let mut known = true;
+    for item in items {
+        match item {
+            Item::Block { items, .. } => known &= path_targets(items, dirs, top, out),
+            Item::Mod(Mod { items: Some(_), paths, .. }) if !paths.is_empty() => known = false,
+            Item::Mod(Mod { items: Some(items), name, .. }) => {
+                let dirs: Vec<PathBuf> = dirs.iter().map(|d| d.join(name)).collect();
+                known &= path_targets(items, &dirs, false, out);
+            }
+            Item::Mod(m) => {
+                // At a file's top level a `#[path]` starts from the file's own directory.
+                let from = if top { &dirs[..1] } else { dirs };
+                out.push(m.paths.iter().flat_map(|(_, path)| from.iter().map(move |d| normalize(&d.join(path)))).collect());
+            }
+            _ => {}
         }
-        for (_, path) in &m.paths {
-            // At a file's top level a `#[path]` starts from the file's own directory.
-            let from = if top { &dirs[..1] } else { dirs };
-            out.extend(from.iter().map(|d| normalize(&d.join(path))));
-        }
-        true
-    })
+    }
+    known
 }
 
 /// The packages where a file may be loaded twice, from the files with a `#[path]` and every file's `mod name;`s:
@@ -144,18 +158,15 @@ fn may_load_twice(
     };
     for s in sources {
         let (Some(package), Some(outline)) = (package_of(s.path), outlines.get(s.path)) else { continue };
-        let mut twice = false;
-        // Each `mod` by itself: the two places one may name aren't two loads.
-        for item in &outline.items {
-            let mut targets = BTreeSet::new();
-            twice |= !path_targets(std::slice::from_ref(item), &dirs_of(s.path), true, &mut targets);
-            for target in targets {
-                // A file of another package brings its own `mod`s, which that package's walk may not reach.
-                twice |= package_of(&target) != Some(package);
-                if let Some(other) = loaded.insert(target, package) {
-                    twice = true;
-                    chosen.insert(other);
-                }
+        // By `mod`: the two places that one may name aren't two loads.
+        let mut targets = Vec::new();
+        let mut twice = !path_targets(&outline.items, &dirs_of(s.path), true, &mut targets);
+        for target in targets.into_iter().flatten() {
+            // A file of another package brings its own `mod`s, which that package's walk may not reach.
+            twice |= package_of(&target) != Some(package);
+            if let Some(other) = loaded.insert(target, package) {
+                twice = true;
+                chosen.insert(other);
             }
         }
         if twice {
@@ -181,15 +192,17 @@ fn may_load_twice(
 }
 
 /// What a target's root inherits: nothing, and an integration test is test code.
-fn start(test: bool) -> Attrs {
-    Attrs { test, ..Attrs::default() }
+fn start(target: &Target) -> Attrs {
+    Attrs { test: target.test, ..Attrs::default() }
 }
 
 /// Can one of `items` be a `missing_safety_doc`, if the crate exports it?
 fn any_undocumented(items: &[Item], private: bool) -> bool {
     items.iter().any(|item| match item {
         Item::Fn { undocumented: Some(u), .. } => u.public || private,
-        Item::Trait { public, undocumented, methods, .. } => undocumented.is_some() || (!methods.is_empty() && (*public || private)),
+        Item::Trait { vis, undocumented, methods, .. } => {
+            undocumented.is_some() || (!methods.is_empty() && (*vis == Vis::Public || private))
+        }
         Item::Impl { methods, .. } => private || methods.iter().any(|u| u.public),
         Item::Mod(m) => m.items.as_ref().is_some_and(|items| any_undocumented(items, private)),
         Item::Block { items, .. } => any_undocumented(items, private),
@@ -197,10 +210,11 @@ fn any_undocumented(items: &[Item], private: bool) -> bool {
     })
 }
 
-/// Put the outlines of `paths` in `outlines`, from the cache or a parse. A file that can't be read has an empty one.
+/// Put the outlines of `paths` in `outlines`, from the cache, `made` or a parse. A file that can't be read has an empty one.
 fn load(
     paths: Vec<PathBuf>,
     sources: &HashMap<&Path, &Source<'_>>,
+    made: &HashMap<&str, Outline>,
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
@@ -215,10 +229,12 @@ fn load(
             let key = Cache::bytes_key(&bytes);
             (Cow::Owned(bytes), key)
         };
-        Some(match known.outline(&key) {
-            Some(o) => (key, o.clone(), false),
-            None => (key, outline(std::str::from_utf8(&bytes).unwrap_or("")), true),
-        })
+        let (outline, new) = match (known.outline(&key), made.get(key.as_str())) {
+            (Some(o), _) => (o.clone(), false),
+            (None, Some(o)) => (o.clone(), true),
+            (None, None) => (outline(std::str::from_utf8(&bytes).unwrap_or("")), true),
+        };
+        Some((key, outline, new))
     });
     for (path, r) in paths.into_iter().zip(read) {
         let (key, outline, new) = r.unwrap_or_default();
@@ -236,7 +252,7 @@ pub(crate) mod tests {
 
     /// `lint`'s findings in a package of `files`, as `path:line`.
     pub(crate) fn found(files: &[(&str, &str)], lint: Lint) -> Vec<String> {
-        let manifest = ("Cargo.toml", "[package]\nname = \"a\"\n");
+        let manifest = ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n");
         let all = files.iter().chain(if files.iter().any(|f| f.0 == "Cargo.toml") { None } else { Some(&manifest) });
         let memory = Memory::new(all.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
         let mut cache = Cache::default();
@@ -265,6 +281,38 @@ pub(crate) mod tests {
             ("src/orphan.rs", "pub unsafe fn f() {}\npub unsafe trait T {}\n"),
         ];
         assert_eq!(found(&files, Lint::MissingSafetyDoc), ["src/m.rs:1", "src/m.rs:2"]);
+    }
+
+    #[test]
+    fn the_crates_are_the_manifest_s() {
+        let f = "pub unsafe fn f() {}\n";
+        let of = |more: &str| {
+            let manifest = format!("[package]\nname = \"a\"\nedition = \"2024\"\n{more}");
+            let files = [
+                ("Cargo.toml", manifest.as_str()),
+                ("tests/it.rs", "mod common;\n"),
+                ("tests/common.rs", f),
+                ("lib.rs", "mod m;\npub use m::*;\n"),
+                ("m.rs", f),
+            ];
+            found(&files, Lint::MissingSafetyDoc)
+        };
+        // Both `it`'s module and, by itself, a test.
+        assert_eq!(of(""), ["tests/common.rs:1"]);
+        assert_eq!(of("autotests = false\n[[test]]\nname = \"it\"\npath = \"tests/it.rs\"\n"), [""; 0]);
+        assert_eq!(of("autotests = false\n[lib]\npath = \"lib.rs\"\n"), ["m.rs:1"]);
+    }
+
+    #[test]
+    fn in_edition_2015_a_use_starts_at_the_root() {
+        let lib = "mod a { pub mod b { pub unsafe fn f() {} } }\nmod c { pub unsafe fn g() {} }\npub mod d {\nmod c { pub unsafe fn g() {} }\npub use a::b::f;\npub use ::c::g;\n}\n";
+        let of = |edition: &str| {
+            let manifest = format!("[package]\nname = \"a\"\n{edition}");
+            found(&[("Cargo.toml", &manifest), ("src/lib.rs", lib)], Lint::MissingSafetyDoc)
+        };
+        assert_eq!(of(""), ["src/lib.rs:1", "src/lib.rs:2"]);
+        assert_eq!(of("edition = \"2015\"\n"), ["src/lib.rs:1", "src/lib.rs:2"]);
+        assert_eq!(of("edition = \"2018\"\n"), [""; 0]);
     }
 
     #[test]
