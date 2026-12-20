@@ -283,10 +283,12 @@ impl Lint {
                  is taken for a pattern, any other for an expression, and only well-known macros are known to borrow it"
             }
             Lint::DbgMacro | Lint::Todo => {
-                "a macro of that name that isn't std's; in another macro's arguments, a call that the macro drops or rewrites"
+                "a macro of that name that isn't std's and comes from another file by `#[macro_use]` or a glob; a call of std's in \
+                 a file that gives the name to another macro elsewhere; in another macro's arguments, a call that the macro drops or \
+                 rewrites"
             }
             Lint::DuplicateMod => {
-                "a module that a macro writes or a symlink loads; two loads under `cfg`s that can both be on, in a build that has one off"
+                "a module that a macro writes or a symlink loads, or in another package; two loads under `cfg`s that can both be on, in a build that has one off"
             }
             Lint::MissingSafetyDoc => {
                 "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
@@ -298,7 +300,8 @@ impl Lint {
             Lint::NeedlessRangeLoop => {
                 "the indexed container is assumed to have `.iter()`, which clippy checks by type; a method call that changes it isn't seen; \
                  a loop is left alone when a macro in it that isn't std's names its variable or the container, or when its variable's name \
-                 is bound again in it"
+                 is bound again in it; a macro with the name of one of std's is taken for std's when another file gives it by \
+                 `#[macro_use]` or a glob"
             }
             Lint::NeedlessReturn => "a `return` that is the last statement of a closure or of a block whose value is unused",
             Lint::RedundantFieldNames => "a struct in a macro's arguments",
@@ -309,7 +312,7 @@ impl Lint {
             }
             Lint::UnsafeCode => {
                 "code in a macro's arguments or that a macro expands to; an unsafe attribute in a `cfg_attr`; code under a `cfg` that \
-                 is off for the build, which is still reported"
+                 is off for the build, which is still reported; `global_asm!` under another name"
             }
             Lint::UnwrapUsed => {
                 "an `unwrap` or `unwrap_err` that isn't Option's or Result's, which clippy ignores and this flags; in a macro's arguments, \
@@ -336,13 +339,14 @@ impl Lint {
                  written"
             }
             Lint::EmptyLineAfterDocComments | Lint::EmptyLineAfterOuterAttr => {
-                "an item with an attribute that may be a macro, or in one, when it would change the answer"
+                "an item with an attribute that may be a macro, or in one, or with a `cfg_attr` that is on in some builds, when it would \
+                 change the answer"
             }
             Lint::InconsistentDigitGrouping
             | Lint::MistypedLiteralSuffixes
             | Lint::MixedCaseHexLiterals
             | Lint::UnusualByteGroupings
-            | Lint::ZeroPrefixedLiteral => "a number in a macro's arguments other than std's",
+            | Lint::ZeroPrefixedLiteral => "a number in a macro's arguments other than std's, or in a struct there before a `,` or a `)`",
             Lint::MultipleBoundLocations => "a function that a macro writes",
             Lint::NeedlessArbitrarySelfType => "a method that a macro writes or an attribute macro rewrites",
             Lint::NeedlessPubSelf => "an item in a macro's arguments",

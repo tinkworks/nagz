@@ -84,3 +84,8 @@ fn in_macros(v: Option<u8>) {
     }];
     assert!(matches!(v, Some(_1) if _1 > 1)); //~ clippy::just_underscores_and_digits
 }
+
+fn an_attribute_between(#[allow(clippy::all)] _91: u8) { //~ clippy::just_underscores_and_digits
+    #[allow(clippy::style)]
+    let _92 = 1; //~ clippy::just_underscores_and_digits
+}

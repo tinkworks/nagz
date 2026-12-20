@@ -6,10 +6,35 @@ use crate::modtree::normalize;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
+/// The builds of a crate that `cargo clippy --all-targets` lints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Builds {
+    /// One without `cfg(test)`: an example, a build script.
+    Plain,
+    /// One with it: an integration test, a benchmark.
+    Test,
+    /// One of each: a library, a binary.
+    #[default]
+    Both,
+}
+
+impl Builds {
+    /// The values `cfg(test)` has. Code that is `only_for_tests` is in no build without it.
+    pub(crate) fn test(self, only_for_tests: bool) -> &'static [bool] {
+        match self {
+            _ if only_for_tests => &[true],
+            Builds::Plain => &[false],
+            Builds::Test => &[true],
+            Builds::Both => &[false, true],
+        }
+    }
+}
+
 /// A crate's root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     pub(crate) root: PathBuf,
+    pub(crate) builds: Builds,
     /// An integration test: all of it is test code.
     pub(crate) test: bool,
     /// Edition 2015, where the path of a `use` starts at the crate's root.
@@ -30,11 +55,13 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
     let reader = Reader { package, files, manifest: &manifest, edition_2015: old(about("edition")) };
     let auto = |key: &str| about(key).and_then(Value::as_bool);
     let mut out: Vec<Target> = Vec::new();
-    let mut add = |found: Vec<(PathBuf, Option<&Table>)>, test: bool| {
+    let mut add = |found: Vec<(PathBuf, Option<&Table>)>, test: bool, builds: Builds| {
         for (root, table) in found {
             let edition = table.and_then(|t| t.get("edition"));
+            let tested = table.and_then(|t| t.get("test")).and_then(Value::as_bool);
+            let builds = if builds == Builds::Both && tested == Some(false) { Builds::Plain } else { builds };
             let edition_2015 = if edition.is_some() { old(edition) } else { reader.edition_2015 };
-            let target = Target { root, test, edition_2015 };
+            let target = Target { root, builds, test, edition_2015 };
             if files.has(&target.root) && !out.contains(&target) {
                 out.push(target);
             }
@@ -44,22 +71,22 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
     let lib = manifest.get("lib").and_then(Value::as_table);
     if lib.is_some() || auto("autolib") != Some(false) {
         let path = lib.and_then(|t| t.get("path")).and_then(Value::as_str).unwrap_or("src/lib.rs");
-        add(vec![(reader.at(path), lib)], false);
+        add(vec![(reader.at(path), lib)], false, Builds::Both);
     }
     let name = about("name").and_then(Value::as_str).unwrap_or_default();
     let main = Some(package.join("src/main.rs")).filter(|p| files.has(p)).map(|p| (name.to_string(), p));
     let bins = main.into_iter().chain(reader.inferred("src/bin")).collect();
-    add(reader.of_kind("bin", bins, auto("autobins")), false);
+    add(reader.of_kind("bin", bins, auto("autobins")), false, Builds::Both);
     let scripts = match about("build") {
         Some(Value::Boolean(false)) => Vec::new(),
         Some(Value::String(path)) => vec![path.as_str()],
         Some(Value::Array(paths)) => paths.iter().filter_map(Value::as_str).collect(),
         _ => vec!["build.rs"],
     };
-    add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false);
-    add(reader.of_kind("test", reader.inferred("tests"), auto("autotests")), true);
-    add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches")), false);
-    add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples")), false);
+    add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false, Builds::Plain);
+    add(reader.of_kind("test", reader.inferred("tests"), auto("autotests")), true, Builds::Test);
+    add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches")), false, Builds::Test);
+    add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples")), false, Builds::Plain);
     out
 }
 
@@ -132,6 +159,16 @@ mod tests {
         let sources = files.iter().map(|p| (PathBuf::from(p), Vec::new()));
         let files = Memory::new(sources.chain([(PathBuf::from("Cargo.toml"), manifest.as_bytes().to_vec())]));
         targets(Path::new(""), &files).iter().map(|t| format!("{}{}", t.root.display(), if t.test { "*" } else { "" })).collect()
+    }
+
+    #[test]
+    fn a_target_s_kind_says_how_it_is_built() {
+        let files = ["src/lib.rs", "src/main.rs", "build.rs", "tests/t.rs", "benches/b.rs", "examples/e.rs"];
+        let sources = files.iter().map(|p| (PathBuf::from(p), Vec::new()));
+        let manifest = format!("{PACKAGE}[lib]\ntest = false\n");
+        let files = Memory::new(sources.chain([(PathBuf::from("Cargo.toml"), manifest.into_bytes())]));
+        let builds: Vec<Builds> = targets(Path::new(""), &files).iter().map(|t| t.builds).collect();
+        assert_eq!(builds, [Builds::Plain, Builds::Both, Builds::Plain, Builds::Test, Builds::Test, Builds::Plain]);
     }
 
     const PACKAGE: &str = "[package]\nname = \"a\"\nedition = \"2024\"\n";

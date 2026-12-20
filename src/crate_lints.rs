@@ -84,13 +84,14 @@ pub(crate) fn lint_packages(
     let found = on_threads(&roots, threads, |(target, config)| {
         let mut krate = Crate::walk(&target.root, &start(target), &outlines, files);
         krate.edition_2015 = target.edition_2015;
+        krate.builds = target.builds;
         lint_crate(&krate, config, files)
     });
     let mut out: Vec<(PathBuf, Finding)> = Vec::new();
-    // Two crates that share a file find the same thing in it.
+    // Two crates that share a file find the same thing in it, perhaps at two levels.
     let mut known = BTreeSet::new();
     for (path, f) in found.into_iter().flatten() {
-        if known.insert((path.clone(), f.line, f.column, f.lint)) {
+        if known.insert((path.clone(), f.line, f.column, f.lint, f.level)) {
             out.push((path, f));
         }
     }
@@ -330,6 +331,19 @@ pub(crate) mod tests {
             ("src/orphan.rs", "pub unsafe fn f() {}\npub unsafe trait T {}\n"),
         ];
         assert_eq!(found(&files, Lint::MissingSafetyDoc), ["src/m.rs:1", "src/m.rs:2"]);
+    }
+
+    #[test]
+    fn a_file_in_two_crates_is_reported_at_the_level_of_each() {
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n"),
+            ("src/lib.rs", "pub mod m;\n"),
+            ("src/main.rs", "#![deny(clippy::missing_safety_doc)]\npub mod m;\nfn main() {}\n"),
+            ("src/m.rs", "pub unsafe fn f() {}\n"),
+        ];
+        let memory = Memory::new(files.iter().map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
+        let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+        assert_eq!(report.findings.iter().map(|(_, f)| f.level).collect::<Vec<_>>(), [Level::Warn, Level::Deny]);
     }
 
     #[test]

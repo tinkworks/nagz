@@ -37,14 +37,19 @@ struct Place<'a> {
 }
 
 /// Run every lint of this module on `node` itself, and on what is in it when it is a call of one of std's macros.
-pub(crate) fn lint(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &Scope)) {
-    let mut own =
+pub(crate) fn lint(
+    node: &SyntaxNode,
+    config: &Config,
+    own: &arguments::OwnMacros,
+    report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &Scope),
+) {
+    let mut sink =
         |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
     if node.kind() != SyntaxKind::MACRO_CALL {
-        check(node, config, None, &mut own);
+        check(node, config, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
-        macro_calls::braces(node, &name, &tree, config, &mut own);
-        arguments::check(node, &name, &tree, config, None, &mut |lint, start, message, attrs| {
+        macro_calls::braces(node, &name, &tree, config, &mut sink);
+        arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
             let test = attrs.iter().any(|a| source::is_test_attr(a));
             let mut scope = Scope::default();
             scope.attrs = Rc::new(attrs);
@@ -59,7 +64,7 @@ fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
     use SyntaxKind as K;
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
-        K::LITERAL => literals::check(node, outside, sink),
+        K::LITERAL => literals::check(node, config, outside, sink),
         K::DOC_COMMENT => items::tabs(node, sink),
         K::CALL_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR => expressions::check(node, outside, sink),
         K::ARRAY_EXPR => formatting::check(node, outside, sink),

@@ -46,8 +46,9 @@ And what to know of nagz itself before it gates anything:
 
 - A finding at `warn` exits 0, and there is no `-D warnings`. The steps below fail on any output instead.
 - It reports code under a `cfg` that is off, which clippy skips.
-- `needless_range_loop` doesn't read macro arguments, so it can report a loop that clippy accepts because of what an
-  `assert_eq!` or `println!` in it names.
+- It doesn't expand macros. One with the name of one of std's is taken for std's when another file gives it, by
+  `#[macro_use]` or a glob; one that the same file defines or imports by name isn't.
+- A `cfg_attr` that depends on a feature or a target sets no level.
 - Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`).
 
 From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
@@ -149,10 +150,14 @@ Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lin
 `restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
 (the module tree, `src/modtree.rs`), the file's own and each item's. The innermost `allow`, `expect`, `warn`,
 `deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers a `forbid` of the lint by its name.
+A file that several crates share (a library and a binary, tests with a `common`, a `#[path]`) is linted as each has it,
+and so is a library or a binary without `cfg(test)` and with it, for a `cfg_attr(not(test), ..)`: a finding is printed
+once for each level that differs, as `cargo clippy --all-targets` does, and fails the run if one is deny. Not seen: a
+`#[path]` into another package, and ways to share one file after the 64th.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
 there, which stacks the same way by itself, after `-D warnings` if that is given. `RUSTFLAGS` isn't read. The nearest
-`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`, `check-private-items`, `standard-macro-braces` and an `msrv`
-before 1.17.
+`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`,
+`check-private-items`, `standard-macro-braces`, `unreadable-literal-lint-fractions` and an `msrv` before 1.17.
 
 ### Last fixtures run
 
@@ -167,11 +172,11 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
-| `clippy::empty_line_after_doc_comments` | 19 | 0 | 0 | parity |
-| `clippy::empty_line_after_outer_attr` | 18 | 0 | 0 | parity |
+| `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
+| `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
-| `clippy::just_underscores_and_digits` | 19 | 0 | 0 | parity |
+| `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
@@ -182,9 +187,9 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
-| `clippy::needless_range_loop` | 9 | 0 | 0 | parity |
-| `clippy::needless_return` | 8 | 0 | 0 | parity |
-| `clippy::nonstandard_macro_braces` | 13 | 0 | 0 | parity |
+| `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
+| `clippy::needless_return` | 10 | 0 | 0 | parity |
+| `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
 | `clippy::octal_escapes` | 10 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
 | `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
@@ -208,7 +213,7 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::unwrap_used` | 39 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **541** | **0** | **0** | |
+| **all** | **554** | **0** | **0** | |
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its

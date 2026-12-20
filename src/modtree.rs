@@ -7,18 +7,18 @@
 //! it. Only attributes that change an answer are kept: the lint levels, `cfg_attr` and `cfg(test)`.
 
 use crate::files::Files;
-use crate::targets::targets;
+use crate::targets::{Builds, targets};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile};
+use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// What a file inherits from the modules above it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Inherited {
     /// The attributes above the file, outermost first, as `allow(clippy::x)` (no `#`, brackets or
-    /// spaces). The file's own inner attributes aren't here: the file has those.
+    /// spaces), and `cfg(all(test,..))`. The file's own inner attributes aren't here: the file has those.
     pub attrs: Vec<String>,
     /// A `#[cfg(test)]` on a module above it: the file is compiled only for tests.
     pub test: bool,
@@ -32,20 +32,31 @@ impl Inherited {
     }
 }
 
-/// An attribute as `name(args)` with no space, brackets or `#`: `allow(clippy::todo)`.
+/// An attribute as `name(args)` with no space, comment, brackets or `#`: `allow(clippy::todo)`. The text of a
+/// `reason = ".."` is left out: what it says is for a reader, and it may look like lints.
 pub(crate) fn attr_text(attr: &ast::Attr) -> String {
-    let text: String = attr.syntax().text().to_string().chars().filter(|c| !c.is_whitespace()).collect();
+    let mut text = String::new();
+    for token in attr.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token) {
+        match token.kind() {
+            kind if kind.is_trivia() => {}
+            SyntaxKind::STRING if text.ends_with("reason=") => text.push_str("\"\""),
+            _ => text.push_str(token.text()),
+        }
+    }
     let body = text.trim_start_matches('#').trim_start_matches('!');
     body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body).to_string()
 }
 
-/// The attributes worth handing down, and whether one of them is `cfg(test)`.
+/// The attributes worth handing down, and whether one of them is `cfg(test)`. Another `cfg` with `test` in it says which
+/// builds have the file.
 fn kept(attrs: impl Iterator<Item = ast::Attr>, out: &mut Inherited) {
     for attr in attrs {
         let text = attr_text(&attr);
         if text == "cfg(test)" {
             out.test = true;
-        } else if ["allow(", "expect(", "warn(", "deny(", "forbid(", "cfg_attr("].iter().any(|k| text.starts_with(k)) {
+        } else if (text.starts_with("cfg(") && text.contains("test"))
+            || ["allow(", "expect(", "warn(", "deny(", "forbid(", "cfg_attr("].iter().any(|k| text.starts_with(k))
+        {
             out.attrs.push(text);
         }
     }
@@ -148,13 +159,23 @@ fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, abo
     }
 }
 
-/// For each file reached through a `mod`, what it inherits. A file reached twice (two targets
-/// share it) keeps the first walk's answer.
+/// A file as one `mod`, or one target whose root it is, has it: clippy lints it once for each.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct View {
+    pub(crate) above: Inherited,
+    pub(crate) builds: Builds,
+    /// How many of the first in `above` are the crate root's; `None` for the root itself.
+    pub(crate) of_root: Option<usize>,
+}
+
+/// More ways to inherit than this are too many to lint one file for. No package written by hand comes near it, and
+/// without an end, modules that load each other twice by `#[path]` would double them at each step.
+const MOST_VIEWS: usize = 64;
+
+/// For each file that a target's crate has, what it inherits, once for each way that differs.
 #[derive(Debug, Default)]
 pub struct ModTree {
-    files: HashMap<PathBuf, Inherited>,
-    /// The targets' own files.
-    roots: HashSet<PathBuf>,
+    files: HashMap<PathBuf, Vec<View>>,
 }
 
 impl ModTree {
@@ -167,37 +188,52 @@ impl ModTree {
         for package in packages {
             for target in targets(package, files) {
                 let start = Inherited { attrs: Vec::new(), test: target.test };
-                tree.file(&target.root, true, &start, summaries, files, 0);
-                tree.roots.insert(target.root);
+                tree.file(
+                    &target.root,
+                    true,
+                    View { above: start, builds: target.builds, of_root: None },
+                    summaries,
+                    files,
+                    &mut Vec::new(),
+                );
             }
         }
         tree
     }
 
-    /// What `file` inherits; nothing for a crate root or a file no `mod` reaches.
-    #[must_use]
-    pub fn get(&self, file: &Path) -> Option<&Inherited> {
-        self.files.get(file)
+    /// What `file` inherits, once for each crate and `mod` that has it when they differ; none when no target's crate
+    /// has it.
+    pub(crate) fn views(&self, file: &Path) -> &[View] {
+        self.files.get(file).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether a target's crate has `file`, as its root or through `mod`s.
-    #[must_use]
-    pub fn knows(&self, file: &Path) -> bool {
-        self.files.contains_key(file) || self.roots.contains(file)
-    }
-
-    /// `file`, which inherits `above`. `root` says its modules live beside it, as a crate
-    /// root's, a `mod.rs`'s or a `#[path]` file's do.
-    fn file(&mut self, file: &Path, root: bool, above: &Inherited, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files, depth: usize) {
-        // A `#[path]` cycle would otherwise never end; real module trees are far shallower.
-        if depth > 64 {
+    /// `file`, as `view` has it. `root` says its modules live beside it, as a crate root's, a `mod.rs`'s or a
+    /// `#[path]` file's do. `around` are the files that this one is in.
+    fn file(
+        &mut self,
+        file: &Path,
+        root: bool,
+        view: View,
+        summaries: &HashMap<PathBuf, Summary>,
+        files: &dyn Files,
+        around: &mut Vec<PathBuf>,
+    ) {
+        // rustc refuses a file that loads itself; real module trees are far shallower than the limit.
+        if around.len() > 64 || around.iter().any(|f| f == file) {
             return;
         }
+        let known = self.files.entry(file.to_path_buf()).or_default();
+        if known.len() >= MOST_VIEWS || known.contains(&view) {
+            return;
+        }
+        known.push(view.clone());
         let Some(summary) = summaries.get(file) else { return };
-        let mut here = above.clone();
+        let View { above: mut here, builds, of_root } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
+        let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
         let dir = file.parent().unwrap_or(Path::new(""));
+        around.push(file.to_path_buf());
         let mod_rs = root || file.file_name().is_some_and(|n| n == "mod.rs");
         // Where `mod x;` looks for x at this file's top level.
         let children = if mod_rs { dir.to_path_buf() } else { dir.join(file.file_stem().unwrap_or_default()) };
@@ -211,15 +247,12 @@ impl ModTree {
                 None => vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")],
             };
             let Some(child) = candidates.into_iter().map(|c| normalize(&c)).find(|c| files.has(c)) else { continue };
-            if self.files.contains_key(&child) {
-                continue;
-            }
             let mut inherited = here.clone();
             inherited.attrs.extend(decl.above.attrs.iter().cloned());
             inherited.test |= decl.above.test;
-            self.files.insert(child.clone(), inherited.clone());
-            self.file(&child, decl.path.is_some(), &inherited, summaries, files, depth + 1);
+            self.file(&child, decl.path.is_some(), View { above: inherited, builds, of_root }, summaries, files, around);
         }
+        around.pop();
     }
 }
 
@@ -239,6 +272,35 @@ mod tests {
         let got = attrs_of("#![allow(clippy::unwrap_used)]\n#![doc = \"x\"]\n#![cfg(test)]\n#![cfg_attr(test, allow(clippy::todo))]\n");
         assert_eq!(got.attrs, ["allow(clippy::unwrap_used)", "cfg_attr(test,allow(clippy::todo))"]);
         assert!(got.test);
+    }
+
+    #[test]
+    fn an_attribute_s_text_has_no_comment_and_no_reason() {
+        let got = attrs_of(
+            "#![allow(a /*, b, */, // c\n d, reason = \"e, f) g\")]\n#![warn(a, reason = r#\"b, \" c\"#)]\n#![cfg_attr(feature = \"a b\", deny(c))]\n",
+        );
+        assert_eq!(got.attrs, ["allow(a,d,reason=\"\")", "warn(a,reason=\"\")", "cfg_attr(feature=\"a b\",deny(c))"]);
+    }
+
+    /// Files that load the next one twice, each time with another attribute.
+    #[test]
+    fn a_file_has_an_end_to_the_ways_it_inherits() {
+        let twice = |i: usize| {
+            format!(
+                "#[allow(a{i})]\n#[path = \"{}.rs\"]\nmod a;\n#[path = \"{}.rs\"]\nmod b;\n#[path = \"lib.rs\"]\nmod c;\n",
+                i + 1,
+                i + 1
+            )
+        };
+        let named = (0..60).map(|i| (PathBuf::from(if i == 0 { "src/lib.rs".into() } else { format!("src/{i}.rs") }), twice(i)));
+        let texts: HashMap<PathBuf, String> =
+            named.chain([(PathBuf::from("Cargo.toml"), "[package]\nname = \"a\"\n".to_string())]).collect();
+        let files = crate::Memory::new(texts.iter().map(|(p, t)| (p.clone(), t.as_bytes().to_vec())));
+        let summaries = texts.iter().map(|(p, t)| (p.clone(), summarize(t))).collect();
+        let tree = ModTree::walk([Path::new("")], &summaries, &files);
+        let count = |file: &str| tree.views(Path::new(file)).len();
+        assert_eq!((count("src/lib.rs"), count("src/1.rs"), count("src/4.rs")), (1, 2, 16));
+        assert_eq!(count("src/59.rs"), MOST_VIEWS);
     }
 
     #[test]

@@ -2,11 +2,11 @@
 //! `unusual_byte_groupings` and `zero_prefixed_literal`), and `octal_escapes` in strings.
 
 use super::{Place, Sink, arguments};
-use crate::Lint;
+use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
 
-pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let Some(token) = ast::Literal::cast(node.clone()).map(|l| l.token()) else { return };
     let start = token.text_range().start();
     match token.kind() {
@@ -16,7 +16,7 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
                 && let Some(number) = Number::of(token.text())
                 && is_expression(node)
             {
-                for (lint, message) in number.lints() {
+                for (lint, message) in number.lints(config.lint_fractions) {
                     sink(lint, node, start, message.into());
                 }
             }
@@ -44,7 +44,7 @@ fn is_expression(literal: &SyntaxNode) -> bool {
 
 /// Can one of the lints on numbers find something in `text`?
 pub(super) fn is_odd(text: &str) -> bool {
-    text.len() > 1 && Number::of(text).is_some_and(|n| !n.lints().is_empty())
+    text.len() > 1 && Number::of(text).is_some_and(|n| [false, true].iter().any(|&fractions| !n.lints(fractions).is_empty()))
 }
 
 /// Is an octal digit at `at`?
@@ -137,7 +137,8 @@ impl<'a> Number<'a> {
         integer.bytes().any(|b| b != b'_').then_some(Number { text, radix, integer, fraction, exponent, suffix, float })
     }
 
-    fn lints(&self) -> Vec<(Lint, &'static str)> {
+    /// `fractions` is `unreadable-literal-lint-fractions` in clippy.toml.
+    fn lints(&self, fractions: bool) -> Vec<(Lint, &'static str)> {
         let mut out = Vec::new();
         if self.radix == 10 && !self.float && self.text.starts_with('0') && self.integer.bytes().any(|b| b.is_ascii_digit() && b != b'0') {
             out.push((Lint::ZeroPrefixedLiteral, ZERO_PREFIXED));
@@ -149,7 +150,7 @@ impl<'a> Number<'a> {
         if self.is_mistyped() {
             out.push((Lint::MistypedLiteralSuffixes, MISTYPED));
         } else if !self.is_uuid() {
-            out.extend(self.grouping());
+            out.extend(self.grouping(fractions));
         }
         out
     }
@@ -180,12 +181,12 @@ impl<'a> Number<'a> {
         self.radix == 16 && self.integer.split('_').map(str::len).eq(UUID)
     }
 
-    fn grouping(&self) -> Option<(Lint, &'static str)> {
-        let integer = match self.group_size(self.integer.split('_')) {
+    fn grouping(&self, fractions: bool) -> Option<(Lint, &'static str)> {
+        let integer = match self.group_size(self.integer.split('_'), true) {
             Ok(size) => size,
             Err(lint) => return lint,
         };
-        let fraction = match self.fraction.map(|f| (f, self.group_size(f.rsplit('_')))) {
+        let fraction = match self.fraction.map(|f| (f, self.group_size(f.rsplit('_'), fractions))) {
             None => return None,
             Some((text, Ok(size))) => (text, size),
             Some((_, Err(lint))) => return lint,
@@ -200,8 +201,12 @@ impl<'a> Number<'a> {
     }
 
     /// How many digits a group has, if there are groups. An error ends the check: with what it found, or with a lint
-    /// of clippy's that isn't here (`large_digit_groups`, `unreadable_literal`).
-    fn group_size<'g>(&self, groups: impl Iterator<Item = &'g str>) -> Result<Option<usize>, Option<(Lint, &'static str)>> {
+    /// of clippy's that isn't here (`large_digit_groups`, `unreadable_literal`), the second if `unreadable` says so.
+    fn group_size<'g>(
+        &self,
+        groups: impl Iterator<Item = &'g str>,
+        unreadable: bool,
+    ) -> Result<Option<usize>, Option<(Lint, &'static str)>> {
         let mut groups = groups.map(str::len);
         let first = groups.next().unwrap_or(0);
         // As in clippy, the second group of a number that isn't decimal is gone below.
@@ -217,7 +222,7 @@ impl<'a> Number<'a> {
             }
             Some(second) if second > 4 => Err(None),
             Some(second) => Ok(Some(second)),
-            None if first > 5 => Err(None),
+            None if unreadable && first > 5 => Err(None),
             None => Ok(None),
         }
     }
@@ -227,7 +232,7 @@ impl<'a> Number<'a> {
 mod tests {
     use super::super::tests::{found, places};
     use super::octal_escapes;
-    use crate::Lint;
+    use crate::{Config, Lint, lint_source};
 
     #[test]
     fn an_escape_is_found_where_it_starts() {
@@ -254,6 +259,15 @@ mod tests {
         for text in ["1_234.567_8", "1_234.5", "1_234.567891", "1_234e1_2_34", "1.", "1_23", "0.1", "1_2x"] {
             assert!(!is(text), "{text}");
         }
+    }
+
+    #[test]
+    fn clippy_toml_says_whether_a_long_fraction_is_unreadable() {
+        let mut config = Config::default();
+        let count = |config: &Config| lint_source("const A: f64 = 1_234.1234567;", config).len();
+        assert_eq!(count(&config), 0);
+        config.apply_clippy_toml("unreadable-literal-lint-fractions = false").expect("valid");
+        assert_eq!(count(&config), 1);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use crate::krate::Crate;
 use crate::names::Names;
 use crate::outline::{At, Attrs, Item, Meta, Undocumented};
-use crate::{Config, Finding, Level, Lint};
+use crate::{Config, Finding, Lint};
 use pulldown_cmark::{BrokenLink, CowStr, Event, Options, Parser, Tag, TagEnd};
 use ra_ap_syntax::ast::{self, AttrKind};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken};
@@ -277,13 +277,15 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
     for (at, module) in krate.modules.iter().enumerate() {
         let mut report = |u: &Undocumented, between: &Attrs, message: &str| {
             let attrs = between.then(&u.attrs);
-            let levels = module.attrs.levels.iter().chain(&attrs.levels).map(String::as_str);
-            let level = config.level_at(Lint::MissingSafetyDoc, module.attrs.test || attrs.test, levels);
-            if level == Level::Allow || !u.docs.missing(module.file, read) {
+            let cfgs: Vec<String> = module.attrs.cfg.iter().chain(&attrs.cfg).map(|c| format!("cfg({c})")).collect();
+            let levels: Vec<&str> = module.attrs.levels.iter().chain(&attrs.levels).chain(&cfgs).map(String::as_str).collect();
+            let levels = config.levels_at(Lint::MissingSafetyDoc, krate.builds.test(module.attrs.test || attrs.test), &levels);
+            if levels.is_empty() || !u.docs.missing(module.file, read) {
                 return;
             }
             let At { line, column } = u.at;
-            out.push((module.file.to_path_buf(), Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into() }));
+            let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into() };
+            out.extend(levels.into_iter().map(|level| (module.file.to_path_buf(), finding(level))));
         };
         let private = config.check_private_items;
         for (i, item) in module.items.iter().enumerate() {

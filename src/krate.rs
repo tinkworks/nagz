@@ -6,6 +6,7 @@
 use crate::files::Files;
 use crate::modtree::normalize;
 use crate::outline::{At, Attrs, Item, Mod, Outline};
+use crate::targets::Builds;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) missing: BTreeSet<PathBuf>,
     /// Edition 2015, where the path of a `use` starts at the root.
     pub(crate) edition_2015: bool,
+    /// Those of its target.
+    pub(crate) builds: Builds,
 }
 
 /// Where a module's `mod x;`s are looked for: `dir`, or `dir/<stem>` without a `#[path]`.

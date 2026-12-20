@@ -137,3 +137,21 @@ pub extern "C" fn unsafe_attribute() {}
 #[allow(unused_imports)] //~ clippy::empty_line_after_outer_attr
 
 use std::fmt;
+
+// A `cfg_attr` stays, and what it gives is after it.
+#[inline] //~ clippy::empty_line_after_outer_attr
+
+#[cfg_attr(not(docsrs), cold)]
+fn before_a_cfg_attr() {}
+
+#[cfg_attr(docsrs, doc(hidden))] //~ clippy::empty_line_after_outer_attr
+
+fn after_a_cfg_attr_that_is_off() {}
+
+#[cfg_attr(not(docsrs), doc(hidden))]
+
+fn after_a_cfg_attr_that_is_on() {}
+
+#[cfg_attr(not(docsrs), derive(Clone))] //~ clippy::empty_line_after_outer_attr
+
+struct AfterACfgAttrThatGivesADerive;

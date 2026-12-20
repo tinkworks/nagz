@@ -26,6 +26,7 @@ mod syntax;
 mod targets;
 mod tokens;
 mod tree;
+mod work;
 
 pub use cache::Cache;
 pub use change::{Added, Change, Located, items_at, lint_change, lint_located, subtract};

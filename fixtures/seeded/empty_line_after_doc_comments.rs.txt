@@ -150,3 +150,14 @@ fn before_a_cfg() {} //~^^^ clippy::empty_line_after_doc_comments
 /// A doc.
 
 fn after_a_cfg() {} //~^^ clippy::empty_line_after_doc_comments
+
+/// A doc.
+
+#[cfg_attr(docsrs, doc(hidden))]
+fn before_a_cfg_attr() {} //~^^^ clippy::empty_line_after_doc_comments
+
+#[cfg_attr(not(docsrs), doc(hidden))]
+
+/// A doc.
+
+fn after_a_cfg_attr() {} //~^^ clippy::empty_line_after_doc_comments

@@ -130,6 +130,39 @@ mod tests {
     }
 
     #[test]
+    fn an_attribute_on_the_call_sets_the_level() {
+        for text in
+            ["#[allow(clippy::style)] vec!(1);", "#[expect(clippy::nonstandard_macro_braces)] vec!(1)", "g(#[allow(clippy::all)] vec!(1));"]
+        {
+            assert_eq!(places(Lint::NonstandardMacroBraces, &format!("fn f() {{ {text} }}")), [], "{text}");
+        }
+        assert_eq!(places(Lint::NonstandardMacroBraces, "#[allow(clippy::style)]\nformat!{a}\n"), []);
+        let text = "#[allow(clippy::all)] fn f() { #[deny(clippy::style)] vec!(1); }";
+        assert_eq!(lint_source(text, &Config::default()).iter().map(|f| f.level).collect::<Vec<_>>(), [Level::Deny]);
+    }
+
+    #[test]
+    fn a_cfg_attr_sets_the_level_only_at_the_crate_s_root() {
+        let at = |text: &str| lint_source(text, &Config::default()).iter().map(|f| f.level).collect::<Vec<_>>();
+        assert_eq!(at("#![cfg_attr(not(docsrs), deny(clippy::style))]\nfn f() { vec!(1); }\n"), [Level::Deny]);
+        for item in [
+            "#[cfg_attr(not(docsrs), deny(clippy::style))]\nfn f() { vec!(1); }",
+            "fn f() { #[cfg_attr(not(docsrs), allow(clippy::style))] vec!(1); }",
+        ] {
+            assert_eq!(at(item), [Level::Warn], "{item}");
+        }
+    }
+
+    /// What is in the call is linted after it is expanded, and its attributes are gone.
+    #[test]
+    fn an_attribute_on_the_call_is_no_one_else_s() {
+        let text =
+            "fn f() { #[allow(clippy::todo)] todo!(); #[allow(clippy::all)] assert!(01 == a); }\n#[allow(clippy::todo)]\nm! { todo!() }\n";
+        assert_eq!(places(Lint::Todo, text), [(1, 33), (3, 6)]);
+        assert_eq!(places(Lint::ZeroPrefixedLiteral, text), [(1, 72)]);
+    }
+
+    #[test]
     fn clippy_toml_names_more_macros_and_other_braces() {
         let mut config = Config::default();
         config.set(Lint::NonstandardMacroBraces, Level::Warn);

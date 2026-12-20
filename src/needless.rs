@@ -2,7 +2,7 @@
 //! `needless_bool.rs` and `loops/needless_range_loop.rs` as far as syntax and names reach.
 
 use crate::Lint;
-use crate::syntax::arguments;
+use crate::syntax::arguments::{self, OwnMacros};
 use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasName, RangeItem};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 use std::collections::HashSet;
@@ -295,8 +295,8 @@ impl Visitor {
     }
 
     /// clippy sees what a macro call expands to, and for std's that is its arguments.
-    fn macro_call(&mut self, call: &ast::MacroCall) {
-        let Some(values) = arguments::values(call).filter(|_| self.depth < DEEPEST) else {
+    fn macro_call(&mut self, call: &ast::MacroCall, own: &OwnMacros) {
+        let Some(values) = arguments::values(call, own).filter(|_| self.depth < DEEPEST) else {
             self.unread.push(call.syntax().clone());
             return;
         };
@@ -306,14 +306,14 @@ impl Visitor {
         }
         for node in values.nodes {
             self.bound.extend(bound(&node));
-            self.walk(&node);
+            self.walk(&node, own);
         }
         self.depth -= 1;
     }
 
-    fn walk(&mut self, node: &SyntaxNode) {
+    fn walk(&mut self, node: &SyntaxNode, own: &OwnMacros) {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
-            self.macro_call(&call);
+            self.macro_call(&call, own);
             return;
         }
         if let Some(ix) = ast::IndexExpr::cast(node.clone())
@@ -328,13 +328,13 @@ impl Visitor {
             self.name(name);
         }
         for child in node.children() {
-            self.walk(&child);
+            self.walk(&child, own);
         }
     }
 }
 
 /// `for i in 0..n { .. v[i] .. }` where `v` is the only thing `i` indexes.
-pub(crate) fn needless_range_loop(f: &ast::ForExpr, at: &mut Sink<'_>) {
+pub(crate) fn needless_range_loop(f: &ast::ForExpr, own: &OwnMacros, at: &mut Sink<'_>) {
     let (Some(ast::Pat::IdentPat(pat)), Some(iterable), Some(body)) = (f.pat(), f.iterable(), f.loop_body()) else { return };
     if pat.pat().is_some() {
         return;
@@ -343,7 +343,7 @@ pub(crate) fn needless_range_loop(f: &ast::ForExpr, at: &mut Sink<'_>) {
     let Some(start) = range.start() else { return };
     let Some(var) = pat.name().map(|n| n.text().to_string()) else { return };
     let mut v = Visitor { var: var.clone(), bound: bound(body.syntax()).collect(), ..Visitor::default() };
-    v.walk(body.syntax());
+    v.walk(body.syntax(), own);
     if v.indexed_indirectly || v.unnamed || v.indexed_directly.len() != 1 {
         return;
     }
@@ -355,6 +355,10 @@ pub(crate) fn needless_range_loop(f: &ast::ForExpr, at: &mut Sink<'_>) {
     }
     // What another macro makes of either name isn't known: it may index something else with the variable.
     if v.unread.iter().any(|call| has_word(call, indexed) || has_word(call, &var)) {
+        return;
+    }
+    // Nor what a `macro_rules!` in the function does with them, which can name a variable that the call doesn't.
+    if !v.unread.is_empty() && own.beside(f.syntax()).any(|m| has_word(m, indexed) || has_word(m, &var)) {
         return;
     }
     // clippy gives up when the container may be changed and the bounds name it; without the
@@ -428,6 +432,43 @@ fn g() { for i in 0..3 { let v = [1, 2, 3]; let _ = v[i]; } }
 fn h() -> u8 { let mut s = 0; for i in 0..3 { s += [1, 2, 3][i]; } s }
 ";
         assert_eq!(found(text, Lint::NeedlessRangeLoop), [1, 2, 6]);
+    }
+
+    /// Clippy 1.100.1 says the same of each (2026-12-20).
+    #[test]
+    fn needless_range_loop_leaves_a_macro_that_the_file_defines_alone() {
+        let f = "fn f(a: &[u8]) { for i in 0..3 { println!(\"{}\", a[i]); } }\n";
+        assert_eq!(found(f, Lint::NeedlessRangeLoop), [1]);
+        for own in [
+            "macro_rules! println { ($($t:tt)*) => {} }",
+            "use crate::m::println;",
+            "use crate::m::{n as println};",
+            "m! { macro_rules! println { () => {} } }",
+        ] {
+            assert_eq!(found(&format!("{f}{own}\n"), Lint::NeedlessRangeLoop), [0; 0], "{own}");
+        }
+        for other in [
+            "macro_rules! print { ($($t:tt)*) => {} }",
+            "use std::println;",
+            "use std::{print, println};",
+            "use pretty_assertions::println;",
+        ] {
+            assert_eq!(found(&format!("{f}{other}\n"), Lint::NeedlessRangeLoop), [1], "{other}");
+        }
+        let qualified = "fn f(a: &[u8]) { for i in 0..3 { std::println!(\"{}\", a[i]); } }\nmacro_rules! println { () => {} }\n";
+        assert_eq!(found(qualified, Lint::NeedlessRangeLoop), [1]);
+    }
+
+    #[test]
+    fn needless_range_loop_reads_the_macros_of_its_function() {
+        let of = |body: &str| {
+            let text = format!(
+                "fn f() {{ let a = [1u8, 2, 3]; macro_rules! len {{ () => {{ {body} }} }} let mut t = 0; for i in 0..3 {{ t += a[i] as usize + len!(); }} }}"
+            );
+            found(&text, Lint::NeedlessRangeLoop)
+        };
+        assert_eq!(of("a.len()"), [0; 0]);
+        assert_eq!(of("3"), [1]);
     }
 
     /// What clippy 1.100.1 says of a loop over `i` with this body (2026-12-20): nothing (None), or whether the

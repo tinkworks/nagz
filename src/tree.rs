@@ -1,9 +1,10 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
 use crate::files::{Dir, Files};
-use crate::modtree::{Inherited, ModTree, Summary, summarize};
+use crate::modtree::{Inherited, ModTree, Summary, View, summarize};
 use crate::outline::{Outline, outline_of};
 use crate::source::lint_syntax;
+use crate::targets::Builds;
 use crate::{Cache, Config, Finding, Lint, crate_lints};
 use ra_ap_syntax::{Edition, SourceFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -226,20 +227,19 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
     let configs = &packages.configs;
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
-    let work: Vec<(&Config, &Option<Read>, Inherited, bool)> = files
+    let work: Vec<(&Config, &Option<Read>, Vec<View>, bool)> = files
         .iter()
         .zip(&read)
         .map(|((path, at), r)| {
-            let mut above = tree.get(path).cloned().unwrap_or_default();
-            above.test |= test_file(path);
-            (&(if tree.knows(path) { &in_tree } else { configs })[*at], r, above, linted(path))
+            let (views, in_crates) = views_of(&tree, path);
+            (&(if in_crates { &in_tree } else { configs })[*at], r, views, linted(path))
         })
         .collect();
-    let mut done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |(config, r, above, lint)| {
+    let mut done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |(config, r, views, lint)| {
         if !lint {
             return None;
         }
-        Some(lint_one(r.as_ref(), config, above, known))
+        Some(lint_one(r.as_ref(), config, views, known))
     });
     let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(&read) {
@@ -297,18 +297,31 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
     report
 }
 
+/// How the crates have the file, and whether any does: one that no target reaches is linted by itself.
+fn views_of(tree: &ModTree, path: &Path) -> (Vec<View>, bool) {
+    let mut views = tree.views(path).to_vec();
+    let in_crates = !views.is_empty();
+    if !in_crates {
+        views.push(View { above: Inherited::default(), builds: Builds::Plain, of_root: None });
+    }
+    for view in &mut views {
+        view.above.test |= test_file(path);
+    }
+    (views, in_crates)
+}
+
 /// Whether a file has a `single_component_path_imports`, if a module of its path isn't `pub`.
 fn has_single(answer: &Answer) -> bool {
     answer.found.iter().any(|f| f.lint == Lint::SingleComponentPathImports)
 }
 
 /// One file's findings, from the cache when it knows them; `None` when it couldn't be read as UTF-8.
-fn lint_one(r: Option<&Read>, config: &Config, above: &Inherited, known: &Cache) -> Option<Answer> {
+fn lint_one(r: Option<&Read>, config: &Config, views: &[View], known: &Cache) -> Option<Answer> {
     let (bytes, bytes_key, _, _) = r?;
     let key = Cache::key_from(config, bytes_key);
-    // What a file inherits (its test-ness, the allows above it) is part of the answer, so
+    // What a file inherits (its test-ness, the allows above it) in each crate that has it is part of the answer, so
     // of the key.
-    let key = if above.is_empty() { key } else { format!("{key}{above:?}") };
+    let key = format!("{key}{views:?}");
     if let Some(found) = known.get(&key) {
         return Some(Answer { key, found: found.to_vec(), hit: true, outline: None });
     }
@@ -316,5 +329,5 @@ fn lint_one(r: Option<&Read>, config: &Config, above: &Inherited, known: &Cache)
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
     // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
     let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
-    Some(Answer { key, found: lint_syntax(text, &file, config, above), hit: false, outline })
+    Some(Answer { key, found: lint_syntax(text, &file, config, views), hit: false, outline })
 }

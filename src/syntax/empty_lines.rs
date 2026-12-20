@@ -1,13 +1,15 @@
 //! `empty_line_after_doc_comments` and `empty_line_after_outer_attr`.
 //!
-//! clippy looks at the attributes that are left when macros are expanded. `#[derive]`, `#[test]` and a `cfg_attr` are
-//! gone, and text of theirs between two attributes ends the check of that gap. An attribute that this doesn't know may
-//! be a macro too, or a derive's helper, so there it answers only when both give the same.
+//! clippy looks at the attributes that are left when macros are expanded. `#[derive]` and `#[test]` are gone, and text
+//! of theirs between two attributes ends the check of that gap. A `cfg_attr` stays where it is written. What it gives is
+//! after it and in the same text, so the gap that follows isn't checked unless it gives nothing that stays. An attribute
+//! that this doesn't know may be a macro too, or a derive's helper. There, and at a `cfg_attr` that is on in some builds,
+//! it answers only when every case gives the same.
 
 use super::Sink;
 use crate::Lint;
 use crate::modtree::attr_text;
-use crate::source::head_start;
+use crate::source::{cfg_attr, head_start};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
 
@@ -16,10 +18,23 @@ use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
 pub(super) enum Kind {
     /// One of rustc's or of a tool's, which stays.
     Kept,
-    /// A macro of std's, or a `cfg_attr`: its tokens are between the others.
+    /// A macro of std's: its tokens are between the others.
     Gone,
     /// A macro, or a derive's helper.
     Unknown,
+    /// A `cfg_attr`.
+    When {
+        /// Whether something it gives stays after it; `None` when that depends on the build.
+        gives: Option<bool>,
+        /// It may give a macro.
+        a_macro: bool,
+    },
+}
+
+impl Kind {
+    pub(super) fn may_be_a_macro(self) -> bool {
+        matches!(self, Kind::Unknown | Kind::When { a_macro: true, .. })
+    }
 }
 
 /// rustc's attributes (the Reference's index, and the unstable ones std and its like use).
@@ -73,13 +88,20 @@ const KEPT: &[&str] = &[
 
 /// What the attribute `text`, as [`attr_text`] gives it, is.
 pub(super) fn kind(text: &str) -> Kind {
+    if let Some((when, attrs)) = cfg_attr(text) {
+        let holds = crate::cfg::known(when);
+        let kinds: Vec<Kind> = attrs.into_iter().map(kind).collect();
+        let stays = kinds.iter().any(|k| *k != Kind::Gone);
+        let gives = if stays { holds } else { Some(false) };
+        return Kind::When { gives, a_macro: holds != Some(false) && kinds.into_iter().any(Kind::may_be_a_macro) };
+    }
     let text = text.strip_prefix("unsafe(").unwrap_or(text);
     let end = text.find(['(', '=', '[', '{', ')']).unwrap_or(text.len());
     let name = &text[..end];
     match name.split_once("::") {
         Some(("clippy" | "diagnostic" | "miri" | "rust_analyzer" | "rustfmt", _)) => Kind::Kept,
         None if KEPT.contains(&name) => Kind::Kept,
-        None if matches!(name, "bench" | "cfg_attr" | "derive" | "global_allocator" | "test") => Kind::Gone,
+        None if matches!(name, "bench" | "derive" | "global_allocator" | "test") => Kind::Gone,
         _ => Kind::Unknown,
     }
 }
@@ -104,10 +126,14 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     if stops.iter().all(|s| s.empty == 0) {
         return;
     }
-    let Some(found) = answer(&stops, false) else { return };
-    let unsure =
-        stops.iter().any(|s| s.attr == Some(Kind::Unknown)) || node.ancestors().skip(1).any(|n| super::items::may_be_rewritten(&n));
-    if unsure && answer(&stops, true).as_ref() != Some(&found) {
+    let Some(found) = answer(&stops, false, false) else { return };
+    // A gap more or less moves the first one or not and makes it plural or not, so the two ends stand for all between.
+    if answer(&stops, false, true).as_ref() != Some(&found) {
+        return;
+    }
+    let rewritten = stops.iter().any(|s| s.attr.is_some_and(Kind::may_be_a_macro))
+        || node.ancestors().skip(1).any(|n| super::items::may_be_rewritten(&n));
+    if rewritten && [false, true].iter().any(|&unsure| answer(&stops, true, unsure).as_ref() != Some(&found)) {
         return;
     }
     let (lint, at, message) = found;
@@ -136,13 +162,20 @@ fn stops(node: &SyntaxNode) -> Vec<Stop> {
 }
 
 /// The finding. `rewritten` is for when the attributes not known are macros: they are gone, and gave the item back with
-/// `#[doc = ".."]` for its doc comments.
-fn answer(stops: &[Stop], rewritten: bool) -> Option<(Lint, TextSize, &'static str)> {
-    let gone = |s: &Stop| s.attr == Some(Kind::Gone) || (rewritten && s.attr == Some(Kind::Unknown));
+/// `#[doc = ".."]` for its doc comments, without each `cfg_attr` but with what that gives. `unsure` is whether a gap that
+/// depends on the build counts.
+fn answer(stops: &[Stop], rewritten: bool, unsure: bool) -> Option<(Lint, TextSize, &'static str)> {
+    let counts = |s: &Stop, before: bool| match s.attr {
+        None | Some(Kind::Kept) => true,
+        Some(Kind::Gone) => false,
+        Some(Kind::Unknown) => !rewritten,
+        Some(Kind::When { gives, .. }) if rewritten => unsure && gives != Some(false),
+        Some(Kind::When { gives, .. }) => before || gives.map_or(unsure, |gives| !gives),
+    };
     let mut first = None;
     let mut lines = 0;
     for (i, stop) in stops.iter().enumerate() {
-        if stop.empty > 0 && !gone(stop) && !stops.get(i + 1).is_some_and(gone) {
+        if stop.empty > 0 && counts(stop, false) && stops.get(i + 1).is_none_or(|next| counts(next, true)) {
             first = first.or(Some(stop));
             lines += stop.empty;
         }
@@ -172,6 +205,11 @@ mod tests {
             ("derive(Clone)", Kind::Gone),
             ("test", Kind::Gone),
             ("tokio::test", Kind::Unknown),
+            ("cfg_attr(docsrs,doc(cfg(a)))", Kind::When { gives: Some(false), a_macro: false }),
+            ("cfg_attr(not(docsrs),inline)", Kind::When { gives: Some(true), a_macro: false }),
+            ("cfg_attr(feature=\"a\",derive(A))", Kind::When { gives: Some(false), a_macro: false }),
+            ("cfg_attr(unix,derive(A),a)", Kind::When { gives: None, a_macro: true }),
+            ("cfg_attr(docsrs,a)", Kind::When { gives: Some(false), a_macro: false }),
             ("serde(default)", Kind::Unknown),
         ] {
             assert_eq!(kind(text), want, "{text}");
@@ -184,6 +222,34 @@ mod tests {
         assert_eq!(got, [(2, 1, "empty lines after doc comment".to_string())]);
         let got = found(Lint::EmptyLineAfterOuterAttr, "#[inline]\n// a\n\nfn f() {}\n");
         assert_eq!(got, [(1, 1, "empty line after outer attribute".to_string())]);
+    }
+
+    /// Clippy 1.100.1's answers (2026-12-20); for a feature, those that are the same with and without it.
+    #[test]
+    fn a_cfg_attr_stays_and_what_it_gives_hides_the_gap_after_it() {
+        let of = |text: &str| {
+            let attr = places(Lint::EmptyLineAfterOuterAttr, text).into_iter().map(|(line, _)| ("attr", line));
+            attr.chain(places(Lint::EmptyLineAfterDocComments, text).into_iter().map(|(line, _)| ("doc", line))).collect::<Vec<_>>()
+        };
+        for (text, want) in [
+            ("/// D\n\n#[cfg_attr(docsrs, doc(cfg(a)))]\nfn f() {}\n", Some(("doc", 1))),
+            ("/// D\n\n#[cfg_attr(not(docsrs), cold)]\nfn f() {}\n", Some(("doc", 1))),
+            ("#[inline]\n\n#[cfg_attr(feature = \"a\", cold)]\nfn f() {}\n", Some(("attr", 1))),
+            ("#[cfg_attr(feature = \"a\", derive(A))]\n\nstruct S;\n", Some(("attr", 1))),
+            ("#[cfg_attr(docsrs, doc(hidden))]\n\n/// D\n\nfn f() {}\n", Some(("attr", 1))),
+            ("#[cfg_attr(not(docsrs), doc(hidden))]\n\n/// D\n\nfn f() {}\n", Some(("doc", 3))),
+            ("#[cfg_attr(not(docsrs), derive(A), doc = \"x\")]\n\nstruct S;\n", None),
+            ("#[cfg_attr(docsrs, instrument)]\n\nfn f() {}\n", Some(("attr", 1))),
+            ("#[derive(A)]\n\n#[cfg_attr(docsrs, cold)]\n\nstruct S;\n", Some(("attr", 3))),
+            // On and off differ, or a macro may take the item.
+            ("#[cfg_attr(feature = \"a\", inline)]\n\nfn f() {}\n", None),
+            ("#[cfg_attr(feature = \"a\", inline)]\n\n/// D\n\nfn f() {}\n", None),
+            ("#[cfg_attr(not(docsrs), instrument)]\n/// D\n\nfn f() {}\n", None),
+            ("#[cfg_attr(not(docsrs), instrument)]\nmod m {\n/// D\n\nfn f() {}\n}\n", None),
+            ("#[inline]\n\n#[cfg_attr(feature = \"a\", instrument)]\nfn f() {}\n", None),
+        ] {
+            assert_eq!(of(text), want.into_iter().collect::<Vec<_>>(), "{text}");
+        }
     }
 
     #[test]

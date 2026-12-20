@@ -2,7 +2,7 @@
 
 use crate::Lint;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a lint does when it fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -49,9 +49,10 @@ pub(crate) struct Set {
 
 impl Set {
     /// The setting after the attribute setting `next`: nothing lowers a `forbid` of the lint by its name, and rustc
-    /// only warns (`forbidden_lint_groups`) about what lowers a group's.
+    /// only warns (`forbidden_lint_groups`) about what lowers a group's. The last of two `forbid`s is the one that says
+    /// which it is.
     fn then(self, next: Set) -> Set {
-        if self.level == Level::Forbid && !self.by_group { self } else { next }
+        if self.level == Level::Forbid && !self.by_group && next.level != Level::Forbid { self } else { next }
     }
 }
 
@@ -69,6 +70,9 @@ pub struct Config {
     pub allow_unwrap_in_tests: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
+    /// `unreadable-literal-lint-fractions` in clippy.toml: a long fraction without groups is `unreadable_literal`'s, and
+    /// not compared with the groups before the point.
+    pub lint_fractions: bool,
     /// `check-private-items` in clippy.toml: `missing_safety_doc` looks at what the crate doesn't export too.
     pub check_private_items: bool,
     /// `standard-macro-braces` in clippy.toml: macros and their opening delimiter, for `nonstandard_macro_braces`.
@@ -96,6 +100,7 @@ impl Default for Config {
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
             allow_dbg_in_tests: false,
+            lint_fractions: true,
             check_private_items: false,
             macro_braces: Vec::new(),
             elides_no_static: false,
@@ -120,7 +125,7 @@ fn names(lint: Lint, name: &str) -> Option<bool> {
 /// Whether the attribute `text`, as [`crate::modtree::attr_text`] gives it, sets the level of a ported lint.
 pub(crate) fn sets_a_level(text: &str) -> bool {
     let known = |name: &str| (name == WARNINGS || Lint::ALL.iter().any(|&l| names(l, name).is_some())).then_some(false);
-    crate::source::text_level(text, true, &known).is_some()
+    [false, true].iter().any(|&test| crate::source::text_level(text, test, &known).is_some())
 }
 
 impl Config {
@@ -148,11 +153,11 @@ impl Config {
     }
 
     /// The level of `lint` at a place, from the manifest's level through the crate root's attributes and then
-    /// `attrs`, the attribute texts above the place, outermost first (as [`crate::modtree::attr_text`] gives them).
+    /// `attrs`, the attribute texts above the place, outermost first (as [`crate::modtree::attr_text`] gives them). `test`
+    /// says whether the build is one with `cfg(test)`, for a `cfg_attr`.
     /// The innermost attribute naming the lint or one of its groups decides, as rustc does, except that nothing
     /// lowers `forbid`. A lint that this leaves at warn then gets the level of `warnings` there, which the attributes
-    /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny. `test` says the
-    /// place is test code, where `cfg_attr(test, ..)` applies.
+    /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny.
     pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
         if self.force_warn.contains(&lint) {
             return Level::Warn;
@@ -172,6 +177,25 @@ impl Config {
         self.crate_levels.iter().for_each(|text| apply(text));
         attrs.for_each(apply);
         if own.level == Level::Warn { warnings.level } else { own.level }
+    }
+
+    /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which say whether they have
+    /// `cfg(test)`. clippy prints a finding for each, and `allow` is none. A build that a `cfg(..)` in `attrs` takes the
+    /// code out of has none.
+    pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], attrs: &[&str]) -> BTreeSet<Level> {
+        let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
+        // Nothing else depends on the build.
+        let differ = texts.any(|t| t.starts_with("cfg_attr("));
+        let builds = if differ { builds } else { &builds[..1] };
+        let has = |test: bool| {
+            let cfgs = attrs.iter().filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')'));
+            !cfgs.into_iter().any(|cfg| crate::cfg::leaves_out(cfg, test))
+        };
+        // Code that is in none of them is reported all the same.
+        let of_one = builds.iter().copied().filter(|&test| !differ || has(test)).collect::<Vec<_>>();
+        let builds = if of_one.is_empty() { builds } else { &of_one };
+        let levels = builds.iter().map(|&test| self.level_at(lint, test, attrs.iter().copied()));
+        levels.filter(|&l| l != Level::Allow).collect()
     }
 
     /// Apply a `clippy.toml`: the thresholds and `allow-*-in-tests` options the ported lints read. Other keys are
@@ -200,6 +224,9 @@ impl Config {
         }
         if let Some(b) = flag("allow-dbg-in-tests")? {
             self.allow_dbg_in_tests = b;
+        }
+        if let Some(b) = flag("unreadable-literal-lint-fractions")? {
+            self.lint_fractions = b;
         }
         if let Some(b) = flag("check-private-items")? {
             self.check_private_items = b;
@@ -307,6 +334,61 @@ mod tests {
             .expect("valid");
         assert_eq!(levels(&config, "").0, Level::Forbid);
         assert_eq!(levels(&config, "#![allow(clippy::needless_bool)]").0, Level::Allow);
+    }
+
+    #[test]
+    fn the_last_forbid_says_whether_a_group_s_can_be_lowered() {
+        // Each is clippy 1.100.1's answer (2026-12-20).
+        let last = "#![forbid(clippy::needless_bool)] #![forbid(clippy::all)] #![allow(clippy::complexity)]";
+        assert_eq!(levels(&Config::default(), last).0, Level::Allow);
+        let first = "#![forbid(clippy::all)] #![forbid(clippy::needless_bool)] #![deny(clippy::complexity)]";
+        assert_eq!(levels(&Config::default(), first).0, Level::Forbid);
+    }
+
+    /// What an attribute says besides lints names none: clippy 1.100.1 (2026-12-20).
+    #[test]
+    fn a_reason_and_a_comment_are_no_lints() {
+        for attrs in [
+            "#![allow(dead_code, reason = \"silences errors, warnings, and notes\")]",
+            "#![deny(dead_code, reason = \"a) , clippy::needless_bool, (b\")]",
+            "#![allow(dead_code, reason = r#\"a, \" warnings, b\"#)]",
+            "#![allow(dead_code /*, warnings, */)]",
+            "#![allow(dead_code // , clippy::style,\n)]",
+            "#![cfg_attr(not(docsrs), allow(dead_code, reason = \"a, warnings, b\"))]",
+        ] {
+            assert_eq!(levels(&Config::default(), attrs).0, Level::Warn, "{attrs}");
+        }
+        for attrs in ["#![allow(clippy :: needless_bool /* x */, reason = \"a) b, ((\")]", "#![allow(clippy::needless_bool,)]"] {
+            assert_eq!(levels(&Config::default(), attrs).0, Level::Allow, "{attrs}");
+        }
+    }
+
+    /// Clippy 1.100.1's answers for a library, whose builds are one without `cfg(test)` and one with it (2026-12-20).
+    #[test]
+    fn a_cfg_attr_sets_a_level_in_the_builds_that_have_it() {
+        use Level::{Deny, Warn};
+        let all = |attrs: &str| {
+            let text = format!("{attrs}\nfn f(c: bool) -> bool {{ if c {{ true }} else {{ false }} }}\n");
+            lint_source(&text, &Config::default()).iter().map(|f| f.level).collect::<Vec<_>>()
+        };
+        for (attrs, want) in [
+            ("#![cfg_attr(not(test), deny(warnings))]", &[Warn, Deny][..]),
+            ("#![cfg_attr(test, deny(warnings))]", &[Warn, Deny]),
+            ("#![cfg_attr(not(test), allow(warnings))]", &[Warn]),
+            ("#![cfg_attr(test, allow(warnings))]", &[Warn]),
+            ("#![cfg_attr(not(docsrs), allow(warnings), deny(clippy::needless_bool))]", &[Deny]),
+            ("#![cfg_attr(docsrs, allow(warnings))]", &[Warn]),
+            // A feature may be on or off: the level without it is taken.
+            ("#![cfg_attr(feature = \"a\", allow(warnings))]", &[Warn]),
+            ("#![cfg_attr(not(docsrs), cfg_attr(not(miri), deny(warnings)))]", &[Deny]),
+        ] {
+            assert_eq!(all(attrs), want, "{attrs}");
+        }
+        let within = |cfg: &str| all(&format!("#![cfg_attr(not(test), deny(warnings))]\n#[cfg({cfg})]"));
+        assert_eq!(within("all(test, not(miri))"), [Warn]);
+        assert_eq!(within("not(test)"), [Deny]);
+        assert_eq!(within("any(test, feature = \"a\")"), [Warn]);
+        assert_eq!(within("feature = \"a\""), [Warn, Deny]);
     }
 
     #[test]

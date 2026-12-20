@@ -1,7 +1,7 @@
 //! `lint_tree` on a small workspace: which levels each package gets, what is skipped, what the
 //! cache answers.
 
-use nagz::{Cache, Config, Lint, lint_tree};
+use nagz::{Cache, Config, Level, Lint, lint_tree};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -296,4 +296,41 @@ fn a_crate_root_s_levels_hold_in_its_crate_and_no_other_of_the_package() {
     d.write("a/src/lib.rs", "#![deny(warnings)]\nmod t;\n");
     let [tool, test] = others(nagz::Level::Warn);
     assert_eq!(found(&d), [tool, ("a/src/t.rs".to_string(), nagz::Level::Deny), test]);
+}
+
+/// clippy lints a file once for each crate that has it, and prints what differs. Each is clippy 1.100.1's answer with
+/// `--all-targets` (2026-12-20).
+#[test]
+fn a_file_that_crates_share_has_the_levels_of_each() {
+    const BOOL: &str = "pub fn f(c: bool) -> bool { if c { true } else { false } }\n";
+    const ALLOW: &str = "#![allow(clippy::needless_bool)]\n";
+    const DENY: &str = "#![deny(clippy::needless_bool)]\n";
+    use Level::{Deny, Warn};
+    type Crates<'a> = &'a [(&'a str, &'a str, &'a str)];
+    let cases: [(&str, Crates<'_>, &[Level]); 8] = [
+        ("src/m.rs", &[("src/lib.rs", "", "pub mod m;\n"), ("src/main.rs", DENY, "mod m;\nfn main() {}\n")], &[Warn, Deny]),
+        ("src/m.rs", &[("src/lib.rs", ALLOW, "pub mod m;\n"), ("src/main.rs", "", "mod m;\nfn main() {}\n")], &[Warn]),
+        ("src/m.rs", &[("src/lib.rs", ALLOW, "pub mod m;\n"), ("src/main.rs", ALLOW, "mod m;\nfn main() {}\n")], &[]),
+        ("tests/common/mod.rs", &[("tests/a.rs", ALLOW, "mod common;\n"), ("tests/b.rs", "", "mod common;\n")], &[Warn]),
+        // A test of its own, and a module of another.
+        ("tests/common.rs", &[("tests/a.rs", ALLOW, "mod common;\n")], &[Warn]),
+        ("src/m.rs", &[("src/lib.rs", ALLOW, "pub mod m;\n"), ("build.rs", "", "#[path = \"src/m.rs\"]\nmod m;\n")], &[Warn]),
+        // A library is built without `cfg(test)` and with it, an example only without.
+        ("src/m.rs", &[("src/lib.rs", "#![cfg_attr(not(test), deny(warnings))]\n", "pub mod m;\n")], &[Warn, Deny]),
+        ("examples/m/mod.rs", &[("examples/e.rs", "#![cfg_attr(not(test), deny(warnings))]\n", "mod m;\n")], &[Deny]),
+    ];
+    for (shared, crates, want) in cases {
+        let d = Dir::new();
+        d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n");
+        d.write(shared, BOOL);
+        for (path, attrs, text) in crates {
+            d.write(path, &format!("{attrs}{text}"));
+        }
+        let mut cache = Cache::default();
+        for run in ["first", "cached"] {
+            let report = lint_tree(d.path(), &Config::default(), &mut cache, 2);
+            let levels: Vec<Level> = report.findings.iter().filter(|(path, _)| path == shared).map(|(_, f)| f.level).collect();
+            assert_eq!(levels, want, "{shared}, {run}: {crates:?}");
+        }
+    }
 }

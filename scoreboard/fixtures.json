@@ -35,12 +35,12 @@
     "clippy_only": 0
   },
   "clippy::empty_line_after_doc_comments": {
-    "both": 19,
+    "both": 21,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::empty_line_after_outer_attr": {
-    "both": 18,
+    "both": 21,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -55,7 +55,7 @@
     "clippy_only": 0
   },
   "clippy::just_underscores_and_digits": {
-    "both": 19,
+    "both": 21,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -110,17 +110,17 @@
     "clippy_only": 0
   },
   "clippy::needless_range_loop": {
-    "both": 9,
+    "both": 11,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::needless_return": {
-    "both": 8,
+    "both": 10,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::nonstandard_macro_braces": {
-    "both": 13,
+    "both": 15,
     "nagz_only": 0,
     "clippy_only": 0
   },

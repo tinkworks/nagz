@@ -7,10 +7,13 @@
 
 use super::{Place, bare};
 use crate::source::own_attrs;
+use crate::work::{counted, step};
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList};
+use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
 use ra_ap_syntax::{Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::collections::HashSet;
 
 /// What takes a finding in arguments: the lint, where, the message and the attributes above it in the arguments.
 type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
@@ -50,22 +53,22 @@ pub(super) fn is_wrapper(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool
     outside.is_some() && node.text_range().start() == TextSize::from(CALL_AT) && node.kind() == SyntaxKind::CALL_EXPR
 }
 
-/// Which of the macro's arguments `node` is, when it is a whole one.
-fn index(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Option<usize> {
+/// The macro's arguments, when `node` is a whole one.
+fn arguments_with(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Option<impl Iterator<Item = SyntaxNode> + use<>> {
     let list = node.parent().filter(|l| l.kind() == SyntaxKind::ARG_LIST)?;
-    is_wrapper(&list.parent()?, outside).then(|| list.children().take_while(|n| n != node).count())
+    is_wrapper(&list.parent()?, outside).then(|| counted(list.children()))
 }
 
 /// Is `node` a macro's format string, which is no expression when clippy looks?
 pub(super) fn is_format_string(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     let Some(format) = outside.and_then(|p| p.format) else { return false };
-    index(node, outside) == Some(format)
+    arguments_with(node, outside).is_some_and(|mut all| all.nth(format).as_ref() == Some(node))
 }
 
 /// Is the assignment `node` a named argument, `name = value`?
 pub(super) fn is_named(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     let Some(format) = outside.and_then(|p| p.format) else { return false };
-    index(node, outside).is_some_and(|i| i > format)
+    arguments_with(node, outside).is_some_and(|all| all.take(format + 1).all(|n| n != *node))
 }
 
 /// The last name in the path of a macro's `call` and its arguments, with as few nodes as that takes: most calls are
@@ -77,10 +80,106 @@ pub(super) fn name_and_tree(call: &SyntaxNode) -> Option<(SyntaxToken, SyntaxNod
     Some((before.next().filter(|t| t.kind() == SyntaxKind::IDENT)?, tree))
 }
 
-/// Is `call` of std's macro of that name, as far as its path says?
-fn is_std(call: &ast::MacroCall) -> bool {
+/// Is `call` of std's macro of that name, as far as its path and the file say?
+fn is_std(call: &ast::MacroCall, own: &OwnMacros) -> bool {
     let Some(path) = call.path() else { return false };
-    path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"))
+    match path.qualifier() {
+        Some(q) => matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"),
+        None => !own.defines(call),
+    }
+}
+
+/// Crates with macros that have the names of some of std's and take the same arguments, beside std's own.
+const LIKE_STD: &[&str] = &["alloc", "assert_matches", "core", "pretty_assertions", "std"];
+
+/// The names that a file gives to macros of its own or of another crate, by a definition or an import by name. Looked
+/// for when a call of one of std's names is found, and only then.
+pub(crate) struct OwnMacros {
+    file: SyntaxNode,
+    found: OnceCell<Found>,
+}
+
+#[derive(Default)]
+struct Found {
+    names: HashSet<String>,
+    /// The `macro_rules!` in functions, which can name a variable.
+    local: Vec<SyntaxNode>,
+}
+
+impl OwnMacros {
+    pub(crate) fn new(file: &SyntaxNode) -> OwnMacros {
+        OwnMacros { file: file.clone(), found: OnceCell::new() }
+    }
+
+    fn found(&self) -> &Found {
+        self.found.get_or_init(|| Found::of(&self.file))
+    }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.found().names.contains(name)
+    }
+
+    /// Is `call` by a name alone, one that the file gives?
+    pub(crate) fn defines(&self, call: &ast::MacroCall) -> bool {
+        let Some(path) = call.path().filter(|p| p.qualifier().is_none()) else { return false };
+        path.segment().and_then(|s| s.name_ref()).is_some_and(|n| self.has(bare(n.text())))
+    }
+
+    /// The `macro_rules!` in the function around `node`.
+    pub(crate) fn beside(&self, node: &SyntaxNode) -> impl Iterator<Item = &SyntaxNode> {
+        let function = node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last();
+        let within = function.map(|f| f.text_range());
+        self.found().local.iter().filter(move |m| within.is_some_and(|f| f.contains_range(m.text_range())))
+    }
+}
+
+impl Found {
+    fn of(file: &SyntaxNode) -> Found {
+        let mut out = Found::default();
+        // The two tokens before: `macro_rules! name` can be in another macro's arguments too.
+        let mut before = [false; 2];
+        for element in file.descendants_with_tokens() {
+            match element {
+                NodeOrToken::Node(node) => match node.kind() {
+                    SyntaxKind::MACRO_RULES if node.ancestors().any(|n| n.kind() == SyntaxKind::FN) => out.local.push(node),
+                    SyntaxKind::MACRO_DEF => {
+                        let name = ast::MacroDef::cast(node).and_then(|m| m.name());
+                        out.names.extend(name.map(|n| bare(n.text()).to_string()));
+                    }
+                    SyntaxKind::USE => {
+                        if let Some(tree) = ast::Use::cast(node).and_then(|u| u.use_tree()) {
+                            out.imports(&tree, None);
+                        }
+                    }
+                    _ => {}
+                },
+                NodeOrToken::Token(token) if token.kind().is_trivia() => {}
+                NodeOrToken::Token(token) => {
+                    if before[1] {
+                        out.names.insert(bare(token.text()).to_string());
+                    }
+                    before = [token.text() == "macro_rules", before[0] && token.kind() == SyntaxKind::BANG];
+                }
+            }
+        }
+        out
+    }
+
+    /// The names that `tree` brings in from other crates than std, or under a new name. `root` is where its path starts,
+    /// when that is in a tree around it.
+    fn imports(&mut self, tree: &ast::UseTree, root: Option<&str>) {
+        let first = tree.path().and_then(|p| std::iter::successors(Some(p), ast::Path::qualifier).last());
+        let first = first.map(|p| p.syntax().text().to_string().trim_start_matches("::").to_string());
+        let root = root.or(first.as_deref());
+        if let Some(inner) = tree.use_tree_list() {
+            inner.use_trees().for_each(|t| self.imports(&t, root));
+        } else if let Some(new) = tree.rename() {
+            self.names.extend(new.name().map(|n| bare(n.text()).to_string()));
+        } else if root.is_none_or(|r| !LIKE_STD.contains(&r)) {
+            let name = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
+            self.names.extend(name.map(|n| bare(n.text()).to_string()));
+        }
+    }
 }
 
 /// The expressions that a macro of std's evaluates.
@@ -92,9 +191,9 @@ pub(crate) struct Values {
 
 /// What `call` evaluates, when it is of one of std's macros and parses as its arguments: none for a macro that drops
 /// its tokens. `None` when what becomes of the tokens isn't known.
-pub(crate) fn values(call: &ast::MacroCall) -> Option<Values> {
+pub(crate) fn values(call: &ast::MacroCall, own: &OwnMacros) -> Option<Values> {
     let (name, tree) = name_and_tree(call.syntax())?;
-    if !is_std(call) {
+    if !is_std(call, own) {
         return None;
     }
     let mut out = Values { nodes: Vec::new(), captured: Vec::new() };
@@ -157,13 +256,13 @@ pub(super) fn check(
     name: &SyntaxToken,
     tree: &SyntaxNode,
     config: &Config,
+    own: &OwnMacros,
     outside: Option<&Place<'_>>,
     sink: &mut Inner<'_>,
 ) {
     let depth = outside.map_or(0, |p| p.depth + 1);
     let Some(takes) = takes(bare(name.text())) else { return };
-    let of_std = ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m));
-    if !of_std || depth >= DEEPEST || !may_find(tree) {
+    if depth >= DEEPEST || !may_find(tree) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
     let Some((root, shift)) = parse(tree, takes) else { return };
@@ -180,7 +279,7 @@ pub(super) fn check(
         if node.kind() == SyntaxKind::MACRO_CALL
             && let Some((name, tree)) = name_and_tree(&node)
         {
-            check(&node, &name, &tree, config, Some(&place), &mut |lint, start, message, inner| {
+            check(&node, &name, &tree, config, own, Some(&place), &mut |lint, start, message, inner| {
                 if let Some(start) = in_file(start) {
                     let mut above = attrs(&node);
                     above.extend(inner);
@@ -202,8 +301,11 @@ fn attrs(node: &SyntaxNode) -> Vec<String> {
 fn parse(tree: &SyntaxNode, takes: Takes) -> Option<(SyntaxNode, TextSize)> {
     let text = tree.text().to_string();
     let inside = text.get(1..text.len().checked_sub(1)?)?;
-    // The same column as in the file, which a lint compares.
-    let column = " ".repeat(column(&tree.first_token()?));
+    // The same column as in the file, which a lint compares with that of a later line: a long line of calls doesn't
+    // write itself out before each of them.
+    let column = if inside.contains('\n') { column(&tree.first_token()?) } else { 0 };
+    step(text.len() + column);
+    let column = " ".repeat(column);
     let (before, inside, after) = match takes {
         Takes::Values(_) => (format!("fn f(){{f\n{column}("), Cow::Borrowed(inside), ")}"),
         Takes::Array => (format!("fn f(){{\n{column}["), Cow::Borrowed(inside), "]}"),
@@ -228,7 +330,7 @@ fn parse(tree: &SyntaxNode, takes: Takes) -> Option<(SyntaxNode, TextSize)> {
 /// How many characters are before `token` on its line.
 pub(super) fn column(token: &SyntaxToken) -> usize {
     let mut count = 0;
-    for t in std::iter::successors(token.prev_token(), SyntaxToken::prev_token) {
+    for t in counted(std::iter::successors(token.prev_token(), SyntaxToken::prev_token)) {
         match t.text().rsplit_once('\n') {
             Some((_, line)) => return count + line.chars().count(),
             None => count += t.text().chars().count(),
@@ -267,7 +369,8 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 super::literals::is_odd(text)
             }
             K::STRING | K::BYTE_STRING | K::C_STRING => text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2)),
-            K::CHAR | K::BYTE => matches!(solid, K::DOT2 | K::DOT),
+            // `'a'..'z'`, and `('a')..('z')`.
+            K::CHAR | K::BYTE => rest,
             K::L_PAREN if solid == K::L_PAREN => token.parent().is_some_and(|t| closes(&t) == Some(K::R_PAREN)),
             // An `else` that is empty or ends its line, and an `if` or a block on the line where another ended.
             K::L_CURLY if solid == K::ELSE_KW => next_solid(&token) == Some(K::R_CURLY),
@@ -325,7 +428,7 @@ fn closes(node: &SyntaxNode) -> Option<SyntaxKind> {
 /// Can a value end with the token?
 fn is_value_s_end(kind: SyntaxKind) -> bool {
     use SyntaxKind as K;
-    kind.is_literal() || matches!(kind, K::IDENT | K::QUESTION | K::R_BRACK | K::R_CURLY | K::R_PAREN | K::SELF_KW)
+    kind.is_literal() || matches!(kind, K::AWAIT_KW | K::IDENT | K::QUESTION | K::R_BRACK | K::R_CURLY | K::R_PAREN | K::SELF_KW)
 }
 
 /// Can the token end an operator of two sides?

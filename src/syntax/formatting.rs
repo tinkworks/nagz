@@ -4,8 +4,10 @@
 use super::{Place, Sink, arguments, between};
 use crate::Lint;
 use crate::source::head_start;
+use crate::work::counted;
 use ra_ap_syntax::ast::{self, ArithOp, BinaryOp, LogicOp, UnaryOp};
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use std::cell::OnceCell;
 
 pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
@@ -21,8 +23,13 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
             }
         }
         SyntaxKind::ARRAY_EXPR => {
+            // In `[x; n]` nothing can miss a comma. Looked for once, and only when an element may.
+            let repeats = OnceCell::new();
+            let repeats = || *repeats.get_or_init(|| counted(node.children_with_tokens()).any(|e| e.kind() == SyntaxKind::SEMICOLON));
             for element in node.children().filter(|n| n.kind() == SyntaxKind::BIN_EXPR).filter_map(ast::BinExpr::cast) {
-                missing_comma(&element, node, sink);
+                if let Some(at) = missing_comma(&element).filter(|_| !repeats()) {
+                    sink(Lint::PossibleMissingComma, node, at, "possibly missing a comma here".into());
+                }
             }
         }
         _ => {}
@@ -83,19 +90,17 @@ fn else_on_its_line(e: &ast::IfExpr, sink: &mut Sink<'_>) {
     }
 }
 
-/// An element of an array with a line that starts with `-`, `*` or `&&`, no further in than the line before.
-fn missing_comma(e: &ast::BinExpr, array: &SyntaxNode, sink: &mut Sink<'_>) {
+/// Where a comma may be missing in an element of an array: before a line that starts with `-`, `*` or `&&`, no further in
+/// than the line before.
+fn missing_comma(e: &ast::BinExpr) -> Option<TextSize> {
     let like_unary = matches!(e.op_kind(), Some(BinaryOp::LogicOp(LogicOp::And) | BinaryOp::ArithOp(ArithOp::Mul | ArithOp::Sub)));
-    let (true, Some(lhs), Some(op)) = (like_unary, e.lhs(), e.op_token()) else { return };
+    let (true, Some(lhs), Some(op)) = (like_unary, e.lhs(), e.op_token()) else { return None };
     let end = lhs.syntax().text_range().end();
     let mut gap = std::iter::successors(op.prev_token(), SyntaxToken::prev_token).take_while(|t| t.text_range().start() >= end);
-    if !matches!(lhs, ast::Expr::MacroExpr(_))
-        && !array.children_with_tokens().any(|e| e.kind() == SyntaxKind::SEMICOLON)
+    let found = !matches!(lhs, ast::Expr::MacroExpr(_))
         && gap.any(|t| t.text().contains('\n'))
-        && arguments::column(&op) <= lhs.syntax().first_token().map_or(0, |t| arguments::column(&t))
-    {
-        sink(Lint::PossibleMissingComma, array, end, "possibly missing a comma here".into());
-    }
+        && arguments::column(&op) <= lhs.syntax().first_token().map_or(0, |t| arguments::column(&t));
+    found.then_some(end)
 }
 
 /// The `if` of a statement and, on its line, a block or another `if`.

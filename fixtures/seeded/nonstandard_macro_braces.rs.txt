@@ -45,3 +45,17 @@ macro_rules! made {
 fn allowed() {
     let v = vec!(1);
 }
+
+fn an_attribute_on_the_call() {
+    #[allow(clippy::nonstandard_macro_braces)]
+    vec!(1);
+    #[expect(clippy::style)]
+    vec!(1);
+    #[warn(clippy::nonstandard_macro_braces)]
+    vec!(1); //~ clippy::nonstandard_macro_braces
+}
+
+#[cfg_attr(not(docsrs), allow(clippy::nonstandard_macro_braces))]
+fn a_cfg_attr_is_too_late() {
+    vec!(1); //~ clippy::nonstandard_macro_braces
+}

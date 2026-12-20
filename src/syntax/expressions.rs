@@ -1,8 +1,9 @@
 //! `double_parens`, `int_plus_one`, `multi_assignments`, `needless_else`, `option_env_unwrap` and `precedence`.
 
-use super::{Place, Sink, after, arguments, before, between};
+use super::{Place, Sink, after, arguments, bare, before, between};
 use crate::Lint;
 use crate::source::head_start;
+use crate::work::counted;
 use ra_ap_syntax::ast::{self, ArithOp, BinaryOp, CmpOp, Ordering, UnaryOp};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 
@@ -25,7 +26,7 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
         ast::Expr::BinExpr(e) => match e.op_kind() {
             Some(BinaryOp::ArithOp(op)) => precedence(op, e, sink),
             Some(BinaryOp::CmpOp(CmpOp::Ord { ordering, strict: false })) => int_plus_one(ordering, e, sink),
-            Some(BinaryOp::Assignment { op: None }) => multi_assignments(e, sink),
+            Some(BinaryOp::Assignment { op: None }) => multi_assignments(e, outside, sink),
             _ => {}
         },
         _ => {}
@@ -60,7 +61,7 @@ fn lone_argument(call: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink
 }
 
 fn is_only(list: &ast::ArgList, argument: &SyntaxNode) -> bool {
-    list.args().count() == 1 && stands_in_parens(argument)
+    counted(list.args()).nth(1).is_none() && stands_in_parens(argument)
 }
 
 /// Is `node`, which is in parentheses itself, all there is in others? A comment or a comma is something.
@@ -95,7 +96,7 @@ fn closure_receiver(call: &ast::MethodCallExpr, sink: &mut Sink<'_>) {
 }
 
 fn option_env(call: &ast::MethodCallExpr, sink: &mut Sink<'_>) {
-    if !call.name_ref().is_some_and(|n| matches!(n.text(), "unwrap" | "expect")) {
+    if !call.name_ref().is_some_and(|n| matches!(bare(n.text()), "unwrap" | "expect")) {
         return;
     }
     let Some(ast::Expr::MacroExpr(receiver)) = call.receiver() else { return };
@@ -167,8 +168,8 @@ fn is_assignment(e: Option<ast::Expr>) -> bool {
     }
 }
 
-fn multi_assignments(e: &ast::BinExpr, sink: &mut Sink<'_>) {
-    if is_assignment(e.lhs()) || is_assignment(e.rhs()) {
+fn multi_assignments(e: &ast::BinExpr, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if (is_assignment(e.lhs()) || is_assignment(e.rhs())) && !arguments::is_named(e.syntax(), outside) {
         sink(Lint::MultiAssignments, e.syntax(), head_start(e.syntax()), "assignments don't nest intuitively".into());
     }
 }
@@ -185,6 +186,15 @@ mod tests {
         assert_eq!(places(Lint::Precedence, "fn f() { let a = b\n+ 1 << 2; }"), [(1, 18)]);
         assert_eq!(places(Lint::NeedlessElse, "fn f() { if a { b() }\n  else {} }"), [(2, 3)]);
         assert_eq!(places(Lint::OptionEnvUnwrap, "fn f() { g(option_env!(\"A\").unwrap()) }"), [(1, 12)]);
+    }
+
+    #[test]
+    fn a_named_argument_s_name_is_not_assigned_to() {
+        let count = |text: &str| places(Lint::MultiAssignments, &format!("fn f() {{ {text}; }}")).len();
+        assert_eq!(count(r#"println!("{a:?}", a = b = c)"#), 0);
+        assert_eq!(count(r#"println!("{a:?}", a = b = d = c)"#), 1);
+        assert_eq!(count("dbg!(a = b = c)"), 1);
+        assert_eq!(places(Lint::OptionEnvUnwrap, "fn f() { option_env!(\"A\").r#unwrap() }"), [(1, 10)]);
     }
 
     #[test]

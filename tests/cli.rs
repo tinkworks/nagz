@@ -156,3 +156,14 @@ fn a_cache_from_a_run_without_deny_warnings_is_not_its_answer() {
     assert_eq!(d.nagz(&["--cache", cache, "-D", "warnings"]).status.code(), Some(1));
     assert_eq!(d.nagz(&["--cache", cache]).status.code(), Some(0));
 }
+
+#[test]
+fn a_finding_that_one_of_two_crates_denies_fails() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n");
+    d.write("src/lib.rs", "pub mod m;\n");
+    d.write("src/main.rs", "#![deny(clippy::unwrap_used)]\nmod m;\nfn main() {}\n");
+    d.write("src/m.rs", "pub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
+    let out = d.nagz(&[]);
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
+}
