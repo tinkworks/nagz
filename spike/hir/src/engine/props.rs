@@ -709,7 +709,11 @@ fn an_edit_of_another_file_and_one_outside_a_body_of_a_shared_file_give_what_a_n
             (1, part(""), 1),
         ];
         for (n, (file, text, findings)) in steps.into_iter().enumerate() {
-            if file == 2 { side_text = text.clone() } else { part_text = text.clone() }
+            if file == 2 {
+                side_text = text.clone()
+            } else {
+                part_text = text.clone()
+            }
             warm.change([(FileId::from_raw(file), text)]);
             let (found, full) = (lines(&warm.check()), lines(&run(&side_text, &part_text, 1).check()));
             assert_eq!(full.len(), findings, "{layout}, edit {n}: {full:?}");

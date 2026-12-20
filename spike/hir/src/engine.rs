@@ -550,7 +550,8 @@ impl Engine {
     /// Every finding of the workspace, but for what [`Engine::failures`] names. The first call computes everything; after
     /// [`Engine::change`], what salsa finds the edit reaches.
     pub fn check(&mut self) -> BTreeSet<Finding> {
-        let (bodies, no_map) = self.each(&self.crates(), |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
+        let (bodies, no_map) =
+            self.each(&self.crates(), |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
         let (placed, no_lint) = self.each(&bodies, |db, (_, def), out| lint_body(db, def, out));
         let mut failed = Vec::new();
         for (krate, why) in no_map {

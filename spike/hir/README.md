@@ -94,6 +94,55 @@ in `Cargo.toml` change, `patched/` is made again, and the tests below run with t
 applying, the script fails there. The control (the same tests on the published crates failing) shows the patch still
 matters; if rust-analyzer fixes the cache itself, the control passes and the patch goes.
 
+**What is tested.** `src/engine/props.rs` (tear) edits a workspace of three crates at random (bodies, signatures, impls,
+associated types, imports, macros, attributes, constants, futures and `impl Trait` checked for `Send`, a file one crate
+reads by `include!` and another as a module, broken code) and compares with a new database after every edit: the findings,
+the type of every expression and what every method call resolves to. Hand-written cases beside it: a file read by
+`include!` after an edit of another crate's file, in every form, for one package and two; and two edits in a row, one to
+another file and one to the shared file outside a body, so that a finding appears and goes
+(`an_edit_of_another_file_and_one_outside_a_body_of_a_shared_file_give_what_a_new_process_gives`).
+
+Run on 2026-12-20 on a 4-vCPU Linux container with 3.9 GB, rust 1.100.1, tests in release, from the commit of this
+pull request (the numbers of the machine that ran them are in the second column):
+
+| command | with the patched crates | with the published crates (control) |
+|---|---|---|
+| `cargo test --release` (21 tests) | 21 passed in 51 s | 16 passed, 5 failed: `a_recheck_gives_what_a_full_pass_gives`, `each_edit_gives_what_a_new_database_gives`, `an_associated_type_reaches_every_body_that_normalizes_it`, `an_associated_type_reaches_a_body_that_infers_another_first`, `a_file_another_crate_reads_can_hide_another_type_there` |
+| `NAGZ_HIR_RUNS=50000 cargo test --release a_recheck -- --nocapture` | PROPRESULT | not run: it fails within 100 runs |
+
+The control is a copy of this directory without `patched/` and without `[patch.crates-io]` (`cargo test --release`
+then builds the published `salsa` and `ra_ap_hir_ty`). The first failure it shrinks to is one edit, `opaque = "1u8"`,
+where the engine misses an `unwrap` that a new database finds.
+
+The 50,000 runs are four processes of 12,500 started together (`NAGZ_HIR_RUNS=12500 <test binary> a_recheck --nocapture`),
+for 4 cores and one wall-clock afternoon; tear picks each process's seed itself. One process of 50,000 runs would take
+about six hours here.
+
+**The two patched crates' own tests**, as far as their `.crate` files contain them, each run in a copy outside this
+tree (`cargo test`, features as published) on 2026-12-20:
+
+| crate | published | patched |
+|---|---|---|
+| `salsa` 0.28.7: 134 test binaries and doctests (`tests/`, `src/`, `examples/`) | 317 passed, 0 failed, 1 ignored | 317 passed, 0 failed, 1 ignored |
+| `ra_ap_hir_ty` 0.0.372 (`cargo test --lib`): the `.crate` has one test, `db::hir_database_is_dyn_compatible` | 1 passed | 1 passed |
+
+The patched `ra_ap_hir_ty` needs the patched `salsa` (`ZalsaLocal::execution`), so its copy had `[patch.crates-io] salsa`
+added. salsa's `rust-toolchain.toml` pins 1.100, which rustup installed for its run. rust-analyzer's tests for the solver
+are not in the `.crate` and were not run. The patch is covered by this crate's tests above and by simee, not by theirs.
+
+**Memory over 300 random edits** in one process, on nagz's own workspace (6 crates, 1,271 bodies; `nagz-hir-spike . --threads
+2 --random 300 --seed 7`; each edit puts a statement in the first function of a random file, adds an `unwrap`, adds a
+function, or puts the file back; all checked, none failed to lint):
+
+| after | 0 (first pass) | 25 | 100 | 200 | 300 |
+|---|--:|--:|--:|--:|--:|
+| RSS | 0.85 GB | 0.87 GB | 0.88 GB | 0.88 GB | 0.88 GB |
+
+It does not keep growing: 0.03 GB over 300 edits, and flat from edit 75 on. 57 s for the 300 edits, the slowest 4.2 s (an
+edit that adds a function), the first pass 27.6 s with the load at 8 s on 2 threads. That is a small workspace and one run
+on a machine that was running other jobs; simee's growth (7.8 GB after 16 edits in the table above) was not measured
+again, as the machine has no room for it. The first version, which made a new database per edit, left 0.2 to 0.9 GB each.
+
 **A file two crates have**, as a module or by `include!`, is linted in each (`a_file_two_crates_include_is_linted_in_both`:
 the same call is an `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer
 only. Two packages can share one too: rust-analyzer gives each package a source root and follows no path out of it, so

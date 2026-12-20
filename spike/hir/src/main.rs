@@ -54,9 +54,12 @@ enum How {
 
 fn args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
-    let root = args.next().ok_or("usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S]]")?;
+    let root = args.next().ok_or(
+        "usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S]]",
+    )?;
     let root = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?;
-    let mut out = Args { root, threads: 1, times: 3, doc_links: false, private_items: false, index: false, edits: Vec::new(), random: 0, seed: 1 };
+    let mut out =
+        Args { root, threads: 1, times: 3, doc_links: false, private_items: false, index: false, edits: Vec::new(), random: 0, seed: 1 };
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         let number = |v: String| v.parse::<usize>().map_err(|e| format!("{arg} {v}: {e}"));
