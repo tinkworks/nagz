@@ -207,40 +207,52 @@ fn an_edit_of_a_file_the_workspace_does_not_have_is_an_error_not_a_panic() {
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
-/// What the process holds after edits that differ in their types: `--random` prints it every 25 edits. Each edit puts in
-/// `types` types of lengths no edit before used, so what rust-analyzer interns for the process grows with the edits; an
-/// edit that undoes the last would leave nothing behind.
-fn live_after(edits: usize, types: usize) -> Vec<(usize, usize)> {
+/// What the process holds after edits that differ in their types, and how often the engine pruned: `--random` prints both
+/// every 25 edits. Each edit puts in `types` types of lengths no edit before used, so what rust-analyzer interns for the
+/// process grows with the edits; an edit that undoes the last would leave nothing behind.
+fn live_after(edits: usize, types: usize, prune: &[&str]) -> Vec<(usize, usize, usize)> {
     let lib: String = (0..6).map(|n| format!("pub fn f{n}(x: Option<u8>) -> u8 {{ x.unwrap_or(0) }}\n")).collect();
     let dir = krate("live", &lib);
-    let (code, _, stderr) = run(&dir, &["--random", &edits.to_string(), "--seed", "3", "--types", &types.to_string()]);
+    let (edits, types) = (edits.to_string(), types.to_string());
+    let (code, _, stderr) = run(&dir, &[&["--random", &edits, "--seed", "3", "--types", &types], prune].concat());
     assert_eq!(code, 0, "{stderr}");
     let live = |l: &str| {
         let (_, rest) = l.split_once("random edit ")?;
         let (n, rest) = rest.split_once(':')?;
         let (_, rest) = rest.split_once("live ")?;
-        Some((n.parse().ok()?, rest.split_once(" MB")?.0.parse().ok()?))
+        let (mb, rest) = rest.split_once(" MB")?;
+        let (_, prunes) = rest.rsplit_once(", ")?;
+        Some((n.parse().ok()?, mb.parse().ok()?, prunes.split_once(' ')?.0.parse().ok()?))
     };
     stderr.lines().filter_map(live).collect()
 }
 
-/// Edits that undo each other leave the same live bytes (the same 196 MB at every 25th edit of 400): nothing new is
-/// interned. This is the case a database that is kept can hold.
-#[test]
-fn live_bytes_stay_flat_over_edits_that_repeat_their_types() {
-    let live = live_after(300, 1);
-    let at = |n: usize| live.iter().find(|(edit, _)| *edit == n).map(|(_, mb)| *mb).expect("a measure");
-    assert!(at(300) <= at(100) + 2, "{live:?}");
+fn at(live: &[(usize, usize, usize)], n: usize) -> (usize, usize) {
+    live.iter().find(|(edit, ..)| *edit == n).map(|&(_, mb, prunes)| (mb, prunes)).expect("a measure")
 }
 
-/// Edits that differ in their types grow what rust-analyzer interns for the process (+19 MB from edit 100 to 300 here, 3 KB
-/// an edit on a real workspace) and only `collect_ty_garbage`, which is `unsafe`, frees it. Expected to fail until the owner
-/// decides how to prune (tinkworks/nagz#19); when pruning lands this test starts passing, `should_panic` then fails it, and
-/// the attribute goes.
+/// Edits that undo each other leave the same live bytes (the same 196 MB at every 25th edit of 400): nothing new is
+/// interned, and nothing needs a prune.
 #[test]
-#[should_panic(expected = "live bytes grew")]
+fn live_bytes_stay_flat_over_edits_that_repeat_their_types() {
+    let live = live_after(300, 1, &[]);
+    assert!(at(&live, 300).0 <= at(&live, 100).0 + 2, "{live:?}");
+    assert_eq!(at(&live, 300).1, 0, "{live:?}");
+}
+
+/// Edits that differ in their types: rust-analyzer interns each for the process, and only a collection frees them. With
+/// a limit of 4 MB over the level the engine collects, and live bytes stay within 6 MB of what they were at edit 100.
+#[test]
 fn live_bytes_stay_flat_over_edits_that_differ_in_their_types() {
-    let live = live_after(300, 300);
-    let at = |n: usize| live.iter().find(|(edit, _)| *edit == n).map(|(_, mb)| *mb).expect("a measure");
-    assert!(at(300) <= at(100) + 2, "live bytes grew from {} to {} MB: {live:?}", at(100), at(300));
+    let live = live_after(300, 300, &["--slack", "4"]);
+    assert!(at(&live, 300).0 <= at(&live, 100).0 + 6, "live bytes grew: {live:?}");
+    assert!(at(&live, 300).1 >= 2, "it never pruned: {live:?}");
+}
+
+/// The same edits without pruning: what the test above would find if the engine didn't prune (206 to 225 MB here).
+#[test]
+fn live_bytes_grow_over_edits_that_differ_in_their_types_without_pruning() {
+    let live = live_after(300, 300, &["--no-prune"]);
+    assert!(at(&live, 300).0 > at(&live, 100).0 + 6, "{live:?}");
+    assert_eq!(at(&live, 300).1, 0, "{live:?}");
 }

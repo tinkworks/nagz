@@ -50,6 +50,8 @@ struct Args {
     random: usize,
     /// `--types K`: how many types of other lengths each random edit puts in.
     types: usize,
+    /// `--slack MB` (0: before every check) and `--no-prune`: when the engine prunes, see `Engine::prune_over`.
+    slack: Option<usize>,
     seed: u64,
 }
 
@@ -67,7 +69,7 @@ enum How {
 fn args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
     let root = args.next().ok_or(
-        "usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S] [--types K]]",
+        "usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S] [--types K] [--slack MB | --no-prune]]",
     )?;
     let root = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?;
     let mut out = Args {
@@ -80,6 +82,7 @@ fn args() -> Result<Args, String> {
         edits: Vec::new(),
         random: 0,
         types: 1,
+        slack: Some(engine::SLACK),
         seed: 1,
     };
     while let Some(arg) = args.next() {
@@ -89,6 +92,8 @@ fn args() -> Result<Args, String> {
             "--threads" => out.threads = number(value()?)?,
             "--random" => out.random = number(value()?)?,
             "--types" => out.types = number(value()?)?.max(1),
+            "--slack" => out.slack = Some(number(value()?)? << 20),
+            "--no-prune" => out.slack = None,
             "--seed" => out.seed = number(value()?)? as u64,
             "--times" => out.times = number(value()?)?,
             "--edit" => out.edits.push(Edit { file: value()?.into(), how: How::Function }),
@@ -215,6 +220,7 @@ fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId], not_linted: 
         (f, Path::new(&path).strip_prefix(&args.root).expect("under the root").display().to_string())
     };
     let mut engine = Engine::new(db, files.iter().map(name), args.threads);
+    engine.prune_over(args.slack);
     let t = Instant::now();
     let found = engine.check();
     let (crates, bodies, secs) = (engine.crates().len(), engine::linted(), t.elapsed().as_secs_f64());
@@ -334,7 +340,14 @@ fn random_edits(args: &Args, engine: &mut Engine, vfs: &Vfs, files: &[FileId]) -
         whole &= all_linted(engine);
         if (n + 1) % 25 == 0 {
             let mb = |b: usize| b as f64 / 1_048_576.0;
-            eprintln!("nagz-hir: random edit {}: {} findings, live {:.0} MB, RSS {}", n + 1, found.len(), mb(live_bytes()), rss());
+            eprintln!(
+                "nagz-hir: random edit {}: {} findings, live {:.0} MB, RSS {}, {} prunes",
+                n + 1,
+                found.len(),
+                mb(live_bytes()),
+                rss(),
+                engine.pruned()
+            );
         }
     }
     eprintln!("nagz-hir: {} random edits in {:.1} s, the slowest {slowest:.2} s", args.random, start.elapsed().as_secs_f64());

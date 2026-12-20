@@ -98,3 +98,30 @@ Against ra_ap_hir_ty-0.0.372 as published on crates.io, MIT OR Apache-2.0, from 
      }
  }
  
+@@ -2470,6 +2465,26 @@
+     unsafe { gc.collect() };
+ }
+ 
++/// Frees the interned types, constants and generic arguments that no memo of `db` reaches any more, which nothing else frees
++/// (nagz's own addition: the one `unsafe` call of nagz's build, so that nagz itself has none).
++///
++/// Sound because of what `&mut` on the database means, which is what [`collect_ty_garbage`]'s precondition asks for ("no
++/// type value that is not recorded yet", that is one a running query holds):
++///  - `trigger_lru_eviction` takes salsa's `&mut` access, which waits until every other handle on the database is dropped,
++///    so no other thread is in a query of it; it asserts that none is running on this thread either. Nothing holds a type
++///    from an earlier query across this call, because a query's result lives in a memo (which the collection reads) or is gone.
++///  - It also evicts the memos the LRU drops, so what only they reached is freed.
++///  - The solver's cache of this thread holds types of no memo: it is cleared. Other threads' caches are theirs: a thread
++///    that had a query running holds a handle, and has been waited for.
++///
++/// The caller must not hold a type (`Ty`, `Const`, `GenericArgs`...) of `db` taken before this call and used after it.
++pub fn collect_garbage<Db: HirDatabase + ?Sized>(db: &mut Db) {
++    db.trigger_lru_eviction();
++    tls_cache::clear_tls_solver_cache();
++    // SAFETY: see above.
++    unsafe { collect_ty_garbage() }
++}
++
+ macro_rules! impl_gc_visit {
+     ( $($ty:ty),* $(,)? ) => {
+         $(

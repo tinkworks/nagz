@@ -85,7 +85,8 @@ with the patches applied) and is committed, with `patched/README.md` saying what
 `scripts/patched_crates.sh --check` makes them again somewhere else and fails on any difference; CI's `policy` job runs
 it. typos skips `patched/` by path, and nagz gives `spike/hir` (a workspace of its own) no lint levels, so it lints
 nothing there. The code of the two crates is not ours and holds `unsafe`; the rule against `unsafe` is about nagz's own
-code and the spike's `src/`, which have none; the patched `ra_ap_hir_ty` keeps the `unsafe` transmute it had.
+code and the spike's `src/`, which have none; the patched `ra_ap_hir_ty` keeps the `unsafe` transmute it had and has one
+`unsafe` call of ours, `collect_garbage` (memory, below).
 
 **A bump of `ra_ap_*` costs** one new pair of patches, besides what a bump costs anyway (below): `ra_ap_hir_ty`'s
 `next_solver/interner.rs` (the `tls_cache` module) and salsa's `active_query.rs` and `zalsa_local.rs` can move between versions, so the patches are
@@ -131,49 +132,52 @@ The patched `ra_ap_hir_ty` needs the patched `salsa` (`ZalsaLocal::execution`), 
 added. salsa's `rust-toolchain.toml` pins 1.100, which rustup installed for its run. rust-analyzer's tests for the solver
 are not in the `.crate` and were not run. The patch is covered by this crate's tests above and by simee, not by theirs.
 
-**Memory over edits that differ in their types.** `nagz-hir-spike <root> --random N --seed S` makes N edits in one process:
-each replaces what the last one put in a random file with another type (arrays of another length, a tuple of
-`Option`, `Result` and `Box<dyn Fn>` over them, a new generic struct with an impl and a function over it), adds an
-`unwrap`, or puts the file back; it prints the bytes the allocator holds (`stats_alloc` wraps the system allocator, so
-`src/` has no `unsafe`) and the RSS every 25 edits. On nagz's own workspace (6 crates, 1,271 bodies, 4 threads, 1,000 edits,
-seed 11, 2026-12-20, this machine):
+**Memory over edits that differ in their types.** `nagz-hir-spike <root> --random N --seed S [--types K] [--slack MB | --no-prune]`
+makes N edits in one process: each replaces what the last one put in a random file with another type (K arrays, tuples of
+`Option`, `Result` and `Box<dyn Fn>` of lengths no edit used before, or a new generic struct with an impl and a function over
+it), adds an `unwrap`, or puts the file back. It prints the bytes the allocator holds (`stats_alloc` wraps the system
+allocator, so `src/` has no `unsafe`), the RSS and the number of prunes every 25 edits.
 
-| | live after the first pass + 100 edits | 500 | 1,000 | RSS at 1,000 | slowest edit |
-|---|--:|--:|--:|--:|--:|
-| nothing done (what this branch does) | 330 MB | 332 MB | 333 MB | 0.89 GB | 1.2 s |
-| `collect_ty_garbage` every 250 edits (`unsafe`, not in this branch) | 330 MB | 330 MB | 332 MB | 0.91 GB | 2.3 s |
-| a new database every 250 edits, built from the old one's inputs | 330 MB | 347 MB | 377 MB | 1.66 GB | 13.4 s |
+rust-analyzer interns types, constants and generic arguments for the process, and only a collection frees them, so what edits
+that differ in their types leave behind never goes away by itself. **The engine now prunes** (the owner's decision of
+2026-12-20, `AGENTS.md`): before a check it calls `hir_ty::next_solver::collect_garbage(&mut db)` when the live bytes are
+over the lowest level they had since the first check or the last prune by `SLACK` (32 MB; `--slack MB`, 0 is before every
+check; `--no-prune` never). A limit by bytes, not by a count of edits: an edit that adds no types adds no bytes and prunes
+nothing. `collect_garbage` is in the patched `ra_ap_hir_ty` (`patched/README.md`: why its one `unsafe` call is sound), so
+nagz's own code has none. A prune takes salsa's `&mut` access, which waits for every other handle, evicts what the LRU drops,
+clears this thread's solver cache and collects; `QUERIES` (`src/engine.rs`) keeps any other engine of the process from
+running a query meanwhile. The caller holds no type across it: the engine's own memos hold none.
 
-The findings were the same at every checkpoint of the three runs (counts at every 25th edit). So on this workspace the
-growth is 3 MB over 900 edits, about 3 KB an edit, and the answer is the same; **it does grow**, and not only with
-repeated edits: rust-analyzer's interned types, constants and generic arguments are freed only by
-`hir_ty::next_solver::collect_ty_garbage`, which is `unsafe` and which nothing under `src/` calls. A review measured
-more on a 5,534-line repository with edits that differ (276 MB after 50 edits, 300 after 500, 305 after 1,000; one prune at
-the end freed 67 MB, and pruning every 25 edits between a change and a check took 0.033 to 0.048 s and held 261 to 266 MB
-with the same findings, types and resolved methods). Here a prune freed 22 MB, at 0.15 to 0.19 s, and the next edits made
-most of it again.
+Live MB at the n-th random edit, release build, 4 cores, 2026-12-20, `cargo build --release`, then the command in each row:
 
-What the options cost, then (nothing is chosen in this pull request: `collect_ty_garbage` is the owner's call):
+| edits | 50 | 100 | 300 | 500 | 750 | 1,000 | prunes | slowest edit |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 6-function crate, `--types 300 --seed 3 --no-prune` | 204 | 207 | 225 | 250 | 287 | 306 | 0 | 0.10 s |
+| the same, default (`SLACK` 32 MB) | 204 | 208 | 225 | 223 | 221 | 241 | 2 | 0.30 s |
+| the same, `--slack 4` | 201 | 200 | 199 | 200 | 203 | 205 | 32 | 0.10 s |
+| nagz's workspace (9 crates, 1,994 bodies), `. --threads 4 --random 1000 --seed 11 --types 40`, `--no-prune` | 359 | 359 | 357 | 360 | 390 | 366 | 0 | 1.04 s |
+| the same, `--slack 8` | 358 | 359 | 324 | 326 | 384 | 360 | 28 | 1.15 s |
 
-- **Nothing.** Free, and growth of KB to tens of KB per different edit. Fine for a session of hundreds of edits; a process
-  that lives for days needs one of the next two.
-- **A new database in the same process: does not work.** The interned tables are the process's, not the database's, so a new
-  database frees none of them and the old one's garbage stays: live went from 330 to 377 MB and RSS to 1.66 GB (the old
-  database's memory isn't returned), and the edit after it took 13.4 s (a whole first pass).
-- **A new process, started in the background while the old one answers,** then the old one exits. Not built here. What
-  it costs is what a cold start costs: load 1.0 s and first pass 12 s on this workspace (4 threads; 20 to 27 s on
-  simee's seeded copy on 6), peak memory the two processes together (about 1.7 GB here, twice simee's 8 to 11 GB), and
-  it settles at the first pass's level, 0.85 GB. It needs the edits made so far handed over (a file) and a limit to start it by.
-- **`collect_ty_garbage`**, called between a change and a check with the only handle on the database (its documented
-  precondition), 0.15 to 0.19 s here, no second process, steady level. It needs one `unsafe` call, in nagz or in a wrapper added to
-  the patched `ra_ap_hir_ty`; both are against the repository's rule against `unsafe`, so that is for the owner to allow or not.
+Unpruned, the small crate grows 100 MB over 1,000 edits that differ (about 100 KB an edit at 300 types an edit). On nagz's
+own workspace the edits' own types are small against what the edits to large files re-memoize, so the curve is noise of
+about 30 MB either way and a prune only lowers it (the earlier run, before this change, on 1,271 bodies: 330 to 333 MB over
+1,000 edits, about 3 KB an edit; a review on a 5,534-line repository: 276, 300, 305 MB, a prune every 25 edits held 261 to 266
+with the same findings). A prune took 0.04 to 0.2 s here. The RSS isn't asserted anywhere: the allocator keeps pages.
 
-A limit by live bytes (not a count of edits) and a test that pruned and unpruned runs give the same findings go with the
-option that is chosen. `--types K` puts K types of new lengths into each edit. `tests/cli.rs` has two tests on a small crate,
-by live bytes after edit 300 against edit 100 (within 2 MB): `live_bytes_stay_flat_over_edits_that_repeat_their_types` passes
-(196 MB at every 25th edit), and `live_bytes_stay_flat_over_edits_that_differ_in_their_types` (K = 300) is `should_panic`:
-it fails today, 206 to 225 MB (debug build, this machine, 2026-12-20), and once pruning lands it passes, which fails the
-`should_panic` and removes the attribute.
+**What guards it** (`tests/cli.rs` and `src/engine/props.rs`):
+- `live_bytes_stay_flat_over_edits_that_differ_in_their_types`: 300 edits of 300 new types each, `--slack 4`; live bytes at edit
+  300 within 6 MB of those at edit 100, and at least 2 prunes.
+- `live_bytes_grow_over_edits_that_differ_in_their_types_without_pruning`: the same edits with `--no-prune` grow by more than 6
+  MB, so the test above would fail without pruning (206 to 225 MB).
+- `live_bytes_stay_flat_over_edits_that_repeat_their_types`: edits that undo each other leave the same bytes and no prune.
+- `a_pruned_engine_and_one_that_never_prunes_agree_over_edits_that_differ_in_their_types`: two engines over 30 edits, one
+  pruning before every check, give the same findings and the same type of every expression and method resolution at each step.
+- `a_recheck_after_pruning_gives_what_a_full_pass_gives`: the random edit test of "Property tests", with the engine pruning before
+  nearly every check, against a new database, in findings and types.
+
+What the other options would have cost (measured before this decision, on 1,271 bodies): a new database in the same process
+doesn't work (the interned tables are the process's: live 330 to 377 MB, RSS 1.66 GB, a 13.4 s edit); a new process in the
+background needs 12 s of first pass and about 1.7 GB for both processes together.
 
 **A file two crates have**, as a module or by `include!`, is linted in each (`a_file_two_crates_include_is_linted_in_both`:
 the same call is an `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer

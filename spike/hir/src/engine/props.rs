@@ -368,9 +368,16 @@ fn a_file_two_crates_include_is_linted_in_both() {
 
 /// What every edit is checked for. Returns how many edits changed the findings.
 fn incremental_is_full(start: &Choices, edits: &[(usize, usize)], threads: usize) -> Result<usize, String> {
+    Ok(edits_are_full(start, edits, threads, None)?.0)
+}
+
+/// [`incremental_is_full`] with the warm engine pruning before each check that finds it over `slack` bytes (0: nearly each).
+/// Returns how many edits changed the findings and how many times it pruned.
+fn edits_are_full(start: &Choices, edits: &[(usize, usize)], threads: usize, slack: Option<usize>) -> Result<(usize, usize), String> {
     let mut choices = start.clone();
     let mut texts = render(&choices);
     let mut warm = engine(&texts, threads);
+    warm.prune_over(slack);
     let mut before = warm.check();
     let mut changed = 0;
     for (n, &(slot, to)) in edits.iter().enumerate() {
@@ -379,8 +386,10 @@ fn incremental_is_full(start: &Choices, edits: &[(usize, usize)], threads: usize
         let edited = files(&new).into_iter().zip(&texts).filter(|((_, new), old)| new != *old).map(|(f, _)| f);
         warm.change(edited.collect::<Vec<_>>());
         texts = new;
+        // The warm engine first: a prune must not meet a query running on another database.
+        let incremental = warm.check();
         let mut fresh = engine(&texts, 1);
-        let (incremental, full) = (warm.check(), fresh.check());
+        let full = fresh.check();
         if incremental != full {
             let missed: Vec<_> = lines(&full.difference(&incremental).cloned().collect());
             let stale: Vec<_> = lines(&incremental.difference(&full).cloned().collect());
@@ -394,7 +403,7 @@ fn incremental_is_full(start: &Choices, edits: &[(usize, usize)], threads: usize
         changed += usize::from(incremental != before);
         before = incremental;
     }
-    Ok(changed)
+    Ok((changed, warm.pruned()))
 }
 
 /// Found by the property below, with rust-analyzer's solver cache kept between bodies: `It`'s `Item` was normalized for
@@ -455,6 +464,58 @@ fn a_recheck_gives_what_a_full_pass_gives() {
     .check();
     println!("{} edits, {} of them changed the findings", edits_run.get(), edits_seen.get());
     assert!(edits_seen.get() >= 50, "only {} of {} edits changed the findings", edits_seen.get(), edits_run.get());
+}
+
+/// Pruning changes no finding: the same generated edits, with the engine pruning before nearly every check, give what a
+/// new database gives, in findings and in the type of every expression and every method resolution.
+#[test]
+fn a_recheck_after_pruning_gives_what_a_full_pass_gives() {
+    let pruned = Cell::new(0);
+    let start = gens::vec(gens::usize_range(0..=5), SLOTS.len()..=SLOTS.len());
+    let edits = gens::vec(gens::tuple((gens::usize_range(0..=SLOTS.len() + 4 * HOT.len() - 1), gens::usize_range(0..=5))), 1..=8);
+    let threads = gens::usize_range(1..=3);
+    property((start, edits, threads), |_cx, (start, edits, threads): (Choices, Vec<(usize, usize)>, usize)| {
+        let edits: Vec<_> = edits.iter().map(|&(n, to)| (slot_at(n), to)).collect();
+        match edits_are_full(&start, &edits, threads, Some(0)) {
+            Ok((_, n)) => pruned.set(pruned.get() + n),
+            Err(e) => prop_assert!(false, "{e}"),
+        }
+    })
+    .runs(std::env::var("NAGZ_HIR_RUNS").map_or(100, |n| n.parse().expect("a number of runs")))
+    .failure_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tear-failures"))
+    .slow_case_ms(None)
+    .total_generation_timeout_ms(None)
+    .check();
+    println!("{} prunes", pruned.get());
+    assert!(pruned.get() >= 50, "it pruned only {} times", pruned.get());
+}
+
+/// The same edits that each put types in no edit before used, on an engine that never prunes and one that prunes before
+/// every check: the findings and the types of every body are equal at every step,.
+#[test]
+fn a_pruned_engine_and_one_that_never_prunes_agree_over_edits_that_differ_in_their_types() {
+    const START: &str = "fn a(x: Option<u8>) -> u8 { x.unwrap() }\nfn b() { let _ = Some(1u8); }\n";
+    let text = |n: usize| {
+        let wide: String = (0..40)
+            .map(|k| format!("let _: (Option<[u8; {m}]>, Box<dyn Fn([u8; {m}]) -> [u16; {m}]>) = loop {{}}; ", m = n * 40 + k))
+            .collect();
+        format!("{START}fn c(x: Option<u8>) {{ {wide} x.unwrap(); }}\n")
+    };
+    let mut keeps = load(&[("/main.rs", "crate:main", &text(0))], 1);
+    let mut prunes = load(&[("/main.rs", "crate:main", &text(0))], 1);
+    keeps.prune_over(None);
+    prunes.prune_over(Some(0));
+    keeps.check();
+    prunes.check();
+    for n in 1..=30 {
+        for engine in [&mut keeps, &mut prunes] {
+            engine.change([(FileId::from_raw(0), text(n))]);
+        }
+        assert_eq!(lines(&prunes.check()), lines(&keeps.check()), "edit {n}");
+        assert_eq!(types(&prunes), types(&keeps), "edit {n}");
+    }
+    assert!(prunes.pruned() >= 20, "it pruned {} times", prunes.pruned());
+    assert_eq!(keeps.pruned(), 0);
 }
 
 /// Edits by hand, there and back. Every one must give what a new engine gives.

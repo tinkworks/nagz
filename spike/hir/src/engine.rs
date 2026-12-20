@@ -526,7 +526,30 @@ pub struct Engine {
     /// The `include!`s that can't be expanded, by file: kept until the file changes. A file that is new or deleted needs a
     /// load anyway.
     includes: HashMap<FileId, Vec<(u32, String)>>,
+    /// See [`Engine::prune_over`].
+    prune: Prune,
 }
+
+/// When the engine frees what the database keeps for the process (rust-analyzer's interned types, constants and generic
+/// arguments, which only a collection frees).
+#[derive(Debug, Default)]
+struct Prune {
+    /// Live bytes above the level after the first pass (or the last prune) at which the next check prunes first. `None`: never.
+    slack: Option<usize>,
+    /// The live bytes at which the next check prunes first: the lowest level plus `slack` since the first check or the last prune.
+    limit: Option<usize>,
+    count: usize,
+}
+
+/// Held for reading by every call that runs queries on any database of the process, and for writing by a prune: a
+/// collection of interned types is only sound when no query is running (`collect_garbage`'s precondition), and its
+/// state is the process's, not one database's.
+static QUERIES: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// How far live bytes may rise above their level after the first pass, or after the last prune, before the next check
+/// prunes. On nagz's workspace a prune frees 20 to 70 MB and takes 0.04 to 0.2 s; the memory of an edit that differs in
+/// its types is some KB.
+pub const SLACK: usize = 32 << 20;
 
 impl Engine {
     pub fn new(mut db: RootDatabase, names: impl IntoIterator<Item = (FileId, String)>, threads: usize) -> Engine {
@@ -534,7 +557,14 @@ impl Engine {
         db.enable_proc_attr_macros();
         let names: HashMap<_, _> = names.into_iter().collect();
         one_source_root(&mut db, |file| names.contains_key(&file));
-        Engine { db, names, threads: threads.max(1), failed: Vec::new(), includes: HashMap::new() }
+        Engine {
+            db,
+            names,
+            threads: threads.max(1),
+            failed: Vec::new(),
+            includes: HashMap::new(),
+            prune: Prune { slack: Some(SLACK), ..Prune::default() },
+        }
     }
 
     /// New contents for files the workspace already has. A new or deleted file, or a changed `Cargo.toml`, needs a load.
@@ -547,6 +577,29 @@ impl Engine {
         self.db.apply_change(change);
     }
 
+    /// Prunes before a check when the live bytes are over what they were after the first pass (or the last prune) by more
+    /// than `slack`; `None` never does. A limit by bytes, not by a count of edits: an edit that adds no types adds no bytes.
+    pub fn prune_over(&mut self, slack: Option<usize>) {
+        self.prune = Prune { slack, ..Prune::default() };
+    }
+
+    /// How many times a check pruned first.
+    pub fn pruned(&self) -> usize {
+        self.prune.count
+    }
+
+    /// Frees what no memo of the database reaches (see `collect_garbage` in the patched `ra_ap_hir_ty`). Between a change
+    /// and a check, when `self` is the only handle: no thread of [`Engine::each`] outlives its call.
+    fn prune_if_over(&mut self) {
+        let (Some(_), Some(limit)) = (self.prune.slack, self.prune.limit) else { return };
+        if crate::live_bytes() > limit {
+            let _alone = QUERIES.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            hir_ty::next_solver::collect_garbage(&mut self.db);
+            self.prune.count += 1;
+            self.prune.limit = None;
+        }
+    }
+
     pub fn crates(&self) -> Vec<Crate> {
         let ours = |k: &Crate| self.names.contains_key(&k.data(&self.db).root_file_id);
         all_crates(&self.db).iter().copied().filter(ours).collect()
@@ -555,6 +608,7 @@ impl Engine {
     /// Every finding of the workspace, but for what [`Engine::failures`] names. The first call computes everything; after
     /// [`Engine::change`], what salsa finds the edit reaches.
     pub fn check(&mut self) -> BTreeSet<Finding> {
+        self.prune_if_over();
         let (bodies, no_map) =
             self.each(&self.crates(), |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
         let (placed, no_lint) = self.each(&bodies, |db, (_, def), out| lint_body(db, def, out));
@@ -580,6 +634,11 @@ impl Engine {
         failed.sort();
         failed.dedup();
         self.failed = failed;
+        // Only down: what a first pass holds in passing is freed after it, and the level is then lower.
+        if let Some(slack) = self.prune.slack {
+            let level = crate::live_bytes() + slack;
+            self.prune.limit = Some(self.prune.limit.map_or(level, |limit| limit.min(level)));
+        }
         let name = |p: Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message));
         placed.into_iter().filter_map(name).collect()
     }
@@ -606,6 +665,7 @@ impl Engine {
     }
 
     fn on_a_thread<R: Send>(&self, f: impl FnOnce(&RootDatabase) -> R + Send) -> std::thread::Result<R> {
+        let _querying = QUERIES.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let db = self.db.clone();
         std::thread::scope(|s| {
             let thread = std::thread::Builder::new().stack_size(STACK);
@@ -621,6 +681,7 @@ impl Engine {
         items: &[T],
         f: impl Fn(&RootDatabase, T, &mut Vec<R>) + Sync,
     ) -> (Vec<R>, Vec<(T, String)>) {
+        let _querying = QUERIES.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let next = AtomicUsize::new(0);
         // A run of neighbors at a time: they share their file's parse.
         const RUN: usize = 8;

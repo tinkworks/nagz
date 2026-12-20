@@ -6,6 +6,9 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
 
 - **2026-12-19 — keep iterating on nagz until it matches clippy, and trade no coverage for speed**
   (tinkworks/mek#363). Every change is measured against clippy by the scoreboard, not by argument.
+- **2026-12-20 — one `unsafe` call, in the patched `ra_ap_hir_ty` (`collect_garbage`), so that the type engine's memory
+  levels off over edits that differ in their types** (tinkworks/nagz#19, PR #59). nagz's own code stays without `unsafe`.
+  `spike/hir/patched/README.md` says why it is sound.
 
 ## Rules
 
