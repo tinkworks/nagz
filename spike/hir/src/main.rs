@@ -26,6 +26,7 @@ use ra_ap_vfs::{FileId, Vfs, VfsPath};
 use ide_db::RootDatabase;
 use ide_db::famous_defs::FamousDefs;
 
+mod doclinks;
 mod index;
 
 type Finding = (String, u32, u32, &'static str, String);
@@ -38,10 +39,13 @@ fn main() {
     let body = args.iter().any(|a| a == "--body");
     let times: usize = args.iter().position(|a| a == "--times").map_or(3, |i| args[i + 1].parse().expect("N"));
 
+    // `--doc-links [--private-items]`: rustdoc's crates, as `cargo doc --workspace` builds them: libraries and
+    // binaries, no tests, no `cfg(test)`.
+    let doc_links = args.iter().any(|a| a == "--doc-links");
     let start = Instant::now();
     let cargo = CargoConfig {
-        all_targets: true,
-        set_test: true,
+        all_targets: !doc_links,
+        set_test: !doc_links,
         features: CargoFeatures::Selected { features: vec![], no_default_features: false },
         sysroot: Some(RustLibSource::Discover),
         ..CargoConfig::default()
@@ -57,6 +61,32 @@ fn main() {
     eprintln!("nagz-hir: load {:.2} s, peak RSS {}", start.elapsed().as_secs_f64(), peak());
 
     let files = workspace_files(&vfs, &root);
+    if doc_links {
+        let private_items = args.iter().any(|a| a == "--private-items");
+        hir::attach_db(&db, || {
+            let t = Instant::now();
+            let sema = Semantics::new(&db);
+            // Libraries and binaries: what `cargo doc` documents, not tests, examples or benches.
+            let target = |f: &FileId| {
+                let p = vfs.file_path(*f).to_string();
+                !["/tests/", "/examples/", "/benches/"].iter().any(|d| p.contains(d))
+            };
+            let files: Vec<FileId> = files.iter().copied().filter(target).collect();
+            let krates: Vec<hir::Crate> = files
+                .iter()
+                .filter_map(|&f| sema.file_to_module_def(f).map(|m| m.krate(&db)))
+                .collect::<std::collections::HashSet<_>>()
+                .into_iter()
+                .collect();
+            let exported = doclinks::Exported::of(&sema, &vfs, &krates, doclinks::doc_disabled_features(&root));
+            let mut found = BTreeSet::new();
+            doclinks::lint(&sema, &exported, &vfs, &root, &files, private_items, &mut found);
+            eprintln!("nagz-hir: doc links {} files {:.2} s", files.len(), t.elapsed().as_secs_f64());
+            eprintln!("nagz-hir: peak RSS {}", peak());
+            print(&found);
+        });
+        return;
+    }
     if args.iter().any(|a| a == "--index") {
         // nagz#9: a table of signatures, then syntax only.
         hir::attach_db(&db, || {
