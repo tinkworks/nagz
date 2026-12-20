@@ -1,0 +1,42 @@
+{
+  "clippy::byte_char_slices": {
+    "fixed": 1,
+    "caught": 0,
+    "recall": 0.0
+  },
+  "clippy::cloned_ref_to_slice_refs": {
+    "fixed": 1,
+    "caught": 0,
+    "recall": 0.0
+  },
+  "clippy::collapsible_if": {
+    "fixed": 1,
+    "caught": 0,
+    "recall": 0.0
+  },
+  "clippy::identity_op": {
+    "fixed": 2,
+    "caught": 0,
+    "recall": 0.0
+  },
+  "clippy::manual_is_multiple_of": {
+    "fixed": 2,
+    "caught": 0,
+    "recall": 0.0
+  },
+  "clippy::suspicious_open_options": {
+    "fixed": 1,
+    "caught": 0,
+    "recall": 0.0
+  },
+  "clippy::too_many_arguments": {
+    "fixed": 1,
+    "caught": 1,
+    "recall": 1.0
+  },
+  "clippy::unwrap_used": {
+    "fixed": 3,
+    "caught": 0,
+    "recall": 0.0
+  }
+}

@@ -57,6 +57,7 @@ git listing the two trees and the untracked files, and reading the package for i
 ```bash
 python3 -I scripts/scoreboard.py fixtures --check            # the fixtures: what CI runs on every pull request
 python3 -I scripts/scoreboard.py simee /path/to/simee        # simee at the pin, by hand or weekly (scoreboard.yml)
+python3 -I scripts/scoreboard.py replay /path/to/clone --prs  # recall on the findings commits had to fix, weekly
 ```
 
 It runs real clippy (the toolchain in `rust-toolchain.toml`, the same lint levels) and nagz over one corpus and
@@ -71,6 +72,14 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
 - **simee** (`scoreboard/simee.pin`): [auto-mobile-oss/simee](https://github.com/auto-mobile-oss/simee) at a pinned
   commit, `cargo clippy --all-targets --profile ci` at simee's own levels. The lints clippy reports there have a
   seeded fixture each (`fixtures/seeded/`), so false negatives can be counted on a tree that has no other defect.
+
+- **Replay** (`replay`): the findings that mattered. It finds the commits that removed a clippy finding their
+  parent had (on main, and with `--prs` on every pull request's commits, up to the pin's date), runs
+  `nagz --base` on the parent against where its change starts, and counts per lint the fixed findings, those nagz
+  caught, those it missed and what it added that clippy didn't. Clippy runs only on the packages the commit changed,
+  and its answers are kept by tree in `target/scoreboard/replay-cache.json`. The weekly run fails when a lint's recall
+  falls below `scoreboard/simee-replay.json`. simee's main is squash-merged behind its own clippy check, so its fixes
+  are almost all on pull requests (#12).
 
 Known limits of the numbers: clippy sees one `cfg` set, and nagz sees every file and evaluates no `cfg`.
 
@@ -120,3 +129,25 @@ no cache, 0.13 to 0.15 s with every file in the cache.
 ## License
 
 Licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE-FSL.md) (FSL-1.1-ALv2).
+
+### Last simee replay
+
+Run by hand on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, on a blobless clone of simee
+with its pull requests, `python3 -I scripts/scoreboard.py replay <clone> --prs --jobs 4`: 90 candidate commits up to
+the pin, 8 of them fix commits (all on pull requests; none on main), 3 skipped because a side didn't compile. About
+2 hours cold, 1.5 minutes again with the clippy answers cached.
+
+| lint | ported | fixed | caught | missed | recall | extra (false positives) | fixed at the base |
+|---|---|--:|--:|--:|--:|--:|--:|
+| `clippy::byte_char_slices` | no | 1 | 0 | 1 | 0% | 0 | 0 |
+| `clippy::cloned_ref_to_slice_refs` | no | 1 | 0 | 1 | 0% | 0 | 0 |
+| `clippy::collapsible_if` | no | 1 | 0 | 1 | 0% | 0 | 0 |
+| `clippy::identity_op` | no | 2 | 0 | 2 | 0% | 0 | 0 |
+| `clippy::manual_is_multiple_of` | no | 2 | 0 | 2 | 0% | 0 | 0 |
+| `clippy::suspicious_open_options` | no | 1 | 0 | 1 | 0% | 0 | 0 |
+| `clippy::too_many_arguments` | yes | 1 | 1 | 0 | 100% | 0 | 0 |
+| `clippy::unwrap_used` | yes | 3 | 0 | 3 | 0% | 0 | 0 |
+| **all** | | **12** | **1** | **11** | **8%** | **0** | **0** |
+
+The three `unwrap_used` misses are calls inside `assert_eq!(..)`'s arguments: the syntax tier doesn't parse a macro
+call's tokens, and clippy sees them expanded.
