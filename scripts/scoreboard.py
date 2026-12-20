@@ -9,10 +9,10 @@
 NAGZ=path uses that nagz binary and builds nothing.
 
 Both tools run on the same tree at the same levels: clippy from the pinned toolchain, nagz from
-`target/debug/nagz` (built if missing). A finding is (file, line, lint); two on one line count once.
+`debug/nagz` in cargo's target directory (built if missing). A finding is (file, line, lint); two on one line count once.
 For each lint it counts findings both give, findings only nagz gives (false positives) and findings
 only clippy gives (false negatives). Writes DIR/<corpus>.json and DIR/<corpus>.md (default
-target/scoreboard).
+<target directory>/scoreboard).
 
 `fixtures` builds one crate of every fixtures/**/*.rs.txt, with every lint a fixture marks (`//~ lint`)
 at warn, checks that clippy fires exactly where the marks are. Findings of clippy's that no mark names are listed and counted too (so the fixtures are true), and with
@@ -22,7 +22,7 @@ at warn, checks that clippy fires exactly where the marks are. Findings of clipp
 `corpus` runs on real repositories. Each is a file scoreboard/NAME.pin: its first line is the commit and the GitHub
 repository, and each line after it is one clippy run as `DIR: ARGS`, the workspace's directory and the arguments that
 the repository's own CI gives (`.: --all-targets --profile ci` when there is none). It fetches the commit into
-DIR/NAME (default target/scoreboard/checkouts), runs clippy as each line says and nagz in each directory, and joins
+DIR/NAME (default <target directory>/scoreboard/checkouts), runs clippy as each line says and nagz in each directory, and joins
 the runs, since nagz reads every file whatever the features. It does that twice:
 - levels: at the repository's own lint levels.
 - force-warn: every ported lint at every place it fires, one an attribute or Cargo.toml allows too (rustc's
@@ -164,12 +164,20 @@ def nagz(root, binary, extra=(), soft=False):
     return found
 
 
+def target_directory():
+    """Where cargo puts this checkout's build output: CARGO_TARGET_DIR, a cargo config's build.target-dir, or target/."""
+    r = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+                       cwd=REPO, env=env(), capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"cargo metadata: can't find the target directory: {r.stderr.strip()[-400:]}")
+    return pathlib.Path(json.loads(r.stdout)["target_directory"])
+
+
 def nagz_binary():
     if os.environ.get("NAGZ"):
         return pathlib.Path(os.environ["NAGZ"]).resolve()
-    b = REPO / "target/debug/nagz"
     subprocess.run(["cargo", "build", "--locked", "--quiet", "--bin", "nagz"], cwd=REPO, env=env(), check=True)
-    return b
+    return target_directory() / "debug/nagz"
 
 
 def table(clip, ngz):
@@ -492,6 +500,36 @@ def line_text(repo, rev, path, line, memo):
     return lines[line - 1].strip() if 0 < line <= len(lines) else ""
 
 
+EXAMPLES = 3
+
+
+def replay_markdown(name, meta, lints, missed, has):
+    """The replay's report: a row per lint (fixed, caught, missed, recall) and, under it, examples of what was missed."""
+    t = {k: sum(e[k] for e in lints.values()) for k in ("fixed", "at_base", "caught", "extra")}
+    md = [f"## {name} replay", "", meta, "",
+          "Fixed: clippy's findings at a fix's parent that the fix removed and its change added (not at its base); "
+          "fixed at the base: those the change didn't add, which `--base` rightly doesn't report.", "",
+          "| lint | ported | fixed | caught | missed | recall | extra (false positives) | fixed at the base |",
+          "|---|---|--:|--:|--:|--:|--:|--:|"]
+    for lint, e in lints.items():
+        r = "" if e["recall"] is None else f"{e['recall']:.0%}"
+        md.append(f"| `{lint}` | {'yes' if lint in has else 'no'} | {e['fixed']} | {e['caught']} | {e['fixed'] - e['caught']} | {r} | {e['extra']} | {e['at_base']} |")
+    r = f"{t['caught'] / t['fixed']:.0%}" if t["fixed"] else ""
+    md.append(f"| **all** | | **{t['fixed']}** | **{t['caught']}** | **{t['fixed'] - t['caught']}** | **{r}** | **{t['extra']}** | **{t['at_base']}** |")
+    md += ["", "### Missed", ""]
+    if not missed:
+        md.append("Nothing was missed.")
+    for lint, found in sorted(missed.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        md.append(f"- `{lint}`: {len(found)} missed, {'ported' if lint in has else 'not ported'}")
+        for x in found[:EXAMPLES]:
+            md.append(f"  - `{x['file']}:{x['line']}` at {x['commit'][:12]}: `{x['text']}`")
+        if len(found) > EXAMPLES:
+            md.append(f"  - and {len(found) - EXAMPLES} more, in the JSON")
+    md.append("")
+    md.append("Unresolved sites: none counted; the syntax tier resolves no names, so it has nothing to leave unresolved.")
+    return "\n".join(md) + "\n"
+
+
 def replay(args):
     repo = pathlib.Path(args.repo).resolve()
     name = repo.name.removesuffix("-replay")
@@ -504,7 +542,7 @@ def replay(args):
     binary = nagz_binary()
     found = unique(repo, candidates(repo, args))
     print(f"{len(found)} candidate commits", file=sys.stderr)
-    lints, fixes, memo = {}, [], {}
+    lints, fixes, memo, examples = {}, [], {}, {}
     with tempfile.TemporaryDirectory(prefix="nagz-replay-") as tmp:
         tree = pathlib.Path(tmp) / "tree"
         # Kept between runs, so a second run builds only what changed.
@@ -600,6 +638,9 @@ def replay(args):
                 extra = added - at_p
                 fixes.append({"commit": c, "side": side, "base": base, "fixed": sorted(new), "at_base": sorted(old),
                               "caught": sorted(caught), "extra": sorted(extra)})
+                for f_, l_, lint in sorted(new - caught):
+                    examples.setdefault(lint, []).append(
+                        {"commit": c, "file": f_, "line": l_, "text": line_text(repo, p, f_, l_, memo)})
                 print(f"[{i}/{len(found)}] {c[:12]}: fixed {len(new)} (+{len(old)} already at the base), caught {len(caught)}, extra {len(extra)}", file=sys.stderr)
                 for kind, items in (("fixed", new), ("at_base", old), ("caught", caught), ("extra", extra)):
                     for _, _, lint in items:
@@ -614,22 +655,9 @@ def replay(args):
     head = git(repo, "rev-parse", args.until).strip()
     meta = (f"{name}: {len(fixes)} fix commits of {len(found)} candidates ({len(skipped)} skipped) up to {head[:12]}"
             f"{' (pull requests too)' if args.prs else ''}; {version(['cargo', 'clippy', '--version'])}; toolchain {TOOLCHAIN}.")
-    md = [f"## {name} replay", "", meta, "",
-          "Fixed: clippy's findings at a fix's parent that the fix removed and its change added (not at its base); "
-          "fixed at the base: those the change didn't add, which `--base` rightly doesn't report.", "",
-          "| lint | ported | fixed | caught | missed | recall | extra (false positives) | fixed at the base |",
-          "|---|---|--:|--:|--:|--:|--:|--:|"]
-    has = ported()
-    for lint, e in lints.items():
-        r = "" if e["recall"] is None else f"{e['recall']:.0%}"
-        md.append(f"| `{lint}` | {'yes' if lint in has else 'no'} | {e['fixed']} | {e['caught']} | {e['fixed'] - e['caught']} | {r} | {e['extra']} | {e['at_base']} |")
-    r = f"{t['caught'] / t['fixed']:.0%}" if t["fixed"] else ""
-    md.append(f"| **all** | | **{t['fixed']}** | **{t['caught']}** | **{t['fixed'] - t['caught']}** | **{r}** | **{t['extra']}** | **{t['at_base']}** |")
-    md.append("")
-    md.append("Unresolved sites: none counted; the syntax tier resolves no names, so it has nothing to leave unresolved.")
-    text = "\n".join(md) + "\n"
+    text = replay_markdown(name, meta, lints, examples, ported())
     (out / f"{name}-replay.md").write_text(text)
-    doc = {"repo": name, "until": head, "prs": args.prs, "candidates": len(found), "totals": t, "lints": lints, "fixes": fixes,
+    doc = {"repo": name, "until": head, "prs": args.prs, "candidates": len(found), "totals": t, "lints": lints, "missed": examples, "fixes": fixes,
            "skipped": skipped}
     (out / f"{name}-replay.json").write_text(json.dumps(doc, indent=2) + "\n")
     print(text)
@@ -648,22 +676,31 @@ def replay(args):
         print("no lint's replay recall fell")
 
 
-p = argparse.ArgumentParser()
-sub = p.add_subparsers(dest="cmd", required=True)
-f = sub.add_parser("fixtures"); f.add_argument("--check", action="store_true"); f.add_argument("--update", action="store_true")
-s = sub.add_parser("corpus"); s.add_argument("names", nargs="*"); s.add_argument("--all", action="store_true")
-s.add_argument("--jobs", type=int, default=3); s.add_argument("--checkouts", default=str(REPO / "target/scoreboard/checkouts"))
-s.add_argument("--check", action="store_true"); s.add_argument("--update", action="store_true")
-l = sub.add_parser("corpora")
-r = sub.add_parser("replay"); r.add_argument("repo"); r.add_argument("--prs", action="store_true")
-r.add_argument("--main", default="origin/main"); r.add_argument("--since"); r.add_argument("--until")
-r.add_argument("--grep", default="clippy"); r.add_argument("--every", action="store_true")
-r.add_argument("--limit", type=int, default=0); r.add_argument("--jobs", type=int, default=3)
-r.add_argument("--check", action="store_true"); r.add_argument("--update", action="store_true")
-for x in (f, s, l, r):
-    x.add_argument("--out", default=str(REPO / "target/scoreboard"))
-a = p.parse_args()
-try:
-    {"fixtures": fixtures, "corpus": corpus, "corpora": lambda _: print(json.dumps(corpora())), "replay": replay}[a.cmd](a)
-except Failed as e:
-    sys.exit(str(e))
+def main():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    f = sub.add_parser("fixtures"); f.add_argument("--check", action="store_true"); f.add_argument("--update", action="store_true")
+    s = sub.add_parser("corpus"); s.add_argument("names", nargs="*"); s.add_argument("--all", action="store_true")
+    s.add_argument("--jobs", type=int, default=3); s.add_argument("--checkouts")
+    s.add_argument("--check", action="store_true"); s.add_argument("--update", action="store_true")
+    l = sub.add_parser("corpora")
+    r = sub.add_parser("replay"); r.add_argument("repo"); r.add_argument("--prs", action="store_true")
+    r.add_argument("--main", default="origin/main"); r.add_argument("--since"); r.add_argument("--until")
+    r.add_argument("--grep", default="clippy"); r.add_argument("--every", action="store_true")
+    r.add_argument("--limit", type=int, default=0); r.add_argument("--jobs", type=int, default=3)
+    r.add_argument("--check", action="store_true"); r.add_argument("--update", action="store_true")
+    for x in (f, s, l, r):
+        x.add_argument("--out")
+    a = p.parse_args()
+    if a.cmd != "corpora" and a.out is None:
+        a.out = str(target_directory() / "scoreboard")
+    if a.cmd == "corpus" and a.checkouts is None:
+        a.checkouts = str(target_directory() / "scoreboard/checkouts")
+    try:
+        {"fixtures": fixtures, "corpus": corpus, "corpora": lambda _: print(json.dumps(corpora())), "replay": replay}[a.cmd](a)
+    except Failed as e:
+        sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main()
