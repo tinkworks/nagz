@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut Vec<(PathBuf, Finding)>) {
     // The same finding in two builds is one.
     let mut known = BTreeSet::new();
-    for &test in krate.builds.test(krate.modules.first().is_some_and(|top| top.attrs.test)) {
+    let only_tests = krate.modules.first().is_some_and(|top| top.attrs.test);
+    for &test in krate.builds.all().iter().filter(|&&test| test || !only_tests) {
         let mut found = Vec::new();
         check_build(krate, config, root, test, &mut found);
         out.extend(found.into_iter().filter(|(path, f)| known.insert((path.clone(), f.line, f.column, f.level))));

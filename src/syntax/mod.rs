@@ -40,7 +40,7 @@ struct Place<'a> {
 pub(crate) fn lint(
     node: &SyntaxNode,
     config: &Config,
-    own: &arguments::OwnMacros,
+    own: &arguments::OwnMacros<'_>,
     report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &Scope),
 ) {
     let mut sink =

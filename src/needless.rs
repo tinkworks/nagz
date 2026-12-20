@@ -4,7 +4,7 @@
 use crate::Lint;
 use crate::syntax::arguments::{self, OwnMacros};
 use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasName, RangeItem};
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::collections::HashSet;
 
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
@@ -172,11 +172,7 @@ fn mentions(node: &SyntaxNode, name: &str) -> bool {
 
 /// Is `name` a token of the macro call `call`, or a word in one of its strings, which may be a format string?
 fn has_word(call: &SyntaxNode, name: &str) -> bool {
-    let mut tokens = call.descendants_with_tokens().filter_map(NodeOrToken::into_token);
-    tokens.any(|t| match t.kind() {
-        SyntaxKind::STRING => t.text().split(|c: char| c != '_' && !c.is_alphanumeric()).any(|w| w == name),
-        _ => t.text() == name,
-    })
+    arguments::words(call).any(|w| w == name)
 }
 
 /// How deep the arguments of one macro call may be in another's: each level is parsed again.
@@ -295,7 +291,7 @@ impl Visitor {
     }
 
     /// clippy sees what a macro call expands to, and for std's that is its arguments.
-    fn macro_call(&mut self, call: &ast::MacroCall, own: &OwnMacros) {
+    fn macro_call(&mut self, call: &ast::MacroCall, own: &OwnMacros<'_>) {
         let Some(values) = arguments::values(call, own).filter(|_| self.depth < DEEPEST) else {
             self.unread.push(call.syntax().clone());
             return;
@@ -311,7 +307,7 @@ impl Visitor {
         self.depth -= 1;
     }
 
-    fn walk(&mut self, node: &SyntaxNode, own: &OwnMacros) {
+    fn walk(&mut self, node: &SyntaxNode, own: &OwnMacros<'_>) {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             self.macro_call(&call, own);
             return;
@@ -334,7 +330,7 @@ impl Visitor {
 }
 
 /// `for i in 0..n { .. v[i] .. }` where `v` is the only thing `i` indexes.
-pub(crate) fn needless_range_loop(f: &ast::ForExpr, own: &OwnMacros, at: &mut Sink<'_>) {
+pub(crate) fn needless_range_loop(f: &ast::ForExpr, own: &OwnMacros<'_>, at: &mut Sink<'_>) {
     let (Some(ast::Pat::IdentPat(pat)), Some(iterable), Some(body)) = (f.pat(), f.iterable(), f.loop_body()) else { return };
     if pat.pat().is_some() {
         return;
@@ -358,7 +354,7 @@ pub(crate) fn needless_range_loop(f: &ast::ForExpr, own: &OwnMacros, at: &mut Si
         return;
     }
     // Nor what a `macro_rules!` in the function does with them, which can name a variable that the call doesn't.
-    if !v.unread.is_empty() && own.beside(f.syntax()).any(|m| has_word(m, indexed) || has_word(m, &var)) {
+    if !v.unread.is_empty() && own.names_beside(f.syntax(), [indexed, &var]) {
         return;
     }
     // clippy gives up when the container may be changed and the bounds name it; without the

@@ -275,6 +275,11 @@ impl Lint {
     /// What this port gets wrong because it has no types or expansion: the doc's fidelity table. In a macro's arguments
     /// only `byte_char_slices`, `dbg_macro`, `todo`, `unwrap_used` and the lints of `src/syntax/` look (the last in std's macros
     /// alone), and clippy reports every lint there.
+    ///
+    /// For every lint: a crate of another workspace that loads a file by a `#[path]` isn't seen, and with `--base` neither is
+    /// one of a package that the change doesn't reach. A file that a crate has in more than 64 ways, or below more than
+    /// 64 others, is an error. Where a file of the package gives one of std's macro names to a macro that others may call, no call of that
+    /// name without `std::` is taken for std's, in any of the package's files.
     #[must_use]
     pub fn gap(self) -> &'static str {
         match self {
@@ -283,8 +288,8 @@ impl Lint {
                  is taken for a pattern, any other for an expression, and only well-known macros are known to borrow it"
             }
             Lint::DbgMacro | Lint::Todo => {
-                "a macro of that name that isn't std's and comes from another file by `#[macro_use]` or a glob; a call of std's in \
-                 a file that gives the name to another macro elsewhere; in another macro's arguments, a call that the macro drops or \
+                "a macro of that name that comes from another crate by `#[macro_use]` is taken for std's; a call of std's \
+                 is missed in a package where a file gives the name to a macro that others may call; in another macro's arguments, a call that the macro drops or \
                  rewrites"
             }
             Lint::DuplicateMod => {
@@ -300,8 +305,8 @@ impl Lint {
             Lint::NeedlessRangeLoop => {
                 "the indexed container is assumed to have `.iter()`, which clippy checks by type; a method call that changes it isn't seen; \
                  a loop is left alone when a macro in it that isn't std's names its variable or the container, or when its variable's name \
-                 is bound again in it; a macro with the name of one of std's is taken for std's when another file gives it by \
-                 `#[macro_use]` or a glob"
+                 is bound again in it; a macro with the name of one of std's is taken for std's when another crate gives it by \
+                 `#[macro_use]`, and isn't when a file of the package gives the name to one that others may call"
             }
             Lint::NeedlessReturn => "a `return` that is the last statement of a closure or of a block whose value is unused",
             Lint::RedundantFieldNames => "a struct in a macro's arguments",
@@ -312,7 +317,8 @@ impl Lint {
             }
             Lint::UnsafeCode => {
                 "code in a macro's arguments or that a macro expands to; an unsafe attribute in a `cfg_attr`; code under a `cfg` that \
-                 is off for the build, which is still reported; `global_asm!` under another name"
+                 is off for the build, which is still reported; `global_asm!` under another name, or in a package \
+                 where a file gives its name to a macro that others may call"
             }
             Lint::UnwrapUsed => {
                 "an `unwrap` or `unwrap_err` that isn't Option's or Result's, which clippy ignores and this flags; in a macro's arguments, \
@@ -358,10 +364,7 @@ impl Lint {
                 "a constant in the arguments of `thread_local!` and the like; `rust-version` in Cargo.toml before \
                  1.17"
             }
-            Lint::SingleComponentPathImports => {
-                "a `self::name` in a macro's tokens counts as a use of the import; with `--base`, a `mod` elsewhere that is no longer \
-                 `pub`"
-            }
+            Lint::SingleComponentPathImports => "a `self::name` in a macro's tokens counts as a use of the import",
             Lint::TabsInDocComments => "docs under an attribute that may be a macro, or in a macro's arguments",
             Lint::UnneededWildcardPattern => {
                 "a struct's pattern where `rest_pattern_accessible_field` is on; code that a macro writes, and that \

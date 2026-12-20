@@ -3,11 +3,13 @@
 use crate::files::{Dir, Files};
 use crate::modtree::{Inherited, ModTree, Summary, View, summarize};
 use crate::outline::{Outline, outline_of};
-use crate::source::lint_syntax;
+use crate::source::{Crates, lint_syntax};
+use crate::syntax::arguments::StdNames;
 use crate::targets::Builds;
 use crate::{Cache, Config, Finding, Lint, crate_lints};
 use ra_ap_syntax::{Edition, SourceFile};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17,8 +19,13 @@ pub struct Report {
     pub files: usize,
     /// Files answered from the cache.
     pub hits: usize,
-    /// Files that couldn't be read as UTF-8 text.
-    pub unreadable: usize,
+    /// The files that couldn't be read as UTF-8 text, relative to the root. A run with one, or with one of
+    /// [`Report::cut`], has no whole answer: what such a file says to others, such as an `allow` for its modules,
+    /// is missing too. A directory that couldn't be listed is one of them.
+    pub unreadable: Vec<String>,
+    /// The files that a crate has in more ways than nagz follows, or below more modules, relative to the root: they and the
+    /// files that they load may lack findings.
+    pub cut: Vec<String>,
     /// Path (relative to the root) and finding, in path then source order.
     pub findings: Vec<(String, Finding)>,
 }
@@ -133,7 +140,8 @@ struct Answer {
     outline: Option<Outline>,
 }
 
-/// A file under a `tests` directory, or named `tests.rs`: compiled only for tests.
+/// A file, by its path from the root, under a `tests` directory or named `tests.rs`: taken for one that is compiled only
+/// for tests when no crate that nagz sees has it.
 fn test_file(path: &Path) -> bool {
     path.components().any(|c| c.as_os_str() == "tests") || path.file_name().is_some_and(|n| n == "tests.rs")
 }
@@ -189,12 +197,9 @@ pub(crate) struct Scope {
     pub(crate) lint: HashSet<PathBuf>,
 }
 
-/// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
-/// and holds only the linted files.
-pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize, scope: Option<&Scope>) -> Report {
-    let root = source.root();
-    let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
-    let linted = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p));
+/// The packages of `source`, with the workspace's configuration last, and the Rust files that `in_scope` names with their
+/// configuration's place.
+fn files_of<'a>(source: &'a dyn Files, base: &Config, in_scope: &dyn Fn(&PathBuf) -> bool) -> (Packages<'a>, Vec<(PathBuf, usize)>) {
     let found_files: Vec<PathBuf> =
         source.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs") && in_scope(p)).cloned().collect();
     let mut packages = Packages::new(source, base);
@@ -206,6 +211,16 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             files.push((path, at));
         }
     }
+    (packages, files)
+}
+
+/// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
+/// and holds only the linted files.
+pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize, scope: Option<&Scope>) -> Report {
+    let root = source.root();
+    let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
+    let linted = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p));
+    let (packages, files) = files_of(source, base, &in_scope);
     let known = &*cache;
     let read: Vec<Option<Read>> = on_threads(&files, threads, |(path, _)| {
         let bytes = source.read(path)?;
@@ -220,27 +235,32 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         .iter()
         .zip(&read)
         .filter_map(|((path, _), r)| {
-            r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty() || !s.inner.is_empty()).map(|(_, _, s, _)| (path.clone(), s.clone()))
+            r.as_ref().filter(|(_, _, s, _)| *s != Summary::default()).map(|(_, _, s, _)| (path.clone(), s.clone()))
         })
         .collect();
     let tree = ModTree::walk(packages.dirs.iter().map(PathBuf::as_path), &summaries, source);
     let configs = &packages.configs;
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
-    let work: Vec<(&Config, &Option<Read>, Vec<View>, bool)> = files
+    let names = std_names(&files, &summaries, &packages, &tree);
+    let work: Vec<Work<'_>> = files
         .iter()
         .zip(&read)
-        .map(|((path, at), r)| {
-            let (views, in_crates) = views_of(&tree, path);
-            (&(if in_crates { &in_tree } else { configs })[*at], r, views, linted(path))
+        .zip(names)
+        .map(|(((path, at), read), macros)| {
+            let mut crates = crates_of(tree.views(path), &packages, &in_tree);
+            let in_crates = !crates.is_empty();
+            if !in_crates {
+                // One that no target reaches is linted by itself.
+                let above = Inherited { attrs: Vec::new(), test: test_file(path.strip_prefix(root).unwrap_or(path)) };
+                let view = View { above, builds: Builds::Plain, of_root: None, private: true, mod_rs: true };
+                crates.push(Crates { config: &configs[*at], views: vec![view] });
+            }
+            Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }
         })
         .collect();
-    let mut done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |(config, r, views, lint)| {
-        if !lint {
-            return None;
-        }
-        Some(lint_one(r.as_ref(), config, views, known))
-    });
+    let mut done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, known)));
+    let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
     let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(&read) {
         let outline = answer.as_mut().and_then(Option::as_mut).and_then(|a| a.outline.take());
@@ -258,33 +278,39 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             Some(crate_lints::Source { path, bytes, key, mods: &summary.mods })
         })
         .collect();
-    let answers = files.iter().zip(&done).filter(|(_, a)| a.as_ref().and_then(Option::as_ref).is_some_and(has_single));
-    let singles: Vec<&Path> = answers.map(|((path, _), _)| path.as_path()).collect();
+    // The module tree says which of its files are in a `pub` module; one it doesn't have may still be loaded, such as by a
+    // `#[path]` in a `cfg_attr`.
+    let alone = files.iter().zip(&done).zip(&in_crates).filter(|(_, known)| !**known);
+    let singles = alone.filter(|((_, a), _)| a.as_ref().and_then(Option::as_ref).is_some_and(has_single));
+    let singles: Vec<&Path> = singles.map(|(((path, _), _), _)| path.as_path()).collect();
     let private = crate_lints::not_in_pub_modules(&singles, &package_levels, &sources, &outlines, source, cache, threads);
     let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
     let mut crate_wide: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
-    for (path, f) in crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads) {
+    let (found, cut) = crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads);
+    for (path, f) in found {
         crate_wide.entry(shown(&path)).or_default().push(f);
     }
     let mut report = Report::default();
-    for (r, _) in read.iter().zip(&files) {
+    let cut: BTreeSet<String> = cut.iter().chain(tree.cut()).map(|p| shown(p)).collect();
+    report.cut = cut.into_iter().collect();
+    report.unreadable = source.unlisted().iter().map(|p| shown(p)).collect();
+    for r in &read {
         // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
-        if let Some((_, key, summary, true)) = r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty()) {
+        if let Some((_, key, summary, true)) = r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty() || !s.macros.is_empty()) {
             cache.insert_summary(key.clone(), summary.clone());
         }
     }
     for (i, answer) in done.into_iter().enumerate() {
         let Some(answer) = answer else { continue };
         report.files += 1;
+        let path = shown(&files[i].0);
         let Some(Answer { key, found, hit, .. }) = answer else {
-            report.unreadable += 1;
+            report.unreadable.push(path);
             continue;
         };
         report.hits += usize::from(hit);
-        let path = shown(&files[i].0);
-        // The cache has what the file says by itself; whether a `pub mod` loads it is for other files to say.
-        let stays = |f: &&Finding| f.lint != Lint::SingleComponentPathImports || private.contains(&files[i].0);
+        let stays = |f: &&Finding| f.lint != Lint::SingleComponentPathImports || in_crates[i] || private.contains(&files[i].0);
         report.findings.extend(found.iter().filter(stays).cloned().map(|f| (path.clone(), f)));
         if !hit {
             cache.insert(key, found);
@@ -297,17 +323,50 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
     report
 }
 
-/// How the crates have the file, and whether any does: one that no target reaches is linted by itself.
-fn views_of(tree: &ModTree, path: &Path) -> (Vec<View>, bool) {
-    let mut views = tree.views(path).to_vec();
-    let in_crates = !views.is_empty();
-    if !in_crates {
-        views.push(View { above: Inherited::default(), builds: Builds::Plain, of_root: None });
+/// The crates that have a file in one of `views`, by their package's configuration among `configs`.
+fn crates_of<'a>(views: &[(usize, View)], packages: &Packages<'_>, configs: &'a [Config]) -> Vec<Crates<'a>> {
+    let mut crates: Vec<Crates<'_>> = Vec::new();
+    for (package, view) in views {
+        let Some(of) = packages.by_dir.get(&packages.dirs[*package]).copied().flatten() else { continue };
+        let config = &configs[of];
+        match crates.iter_mut().find(|c| std::ptr::eq(c.config, config)) {
+            Some(same) if same.views.contains(view) => {}
+            Some(same) => same.views.push(view.clone()),
+            None => crates.push(Crates { config, views: vec![view.clone()] }),
+        }
     }
-    for view in &mut views {
-        view.above.test |= test_file(path);
+    crates
+}
+
+/// For each of `files`, the names of std's macros that may be those of a macro in a file of its package. Its
+/// packages are the one it is in and those whose crates have it.
+fn std_names(files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, packages: &Packages<'_>, tree: &ModTree) -> Vec<StdNames> {
+    let owns: HashMap<&Path, usize> = packages.dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
+    let having = |path: &Path| -> BTreeSet<usize> {
+        let own = path.ancestors().skip(1).find_map(|d| owns.get(d).copied());
+        tree.views(path).iter().map(|(package, _)| *package).chain(own).collect()
+    };
+    let mut names: HashMap<usize, StdNames> = HashMap::new();
+    for (path, summary) in summaries.iter().filter(|(_, s)| !s.macros.is_empty()) {
+        for package in having(path) {
+            names.entry(package).or_default().extend(&summary.macros);
+        }
     }
-    (views, in_crates)
+    if names.is_empty() {
+        return vec![StdNames::default(); files.len()];
+    }
+    let uses = summaries.iter().filter(|(_, s)| s.mods.iter().any(|m| m.macro_use));
+    let uses: BTreeSet<usize> = uses.flat_map(|(path, _)| having(path)).collect();
+    for (package, names) in &mut names {
+        let more = std::mem::take(&mut names.by_attribute);
+        names.open.extend(more.into_iter().filter(|_| uses.contains(package)));
+    }
+    let of = |path: &Path| {
+        let mut all = StdNames::default();
+        having(path).iter().filter_map(|p| names.get(p)).for_each(|n| all.extend(n));
+        all
+    };
+    files.iter().map(|(path, _)| of(path)).collect()
 }
 
 /// Whether a file has a `single_component_path_imports`, if a module of its path isn't `pub`.
@@ -315,13 +374,31 @@ fn has_single(answer: &Answer) -> bool {
     answer.found.iter().any(|f| f.lint == Lint::SingleComponentPathImports)
 }
 
+/// A file to lint.
+struct Work<'a> {
+    read: Option<&'a Read>,
+    /// The crates that have it, by their configuration.
+    crates: Vec<Crates<'a>>,
+    /// Whether any does: when not, `crates` has one that has nothing else.
+    in_crates: bool,
+    /// The names of std's macros that the package gives to its own.
+    macros: StdNames,
+    /// Whether it is linted; one that isn't only gives the module tree its summary.
+    lint: bool,
+}
+
 /// One file's findings, from the cache when it knows them; `None` when it couldn't be read as UTF-8.
-fn lint_one(r: Option<&Read>, config: &Config, views: &[View], known: &Cache) -> Option<Answer> {
-    let (bytes, bytes_key, _, _) = r?;
-    let key = Cache::key_from(config, bytes_key);
+fn lint_one(work: &Work<'_>, known: &Cache) -> Option<Answer> {
+    let (bytes, bytes_key, _, _) = work.read?;
     // What a file inherits (its test-ness, the allows above it) in each crate that has it is part of the answer, so
-    // of the key.
-    let key = format!("{key}{views:?}");
+    // of the key, and so is each crate's configuration.
+    let mut key = String::new();
+    for Crates { config, views } in &work.crates {
+        let _ = write!(key, "{}{views:?}", Cache::key_from(config, bytes_key));
+    }
+    if !work.macros.is_empty() {
+        let _ = write!(key, "{:?}", work.macros);
+    }
     if let Some(found) = known.get(&key) {
         return Some(Answer { key, found: found.to_vec(), hit: true, outline: None });
     }
@@ -329,5 +406,5 @@ fn lint_one(r: Option<&Read>, config: &Config, views: &[View], known: &Cache) ->
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
     // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
     let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
-    Some(Answer { key, found: lint_syntax(text, &file, config, views), hit: false, outline })
+    Some(Answer { key, found: lint_syntax(text, &file, &work.crates, &work.macros), hit: false, outline })
 }

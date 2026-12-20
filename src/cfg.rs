@@ -96,6 +96,29 @@ pub(crate) fn leaves_out(text: &str, test: bool) -> bool {
     holds(text, test).map_or_else(|| holds(text, !test) == Some(true), |holds| !holds)
 }
 
+/// Whether a crate's build has some code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Has {
+    /// A `cfg` leaves it out.
+    No,
+    /// A feature or a target decides whether the crate loads the file.
+    Perhaps,
+    Yes,
+}
+
+/// Whether a build with or without `cfg(test)` has the code under the predicates `above`, which are on the `mod`s that load
+/// its file, and `own`, which are in the file. When several crates have a file, what a feature or a target decides in it
+/// is the same for all of them, so only `above` makes a `Perhaps`.
+pub(crate) fn has<'a>(mut above: impl Iterator<Item = &'a str> + Clone, mut own: impl Iterator<Item = &'a str>, test: bool) -> Has {
+    if own.any(|cfg| leaves_out(cfg, test)) || above.clone().any(|cfg| leaves_out(cfg, test)) {
+        Has::No
+    } else if above.all(|cfg| holds(cfg, test) == Some(true)) {
+        Has::Yes
+    } else {
+        Has::Perhaps
+    }
+}
+
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.
 pub(crate) fn known(text: &str) -> Option<bool> {
     eval(&parse(text), &settled)

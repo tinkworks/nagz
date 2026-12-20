@@ -9,20 +9,23 @@
 //! module tree hands down to it. So a change reaches:
 //!
 //! - every `.rs` file it changed;
+//! - every file that a crate loads, by any number of `mod`s, below a changed file whose module summary changed (its
+//!   `mod x;`s or its kept inner attributes), or in a package whose `Cargo.toml` did;
 //! - every `.rs` file under a changed `Cargo.toml` or `clippy.toml`, and in the package of a changed crate
 //!   root (`src/lib.rs`, `src/main.rs`);
 //! - every `.rs` file in and below the directory of a changed file whose module summary changed (its `mod x;`s
-//!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]`.
+//!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]` or it gives
+//!   another of std's macro names to a macro of its own.
 //!
 //! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
 //! of the reached files, and their findings count in all of those files.
 //!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
-//! with the change and the packages it touches, not with the repository. A `#[path]` that leaves its
-//! package is followed, but the files it reaches there hand down nothing.
+//! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
+//! isn't seen, though it may load one by a `#[path]`.
 
 use crate::files::Files;
-use crate::modtree::summarize;
+use crate::modtree::{Summary, loads, summarize};
 use crate::tree::{Scope, lint_scoped};
 use crate::{Cache, Config, Finding};
 use ra_ap_syntax::ast::{self, HasName};
@@ -57,8 +60,14 @@ pub struct Change {
     pub head_files: usize,
     /// Files answered from the cache, both sides.
     pub hits: usize,
-    /// Files on either side that couldn't be read as UTF-8 text.
-    pub unreadable: usize,
+    /// The files that couldn't be read as UTF-8 text, as they are at the head: what is added may lack theirs.
+    pub unreadable: Vec<String>,
+    /// The files that a crate has in more ways than nagz follows, at the head: see [`Report::cut`](crate::Report::cut).
+    pub cut: Vec<String>,
+    /// The others that couldn't be read at the base: what is added may have what they had already.
+    pub unreadable_base: Vec<String>,
+    /// The others that a crate has in more ways than nagz follows at the base.
+    pub cut_base: Vec<String>,
     /// Every head finding under a key whose count rose, in path then source order.
     pub added: Vec<Added>,
 }
@@ -125,9 +134,14 @@ pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> 
     let sides = [base, head];
     let mut lint = HashSet::new();
     let mut under: Vec<PathBuf> = Vec::new();
+    // Where what is handed down changed: these files, and every file in these directories.
+    let mut from: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut all_from: Vec<PathBuf> = Vec::new();
     for path in changed {
         if is_config(path) {
-            under.push(path.parent().unwrap_or(Path::new("")).to_path_buf());
+            let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+            under.push(dir.clone());
+            all_from.push(dir);
             continue;
         }
         if path.extension().is_none_or(|e| e != "rs") {
@@ -142,13 +156,36 @@ pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> 
         if was != now {
             let moved = was.mods.iter().chain(&now.mods).any(|m| m.path.is_some());
             under.push(if moved { package_of(path, &sides) } else { children(path) });
+            from.insert(path.clone());
+            let macros = |s: &Summary| (s.macros.clone(), s.mods.iter().any(|m| m.macro_use));
+            if macros(&was) != macros(&now) {
+                under.push(package_of(path, &sides));
+                all_from.push(package_of(path, &sides));
+            }
         }
     }
     for side in sides {
-        for path in side.paths() {
-            if path.extension().is_some_and(|e| e == "rs") && under.iter().any(|d| path.starts_with(d)) {
+        // Everything is linted already.
+        let all_from: Vec<&PathBuf> = all_from.iter().filter(|d| *d != side.root()).collect();
+        for path in side.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
+            if under.iter().any(|d| path.starts_with(d)) {
                 lint.insert(path.clone());
             }
+            if all_from.iter().any(|d| path.starts_with(d)) {
+                from.insert(path.clone());
+            }
+        }
+    }
+    for side in sides {
+        let mut todo: Vec<PathBuf> = from.iter().cloned().collect();
+        let mut seen: HashSet<PathBuf> = from.iter().cloned().collect();
+        while let Some(path) = todo.pop() {
+            let Some(text) = side.text(&path) else { continue };
+            // Whether a file's modules live beside it isn't known here, so both places count.
+            let below = summarize(&text).mods.into_iter().flat_map(|m| [true, false].map(|beside| loads(&path, beside, &m, side)));
+            let new: Vec<PathBuf> = below.flatten().filter(|p| seen.insert(p.clone())).collect();
+            lint.extend(new.iter().cloned());
+            todo.extend(new);
         }
     }
     let read: BTreeSet<PathBuf> = lint.iter().map(|p| package_of(p, &sides)).collect();
@@ -248,11 +285,15 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
     let scope = reach(base, head, changed);
     let before = lint_scoped(base, config, cache, threads, Some(&scope));
     let after = lint_scoped(head, config, cache, threads, Some(&scope));
+    let others = |base: Vec<String>, head: &[String]| base.into_iter().filter(|p| !head.contains(p)).collect();
     let mut change = Change {
         base_files: before.files,
         head_files: after.files,
         hits: before.hits + after.hits,
-        unreadable: before.unreadable + after.unreadable,
+        unreadable_base: others(before.unreadable, &after.unreadable),
+        cut_base: others(before.cut, &after.cut),
+        unreadable: after.unreadable,
+        cut: after.cut,
         added: Vec::new(),
     };
     change.added = subtract(&locate(base, before.findings), &locate(head, after.findings));

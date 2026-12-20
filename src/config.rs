@@ -179,21 +179,13 @@ impl Config {
         if own.level == Level::Warn { warnings.level } else { own.level }
     }
 
-    /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which say whether they have
-    /// `cfg(test)`. clippy prints a finding for each, and `allow` is none. A build that a `cfg(..)` in `attrs` takes the
-    /// code out of has none.
+    /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
+    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none.
     pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], attrs: &[&str]) -> BTreeSet<Level> {
         let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
         // Nothing else depends on the build.
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
-        let builds = if differ { builds } else { &builds[..1] };
-        let has = |test: bool| {
-            let cfgs = attrs.iter().filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')'));
-            !cfgs.into_iter().any(|cfg| crate::cfg::leaves_out(cfg, test))
-        };
-        // Code that is in none of them is reported all the same.
-        let of_one = builds.iter().copied().filter(|&test| !differ || has(test)).collect::<Vec<_>>();
-        let builds = if of_one.is_empty() { builds } else { &of_one };
+        let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
         let levels = builds.iter().map(|&test| self.level_at(lint, test, attrs.iter().copied()));
         levels.filter(|&l| l != Level::Allow).collect()
     }

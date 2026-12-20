@@ -7,7 +7,8 @@
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
 //! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides.
 //!
-//! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer.
+//! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file is one), 3 git couldn't
+//! answer, 4 nothing at deny, but a file wasn't checked, or not in every way that its crates have it.
 
 use nagz::{Cache, Config, Lint, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
@@ -56,13 +57,21 @@ fn main() {
     let started = Instant::now();
     let mut cache = cache_file.as_ref().and_then(|p| std::fs::read(p).ok()).map_or_default(|b| Cache::from_bytes(&b));
     let loaded = started.elapsed();
-    let failed = if let Some(rev) = base {
+    let code = if let Some(rev) = base {
         change(&root, &rev, &config, &mut cache, threads).unwrap_or_else(|e| {
             eprintln!("nagz --base: {e}");
             std::process::exit(3);
         })
     } else {
+        if let Err(e) = std::fs::read_dir(&root) {
+            eprintln!("{}: not a directory that can be read: {e}", root.display());
+            std::process::exit(2);
+        }
         let report = lint_tree(&root, &config, &mut cache, threads);
+        if report.files == 0 && report.unreadable.is_empty() {
+            eprintln!("{}: no Rust file to check", root.display());
+            std::process::exit(2);
+        }
         for (path, f) in &report.findings {
             println!("{}: {}\n  --> {path}:{}:{}\n  = note: `{}`\n", f.level.word(), f.message, f.line, f.column, f.lint.name());
         }
@@ -74,16 +83,34 @@ fn main() {
             loaded.as_millis(),
             started.elapsed().as_millis()
         );
-        report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny)
+        exit_code(
+            report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny),
+            &[(&report.unreadable, UNREADABLE), (&report.cut, CUT)],
+        )
     };
     if let Some(Err(e)) = cache_file.as_ref().map(|path| std::fs::write(path, cache.to_bytes())) {
         eprintln!("cache not written: {e}");
     }
-    std::process::exit(i32::from(failed));
+    std::process::exit(code);
 }
 
-/// `--base`: print what the change adds; whether any of it is at deny.
-fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: usize) -> Result<bool, git::GitError> {
+const UNREADABLE: &str = "wasn't checked: it can't be read as UTF-8 text";
+const CUT: &str = "wasn't checked in every way that its crates have it: more than 64 differ, or it is below more than 64 other files";
+const UNREADABLE_BASE: &str = "wasn't checked at the base, where it can't be read as UTF-8 text: what it had already counts as added";
+const CUT_BASE: &str = "wasn't checked at the base in every way that its crates have it: what it had already may count as added";
+
+/// The code to exit with, after naming the files that weren't checked, each list with what is said of them.
+fn exit_code(denied: bool, unchecked: &[(&[String], &str)]) -> i32 {
+    for (paths, what) in unchecked {
+        for path in *paths {
+            eprintln!("error: {path} {what}");
+        }
+    }
+    if denied { 1 } else { 4 * i32::from(unchecked.iter().any(|(paths, _)| !paths.is_empty())) }
+}
+
+/// `--base`: print what the change adds; the code to exit with.
+fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: usize) -> Result<i32, git::GitError> {
     let started = Instant::now();
     let base_commit = git::merge_base(root, rev)?;
     let changed = git::changed_since(root, &base_commit)?;
@@ -116,5 +143,7 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         found.added.len(),
         started.elapsed().as_millis()
     );
-    Ok(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny))
+    let unchecked: [(&[String], &str); 4] =
+        [(&found.unreadable, UNREADABLE), (&found.cut, CUT), (&found.unreadable_base, UNREADABLE_BASE), (&found.cut_base, CUT_BASE)];
+    Ok(exit_code(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny), &unchecked))
 }

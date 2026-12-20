@@ -9,9 +9,11 @@ use toml::{Table, Value};
 /// The builds of a crate that `cargo clippy --all-targets` lints.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Builds {
+    /// None: a test with `test = false`, a benchmark with `bench = false`.
+    Never,
     /// One without `cfg(test)`: an example, a build script.
     Plain,
-    /// One with it: an integration test, a benchmark.
+    /// One with it: an integration test, a benchmark, each without its harness too.
     Test,
     /// One of each: a library, a binary.
     #[default]
@@ -19,10 +21,10 @@ pub(crate) enum Builds {
 }
 
 impl Builds {
-    /// The values `cfg(test)` has. Code that is `only_for_tests` is in no build without it.
-    pub(crate) fn test(self, only_for_tests: bool) -> &'static [bool] {
+    /// The values `cfg(test)` has.
+    pub(crate) fn all(self) -> &'static [bool] {
         match self {
-            _ if only_for_tests => &[true],
+            Builds::Never => &[],
             Builds::Plain => &[false],
             Builds::Test => &[true],
             Builds::Both => &[false, true],
@@ -55,11 +57,20 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
     let reader = Reader { package, files, manifest: &manifest, edition_2015: old(about("edition")) };
     let auto = |key: &str| about(key).and_then(Value::as_bool);
     let mut out: Vec<Target> = Vec::new();
-    let mut add = |found: Vec<(PathBuf, Option<&Table>)>, test: bool, builds: Builds| {
+    // `cargo clippy --all-targets` builds a target with `cfg(test)` when it is tested or benchmarked, which its table
+    // may say. `usual` is what its kind is built as.
+    let mut add = |found: Vec<(PathBuf, Option<&Table>)>, test: bool, usual: Builds| {
         for (root, table) in found {
             let edition = table.and_then(|t| t.get("edition"));
-            let tested = table.and_then(|t| t.get("test")).and_then(Value::as_bool);
-            let builds = if builds == Builds::Both && tested == Some(false) { Builds::Plain } else { builds };
+            let says = |key: &str| table.and_then(|t| t.get(key)).and_then(Value::as_bool);
+            let tested = says("test").unwrap_or(usual == Builds::Both || test);
+            let measured = says("bench").unwrap_or(usual == Builds::Both || (usual == Builds::Test && !test));
+            let builds = match (usual == Builds::Test, tested || measured) {
+                (false, false) => Builds::Plain,
+                (false, true) => Builds::Both,
+                (true, false) => Builds::Never,
+                (true, true) => Builds::Test,
+            };
             let edition_2015 = if edition.is_some() { old(edition) } else { reader.edition_2015 };
             let target = Target { root, builds, test, edition_2015 };
             if files.has(&target.root) && !out.contains(&target) {
@@ -163,12 +174,34 @@ mod tests {
 
     #[test]
     fn a_target_s_kind_says_how_it_is_built() {
+        use Builds::{Both, Never, Plain, Test};
         let files = ["src/lib.rs", "src/main.rs", "build.rs", "tests/t.rs", "benches/b.rs", "examples/e.rs"];
         let sources = files.iter().map(|p| (PathBuf::from(p), Vec::new()));
-        let manifest = format!("{PACKAGE}[lib]\ntest = false\n");
-        let files = Memory::new(sources.chain([(PathBuf::from("Cargo.toml"), manifest.into_bytes())]));
-        let builds: Vec<Builds> = targets(Path::new(""), &files).iter().map(|t| t.builds).collect();
-        assert_eq!(builds, [Builds::Plain, Builds::Both, Builds::Plain, Builds::Test, Builds::Test, Builds::Plain]);
+        let sources: Vec<(PathBuf, Vec<u8>)> = sources.collect();
+        let of = |more: &str| {
+            let manifest = (PathBuf::from("Cargo.toml"), format!("{PACKAGE}{more}").into_bytes());
+            let files = Memory::new(sources.iter().cloned().chain([manifest]));
+            targets(Path::new(""), &files).iter().map(|t| t.builds).collect::<Vec<_>>()
+        };
+        // The library, the binary, the build script, the test, the benchmark and the example, as cargo 1.100.1 builds them
+        // for `clippy --all-targets` (2026-12-20).
+        assert_eq!(of(""), [Both, Both, Plain, Test, Test, Plain]);
+        for (table, at, builds) in [
+            ("[lib]\ntest = false\n", 0, Both),
+            ("[lib]\ntest = false\nbench = false\n", 0, Plain),
+            ("[lib]\nharness = false\n", 0, Both),
+            ("[[bin]]\nname = \"a\"\ntest = false\nbench = false\n", 1, Plain),
+            ("[[test]]\nname = \"t\"\nharness = false\n", 3, Test),
+            ("[[test]]\nname = \"t\"\ntest = false\n", 3, Never),
+            ("[[test]]\nname = \"t\"\ntest = false\nbench = true\n", 3, Test),
+            ("[[bench]]\nname = \"b\"\ntest = false\n", 4, Test),
+            ("[[bench]]\nname = \"b\"\nbench = false\n", 4, Never),
+            ("[[example]]\nname = \"e\"\ntest = true\n", 5, Both),
+            ("[[example]]\nname = \"e\"\nbench = true\n", 5, Both),
+            ("[[example]]\nname = \"e\"\ntest = false\n", 5, Plain),
+        ] {
+            assert_eq!(of(table)[at], builds, "{table}");
+        }
     }
 
     const PACKAGE: &str = "[package]\nname = \"a\"\nedition = \"2024\"\n";

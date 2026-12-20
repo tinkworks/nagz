@@ -5,7 +5,9 @@
 //! one only when the crate exports it ([`crate::names`]) and no item around it is `#[doc(hidden)]`, unless
 //! `check-private-items` is on. Clippy also looks at unsafe fields, which the pinned compiler doesn't accept.
 
+use crate::cfg::{self, Has};
 use crate::krate::Crate;
+use crate::modtree::squeeze;
 use crate::names::Names;
 use crate::outline::{At, Attrs, Item, Meta, Undocumented};
 use crate::{Config, Finding, Lint};
@@ -13,6 +15,8 @@ use pulldown_cmark::{BrokenLink, CowStr, Event, Options, Parser, Tag, TagEnd};
 use ra_ap_syntax::ast::{self, AttrKind};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken};
 use serde::{Deserialize, Serialize};
+use std::cell::LazyCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// How a piece of documentation is written.
@@ -78,8 +82,8 @@ pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
                 pieces.push(doc_value(&kv.expr()?)?);
             }
             Meta::Attr(_, ast::Meta::TokenTreeMeta(m)) if m.path().is_some_and(|p| p.syntax().text() == "doc") => {
-                let list: String = m.token_tree()?.syntax().text().to_string().split_whitespace().collect();
-                if crate::cfg::split(list.trim_start_matches('(').trim_end_matches(')')).contains(&"hidden") {
+                let list = squeeze(m.token_tree()?.syntax());
+                if cfg::split(list.trim_start_matches('(').trim_end_matches(')')).contains(&"hidden") {
                     return None;
                 }
             }
@@ -268,47 +272,82 @@ fn has_safety_heading(doc: &str) -> bool {
 
 const FUNCTION: &str = "unsafe function's docs are missing a `# Safety` section";
 
-/// Every finding in a crate, with its file.
-pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> Option<String>, out: &mut Vec<(PathBuf, Finding)>) {
+/// A place that may be a finding, as one crate has it.
+pub(crate) struct Site {
+    file: PathBuf,
+    at: At,
+    /// What the crate's builds have of it, at most.
+    has: Has,
+    /// One for each level that the crate gives it.
+    findings: Vec<Finding>,
+}
+
+/// The findings among the `sites` of every crate, with their files. A crate that leaves out what another has says nothing
+/// of it.
+pub(crate) fn settle(sites: Vec<Site>) -> Vec<(PathBuf, Finding)> {
+    let mut best: HashMap<(PathBuf, At), Has> = HashMap::new();
+    for site in &sites {
+        let known = best.entry((site.file.clone(), site.at)).or_insert(site.has);
+        *known = site.has.max(*known);
+    }
+    let stays = |site: &Site| best.get(&(site.file.clone(), site.at)) == Some(&site.has);
+    let sites = sites.into_iter().filter(stays);
+    sites.flat_map(|s| s.findings.into_iter().map(move |f| (s.file.clone(), f))).collect()
+}
+
+/// Every place in a crate that may be a finding.
+pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> Option<String>, out: &mut Vec<Site>) {
     // Resolving names costs more than the rest, so only when a finding depends on it.
     let names = std::cell::OnceCell::new();
     let names = || names.get_or_init(|| Names::new(krate));
     let exported = |module: usize, item: usize| names().exported(module, item);
     for (at, module) in krate.modules.iter().enumerate() {
-        let mut report = |u: &Undocumented, between: &Attrs, message: &str| {
+        // `looked_at` says whether clippy looks there.
+        let mut site = |u: &Undocumented, between: &Attrs, message: &str, looked_at: &dyn Fn() -> bool| {
             let attrs = between.then(&u.attrs);
-            let cfgs: Vec<String> = module.attrs.cfg.iter().chain(&attrs.cfg).map(|c| format!("cfg({c})")).collect();
-            let levels: Vec<&str> = module.attrs.levels.iter().chain(&attrs.levels).chain(&cfgs).map(String::as_str).collect();
-            let levels = config.levels_at(Lint::MissingSafetyDoc, krate.builds.test(module.attrs.test || attrs.test), &levels);
-            if levels.is_empty() || !u.docs.missing(module.file, read) {
-                return;
-            }
+            let only_tests = module.attrs.test || attrs.test;
+            let (above, own) = module.attrs.cfg.split_at(module.outside);
+            let has = |test: bool| {
+                let own = own.iter().chain(&attrs.cfg).map(String::as_str);
+                if only_tests && !test { Has::No } else { cfg::has(above.iter().map(String::as_str), own, test) }
+            };
+            let all = krate.builds.all();
+            let best = all.iter().map(|&test| has(test)).max().unwrap_or(Has::No);
+            let builds: Vec<bool> = match best {
+                Has::No if only_tests && !all.is_empty() => vec![true],
+                Has::No => all.to_vec(),
+                best => all.iter().copied().filter(|&test| has(test) == best).collect(),
+            };
+            let levels: Vec<&str> = module.attrs.levels.iter().chain(&attrs.levels).map(String::as_str).collect();
+            let levels = config.levels_at(Lint::MissingSafetyDoc, &builds, &levels);
+            let found = !levels.is_empty() && looked_at() && u.docs.missing(module.file, read);
             let At { line, column } = u.at;
             let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into() };
-            out.extend(levels.into_iter().map(|level| (module.file.to_path_buf(), finding(level))));
+            let findings = levels.into_iter().filter(|_| found).map(finding).collect();
+            out.push(Site { file: module.file.to_path_buf(), at: u.at, has: best, findings });
         };
         let private = config.check_private_items;
         for (i, item) in module.items.iter().enumerate() {
             let none = Attrs::default();
             match item {
-                Item::Fn { undocumented: Some(u), .. } if private || (u.public && !module.attrs.hidden && exported(at, i)) => {
-                    report(u, &none, FUNCTION);
+                Item::Fn { undocumented: Some(u), .. } => {
+                    site(u, &none, FUNCTION, &|| private || (u.public && !module.attrs.hidden && exported(at, i)));
                 }
                 Item::Trait { undocumented, methods, attrs, .. } => {
                     if let Some(u) = undocumented {
-                        report(u, &none, "docs for unsafe trait missing `# Safety` section");
+                        site(u, &none, "docs for unsafe trait missing `# Safety` section", &|| true);
                     }
-                    if !methods.is_empty() && (private || (!module.attrs.hidden && !attrs.hidden && exported(at, i))) {
-                        for u in methods {
-                            report(u, attrs, FUNCTION);
-                        }
+                    let reached = || private || (!module.attrs.hidden && !attrs.hidden && exported(at, i));
+                    for u in methods {
+                        site(u, attrs, FUNCTION, &reached);
                     }
                 }
                 Item::Impl { of, attrs, methods } => {
-                    let reached = || !module.attrs.hidden && !attrs.hidden && names().types(at, of).iter().any(|&(m, i)| exported(m, i));
-                    let reached = private || (methods.iter().any(|u| u.public) && reached());
-                    for u in methods.iter().filter(|u| private || (u.public && reached)) {
-                        report(u, attrs, FUNCTION);
+                    let reached = LazyCell::new(|| {
+                        !module.attrs.hidden && !attrs.hidden && names().types(at, of).iter().any(|&(m, i)| exported(m, i))
+                    });
+                    for u in methods {
+                        site(u, attrs, FUNCTION, &|| private || (u.public && *reached));
                     }
                 }
                 _ => {}

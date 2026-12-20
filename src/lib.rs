@@ -35,4 +35,5 @@ pub use files::{Dir, Files, Memory};
 pub use lints::Lint;
 pub use modtree::{Inherited, ModDecl, ModTree, Summary, summarize};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
+pub use syntax::arguments::StdNames;
 pub use tree::{Report, lint_files, lint_tree};

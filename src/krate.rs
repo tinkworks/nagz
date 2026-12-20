@@ -19,6 +19,8 @@ pub(crate) struct Module<'a> {
     /// Its own attributes and those of everything around it, outermost first.
     pub(crate) attrs: Attrs,
     pub(crate) parent: Option<usize>,
+    /// How many of the first predicates in `attrs` are on the `mod`s that load its file, and not in the file.
+    pub(crate) outside: usize,
     /// The modules in it, at any depth, are those from the next one up to this.
     pub(crate) end: usize,
     /// A block: a name that isn't in it is looked for in what is around it.
@@ -46,6 +48,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) loads: Vec<Load>,
     /// Files it loads that weren't in the outlines: it is whole when there are none.
     pub(crate) missing: BTreeSet<PathBuf>,
+    /// Files it loads that are in more files than a walk follows: it lacks them.
+    pub(crate) cut: BTreeSet<PathBuf>,
     /// Edition 2015, where the path of a `use` starts at the root.
     pub(crate) edition_2015: bool,
     /// Those of its target.
@@ -65,7 +69,7 @@ impl Dir {
     }
 }
 
-/// How deep modules nest before a walk gives up: a `#[path]` can lead back to its own file.
+/// How many files a file may be in, as in [`crate::modtree`].
 const DEEPEST: usize = 64;
 
 impl<'a> Crate<'a> {
@@ -78,7 +82,12 @@ impl<'a> Crate<'a> {
         };
         let dir = Dir { dir: root.parent().unwrap_or(Path::new("")).to_path_buf(), stem: None };
         let mut walk = Walk { outlines, files, out, active: vec![root] };
-        walk.module(Place { file: root, name: "", parent: None, block: false }, &outline.items, above.then(&outline.attrs), &dir);
+        walk.module(
+            Place { file: root, name: "", parent: None, outside: above.cfg.len(), block: false },
+            &outline.items,
+            above.then(&outline.attrs),
+            &dir,
+        );
         walk.out
     }
 
@@ -110,6 +119,7 @@ struct Place<'a> {
     file: &'a Path,
     name: &'a str,
     parent: Option<usize>,
+    outside: usize,
     block: bool,
 }
 
@@ -123,13 +133,13 @@ struct Walk<'a, 'f> {
 
 impl<'a> Walk<'a, '_> {
     fn module(&mut self, place: Place<'a>, items: &'a [Item], attrs: Attrs, dir: &Dir) -> usize {
-        let Place { file, name, parent, block } = place;
+        let Place { file, name, parent, outside, block } = place;
         let me = self.out.modules.len();
-        self.out.modules.push(Module { file, name, items, attrs: attrs.clone(), parent, end: 0, block, children: HashMap::new() });
+        self.out.modules.push(Module { file, name, items, attrs: attrs.clone(), parent, outside, end: 0, block, children: HashMap::new() });
         for (i, item) in items.iter().enumerate() {
             match item {
                 Item::Block { attrs: own, items } => {
-                    self.module(Place { file, name: "", parent: Some(me), block: true }, items, attrs.then(own), dir);
+                    self.module(Place { file, name: "", parent: Some(me), outside, block: true }, items, attrs.then(own), dir);
                 }
                 Item::Mod(m) => {
                     let children = self.child(file, m, &attrs.then(&m.attrs), me, dir);
@@ -157,7 +167,12 @@ impl<'a> Walk<'a, '_> {
                     Some(path) => Dir { dir: normalize(&dir.dir.join(path)), stem: None },
                     None => Dir { dir: dir.children().join(&m.name), stem: None },
                 };
-                children.push(self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, items, attrs, &dir));
+                children.push(self.module(
+                    Place { file, name: &m.name, parent: Some(parent), outside: self.out.modules[parent].outside, block: false },
+                    items,
+                    attrs,
+                    &dir,
+                ));
             } else if let Some((found, inside)) = self.find(&m.name, path, dir) {
                 children.extend(self.load(file, m, &found, attrs, parent, &inside));
             }
@@ -192,14 +207,19 @@ impl<'a> Walk<'a, '_> {
             self.out.missing.insert(file.to_path_buf());
             return None;
         };
-        if self.active.len() > DEEPEST || self.active.contains(&file.as_path()) {
+        if self.active.contains(&file.as_path()) {
             return None;
         }
+        if self.active.len() > DEEPEST {
+            self.out.cut.insert(file.clone());
+            return None;
+        }
+        let outside = attrs.cfg.len();
         let attrs = attrs.then(&outline.attrs);
         let module = self.out.modules.len();
         self.out.loads.push(Load { file: file.clone(), module, from: from.to_path_buf(), at: m.start, attrs: attrs.clone() });
         self.active.push(file);
-        let child = self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, &outline.items, attrs, dir);
+        let child = self.module(Place { file, name: &m.name, parent: Some(parent), outside, block: false }, &outline.items, attrs, dir);
         self.active.pop();
         Some(child)
     }

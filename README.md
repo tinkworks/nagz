@@ -26,12 +26,13 @@ nagz <root> -D warnings                    # what is at warn is at deny, as `car
 
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` too.
 
-Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
-unknown revision).
+Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root that isn't a directory or has no Rust file
+is one), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but a file wasn't checked, or not
+in every way that its crates have it: stderr names it.
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 13 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 48 lints,
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -44,10 +45,11 @@ nagz doesn't:
 
 And what to know of nagz itself before it gates anything:
 
-- A finding at `warn` exits 0, and there is no `-D warnings`. The steps below fail on any output instead.
+- A finding at `warn` exits 0 without `-D warnings`, which the steps below pass.
 - It reports code under a `cfg` that is off, which clippy skips.
-- It doesn't expand macros. One with the name of one of std's is taken for std's when another file gives it, by
-  `#[macro_use]` or a glob; one that the same file defines or imports by name isn't.
+- It doesn't expand macros. One with the name of one of std's is taken for std's when another crate gives it, by
+  `#[macro_use]`. When a file of the package defines one that others may call, nagz takes no call of that name in
+  the package for std's, unless it is written `std::`: it can miss a finding there, and gives no false one.
 - A `cfg_attr` that depends on a feature or a target sets no level.
 - Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`).
 
@@ -55,11 +57,9 @@ From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
 
 ```yaml
 - name: nagz
-  shell: bash # with pipefail
   run: |
     cargo install --locked --git https://github.com/tinkworks/nagz --rev <commit> --root "$RUNNER_TEMP/nagz"
-    "$RUNNER_TEMP/nagz/bin/nagz" . | tee "$RUNNER_TEMP/nagz.txt"
-    [[ ! -s "$RUNNER_TEMP/nagz.txt" ]]
+    "$RUNNER_TEMP/nagz/bin/nagz" . -D warnings
 ```
 
 From a release, once there is one (#18), in a repository that has `scripts/pinned-binary.sh`, with a `nagz` line in
@@ -67,24 +67,24 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
 
 ```yaml
 - name: nagz
-  shell: bash # with pipefail
   run: |
     nagz=$(scripts/pinned-binary.sh tinkworks/nagz)
-    "$nagz" . | tee "$RUNNER_TEMP/nagz.txt"
-    [[ ! -s "$RUNNER_TEMP/nagz.txt" ]]
+    "$nagz" . -D warnings
 ```
 
 ### A change against its base
 
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
 `Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
-a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`). Symlinked
+a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
+that those load, however many `#[path]`s away. Symlinked
 files are skipped on both sides, as in a full run, and a base file git can't give is an error (exit 3). The base side is read from git's
 object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path
 (`impl Foo::bar`), not by line, so a finding that an edit above it moved isn't new; a finding is printed when its
 count under that key rose. A renamed file is a deleted one and a new one. `lint_change` does the same on any two
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
-equals a full run on the head minus a full run on the base, over random workspaces and edits.
+equals a full run on the head minus a full run on the base, over random workspaces and edits. It doesn't when a crate of
+another package, which the change doesn't reach, loads a changed file by a `#[path]`: `--base` doesn't look for such a crate.
 
 Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
 `duplicate_mod` (is the file loaded twice?) and `single_component_path_imports`, which clippy doesn't look for in a
@@ -152,10 +152,14 @@ Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lin
 `deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers a `forbid` of the lint by its name.
 A file that several crates share (a library and a binary, tests with a `common`, a `#[path]`) is linted as each has it,
 and so is a library or a binary without `cfg(test)` and with it, for a `cfg_attr(not(test), ..)`: a finding is printed
-once for each level that differs, as `cargo clippy --all-targets` does, and fails the run if one is deny. Not seen: a
-`#[path]` into another package, and ways to share one file after the 64th.
+once for each level that differs, as `cargo clippy --all-targets` does, and fails the run if one is deny. A crate that a
+`cfg` leaves the code out of gives it no level when another has it, and a crate of another package of the workspace judges by its
+own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file that one package has in more than 64
+ways that differ, or below more than 64 others, is an error (exit 4).
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
-there, which stacks the same way by itself, after `-D warnings` if that is given. `RUSTFLAGS` isn't read. The nearest
+there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
+a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
+`RUSTFLAGS` isn't read. The nearest
 `clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`,
 `check-private-items`, `standard-macro-braces`, `unreadable-literal-lint-fractions` and an `msrv` before 1.17.
 
@@ -254,7 +258,7 @@ no miss. The differences:
 - The other 186 that only nagz gives are code under a `cfg` that is off on a Mac (`target_os = "linux"`, `windows`),
   which clippy didn't compile.
 - The 59 that only clippy gives are all `unsafe_code`: `unsafe extern` blocks and `#[unsafe(no_mangle)]`, which nagz
-  doesn't look for, and `unsafe` in a macro's definition or arguments, which its documentation says it doesn't see.
+  didn't look for at the time of this run and does now, and `unsafe` in a macro's definition or arguments, which its documentation says it doesn't see.
 
 `nagz <simee at the pin> [--cache FILE]` on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), 1632 files, 4
 threads, three runs each: 0.84 to 0.89 s with no cache, 0.13 to 0.15 s with every file in the cache.

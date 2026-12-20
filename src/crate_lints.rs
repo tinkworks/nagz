@@ -7,6 +7,8 @@ use crate::files::{Files, Memory};
 use crate::krate::Crate;
 use crate::modtree::{Inherited, ModDecl, normalize};
 use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
+use crate::safety_doc::Site;
+use crate::source::predicate;
 use crate::targets::{Target, targets};
 use crate::tree::on_threads;
 use crate::{Cache, Config, Finding, duplicate_mod, safety_doc};
@@ -30,7 +32,7 @@ pub(crate) struct Source<'a> {
 
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
 /// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
-/// the cache gets the ones that are used.
+/// the cache gets the ones that are used. With them, the files that a crate has below more modules than a walk follows.
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
@@ -38,7 +40,7 @@ pub(crate) fn lint_packages(
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
-) -> Vec<(PathBuf, Finding)> {
+) -> (Vec<(PathBuf, Finding)>, BTreeSet<PathBuf>) {
     let scans = on_threads(sources, threads, |s| {
         std::str::from_utf8(s.bytes).map_or((false, false), |text| (may_need_safety_docs(text), may_have_path(text)))
     });
@@ -85,17 +87,24 @@ pub(crate) fn lint_packages(
         let mut krate = Crate::walk(&target.root, &start(target), &outlines, files);
         krate.edition_2015 = target.edition_2015;
         krate.builds = target.builds;
-        lint_crate(&krate, config, files)
+        let (sites, found) = lint_crate(&krate, config, files);
+        (sites, found, krate.cut)
     });
+    let (mut sites, mut duplicates, mut cut) = (Vec::new(), Vec::new(), BTreeSet::new());
+    for (of_one, found, more) in found {
+        sites.extend(of_one);
+        duplicates.extend(found);
+        cut.extend(more);
+    }
     let mut out: Vec<(PathBuf, Finding)> = Vec::new();
     // Two crates that share a file find the same thing in it, perhaps at two levels.
     let mut known = BTreeSet::new();
-    for (path, f) in found.into_iter().flatten() {
+    for (path, f) in safety_doc::settle(sites).into_iter().chain(duplicates) {
         if known.insert((path.clone(), f.line, f.column, f.lint, f.level)) {
             out.push((path, f));
         }
     }
-    out
+    (out, cut)
 }
 
 /// Which of `candidates` are loaded by a crate of edition 2018 or later without a `pub mod` on the way: those where
@@ -155,16 +164,20 @@ pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<
     let root = PathBuf::new();
     let outlines = HashMap::from([(root.clone(), outline(text))]);
     let files = Memory::default();
-    let above = Attrs { levels: above.attrs.clone(), test: above.test, ..Attrs::default() };
+    let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
+    let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
+    let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
     let krate = Crate::walk(&root, &above, &outlines, &files);
-    lint_crate(&krate, config, &files).into_iter().map(|(_, f)| f).collect()
+    let (sites, duplicates) = lint_crate(&krate, config, &files);
+    safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 
-fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> Vec<(PathBuf, Finding)> {
-    let mut out = Vec::new();
-    safety_doc::check(krate, config, &|path| files.text(path), &mut out);
-    duplicate_mod::check(krate, config, files.root(), &mut out);
-    out
+/// The places that may lack safety docs, and the modules that are loaded twice.
+fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> (Vec<Site>, Vec<(PathBuf, Finding)>) {
+    let (mut sites, mut duplicates) = (Vec::new(), Vec::new());
+    safety_doc::check(krate, config, &|path| files.text(path), &mut sites);
+    duplicate_mod::check(krate, config, files.root(), &mut duplicates);
+    (sites, duplicates)
 }
 
 /// The files that the `#[path]`s among `items` may name, for each `mod` by itself. A module's `mod`s are beside its

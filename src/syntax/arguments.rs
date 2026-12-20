@@ -11,9 +11,10 @@ use crate::work::{counted, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
 use ra_ap_syntax::{Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What takes a finding in arguments: the lint, where, the message and the attributes above it in the arguments.
 type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
@@ -81,7 +82,7 @@ pub(super) fn name_and_tree(call: &SyntaxNode) -> Option<(SyntaxToken, SyntaxNod
 }
 
 /// Is `call` of std's macro of that name, as far as its path and the file say?
-fn is_std(call: &ast::MacroCall, own: &OwnMacros) -> bool {
+fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
     let Some(path) = call.path() else { return false };
     match path.qualifier() {
         Some(q) => matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"),
@@ -92,23 +93,89 @@ fn is_std(call: &ast::MacroCall, own: &OwnMacros) -> bool {
 /// Crates with macros that have the names of some of std's and take the same arguments, beside std's own.
 const LIKE_STD: &[&str] = &["alloc", "assert_matches", "core", "pretty_assertions", "std"];
 
+/// The macros of std that a lint knows by name and that have no arguments in [`takes`].
+const OTHERS: &[&str] = &["concat", "global_asm", "stringify"];
+
+/// May a `macro_rules!` in `text` have the name of one of std's macros? A scan, not a parse: it may say yes for one in a
+/// comment or a string.
+pub(crate) fn may_rename_std(text: &str) -> bool {
+    text.match_indices("macro_rules").any(|(at, word)| {
+        let after = text[at + word.len()..].trim_start();
+        let Some(rest) = after.strip_prefix('!') else { return after.starts_with('/') };
+        let rest = rest.trim_start();
+        let name = rest.strip_prefix("r#").unwrap_or(rest);
+        let end = name.find(|c: char| c != '_' && !c.is_alphanumeric()).unwrap_or(name.len());
+        rest.starts_with('/') || is_std_name(&name[..end])
+    })
+}
+
+fn is_std_name(name: &str) -> bool {
+    takes(name).is_some() || OTHERS.contains(&name)
+}
+
+/// The names of std's macros that the `macro_rules!` of some files have, by what another file needs to call them by the
+/// name alone. A `use` of the name there is seen without this, and rustc refuses a call of one that a `*` brings in: it is
+/// ambiguous beside std's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StdNames {
+    /// Nothing.
+    pub open: BTreeSet<String>,
+    /// A `#[macro_use]` on a `mod` that loads the macro's file.
+    pub by_attribute: BTreeSet<String>,
+}
+
+impl StdNames {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.open.is_empty() && self.by_attribute.is_empty()
+    }
+
+    pub(crate) fn extend(&mut self, more: &StdNames) {
+        self.open.extend(more.open.iter().cloned());
+        self.by_attribute.extend(more.by_attribute.iter().cloned());
+    }
+}
+
+/// [`StdNames`] of the file.
+pub(crate) fn std_names(file: &SyntaxNode) -> StdNames {
+    let names: BTreeSet<String> = Found::of(file).rules.into_iter().filter(|n| is_std_name(n)).collect();
+    // Something hands every macro here on: an attribute, a file below, another macro that has the definition.
+    let mut open = false;
+    let mut defines = false;
+    for element in file.descendants_with_tokens() {
+        match element {
+            NodeOrToken::Node(node) => open |= ast::Module::cast(node).is_some_and(|m| m.item_list().is_none()),
+            NodeOrToken::Token(token) if token.kind().is_trivia() => {}
+            NodeOrToken::Token(token) => {
+                open |= matches!(token.text(), "macro_export" | "macro_use" | "include");
+                open |= defines && token.parent().is_some_and(|p| p.kind() == SyntaxKind::TOKEN_TREE);
+                defines = token.text() == "macro_rules";
+            }
+        }
+    }
+    if open { StdNames { open: names, ..StdNames::default() } } else { StdNames { by_attribute: names, ..StdNames::default() } }
+}
+
 /// The names that a file gives to macros of its own or of another crate, by a definition or an import by name. Looked
 /// for when a call of one of std's names is found, and only then.
-pub(crate) struct OwnMacros {
+pub(crate) struct OwnMacros<'a> {
     file: SyntaxNode,
+    /// Those that a `macro_rules!` in a file of the package has: which of the two a call here is of may not be known.
+    package: &'a StdNames,
     found: OnceCell<Found>,
 }
 
 #[derive(Default)]
 struct Found {
     names: HashSet<String>,
-    /// The `macro_rules!` in functions, which can name a variable.
-    local: Vec<SyntaxNode>,
+    /// Those of `names` that a `macro_rules!` has.
+    rules: HashSet<String>,
+    /// The words in the `macro_rules!` of each outermost function, which can name a variable, by where it starts.
+    local: HashMap<TextSize, HashSet<String>>,
 }
 
-impl OwnMacros {
-    pub(crate) fn new(file: &SyntaxNode) -> OwnMacros {
-        OwnMacros { file: file.clone(), found: OnceCell::new() }
+impl<'a> OwnMacros<'a> {
+    pub(crate) fn new(file: &SyntaxNode, package: &'a StdNames) -> OwnMacros<'a> {
+        OwnMacros { file: file.clone(), package, found: OnceCell::new() }
     }
 
     fn found(&self) -> &Found {
@@ -116,7 +183,7 @@ impl OwnMacros {
     }
 
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.found().names.contains(name)
+        self.package.open.contains(name) || self.found().names.contains(name)
     }
 
     /// Is `call` by a name alone, one that the file gives?
@@ -125,12 +192,25 @@ impl OwnMacros {
         path.segment().and_then(|s| s.name_ref()).is_some_and(|n| self.has(bare(n.text())))
     }
 
-    /// The `macro_rules!` in the function around `node`.
-    pub(crate) fn beside(&self, node: &SyntaxNode) -> impl Iterator<Item = &SyntaxNode> {
-        let function = node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last();
-        let within = function.map(|f| f.text_range());
-        self.found().local.iter().filter(move |m| within.is_some_and(|f| f.contains_range(m.text_range())))
+    /// Is one of `names` a word in a `macro_rules!` of the function around `node`?
+    pub(crate) fn names_beside(&self, node: &SyntaxNode, names: [&str; 2]) -> bool {
+        let words = function(node).and_then(|f| self.found().local.get(&f));
+        words.is_some_and(|words| names.iter().any(|n| words.contains(*n)))
     }
+}
+
+/// Where the outermost function around `node` starts.
+fn function(node: &SyntaxNode) -> Option<TextSize> {
+    node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last().map(|f| f.text_range().start())
+}
+
+/// The tokens in `node`, and for a string, which may be a format string, the words in it.
+pub(crate) fn words(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
+    let tokens = counted(node.descendants_with_tokens().filter_map(NodeOrToken::into_token)).filter(|t| !t.kind().is_trivia());
+    tokens.flat_map(|t| match t.kind() {
+        SyntaxKind::STRING => t.text().split(|c: char| c != '_' && !c.is_alphanumeric()).map(String::from).collect(),
+        _ => vec![t.text().to_string()],
+    })
 }
 
 impl Found {
@@ -141,7 +221,11 @@ impl Found {
         for element in file.descendants_with_tokens() {
             match element {
                 NodeOrToken::Node(node) => match node.kind() {
-                    SyntaxKind::MACRO_RULES if node.ancestors().any(|n| n.kind() == SyntaxKind::FN) => out.local.push(node),
+                    SyntaxKind::MACRO_RULES => {
+                        if let Some(function) = function(&node) {
+                            out.local.entry(function).or_default().extend(words(&node));
+                        }
+                    }
                     SyntaxKind::MACRO_DEF => {
                         let name = ast::MacroDef::cast(node).and_then(|m| m.name());
                         out.names.extend(name.map(|n| bare(n.text()).to_string()));
@@ -157,6 +241,7 @@ impl Found {
                 NodeOrToken::Token(token) => {
                     if before[1] {
                         out.names.insert(bare(token.text()).to_string());
+                        out.rules.insert(bare(token.text()).to_string());
                     }
                     before = [token.text() == "macro_rules", before[0] && token.kind() == SyntaxKind::BANG];
                 }
@@ -191,7 +276,7 @@ pub(crate) struct Values {
 
 /// What `call` evaluates, when it is of one of std's macros and parses as its arguments: none for a macro that drops
 /// its tokens. `None` when what becomes of the tokens isn't known.
-pub(crate) fn values(call: &ast::MacroCall, own: &OwnMacros) -> Option<Values> {
+pub(crate) fn values(call: &ast::MacroCall, own: &OwnMacros<'_>) -> Option<Values> {
     let (name, tree) = name_and_tree(call.syntax())?;
     if !is_std(call, own) {
         return None;
@@ -256,7 +341,7 @@ pub(super) fn check(
     name: &SyntaxToken,
     tree: &SyntaxNode,
     config: &Config,
-    own: &OwnMacros,
+    own: &OwnMacros<'_>,
     outside: Option<&Place<'_>>,
     sink: &mut Inner<'_>,
 ) {
