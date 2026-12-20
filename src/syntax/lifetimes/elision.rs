@@ -89,7 +89,9 @@ pub(super) fn possible(params: Option<ast::ParamList>, ret: Option<ast::RetType>
     if let Some(param) = &own {
         inputs.self_param(param);
     }
-    types.iter().for_each(|ty| inputs.ty(ty));
+    for ty in &types {
+        inputs.ty(ty);
+    }
     *uncertain |= inputs.uncertain;
     inputs.lts.first().is_some_and(|lt| lt.name == Name::Anonymous)
 }

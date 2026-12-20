@@ -15,38 +15,75 @@ use crate::source::own_attrs;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if outside.is_some() || rewritten(node) {
+    if outside.is_some() || !matches!(node.kind(), SyntaxKind::FN | SyntaxKind::IMPL | SyntaxKind::TYPE_BOUND) || rewritten(node) {
         return;
     }
     match node.kind() {
         SyntaxKind::FN => function::check(node, config, sink),
         SyntaxKind::IMPL => implementation::check(node, sink),
-        SyntaxKind::TYPE_BOUND => unused_binder_lifetimes(node, sink),
-        _ => {}
+        _ => unused_binder_lifetimes(node, sink),
     }
 }
 
 /// Does an attribute that isn't rustc's or clippy's, a macro that may rewrite the code, sit on `node`, or on the `impl`, `trait` or
 /// function around it? clippy reads what the macro wrote, and skips what `is_from_proc_macro` says it made.
 fn rewritten(node: &SyntaxNode) -> bool {
-    const BUILTIN: &[&str] = &[
-        "allow", "expect", "warn", "deny", "forbid", "cfg", "inline", "cold", "must_use", "deprecated", "track_caller", "test", "no_mangle",
-        "export_name", "link_name", "target_feature", "automatically_derived", "doc", "unsafe", "stable", "unstable", "rustc_diagnostic_item",
-        "cfg_hide", "rustfmt::skip", "rustfmt::skip::macros", "diagnostic::on_unimplemented", "diagnostic::do_not_recommend",
-    ];
-    fn known(text: &str) -> bool {
-        if let Some((_, attrs)) = crate::source::cfg_attr(text) {
-            return attrs.into_iter().all(known);
-        }
-        let name = text.split(['(', '=']).next().unwrap_or_default();
-        BUILTIN.contains(&name) || name.starts_with("clippy::")
+    thread_local! {
+        /// What was said of the items asked about last: a function's bounds each ask about the function.
+        static ASKED: RefCell<HashMap<SyntaxNode, bool>> = RefCell::new(HashMap::new());
     }
-    node.ancestors()
-        .filter(|n| matches!(n.kind(), SyntaxKind::FN | SyntaxKind::IMPL | SyntaxKind::TRAIT))
-        .any(|n| own_attrs(&n).any(|a| !known(&a)))
+    node.ancestors().filter(|n| matches!(n.kind(), SyntaxKind::FN | SyntaxKind::IMPL | SyntaxKind::TRAIT)).any(|n| {
+        ASKED.with(|asked| {
+            let mut asked = asked.borrow_mut();
+            if asked.len() > 64 {
+                asked.clear();
+            }
+            *asked.entry(n.clone()).or_insert_with(|| own_attrs(&n).any(|a| !known_attribute(&a)))
+        })
+    })
+}
+
+/// An attribute of rustc's or clippy's, as [`own_attrs`] gives it: one that doesn't rewrite what it is on.
+fn known_attribute(text: &str) -> bool {
+    const BUILTIN: &[&str] = &[
+        "allow",
+        "expect",
+        "warn",
+        "deny",
+        "forbid",
+        "cfg",
+        "inline",
+        "cold",
+        "must_use",
+        "deprecated",
+        "track_caller",
+        "test",
+        "no_mangle",
+        "export_name",
+        "link_name",
+        "target_feature",
+        "automatically_derived",
+        "doc",
+        "unsafe",
+        "stable",
+        "unstable",
+        "rustc_diagnostic_item",
+        "cfg_hide",
+        "rustfmt::skip",
+        "rustfmt::skip::macros",
+        "diagnostic::on_unimplemented",
+        "diagnostic::do_not_recommend",
+    ];
+    if let Some((_, attrs)) = crate::source::cfg_attr(text) {
+        return attrs.into_iter().all(known_attribute);
+    }
+    let name = text.split(['(', '=']).next().unwrap_or_default();
+    BUILTIN.contains(&name) || name.starts_with("clippy::")
 }
 
 /// `for<'a> Trait`, where `'a` isn't in the trait.
@@ -55,7 +92,10 @@ fn unused_binder_lifetimes(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let (Some(binder), Some(ty)) = (bound.for_binder(), bound.ty()) else { return };
     for param in binder.generic_param_list().iter().flat_map(ast::GenericParamList::lifetime_params) {
         let Some(lifetime) = param.lifetime() else { continue };
-        let used = ty.syntax().descendants_with_tokens().any(|e| matches!(e, NodeOrToken::Token(t) if t.kind() == SyntaxKind::LIFETIME_IDENT && t.text() == lifetime.text()));
+        let used = ty
+            .syntax()
+            .descendants_with_tokens()
+            .any(|e| matches!(e, NodeOrToken::Token(t) if t.kind() == SyntaxKind::LIFETIME_IDENT && t.text() == lifetime.text()));
         if !used {
             sink(Lint::ExtraUnusedLifetimes, node, lifetime.syntax().text_range().start(), "this lifetime isn't used in the type".into());
         }
@@ -67,7 +107,18 @@ fn is_item(node: &SyntaxNode) -> bool {
     use SyntaxKind as K;
     matches!(
         node.kind(),
-        K::FN | K::STRUCT | K::ENUM | K::UNION | K::TRAIT | K::IMPL | K::TYPE_ALIAS | K::CONST | K::STATIC | K::MODULE | K::EXTERN_BLOCK | K::MACRO_RULES
+        K::FN
+            | K::STRUCT
+            | K::ENUM
+            | K::UNION
+            | K::TRAIT
+            | K::IMPL
+            | K::TYPE_ALIAS
+            | K::CONST
+            | K::STATIC
+            | K::MODULE
+            | K::EXTERN_BLOCK
+            | K::MACRO_RULES
             | K::MACRO_DEF
     )
 }
@@ -109,6 +160,9 @@ mod tests {
     fn cols(lint: Lint, text: &str) -> Vec<u32> {
         found(lint, text).into_iter().map(|(_, column, _)| column).collect()
     }
+
+    /// No finding.
+    const NONE: [u32; 0] = [];
 
     fn needless(text: &str) -> bool {
         !cols(Lint::NeedlessLifetimes, text).is_empty()
@@ -293,7 +347,9 @@ mod tests {
         assert!(needless("use std::*; fn f<'x>(x: &'x u8, y: Vec<u8>) -> &'x u8 { x }"));
         // Two things of one name in a module, that differ, aren't known.
         assert!(!needless("struct P; struct P<'a>(&'a u8); fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
-        assert!(!needless("mod a { pub struct P<'a>(pub &'a u8); } mod b { pub struct P; } use a::P; fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(!needless(
+            "mod a { pub struct P<'a>(pub &'a u8); } mod b { pub struct P; } use a::P; fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"
+        ));
     }
 
     #[test]
@@ -317,8 +373,8 @@ mod tests {
         assert!(!needless("#[cfg_attr(feature = \"x\", wasm_bindgen)] fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
         assert!(needless("#[inline] #[must_use] #[cfg_attr(test, allow(dead_code))] fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
         assert!(needless("#[doc = \"a\"] #[clippy::msrv = \"1.70\"] fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
-        assert_eq!(unused("#[wasm_bindgen] fn f<'a>() {}"), Vec::<u32>::new());
-        assert_eq!(unused("#[async_trait] impl<'a> T for S {}"), Vec::<u32>::new());
+        assert_eq!(unused("#[wasm_bindgen] fn f<'a>() {}"), NONE);
+        assert_eq!(unused("#[async_trait] impl<'a> T for S {}"), NONE);
     }
 
     #[test]
@@ -349,6 +405,13 @@ mod tests {
     }
 
     #[test]
+    fn the_place_is_the_first_declared_of_the_lifetimes_that_are_elided() {
+        // clippy sorts its spans: `'a` is first though `'b`'s input comes before it.
+        let text = "impl S { fn f<'a, 'b>(self: &Self, p: H<'b>, q: [&'a u8; 2]) {} }";
+        assert_eq!(cols(Lint::ElidableLifetimeNames, text), vec![15]);
+    }
+
+    #[test]
     fn the_places_are_the_first_lifetime_declared_and_a_line_a_function() {
         assert_eq!(cols(Lint::NeedlessLifetimes, "pub fn f<'a>(x: &'a u8) {}"), vec![10]);
         let multi = "fn f<\n    'a,\n>(x: &'a u8) {}";
@@ -360,13 +423,13 @@ mod tests {
         assert_eq!(unused("fn f<'a>() {}"), vec![6]);
         assert_eq!(unused("fn f<'a, 'b>(x: &'b u8) {}"), vec![6]);
         assert_eq!(unused("fn f<'a>(x: u8) { let y: &'a u8 = &0; }"), vec![6]);
-        assert!(unused("fn f<'a>(x: &'a u8) {}").is_empty());
-        assert!(unused("fn f<'a>() -> &'a u8 { &0 }").is_empty());
-        assert!(unused("fn f<'a, T: 'a>(x: T) {}").is_empty());
-        assert!(unused("fn f<'a, T>(x: T) where T: Lt<'a> {}").is_empty());
-        assert!(unused("fn f<'a, T>(x: T) where Option<&'a u8>: Debug {}").is_empty());
-        assert!(unused("fn f<'a>(x: impl Lt<'a>) {}").is_empty());
-        assert!(unused("fn f<'a>(x: Box<dyn Fn(&'a u8)>) {}").is_empty());
+        assert_eq!(unused("fn f<'a>(x: &'a u8) {}"), NONE);
+        assert_eq!(unused("fn f<'a>() -> &'a u8 { &0 }"), NONE);
+        assert_eq!(unused("fn f<'a, T: 'a>(x: T) {}"), NONE);
+        assert_eq!(unused("fn f<'a, T>(x: T) where T: Lt<'a> {}"), NONE);
+        assert_eq!(unused("fn f<'a, T>(x: T) where Option<&'a u8>: Debug {}"), NONE);
+        assert_eq!(unused("fn f<'a>(x: impl Lt<'a>) {}"), NONE);
+        assert_eq!(unused("fn f<'a>(x: Box<dyn Fn(&'a u8)>) {}"), NONE);
         let msg = found(Lint::ExtraUnusedLifetimes, "fn f<'a>() {}");
         assert_eq!(msg[0].2, "this lifetime isn't used in the function definition");
     }
@@ -374,16 +437,16 @@ mod tests {
     #[test]
     fn a_lifetime_used_only_in_where_predicates_about_itself_is_extra() {
         // A function with a lifetime in a `where` clause is skipped, whatever it says.
-        assert!(unused("fn f<'a, 'b: 'a>(x: &'b u8) {}").is_empty());
-        assert!(unused("fn f<'a>(x: u8) where u8: 'a {}").is_empty());
+        assert_eq!(unused("fn f<'a, 'b: 'a>(x: &'b u8) {}"), NONE);
+        assert_eq!(unused("fn f<'a>(x: u8) where u8: 'a {}"), NONE);
         assert_eq!(unused("impl<'a, 'b: 'a> S<'b> {}"), vec![6]);
         assert_eq!(unused("impl<'a> S where S: 'a {}"), vec![6]);
-        assert!(unused("impl<'a, T> Tr for T where T: Lt<'a> {}").is_empty());
+        assert_eq!(unused("impl<'a, T> Tr for T where T: Lt<'a> {}"), NONE);
     }
 
     #[test]
     fn methods_of_a_trait_impl_are_not_checked_for_extra_lifetimes() {
-        assert!(unused("impl T for S { fn f<'a>(&self) {} }").is_empty());
+        assert_eq!(unused("impl T for S { fn f<'a>(&self) {} }"), NONE);
         assert_eq!(unused("impl S { fn f<'a>(&self) {} }"), vec![15]);
         assert_eq!(unused("trait T { fn f<'a>(&self); }"), vec![16]);
         assert_eq!(unused("trait T { fn f<'a>(&self) {} }"), vec![16]);
@@ -394,11 +457,11 @@ mod tests {
         assert_eq!(unused("impl<'a> S {}"), vec![6]);
         assert_eq!(unused("impl<'a> T for S {}"), vec![6]);
         assert_eq!(unused("impl<'a, 'b> S {}"), vec![6, 10]);
-        assert!(unused("impl<'a> S<'a> {}").is_empty());
-        assert!(unused("impl<'a> S { fn f(&self, x: &'a u8) {} }").is_empty());
-        assert!(unused("impl<'a> S { fn f(&self) { let x: Option<&'a u8> = None; } }").is_empty());
-        assert!(unused("impl<'a> S { const C: Option<&'a u8> = None; }").is_empty());
-        assert!(unused("impl<'a> S { fn f(&self) { let g = |x: &'a u8| x; } }").is_empty());
+        assert_eq!(unused("impl<'a> S<'a> {}"), NONE);
+        assert_eq!(unused("impl<'a> S { fn f(&self, x: &'a u8) {} }"), NONE);
+        assert_eq!(unused("impl<'a> S { fn f(&self) { let x: Option<&'a u8> = None; } }"), NONE);
+        assert_eq!(unused("impl<'a> S { const C: Option<&'a u8> = None; }"), NONE);
+        assert_eq!(unused("impl<'a> S { fn f(&self) { let g = |x: &'a u8| x; } }"), NONE);
         // A label isn't a lifetime.
         assert_eq!(unused("impl<'a> S { fn f(&self) { 'a: { break 'a; } } }"), vec![6]);
         // A function of the impl that declares its own `'a` is another's.
@@ -409,10 +472,10 @@ mod tests {
 
     #[test]
     fn a_macro_may_use_the_impl_s_lifetime() {
-        assert!(unused("impl<'a> S { other!(); }").is_empty());
-        assert!(unused("impl<'a> S { m!(); } macro_rules! m { () => { fn f(&self, x: &'a u8) {} }; }").is_empty());
+        assert_eq!(unused("impl<'a> S { other!(); }"), NONE);
+        assert_eq!(unused("impl<'a> S { m!(); } macro_rules! m { () => { fn f(&self, x: &'a u8) {} }; }"), NONE);
         assert_eq!(unused("impl<'a> S { m!(); } macro_rules! m { () => { fn f(&self) {} }; }"), vec![6]);
-        assert!(unused("impl<'a> S { fn f(&self) { m!(&'a u8); } }").is_empty());
+        assert_eq!(unused("impl<'a> S { fn f(&self) { m!(&'a u8); } }"), NONE);
     }
 
     #[test]
@@ -439,15 +502,15 @@ mod tests {
         assert_eq!(unused("fn f(x: &dyn for<'b> Tr) {}"), vec![18]);
         assert_eq!(unused("fn f<T: for<'b> Tr>(x: T) {}"), vec![13]);
         assert_eq!(unused("fn f<T>(x: T) where T: for<'b> Tr {}"), vec![28]);
-        assert!(unused("fn f(x: &dyn for<'b> Lt<'b>) {}").is_empty());
-        assert!(unused("fn f<T>(x: T) where for<'b> &'b T: Debug {}").is_empty());
-        assert_eq!(unused("fn f<T>(x: T) where for<'b> T: Tr {}"), Vec::<u32>::new());
+        assert_eq!(unused("fn f(x: &dyn for<'b> Lt<'b>) {}"), NONE);
+        assert_eq!(unused("fn f<T>(x: T) where for<'b> &'b T: Debug {}"), NONE);
+        assert_eq!(unused("fn f<T>(x: T) where for<'b> T: Tr {}"), NONE);
     }
 
     #[test]
     fn code_a_macro_writes_is_not_seen() {
         assert!(!needless("macro_rules! m { () => { fn f<'a>(x: &'a u8) {} }; }"));
-        assert!(unused("macro_rules! m { () => { fn f<'a>() {} }; }").is_empty());
+        assert_eq!(unused("macro_rules! m { () => { fn f<'a>() {} }; }"), NONE);
         assert!(!needless("m!(fn f<'a>(x: &'a u8) {});"));
     }
 }

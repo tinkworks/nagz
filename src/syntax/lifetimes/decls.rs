@@ -88,10 +88,8 @@ impl Decls {
                         out.locals.insert(name);
                         continue;
                     }
-                    let lifetimes = node
-                        .children()
-                        .find_map(ast::GenericParamList::cast)
-                        .is_some_and(|l| l.lifetime_params().next().is_some());
+                    let lifetimes =
+                        node.children().find_map(ast::GenericParamList::cast).is_some_and(|l| l.lifetime_params().next().is_some());
                     out.items.entry(name).or_default().push((module_of(&node), lifetimes));
                 }
                 SyntaxKind::MACRO_RULES => {
@@ -286,13 +284,129 @@ pub(super) fn hides(path: &ast::Path, scope: &Scope) -> Option<bool> {
     let imported = scope.decls.imports.get(first).filter(|i| i.iter().any(|i| i.module == scope.module));
     if let Some(imports) = imported {
         let std = |i: &Import| from_std(&i.path[0]) && i.path.last() == Some(first);
-        return imports.iter().filter(|i| i.module == scope.module).all(std).then(|| std_name(&[first.clone(), last_name.clone()])).flatten();
+        return imports
+            .iter()
+            .filter(|i| i.module == scope.module)
+            .all(std)
+            .then(|| std_name(&[first.clone(), last_name.clone()]))
+            .flatten();
     }
     if scope.decls.has(first, &scope.module) {
         return None;
     }
     scope.decls.resolve(&names, &scope.module)
 }
+
+/// Types and traits of std with no lifetime parameters.
+const WITHOUT: &[&str] = &[
+    "String",
+    "Vec",
+    "Option",
+    "Result",
+    "Box",
+    "Rc",
+    "Arc",
+    "HashMap",
+    "HashSet",
+    "BTreeMap",
+    "BTreeSet",
+    "VecDeque",
+    "BinaryHeap",
+    "LinkedList",
+    "Cell",
+    "RefCell",
+    "Mutex",
+    "RwLock",
+    "PathBuf",
+    "OsString",
+    "CString",
+    "Duration",
+    "Instant",
+    "SystemTime",
+    "Ordering",
+    "PhantomData",
+    "Pin",
+    "NonNull",
+    "Weak",
+    "Infallible",
+    "Range",
+    "RangeInclusive",
+    "RangeFrom",
+    "RangeTo",
+    "Wrapping",
+    "Reverse",
+    "OnceCell",
+    "OnceLock",
+    "Error",
+    "Iterator",
+    "IntoIterator",
+    "DoubleEndedIterator",
+    "ExactSizeIterator",
+    "Display",
+    "Debug",
+    "Clone",
+    "Copy",
+    "Send",
+    "Sync",
+    "Sized",
+    "Unpin",
+    "Default",
+    "Eq",
+    "PartialEq",
+    "Ord",
+    "PartialOrd",
+    "Hash",
+    "Hasher",
+    "Into",
+    "From",
+    "TryFrom",
+    "TryInto",
+    "AsRef",
+    "AsMut",
+    "ToString",
+    "ToOwned",
+    "Borrow",
+    "BorrowMut",
+    "Future",
+    "Drop",
+    "Deref",
+    "DerefMut",
+    "Any",
+    "Extend",
+    "FromIterator",
+    "Sum",
+    "Product",
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Neg",
+    "Not",
+    "Index",
+    "IndexMut",
+    "Read",
+    "Write",
+    "BufRead",
+    "Seek",
+    "FromStr",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+];
+/// Types of std that have one.
+const WITH: &[&str] = &[
+    "Formatter",
+    "Ref",
+    "RefMut",
+    "Cow",
+    "Chars",
+    "CharIndices",
+    "MutexGuard",
+    "RwLockReadGuard",
+    "RwLockWriteGuard",
+    "Arguments",
+    "Drain",
+];
 
 /// What std's item that `path` names is, by its last segment and the one before it.
 fn std_name(path: &[String]) -> Option<bool> {
@@ -301,33 +415,29 @@ fn std_name(path: &[String]) -> Option<bool> {
     if name == "Display" && path.len() >= 2 && path[path.len() - 2] != "fmt" {
         return None;
     }
-    // Types and traits of std with no lifetime parameters.
-    const WITHOUT: &[&str] = &[
-        "String", "Vec", "Option", "Result", "Box", "Rc", "Arc", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "VecDeque", "BinaryHeap",
-        "LinkedList", "Cell", "RefCell", "Mutex", "RwLock", "PathBuf", "OsString", "CString", "Duration", "Instant", "SystemTime", "Ordering",
-        "PhantomData", "Pin", "NonNull", "Weak", "Infallible", "Range", "RangeInclusive", "RangeFrom", "RangeTo", "Wrapping", "Reverse",
-        "OnceCell", "OnceLock", "Error", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Display", "Debug", "Clone",
-        "Copy", "Send", "Sync", "Sized", "Unpin", "Default", "Eq", "PartialEq", "Ord", "PartialOrd", "Hash", "Hasher", "Into", "From", "TryFrom",
-        "TryInto", "AsRef", "AsMut", "ToString", "ToOwned", "Borrow", "BorrowMut", "Future", "Drop", "Deref", "DerefMut", "Any", "Extend",
-        "FromIterator", "Sum", "Product", "Add", "Sub", "Mul", "Div", "Neg", "Not", "Index", "IndexMut", "Read", "Write", "BufRead", "Seek",
-        "FromStr", "Fn", "FnMut", "FnOnce",
-    ];
-    // Types of std that have one.
-    const WITH: &[&str] = &[
-        "Formatter", "Ref", "RefMut", "Cow", "Chars", "CharIndices", "MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Arguments",
-        "Drain",
-    ];
-    if WITHOUT.contains(&name) || is_primitive(name) {
-        Some(false)
-    } else {
-        WITH.contains(&name).then_some(true)
-    }
+    if WITHOUT.contains(&name) || is_primitive(name) { Some(false) } else { WITH.contains(&name).then_some(true) }
 }
 
 fn is_primitive(name: &str) -> bool {
     matches!(
         name,
-        "bool" | "char" | "str" | "f32" | "f64" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+        "bool"
+            | "char"
+            | "str"
+            | "f32"
+            | "f64"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
     )
 }
 

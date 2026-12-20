@@ -45,7 +45,12 @@ pub(super) struct Scope {
 
 impl Scope {
     pub(super) fn new(node: &SyntaxNode, assume_hidden: bool) -> Scope {
-        let lists = node.ancestors().filter_map(|a| a.children().find_map(ast::GenericParamList::cast));
+        // Only an item has generics, and a list of items would be read once for each of them.
+        let items = node.ancestors().filter(|a| {
+            use SyntaxKind as K;
+            matches!(a.kind(), K::FN | K::IMPL | K::TRAIT | K::STRUCT | K::ENUM | K::UNION | K::TYPE_ALIAS)
+        });
+        let lists = items.filter_map(|a| a.children().find_map(ast::GenericParamList::cast));
         let generics = lists
             .flat_map(|l| l.generic_params().collect::<Vec<_>>())
             .filter_map(|p| match p {
@@ -79,7 +84,17 @@ pub(super) struct Refs<'a> {
 
 impl<'a> Refs<'a> {
     pub(super) fn new(scope: &'a Scope, mode: Mode) -> Refs<'a> {
-        Refs { lts: Vec::new(), nested: Vec::new(), unelided_dyn: false, exotic: false, uncertain: false, mode, output: false, strict: true, scope }
+        Refs {
+            lts: Vec::new(),
+            nested: Vec::new(),
+            unelided_dyn: false,
+            exotic: false,
+            uncertain: false,
+            mode,
+            output: false,
+            strict: true,
+            scope,
+        }
     }
 
     pub(super) fn output(mut self) -> Refs<'a> {
@@ -248,9 +263,8 @@ impl<'a> Refs<'a> {
         if outermost {
             match hides {
                 Some(true) => self.push(Name::Anonymous, false),
-                Some(false) => {}
                 None if self.strict => self.unknown(),
-                None => {}
+                Some(false) | None => {}
             }
         }
         if let Some(anchor) = segment.type_anchor() {

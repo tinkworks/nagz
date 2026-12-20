@@ -56,7 +56,13 @@ impl Signature {
                     }
                 }
                 ast::GenericParam::TypeParam(p) => {
-                    let pred = Pred { bounded: None, region: false, bounds: bounds(p.type_bound_list()), binder: Vec::new(), origin: Origin::Param };
+                    let pred = Pred {
+                        bounded: None,
+                        region: false,
+                        bounds: bounds(p.type_bound_list()),
+                        binder: Vec::new(),
+                        origin: Origin::Param,
+                    };
                     sig.preds.push(pred);
                 }
                 ast::GenericParam::ConstParam(_) => {}
@@ -238,10 +244,12 @@ fn elide(f: &ast::Fn, sig: &Signature, config: &Config, scope: &Scope, uncertain
     let in_output = |name: &str| output.lts.iter().any(|lt| matches!(&lt.name, Name::Named(n) if n == name));
     let names: Vec<&str> =
         occurrences.iter().filter(|(n, count)| *count == 1 && (input.lts.len() == 1 || !in_output(n))).map(|(n, _)| *n).collect();
-    let first = names.first()?;
+    names.first()?;
     // A lifetime that something else than a `&` has can't just be taken out.
-    let other = input.lts.iter().chain(&output.lts).any(|lt| !lt.in_ref && matches!(&lt.name, Name::Named(n) if names.contains(&n.as_str())));
-    let at = sig.lifetimes.iter().find(|(n, _)| n == first).map(|(_, at)| *at)?;
+    let other =
+        input.lts.iter().chain(&output.lts).any(|lt| !lt.in_ref && matches!(&lt.name, Name::Named(n) if names.contains(&n.as_str())));
+    // clippy's spans are sorted: its first is the declaration that comes first, which isn't always the first one used.
+    let at = sig.lifetimes.iter().filter(|(n, _)| names.contains(&n.as_str())).map(|(_, at)| *at).min()?;
     let lint = if other { Lint::ElidableLifetimeNames } else { Lint::NeedlessLifetimes };
     Some(Elision { lint, names: names.iter().map(|n| (*n).to_string()).collect(), at })
 }
@@ -264,9 +272,10 @@ fn non_elidable_self_type(f: &ast::Fn, config: &Config, scope: &Scope, uncertain
 fn names_a_lifetime(node: &SyntaxNode) -> bool {
     node.children_with_tokens().any(|element| match element {
         NodeOrToken::Token(t) => {
-            let label = t.parent().and_then(|l| l.parent()).is_some_and(|p| {
-                matches!(p.kind(), SyntaxKind::LABEL | SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR)
-            });
+            let label = t
+                .parent()
+                .and_then(|l| l.parent())
+                .is_some_and(|p| matches!(p.kind(), SyntaxKind::LABEL | SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR));
             t.kind() == SyntaxKind::LIFETIME_IDENT && !matches!(t.text(), "'_" | "'static") && !label
         }
         NodeOrToken::Node(n) => !is_item(&n) && names_a_lifetime(&n),
