@@ -179,6 +179,9 @@ type Proofs = HashMap<(Vec<String>, Vec<String>), bool>;
 /// What every build that has a name in a module has, as far as the ways it came by say.
 type Cfgs = Rc<BTreeSet<String>>;
 
+/// What a module gives, by name, space and item: the `cfg`s of the way, and whether it is by a glob of the module.
+type Gave<'n> = HashMap<(&'n str, Space, Place), (Cfgs, bool)>;
+
 /// A name of a module.
 type Name<'a> = (usize, &'a str, Space);
 
@@ -825,6 +828,12 @@ impl<'c, 'a> Names<'c, 'a> {
         self.exports_with(Some(&first)).0
     }
 
+    /// Whether a name that came by a glob of `m` is hidden there, in every build that exports `m` ([`Names::hides`]).
+    fn hidden_where_exported(&self, m: usize, (name, space, _): (&str, Space, Place), cfgs: &Cfgs, exported: &Cfgs) -> bool {
+        let way: Vec<String> = cfgs.iter().chain(exported.iter()).cloned().collect();
+        self.hides(m, name, space, &way)
+    }
+
     /// The items that other crates can name, and by module the `cfg`s that every build that has it exported has. With
     /// `known` those of a first run, a name that a module has itself hides what the globs of the module give in a build
     /// that it is exported in and lacks the name.
@@ -846,19 +855,12 @@ impl<'c, 'a> Names<'c, 'a> {
             let way: Vec<String> = next.iter().cloned().collect();
             (!self.hides(m, name, space, &way) && !self.contested(m, name, space, place)).then(|| Rc::new(next))
         };
-        // Whether a name that came by a glob of `m` is hidden there, in every build that exports `m`.
-        let hidden_where_exported = |m: usize, (name, space, _): (&str, Space, Place), cfgs: &Cfgs, exported: &Cfgs| {
-            known.is_some() && {
-                let way: Vec<String> = cfgs.iter().chain(exported.iter()).cloned().collect();
-                self.hides(m, name, space, &way)
-            }
-        };
         let none: Cfgs = Rc::default();
         let (mut exported, mut wanted) = (vec![false; modules.len()], vec![false; modules.len()]);
         let mut exported_in = vec![none.clone(); modules.len()];
         // By module: the modules with a `pub` glob of it, and what it gives them.
         let mut globs_of = vec![Vec::new(); modules.len()];
-        let mut gives: Vec<HashMap<(&str, Space, Place), (Cfgs, bool)>> = vec![HashMap::new(); modules.len()];
+        let mut gives: Vec<Gave<'_>> = vec![HashMap::new(); modules.len()];
         let mut out = HashSet::new();
         let mut todo = if modules.is_empty() { Vec::new() } else { vec![Step::Export(0, none.clone())] };
         while let Some(step) = todo.pop() {
@@ -868,8 +870,7 @@ impl<'c, 'a> Names<'c, 'a> {
                     exported[m] = true;
                     exported_in[m] = cfgs;
                     todo.push(Step::Want(m));
-                    let (stored, _) = (std::mem::take(&mut gives[m]), ());
-                    todo.extend(stored.into_iter().map(|(give, (cfgs, glob))| Step::Gives(m, give, cfgs, glob)));
+                    todo.extend(std::mem::take(&mut gives[m]).into_iter().map(|(give, (cfgs, glob))| Step::Gives(m, give, cfgs, glob)));
                 }
                 Step::Export(m, cfgs) => {
                     // Another way to the module: what both have is what is known.
@@ -913,7 +914,7 @@ impl<'c, 'a> Names<'c, 'a> {
                 Step::Gives(m, give, cfgs, glob) => {
                     let place = give.2;
                     if exported[m] {
-                        if !(glob && hidden_where_exported(m, give, &cfgs, &exported_in[m])) {
+                        if !(glob && known.is_some() && self.hidden_where_exported(m, give, &cfgs, &exported_in[m])) {
                             out.insert(place);
                             let ways = Rc::new(cfgs.iter().chain(exported_in[m].iter()).cloned().collect::<BTreeSet<_>>());
                             todo.extend(self.children(place).map(|child| Step::Export(child, ways.clone())));
@@ -935,7 +936,7 @@ impl<'c, 'a> Names<'c, 'a> {
                     let handed = globs_of[m].iter().filter_map(|&g| Some(Step::Gives(g, give, hand(g, m, give, &cfgs)?, true)));
                     todo.extend(handed.collect::<Vec<_>>());
                 }
-                _ => {}
+                Step::Want(_) => {}
             }
         }
         (out, exported_in)

@@ -133,6 +133,9 @@ impl<'f> Packages<'f> {
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
+            if package {
+                config.apply_package(&doc, &self.workspace);
+            }
             if let Some(clippy) = self.clippy_toml(dir) {
                 // One that doesn't parse leaves the defaults; clippy would refuse it first.
                 let _ = config.apply_clippy_toml(&clippy);
@@ -197,8 +200,8 @@ pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: im
                 })
             })
             .collect();
-        // A worker that panicked has no answers, and a run without them would say that all is well.
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+        // A worker that panicked took its answers with it: without them the run would look clean.
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, r)| r).collect()
@@ -510,4 +513,25 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Option<Answer> {
     let too_deep = done.is_none();
     let (found, outline) = done.unwrap_or_default();
     Some(Answer { key, found, hit: false, too_deep, outline })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_threads;
+
+    /// The answers of a worker that panicked were dropped, and what was left looked like a clean run.
+    #[test]
+    fn a_panic_in_one_worker_reaches_the_caller() {
+        let items: Vec<u32> = (0..64).collect();
+        for threads in [1, 4] {
+            assert_eq!(on_threads(&items, threads, |i| i + 1), (1..65).collect::<Vec<_>>());
+            let run = std::panic::catch_unwind(|| {
+                on_threads(&items, threads, |i| {
+                    assert_ne!(*i, 40, "on purpose");
+                    *i
+                })
+            });
+            assert!(run.is_err(), "{threads} threads: the run must not answer with {run:?}");
+        }
+    }
 }

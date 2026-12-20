@@ -329,6 +329,12 @@ impl Case {
 fn hidden(text: &str, build: u8) -> Option<(BTreeSet<usize>, bool)> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let mut command = Command::new(rustc);
+    // With `-o -` rustc still makes a file for the metadata where it runs: in the target directory's `tmp`, as the tests
+    // that have `CARGO_TARGET_TMPDIR` write there (a unit test has no such variable, but its binary is in `target/debug/deps`).
+    let tmp = std::env::current_exe().ok().and_then(|exe| Some(exe.ancestors().nth(3)?.join("tmp")));
+    if let Some(tmp) = tmp.filter(|tmp| std::fs::create_dir_all(tmp).is_ok()) {
+        command.current_dir(tmp);
+    }
     command.args(["--edition", "2021", "--crate-type", "lib", "--crate-name", "generated", "--emit=metadata", "-o", "-"]);
     command.args(["-W", "unreachable_pub", "-A", "unused", "--error-format=short"]);
     for flag in FLAGS.iter().enumerate().filter(|(i, _)| build >> i & 1 == 1).map(|(_, flag)| flag) {

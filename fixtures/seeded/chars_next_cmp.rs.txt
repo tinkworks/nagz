@@ -1,0 +1,58 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::chars_next_cmp)]
+
+pub fn chars(s: &str, t: String) {
+    let a = "abc".chars().next() == Some('a'); //~ clippy::chars_next_cmp
+    let b = Some('a') == "abc".chars().next(); //~ clippy::chars_next_cmp
+    let e = "abc".chars().next() != Some('a'); //~ clippy::chars_next_cmp
+    let h = s.chars().next().unwrap() == 'a'; //~ clippy::chars_next_cmp
+    let i = 'a' == s.chars().next().unwrap(); //~ clippy::chars_next_cmp
+    let k = t.chars().next().unwrap() != 'a'; //~ clippy::chars_next_cmp
+    let l = s.chars().next().unwrap() == s.chars().next().unwrap();
+    let m = (s.chars()).next().unwrap() == ('a'); //~ clippy::chars_next_cmp
+    let n = s.chars().rev().next().unwrap() == 'a';
+    let o = s.chars().nth(0).unwrap() == 'a';
+    let p = s.chars().next().unwrap() == 'a' && true; //~ clippy::chars_next_cmp
+    let q = s.chars().next().expect("x") == 'a';
+    let r = s.chars().next().unwrap() == b'a' as char;
+    let u = s.chars().next().unwrap() == "a".chars().next().unwrap();
+    let v = (&"abc").chars().next() == Some('a'); //~ clippy::chars_next_cmp
+    let w = r"abc".chars().next() == Some('a'); //~ clippy::chars_next_cmp
+    let x = b"abc".iter().next() == Some(&b'a');
+    let y = "abc".chars().next() == Some('a').or(None);
+    let z = "abc".chars().next() == Option::Some('a'); //~ clippy::chars_next_cmp
+    let aa = "abc".chars().next() == None;
+    let bb = "abc".chars().next().unwrap() == 'a'; //~ clippy::chars_next_cmp
+    let cc = "abc".chars().next().unwrap() == '\n'; //~ clippy::chars_next_cmp
+
+    let ee = "abc".chars().next().unwrap() < 'a';
+    let ff = (("abc")).chars().next() == (Some('a')); //~ clippy::chars_next_cmp
+    let gg = "abc".chars().next() == Some(t.chars().next().unwrap()); //~ clippy::chars_next_cmp
+}
+
+pub struct My;
+impl My {
+    pub fn chars(&self) -> std::str::Chars<'static> { "x".chars() }
+}
+pub fn mine(m: My) {
+    let a = m.chars().next().unwrap() == 'x'; //~ clippy::chars_next_cmp
+    let b = m.chars().next() == Some('x');
+}
+
+pub fn macros(s: &str) {
+    println!("{}", s.chars().next().unwrap() == 'a'); //~ clippy::chars_next_cmp
+    assert!(s.chars().next().unwrap() == 'a'); //~ clippy::chars_next_cmp
+    assert_eq!("a".chars().next(), Some('a'));
+    let v = vec![s.chars().next().unwrap() == 'a']; //~ clippy::chars_next_cmp
+    dbg!("a".chars().next() == Some('a')); //~ clippy::chars_next_cmp
+}
+
+#[allow(clippy::chars_next_cmp)]
+pub fn allowed(s: &str) { let a = s.chars().next().unwrap() == 'a'; }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { let a = "a".chars().next().unwrap() == 'a'; } //~ clippy::chars_next_cmp
+}

@@ -13,6 +13,8 @@ mod complexity;
 mod config;
 mod crate_lints;
 mod depth;
+#[cfg(feature = "types")]
+pub mod doclinks;
 mod duplicate_mod;
 mod files;
 pub mod git;

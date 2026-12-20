@@ -1,0 +1,78 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::print_with_newline)]
+
+pub fn newlines(x: i32, y: &str) {
+    print!("\n"); //~ clippy::print_with_newline
+    print!("a\n"); //~ clippy::print_with_newline
+    print!("{}\n", x); //~ clippy::print_with_newline
+    print!("a{}\n", x); //~ clippy::print_with_newline
+    print!("{}a\n", x); //~ clippy::print_with_newline
+    eprint!("\n"); //~ clippy::print_with_newline
+    eprint!("a\n"); //~ clippy::print_with_newline
+    eprint!("{}\n", x); //~ clippy::print_with_newline
+    print!("a\r\n");
+    print!("a\nb\n");
+    print!("\n\n");
+    print!("a\nb");
+    print!("\na");
+    print!("{}", "\n");
+    print!("{}\n{}", x, y);
+    print!("a\n{}", x);
+    print!("{}\n ", x);
+    print!("{}\n\t", x);
+    print!("{{}}\n"); //~ clippy::print_with_newline
+    print!("{{\n"); //~ clippy::print_with_newline
+    print!("a\n\n");
+    print!("a\r");
+    print!("\r");
+    print!("\r\n");
+    print!("a\\n");
+    print!("a\u{a}"); //~ clippy::print_with_newline
+    print!("a\x0a"); //~ clippy::print_with_newline
+    print!("a
+"); //~^ clippy::print_with_newline
+    print!("a\
+            b\n"); //~^ clippy::print_with_newline
+    print!("a \
+            \n"); //~^ clippy::print_with_newline
+    print!(r"a
+"); //~^ clippy::print_with_newline
+    print!(r"a\n");
+    print!(r#"a
+"#); //~^ clippy::print_with_newline
+    print!("");
+    print!("{x}\n", x = 1); //~ clippy::print_with_newline
+    print!("{0}\n", x); //~ clippy::print_with_newline
+    print!("{:?}\n", x); //~ clippy::print_with_newline
+    print!("{:5}\n", x); //~ clippy::print_with_newline
+    print!("\n{}", x);
+    print!("{}\n{}\n", x, y);
+    print!("é\n"); //~ clippy::print_with_newline
+    print!("\n{}\n", x);
+    print!("{}", x);
+    print!("a\n", ); //~ clippy::print_with_newline
+    print!(concat!("a", "\n"));
+    print!("{}", format!("a\n"));
+    print!("\u{a}"); //~ clippy::print_with_newline
+    print!("\x0A{}", x);
+    print!("\u{85}");
+    print!("\u{2028}");
+}
+
+pub fn macros(x: i32) {
+    let _ = vec![print!("a\n")];
+    let _ = Some(print!("a\n")); //~ clippy::print_with_newline
+    assert!({ print!("a\n"); true }); //~ clippy::print_with_newline
+    let _ = format!("{}", { print!("a\n"); 1 }); //~ clippy::print_with_newline
+    dbg!(print!("a\n"));
+}
+
+#[allow(clippy::print_with_newline)]
+pub fn allowed() { print!("a\n"); }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { print!("a\n"); } //~ clippy::print_with_newline
+}

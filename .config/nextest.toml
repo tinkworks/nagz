@@ -2,8 +2,18 @@
 slow-timeout = { period = "10s", terminate-after = 3 }
 leak-timeout = { period = "500ms", result = "fail" }
 
+# Real `cargo doc` and `cargo check` on a small workspace, several times, in a debug build.
+[[profile.default.overrides]]
+filter = "binary(doclinks)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [profile.ci]
 fail-fast = false
 # No retries: a retry hides a real bug.
 retries = 0
 failure-output = "immediate-final"
+
+# The property tests (tests/props) run a compiler and many cases; the weekly run is long.
+[[profile.default.overrides]]
+filter = 'binary(props)'
+slow-timeout = { period = "60s", terminate-after = 120 }

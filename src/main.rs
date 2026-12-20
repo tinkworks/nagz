@@ -1,5 +1,7 @@
-//! `nagz <root> [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings]`
+//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings]`
+//! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //!
+//! Without `root`, the current directory.
 //! Lints every Rust file under `root` at the levels of its root `Cargo.toml` and prints what it
 //! finds in clippy's shape, then one line of timings on stderr. With `--base REV`, `root` is in a git
 //! checkout: it lints only what the working tree's change since the merge base of `REV` and `HEAD`
@@ -7,54 +9,93 @@
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
 //! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides.
 //!
+//! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
+//! the workspace's docs.
+//!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file is one), 3 git couldn't
 //! answer, 4 nothing at deny, but a file of a crate wasn't checked: it isn't UTF-8 text, its code may nest too deep, or it
-//! isn't checked in every way that its crates have it.
+//! isn't checked in every way that its crates have it. With `--doc-links`: 0, 1, 2 (a build without the feature too), 4 the
+//! workspace can't be loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be
+//! right or all, whatever their level.
 
 use nagz::{Cache, Config, Lint, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-fn main() {
-    let mut args = std::env::args().skip(1);
-    let root = PathBuf::from(args.next().unwrap_or_else(|| ".".into()));
-    let (mut cache_file, mut threads) = (None, std::thread::available_parallelism().map_or(1, usize::from));
-    let mut config = Config::default();
-    let mut base = None;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--cache" => cache_file = args.next().map(PathBuf::from),
-            "--threads" => threads = args.next().and_then(|n| n.parse().ok()).unwrap_or(threads),
-            "--force-warn" => {
-                let name = args.next().unwrap_or_default();
-                let Some(lint) = Lint::from_name(&name) else {
-                    eprintln!("--force-warn {name}: not a lint nagz ports");
-                    std::process::exit(2);
-                };
-                config.force_warn.push(lint);
-            }
-            "-Dwarnings" | "--deny=warnings" => config.deny_warnings = true,
-            "-D" | "--deny" => {
-                let name = args.next().unwrap_or_default();
-                if name != "warnings" {
-                    eprintln!("{arg} {name}: only `{arg} warnings` is known");
-                    std::process::exit(2);
+/// The command line.
+#[derive(Default)]
+struct Args {
+    root: PathBuf,
+    cache_file: Option<PathBuf>,
+    threads: Option<usize>,
+    config: Config,
+    base: Option<String>,
+    doc_links: bool,
+    private_items: bool,
+    packages: Vec<String>,
+}
+
+impl Args {
+    /// Reads the arguments after the program's name: options and one directory, in any order. Whatever isn't right is an
+    /// error: nagz would check something else than it was asked, and say it is fine.
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+        let mut out = Args::default();
+        let mut root = None;
+        while let Some(arg) = args.next() {
+            let mut value = |what: &str| args.next().filter(|v| !v.starts_with('-')).ok_or_else(|| format!("{arg} needs {what}"));
+            match arg.as_str() {
+                "--cache" => out.cache_file = Some(value("a file")?.into()),
+                "--threads" => {
+                    let n = value("a number")?;
+                    out.threads = Some(n.parse().map_err(|_| format!("--threads {n}: not a number"))?);
                 }
-                config.deny_warnings = true;
-            }
-            "--base" => {
-                let Some(rev) = args.next() else {
-                    eprintln!("--base needs a revision");
-                    std::process::exit(2);
-                };
-                base = Some(rev);
-            }
-            other => {
-                eprintln!("unknown argument {other}");
-                std::process::exit(2);
+                "--force-warn" => {
+                    let name = value("a lint")?;
+                    out.config
+                        .force_warn
+                        .push(Lint::from_name(&name).ok_or_else(|| format!("--force-warn {name}: not a lint nagz ports"))?);
+                }
+                "-Dwarnings" | "--deny=warnings" => out.config.deny_warnings = true,
+                "-D" | "--deny" => {
+                    let name = value("`warnings`")?;
+                    if name != "warnings" {
+                        return Err(format!("{arg} {name}: only `{arg} warnings` is known"));
+                    }
+                    out.config.deny_warnings = true;
+                }
+                "--base" => out.base = Some(value("a revision")?),
+                "--doc-links" => out.doc_links = true,
+                "--document-private-items" => out.private_items = true,
+                "--package" | "-p" => out.packages.push(value("a package's name")?),
+                option if option.starts_with('-') => return Err(format!("unknown argument {option}")),
+                _ if root.is_none() => root = Some(arg),
+                _ => return Err(format!("{arg}: there is a directory already")),
             }
         }
+        out.root = root.unwrap_or_else(|| ".".into()).into();
+        if !out.root.is_dir() {
+            return Err(format!("{}: not a directory", out.root.display()));
+        }
+        if out.doc_links && (out.base.is_some() || out.cache_file.is_some() || !out.config.force_warn.is_empty()) {
+            return Err("--doc-links reads the whole workspace: it takes no --base, --cache or --force-warn".into());
+        }
+        if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
+            return Err("--document-private-items and --package go with --doc-links".into());
+        }
+        Ok(out)
     }
+}
+
+fn main() {
+    let Args { root, cache_file, threads, config, base, doc_links, private_items, packages } = Args::parse(std::env::args().skip(1))
+        .unwrap_or_else(|why| {
+            eprintln!("nagz: {why}");
+            std::process::exit(2);
+        });
+    if doc_links {
+        std::process::exit(check_doc_links(&root, packages, private_items, config.deny_warnings));
+    }
+    let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let started = Instant::now();
     let mut cache = cache_file.as_ref().and_then(|p| std::fs::read(p).ok()).map_or_default(|b| Cache::from_bytes(&b));
     let loaded = started.elapsed();
@@ -165,4 +206,43 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         (&found.cut_base, CUT_BASE),
     ];
     Ok(exit_code(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny), &unchecked))
+}
+
+/// `--doc-links`: print rustdoc's findings on the links in the docs; the exit code.
+#[cfg(feature = "types")]
+fn check_doc_links(root: &Path, packages: Vec<String>, private_items: bool, deny_warnings: bool) -> i32 {
+    use nagz::doclinks::{Error, Options, check_doc_links};
+    let started = Instant::now();
+    let report = match check_doc_links(root, &Options { packages, private_items, deny_warnings }) {
+        Ok(report) => report,
+        Err(e) => {
+            eprintln!("nagz --doc-links: {e}");
+            return if matches!(e, Error::Argument(_)) { 2 } else { 4 };
+        }
+    };
+    for f in &report.findings {
+        println!("{}: {}\n  --> {}:{}:{}\n  = note: `{}`\n", f.level.word(), f.message, f.path, f.line, f.column, f.kind.name());
+    }
+    for gap in &report.gaps {
+        eprintln!("not resolved: {gap}");
+    }
+    eprintln!(
+        "crates={} items={} links={} findings={} unresolved={} total_ms={}",
+        report.crates,
+        report.items,
+        report.links,
+        report.findings.len(),
+        report.gaps.len(),
+        started.elapsed().as_millis()
+    );
+    if !report.gaps.is_empty() {
+        return 5;
+    }
+    i32::from(report.findings.iter().any(|f| f.level >= nagz::Level::Deny))
+}
+
+#[cfg(not(feature = "types"))]
+fn check_doc_links(_: &Path, _: Vec<String>, _: bool, _: bool) -> i32 {
+    eprintln!("--doc-links needs a nagz built with `--features types`");
+    2
 }
