@@ -26,6 +26,50 @@ nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
 unknown revision).
 
+### Use it in a repository
+
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 13 lints,
+so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
+nagz doesn't:
+
+- Every other lint. In the failed CI runs that GitHub still had on 2026-12-20 (the last 200 of each repository below),
+  no clippy step failed on a lint nagz ports. They failed on `cognitive_complexity`, `map_unwrap_or`,
+  `disallowed_methods` and `useless_concat`, or on one of the next line's.
+- rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_*`, `deprecated` and the rest.
+- Compiling: every feature set, the examples, and the code for another target (`clippy --target` for macOS and Windows).
+  nagz reads that code whatever its `cfg`, but doesn't check that it compiles.
+
+And what to know of nagz itself before it gates anything:
+
+- A finding at `warn` exits 0, and there is no `-D warnings`. The steps below fail on any output instead.
+- It reports code under a `cfg` that is off, which clippy skips.
+- `needless_range_loop` doesn't read macro arguments, so it can report a loop that clippy accepts because of what an
+  `assert_eq!` or `println!` in it names.
+- Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`).
+
+From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
+
+```yaml
+- name: nagz
+  shell: bash # with pipefail
+  run: |
+    cargo install --locked --git https://github.com/tinkworks/nagz --rev <commit> --root "$RUNNER_TEMP/nagz"
+    "$RUNNER_TEMP/nagz/bin/nagz" . | tee "$RUNNER_TEMP/nagz.txt"
+    [[ ! -s "$RUNNER_TEMP/nagz.txt" ]]
+```
+
+From a release, once there is one (#18), in a repository that has `scripts/pinned-binary.sh`, with a `nagz` line in
+`ci/tools.txt` and its SHA-256s in `ci/tools.sha256`. This builds nothing:
+
+```yaml
+- name: nagz
+  shell: bash # with pipefail
+  run: |
+    nagz=$(scripts/pinned-binary.sh tinkworks/nagz)
+    "$nagz" . | tee "$RUNNER_TEMP/nagz.txt"
+    [[ ! -s "$RUNNER_TEMP/nagz.txt" ]]
+```
+
 ### A change against its base
 
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
@@ -60,8 +104,8 @@ git listing the two trees and the untracked files, and reading the package for i
 
 ```bash
 python3 -I scripts/scoreboard.py fixtures --check            # the fixtures: what CI runs on every pull request
-python3 -I scripts/scoreboard.py simee /path/to/simee        # simee at the pin, by hand or weekly (scoreboard.yml)
-python3 -I scripts/scoreboard.py simee /path/to/simee --force-warn clippy::unwrap_used,clippy::type_complexity
+python3 -I scripts/scoreboard.py corpus --all --check        # real repositories at their pins: weekly (scoreboard.yml)
+python3 -I scripts/scoreboard.py corpus mek tot              # some of them, by hand
 python3 -I scripts/scoreboard.py replay /path/to/clone --prs  # recall on the findings commits had to fix, weekly
 ```
 
@@ -75,11 +119,17 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   findings that no mark names are counted as clippy-only. A directory beside a fixture, with its name, holds the files
   it loads. `scoreboard/fixtures.json` is the last accepted result:
   CI fails when a lint that was at parity with clippy no longer is.
-- **simee** (`scoreboard/simee.pin`): [auto-mobile-oss/simee](https://github.com/auto-mobile-oss/simee) at a pinned
-  commit, `cargo clippy --all-targets --profile ci` at simee's own levels. The lints clippy reports there have a
-  seeded fixture each (`fixtures/seeded/`), so false negatives can be counted on a tree that has no other defect.
-  `--force-warn LINT,LINT` runs both tools with those lints at warn everywhere, allowed or not, and counts the files
-  clippy compiled: simee allows thousands of sites, and this is where a miss among them shows.
+- **Corpora** (`corpus`): real public repositories, a file each. `scoreboard/<name>.pin` has the commit and the
+  repository, then a line for each clippy run of the repository's own CI, `<workspace directory>: <arguments>`. Each is
+  fetched and compared twice: at its own lint levels, and with every ported lint forced to warn at every site, allowed
+  or not, in the files clippy compiled. Repositories allow or have fixed most sites, so the second is where a miss
+  shows. `scoreboard/<name>.json` is the last accepted result, with the sites where the two disagree. `--check` fails
+  on a new one, or when fewer findings agree; `--update` records a result. The record is for one kind of host, since a
+  `cfg` differs between them: these are from an Apple silicon Mac, as the weekly job's runner is.
+  To add a repository, write its `.pin` and run `corpus <name> --update`. After porting a lint, run
+  `corpus --all --update`: until then `--check` names the lint and doesn't check it.
+  The lints clippy reports on simee have a seeded fixture each (`fixtures/seeded/`), so false negatives can be counted
+  on a tree that has no other defect.
 
 - **Replay** (`replay`): the findings that mattered. It finds the commits that removed a clippy finding their
   parent had (on main, and with `--prs` on every pull request's commits, up to the pin's date), runs
@@ -118,35 +168,44 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `unsafe_code` | 5 | 0 | 0 | parity |
 | **all** | **148** | **0** | **0** | |
 
-### Last simee run
+### Last corpora run
 
-Run by hand on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), toolchain 1.100.1,
-`python3 -I scripts/scoreboard.py simee <checkout at the pin>`:
+Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 13 ported lints,
+`python3 -I scripts/scoreboard.py corpus --all --update`. Findings as both / nagz only / clippy only. The time is
+`nagz <checkout>`'s own `total_ms`, release build, no cache, 16 threads, the slowest of three runs.
 
-| lint | both | nagz only (false positives) | clippy only (false negatives) | |
-|---|--:|--:|--:|---|
-| `clippy::needless_bool` | 1 | 0 | 0 | parity |
-| `clippy::needless_range_loop` | 1 | 0 | 0 | parity |
-| **all** | **2** | **0** | **0** | |
+| corpus | at its own levels | every site (`--force-warn`) | nagz |
+|---|--:|--:|--:|
+| brrrlift | 0 / 0 / 0 | 0 / 0 / 0 | 4 ms |
+| ci-setup | 0 / 0 / 0 | 0 / 0 / 0 | 20 ms |
+| ci-verdict | 0 / 0 / 0 | 0 / 0 / 0 | 17 ms |
+| erk | 0 / 0 / 0 | 0 / 0 / 0 | 28 ms |
+| lock-rules | 0 / 0 / 0 | 0 / 0 / 0 | 6 ms |
+| mek | 0 / 0 / 0 | 2 / 0 / 0 | 60 ms |
+| nagz | 0 / 0 / 0 | 0 / 0 / 0 | 9 ms |
+| one-unit | 0 / 0 / 0 | 0 / 0 / 0 | 16 ms |
+| pgmem | 0 / 0 / 0 | 21 / 0 / 0 | 65 ms |
+| pgmig | 0 / 0 / 0 | 10 / 0 / 3 | 70 ms |
+| release-plan | 0 / 0 / 0 | 1 / 0 / 0 | 13 ms |
+| repo-rules | 0 / 0 / 0 | 0 / 0 / 0 | 7 ms |
+| reseetz | 0 / 0 / 0 | 0 / 0 / 0 | 32 ms |
+| rust-build | 0 / 0 / 0 | 2 / 0 / 0 | 17 ms |
+| simee | 2 / 0 / 0 | 4833 / 174 / 53 | 326 ms |
+| spectra | 0 / 1 / 0 | 784 / 13 / 3 | 402 ms |
+| tot | 0 / 0 / 0 | 0 / 0 / 0 | 21 ms |
 
-At the pin, nagz and clippy give the same findings on simee's code, at simee's lint levels: the two real findings
-(`crates/sim-api/src/physical.rs`, `crates/sim-body/src/body/tests.rs`) and nothing else. That is one corpus at one
-commit, not parity with clippy in general: nagz ported 11 lints then, and simee's levels turn on only some of clippy's.
+A row of zeros says little: that repository's main has no site of a ported lint, so it can show a false finding but
+no miss. The differences:
 
-Every site of the lints below, allowed or not, at the same pin (2026-12-19, Apple M3 Max, toolchain 1.100.1,
-`scoreboard.py simee <checkout> --force-warn clippy::byte_char_slices,clippy::dbg_macro,clippy::todo,clippy::too_many_arguments,clippy::type_complexity,clippy::unwrap_used`):
+- spectra's finding at its own levels is false: `needless_range_loop` on a loop whose other containers are indexed in
+  an `assert_eq!`, whose arguments that lint doesn't read.
+- The other 186 that only nagz gives are code under a `cfg` that is off on a Mac (`target_os = "linux"`, `windows`),
+  which clippy didn't compile.
+- The 59 that only clippy gives are all `unsafe_code`: `unsafe extern` blocks and `#[unsafe(no_mangle)]`, which nagz
+  doesn't look for, and `unsafe` in a macro's definition or arguments, which its documentation says it doesn't see.
 
-| lint | both | nagz only (false positives) | clippy only (false negatives) | |
-|---|--:|--:|--:|---|
-| `clippy::too_many_arguments` | 38 | 0 | 0 | parity |
-| `clippy::type_complexity` | 2 | 1 | 0 |  |
-| `clippy::unwrap_used` | 3982 | 34 | 0 |  |
-| **all** | **4022** | **35** | **0** | |
-
-The 35 are code under a `cfg` that is off on a Mac (`target_os = "linux"` and the like), which clippy didn't compile.
-
-`nagz <simee at the pin> [--cache FILE]` on the same VM, 1632 files, 4 threads, three runs each: 0.84 to 0.89 s with
-no cache, 0.13 to 0.15 s with every file in the cache.
+`nagz <simee at the pin> [--cache FILE]` on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), 1632 files, 4
+threads, three runs each: 0.84 to 0.89 s with no cache, 0.13 to 0.15 s with every file in the cache.
 
 The lints that read a whole crate, `missing_safety_doc` and `duplicate_mod`, have no finding on simee, and cost less
 than the runs differ by. The same command with `--threads 4` on 2026-12-20, Apple M3 Max, under other load, three runs
