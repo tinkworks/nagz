@@ -6,15 +6,23 @@
 //! them. Findings print in clippy's shape (`warning: ... --> file:line:col`) with the lint's name.
 
 mod cache;
+mod cfg;
 mod change;
 mod complexity;
 mod config;
+mod crate_lints;
+mod duplicate_mod;
 mod files;
 pub mod git;
+mod krate;
 mod lints;
 mod modtree;
+mod names;
 mod needless;
+mod outline;
+mod safety_doc;
 mod source;
+mod targets;
 mod tokens;
 mod tree;
 

@@ -32,12 +32,23 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 }
 
 /// [`lint_source`] for a file that inherits `above` from the modules that declare it: their
-/// `allow`s apply, and a `#[cfg(test)]` among them makes the whole file test code.
+/// `allow`s apply, and a `#[cfg(test)]` among them makes the whole file test code. The lints that need the file's
+/// crate see a crate with this one file.
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
+    let mut out = lint_syntax(text, &SourceFile::parse(text, Edition::Edition2024).tree(), config, above);
+    let crate_wide = crate::crate_lints::lint_alone(text, config, above);
+    if !crate_wide.is_empty() {
+        out.extend(crate_wide);
+        out.sort_by_key(|f| (f.line, f.column));
+    }
+    out
+}
+
+/// The lints that read one file and nothing else: [`lint_source_with`] without those that need its crate. `file` is
+/// `text`, parsed.
+pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
     let in_test_file = above.test;
-    let parse = SourceFile::parse(text, Edition::Edition2024);
-    let file = parse.tree();
     let lines = LineIndex::new(text);
     let mut out = Vec::new();
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
@@ -382,14 +393,14 @@ pub(crate) fn head_start(node: &SyntaxNode) -> TextSize {
         .map_or_else(|| node.text_range().start(), |c| c.text_range().start())
 }
 
-struct LineIndex {
+pub(crate) struct LineIndex {
     starts: Vec<u32>,
     /// The last place asked for and its column: many findings on one long line don't each count from its start.
     last: Cell<(u32, usize)>,
 }
 
 impl LineIndex {
-    fn new(text: &str) -> LineIndex {
+    pub(crate) fn new(text: &str) -> LineIndex {
         let mut starts = vec![0];
         for (i, b) in text.bytes().enumerate() {
             if b == b'\n' {
@@ -399,7 +410,7 @@ impl LineIndex {
         LineIndex { starts, last: Cell::default() }
     }
 
-    fn position(&self, text: &str, at: TextSize) -> (u32, u32) {
+    pub(crate) fn position(&self, text: &str, at: TextSize) -> (u32, u32) {
         let offset = u32::from(at);
         let line = self.starts.partition_point(|&s| s <= offset) - 1;
         let (from, before) =

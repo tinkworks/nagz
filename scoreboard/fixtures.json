@@ -9,10 +9,15 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
-  "clippy::missing_safety_doc": {
-    "both": 0,
+  "clippy::duplicate_mod": {
+    "both": 6,
     "nagz_only": 0,
-    "clippy_only": 2
+    "clippy_only": 0
+  },
+  "clippy::missing_safety_doc": {
+    "both": 34,
+    "nagz_only": 0,
+    "clippy_only": 0
   },
   "clippy::needless_bool": {
     "both": 5,

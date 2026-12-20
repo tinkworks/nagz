@@ -14,6 +14,9 @@
 //! - every `.rs` file in and below the directory of a changed file whose module summary changed (its `mod x;`s
 //!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]`.
 //!
+//! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
+//! of the reached files, and their findings count in all of those files.
+//!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. A `#[path]` that leaves its
 //! package is followed, but the files it reaches there hand down nothing.

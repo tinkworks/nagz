@@ -1,0 +1,560 @@
+//! A file's outline: the items whose place in the crate decides a finding, for the lints that no single file
+//! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
+
+use crate::cfg;
+use crate::safety_doc::{self, Docs};
+use crate::source::{LineIndex, head_start};
+use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
+use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use serde::{Deserialize, Serialize};
+
+/// A line and a column, 1-based.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct At {
+    pub line: u32,
+    pub column: u32,
+}
+
+/// What an item's attributes say to the items in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Attrs {
+    /// The ones that can set a lint's level, as [`crate::modtree::attr_text`] gives them.
+    pub levels: Vec<String>,
+    /// The predicates of its `#[cfg(..)]`s, in the same spelling.
+    pub cfg: Vec<String>,
+    pub hidden: bool,
+    pub test: bool,
+}
+
+impl Attrs {
+    /// These, then `below`'s.
+    pub(crate) fn then(&self, below: &Attrs) -> Attrs {
+        Attrs {
+            levels: self.levels.iter().chain(&below.levels).cloned().collect(),
+            cfg: self.cfg.iter().chain(&below.cfg).cloned().collect(),
+            hidden: self.hidden || below.hidden,
+            test: self.test || below.test,
+        }
+    }
+}
+
+/// Something whose docs lack a safety section: a finding, if its place in the crate makes it one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Undocumented {
+    /// Where clippy points: after the attributes.
+    pub at: At,
+    pub attrs: Attrs,
+    pub public: bool,
+    pub docs: Docs,
+}
+
+/// Who can name an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) enum Vis {
+    /// Its module and those in it.
+    Private,
+    /// `pub(crate)`, `pub(super)` and `pub(in ..)`: some of the crate, taken for all of it.
+    Crate,
+    Public,
+}
+
+/// One item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Item {
+    Mod(Mod),
+    Use(Use),
+    /// A function: only a value's name, and its safety docs.
+    Fn {
+        name: String,
+        vis: Vis,
+        undocumented: Option<Undocumented>,
+    },
+    Trait {
+        name: String,
+        vis: Vis,
+        attrs: Attrs,
+        undocumented: Option<Undocumented>,
+        methods: Vec<Undocumented>,
+    },
+    /// An inherent `impl`, with the path of its type.
+    Impl {
+        of: Vec<String>,
+        attrs: Attrs,
+        methods: Vec<Undocumented>,
+    },
+    /// A type, and the path it is another name for.
+    Type {
+        name: String,
+        vis: Vis,
+        alias: Vec<String>,
+    },
+    /// A constant, a static, a foreign function or the constructor of a tuple or unit struct: a name that hides
+    /// a glob's.
+    Value {
+        name: String,
+        vis: Vis,
+    },
+    /// A block with items, such as a function's body: a scope nothing outside it can name.
+    Block {
+        attrs: Attrs,
+        items: Vec<Item>,
+    },
+}
+
+/// A module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Mod {
+    pub name: String,
+    pub vis: Vis,
+    pub attrs: Attrs,
+    /// Where the item starts, its attributes and docs included.
+    pub start: At,
+    /// Its `#[path]`s in order, each with the predicate of the `cfg_attr` it is in.
+    pub paths: Vec<(Option<String>, String)>,
+    /// The items of an inline module; `None` for one in another file.
+    pub items: Option<Vec<Item>>,
+}
+
+/// One name a `use` brings in: `use a::{b as c, d::*}` is two. `extern crate a as b;` is `use ::a as b;`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Use {
+    pub vis: Vis,
+    pub path: Vec<String>,
+    /// The name it has here; `None` for a glob, empty for `_`.
+    pub name: Option<String>,
+}
+
+/// A file's items and what its inner attributes hand down.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Outline {
+    pub attrs: Attrs,
+    pub items: Vec<Item>,
+}
+
+/// Can `text` hold something `missing_safety_doc` looks at? A scan, not a parse: it may say yes for nothing.
+pub(crate) fn may_need_safety_docs(text: &str) -> bool {
+    text.contains("target_feature")
+        || text.match_indices("unsafe").any(|(at, word)| {
+            let rest = &text[at + word.len()..];
+            let next = rest.trim_start();
+            // `unsafe {`, `unsafe impl`, `unsafe(no_mangle)`, the lint's own name and the like.
+            !next.starts_with(['{', '(', '_', ')', ',', '"']) && !next.starts_with("impl")
+        })
+}
+
+/// Can `text` name a module's file itself, with a `#[path]`? A scan that may say yes for nothing.
+pub(crate) fn may_have_path(text: &str) -> bool {
+    text.match_indices("path").any(|(at, word)| {
+        let before = text[..at].trim_end();
+        text[at + word.len()..].trim_start().starts_with('=') && before.ends_with(['[', ','])
+    })
+}
+
+/// The [`Outline`] of a file's text.
+#[must_use]
+pub(crate) fn outline(text: &str) -> Outline {
+    outline_of(text, &SourceFile::parse(text, Edition::Edition2024).tree())
+}
+
+/// [`outline`] of a text that is parsed already.
+pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
+    let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
+    // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
+    let reader = Reader { text, lines: LineIndex::new(text), bodies: may_need_safety_docs(text) };
+    let mut items = Vec::new();
+    for item in file.items() {
+        reader.item(&item, &mut items);
+    }
+    Outline { attrs, items }
+}
+
+/// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't
+/// settle it.
+pub(crate) enum Meta {
+    Attr(Option<String>, ast::Meta),
+    Doc(ast::AnyComment),
+}
+
+fn flatten(meta: ast::Meta, when: Option<&str>, out: &mut Vec<Meta>) {
+    match meta {
+        ast::Meta::CfgAttrMeta(m) => {
+            let predicate: String = m.cfg_predicate().map_or_default(|p| squeeze(p.syntax()));
+            let open = match cfg::known(&predicate) {
+                Some(false) => return,
+                Some(true) => when.map(str::to_string),
+                None => Some(when.map_or_else(|| predicate.clone(), |w| format!("all({w},{predicate})"))),
+            };
+            for inner in m.metas() {
+                flatten(inner, open.as_deref(), out);
+            }
+        }
+        ast::Meta::UnsafeMeta(m) => {
+            if let Some(inner) = m.meta() {
+                flatten(inner, when, out);
+            }
+        }
+        other => out.push(Meta::Attr(when.map(str::to_string), other)),
+    }
+}
+
+fn squeeze(node: &SyntaxNode) -> String {
+    node.text().to_string().chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The attributes and doc comments of the item `node`, outer then inner, in source order.
+pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
+    let mut out = Vec::new();
+    let Some(item) = ast::AnyHasAttrs::cast(node.clone()) else { return out };
+    let inner = item.inner_attributes_node().filter(|n| n != node);
+    let inner = inner.and_then(ast::AnyHasAttrs::cast);
+    for attr in item.attrs_with_doc().chain(inner.iter().flat_map(HasAttrs::attrs_with_doc)) {
+        match attr {
+            ast::AnyAttr::Attr(a) => {
+                if let Some(meta) = a.meta() {
+                    flatten(meta, None, &mut out);
+                }
+            }
+            ast::AnyAttr::DocComment(d) => {
+                let tokens = d.syntax().children_with_tokens().filter_map(ra_ap_syntax::NodeOrToken::into_token);
+                out.extend(tokens.filter_map(ast::AnyComment::cast).map(Meta::Doc));
+            }
+        }
+    }
+    out
+}
+
+/// The attributes that [`Attrs`] keeps something of.
+const HANDED_DOWN: &[&str] = &["allow", "cfg", "deny", "doc", "expect", "forbid", "test", "warn"];
+
+/// What `metas` hand down; `None` when a `cfg` among them is off in every clippy run.
+fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
+    let mut out = Attrs::default();
+    for meta in metas {
+        let Meta::Attr(when, meta) = meta else { continue };
+        // Most attributes are none of these, and their texts cost the most here.
+        let named = meta.syntax().first_token().is_some_and(|t| HANDED_DOWN.contains(&t.text()));
+        if !named || matches!(meta, ast::Meta::KeyValueMeta(_)) {
+            continue;
+        }
+        let text = squeeze(meta.syntax());
+        if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
+            let predicate = match when {
+                Some(w) => format!("any(not({w}),{predicate})"),
+                None => predicate.to_string(),
+            };
+            match cfg::known(&predicate) {
+                Some(false) => return None,
+                Some(true) => {}
+                None => {
+                    out.test |= predicate == "test";
+                    out.cfg.push(predicate);
+                }
+            }
+        } else if let Some(list) = text.strip_prefix("doc(").and_then(|t| t.strip_suffix(')')) {
+            // Hidden under a `cfg` that nagz can't settle: hidden, so a build of clippy's may find more.
+            out.hidden |= cfg::split(list).contains(&"hidden");
+        } else if text == "test" {
+            out.test = true;
+        } else if ["allow(", "expect(", "warn(", "deny(", "forbid("].iter().any(|k| text.starts_with(k)) {
+            out.levels.push(match when {
+                Some(w) => format!("cfg_attr({w},{text})"),
+                None => text,
+            });
+        }
+    }
+    Some(out)
+}
+
+fn vis(item: &impl HasVisibility) -> Vis {
+    match item.visibility().map(|v| v.kind()) {
+        Some(VisibilityKind::Pub) => Vis::Public,
+        None | Some(VisibilityKind::PubSelf) => Vis::Private,
+        Some(_) => Vis::Crate,
+    }
+}
+
+/// The constructor of a struct that has one, with who can name it: those who can name all its fields.
+fn constructor(s: &ast::Struct) -> Option<Item> {
+    let fields = match s.field_list() {
+        Some(ast::FieldList::RecordFieldList(_)) => return None,
+        Some(ast::FieldList::TupleFieldList(l)) => l.fields().map(|f| vis(&f)).min(),
+        None => None,
+    };
+    Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)) })
+}
+
+fn name(item: &impl HasName) -> String {
+    item.name().map_or_default(|n| bare(n.text()))
+}
+
+/// `r#type` is the name `type`.
+fn bare(name: &str) -> String {
+    name.strip_prefix("r#").unwrap_or(name).to_string()
+}
+
+/// `a::b::<T>::c` as `a`, `b`, `c`; a leading `::` is an empty first name. `None` for `<T as Trait>::c`.
+fn segments(path: &ast::Path) -> Option<Vec<String>> {
+    let mut out = match path.qualifier() {
+        Some(q) => segments(&q)?,
+        None => Vec::new(),
+    };
+    let segment = path.segment()?;
+    if segment.coloncolon_token().is_some() && out.is_empty() {
+        out.push(String::new());
+    }
+    out.push(bare(segment.name_ref()?.text()));
+    Some(out)
+}
+
+/// The path of the type an `impl` is for: `dyn Trait + Send` is its trait. Empty for one with no name.
+fn type_path(ty: Option<ast::Type>) -> Vec<String> {
+    let path = match ty {
+        Some(ast::Type::PathType(p)) => p.path(),
+        Some(ast::Type::ParenType(p)) => return type_path(p.ty()),
+        Some(ast::Type::DynTraitType(d)) => {
+            let first = d.type_bound_list().and_then(|l| l.bounds().find_map(|b| b.ty()));
+            return type_path(first);
+        }
+        _ => None,
+    };
+    path.as_ref().and_then(segments).unwrap_or_default()
+}
+
+fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, out: &mut Vec<Item>) {
+    let mut path = above.to_vec();
+    if let Some(p) = tree.path() {
+        let Some(more) = segments(&p) else { return };
+        path.extend(more);
+    }
+    if let Some(list) = tree.use_tree_list() {
+        for tree in list.use_trees() {
+            uses(&tree, &path, vis, out);
+        }
+        return;
+    }
+    if tree.star_token().is_some() {
+        out.push(Item::Use(Use { vis, path, name: None }));
+        return;
+    }
+    // `a::{self}` is `a`.
+    if path.len() > 1 && path.last().is_some_and(|s| s == "self") {
+        path.pop();
+    }
+    let name = match tree.rename() {
+        Some(r) => name(&r),
+        None => path.last().cloned().unwrap_or_default(),
+    };
+    out.push(Item::Use(Use { vis, path, name: Some(name) }));
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    lines: LineIndex,
+    /// Whether to look at methods and for items in blocks: something in the file may need safety docs.
+    bodies: bool,
+}
+
+impl Reader<'_> {
+    fn at(&self, offset: TextSize) -> At {
+        let (line, column) = self.lines.position(self.text, offset);
+        At { line, column }
+    }
+
+    /// `node` as a finding, if its docs may lack a safety section.
+    fn undocumented(&self, node: &SyntaxNode, attrs: &Attrs, public: bool) -> Option<Undocumented> {
+        let docs = safety_doc::docs(&metas(node))?;
+        Some(Undocumented { at: self.at(head_start(node)), attrs: attrs.clone(), public, docs })
+    }
+
+    /// A function, if it is unsafe to call: so is a safe one with `#[target_feature]`, to clippy.
+    fn function(&self, f: &ast::Fn, attrs: &Attrs) -> Option<Undocumented> {
+        let features =
+            || metas(f.syntax()).iter().any(|m| matches!(m, Meta::Attr(None, m) if squeeze(m.syntax()).starts_with("target_feature(")));
+        (f.unsafe_token().is_some() || features()).then(|| self.undocumented(f.syntax(), attrs, vis(f) == Vis::Public))?
+    }
+
+    /// The methods of a trait or an `impl`, and the blocks in them.
+    fn methods(&self, list: Option<ast::AssocItemList>, out: &mut Vec<Item>) -> Vec<Undocumented> {
+        let mut methods = Vec::new();
+        let list = list.filter(|_| self.bodies);
+        for item in list.into_iter().flat_map(|l| l.assoc_items()) {
+            let Some(attrs) = attrs_of(metas(item.syntax())) else { continue };
+            if let ast::AssocItem::Fn(f) = &item {
+                methods.extend(self.function(f, &attrs));
+            }
+            self.block(item.syntax(), &attrs, out);
+        }
+        methods
+    }
+
+    /// The blocks with items under `node`, an item with the attributes `attrs`.
+    fn block(&self, node: &SyntaxNode, attrs: &Attrs, out: &mut Vec<Item>) {
+        if !self.bodies {
+            return;
+        }
+        let mut items = Vec::new();
+        self.nested(node, &mut items);
+        if !items.is_empty() {
+            out.push(Item::Block { attrs: attrs.clone(), items });
+        }
+    }
+
+    fn nested(&self, node: &SyntaxNode, out: &mut Vec<Item>) {
+        for child in node.children() {
+            if let Some(list) = ast::StmtList::cast(child.clone()) {
+                let mut items = Vec::new();
+                for statement in list.statements() {
+                    if let ast::Stmt::Item(item) = statement {
+                        self.item(&item, &mut items);
+                    }
+                }
+                self.nested(&child, &mut items);
+                if !items.is_empty() {
+                    out.push(Item::Block { attrs: Attrs::default(), items });
+                }
+            } else if !ast::Item::can_cast(child.kind()) {
+                self.nested(&child, out);
+            }
+        }
+    }
+
+    fn item(&self, item: &ast::Item, out: &mut Vec<Item>) {
+        let node = item.syntax();
+        let Some(attrs) = attrs_of(metas(node)) else { return };
+        match item {
+            ast::Item::Module(m) => {
+                let items = m.item_list().map(|list| {
+                    let mut items = Vec::new();
+                    list.items().for_each(|i| self.item(&i, &mut items));
+                    items
+                });
+                let paths = metas(node).into_iter().filter_map(path_attr).collect();
+                // A plain comment above it is the node's and not the item's.
+                let comment = |k| matches!(k, SyntaxKind::COMMENT | SyntaxKind::WHITESPACE);
+                let first = node.children_with_tokens().find(|c| !comment(c.kind()));
+                let start = self.at(first.map_or(node.text_range().start(), |c| c.text_range().start()));
+                out.push(Item::Mod(Mod { name: name(m), vis: vis(m), attrs, start, paths, items }));
+            }
+            ast::Item::Use(u) => {
+                if let Some(tree) = u.use_tree() {
+                    uses(&tree, &[], vis(u), out);
+                }
+            }
+            ast::Item::Fn(f) => {
+                out.push(Item::Fn { name: name(f), vis: vis(f), undocumented: self.function(f, &attrs) });
+                self.block(node, &attrs, out);
+            }
+            ast::Item::Trait(t) => {
+                let undocumented = t.unsafe_token().and_then(|_| self.undocumented(node, &attrs, vis(t) == Vis::Public));
+                let mut blocks = Vec::new();
+                let methods = self.methods(t.assoc_item_list(), &mut blocks);
+                out.push(Item::Trait { name: name(t), vis: vis(t), attrs: attrs.clone(), undocumented, methods });
+                if !blocks.is_empty() {
+                    out.push(Item::Block { attrs, items: blocks });
+                }
+            }
+            ast::Item::Impl(i) => {
+                let mut blocks = Vec::new();
+                let methods = self.methods(i.assoc_item_list(), &mut blocks);
+                // The trait documents an impl's methods.
+                if i.trait_().is_none() && !methods.is_empty() {
+                    out.push(Item::Impl { of: type_path(i.self_ty()), attrs: attrs.clone(), methods });
+                }
+                if !blocks.is_empty() {
+                    out.push(Item::Block { attrs, items: blocks });
+                }
+            }
+            ast::Item::Struct(s) => {
+                out.push(Item::Type { name: name(s), vis: vis(s), alias: Vec::new() });
+                out.extend(constructor(s));
+            }
+            ast::Item::ExternCrate(c) => {
+                let Some(of) = c.name_ref().map(|n| bare(n.text())) else { return };
+                let name = c.rename().map_or_else(|| of.clone(), |r| name(&r));
+                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name) }));
+            }
+            ast::Item::ExternBlock(b) => {
+                for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
+                    if attrs_of(metas(item.syntax())).is_none() {
+                        continue;
+                    }
+                    match &item {
+                        ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f) }),
+                        ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s) }),
+                        ast::ExternItem::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), alias: Vec::new() }),
+                        ast::ExternItem::MacroCall(_) => {}
+                    }
+                }
+            }
+            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), vis: vis(e), alias: Vec::new() }),
+            ast::Item::Union(u) => out.push(Item::Type { name: name(u), vis: vis(u), alias: Vec::new() }),
+            ast::Item::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), alias: type_path(t.ty()) }),
+            ast::Item::Const(c) => {
+                out.push(Item::Value { name: name(c), vis: vis(c) });
+                self.block(node, &attrs, out);
+            }
+            ast::Item::Static(s) => {
+                out.push(Item::Value { name: name(s), vis: vis(s) });
+                self.block(node, &attrs, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The file a `path = ".."` names, and when.
+fn path_attr(meta: Meta) -> Option<(Option<String>, String)> {
+    let Meta::Attr(when, ast::Meta::KeyValueMeta(kv)) = meta else { return None };
+    let is_path = kv.path().is_some_and(|p| squeeze(p.syntax()) == "path");
+    let ast::Expr::Literal(lit) = kv.expr().filter(|_| is_path)? else { return None };
+    let ast::LiteralKind::String(s) = lit.kind() else { return None };
+    Some((when, s.value().ok()?.into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_use_is_one_entry_per_name() {
+        let items = outline("pub use a::{self, b as c, d::{e, f::*}};\nuse ::g;\n").items;
+        let got: Vec<_> = items
+            .iter()
+            .filter_map(|i| if let Item::Use(u) = i { Some((u.vis == Vis::Public, u.path.join("::"), u.name.as_deref())) } else { None })
+            .collect();
+        let want = [
+            (true, "a", Some("a")),
+            (true, "a::b", Some("c")),
+            (true, "a::d::e", Some("e")),
+            (true, "a::d::f", None),
+            (false, "::g", Some("g")),
+        ];
+        assert_eq!(got, want.map(|(p, path, n)| (p, path.to_string(), n)));
+    }
+
+    #[test]
+    fn a_module_keeps_its_paths_and_starts_at_its_attributes() {
+        let text = "fn f() {}\n/// docs\n#[cfg_attr(windows, path = \"win.rs\")]\n#[path = \"a b.rs\"]\npub mod m;\n";
+        let items = outline(text).items;
+        let Some(Item::Mod(m)) = items.last() else { panic!("{items:?}") };
+        assert_eq!(m.start, At { line: 2, column: 1 });
+        assert_eq!(m.paths, [(Some("windows".to_string()), "win.rs".to_string()), (None, "a b.rs".to_string())]);
+        assert!(m.vis == Vis::Public && m.items.is_none());
+    }
+
+    #[test]
+    fn an_item_whose_cfg_is_off_in_every_clippy_run_is_gone() {
+        assert_eq!(outline("#[cfg(docsrs)]\nmod a;\n#[cfg(any())]\nfn f() {}\n").items, []);
+        assert_eq!(outline("#![cfg(miri)]\nfn f() {}\n"), Outline::default());
+    }
+
+    #[test]
+    fn the_scans_skip_what_neither_lint_looks_at() {
+        assert!(may_need_safety_docs("pub unsafe fn f() {}"));
+        assert!(may_need_safety_docs("unsafe\ntrait T {}"));
+        assert!(!may_need_safety_docs("fn f() { unsafe { g() } }\nunsafe impl Send for A {}\n#[unsafe(no_mangle)]"));
+        assert!(may_have_path("#[path = \"a.rs\"]"));
+        assert!(may_have_path("#[cfg_attr(unix, path=\"a.rs\")]"));
+        assert!(!may_have_path("let path = 1;"));
+    }
+}

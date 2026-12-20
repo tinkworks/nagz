@@ -177,8 +177,14 @@ def write(out, name, title, corpus, lints):
     return doc
 
 
+def beside_a_fixture(f):
+    """Whether `f` is in a directory, at any depth, that holds the files of a fixture."""
+    return any((REPO / p).with_name(p.name + ".rs.txt").is_file() for p in f.relative_to(REPO).parents if p.name)
+
+
 def fixtures(args):
-    files = sorted((REPO / "fixtures").rglob("*.rs.txt"))
+    # `x/` beside the fixture `x.rs.txt` holds the files that it loads: copied beside it, and no fixtures of their own.
+    files = sorted(f for f in (REPO / "fixtures").rglob("*.rs.txt") if not beside_a_fixture(f))
     marks = {}
     for f in files:
         for i, l in enumerate(f.read_text().splitlines(), 1):
@@ -192,6 +198,11 @@ def fixtures(args):
         names = [f.name.removesuffix(".rs.txt").replace("-", "_") for f in files]
         for f, n in zip(files, names):
             shutil.copy(f, d / "src" / f"{n}.rs")
+            loaded = f.with_name(f.name.removesuffix(".rs.txt"))
+            for x in sorted(p for p in loaded.rglob("*") if p.is_file()):
+                to = d / "src" / n / x.relative_to(loaded)
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(x, to.with_name(to.name.removesuffix(".txt") if to.name.endswith(".rs.txt") else to.name))
         (d / "src/lib.rs").write_text("".join(f"pub mod {n};\n" for n in names))
         levels = "".join(f'{l.split("::")[1]} = "warn"\n' for l in lints if l.startswith("clippy::"))
         rustc = "".join(f'{l} = "warn"\n' for l in lints if not l.startswith("clippy::"))
