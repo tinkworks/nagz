@@ -5,6 +5,7 @@
 
 mod disallowed;
 mod exit;
+mod facts;
 mod paths;
 mod unused_async;
 mod unused_self;
@@ -152,6 +153,42 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
 mod tests {
     use super::super::tests::places;
     use crate::Lint;
+
+    /// Each input has one thing `n` times. With four times as many, the steps grow by about four: by sixteen if each
+    /// looks at all the others.
+    #[test]
+    fn the_steps_grow_with_the_size() {
+        use crate::{Config, lint_source, work::steps};
+        type Input = fn(usize) -> String;
+        let inputs: [(&str, Input); 7] = [
+            ("methods that don't use self", |n| format!("struct S;\nimpl S {{\n{}}}\n", "fn m(&self) {}\n".repeat(n))),
+            ("async functions", |n| "async fn f() {}\n".repeat(n)),
+            ("async functions that are named", |n| format!("{}fn main() {{ f(); }}\n", "async fn f() {}\n".repeat(n))),
+            ("exported methods that don't use self", |n| {
+                format!("mod m {{ pub struct S; {}impl S {{\n{}}} }}\n", "pub use a::S;\n".repeat(n), "pub fn m(&self) {}\n".repeat(n))
+            }),
+            ("async methods with parameters", |n| {
+                format!("enum E {{}}\nstruct S;\nimpl S {{\n{}}}\n", "async fn m(e: E) -> u8 { 1 }\n".repeat(n))
+            }),
+            ("calls of a path", |n| format!("use std::process::exit;\nfn f() {{ {} }}\n", "exit(1); std::env::var_os(\"A\"); ".repeat(n))),
+            ("method calls", |n| format!("fn f(v: Option<u8>) {{ {} }}\n", "v.take(); ".repeat(n))),
+        ];
+        let mut config = Config::default();
+        config.disallowed_methods = vec![crate::config::DisallowedPath {
+            path: "std::option::Option::take".into(),
+            reason: None,
+            replacement: None,
+            allow_invalid: false,
+        }];
+        for (name, input) in inputs {
+            let [small, large] = [100, 400].map(|n| {
+                let text = input(n);
+                steps(|| drop(lint_source(&text, &config)))
+            });
+            assert!(small > 0, "{name}: nothing is counted");
+            assert!(large < small * 6, "{name}: {small} steps, then {large}");
+        }
+    }
 
     #[test]
     fn a_module_with_no_findings_has_none() {

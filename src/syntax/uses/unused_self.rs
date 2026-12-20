@@ -56,11 +56,8 @@ fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
     if ty.path().is_some_and(|p| p.qualifier().is_some()) {
         return true;
     }
-    let Some(file) = function.syntax().ancestors().last() else { return true };
-    let declared: Vec<SyntaxNode> = crate::work::counted(file.descendants())
-        .filter(|n| matches!(n.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION | SyntaxKind::TYPE_ALIAS))
-        .filter(|n| ast::AnyHasName::cast(n.clone()).and_then(|d| d.name()).is_some_and(|d| bare(d.text()) == name))
-        .collect();
+    let facts = super::facts::of(function.syntax());
+    let declared: &[SyntaxNode] = facts.declared.get(&name).map_or(&[], Vec::as_slice);
     // An alias is the type that it names, which isn't read here.
     if declared.is_empty() || declared.iter().any(|n| n.kind() == SyntaxKind::TYPE_ALIAS) {
         return true;
@@ -68,24 +65,9 @@ fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
     // A type in a private module is out of reach unless something re-exports it: a `pub use` of its name, or a glob of a
     // module that it is in, or a module of another file.
     let reexported = |ty: &SyntaxNode| {
-        let modules: Vec<String> =
-            ty.ancestors().filter_map(ast::Module::cast).filter_map(|m| m.name()).map(|n| bare(n.text()).to_string()).collect();
-        crate::work::counted(file.descendants()).any(|n| match n.kind() {
-            SyntaxKind::USE => ast::Use::cast(n).is_some_and(|u| {
-                let words: Vec<SyntaxToken> = u
-                    .syntax()
-                    .descendants_with_tokens()
-                    .filter_map(NodeOrToken::into_token)
-                    .filter(|t| matches!(t.kind(), SyntaxKind::IDENT | SyntaxKind::STAR))
-                    .collect();
-                is_pub(u.visibility())
-                    && words.iter().any(|t| {
-                        t.text() == name || (t.kind() == SyntaxKind::STAR && words.iter().any(|w| modules.iter().any(|m| m == w.text())))
-                    })
-            }),
-            SyntaxKind::MODULE => ast::Module::cast(n).is_some_and(|m| m.item_list().is_none()),
-            _ => false,
-        })
+        facts.any_out_of_line
+            || facts.pub_use_words.contains(&name)
+            || ty.ancestors().filter_map(ast::Module::cast).filter_map(|m| m.name()).any(|m| facts.glob_use_words.contains(bare(m.text())))
     };
     declared.iter().any(|n| {
         let public = ast::AnyHasVisibility::cast(n.clone()).is_some_and(|d| is_pub(d.visibility()));

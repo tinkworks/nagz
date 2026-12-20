@@ -220,11 +220,10 @@ fn binding_type(name: &str, node: &SyntaxNode, outside: Option<&Place<'_>>, conf
     if outside.is_some() {
         functions.extend(node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last());
     }
-    let mut named = functions
-        .iter()
-        .flat_map(|f| crate::work::counted(f.descendants()))
-        .filter_map(ast::IdentPat::cast)
-        .filter(|p| p.name().is_some_and(|n| bare(n.text()) == name));
+    let mut named = functions.iter().flat_map(|f| {
+        let facts = super::facts::of(f);
+        crate::work::counted(facts.bindings.get(&(f.text_range().start(), name.to_string())).cloned().unwrap_or_default().into_iter())
+    });
     let (pat, rest) = (named.next()?, named.next());
     if rest.is_some() {
         return None;

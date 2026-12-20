@@ -64,21 +64,14 @@ fn tail_is_returned(body: &ast::BlockExpr) -> bool {
 /// leaves such a function alone, as the future can never be polled.
 fn has_uninhabited_param(function: &ast::Fn) -> bool {
     let Some(params) = function.param_list() else { return false };
-    let file = function.syntax().ancestors().last();
-    let empty_enums: Vec<String> = file
-        .iter()
-        .flat_map(|f| crate::work::counted(f.descendants()))
-        .filter_map(ast::Enum::cast)
-        .filter(|e| e.variant_list().is_none_or(|l| l.variants().next().is_none()))
-        .filter_map(|e| e.name().map(|n| bare(n.text()).to_string()))
-        .collect();
+    let empty_enums = &super::facts::of(function.syntax()).empty_enums;
     params.params().filter_map(|p| p.ty()).any(|ty| {
         let text = ty.syntax().text().to_string();
         let text = text.trim_start_matches(['&', ' ']).trim_start_matches("mut ").trim();
         text == "!"
             || text.rsplit("::").next().is_some_and(|last| {
                 let last = last.split('<').next().unwrap_or_default().trim();
-                last == "Infallible" || empty_enums.iter().any(|e| e == last)
+                last == "Infallible" || empty_enums.contains(last)
             })
     })
 }
@@ -94,24 +87,18 @@ fn is_local_and_unnamed_as_a_value(function: &ast::Fn) -> bool {
         // A function in a block can be named in that block only.
         SyntaxKind::STMT_LIST => {}
         SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST => {
-            if function.visibility().is_some() || has_out_of_line_module(&scope) {
+            if function.visibility().is_some() || super::facts::of(node).out_of_line_scopes.contains(&scope.text_range()) {
                 return false;
             }
         }
         _ => return false,
     }
-    let Some(file) = node.ancestors().last() else { return false };
-    !crate::work::counted(file.descendants_with_tokens()).any(|e| e.into_token().is_some_and(|t| is_value_use(&t, &name)))
-}
-
-/// Does `scope`, a module's items, have a module of a file of its own, or a macro that may make one?
-fn has_out_of_line_module(scope: &SyntaxNode) -> bool {
-    crate::work::counted(scope.descendants()).any(|n| ast::Module::cast(n).is_some_and(|m| m.item_list().is_none()))
+    !super::facts::of(node).value_names.contains(&name)
 }
 
 /// Is `token` a name `name` that something may use as a value: any mention but a call of the path, and the function's own
 /// name and what is called by that name as a method?
-fn is_value_use(token: &SyntaxToken, name: &str) -> bool {
+pub(super) fn is_value_use(token: &SyntaxToken, name: &str) -> bool {
     if token.kind() != SyntaxKind::IDENT || bare(token.text()) != name {
         return false;
     }
