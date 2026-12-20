@@ -1,0 +1,24 @@
+{
+ "commit": "785c7119fcb1c3be6d3af241462400889a1dad10",
+ "hosts": {
+  "aarch64-apple-darwin": {
+   "force-warn": {},
+   "levels": {},
+   "lints": [
+    "clippy::byte_char_slices",
+    "clippy::dbg_macro",
+    "clippy::duplicate_mod",
+    "clippy::missing_safety_doc",
+    "clippy::needless_bool",
+    "clippy::needless_range_loop",
+    "clippy::needless_return",
+    "clippy::redundant_field_names",
+    "clippy::todo",
+    "clippy::too_many_arguments",
+    "clippy::type_complexity",
+    "clippy::unwrap_used",
+    "unsafe_code"
+   ]
+  }
+ }
+}

@@ -1,0 +1,3 @@
+785c7119fcb1c3be6d3af241462400889a1dad10 tinkworks/erk main on 2026-12-20
+.: --locked --all-targets --profile ci
+.: --locked --all-targets --all-features --profile ci
