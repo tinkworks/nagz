@@ -295,75 +295,90 @@ pub mod one_for_each_build {
     pub use functions::*;
 }
 
-// Two globs may give the name, as far as nagz can tell: from neither, as clippy has it in this order.
-pub mod under_many_names {
-    mod safe {
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "android",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly",
-            target_os = "solaris",
-            target_os = "illumos",
-            target_os = "haiku",
-            target_os = "aix",
-            target_os = "hurd"
-        ))]
-        pub fn init() {}
-    }
-    mod functions {
-        pub unsafe fn init() {}
-    }
-    pub use safe::*;
-    pub use functions::*;
-}
-pub mod elsewhere_in_one_build {
-    mod foreign {
-        #[cfg(not(windows))]
-        pub use std::mem::swap as init;
-        #[cfg(windows)]
-        pub fn init() {}
-    }
-    mod functions {
-        #[cfg(not(windows))]
-        pub unsafe fn init() {}
-    }
-    pub use foreign::*;
-    pub use functions::*;
-}
-pub mod behind_a_name_that_is_off {
-    mod safe {
-        pub fn init() {}
-    }
-    mod own {
-        #[cfg(windows)]
-        pub fn init() {}
-        #[cfg(not(windows))]
-        pub use super::safe::*;
-    }
-    mod functions {
-        #[cfg(not(windows))]
-        pub unsafe fn init() {}
-    }
-    pub use functions::*;
-    pub use own::*;
-}
-pub mod through_another_glob {
-    mod outer {
-        mod foreign {
-            pub use std::mem::swap as init;
+// An import that leads back to the globs that bring it in has no answer of its own, and is no rival of what they give.
+pub mod import_under_way {
+    pub mod type_with_a_method {
+        mod types {
+            pub use super::Error;
         }
-        pub use foreign::*;
+        mod error {
+            pub enum Error {
+                A,
+            }
+            impl Error {
+                pub unsafe fn method() {} //~ clippy::missing_safety_doc
+            }
+        }
+        pub use error::*;
+        pub use types::*;
     }
-    mod functions {
-        pub unsafe fn init() {}
+    pub mod type_with_a_method_and_the_globs_the_other_way {
+        mod types {
+            pub use super::Error;
+        }
+        mod error {
+            pub enum Error {
+                A,
+            }
+            impl Error {
+                pub unsafe fn method() {} //~ clippy::missing_safety_doc
+            }
+        }
+        pub use types::*;
+        pub use error::*;
     }
-    pub use functions::*;
-    pub use outer::*;
+    pub mod function_through_a_path_up_and_down {
+        mod functions {
+            pub unsafe fn f() {} //~ clippy::missing_safety_doc
+        }
+        mod reexports {
+            pub use super::super::function_through_a_path_up_and_down::f;
+        }
+        pub use functions::*;
+        pub use reexports::*;
+    }
+    pub mod function_through_super_and_the_globs_the_other_way {
+        mod functions {
+            pub unsafe fn f() {} //~ clippy::missing_safety_doc
+        }
+        mod reexports {
+            pub use super::f;
+        }
+        pub use reexports::*;
+        pub use functions::*;
+    }
+    // Two items of one name from two globs are ambiguous, and rustc exports the one of the glob that is first.
+    pub mod two_functions {
+        mod functions {
+            pub unsafe fn f() {} //~ clippy::missing_safety_doc
+        }
+        mod others {
+            pub unsafe fn f() {}
+        }
+        pub use functions::*;
+        pub use others::*;
+    }
+    pub mod two_functions_the_other_way {
+        mod functions {
+            pub unsafe fn f() {}
+        }
+        mod others {
+            pub unsafe fn f() {} //~ clippy::missing_safety_doc
+        }
+        pub use others::*;
+        pub use functions::*;
+    }
+}
+
+// A glob of a module that an import under a `cfg` names by another name.
+pub mod alias_under_a_cfg {
+    mod imp {
+        pub unsafe fn run() {} //~ clippy::missing_safety_doc
+    }
+    #[cfg(unix)]
+    use imp as run;
+    #[cfg(unix)]
+    pub use run::*;
 }
 
 // Each `_` is a name of its own.

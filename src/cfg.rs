@@ -1,6 +1,7 @@
 //! `cfg` predicates, as [`crate::modtree::attr_text`] writes them (no spaces): what a clippy run settles whatever
 //! the target, and whether several can hold in one build.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 /// Predicates with more names than this are too many to try: 2^12 cases.
@@ -157,14 +158,21 @@ fn possible(atoms: &[&str], on: impl Fn(usize) -> bool) -> bool {
     families.len() < 2 && !families.iter().any(|f| family_off(f))
 }
 
-/// Can one build of clippy's have every predicate in `texts`? `None` when there are too many names to try: which answer
-/// is then the safe one, the caller knows.
-pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<bool> {
+/// Takes `cases` from what is left to spend: no when there is too little.
+pub(crate) fn spend(fuel: &Cell<usize>, cases: usize) -> bool {
+    let left = fuel.get().checked_sub(cases);
+    fuel.set(left.unwrap_or(fuel.get()));
+    left.is_some()
+}
+
+/// Can one build of clippy's have every predicate in `texts`? `None` when there are too many names to try, or `fuel`
+/// (one for each case tried) has too little left: which answer is then the safe one, the caller knows.
+pub(crate) fn together_within<'a>(texts: impl IntoIterator<Item = &'a str>, fuel: &Cell<usize>) -> Option<bool> {
     let all = Cfg::All(texts.into_iter().map(parse).collect());
     let mut names = BTreeSet::new();
     atoms(&all, &mut names);
     let names: Vec<&str> = names.into_iter().collect();
-    if names.len() > MAX_ATOMS {
+    if names.len() > MAX_ATOMS || !spend(fuel, 1 << names.len()) {
         return None;
     }
     Some((0u32..1 << names.len()).any(|case| {
@@ -172,6 +180,31 @@ pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<b
         let value = |atom: &str| settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
         possible(&names, on) && eval(&all, &value) == Some(true)
     }))
+}
+
+/// [`together_within`], with as much as it takes.
+pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<bool> {
+    together_within(texts, &Cell::new(usize::MAX))
+}
+
+/// Whether every build of clippy's that has all the predicates in `premise` has all of `conclusion`. Only a proof says
+/// yes: too many names to try, too little `fuel`, or one build that has the one and lacks the other, say no. A name that
+/// isn't known is one that a build may or may not have, so it implies only itself.
+pub(crate) fn implies(premise: &[&str], conclusion: &[&str], fuel: &Cell<usize>) -> bool {
+    let (premise, conclusion) =
+        (Cfg::All(premise.iter().copied().map(parse).collect()), Cfg::All(conclusion.iter().copied().map(parse).collect()));
+    let mut names = BTreeSet::new();
+    atoms(&premise, &mut names);
+    atoms(&conclusion, &mut names);
+    let names: Vec<&str> = names.into_iter().collect();
+    if names.len() > MAX_ATOMS || !spend(fuel, 1 << names.len()) {
+        return false;
+    }
+    (0u32..1 << names.len()).all(|case| {
+        let on = |i: usize| case >> i & 1 == 1;
+        let value = |atom: &str| settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
+        !possible(&names, on) || eval(&premise, &value) != Some(true) || eval(&conclusion, &value) == Some(true)
+    })
 }
 
 #[cfg(test)]
@@ -213,5 +246,43 @@ mod tests {
         assert!(!together(&["unix", "target_os=\"wasi\""]));
         assert!(together(&["not(unix)", "target_os=\"wasi\""]));
         assert!(together(&["unix", "target_os=\"horizon\""]));
+    }
+
+    #[test]
+    fn a_predicate_implies_what_every_build_that_has_it_has() {
+        let fuel = Cell::new(usize::MAX);
+        let implies = |one: &[&str], other: &[&str]| super::implies(one, other, &fuel);
+        assert!(implies(&["unix"], &["unix"]));
+        assert!(implies(&["unix"], &[]));
+        assert!(implies(&["target_os=\"linux\""], &["unix"]));
+        assert!(implies(&["target_os=\"linux\""], &["not(target_os=\"macos\")", "not(windows)"]));
+        assert!(implies(&["feature=\"a\""], &["any(feature=\"a\",feature=\"b\")"]));
+        assert!(implies(&["all(feature=\"a\",unix)", "test"], &["feature=\"a\"", "any(test,windows)"]));
+        // Names that no build is known to have with another one, or not to: only the same name is implied.
+        assert!(implies(&["linux_kernel"], &["linux_kernel"]));
+        assert!(!implies(&["linux_kernel"], &["freebsdlike"]));
+        assert!(!implies(&["not(linux_kernel)"], &["freebsdlike"]));
+        assert!(!implies(&["feature=\"a\""], &["feature=\"b\""]));
+        // Nor are targets that this code doesn't know to be apart.
+        assert!(!implies(&["target_vendor=\"apple\""], &["not(windows)"]));
+        assert!(!implies(&["unix"], &["not(target_env=\"msvc\")"]));
+        assert!(!implies(&["target_os=\"macos\""], &["not(target_family=\"wasm\")"]));
+        assert!(!implies(&["target_arch=\"x86_64\""], &["target_feature=\"avx2\""]));
+        assert!(!implies(&["windows"], &["target_vendor=\"apple\""]));
+    }
+
+    #[test]
+    fn nothing_is_implied_when_there_is_too_much_to_try() {
+        let any = |n: usize| format!("any({})", (0..n).map(|i| format!("feature=\"{i}\"")).collect::<Vec<_>>().join(","));
+        let (some, more) = (any(12), any(13));
+        let fuel = Cell::new(usize::MAX);
+        assert!(super::implies(&[some.as_str()], &[some.as_str()], &fuel));
+        assert!(!super::implies(&[more.as_str()], &[more.as_str()], &fuel));
+        // Nor with too little to spend.
+        let little = Cell::new(100);
+        assert!(!super::implies(&["feature=\"a\""], &["feature=\"a\""], &Cell::new(1)));
+        assert!(super::implies(&["feature=\"a\""], &["feature=\"a\""], &little));
+        assert_eq!(little.get(), 98);
+        assert_eq!(together_within(["feature=\"a\""], &Cell::new(1)), None);
     }
 }
