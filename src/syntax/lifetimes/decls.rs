@@ -5,18 +5,32 @@ use super::refs::Scope;
 use ra_ap_syntax::ast::{self, AstNode, HasGenericArgs, HasName};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// What a file declares and imports, by name.
+/// The inline modules from the file's root down to where a node is: `mod a { mod b { .. } }` is `["a", "b"]`.
+type Module = Vec<String>;
+
+/// A `use`, by the name it brings in.
+struct Import {
+    /// Where the `use` is.
+    module: Module,
+    /// Its path, before any `as`.
+    path: Vec<String>,
+}
+
+/// What a file declares and imports, by name, and where.
 #[derive(Default)]
 pub(super) struct Decls {
-    /// A struct, enum, union, alias or trait of this name, and whether it has lifetime parameters.
-    items: HashMap<String, Vec<bool>>,
-    /// A `use` of this name: the first segment of its path and the last, before any `as`.
-    imports: HashMap<String, Vec<(String, String)>>,
-    /// The modules this file has.
-    modules: Vec<String>,
+    /// A struct, enum, union, alias or trait, by name, with its module and whether it has lifetime parameters.
+    items: HashMap<String, Vec<(Module, bool)>>,
+    imports: HashMap<String, Vec<Import>>,
+    /// The modules that this file has inline.
+    modules: HashSet<Module>,
+    /// The names that something in a body, an item or a `use`, may bring in: they say nothing of the same name elsewhere.
+    locals: HashSet<String>,
+    /// The modules with a `use` of everything in a path outside std, which may bring in anything.
+    globs: HashSet<Module>,
     /// The `macro_rules!` of this file, and the lifetimes that what they write has.
     macros: HashMap<String, Vec<String>>,
 }
@@ -42,18 +56,43 @@ pub(super) fn of(node: &SyntaxNode) -> Rc<Decls> {
     })
 }
 
+/// The inline modules around `node`, and whether a block is.
+pub(super) fn module_of(node: &SyntaxNode) -> Module {
+    let mut path: Module = node
+        .ancestors()
+        .filter(|a| a.kind() == SyntaxKind::MODULE)
+        .filter_map(|m| m.children().find_map(ast::Name::cast).map(|n| n.text().to_string()))
+        .collect();
+    path.reverse();
+    path
+}
+
+fn in_block(node: &SyntaxNode) -> bool {
+    node.ancestors().skip(1).any(|a| a.kind() == SyntaxKind::STMT_LIST)
+}
+
 impl Decls {
     fn scan(root: &SyntaxNode) -> Decls {
         let mut out = Decls::default();
+        out.modules.insert(Vec::new());
         for node in root.descendants() {
             match node.kind() {
                 SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION | SyntaxKind::TYPE_ALIAS | SyntaxKind::TRAIT => {
                     let Some(name) = node.children().find_map(ast::Name::cast) else { continue };
+                    let name = name.text().to_string();
+                    // An associated type of a trait or an impl isn't a name of the module.
+                    if node.parent().is_some_and(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST) {
+                        continue;
+                    }
+                    if in_block(&node) {
+                        out.locals.insert(name);
+                        continue;
+                    }
                     let lifetimes = node
                         .children()
                         .find_map(ast::GenericParamList::cast)
                         .is_some_and(|l| l.lifetime_params().next().is_some());
-                    out.items.entry(name.text().to_string()).or_default().push(lifetimes);
+                    out.items.entry(name).or_default().push((module_of(&node), lifetimes));
                 }
                 SyntaxKind::MACRO_RULES => {
                     let Some(name) = node.children().find_map(ast::Name::cast) else { continue };
@@ -67,7 +106,9 @@ impl Decls {
                     }
                 }
                 SyntaxKind::MODULE => {
-                    out.modules.extend(node.children().find_map(ast::Name::cast).map(|n| n.text().to_string()));
+                    if node.children().any(|c| c.kind() == SyntaxKind::ITEM_LIST) {
+                        out.modules.insert(module_of(&node));
+                    }
                 }
                 SyntaxKind::USE_TREE => {
                     if let Some(tree) = ast::UseTree::cast(node) {
@@ -81,7 +122,8 @@ impl Decls {
     }
 
     fn import(&mut self, tree: &ast::UseTree) {
-        if tree.use_tree_list().is_some() || tree.star_token().is_some() {
+        let block = in_block(tree.syntax());
+        if tree.use_tree_list().is_some() {
             return;
         }
         let mut chain: Vec<ast::UseTree> = tree.syntax().ancestors().filter_map(ast::UseTree::cast).collect();
@@ -97,17 +139,28 @@ impl Decls {
             segments.reverse();
             names.extend(segments);
         }
+        let module = module_of(tree.syntax());
+        if tree.star_token().is_some() {
+            if !block && !matches!(names.first().map(String::as_str), Some("std" | "core" | "alloc")) {
+                self.globs.insert(module);
+            }
+            return;
+        }
         // `use a::b::{self}` names `b`.
         if names.last().is_some_and(|n| n == "self") {
             names.pop();
         }
-        let (Some(first), Some(last)) = (names.first(), names.last()) else { return };
+        let Some(last) = names.last() else { return };
         let imported = match tree.rename() {
             Some(rename) => rename.name().map(|n| n.text().to_string()),
             None => Some(last.clone()),
         };
         if let Some(imported) = imported {
-            self.imports.entry(imported).or_default().push((first.clone(), last.clone()));
+            if block {
+                self.locals.insert(imported);
+            } else {
+                self.imports.entry(imported).or_default().push(Import { module, path: names });
+            }
         }
     }
 
@@ -116,28 +169,82 @@ impl Decls {
         self.macros.get(name).map(Vec::as_slice)
     }
 
-    /// A type or a trait of this file, by name.
-    fn declared(&self, name: &str) -> Option<bool> {
-        let found = self.items.get(name)?;
-        let first = *found.first()?;
-        found.iter().all(|&l| l == first).then_some(first)
+    /// The items called `name` in `module`: whether they have lifetimes, if they agree.
+    fn declared(&self, name: &str, module: &Module) -> Option<bool> {
+        let mut here = self.items.get(name)?.iter().filter(|(m, _)| m == module).map(|(_, l)| *l);
+        let first = here.next()?;
+        here.all(|l| l == first).then_some(first)
     }
 
-    /// The first segment of a path of a `use` names something of this file.
-    fn is_local(&self, root: &str) -> bool {
-        matches!(root, "crate" | "self" | "super") || self.modules.iter().any(|m| m == root)
+    /// Does `module` have an item or a `use` of this name?
+    fn has(&self, name: &str, module: &Module) -> bool {
+        self.items.get(name).is_some_and(|v| v.iter().any(|(m, _)| m == module))
+            || self.imports.get(name).is_some_and(|v| v.iter().any(|i| i.module == *module))
     }
 
-    /// What the name says: it is a type or a trait of the file, or it is std's.
-    fn by_name(&self, name: &str) -> Option<bool> {
-        let Some(imports) = self.imports.get(name) else {
-            return if self.items.contains_key(name) { self.declared(name) } else { prelude(name).then_some(false) };
-        };
-        // A name that is both declared and imported from elsewhere isn't known.
-        let mut answers = imports.iter().map(|(root, last)| if self.is_local(root) { self.declared(last) } else { std_name(root, last) });
-        let first = answers.next()??;
-        (answers.all(|a| a == Some(first)) && (!self.items.contains_key(name) || imports.iter().all(|(root, _)| self.is_local(root))))
-            .then_some(first)
+    /// The module a path of modules, from `base`, names, if this file has it inline.
+    fn walk(&self, base: &Module, segments: &[String]) -> Option<Module> {
+        let mut at = base.clone();
+        for segment in segments {
+            match segment.as_str() {
+                "self" => {}
+                "super" => {
+                    at.pop()?;
+                }
+                _ => {
+                    at.push(segment.clone());
+                    if !self.modules.contains(&at) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(at)
+    }
+
+    /// What the item that a path names, from `module`, is: its last segment is the name, in a module of this file or in std.
+    fn resolve(&self, segments: &[String], module: &Module) -> Option<bool> {
+        let (name, middle) = segments.split_last()?;
+        let first = middle.first()?;
+        if matches!(first.as_str(), "std" | "core" | "alloc") {
+            return std_name(segments);
+        }
+        match first.as_str() {
+            "crate" => self.declared(name, &self.walk(&Vec::new(), &middle[1..])?),
+            "self" | "super" => self.declared(name, &self.walk(module, middle)?),
+            // Relative to the module in 2018 and from the root in 2015: a name where they differ is no one's.
+            _ => {
+                let here = self.walk(module, middle).and_then(|m| self.declared(name, &m));
+                let from_root = self.walk(&Vec::new(), middle).and_then(|m| self.declared(name, &m));
+                if module.is_empty() || here == from_root { here } else { None }
+            }
+        }
+    }
+
+    /// What the name says, used in `module`: it is a type or a trait of the module, or it is std's.
+    fn by_name(&self, name: &str, module: &Module) -> Option<bool> {
+        if self.locals.contains(name) {
+            return None;
+        }
+        let imports: Vec<&Import> = self.imports.get(name).into_iter().flatten().filter(|i| i.module == *module).collect();
+        let item = self.items.get(name).is_some_and(|v| v.iter().any(|(m, _)| m == module));
+        match (item, imports.is_empty()) {
+            (true, true) => self.declared(name, module),
+            (true, false) => None,
+            (false, false) => {
+                let mut answers = imports.iter().map(|i| self.resolve_import(i));
+                let first = answers.next()??;
+                answers.all(|a| a == Some(first)).then_some(first)
+            }
+            (false, true) => {
+                // A glob may bring in a name that takes the prelude's place.
+                (prelude(name) && (is_primitive(name) || !self.globs.contains(module))).then_some(false)
+            }
+        }
+    }
+
+    fn resolve_import(&self, import: &Import) -> Option<bool> {
+        self.resolve(&import.path, &import.module)
     }
 }
 
@@ -165,22 +272,33 @@ pub(super) fn hides(path: &ast::Path, scope: &Scope) -> Option<bool> {
         return Some(false);
     }
     if segments.len() == 1 {
-        return scope.decls.by_name(first);
+        return scope.decls.by_name(first, &scope.module);
     }
-    if scope.decls.is_local(first) {
-        return scope.decls.declared(last_name);
+    if scope.decls.locals.contains(first) {
+        return None;
     }
+    let names: Vec<String> = segments.iter().map(|(n, _)| n.clone()).collect();
     let from_std = |root: &str| matches!(root, "std" | "core" | "alloc");
-    let imported_from_std = scope.decls.imports.get(first).is_some_and(|i| i.iter().all(|(root, last)| from_std(root) && last == first));
-    if from_std(first) || imported_from_std {
-        return std_name("std", last_name);
+    if from_std(first) {
+        return std_name(&names);
     }
-    None
+    // A module that the file imports from std: `use std::fmt;` and `fmt::Formatter`.
+    let imported = scope.decls.imports.get(first).filter(|i| i.iter().any(|i| i.module == scope.module));
+    if let Some(imports) = imported {
+        let std = |i: &Import| from_std(&i.path[0]) && i.path.last() == Some(first);
+        return imports.iter().filter(|i| i.module == scope.module).all(std).then(|| std_name(&[first.clone(), last_name.clone()])).flatten();
+    }
+    if scope.decls.has(first, &scope.module) {
+        return None;
+    }
+    scope.decls.resolve(&names, &scope.module)
 }
 
-/// What std's `name` is, when its path has `root` first.
-fn std_name(root: &str, name: &str) -> Option<bool> {
-    if !matches!(root, "std" | "core" | "alloc") {
+/// What std's item that `path` names is, by its last segment and the one before it.
+fn std_name(path: &[String]) -> Option<bool> {
+    let name = path.last()?.as_str();
+    // `fmt::Display` is a trait, and `path::Display` has a lifetime.
+    if name == "Display" && path.len() >= 2 && path[path.len() - 2] != "fmt" {
         return None;
     }
     // Types and traits of std with no lifetime parameters.
@@ -196,7 +314,7 @@ fn std_name(root: &str, name: &str) -> Option<bool> {
     ];
     // Types of std that have one.
     const WITH: &[&str] = &[
-        "Formatter", "Ref", "RefMut", "Cow", "Chars", "CharIndices", "Lines", "MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Arguments",
+        "Formatter", "Ref", "RefMut", "Cow", "Chars", "CharIndices", "MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Arguments",
         "Drain",
     ];
     if WITHOUT.contains(&name) || is_primitive(name) {

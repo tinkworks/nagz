@@ -267,6 +267,49 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_looked_up_in_the_module_that_uses_it() {
+        let h = "mod a { pub struct H<'a>(pub &'a u8); pub struct P(pub u8); } ";
+        let case = |text: &str| needless(&format!("{h}{text}"));
+        assert!(case("use a::P; fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(case("use self::a::P; fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(case("use crate::a::P; fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(case("fn f<'x>(x: &'x u8, y: a::P) -> &'x u8 { x }"));
+        assert!(case("fn f<'x>(x: &'x u8, y: crate::a::P) -> &'x u8 { x }"));
+        assert!(!case("use a::H; fn f<'x>(x: &'x u8, y: H) -> &'x u8 { x }"));
+        assert!(!case("fn f<'x>(x: &'x u8, y: a::H) -> &'x u8 { x }"));
+        // A name of another module isn't in scope: it may come from anywhere.
+        assert!(!case("fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(!case("mod b { fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x } }"));
+        assert!(case("mod b { use super::a::P; fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x } }"));
+        // `super` of the file's root is another file.
+        assert!(!needless("use super::P; struct P(u8); fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(!needless("use other::P; struct P(u8); fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(!needless("use a::P as Q; struct P(u8); fn f<'x>(x: &'x u8, y: Q) -> &'x u8 { x }"));
+        // What a function's body, or a glob, may bring in decides nothing about the signature's names.
+        assert!(!needless("struct P(u8); fn g() { struct P<'a>(&'a u8); } fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(!needless("use other::*; fn f<'x>(x: &'x u8, y: Vec<u8>, z: Foo) -> &'x u8 { x }"));
+        assert!(needless("use other::*; fn f<'x>(x: &'x u8, y: u8) -> &'x u8 { x }"));
+        assert!(!needless("use other::*; fn f<'x>(x: &'x u8, y: Vec<u8>) -> &'x u8 { x }"));
+        assert!(needless("use std::*; fn f<'x>(x: &'x u8, y: Vec<u8>) -> &'x u8 { x }"));
+        // Two things of one name in a module, that differ, aren't known.
+        assert!(!needless("struct P; struct P<'a>(&'a u8); fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+        assert!(!needless("mod a { pub struct P<'a>(pub &'a u8); } mod b { pub struct P; } use a::P; fn f<'x>(x: &'x u8, y: P) -> &'x u8 { x }"));
+    }
+
+    #[test]
+    fn std_names_are_known_by_their_module() {
+        assert!(needless("use std::fmt::Display; fn f<'x>(x: &'x u8, y: &dyn Display) {}"));
+        assert!(needless("use std::fmt; fn f<'x>(x: &'x u8, y: &dyn fmt::Display) {}"));
+        assert!(!needless("use std::path::Display; fn f<'x>(x: &'x u8, y: Display) -> &'x u8 { x }"));
+        assert!(!needless("use std::io::Lines; fn f<'x>(x: &'x u8, y: Lines<u8>) -> &'x u8 { x }"));
+        assert!(!needless("use std::str::Chars; fn f<'x>(x: &'x u8, y: Chars) -> &'x u8 { x }"));
+        assert!(needless("use std::str::Chars; fn f<'x>(x: &'x u8, y: Chars<'_>) {}"));
+        assert!(needless("fn f<'x>(x: &'x u8, y: std::collections::HashMap<u8, u8>) -> &'x u8 { x }"));
+        // A name that shadows the prelude's.
+        assert!(!needless("struct Vec<'a>(&'a u8); fn f<'x>(x: &'x u8, y: Vec) -> &'x u8 { x }"));
+    }
+
+    #[test]
     fn items_under_a_macro_attribute_are_left_alone() {
         assert!(!needless("#[async_trait] impl T for S { fn f<'a>(x: &'a u8) -> &'a u8 { x } }"));
         assert!(!needless("#[tracing::instrument] fn f<'a>(x: &'a u8) -> &'a u8 { x }"));

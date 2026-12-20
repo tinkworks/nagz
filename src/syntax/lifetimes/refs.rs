@@ -38,6 +38,8 @@ pub(super) enum Mode {
 pub(super) struct Scope {
     pub(super) generics: Vec<String>,
     pub(super) decls: Rc<decls::Decls>,
+    /// The inline modules around the node.
+    pub(super) module: Vec<String>,
     pub(super) assume_hidden: bool,
 }
 
@@ -52,7 +54,7 @@ impl Scope {
                 ast::GenericParam::LifetimeParam(_) => None,
             })
             .collect();
-        Scope { generics, decls: decls::of(node), assume_hidden }
+        Scope { generics, decls: decls::of(node), module: decls::module_of(node), assume_hidden }
     }
 }
 
