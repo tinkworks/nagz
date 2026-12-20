@@ -295,7 +295,7 @@ nagz missed; the other 10 are code under a `cfg` that is off.
 
 ### Last corpora run
 
-Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 13 ported lints,
+Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 48 ported lints (after #40),
 `python3 -I scripts/scoreboard.py corpus --all --update`. Findings as both / nagz only / clippy only. The time is
 `nagz <checkout>`'s own `total_ms`, release build, no cache, 16 threads, the slowest of three runs.
 
@@ -310,24 +310,26 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 13 
 | nagz | 0 / 0 / 0 | 0 / 0 / 0 | 9 ms |
 | one-unit | 0 / 0 / 0 | 0 / 0 / 0 | 16 ms |
 | pgmem | 0 / 0 / 0 | 21 / 0 / 0 | 65 ms |
-| pgmig | 0 / 0 / 0 | 10 / 0 / 3 | 70 ms |
+| pgmig | 0 / 0 / 0 | 13 / 0 / 0 | 70 ms |
 | release-plan | 0 / 0 / 0 | 1 / 0 / 0 | 13 ms |
 | repo-rules | 0 / 0 / 0 | 0 / 0 / 0 | 7 ms |
 | reseetz | 0 / 0 / 0 | 0 / 0 / 0 | 32 ms |
 | rust-build | 0 / 0 / 0 | 2 / 0 / 0 | 17 ms |
-| simee | 2 / 0 / 0 | 4833 / 174 / 53 | 326 ms |
-| spectra | 0 / 1 / 0 | 784 / 13 / 3 | 402 ms |
+| simee | 2 / 0 / 0 | 4873 / 174 / 13 | 326 ms |
+| spectra | 0 / 0 / 0 | 786 / 12 / 1 | 402 ms |
 | tot | 0 / 0 / 0 | 0 / 0 / 0 | 21 ms |
 
 A row of zeros says little: that repository's main has no site of a ported lint, so it can show a false finding but
 no miss. The differences:
 
-- spectra's finding at its own levels is false: `needless_range_loop` on a loop whose other containers are indexed in
-  an `assert_eq!`, whose arguments that lint doesn't read.
-- The other 186 that only nagz gives are code under a `cfg` that is off on a Mac (`target_os = "linux"`, `windows`),
-  which clippy didn't compile.
-- The 59 that only clippy gives are all `unsafe_code`: `unsafe extern` blocks and `#[unsafe(no_mangle)]`, which nagz
-  didn't look for at the time of this run and does now, and `unsafe` in a macro's definition or arguments, which its documentation says it doesn't see.
+- Nothing at the repositories' own levels differs now: spectra's `needless_range_loop` finding is gone.
+- The 186 that only nagz gives (simee 174, spectra 12) are code under a `cfg` that is off on a Mac (`target_os = "linux"`,
+  `windows`, `not(target_os = "macos")`, a feature that isn't on), which clippy didn't compile.
+- The 14 that only clippy gives (simee 13, spectra 1) are all `unsafe_code` in a macro's definition or arguments
+  (`assert_eq!(unsafe { .. }, 0)`, `vec![unsafe { .. }; n]`, `macro_rules!` bodies), which `Lint::gap` says nagz doesn't see.
+- The record is from 2026-12-20 at nagz e7a331a, the Mac above. The corpora's checkouts were outside the nagz folder:
+  inside it clippy reads nagz's `clippy.toml` (`allow-unwrap-in-tests`) and drops 3,800 of simee's `unwrap_used` sites.
+  The times in the table are from the earlier run and were not measured again.
 
 `nagz <simee at the pin> [--cache FILE]` on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), 1632 files, 4
 threads, three runs each: 0.84 to 0.89 s with no cache, 0.13 to 0.15 s with every file in the cache.
