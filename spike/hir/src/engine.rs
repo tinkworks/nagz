@@ -523,6 +523,9 @@ pub struct Engine {
     threads: usize,
     /// What the last check couldn't lint: see [`Engine::failures`].
     failed: Vec<String>,
+    /// The `include!`s that can't be expanded, by file: kept until the file changes. A file that is new or deleted needs a
+    /// load anyway.
+    includes: HashMap<FileId, Vec<(u32, String)>>,
 }
 
 impl Engine {
@@ -531,13 +534,14 @@ impl Engine {
         db.enable_proc_attr_macros();
         let names: HashMap<_, _> = names.into_iter().collect();
         one_source_root(&mut db, |file| names.contains_key(&file));
-        Engine { db, names, threads: threads.max(1), failed: Vec::new() }
+        Engine { db, names, threads: threads.max(1), failed: Vec::new(), includes: HashMap::new() }
     }
 
     /// New contents for files the workspace already has. A new or deleted file, or a changed `Cargo.toml`, needs a load.
     pub fn change(&mut self, files: impl IntoIterator<Item = (FileId, String)>) {
         let mut change = ra_ap_hir::ChangeWithProcMacros::default();
         for (file, text) in files {
+            self.includes.remove(&file);
             change.change_file(file, Some(text));
         }
         self.db.apply_change(change);
@@ -572,6 +576,7 @@ impl Engine {
                 failed.push(format!("the file of `mod {module};` at {place} is missing, can't be read or isn't UTF-8"));
             }
         }
+        failed.extend(self.unexpanded_includes());
         failed.sort();
         failed.dedup();
         self.failed = failed;
@@ -585,6 +590,21 @@ impl Engine {
     }
 
     /// Runs `f` on a thread with the stack that inference can need. The error is a panic's.
+    /// The `include!`s of workspace files whose file rust-analyzer doesn't have (missing, unreadable, not UTF-8) or that
+    /// can't be expanded otherwise: what they would put in is not linted. `include_str!` and `include_bytes!` have the
+    /// types `&str` and `&[u8; N]` whatever the file holds, so no lint reads them.
+    fn unexpanded_includes(&mut self) -> Vec<String> {
+        let new: Vec<FileId> = self.names.keys().copied().filter(|f| !self.includes.contains_key(f)).collect();
+        let found = self.on_a_thread(|db| new.into_iter().map(|file| (file, includes_of(db, file))).collect::<Vec<_>>());
+        self.includes.extend(found.unwrap_or_default());
+        let place = |file: &FileId, line: &u32| format!("{}:{line}", self.names[file]);
+        self.includes
+            .iter()
+            .flat_map(|(f, found)| found.iter().map(move |(line, why)| (f, line, why)))
+            .map(|(f, line, why)| format!("the `include!` at {}: {why}", place(f, line)))
+            .collect()
+    }
+
     fn on_a_thread<R: Send>(&self, f: impl FnOnce(&RootDatabase) -> R + Send) -> std::thread::Result<R> {
         let db = self.db.clone();
         std::thread::scope(|s| {
@@ -677,6 +697,25 @@ fn unread_modules(db: &RootDatabase, krate: Crate) -> Vec<(Option<(FileId, u32)>
         .map(|ast| {
             let name = ast.to_node(db).name().map_or_else(String::new, |n| n.text().to_string());
             (line_of(db, ast.file_id, ast.to_range(db)), name)
+        })
+        .collect()
+}
+
+/// The `include!` calls of one file that expand to an error, with their lines.
+fn includes_of(db: &RootDatabase, file: FileId) -> Vec<(u32, String)> {
+    if !db.file_text(file).text(db).contains("include!") {
+        return Vec::new();
+    }
+    let sema = ra_ap_hir::Semantics::new(db);
+    let tree = sema.parse_guess_edition(file);
+    let lines = ide_db::line_index(db, file);
+    let calls = tree.syntax().descendants().filter_map(ast::MacroCall::cast);
+    let includes = calls.filter(|c| c.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| n.text() == "include"));
+    includes
+        .filter_map(|call| {
+            let why = sema.expand_allowed_builtins(&call)?.err?;
+            let line = lines.line_col(call.syntax().text_range().start()).line + 1;
+            Some((line, why.render_to_string(db).message))
         })
         .collect()
 }

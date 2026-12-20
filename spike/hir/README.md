@@ -169,8 +169,11 @@ What the options cost, then (nothing is chosen in this pull request: `collect_ty
   the patched `ra_ap_hir_ty`; both are against the repository's rule against `unsafe`, so that is for the owner to allow or not.
 
 A limit by live bytes (not a count of edits) and a test that pruned and unpruned runs give the same findings go with the
-option that is chosen. `tests/cli.rs`'s `live_bytes_stay_bounded_over_edits_that_differ_in_their_types` guards what exists
-now: live bytes after 400 edits on a small crate are within 10 MB of those after 100.
+option that is chosen. `--types K` puts K types of new lengths into each edit. `tests/cli.rs` has two tests on a small crate,
+by live bytes after edit 300 against edit 100 (within 2 MB): `live_bytes_stay_flat_over_edits_that_repeat_their_types` passes
+(196 MB at every 25th edit), and `live_bytes_stay_flat_over_edits_that_differ_in_their_types` (K = 300) is `should_panic`:
+it fails today, 206 to 225 MB (debug build, this machine, 2026-12-20), and once pruning lands it passes, which fails the
+`should_panic` and removes the attribute.
 
 **A file two crates have**, as a module or by `include!`, is linted in each (`a_file_two_crates_include_is_linted_in_both`:
 the same call is an `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer
@@ -194,9 +197,13 @@ which kept answers per crate, they failed; here the answer is salsa's, so nothin
 - An `allow` inside a macro call's arguments isn't seen.
 - A procedural macro that reads a source file itself isn't known to depend on it.
 
-**What wasn't checked is named, never "0 findings".** A `mod name;` whose file is missing, can't be read or isn't UTF-8, a
-workspace file that isn't UTF-8 and a build script that failed (its output is missing) are each printed as `nagz-hir: not
-linted: ..` on stderr, and the exit code is 3 (`tests/cli.rs`, one test for each). A folder without a crate, a manifest
+**What wasn't checked is named, never "0 findings".** Each of these is printed as `nagz-hir: not linted: ..` on stderr, and
+the exit code is 3 (`tests/cli.rs`, one test for each): a crate root that can't be read or isn't UTF-8 (rust-analyzer then
+has no such crate), a `mod name;` or `#[path]` whose file is missing, can't be read or isn't UTF-8, an `include!` that
+can't be expanded (the file is missing, unreadable or not UTF-8; in items or in expressions, in any workspace file, found
+again only when that file changes), a workspace file that isn't UTF-8 and a build script that failed (its output is
+missing). `include_str!` and `include_bytes!` are not checked: their types are `&str` and `&[u8; N]` whatever the file holds, so
+no lint reads it. A file that is mode 000 is only tested when the tests don't run as root, which reads it. A folder without a crate, a manifest
 without targets and an `--edit` of a file the workspace doesn't have are a message and exit code 2, not a panic.
 
 **A panic in rust-analyzer** costs the bodies it is in, not the run. Functions whose hidden types need each other, which

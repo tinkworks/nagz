@@ -61,13 +61,103 @@ fn a_module_file_without_permission_is_named() {
     let dir = krate("mode-000", "mod a;\n");
     let file = dir.join("src/a.rs");
     std::fs::write(&file, UNWRAP).expect("a file");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).expect("a mode");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("a mode");
     let (code, _, stderr) = run(&dir, &[]);
     // A process that may read anything (root) reads this file, and finds what is in it.
     let readable = std::fs::read(&file).is_ok();
     assert_eq!(code, if readable { 0 } else { 3 }, "{stderr}");
     if !readable {
         assert!(stderr.contains("not linted: the file of `mod a;`"), "{stderr}");
+    }
+}
+
+fn names_the_include(what: &str, lib: &str, expected: &str, prepare: impl FnOnce(&Path)) {
+    let dir = krate(what, lib);
+    prepare(&dir.join("src"));
+    let (code, stdout, stderr) = run(&dir, &[]);
+    assert_eq!(code, 3, "{what}: {stderr}");
+    assert!(stderr.contains("not linted: ") && stderr.contains(expected), "{what}: {stderr}");
+    assert!(!stdout.contains("unwrap_used") || stdout.contains("src/lib.rs:1:14"), "{what}: {stdout}");
+}
+
+#[test]
+fn an_include_of_a_missing_file_is_named() {
+    names_the_include("include-missing", "include!(\"a.rs\");\n", "the `include!` at src/lib.rs:1", |_| {});
+}
+
+#[test]
+fn an_include_of_an_unreadable_file_is_named() {
+    // A directory where the file should be can't be read as one, whoever runs this.
+    names_the_include("include-dir", "include!(\"a.rs\");\n", "the `include!` at src/lib.rs:1", |src| {
+        std::fs::create_dir(src.join("a.rs")).expect("a directory")
+    });
+}
+
+#[test]
+fn an_include_of_a_file_that_is_not_utf8_is_named() {
+    names_the_include("include-not-utf8", "include!(\"a.rs\");\n", "src/a.rs isn't UTF-8", |src| {
+        std::fs::write(src.join("a.rs"), [0xff, 0xfe, b'f']).expect("a file")
+    });
+}
+
+#[test]
+fn an_include_in_an_expression_is_named() {
+    names_the_include("include-expression", "pub const X: u8 = include!(\"a.in\");\n", "the `include!` at src/lib.rs:1", |_| {});
+}
+
+#[test]
+fn an_include_in_a_file_below_the_root_is_named() {
+    names_the_include("include-nested", "mod a;\n", "the `include!` at src/a.rs:2", |src| {
+        std::fs::write(src.join("a.rs"), "pub fn f() {}\ninclude!(\"b.rs\");\n").expect("a file")
+    });
+}
+
+#[test]
+fn a_path_attribute_to_a_missing_file_is_named() {
+    names_the_file("path-missing", "the file of `mod a;` at src/lib.rs:2", |src| {
+        std::fs::write(src.join("lib.rs"), "pub fn f() {}\n#[path = \"nothing.rs\"]\nmod a;\n").expect("a file")
+    });
+}
+
+#[test]
+fn an_include_that_is_there_is_linted() {
+    let dir = krate("include-present", "include!(\"a.rs\");\n");
+    std::fs::write(dir.join("src/a.rs"), UNWRAP).expect("a file");
+    let (code, stdout, stderr) = run(&dir, &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("unwrap_used"), "{stdout}");
+}
+
+/// What an `include_str!` holds is a `&str` whatever it is, so no lint reads it: a missing file is rustc's error, not a
+/// check nagz skipped.
+#[test]
+fn an_include_str_of_a_missing_file_changes_nothing() {
+    let dir = krate("include-str", "pub const S: &str = include_str!(\"nothing.txt\");\n");
+    let (code, _, stderr) = run(&dir, &[]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn a_crate_root_that_is_not_utf8_is_named() {
+    let dir = krate("root-not-utf8", "");
+    std::fs::write(dir.join("src/lib.rs"), [0xff, 0xfe, b'f']).expect("a file");
+    let (code, _, stderr) = run(&dir, &[]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("not linted: src/lib.rs isn't UTF-8"), "{stderr}");
+}
+
+#[test]
+fn a_crate_root_without_permission_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = krate("root-mode-000", UNWRAP);
+    let file = dir.join("src/lib.rs");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("a mode");
+    let (code, _, stderr) = run(&dir, &[]);
+    // A process that may read anything (root) reads this file, and finds what is in it.
+    let readable = std::fs::read(&file).is_ok();
+    assert_eq!(code, if readable { 0 } else { 3 }, "{stderr}");
+    if !readable {
+        assert!(stderr.contains("not linted: src/lib.rs can't be read"), "{stderr}");
     }
 }
 
@@ -117,11 +207,13 @@ fn an_edit_of_a_file_the_workspace_does_not_have_is_an_error_not_a_panic() {
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
-/// What the process holds after edits that differ in their types: `--random` prints it every 25 edits.
-fn live_after(edits: usize, seed: &str) -> Vec<(usize, usize)> {
+/// What the process holds after edits that differ in their types: `--random` prints it every 25 edits. Each edit puts in
+/// `types` types of lengths no edit before used, so what rust-analyzer interns for the process grows with the edits; an
+/// edit that undoes the last would leave nothing behind.
+fn live_after(edits: usize, types: usize) -> Vec<(usize, usize)> {
     let lib: String = (0..6).map(|n| format!("pub fn f{n}(x: Option<u8>) -> u8 {{ x.unwrap_or(0) }}\n")).collect();
     let dir = krate("live", &lib);
-    let (code, _, stderr) = run(&dir, &["--random", &edits.to_string(), "--seed", seed]);
+    let (code, _, stderr) = run(&dir, &["--random", &edits.to_string(), "--seed", "3", "--types", &types.to_string()]);
     assert_eq!(code, 0, "{stderr}");
     let live = |l: &str| {
         let (_, rest) = l.split_once("random edit ")?;
@@ -132,11 +224,23 @@ fn live_after(edits: usize, seed: &str) -> Vec<(usize, usize)> {
     stderr.lines().filter_map(live).collect()
 }
 
-/// A database that is kept grows with what the edits make that it can't free: rust-analyzer's types, constants and generic
-/// arguments are interned for the process. The bound is generous; what it guards is growth that follows the number of edits.
+/// Edits that undo each other leave the same live bytes (the same 196 MB at every 25th edit of 400): nothing new is
+/// interned. This is the case a database that is kept can hold.
 #[test]
-fn live_bytes_stay_bounded_over_edits_that_differ_in_their_types() {
-    let live = live_after(400, "3");
+fn live_bytes_stay_flat_over_edits_that_repeat_their_types() {
+    let live = live_after(300, 1);
     let at = |n: usize| live.iter().find(|(edit, _)| *edit == n).map(|(_, mb)| *mb).expect("a measure");
-    assert!(at(400) <= at(100) + 10, "{live:?}");
+    assert!(at(300) <= at(100) + 2, "{live:?}");
+}
+
+/// Edits that differ in their types grow what rust-analyzer interns for the process (+19 MB from edit 100 to 300 here, 3 KB
+/// an edit on a real workspace) and only `collect_ty_garbage`, which is `unsafe`, frees it. Expected to fail until the owner
+/// decides how to prune (tinkworks/nagz#19); when pruning lands this test starts passing, `should_panic` then fails it, and
+/// the attribute goes.
+#[test]
+#[should_panic(expected = "live bytes grew")]
+fn live_bytes_stay_flat_over_edits_that_differ_in_their_types() {
+    let live = live_after(300, 300);
+    let at = |n: usize| live.iter().find(|(edit, _)| *edit == n).map(|(_, mb)| *mb).expect("a measure");
+    assert!(at(300) <= at(100) + 2, "live bytes grew from {} to {} MB: {live:?}", at(100), at(300));
 }

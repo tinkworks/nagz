@@ -21,7 +21,7 @@ use ra_ap_hir as hir;
 use ra_ap_hir::Semantics;
 use ra_ap_ide_db as ide_db;
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
-use ra_ap_project_model::{CargoConfig, CargoFeatures, ProjectManifest, ProjectWorkspace, RustLibSource};
+use ra_ap_project_model::{CargoConfig, CargoFeatures, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource};
 use ra_ap_vfs::{FileId, Vfs, VfsPath};
 
 /// The bytes the process holds now, counted by the allocator: what `--random` reports, and `engine/props.rs` tests.
@@ -48,6 +48,8 @@ struct Args {
     edits: Vec<Edit>,
     /// `--random N [--seed S]`: N edits to random files of the workspace, one process.
     random: usize,
+    /// `--types K`: how many types of other lengths each random edit puts in.
+    types: usize,
     seed: u64,
 }
 
@@ -65,17 +67,28 @@ enum How {
 fn args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
     let root = args.next().ok_or(
-        "usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S]]",
+        "usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S] [--types K]]",
     )?;
     let root = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?;
-    let mut out =
-        Args { root, threads: 1, times: 3, doc_links: false, private_items: false, index: false, edits: Vec::new(), random: 0, seed: 1 };
+    let mut out = Args {
+        root,
+        threads: 1,
+        times: 3,
+        doc_links: false,
+        private_items: false,
+        index: false,
+        edits: Vec::new(),
+        random: 0,
+        types: 1,
+        seed: 1,
+    };
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         let number = |v: String| v.parse::<usize>().map_err(|e| format!("{arg} {v}: {e}"));
         match arg.as_str() {
             "--threads" => out.threads = number(value()?)?,
             "--random" => out.random = number(value()?)?,
+            "--types" => out.types = number(value()?)?.max(1),
             "--seed" => out.seed = number(value()?)? as u64,
             "--times" => out.times = number(value()?)?,
             "--edit" => out.edits.push(Edit { file: value()?.into(), how: How::Function }),
@@ -132,22 +145,18 @@ fn main() {
     let failed =
         scripts.error().map(|e| format!("a build script failed, so what it writes is missing: {}", e.lines().next().unwrap_or("")));
     not_linted.extend(failed);
+    // A crate root rust-analyzer can't read isn't a crate for it: no file of the vfs, so the loop below never sees it.
+    let roots = crate_roots(&workspace);
     workspace.set_build_scripts(scripts);
     let (db, vfs, _proc) = load_workspace(workspace, &cargo.extra_env, &load).unwrap_or_else(|e| found(&root.display(), &e));
     eprintln!("nagz-hir: load {:.2} s, peak RSS {}", start.elapsed().as_secs_f64(), peak());
 
     let files = workspace_files(&vfs, &root);
-    // rust-analyzer reads a file that isn't UTF-8 with its bad bytes replaced, and one it can't read as empty.
-    for &file in &files {
-        let path = vfs.file_path(file).to_string();
-        let problem = match std::fs::read(&path) {
-            Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => continue,
-            Ok(_) => "isn't UTF-8".to_owned(),
-            Err(e) => format!("can't be read: {e}"),
-        };
-        let shown = Path::new(&path).strip_prefix(&root).map_or(path.clone(), |p| p.display().to_string());
-        not_linted.push(format!("{shown} {problem}"));
-    }
+    // rust-analyzer reads a file that isn't UTF-8 with its bad bytes replaced, and one it can't read as empty or not at all.
+    let paths = files.iter().map(|&file| PathBuf::from(vfs.file_path(file).to_string())).chain(roots);
+    not_linted.extend(paths.filter_map(|path| unread(&path, &root)));
+    not_linted.sort();
+    not_linted.dedup();
     if doc_links {
         hir::attach_db(&db, || {
             let t = Instant::now();
@@ -274,10 +283,16 @@ fn random_edits(args: &Args, engine: &mut Engine, vfs: &Vfs, files: &[FileId]) -
         let i = next(original.len());
         let text = &mut current[i];
         let marker = |kind: usize, n: usize| match kind {
-            0 => format!(
-                " /*nagz-hir*/ let _nagz_hir_edit: (Option<[u8; {n}]>, Result<[u16; {n}], &'static [u8; {m}]>, Box<dyn Fn([u8; {n}]) -> [u16; {m}]>) = loop {{}}; /*end*/",
-                m = n + 7
-            ),
+            0 => {
+                let one = |n: usize| {
+                    format!(
+                        "let _: (Option<[u8; {n}]>, Result<[u16; {n}], &'static [u8; {m}]>, Box<dyn Fn([u8; {n}]) -> [u16; {m}]>) = loop {{}};",
+                        m = n + 7
+                    )
+                };
+                let types: String = (0..args.types).map(|k| one(n * args.types + k)).collect::<Vec<_>>().join(" ");
+                format!(" /*nagz-hir*/ {types} /*end*/")
+            }
             _ => " /*nagz-hir*/ Some(1u8).unwrap(); /*end*/".to_owned(),
         };
         // What an earlier edit put in a function's body, or after the file.
@@ -362,6 +377,23 @@ fn workspace_files(vfs: &Vfs, root: &Path) -> Vec<FileId> {
         .collect();
     files.sort();
     files.into_iter().map(|(_, id)| id).collect()
+}
+
+/// The root file of each target of the workspace's own packages.
+fn crate_roots(workspace: &ProjectWorkspace) -> Vec<PathBuf> {
+    let ProjectWorkspaceKind::Cargo { cargo, .. } = &workspace.kind else { return Vec::new() };
+    let members = cargo.packages().filter(|&p| cargo[p].is_member);
+    members.flat_map(|p| cargo[p].targets.iter().map(|&t| Path::new(cargo[t].root.as_str()).to_owned())).collect()
+}
+
+/// Why a file that rust-analyzer lints (or would) can't be read as the source it is, if it can't.
+fn unread(path: &Path, root: &Path) -> Option<String> {
+    let problem = match std::fs::read(path) {
+        Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => return None,
+        Ok(_) => "isn't UTF-8".to_owned(),
+        Err(e) => format!("can't be read: {e}"),
+    };
+    Some(format!("{} {problem}", path.strip_prefix(root).unwrap_or(path).display()))
 }
 
 fn print(found: &BTreeSet<Finding>) {
