@@ -153,7 +153,8 @@ const HELPERS: &[(&str, &[&str])] = &[
 ];
 
 /// The attribute macros that make an item of the one they are on, with its attributes, and so its docs.
-const KEEPING: &[&str] = &["async_trait", "derive_const", "derive_where", "flame", "instrument", "main", "no_panic", "rstest", "test", "test_case"];
+const KEEPING: &[&str] =
+    &["async_trait", "derive_const", "derive_where", "flame", "instrument", "main", "no_panic", "rstest", "test", "test_case"];
 
 /// Whether an attribute of `node` (an item) can be a macro that gets its tokens, and so rewrite the docs: as
 /// [`may_be_rewritten`](super::items::may_be_rewritten), but an attribute that is a helper of a derive on the same item is
