@@ -1,0 +1,58 @@
+Against salsa-0.28.7 as published on crates.io, MIT OR Apache-2.0, from https://github.com/salsa-rs/salsa. This change is offered under the same terms.
+
+--- a/salsa-0.28.7/src/active_query.rs
++++ b/salsa-0.28.7/src/active_query.rs
+@@ -348,10 +348,16 @@
+     }
+ }
+ 
++thread_local! {
++    static EXECUTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
++}
++
+ #[derive(Default)]
+ pub(crate) struct QueryStack {
+     stack: Vec<ActiveQuery>,
+     len: usize,
++    /// The number of each frame's execution, up to `len`.
++    executions: Vec<u64>,
+ }
+ 
+ impl std::fmt::Debug for QueryStack {
+@@ -404,7 +410,17 @@
+         } else {
+             self.stack.push(ActiveQuery::new(database_key_index));
+         }
++        self.executions.truncate(self.len);
++        self.executions.push(EXECUTIONS.with(|last| {
++            last.set(last.get() + 1);
++            last.get()
++        }));
+         self.len += 1;
++    }
++
++    pub(crate) fn execution(&self) -> (usize, u64) {
++        let last = self.len.checked_sub(1);
++        (self.len, last.map_or(0, |last| self.executions[last]))
+     }
+ 
+     #[cfg(debug_assertions)]
+--- a/salsa-0.28.7/src/zalsa_local.rs
++++ b/salsa-0.28.7/src/zalsa_local.rs
+@@ -238,6 +238,16 @@
+             .collect()
+     }
+ 
++    /// The active query's depth, and a number that no other execution on this thread has, not even another one of the
++    /// same query. `(0, 0)` outside queries.
++    ///
++    /// For a cache beside salsa: an answer computed in one execution and used in another is a read salsa doesn't see.
++    #[doc(hidden)]
++    #[inline]
++    pub fn execution(&self) -> (usize, u64) {
++        self.query_stack.borrow().execution()
++    }
++
+     /// Returns the index of the active query along with its *current* durability/changed-at
+     /// information. As the query continues to execute, naturally, that information may change.
+     #[inline]

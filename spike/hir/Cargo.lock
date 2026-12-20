@@ -1025,8 +1025,6 @@ dependencies = [
 [[package]]
 name = "ra_ap_hir_ty"
 version = "0.0.372"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba4423c0edf576869a16b17cca4919617256b268619d2d06a4975790b004c42f"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1509,8 +1507,6 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "salsa"
 version = "0.28.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd5148601955971930fd37496e45eb2edc0be3e2281b9d8d63eead691ce8914b"
 dependencies = [
  "boxcar",
  "crossbeam-queue",

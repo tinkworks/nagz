@@ -13,7 +13,13 @@ use ra_ap_vfs::FileId;
 use tear_pbt::prelude::*;
 use tear_pbt::property;
 
-use super::{Engine, Finding};
+use hir_def::DefWithBodyId;
+use hir_def::expr_store::Body;
+use hir_ty::InferenceResult;
+use ra_ap_hir_def as hir_def;
+use ra_ap_hir_ty as hir_ty;
+
+use super::{Engine, Finding, candidates, crate_bodies};
 
 const CORE: &str = include_str!("core.rs.txt");
 
@@ -202,6 +208,48 @@ fn load(workspace: &[(&str, &str, &str)], threads: usize) -> Engine {
     engine
 }
 
+/// The type of every expression in every body and what each method call resolves to, as text. It tells more than the
+/// findings: what an edit outdated counts here even where no lint reads it.
+fn types(engine: &Engine) -> Vec<String> {
+    fn of(db: &RootDatabase, def: DefWithBodyId, out: &mut Vec<String>) {
+        let infer = InferenceResult::of(db, def);
+        let of_expr = |(id, _)| format!("{:?} {:?}", infer.expr_ty(id), infer.method_resolution(id).map(|(f, _)| f));
+        out.push(numbered(&Body::of(db, def).exprs().map(of_expr).collect::<Vec<_>>().join("; ")));
+        candidates(db, def).nested.iter().for_each(|&def| of(db, def, out));
+    }
+    // Sorted per crate root: two databases can have the crates, and the items of a module, in another order.
+    let bodies = engine.each(&engine.crates(), |db, krate, out| {
+        let root = krate.data(db).root_file_id;
+        out.extend(crate_bodies(db, krate).iter().map(|&def| (root, def)));
+    });
+    let mut all = engine.each(&bodies, |db, (root, def), out| {
+        let mut types = Vec::new();
+        of(db, def, &mut types);
+        out.push((root, types.join(" | ")));
+    });
+    all.sort();
+    all.into_iter().map(|(root, types)| format!("{root:?}: {types}")).collect()
+}
+
+/// The text with each database id, which depends on all that the database ever saw, as the place of its first use.
+fn numbered(types: &str) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = String::new();
+    for (n, part) in types.split("Id(").enumerate() {
+        let digits = part.find(')').filter(|&at| part[..at].bytes().all(|c| c.is_ascii_hexdigit())).unwrap_or(0);
+        let (id, rest) = part.split_at(if n == 0 { 0 } else { digits });
+        if !id.is_empty() {
+            let at = seen.iter().position(|s| *s == id).unwrap_or(seen.len());
+            if at == seen.len() {
+                seen.push(id);
+            }
+            out += &format!("#{at}");
+        }
+        out += rest;
+    }
+    out
+}
+
 fn files(texts: &[String]) -> Vec<(FileId, String)> {
     (0..).map(FileId::from_raw).zip(texts.iter().cloned()).collect()
 }
@@ -245,34 +293,33 @@ fn a_file_two_crates_include_is_linted_in_both() {
 
 /// What every edit is checked for. Returns how many edits changed the findings.
 fn incremental_is_full(start: &Choices, edits: &[(usize, usize)], threads: usize) -> Result<usize, String> {
-    Ok(recheck(start, edits, threads)?.0)
-}
-
-/// The same, and how many of those kept the database.
-fn recheck(start: &Choices, edits: &[(usize, usize)], threads: usize) -> Result<(usize, usize), String> {
     let mut choices = start.clone();
     let mut texts = render(&choices);
     let mut warm = engine(&texts, threads);
     let mut before = warm.check();
-    let (mut changed, mut kept) = (0, 0);
+    let mut changed = 0;
     for (n, &(slot, to)) in edits.iter().enumerate() {
         choices[slot] = to;
         let new = render(&choices);
         let edited = files(&new).into_iter().zip(&texts).filter(|((_, new), old)| new != *old).map(|(f, _)| f);
-        let sure = warm.change(edited.collect::<Vec<_>>());
+        warm.change(edited.collect::<Vec<_>>());
         texts = new;
-        let (incremental, full) = (warm.check(), scratch(&texts));
+        let fresh = engine(&texts, 1);
+        let (incremental, full) = (warm.check(), fresh.check());
         if incremental != full {
             let missed: Vec<_> = lines(&full.difference(&incremental).cloned().collect());
             let stale: Vec<_> = lines(&incremental.difference(&full).cloned().collect());
             let (name, to) = (SLOTS[slot].0, SLOTS[slot].1[to % SLOTS[slot].1.len()]);
             return Err(format!("edit {n}, {name} = {to:?}: missed {missed:#?}, stale {stale:#?}"));
         }
+        let (incremental_types, full_types) = (types(&warm), types(&fresh));
+        if let Some((a, b)) = incremental_types.iter().zip(&full_types).find(|(a, b)| a != b) {
+            return Err(format!("edit {n}, {} = {to}: a body's types are\n{a}\nand not\n{b}", SLOTS[slot].0));
+        }
         changed += usize::from(incremental != before);
-        kept += usize::from(sure && incremental != before);
         before = incremental;
     }
-    Ok((changed, kept))
+    Ok(changed)
 }
 
 /// Found by the property below, with rust-analyzer's solver cache kept between bodies: `It`'s `Item` was normalized for
@@ -300,14 +347,13 @@ fn an_associated_type_reaches_a_body_that_infers_another_first() {
 
 #[test]
 fn a_recheck_gives_what_a_full_pass_gives() {
-    let (edits_run, edits_seen, edits_kept) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let (edits_run, edits_seen) = (Cell::new(0), Cell::new(0));
     let start = gens::vec(gens::usize_range(0..=5), SLOTS.len()..=SLOTS.len());
     let edits = gens::vec(gens::tuple((gens::usize_range(0..=SLOTS.len() - 1), gens::usize_range(0..=5))), 1..=8);
     let threads = gens::usize_range(1..=3);
     property((start, edits, threads), |_cx, (start, edits, threads): (Choices, Vec<(usize, usize)>, usize)| {
-        match recheck(&start, &edits, threads) {
-            Ok((changed, kept)) => {
-                edits_kept.set(edits_kept.get() + kept);
+        match incremental_is_full(&start, &edits, threads) {
+            Ok(changed) => {
                 edits_run.set(edits_run.get() + edits.len());
                 edits_seen.set(edits_seen.get() + changed);
             }
@@ -319,15 +365,13 @@ fn a_recheck_gives_what_a_full_pass_gives() {
     .slow_case_ms(None)
     .total_generation_timeout_ms(None)
     .check();
-    let (run, seen, kept) = (edits_run.get(), edits_seen.get(), edits_kept.get());
-    println!("{run} edits, {seen} of them changed the findings, {kept} of those on the same database");
-    assert!(kept >= 10, "only {kept} of {seen} edits that changed the findings kept the database");
+    println!("{} edits, {} of them changed the findings", edits_run.get(), edits_seen.get());
     assert!(edits_seen.get() >= 50, "only {} of {} edits changed the findings", edits_seen.get(), edits_run.get());
 }
 
-/// Which edits keep the database: each with whether it does. Every one must also give what a new engine gives.
+/// Edits by hand, there and back. Every one must give what a new engine gives.
 #[test]
-fn only_an_edit_that_nothing_else_can_see_keeps_the_database() {
+fn each_edit_gives_what_a_new_database_gives() {
     const REST: &str = "
 fn send<T: Send>(_: T) {}
 struct It;
@@ -336,52 +380,57 @@ trait Show { type Out; fn show() -> Self::Out; }
 ";
     #[rustfmt::skip]
     let cases = [
-        ("a statement", "fn f() { }", "fn f() { Some(1u8).unwrap(); }", true),
-        ("broken code", "fn f() { }", "fn f() { let ( }", true),
-        ("a method's body", "impl It { fn f() { } }", "impl It { fn f() { Some(1u8).unwrap(); } }", true),
-        ("a closing brace", "fn f() { }", "fn f() { } fn g() { }", false),
-        ("a name", "fn f() { }", "fn g() { }", false),
-        ("a constant's value", "const N: u8 = { 1 };", "const N: u8 = { 2 };", false),
-        ("a const fn", "const fn f() -> usize { 1 } const N: [u8; f()] = [1];", "const fn f() -> usize { 2 } const N: [u8; f()] = [1];", false),
-        ("an async fn's body", "async fn f() { } fn g() { send(f()) }", "async fn f() { It.next().unwrap(); } fn g() { send(f()) }", true),
-        ("another hidden type", "fn f() -> impl Sized { 1u8 }", "fn f() -> impl Sized { It }", false),
-        ("the same hidden type", "fn f() -> impl Sized { 1u8 }", "fn f() -> impl Sized { It.next(); 1u8 }", true),
-        ("a moved closure", "fn f() -> impl Sized { || 1u8 }", "fn f() -> impl Sized { It.next(); || 1u8 }", true),
-        ("what a closure holds", "fn f() -> impl Sized { let x = 1u8; move || { x; } }", "fn f() -> impl Sized { let x = It; move || { x; } }", false),
-        ("a length in a hidden type", "fn f() -> impl Sized { [1u8; { 1 + 1 }] }", "fn f() -> impl Sized { [1u8; { 1 + 2 }] }", false),
-        ("an impl in a body", "fn f() { }", "fn f() { impl Show for It { type Out = u8; fn show() -> u8 { 1 } } }", false),
-        ("in an impl in a body", "fn f() { impl It { fn a() { } } }", "fn f() { impl It { fn a() { It.next(); } } }", false),
-        ("an attribute of the function", "fn f() { }", "fn f() { #![cfg(nothing)] }", false),
+        ("a statement", "fn f() { }", "fn f() { Some(1u8).unwrap(); }"),
+        ("broken code", "fn f() { }", "fn f() { let ( }"),
+        ("a method's body", "impl It { fn f() { } }", "impl It { fn f() { Some(1u8).unwrap(); } }"),
+        ("a closing brace", "fn f() { }", "fn f() { } fn g() { }"),
+        ("a name", "fn f() { }", "fn g() { }"),
+        ("a constant's value", "const N: u8 = { 1 };", "const N: u8 = { 2 };"),
+        ("a const fn", "const fn f() -> usize { 1 } const N: [u8; f()] = [1];", "const fn f() -> usize { 2 } const N: [u8; f()] = [1];"),
+        ("an async fn's body", "async fn f() { } fn g() { send(f()) }", "async fn f() { It.next().unwrap(); } fn g() { send(f()) }"),
+        ("another hidden type", "fn f() -> impl Sized { 1u8 }", "fn f() -> impl Sized { It }"),
+        ("the same hidden type", "fn f() -> impl Sized { 1u8 }", "fn f() -> impl Sized { It.next(); 1u8 }"),
+        ("a moved closure", "fn f() -> impl Sized { || 1u8 }", "fn f() -> impl Sized { It.next(); || 1u8 }"),
+        ("what a closure holds", "fn f() -> impl Sized { let x = 1u8; move || { x; } }", "fn f() -> impl Sized { let x = It; move || { x; } }"),
+        ("a length in a hidden type", "fn f() -> impl Sized { [1u8; { 1 + 1 }] }", "fn f() -> impl Sized { [1u8; { 1 + 2 }] }"),
+        ("an impl in a body", "fn f() { }", "fn f() { impl Show for It { type Out = u8; fn show() -> u8 { 1 } } }"),
+        ("in an impl in a body", "fn f() { impl It { fn a() { } } }", "fn f() { impl It { fn a() { It.next(); } } }"),
+        ("an attribute of the function", "fn f() { }", "fn f() { #![cfg(nothing)] }"),
         ("an associated type's hidden type", "impl Show for It { type Out = impl Sized; fn show() -> Self::Out { 1u8 } }",
-            "impl Show for It { type Out = impl Sized; fn show() -> Self::Out { It } }", false),
+            "impl Show for It { type Out = impl Sized; fn show() -> Self::Out { It } }"),
         ("a function in a macro call", "macro_rules! m { ($($t:tt)*) => { $($t)* } } m! { fn f() { } }",
-            "macro_rules! m { ($($t:tt)*) => { $($t)* } } m! { fn f() { It.next(); } }", false),
-        ("a function no one compiles", "#[cfg(nothing)] fn f() { }", "#[cfg(nothing)] fn f() { It.next(); }", false),
-        ("a comment outside", "fn f() { }", "// new\nfn f() { }", false),
+            "macro_rules! m { ($($t:tt)*) => { $($t)* } } m! { fn f() { It.next(); } }"),
+        ("a function no one compiles", "#[cfg(nothing)] fn f() { }", "#[cfg(nothing)] fn f() { It.next(); }"),
+        ("a comment outside", "fn f() { }", "// new\nfn f() { }"),
+        ("a type that a constant's inference asked for first",
+            "struct G; impl Show for G { type Out = u8; fn show() -> u8 { 1 } } fn outer() { let _a: [u8; K] = [1u8]; G::show(); } const K: usize = { G::show(); 1 };",
+            "struct G; impl Show for G { type Out = Result<u8, u8>; fn show() -> Result<u8, u8> { Ok(1) } } fn outer() { let _a: [u8; K] = [1u8]; G::show(); } const K: usize = { G::show(); 1 };"),
+        ("a type that a future's check asked for first", "fn start() { send(work()); Next.next().unwrap(); } async fn work() { Next.next(); } struct Next; impl Iterator for Next { type Item = u8; fn next(&mut self) -> Option<Self::Item> { None } }",
+            "fn start() { send(work()); Next.next().unwrap(); } async fn work() { Next.next(); } struct Next; impl Iterator for Next { type Item = Result<u8, u8>; fn next(&mut self) -> Option<Self::Item> { None } }"),
     ];
-    for (what, old, new, keeps) in cases {
+    for (what, old, new) in cases {
         let [old, new] = [old, new].map(|text| format!("{REST}{text}\n"));
         let mut warm = load(&[("/main.rs", "crate:main", &old)], 1);
         warm.check();
         for (text, way) in [(&new, "there"), (&old, "and back")] {
-            assert_eq!(warm.change([(FileId::from_raw(0), text.clone())]), keeps, "{what}, {way}");
+            warm.change([(FileId::from_raw(0), text.clone())]);
             assert_eq!(lines(&warm.check()), lines(&load(&[("/main.rs", "crate:main", text)], 1).check()), "{what}, {way}");
         }
     }
 }
 
-/// A file that another reads as text can change more than its own items.
+/// A file that another reads as text.
 #[test]
-fn an_included_file_never_keeps_the_database() {
+fn an_included_file_is_linted_again() {
     let main = "mod part; mod again { include!(\"part.rs\"); }";
     let part = |body: &str| format!("pub fn f() {{ {body} }}\n");
     let mut warm = load(&[("/main.rs", "crate:main", main), ("/part.rs", "", &part(""))], 1);
     warm.check();
-    assert!(!warm.change([(FileId::from_raw(1), part("Some(1u8).unwrap();"))]));
+    warm.change([(FileId::from_raw(1), part("Some(1u8).unwrap();"))]);
     assert_eq!(warm.check().len(), 1);
 }
 
-/// A module inside a function's body isn't among its crate's modules, so the engine doesn't know that the crate has it.
+/// A module inside a function's body isn't among its crate's modules.
 #[test]
 fn a_file_that_a_body_has_as_a_module_is_linted_there_again() {
     let one = "#[path = \"part.rs\"] mod part; pub struct Out; impl Out { pub fn get(&self) -> Option<u8> { None } }";
@@ -392,24 +441,7 @@ fn a_file_that_a_body_has_as_a_module_is_linted_there_again() {
     warm.check();
     let new = part("Some(1u8).unwrap();");
     warm.change([(FileId::from_raw(2), new.clone())]);
-    assert!(warm.answers.is_empty(), "either crate may have it");
     assert_eq!(warm.check(), run(&new).check());
-}
-
-/// An edit in a crate leaves the findings of those that don't use it alone, and nothing is linted there again.
-#[test]
-fn a_crate_that_does_not_use_the_edited_one_is_not_linted_again() {
-    let mut choices = vec![0; SLOTS.len()];
-    let mut warm = engine(&render(&choices), 1);
-    let all = warm.check();
-    let slot = SLOTS.iter().position(|(name, _)| *name == "app_get").expect("a slot");
-    choices[slot] = 1;
-    let main = FILES.iter().position(|(path, ..)| *path == "/app/main.rs").expect("a file");
-    assert!(!warm.change([(FileId::from_raw(main as u32), render(&choices)[main].clone())]));
-    assert_eq!(warm.answers.len(), 1, "the base crate keeps its answer");
-    let after = warm.check();
-    assert_ne!(after, all);
-    assert_eq!(after, scratch(&render(&choices)));
 }
 
 /// clippy 1.100.1 on the same lines, with its default settings: what only runs at compile time may unwrap.

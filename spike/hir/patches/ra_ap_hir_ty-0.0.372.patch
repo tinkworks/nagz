@@ -1,0 +1,100 @@
+Against ra_ap_hir_ty-0.0.372 as published on crates.io, MIT OR Apache-2.0, from https://github.com/rust-lang/rust-analyzer. This change is offered under the same terms.
+
+--- a/ra_ap_hir_ty-0.0.372/src/next_solver/interner.rs
++++ b/ra_ap_hir_ty-0.0.372/src/next_solver/interner.rs
+@@ -1014,8 +1014,7 @@
+         self,
+         f: impl FnOnce(&mut rustc_type_ir::search_graph::GlobalCache<Self>) -> R,
+     ) -> R {
+-        // We make sure to reinit the cache when constructing the Interner.
+-        tls_cache::borrow_assume_valid(self.db, f)
++        tls_cache::borrow(self.db, f)
+     }
+ 
+     fn canonical_param_env_cache_get_or_insert<R>(
+@@ -2357,52 +2356,48 @@
+         cache: GlobalCache<DbInterner<'static>>,
+         revision: Revision,
+         db_nonce: Nonce,
++        /// The depth and the number of the query execution that filled it.
++        execution: (usize, u64),
+     }
+ 
+-    impl Cache {
+-        const fn default() -> Cache {
+-            Cache {
+-                cache: GlobalCache::new(),
+-                revision: Revision::max(),
+-                db_nonce: Nonce::invalid(),
+-            }
+-        }
++    thread_local! {
++        /// One cache per execution of a query, the innermost last. An answer from a cache adds no salsa dependency, so
++        /// only the execution that computed it, which has the dependencies, may use it.
++        static CACHES: RefCell<Vec<Cache>> = const { RefCell::new(Vec::new()) };
+     }
+ 
+-    thread_local! {
+-        static GLOBAL_CACHE: RefCell<Cache> = const { RefCell::new(Cache::default()) };
++    /// The active query's cache. Drops those of executions that have ended.
++    fn active<'a>(caches: &'a mut Vec<Cache>, db: &dyn HirDatabase) -> &'a mut Cache {
++        let execution = db.zalsa_local().execution();
++        let (db_nonce, revision) = db.nonce_and_revision();
++        let is_active = |it: &Cache| {
++            it.execution == execution && it.revision == revision && it.db_nonce == db_nonce
++        };
++        while caches.last().is_some_and(|it| it.execution.0 >= execution.0 && !is_active(it)) {
++            caches.pop();
++        }
++        if !caches.last().is_some_and(is_active) {
++            caches.push(Cache { cache: GlobalCache::default(), revision, db_nonce, execution });
++        }
++        caches.last_mut().unwrap()
+     }
+ 
+     pub(super) fn reinit_cache(db: &dyn HirDatabase) {
+-        GLOBAL_CACHE.with_borrow_mut(|handle| {
+-            let (db_nonce, revision) = db.nonce_and_revision();
+-            if handle.revision != revision || db_nonce != handle.db_nonce {
+-                *handle = Cache { cache: GlobalCache::default(), revision, db_nonce };
+-            }
+-        })
++        CACHES.with_borrow_mut(|caches| _ = active(caches, db))
+     }
+ 
+     #[inline]
+-    pub(super) fn borrow_assume_valid<'db, T>(
++    pub(super) fn borrow<'db, T>(
+         db: &'db dyn HirDatabase,
+         f: impl FnOnce(&mut GlobalCache<DbInterner<'db>>) -> T,
+     ) -> T {
+-        if cfg!(debug_assertions) {
+-            let get_state =
+-                || GLOBAL_CACHE.with_borrow(|handle| (handle.db_nonce, handle.revision));
+-            let old_state = get_state();
+-            reinit_cache(db);
+-            let new_state = get_state();
+-            assert_eq!(old_state, new_state, "you assumed the cache is valid!");
+-        }
+-
+-        GLOBAL_CACHE.with_borrow_mut(|handle| {
++        CACHES.with_borrow_mut(|caches| {
+             // SAFETY: No idea
+             f(unsafe {
+                 std::mem::transmute::<
+                     &mut GlobalCache<DbInterner<'static>>,
+                     &mut GlobalCache<DbInterner<'db>>,
+-                >(&mut handle.cache)
++                >(&mut active(caches, db).cache)
+             })
+         })
+     }
+@@ -2412,7 +2407,7 @@
+     /// Should be called before getting memory usage estimations, as the solver cache
+     /// is per-revision and usually should be excluded from estimations.
+     pub fn clear_tls_solver_cache() {
+-        GLOBAL_CACHE.with_borrow_mut(|handle| *handle = Cache::default());
++        CACHES.with_borrow_mut(Vec::clear);
+     }
+ }
+ 

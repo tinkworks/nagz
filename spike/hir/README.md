@@ -36,27 +36,28 @@ reported at the call.
 ## The warm engine (#19)
 
 `src/engine.rs` runs the two lints as salsa queries over HIR bodies, not over syntax with `Semantics`, the first
-version. An edit inside one function's body keeps the database when nothing else can see it; any other edit makes a new
-one and lints the edited crate and those that use it again (`src/engine/reach.rs`). Owner's Mac (M3 Max, 16 cores, 128
+version. It keeps one database through every edit and salsa finds what the edit reaches. That needs two patched crates:
+run `scripts/patched_crates.sh` once before cargo ("The patch" below). Owner's Mac (M3 Max, 16 cores, 128
 GB), 2026-12-20, rust 1.100.1, the seeded simee (170 crates, 64,459 bodies), one run each, the 1-minute load below 16 at
 the start but not quiet. Its findings and clippy's on that Mac are on the same 5,943 (file, line, lint), none on one
 side only: 3,953 `unwrap_used`, 1,990 `unused_must_use`, more than the 5,798 below because macOS compiles other files.
 The engine prints 6,244 findings; a second one on a line, columns and messages are not compared with clippy. The Linux
 run was not repeated.
 
-| | first version | stale engine, 1 thread | engine, 1 thread | stale engine, 6 threads | engine, 6 threads |
-|---|--:|--:|--:|--:|--:|
-| first pass, after loading | 55 to 62 s | 82 to 88 s | 74 s | 20 to 22 s | 20 to 27 s |
-| a statement added in a body of `sim-core/src/backoff.rs`, the whole answer again | 16 to 18 s | 0.6 to 0.9 s | 0.3 s | 0.1 to 0.4 s | 0.04 to 0.2 s |
-| a function added there, the whole answer again | 26 to 27 s | 17 to 26 s | 70 s | 3.7 to 3.8 s | 21 to 31 s |
-| peak RSS | 7.9 GB | 7.7 GB | 8.6 GB | 7.8 GB | 10.3 GB after 3 new databases |
+| 6 threads, the whole answer again after each edit, in a row | a new database per edit (e4957e0) | patched solver cache | bodies linted again |
+|---|--:|--:|--:|
+| first pass, after loading | 20.4 s | 23.3 s | 64,459 |
+| a statement in a body, `sim-core/src/backoff.rs` | 0.16 s | 0.26 s | 1 |
+| a function's return type, `sim-core/src/android_project.rs` | 21.0 s | 0.15 s | 5 |
+| an associated type, `sim-core/src/scratch.rs` | 20.6 s | 0.49 s | 703 |
+| a constant, `sim-core/src/audio_tee.rs` | 20.7 s | 0.14 s | 1 |
+| a new function, `sim-core/src/keys.rs` | 20.7 s | 3.7 s | 5,996 |
+| a `use` removed, `sim-api/src/record/tests.rs` | 21.8 s | 4.5 s | 4,869 |
+| a macro, `sim-api-core/src/shutdown.rs` | 14.8 s | 0.22 s | 2 |
+| a crate-wide `allow`, `sim-core/src/lib.rs` | 20.4 s | 0.21 s | 0 |
+| peak RSS | 12.3 GB | 7.8 GB after 16 edits | |
 
-"Stale engine" is the one before the fix below (00c75b4). It kept its database after every edit, and could be wrong.
-The fix leaves the first pass's work as it was; what differs there is the host.
-
-Reproduce, with `RUSTUP_TOOLCHAIN=1.100.1` and `F=crates/sim-core/src/backoff.rs`:
-`/usr/bin/time -l target/release/nagz-hir-spike <seeded simee> --threads 6 --edit $F --body --edit $F`; on one thread with
-`--times 1`. The first version is `main.rs` at d783a5c.
+One run each at 09:23 and 09:27, the 1-minute load between 6 and 14. Reproduce with `--threads 6 --edit <file> --with <new text>`.
 
 **Why an edit cost a whole pass.** `sample` on the pass after a one-body edit: salsa's verification took 3% of it and
 inference 2.5%; 69% lowered bodies again and expanded their macros again. rust-analyzer keeps only the last 512 bodies'
@@ -72,38 +73,17 @@ type. Emptying the cache before each body doesn't close that: `spawn(work())` in
 inference, to see whether its future is `Send`, and the two share the cache. The public API has no way to empty it at
 the moment the inner inference returns, so only a fix in rust-analyzer closes the hole itself.
 
-**So the engine doesn't rely on those dependencies.** A lost one does no harm while what it was on keeps its value. The
-database is kept only for an edit between the braces of one function that changes nothing the solver can read: the rest
-of the file parses to the same tree with the same item ids, the body declares no item, the function isn't `const`, no
-procedural or `macro_rules` macro is around it, no file includes it as text, and what its `impl Trait` or its future
-stands for is the same type. `src/engine/reach.rs` checks each of these before and after the edit and is the place to
-read the argument. Everything else gets a new database, with the old one's files, crates and procedural macros. A crate
-that doesn't use the edited one, directly or not, keeps its findings.
-
-**What that costs.** A new signature, item, import, attribute or comment outside a body costs a pass, where the stale
-engine took 0.2 to 5 s: 22 to 43 s in `sim-core`, which nearly all of simee uses, and 16 s for a crate that 14,920
-bodies use (6 threads, the hand edits below). In simee 121 of some 50,000 functions are `const fn`, none is async, and
-108 of 1,833 files have a name that some file includes (`main.rs` and `mod.rs` among them), so most edits in a body are
-fast there. In async code a body under `#[tokio::test]`, `#[tokio::main]`, `#[instrument]` or `#[async_trait]` is not.
-
-**Memory grows.** Each new database left 0.2 to 0.9 GB behind (9 to 10.7 GB after 5), most likely rust-analyzer's table
-of types, which is per process; the call that cleans it up is `unsafe`. A process that stays needs a limit and a
-restart.
+**The patch.** One solver cache per execution of a salsa query, so an answer stays in the query that has its
+dependencies. `patches/salsa-0.28.7.patch` gives each execution a number, `patches/ra_ap_hir_ty-0.0.372.patch` keys the
+cache by it. The script downloads both crates, checks their checksums and patches them into `patched/` (not committed),
+which `[patch.crates-io]` uses. The caches are dropped when the query ends.
 
 **What is tested.** `src/engine/props.rs` (tear) edits a workspace of two crates at random (bodies, signatures, impls,
 associated types, imports, macros, attributes, constants, futures and `impl Trait` checked for `Send`, broken code) and
-compares with a new database after every edit. With a caller above its callee and a `Send` bound, the stale engine
-failed it within the usual 100 cases. On 2026-12-20, same Mac, `NAGZ_HIR_RUNS=4000 cargo test --release -- --nocapture
-a_recheck` made 38,957 edits in two runs, of which 16,076 changed the findings, 3,309 of them on a kept database, with
-no difference. Twenty pairs of texts, there and back, check which edits keep the database. On simee, six edits in a row
-(a body, a signature, a `use`, a macro, a method's return type and `#[must_use]`, a crate-wide `allow`) each gave what a
-new process gives.
-
-**What isn't proven.** That nothing else of a body reaches the solver is read from rust-analyzer's source at 0.0.372,
-not proven by a machine: its `coroutine_hidden_types` is empty, and when a version fills it in, what a future holds
-across an `await` counts too. Read that again with every bump. Known and not handled: a constant that calls a function
-that isn't `const` (doesn't compile, or needs nightly's const traits). Proc macro libraries and build scripts' output
-are as they were at the load.
+compares with a new database after every edit: the findings, the type of every expression and what every method call
+resolves to. 2026-12-20, `NAGZ_HIR_RUNS=6000 cargo test --release -- props`: 29,131 edits, 12,071 of them changed the
+findings, no difference. On the published crates four of these tests fail, the random one among them. On simee eight edits in a
+row and back again (the table's) each gave what a new process gives.
 
 **A file two crates include** is linted in each (`a_file_two_crates_include_is_linted_in_both`: the same call is an
 `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer only.
@@ -123,7 +103,7 @@ shrinks with threads and not with a better lint, and another lint on the same ty
 - A process that stays alive, with a limit on memory. A cold run on 6 threads takes 20 to 27 s, not under a second.
 - New and deleted files, `Cargo.toml`, features and build script output. `Engine::change` only takes new text for files
   it knows; the rest needs a load, and only reloading the whole workspace exists.
-- The solver cache fixed in rust-analyzer, so that an edit outside a body costs what the edit reaches and not a pass.
+- The solver cache fixed in rust-analyzer, or the patch carried: a crate on crates.io can't have `[patch]`.
 - Lint levels from `Cargo.toml` and the command line, and real parsing of attributes: now text matching for the two lints
   and their groups, and `#[cfg_attr(all(), allow(..))]`, `#[allow(warnings)]` and clippy's `allow-unwrap-in-consts = false`
   are not honored.

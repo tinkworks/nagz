@@ -7,6 +7,7 @@ license = "FSL-1.1-ALv2"
 
 # Not part of nagz: the tier 3 spike (tinkworks/nagz#3), its own workspace so nagz's dependencies don't change.
 [workspace]
+exclude = ["patched"]
 
 [profile.release]
 debug = false
@@ -34,3 +35,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 ra_ap_test_fixture = "=0.0.372"
 # The incremental check against a full one over random edits. Not on crates.io: pinned to a commit.
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b" }
+
+# Made by `scripts/patched_crates.sh` from the published crates and `patches/`: the solver's cache, one per query.
+[patch.crates-io]
+salsa = { path = "patched/salsa-0.28.7" }
+ra_ap_hir_ty = { path = "patched/ra_ap_hir_ty-0.0.372" }

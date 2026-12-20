@@ -178,11 +178,10 @@ fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) {
                 How::Function => text.push_str(&format!("\nfn __nagz_hir_edit_{n}() {{}}\n")),
             }
             let (t, before) = (Instant::now(), engine::linted());
-            let kept = engine.change([(file, text.clone())]);
+            engine.change([(file, text.clone())]);
             let found = engine.check();
             let (secs, bodies) = (t.elapsed().as_secs_f64(), engine::linted() - before);
-            let how = if kept { "one body" } else { "new database" };
-            eprintln!("nagz-hir: edit {}: {secs:.3} s, {how}, {bodies} bodies linted, {} findings", edit.file.display(), found.len());
+            eprintln!("nagz-hir: edit {}: {secs:.3} s, {bodies} bodies linted, {} findings", edit.file.display(), found.len());
             if matches!(edit.how, How::Text(_)) {
                 println!("== {}", edit.file.display());
                 print(&found);
