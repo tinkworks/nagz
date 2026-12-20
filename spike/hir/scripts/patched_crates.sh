@@ -31,14 +31,15 @@ while read -r name version sum; do
   rm "$new/crate"
 done <<<"$crates"
 
-dirs=$(while read -r name version _; do echo "$name-$version"; done <<<"$crates")
+dirs=()
+while read -r name version _; do dirs+=("$name-$version"); done <<<"$crates"
 if [[ $mode == --check ]]; then
   failed=0
   # `-r` looks at every file and at which names exist in only one tree: a file added or deleted by hand shows too.
-  for dir in $dirs; do diff -r "$new/$dir" "$here/patched/$dir" >&2 || failed=1; done
+  for dir in "${dirs[@]}"; do diff -r "$new/$dir" "$here/patched/$dir" >&2 || failed=1; done
   # Nothing but those, the README that says what they are and the license files `ra_ap_hir_ty`'s .crate lacks.
-  [[ $(ls -A "$here/patched" | LC_ALL=C sort | tr '\n' ' ') == "$(printf '%s\n' README.md LICENSE-MIT-rust-analyzer LICENSE-APACHE-rust-analyzer $dirs | LC_ALL=C sort | tr '\n' ' ')" ]] || {
-    echo "patched/ holds something other than its README.md, rust-analyzer's two license files and $dirs" >&2
+  [[ $(find "$here/patched" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ') == "$(printf '%s\n' README.md LICENSE-MIT-rust-analyzer LICENSE-APACHE-rust-analyzer "${dirs[@]}" | LC_ALL=C sort | tr '\n' ' ')" ]] || {
+    echo "patched/ holds something other than its README.md, rust-analyzer's two license files and ${dirs[*]}" >&2
     failed=1
   }
   if ((failed)); then
@@ -49,7 +50,7 @@ if [[ $mode == --check ]]; then
   exit 0
 fi
 mkdir -p "$here/patched"
-for dir in $dirs; do
+for dir in "${dirs[@]}"; do
   rm -rf "${here:?}/patched/$dir"
   mv "$new/$dir" "$here/patched/$dir"
 done
