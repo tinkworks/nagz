@@ -1,0 +1,148 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused_imports, unused_variables, clippy::all, clippy::enum_glob_use)]
+#![warn(clippy::wildcard_imports)]
+
+pub mod shapes {
+    pub struct Circle;
+    pub fn area() -> u32 { 1 }
+    pub mod deep {
+        pub fn depth() -> u32 { 2 }
+    }
+    pub mod prelude {
+        pub fn helper() -> u32 { 3 }
+    }
+    pub mod utils {
+        pub fn util() -> u32 { 4 }
+    }
+}
+
+mod uses {
+    use super::shapes::*; //~ clippy::wildcard_imports
+    pub fn f() -> u32 { area() }
+}
+
+mod nested {
+    use super::shapes::{deep::*, Circle}; //~ clippy::wildcard_imports
+    pub fn f() -> u32 { depth() }
+}
+
+mod braced {
+    use super::shapes::{self, *}; //~ clippy::wildcard_imports
+    pub fn f() -> u32 { area() + shapes::area() }
+}
+
+mod std_modules {
+    use std::collections::*; //~ clippy::wildcard_imports
+    use std::fmt::*; //~ clippy::wildcard_imports
+    pub fn f() -> usize { HashMap::<u8, u8>::new().len() }
+    pub struct S;
+    impl Display for S {
+        fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) }
+    }
+}
+
+mod in_function {
+    pub fn f() -> u32 {
+        use super::shapes::*; //~ clippy::wildcard_imports
+        area()
+    }
+}
+
+mod self_glob {
+    pub mod inner { pub fn g() -> u32 { 5 } }
+    use self::inner::*; //~ clippy::wildcard_imports
+    pub fn f() -> u32 { g() }
+}
+
+mod through_a_name {
+    use super::shapes as s;
+    use s::*; //~ clippy::wildcard_imports
+    pub fn f() -> u32 { area() }
+}
+
+mod global_path {
+    use ::std::io::*; //~ clippy::wildcard_imports
+    pub fn f() -> Option<ErrorKind> { None }
+}
+
+mod private_pub_self {
+    pub(self) use super::shapes::*; //~ clippy::wildcard_imports
+    pub fn f() -> u32 { area() }
+}
+
+// Exceptions.
+mod preludes {
+    use super::shapes::prelude::*;
+    use std::io::prelude::*;
+    pub fn f() -> u32 { helper() }
+}
+
+mod exported {
+    pub use super::shapes::*;
+    pub(super) use super::shapes::deep::*;
+    pub(crate) use super::shapes::utils::*;
+}
+
+mod allowed {
+    #[allow(clippy::wildcard_imports)]
+    use super::shapes::*;
+    pub fn f() -> u32 { area() }
+}
+
+mod outer_allow {
+    #![allow(clippy::wildcard_imports)]
+    use super::shapes::*;
+    pub fn f() -> u32 { area() }
+}
+
+// clippy skips a crate built for tests, and the code that only they build is in none other.
+#[cfg(test)]
+mod tests {
+    use super::shapes::*;
+
+    #[test]
+    fn t() {
+        area();
+    }
+}
+
+#[cfg(test)]
+mod tests_of_super {
+    use super::*;
+    use super::{*};
+
+    #[test]
+    fn t() {
+        shapes::area();
+    }
+}
+
+mod test_function {
+    #[test]
+    fn t() {
+        use super::*;
+        super::shapes::area();
+        shapes::area();
+    }
+}
+
+mod not_test {
+    pub mod inner {
+        pub fn g() -> u32 { 6 }
+    }
+    pub mod other {
+        use super::inner::*; //~ clippy::wildcard_imports
+        pub fn f() -> u32 { g() }
+    }
+}
+
+// An unused glob is no finding.
+mod unused {
+    use super::shapes::utils::*;
+}
+
+// Not known: the glob of a path into another crate or a type.
+mod unknown {
+    use std::cmp::Ordering::*;
+    pub fn f() -> bool { matches!(Less, std::cmp::Ordering::Less) }
+}

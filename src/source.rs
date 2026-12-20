@@ -405,7 +405,8 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
-        Lint::ExplicitWrite => true,
+        // clippy skips a crate that is built for tests.
+        Lint::ExplicitWrite | Lint::WildcardImports | Lint::EnumGlobUse => true,
         Lint::PrintLiteral | Lint::PrintWithNewline | Lint::PrintlnEmptyString => config.allow_print_in_tests,
         _ => false,
     };

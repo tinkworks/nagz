@@ -1,0 +1,124 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused_imports, unused_variables, clippy::all, clippy::wildcard_imports)]
+#![warn(clippy::enum_glob_use)]
+
+pub enum Color {
+    Red,
+    Green,
+}
+
+pub mod shapes {
+    pub enum Kind {
+        Round,
+        Flat,
+    }
+    pub mod prelude {
+        pub enum Hidden {
+            One,
+        }
+    }
+}
+
+mod local {
+    use super::Color::*; //~ clippy::enum_glob_use
+    pub fn f() -> super::Color { Red }
+}
+
+mod local_nested {
+    use super::shapes::{Kind::*, prelude}; //~ clippy::enum_glob_use
+    pub fn f() -> bool { matches!(super::shapes::Kind::Round, Round) }
+}
+
+mod in_the_module {
+    pub enum Local {
+        A,
+        B,
+    }
+    use self::Local::*; //~ clippy::enum_glob_use
+    pub fn f() -> Local { A }
+}
+
+mod through_a_use {
+    use super::Color;
+    use Color::*; //~ clippy::enum_glob_use
+    pub fn f() -> Color { Green }
+}
+
+mod renamed {
+    use super::Color as C;
+    use C::*; //~ clippy::enum_glob_use
+    pub fn f() -> C { Green }
+}
+
+mod in_a_function {
+    pub fn f() -> super::Color {
+        use super::Color::*; //~ clippy::enum_glob_use
+        Red
+    }
+    pub fn g() -> bool {
+        enum Inner {
+            X,
+        }
+        use Inner::*; //~ clippy::enum_glob_use
+        matches!(X, X)
+    }
+}
+
+mod std_enums {
+    use std::cmp::Ordering::*; //~ clippy::enum_glob_use
+    use std::sync::atomic::Ordering::*; //~ clippy::enum_glob_use
+    use core::option::Option::*; //~ clippy::enum_glob_use
+    pub fn f() -> bool { Less == Less && matches!(SeqCst, SeqCst) && matches!(Some(1), Some(_)) }
+}
+
+mod private_pub_self {
+    pub(self) use super::Color::*; //~ clippy::enum_glob_use
+    pub fn f() -> super::Color { Red }
+}
+
+// Exceptions.
+mod exported {
+    pub use super::Color::*;
+    pub(crate) use super::shapes::Kind::*;
+}
+
+mod allowed {
+    #[allow(clippy::enum_glob_use)]
+    use super::Color::*;
+    pub fn f() -> super::Color { Red }
+}
+
+mod prelude {
+    pub enum Mood {
+        Happy,
+    }
+}
+
+mod preludes {
+    use super::shapes::prelude::Hidden::*;
+    use super::prelude::Mood::*;
+    pub fn f() -> bool { matches!(One, One) && matches!(Happy, Happy) }
+}
+
+// Not an enum.
+mod not_enums {
+    use std::collections::*;
+    use super::shapes::*;
+    pub fn f() -> usize { HashMap::<u8, u8>::new().len() }
+}
+
+// Unused.
+mod unused {
+    use super::Color::*;
+}
+
+// clippy skips a crate built for tests, and the code that only they build is in none other.
+#[cfg(test)]
+mod tests {
+    use super::Color::*;
+
+    #[test]
+    fn t() {
+        let _ = Red;
+    }
+}
