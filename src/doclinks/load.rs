@@ -148,6 +148,15 @@ fn documented_others<'a>(package: &'a Package, on: &HashSet<String>) -> impl Ite
     package.targets.iter().filter(wanted)
 }
 
+/// The directories for binaries of the package in `dir` that are there and can't be listed: cargo goes on without them.
+fn unlisted_binaries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let all = dir.join("src/bin");
+    let inside = std::fs::read_dir(&all).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
+    let dirs: Vec<PathBuf> = inside.chain([all]).collect();
+    let closed = |d: &PathBuf| std::fs::read_dir(d).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    dirs.into_iter().filter(closed)
+}
+
 /// Loads the workspace that `root` is in. `packages`: only these are checked, all when empty.
 pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Result<Workspace, Error> {
     let text = cargo(root, &["metadata", "--format-version", "1"])?;
@@ -187,6 +196,7 @@ pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Re
         if selected {
             let others = documented_others(package, on);
             gaps.extend(others.map(|t| format!("{}: not read: {} with `doc = true`", t.src_path.display(), t.kind.join(", "))));
+            gaps.extend(unlisted_binaries(dir).map(|d| format!("{}: not read: the directory can't be listed", d.display())));
         }
         for target in &package.targets {
             let found = crates_of(&db, &vfs, target);

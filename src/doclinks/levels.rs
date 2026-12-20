@@ -8,15 +8,15 @@ use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 
 /// What sets a level: a lint, or the group `warnings`, which says what a `warn` becomes.
 const WARNINGS: &str = "warnings";
+/// The group with both lints.
+const ALL: &str = "rustdoc::all";
 
 impl Kind {
     /// The lint's names in an attribute or a flag: its own, the one it had before rustdoc lints had a prefix, its group.
     fn names(self) -> &'static [&'static str] {
         match self {
-            Kind::Broken => {
-                &["rustdoc::broken_intra_doc_links", "broken_intra_doc_links", "intra_doc_link_resolution_failure", "rustdoc::all"]
-            }
-            Kind::Private => &["rustdoc::private_intra_doc_links", "private_intra_doc_links", "rustdoc::all"],
+            Kind::Broken => &["rustdoc::broken_intra_doc_links", "broken_intra_doc_links", "intra_doc_link_resolution_failure", ALL],
+            Kind::Private => &["rustdoc::private_intra_doc_links", "private_intra_doc_links", ALL],
         }
     }
 }
@@ -120,14 +120,20 @@ pub(super) fn level_at(kind: Kind, nodes: &[SyntaxNode], cfg: &CfgOptions, flags
     }
     let find = |names: &[&str]| {
         let flag = flags.get(names);
-        if flag == Some(Level::Forbid) {
+        // rustc only warns (`forbidden_lint_groups`) about an attribute that lowers the `forbid` of a group.
+        let by_name: Vec<&str> = names.iter().copied().filter(|n| ![ALL, WARNINGS].contains(n)).collect();
+        if flags.get(&by_name) == Some(Level::Forbid) {
             return flag;
         }
         nodes.iter().find_map(|n| in_attributes(n, names, cfg)).or(flag)
     };
     let at = match find(kind.names()).unwrap_or(Level::Warn) {
         // `#![deny(warnings)]` and `-D warnings`: what every warn becomes.
-        Level::Warn => find(&[WARNINGS]).unwrap_or(Level::Warn),
+        // With `-A warnings` rustc prints no warning, whatever an attribute says.
+        Level::Warn => match find(&[WARNINGS]).unwrap_or(Level::Warn) {
+            Level::Warn if flags.get(&[WARNINGS]) == Some(Level::Allow) => Level::Allow,
+            at => at,
+        },
         set => set,
     };
     flags.cap.map_or(at, |cap| at.min(cap))

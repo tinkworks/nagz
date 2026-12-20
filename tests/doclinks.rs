@@ -143,7 +143,7 @@ fn right_links_are_a_pass() {
 #[test]
 fn a_workspace_that_does_not_load_is_an_error() {
     let no_manifest = Dir::new("no-manifest");
-    no_manifest.write("Cargo.toml", "not a manifest");
+    no_manifest.write("Cargo.toml", "not a manifest").write("src/lib.rs", "//! Docs.\n");
     let no_dependency = Dir::library("no-dependency", "[dependencies]\ngone = { path = \"gone\" }\n", "//! Docs.\n");
     let build_script = Dir::library("build-script", "", "//! Docs.\n");
     build_script.write("build.rs", "fn main() { panic!(\"no\") }\n");
@@ -366,6 +366,146 @@ fn caps_and_forced_warnings_are_rustdocs() {
         let out = dir.nagz(&[]);
         assert_eq!(nagz(&out), rustdoc(&dir, &[]), "{flags}: {}", stderr(&out));
         assert_eq!(nagz(&out).len(), count, "{flags}: {}", stderr(&out));
+    }
+}
+
+/// `-D warnings` is that flag at the end of `RUSTDOCFLAGS`, over the manifest, the configuration and the attributes.
+#[test]
+fn deny_warnings_is_rustdocs() {
+    let lib = "//! [`Gone`]\n\n/// [`Gone`], [`private`]\npub fn plain() {}\n\n\
+               /// [`Gone`], [`private`]\n#[warn(warnings)]\npub fn warned() {}\n\n\
+               /// [`Gone`], [`private`]\n#[allow(rustdoc::all)]\npub fn allowed() {}\n\n\
+               /// [`Gone`], [`private`]\n#[warn(rustdoc::all)]\npub fn named() {}\n\nfn private() {}\n";
+    let flag = &["--config", "build.rustdocflags=['-D', 'warnings']"][..];
+    for (name, manifest, config) in [
+        ("deny-manifest", "\n[lints.rustdoc]\nprivate_intra_doc_links = \"allow\"\n", "[]"),
+        ("deny-allowed", "", "['-A', 'warnings']"),
+        ("deny-capped", "", "['--cap-lints=warn']"),
+    ] {
+        let dir = Dir::library(name, manifest, lib);
+        dir.write(".cargo/config.toml", &format!("[build]\nrustdocflags = {config}\n"));
+        let out = dir.nagz(&["-D", "warnings"]);
+        assert_eq!(nagz(&out), rustdoc(&dir, flag), "{name}: {}", stderr(&out));
+        assert_ne!(nagz(&out), Findings::new(), "{name}");
+        assert_eq!(out.status.code(), Some(i32::from(name != "deny-capped")), "{name}");
+    }
+}
+
+/// The group `warnings`, and a `forbid` of a group, in a manifest or a crate's root, with other levels in attributes below.
+#[test]
+fn groups_are_rustdocs() {
+    let inner = [
+        "warn(warnings)",
+        "deny(warnings)",
+        "allow(warnings)",
+        "warn(rustdoc::all)",
+        "deny(rustdoc::all)",
+        "allow(rustdoc::broken_intra_doc_links)",
+        "allow(dead_code)",
+    ];
+    let modules = inner.iter().enumerate().map(|(i, a)| format!("pub mod m{i} {{\n    //! [`Gone{i}`]\n    #![{a}]\n}}\n"));
+    let modules: String = modules.collect();
+    let dir = Dir::new("groups");
+    dir.write("Cargo.toml", "[workspace]\nmembers = [\"p*\"]\nresolver = \"3\"\n");
+    let packages = [
+        ("", "#![allow(warnings)]"),
+        ("", "#![deny(warnings)]"),
+        ("[lints.rust]\nwarnings = \"allow\"\n", ""),
+        ("[lints.rust]\nwarnings = \"deny\"\n", ""),
+        ("[lints.rust]\nwarnings = \"forbid\"\n", ""),
+        ("[lints.rustdoc]\nall = \"forbid\"\n", ""),
+    ];
+    for (i, (lints, attribute)) in packages.into_iter().enumerate() {
+        let package = format!("[package]\nname = \"p{i}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n{lints}");
+        dir.write(&format!("p{i}/Cargo.toml"), &package).write(&format!("p{i}/src/lib.rs"), &format!("{attribute}\n{modules}"));
+    }
+    let out = dir.nagz(&[]);
+    assert_eq!(nagz(&out), rustdoc(&dir, &[]), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+}
+
+/// What can't be listed or opened may have docs, though cargo goes on without a closed `src/bin`.
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_opened_is_not_a_pass() {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, closed, code) in
+        [("closed-module", "src/m.rs", 5), ("closed-source", "src", 4), ("closed-binaries", "src/bin", 5), ("closed-members", "crates", 4)]
+    {
+        let dir = Dir::library(name, "members = [\"crates/*\"]\n", "//! Docs.\nmod m;\n");
+        let member = "[package]\nname = \"c\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+        dir.write("crates/c/Cargo.toml", member).write("crates/c/src/lib.rs", "//! Docs.\n");
+        dir.write("src/m.rs", "//! Docs.\n").write("src/bin/b.rs", "//! [`Gone`]\nfn main() {}\n");
+        let path = dir.0.join(closed);
+        let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("a path of ours");
+        mode(0o000);
+        let opened = std::fs::File::open(&path).is_ok();
+        let out = dir.nagz(&["--package", "one"]);
+        mode(0o755);
+        // Root opens everything.
+        if !opened {
+            assert_eq!(out.status.code(), Some(code), "{name}: {}", stderr(&out));
+        }
+    }
+}
+
+/// Doc links that were asked for and couldn't be checked are never a pass, whatever else was asked: each reason with each
+/// set of options that goes with `--doc-links`.
+#[test]
+fn what_was_not_checked_is_not_a_pass_with_any_option() {
+    // Cargo alone would check the workspace around it: here, nagz's own.
+    let no_rust_file = Dir::new("no-rust-file");
+    no_rust_file.write("notes.txt", "Nothing to check.\n");
+    let no_crate = Dir::new("no-crate");
+    no_crate.write("Cargo.toml", "[workspace]\nmembers = []\n").write("loose.rs", "//! [`Gone`]\n");
+    let no_target = Dir::new("no-target");
+    let package = "[package]\nname = \"one\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
+    no_target.write("Cargo.toml", package).write("src/loose.rs", "//! [`Gone`]\n");
+    let no_docs = Dir::library("no-docs", "\n[lib]\ndoc = false\n", "//! [`Gone`]\n");
+    let not_utf8 = Dir::library("skipped", "", "//! Docs.\nmod latin1;\n");
+    std::fs::write(not_utf8.0.join("src/latin1.rs"), b"//! [`Gone`] \xe9\n").expect("a file");
+    let root_not_utf8 = Dir::library("skipped-root", "", "");
+    std::fs::write(root_not_utf8.0.join("src/lib.rs"), b"//! [`Gone`] \xe9\n").expect("a file");
+    // A finding at deny in what was checked: the code still says that the rest wasn't.
+    let denied = Dir::library("skipped-denied", "\n[lints.rustdoc]\nall = \"deny\"\n", "//! [`Gone`]\nmod gone;\n");
+    let deny = &["-D", "warnings"][..];
+    let all = [&[][..], deny, &["--document-private-items", "-D", "warnings"], &["--package", "one"]];
+    for (dir, code, options) in [
+        (&no_rust_file, 2, &all[..]),
+        (&no_crate, 4, &all),
+        (&no_target, 4, &all),
+        (&no_docs, 4, &[deny]),
+        (&not_utf8, 5, &[deny]),
+        (&root_not_utf8, 5, &[&["--document-private-items"]]),
+        (&denied, 5, &[&[]]),
+    ] {
+        for args in options {
+            let out = dir.nagz(args);
+            assert_eq!(out.status.code(), Some(code), "{} {args:?}: {}", dir.0.display(), stderr(&out));
+            assert!(stderr(&out).contains("nagz --doc-links: ") || stderr(&out).contains("not resolved: "), "{}", stderr(&out));
+        }
+    }
+}
+
+/// The docs on a glob `pub use` of names that a glob which isn't `pub` has brought in before it.
+#[test]
+fn docs_on_a_glob_behind_a_private_one_are_read() {
+    let lib = "pub mod a {\n    pub struct A;\n    pub enum E { V }\n}\nmod p {\n    pub struct P;\n}\npub use a::*;\n\
+               pub mod b {\n    use super::*;\n    /// [`Nope1`]\n    pub use super::a::*;\n}\n\
+               pub mod c {\n    /// [`Nope2`]\n    use super::a::*;\n    /// [`Nope3`]\n    pub use super::a::*;\n    \
+               /// [`Nope4`]\n    pub use super::a::*;\n}\n\
+               pub mod d {\n    /// [`Nope5`]\n    pub(crate) use super::p::*;\n    /// [`Nope6`]\n    pub use super::p::*;\n}\n\
+               pub mod e {\n    use super::a::E::*;\n    /// [`Nope7`]\n    pub use super::a::E::*;\n}\n\
+               mod q {\n    use super::p::*;\n    /// [`Nope8`]\n    pub use super::p::*;\n}\npub use q::P as R;\n\
+               pub mod r {\n    use super::c::*;\n    /// [`Nope9`]\n    pub use super::q::*;\n    \
+               /// [`Nope10`]\n    pub use super::c::*;\n}\n";
+    let dir = Dir::library("behind", "", lib);
+    for args in [&[][..], &["--document-private-items"]] {
+        let out = dir.nagz(args);
+        assert_eq!(nagz(&out), rustdoc(&dir, args), "{args:?}: {}", stderr(&out));
+        for link in ["Nope1", "Nope3", "Nope7"] {
+            assert!(nagz(&out).iter().any(|f| f.contains(link)), "{link} {args:?}");
+        }
     }
 }
 

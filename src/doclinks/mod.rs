@@ -31,7 +31,7 @@ mod textual;
 mod tree;
 mod uses;
 
-use crate::Level;
+use crate::{Dir, Files, Level};
 use bodies::InBodies;
 use docs::{Docs, Source};
 use items::{Item, Seen};
@@ -77,6 +77,8 @@ pub struct Options {
     pub packages: Vec<String>,
     /// As `cargo doc --document-private-items`: the docs of private items too.
     pub private_items: bool,
+    /// What is at warn is at deny, as with `-D warnings` at the end of `RUSTDOCFLAGS`.
+    pub deny_warnings: bool,
 }
 
 /// A link rustdoc reports.
@@ -114,7 +116,7 @@ pub struct Report {
 /// Why there is no report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// An option that names nothing.
+    /// An option that names nothing, or a directory with nothing to check.
     Argument(String),
     /// The workspace, its build scripts, its proc macros or the standard library's source can't be loaded.
     Load(String),
@@ -130,13 +132,21 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Checks the doc links of the workspace that `root` is in.
+/// Checks the doc links of the workspace that `root` is in, all of it.
 ///
 /// # Errors
-/// The workspace can't be loaded, or `options` names a package it doesn't have.
+/// The workspace can't be loaded, `root` has no Rust file, or `options` names a package it doesn't have.
 pub fn check_doc_links(root: &Path, options: &Options) -> Result<Report, Error> {
     let root = std::fs::canonicalize(root).map_err(|e| Error::Load(format!("{}: {e}", root.display())))?;
-    let flags = config::flags(&root)?;
+    // Cargo would go on to a workspace further up, and the answer would be about other code than what was asked for.
+    let files = Dir::new(&root);
+    if files.unlisted().is_empty() && !files.paths().iter().any(|p| p.extension().is_some_and(|e| e == "rs")) {
+        return Err(Error::Argument(format!("{}: no Rust file to check", root.display())));
+    }
+    let mut flags = config::flags(&root)?;
+    if options.deny_warnings {
+        flags.rustdoc.extend(["-D", "warnings"].map(str::to_owned));
+    }
     let workspace = load::load(&root, &options.packages, &flags)?;
     let private_items = options.private_items || flags.rustdoc.iter().any(|a| a == "--document-private-items");
     hir::attach_db(&workspace.db, || check(&workspace, private_items))

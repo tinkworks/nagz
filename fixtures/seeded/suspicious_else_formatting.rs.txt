@@ -1,0 +1,79 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::suspicious_else_formatting)]
+
+fn f() {}
+
+fn formatted(a: bool) {
+    if a {
+    } else
+    { //~^ clippy::suspicious_else_formatting
+        f();
+    }
+    if a {
+    } else
+    if a { //~^ clippy::suspicious_else_formatting
+        f();
+    }
+    if a {
+
+    }
+    else
+
+
+    { //~^^^^ clippy::suspicious_else_formatting
+        f();
+    }
+    let b = if a { 1 } else
+    if !a { 2 } else { 3 }; //~^ clippy::suspicious_else_formatting
+    if a { f() } else
+
+    { f() } //~^^ clippy::suspicious_else_formatting
+}
+
+fn usual(a: bool) {
+    if a {
+    } else if a {
+    } else {
+        f();
+    }
+    if a {
+    }
+    else
+    {
+        f();
+    }
+    if a {
+    }
+    else if a {
+        f();
+    }
+    if a {
+    } else /* why */
+    if a {
+        f();
+    }
+}
+
+#[allow(clippy::suspicious_else_formatting)]
+fn allowed(a: bool) {
+    if a {
+    } else
+    if a {
+        f();
+    }
+}
+
+macro_rules! ifs {
+    ($a:expr, $b:block) => {
+        if $a {
+        } else
+        $b
+    };
+}
+
+fn in_macros(a: bool) {
+    ifs!(a, { f() });
+    assert!(if a { true } else
+        if a { false } else { true }); //~^ clippy::suspicious_else_formatting
+}

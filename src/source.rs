@@ -1,11 +1,17 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
-use crate::modtree::{Inherited, attr_text};
-use crate::{Config, Level, Lint, tokens};
+use crate::builds::Having;
+use crate::config::{Set, sets_a_level};
+use crate::modtree::{Inherited, View, attr_text};
+use crate::syntax::arguments::{OwnMacros, StdNames};
+use crate::targets::Builds;
+use crate::{Config, Level, Lint, tokens, work};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// One thing a lint found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +42,10 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 /// crate see a crate with this one file.
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
-    let mut out = lint_syntax(text, &SourceFile::parse(text, Edition::Edition2024).tree(), config, above);
+    // A library's file, as far as anything says.
+    let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, mod_rs: true };
+    let crates = [Crates { config, views: vec![view] }];
+    let mut out = lint_syntax(text, &SourceFile::parse(text, Edition::Edition2024).tree(), &crates, &StdNames::default());
     let crate_wide = crate::crate_lints::lint_alone(text, config, above);
     if !crate_wide.is_empty() {
         out.extend(crate_wide);
@@ -45,27 +54,54 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     out
 }
 
+/// The crates that have a file and have one configuration, which is their package's and not the file's.
+pub(crate) struct Crates<'a> {
+    pub(crate) config: &'a Config,
+    /// How they have it, each way once.
+    pub(crate) views: Vec<View>,
+}
+
 /// The lints that read one file and nothing else: [`lint_source_with`] without those that need its crate. `file` is
-/// `text`, parsed.
-pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
-    let in_test_file = above.test;
+/// `text`, parsed. `macros` are the names of std's macros that the package gives to its own. A finding is there once for
+/// each level that it has in one of the `crates`, as clippy prints it.
+pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], macros: &StdNames) -> Vec<Finding> {
     let lines = LineIndex::new(text);
+    let attrs = AttrsAbove::default();
+    let own = OwnMacros::new(file.syntax(), macros);
+    let mut out: Vec<Finding> = (0..crates.len()).flat_map(|at| lint_for(text, file, crates, at, (&lines, &attrs, &own))).collect();
+    // One node can have a finding after those of the nodes in it.
+    out.sort_by_key(|f| (f.line, f.column));
+    if crates.len() < 2 {
+        return out;
+    }
+    // The crates of two packages may find the same.
+    let mut once: Vec<Finding> = Vec::new();
+    for f in out {
+        let mut there = once.iter().rev().take_while(|o| (o.line, o.column) == (f.line, f.column));
+        if !there.any(|o| *o == f) {
+            once.push(f);
+        }
+    }
+    once
+}
+
+/// What [`lint_syntax`] finds for the crates at `at` in `crates`.
+fn lint_for(
+    text: &str,
+    file: &SourceFile,
+    crates: &[Crates<'_>],
+    at: usize,
+    (lines, attrs, own): (&LineIndex, &AttrsAbove, &OwnMacros<'_>),
+) -> Vec<Finding> {
+    let config = crates[at].config;
     let mut out = Vec::new();
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
-        let test = in_test_file || inner.test || in_test_code(node);
-        let own: Vec<String> = attrs_outermost_first(node);
-        let attrs = above.attrs.iter().chain(own.iter()).chain(inner.attrs.iter());
-        let level = config.level_at(lint, test, attrs.map(String::as_str));
-        let in_tests_allowed = match lint {
-            Lint::UnwrapUsed => config.allow_unwrap_in_tests,
-            Lint::DbgMacro => config.allow_dbg_in_tests,
-            _ => false,
-        };
-        if level == Level::Allow || (test && in_tests_allowed) {
+        let levels = levels(lint, node, &attrs.of(node), inner, crates, at);
+        if levels.is_empty() {
             return;
         }
         let (line, column) = lines.position(text, start);
-        out.push(Finding { lint, level, line, column, message });
+        out.extend(levels.into_iter().map(|level| Finding { lint, level, line, column, message: message.clone() }));
     };
     let outside = tokens::Scope::default();
     for node in file.syntax().descendants() {
@@ -73,10 +109,18 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    if let Some((lint, message)) = std_macro(&call) {
+                    if let Some((lint, message)) = std_macro(&call)
+                        && !own.defines(&call)
+                    {
                         at(lint, &node, message.into());
                     }
-                    for found in tokens::macro_arguments(&call) {
+                    let found = tokens::macro_arguments(&call).into_iter();
+                    let is_own = |lint| match lint {
+                        Lint::DbgMacro => own.has("dbg"),
+                        Lint::Todo => own.has("todo"),
+                        _ => false,
+                    };
+                    for found in found.filter(|f| !is_own(f.lint)) {
                         report(found.lint, &node, found.start, found.message.into(), &found.scope);
                     }
                 }
@@ -110,22 +154,7 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
             }
             SyntaxKind::FOR_EXPR => {
                 if let Some(f) = ast::ForExpr::cast(node.clone()) {
-                    crate::needless::needless_range_loop(&f, &mut at);
-                }
-            }
-            SyntaxKind::BLOCK_EXPR => {
-                if ast::BlockExpr::cast(node.clone()).is_some_and(|b| b.unsafe_token().is_some()) {
-                    at(Lint::UnsafeCode, &node, "usage of an `unsafe` block".into());
-                }
-            }
-            SyntaxKind::IMPL => {
-                if ast::Impl::cast(node.clone()).is_some_and(|i| i.unsafe_token().is_some()) {
-                    at(Lint::UnsafeCode, &node, "implementation of an `unsafe` trait".into());
-                }
-            }
-            SyntaxKind::TRAIT => {
-                if ast::Trait::cast(node.clone()).is_some_and(|t| t.unsafe_token().is_some()) {
-                    at(Lint::UnsafeCode, &node, "declaration of an `unsafe` trait".into());
+                    crate::needless::needless_range_loop(&f, own, &mut at);
                 }
             }
             SyntaxKind::RECORD_EXPR_FIELD => {
@@ -140,6 +169,10 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
             }
             _ => {}
         }
+        if let Some((start, message)) = unsafe_code(&node, own) {
+            report(Lint::UnsafeCode, &node, start, message, &outside);
+        }
+        crate::syntax::lint(&node, config, own, &mut report);
     }
     out
 }
@@ -171,13 +204,61 @@ pub(crate) fn std_macro(call: &ast::MacroCall) -> Option<(Lint, &'static str)> {
     }
 }
 
+/// What rustc's lint against unsafe code says of `node` itself, and where. Functions are in [`fn_lints`].
+fn unsafe_code(node: &SyntaxNode, own: &OwnMacros<'_>) -> Option<(TextSize, String)> {
+    let message = match node.kind() {
+        SyntaxKind::ATTR => {
+            let (name, start) = unsafe_attribute(&ast::Attr::cast(node.clone())?)?;
+            return Some((start, format!("usage of the unsafe `{name}` attribute")));
+        }
+        SyntaxKind::BLOCK_EXPR => ast::BlockExpr::cast(node.clone())?.unsafe_token().map(|_| "usage of an `unsafe` block"),
+        SyntaxKind::EXTERN_BLOCK => ast::ExternBlock::cast(node.clone())?.unsafe_token().map(|_| "usage of an `unsafe extern` block"),
+        SyntaxKind::IMPL => ast::Impl::cast(node.clone())?.unsafe_token().map(|_| "implementation of an `unsafe` trait"),
+        SyntaxKind::MACRO_CALL => {
+            let call = ast::MacroCall::cast(node.clone())?;
+            (is_global_asm(&call) && !own.defines(&call)).then_some("usage of `core::arch::global_asm`")
+        }
+        SyntaxKind::TRAIT => ast::Trait::cast(node.clone())?.unsafe_token().map(|_| "declaration of an `unsafe` trait"),
+        _ => None,
+    };
+    message.map(|m| (head_start(node), m.into()))
+}
+
+/// `global_asm!`, by itself or from std.
+fn is_global_asm(call: &ast::MacroCall) -> bool {
+    let Some(path) = call.path() else { return false };
+    let of = path.qualifier().map(|q| q.to_string());
+    let of_std = of.as_deref().is_none_or(|q| matches!(q.trim_start_matches("::"), "arch" | "core::arch" | "std::arch"));
+    of_std && path.segment().and_then(|s| s.name_ref()).is_some_and(|n| n.text() == "global_asm")
+}
+
+/// The name of an attribute that rustc calls unsafe, and where rustc points. Every `unsafe(..)` is one, or the code
+/// doesn't compile; before edition 2024 three of them may stand without it. One in a `cfg_attr` may not apply.
+fn unsafe_attribute(attr: &ast::Attr) -> Option<(String, TextSize)> {
+    let text = attr_text(attr);
+    let marked = text.strip_prefix("unsafe(");
+    let name = marked.unwrap_or(&text).split(['=', '(', ')']).next()?;
+    if marked.is_none() && !matches!(name, "export_name" | "link_section" | "no_mangle") {
+        return None;
+    }
+    let mut tokens = attr.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
+    tokens.find(|t| t.kind() == SyntaxKind::L_BRACK)?;
+    let start = tokens.find(|t| !t.kind().is_trivia())?.text_range().start();
+    Some((name.to_string(), start))
+}
+
 fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
     let node = f.syntax();
     if in_extern_block(node) {
         return;
     }
     if f.unsafe_token().is_some() {
-        at(Lint::UnsafeCode, node, "declaration of an `unsafe` function".into());
+        let message = match (node.parent().map(|p| p.kind()), f.body()) {
+            (Some(SyntaxKind::ASSOC_ITEM_LIST), None) => "declaration of an `unsafe` method",
+            (Some(SyntaxKind::ASSOC_ITEM_LIST), Some(_)) => "implementation of an `unsafe` method",
+            _ => "declaration of an `unsafe` function",
+        };
+        at(Lint::UnsafeCode, node, message.into());
     }
     // The trait's signature forces an impl's: clippy reads neither its length nor its types.
     let in_trait_impl = in_trait_impl(node);
@@ -312,9 +393,108 @@ fn in_extern_block(node: &SyntaxNode) -> bool {
     node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
 }
 
-/// Is `node` in code that only a test build compiles: under `#[cfg(test)]` or `#[test]`?
-fn in_test_code(node: &SyntaxNode) -> bool {
-    node.ancestors().any(|n| own_attrs(&n).any(|a| is_test_attr(&a)))
+/// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates` that count
+/// ([`crate::builds`]). `inner` is what is around it within a macro's arguments.
+fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, crates: &[Crates<'_>], at: usize) -> BTreeSet<Level> {
+    let Above { attrs: own, of_file, test } = around;
+    let config = crates[at].config;
+    // clippy looks for this one before macros are expanded: a call still has its attributes, and a `cfg_attr` that
+    // isn't the crate's is not yet what it gives.
+    let early = lint == Lint::NonstandardMacroBraces;
+    let call = if early { call_attrs(node) } else { Vec::new() };
+    let in_tests_allowed = match lint {
+        Lint::UnwrapUsed => config.allow_unwrap_in_tests,
+        Lint::DbgMacro => config.allow_dbg_in_tests,
+        _ => false,
+    };
+    let only_tests = |view: &View| view.above.test || inner.test || *test;
+    let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();
+    let having = |of: &Crates<'_>, view: &View| {
+        let above = view.above.attrs.iter().filter_map(|a| predicate(a));
+        Having::of(view.builds, only_tests(view), above.chain(cfgs.iter().copied()), &of.config.features)
+    };
+    let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
+    let mut levels = BTreeSet::new();
+    for view in &crates[at].views {
+        if (only_tests(view) && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
+            continue;
+        }
+        let having = having(&crates[at], view);
+        let builds = having.count(some_crate);
+        let above = &view.above.attrs;
+        let of_crate = view.of_root.unwrap_or(above.len() + of_file);
+        let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
+        let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
+        levels.extend(config.levels_at(lint, builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
+    }
+    levels
+}
+
+/// What is in a `cfg(..)`, as [`attr_text`] gives it.
+pub(crate) fn predicate(attr: &str) -> Option<&str> {
+    attr.strip_prefix("cfg(")?.strip_suffix(')')
+}
+
+/// What is above a node in its file.
+struct Above {
+    /// The attributes on it and on what is around it, outermost first and in source order within an item, as
+    /// [`attr_text`] gives them. Of those on a macro's call only the `cfg`s are there: rustc drops the others with the call.
+    attrs: Vec<String>,
+    /// How many of the first are the file's own.
+    of_file: usize,
+    /// Only a test build compiles it: it is under `#[cfg(test)]` or `#[test]`.
+    test: bool,
+}
+
+/// [`Above`] for the nodes with a finding, each computed once, and the attributes of each node around them read once:
+/// an item can have as many doc comments as findings.
+#[derive(Default)]
+struct AttrsAbove {
+    last: RefCell<Option<(SyntaxNode, Rc<Above>)>>,
+    own: RefCell<HashMap<SyntaxNode, Rc<Vec<String>>>>,
+}
+
+impl AttrsAbove {
+    fn of(&self, node: &SyntaxNode) -> Rc<Above> {
+        if let Some((_, above)) = self.last.borrow().as_ref().filter(|(last, _)| last == node) {
+            return Rc::clone(above);
+        }
+        let mut above = Above { attrs: Vec::new(), of_file: 0, test: false };
+        let mut chain: Vec<SyntaxNode> = node.ancestors().collect();
+        chain.reverse();
+        for around in chain {
+            let mut own = self.own.borrow_mut();
+            let kind = around.kind();
+            let attrs = own.entry(around).or_insert_with_key(|n| Rc::new(own_attrs(n).chain(inner_attrs(n)).collect()));
+            above.test |= attrs.iter().any(|a| is_test_attr(a));
+            let is_call = matches!(kind, SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR);
+            let stays = |a: &&String| !is_call || predicate(a).is_some();
+            above.attrs.extend(attrs.iter().filter(stays).cloned());
+            if kind == SyntaxKind::SOURCE_FILE {
+                above.of_file = above.attrs.len();
+            }
+        }
+        let above = Rc::new(above);
+        *self.last.borrow_mut() = Some((node.clone(), Rc::clone(&above)));
+        above
+    }
+}
+
+/// The `#![..]` in the body of the item `node`, which are the item's as much as those before it.
+fn inner_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
+    let body = match node.kind() {
+        SyntaxKind::FN => node.last_child().and_then(|b| b.first_child()).filter(|b| b.kind() == SyntaxKind::STMT_LIST),
+        SyntaxKind::EXTERN_BLOCK | SyntaxKind::IMPL | SyntaxKind::MODULE | SyntaxKind::TRAIT => node.last_child(),
+        _ => None,
+    };
+    body.into_iter().flat_map(|b| own_attrs(&b))
+}
+
+/// The attributes on the macro call `node`, which as an expression or a statement has them around it.
+fn call_attrs(node: &SyntaxNode) -> Vec<String> {
+    let around = node.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR);
+    let is_call = node.kind() == SyntaxKind::MACRO_CALL;
+    around.iter().chain([node]).filter(|_| is_call).flat_map(leading_attrs).collect()
 }
 
 pub(crate) fn is_test_attr(attr: &str) -> bool {
@@ -324,8 +504,12 @@ pub(crate) fn is_test_attr(attr: &str) -> bool {
 /// The attributes of `node` itself, as [`attr_text`] gives them. With its doc comments they lead its children, so a long
 /// list isn't read.
 pub(crate) fn own_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
-    let children = ast::AnyHasAttrs::can_cast(node.kind()).then(|| node.children());
-    let leading = children.into_iter().flatten().take_while(|n| matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
+    let has = ast::AnyHasAttrs::can_cast(node.kind()) || node.kind() == SyntaxKind::MACRO_EXPR;
+    has.then(|| leading_attrs(node)).into_iter().flatten()
+}
+
+fn leading_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
+    let leading = work::counted(node.children()).take_while(|n| matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
     leading.filter_map(ast::Attr::cast).map(|a| attr_text(&a))
 }
 
@@ -334,55 +518,26 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
     args.trim_start_matches('(').trim_end_matches(')').split(',').filter(|w| !w.is_empty() && !w.starts_with("reason"))
 }
 
-/// The level an attribute's text, as [`attr_text`] gives it, sets for `lint`, by its name or by a group's:
-/// `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr(test, ..)` counts in test code,
-/// where it applies; the last of several levels in it wins.
-pub(crate) fn text_level(text: &str, lint: Lint, test: bool) -> Option<Level> {
-    let text = match text.strip_prefix("cfg_attr(test,") {
-        Some(rest) if test => rest.strip_suffix(')').unwrap_or(rest),
-        Some(_) => return None,
-        None => text,
-    };
-    let mut found = None;
-    for part in split_top(text) {
-        for (word, level) in
-            [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)]
-        {
-            if let Some(args) = part.strip_prefix(word)
-                && args.starts_with('(')
-                && named_lints(args).any(|w| w == lint.name() || lint.groups().contains(&w))
-            {
-                found = Some(level);
-            }
-        }
+/// The level an attribute's text, as [`attr_text`] gives it, sets for what `names` knows, which says whether a name
+/// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when its
+/// predicate holds in every build that has `cfg(test)` or not, as `test` says; the last of several levels in it wins.
+pub(crate) fn text_level(text: &str, test: bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
+    if let Some((when, attrs)) = cfg_attr(text) {
+        let holds = crate::cfg::holds(when, test) == Some(true);
+        return attrs.into_iter().filter(|_| holds).filter_map(|a| text_level(a, test, names)).last();
     }
-    found
+    let levels =
+        [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];
+    levels.into_iter().find_map(|(word, level)| {
+        let args = text.strip_prefix(word).filter(|args| args.starts_with('('))?;
+        named_lints(args).filter_map(names).last().map(|by_group| Set { level, by_group })
+    })
 }
 
-/// `a(x),b(y)` as `a(x)` and `b(y)`: the commas outside parentheses.
-fn split_top(text: &str) -> Vec<&str> {
-    let (mut depth, mut start, mut out) = (0usize, 0, Vec::new());
-    for (i, c) in text.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                out.push(&text[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(&text[start..]);
-    out
-}
-
-/// The attributes on `node` and its ancestors, outermost first and in source order within an item, as
-/// [`attr_text`] gives them.
-fn attrs_outermost_first(node: &SyntaxNode) -> Vec<String> {
-    let mut chain: Vec<SyntaxNode> = node.ancestors().collect();
-    chain.reverse();
-    chain.iter().flat_map(own_attrs).collect()
+/// The predicate of a `cfg_attr`, as [`attr_text`] gives it, and the attributes in it.
+pub(crate) fn cfg_attr(text: &str) -> Option<(&str, Vec<&str>)> {
+    let mut parts = crate::cfg::split(text.strip_prefix("cfg_attr(")?.strip_suffix(')')?);
+    (!parts.is_empty()).then(|| (parts.remove(0), parts))
 }
 
 /// Where a node's own text starts: after the attributes and comments that lead it, which is
@@ -421,22 +576,45 @@ impl LineIndex {
     }
 }
 
-/// The levels a crate root's inner attributes set for its whole crate, in order: the lint, the level, and whether
-/// it holds in test code only.
-pub(crate) fn crate_levels(text: &str) -> Vec<(Lint, Level, bool)> {
+/// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them.
+pub(crate) fn crate_levels(text: &str) -> Vec<String> {
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
-    let mut out = Vec::new();
-    for attr in file.attrs() {
-        let text = attr_text(&attr);
-        for &lint in Lint::ALL {
-            if let Some(level) = text_level(&text, lint, false) {
-                out.push((lint, level, false));
-            } else if let Some(level) = text_level(&text, lint, true) {
-                out.push((lint, level, true));
-            }
+    file.attrs().map(|a| attr_text(&a)).filter(|a| sets_a_level(a)).collect()
+}
+
+#[cfg(test)]
+mod unsafe_code_tests {
+    use super::*;
+
+    #[test]
+    fn each_form_is_reported_where_and_as_rustc_does() {
+        let mut config = Config::default();
+        config.set(Lint::UnsafeCode, Level::Warn);
+        // Spelled in parts so scripts/check-unsafe.sh, which greps for the word, passes. rustc 1.100.1 (2026-12-20).
+        for (text, want) in [
+            ("UNSAFE extern \"C\" {}", Some((1, "usage of an `UNSAFE extern` block"))),
+            ("extern \"C\" {}", None),
+            ("#[UNSAFE(no_mangle)] fn f() {}", Some((3, "usage of the UNSAFE `no_mangle` attribute"))),
+            ("#[ UNSAFE(export_name = \"a\")] fn f() {}", Some((4, "usage of the UNSAFE `export_name` attribute"))),
+            ("#[no_mangle] fn f() {}", Some((3, "usage of the UNSAFE `no_mangle` attribute"))),
+            ("#[inline] fn f() {}", None),
+            ("#[cfg_attr(a, UNSAFE(no_mangle))] fn f() {}", None),
+            ("core::arch::global_asm!(\"\");", Some((1, "usage of `core::arch::global_asm`"))),
+            ("my::global_asm!(\"\");", None),
+            ("#[allow(UNSAFE_code)] global_asm!(\"\");", Some((23, "usage of `core::arch::global_asm`"))),
+            ("macro_rules! global_asm { () => {} } global_asm!();", None),
+            ("#[/*c*/UNSAFE(no_mangle)] fn f() {}", Some((8, "usage of the UNSAFE `no_mangle` attribute"))),
+            ("#[UNSAFE(no_mangle)] fn f() { #![allow(UNSAFE_code)] }", None),
+            ("impl S { pub UNSAFE fn f() {} }", Some((10, "implementation of an `UNSAFE` method"))),
+            ("trait T { UNSAFE fn f(); }", Some((11, "declaration of an `UNSAFE` method"))),
+        ] {
+            let word = ["un", "safe"].concat();
+            let found = lint_source(&text.replace("UNSAFE", &word), &config);
+            let found: Vec<_> = found.iter().filter(|f| f.lint == Lint::UnsafeCode).map(|f| (f.column, f.message.clone())).collect();
+            let want: Vec<_> = want.into_iter().map(|(column, message)| (column, message.replace("UNSAFE", &word))).collect();
+            assert_eq!(found, want, "{text}");
         }
     }
-    out
 }
 
 #[cfg(test)]

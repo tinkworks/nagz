@@ -1,7 +1,7 @@
 //! What a `use` names, and the `use`s it goes through.
 
 use super::docs::metas;
-use super::items::{hidden_attr, use_of};
+use super::items::{globs_behind, hidden_attr, use_of};
 use super::resolve::{module_at, named_at};
 use ra_ap_hir::{self as hir};
 use ra_ap_hir_def::item_scope::ImportOrExternCrate;
@@ -175,7 +175,11 @@ fn next(db: &RootDatabase, u: UseId, module: hir::Module, path: &str, target: Op
         return Vec::new();
     };
     let found = entries(db, from, last).into_iter().filter(|(d, _)| target.is_none_or(|t| t == *d));
-    found.filter_map(|(_, import)| use_of(import?)).filter(|other| *other != u).map(|other| (other, from)).collect()
+    let uses = found.flat_map(|(def, import)| {
+        let behind = if target.is_none() { globs_behind(db, from, Some(def)) } else { Vec::new() };
+        import.and_then(use_of).into_iter().chain(behind)
+    });
+    uses.filter(|other| *other != u).map(|other| (other, from)).collect()
 }
 
 /// The `use`s that those of `used` lead to: what they name is exported through these too.

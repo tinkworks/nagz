@@ -219,6 +219,7 @@ impl Seen {
         for module in krate.modules(db).into_iter().filter(|m| exported.contains(&(*m).into())) {
             let visible = names(db, module).filter(|(_, vis, _)| vis.is_visible_from(db, outside.into()));
             used.extend(visible.filter_map(|(_, _, import)| Some((use_of(import?)?, module))));
+            used.extend(globs_behind(db, module, None).into_iter().map(|u| (u, module)));
             used.extend(unnamed(db, module).into_iter().map(|(u, _)| (u, module)));
         }
         let used = with_those_behind(db, used);
@@ -549,6 +550,37 @@ fn unnamed(db: &RootDatabase, module: hir::Module) -> Vec<(UseId, Vec<hir::Modul
     let all = uses(db, module).into_iter().filter(|u| public(&u.lookup(db).source(db).value));
     let all = all.flat_map(|u| imports(db, u, module)).filter(|i| i.named.name == "_");
     all.map(|i| (i.of, i.targets(db))).collect()
+}
+
+/// The `pub` globs of `module` that make a name public which a glob before them has brought in for fewer: rustc exports
+/// these too, and rust-analyzer has the name from the first one alone. `of`: only those of this item.
+pub(super) fn globs_behind(db: &RootDatabase, module: hir::Module, of: Option<hir::ModuleDef>) -> Vec<UseId> {
+    let is_public = |u: UseId| public(&u.lookup(db).source(db).value);
+    let raised = names(db, module).filter_map(|(def, vis, import)| match import? {
+        ImportOrExternCrate::Glob(g) if vis == hir::Visibility::Public && !is_public(g.use_) => Some(def),
+        _ => None,
+    });
+    let mut raised: HashSet<ModuleDefId> = raised.filter(|d| of.is_none_or(|of| of == (*d).into())).collect();
+    if raised.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for import in uses(db, module).into_iter().filter(|u| is_public(*u)).flat_map(|u| imports(db, u, module)).filter(|i| i.named.glob) {
+        for of in import.targets(db) {
+            let brought: Vec<ModuleDefId> = match of {
+                hir::ModuleDef::Module(m) => names(db, m).filter(|(_, vis, _)| *vis == hir::Visibility::Public).map(|(d, ..)| d).collect(),
+                hir::ModuleDef::Adt(hir::Adt::Enum(e)) => {
+                    e.variants(db).into_iter().map(|v| ModuleDefId::EnumVariantId(v.into())).collect()
+                }
+                _ => Vec::new(),
+            };
+            // The first one that does counts, as of two that are `pub`.
+            let before = raised.len();
+            raised.retain(|d| !brought.contains(d));
+            out.extend((raised.len() < before).then_some(import.of));
+        }
+    }
+    out
 }
 
 /// What each name in `module` is, in every namespace, who sees it, and the import it is from.

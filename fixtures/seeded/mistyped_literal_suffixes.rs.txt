@@ -1,0 +1,38 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, overflowing_literals, clippy::all)]
+#![warn(clippy::mistyped_literal_suffixes)]
+
+fn integers() {
+    let a = 1_8; //~ clippy::mistyped_literal_suffixes
+    let a = 2_32; //~ clippy::mistyped_literal_suffixes
+    let a = 1_234_16; //~ clippy::mistyped_literal_suffixes
+    let a = 250_8; //~ clippy::mistyped_literal_suffixes
+    let a = 1_64; //~ clippy::mistyped_literal_suffixes
+    let a = 0x1_64; //~ clippy::mistyped_literal_suffixes
+}
+
+fn floats() {
+    let a = 1e3_32; //~ clippy::mistyped_literal_suffixes
+    let a = 1.5E0_64; //~ clippy::mistyped_literal_suffixes
+    let a = 1.5e-3_64; //~ clippy::mistyped_literal_suffixes
+    let a = 1.5_32;
+    let a = 1.5e1_16;
+}
+
+fn not_a_suffix() {
+    let a = 32;
+    let a = 256_8;
+    let a = 70_000_16;
+    let a = 1_32u64;
+    let a = 1_32.5;
+    let a = 1_7;
+}
+
+#[allow(clippy::mistyped_literal_suffixes)]
+fn allowed() -> u32 {
+    2_32
+}
+
+fn in_macros(a: u32) {
+    assert_eq!(a, 2_32); //~ clippy::mistyped_literal_suffixes
+}

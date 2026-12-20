@@ -6,6 +6,7 @@
 use crate::files::Files;
 use crate::modtree::normalize;
 use crate::outline::{At, Attrs, Item, Mod, Outline};
+use crate::targets::Builds;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -45,8 +46,12 @@ pub(crate) struct Crate<'a> {
     pub(crate) loads: Vec<Load>,
     /// Files it loads that weren't in the outlines: it is whole when there are none.
     pub(crate) missing: BTreeSet<PathBuf>,
+    /// Files it loads that are in more files than a walk follows: it lacks them.
+    pub(crate) cut: BTreeSet<PathBuf>,
     /// Edition 2015, where the path of a `use` starts at the root.
     pub(crate) edition_2015: bool,
+    /// Those of its target.
+    pub(crate) builds: Builds,
 }
 
 /// Where a module's `mod x;`s are looked for: `dir`, or `dir/<stem>` without a `#[path]`.
@@ -62,7 +67,7 @@ impl Dir {
     }
 }
 
-/// How deep modules nest before a walk gives up: a `#[path]` can lead back to its own file.
+/// How many files a file may be in, as in [`crate::modtree`].
 const DEEPEST: usize = 64;
 
 impl<'a> Crate<'a> {
@@ -189,7 +194,11 @@ impl<'a> Walk<'a, '_> {
             self.out.missing.insert(file.to_path_buf());
             return None;
         };
-        if self.active.len() > DEEPEST || self.active.contains(&file.as_path()) {
+        if self.active.contains(&file.as_path()) {
+            return None;
+        }
+        if self.active.len() > DEEPEST {
+            self.out.cut.insert(file.clone());
             return None;
         }
         let attrs = attrs.then(&outline.attrs);
