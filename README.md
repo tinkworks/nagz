@@ -140,6 +140,8 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   are almost all on pull requests (#12). The report (`<target directory>/scoreboard/simee-replay.md`) lists, per lint,
   how many real findings the replay saw, how many nagz found, and under "Missed" the lints missed most often, each with
   up to three examples (file, line, the line's text, the fix commit): the list to choose the next lints to port from.
+  Commits it couldn't check (clippy or nagz failed, no base, no package) are named with their reason under "Skipped", and
+  "Nothing was missed" is said only when none was skipped; a replay that checked nothing exits non-zero.
   The replay is a manual command and the weekly job, never a pull request's check: cold it builds simee's dependencies.
   Its candidates are fixed by `scoreboard/simee.pin`'s commit date, so a rerun sees the same commits.
 

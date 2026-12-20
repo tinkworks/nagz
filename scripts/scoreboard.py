@@ -176,8 +176,19 @@ def target_directory():
 def nagz_binary():
     if os.environ.get("NAGZ"):
         return pathlib.Path(os.environ["NAGZ"]).resolve()
-    subprocess.run(["cargo", "build", "--locked", "--quiet", "--bin", "nagz"], cwd=REPO, env=env(), check=True)
-    return target_directory() / "debug/nagz"
+    # cargo says where it put the binary, whatever build.target, CARGO_BUILD_TARGET or the target directory say.
+    r = subprocess.run(["cargo", "build", "--locked", "--quiet", "--bin", "nagz", "--message-format=json"],
+                       cwd=REPO, env=env(), capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"cargo build --bin nagz failed: {r.stderr.strip()[-400:]}")
+    for line in r.stdout.splitlines():
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "nagz" and "bin" in m["target"]["kind"] and m.get("executable"):
+            return pathlib.Path(m["executable"])
+    sys.exit("cargo build --bin nagz reported no executable")
 
 
 def table(clip, ngz):
@@ -503,8 +514,16 @@ def line_text(repo, rev, path, line, memo):
 EXAMPLES = 3
 
 
-def replay_markdown(name, meta, lints, missed, has):
-    """The replay's report: a row per lint (fixed, caught, missed, recall) and, under it, examples of what was missed."""
+def code_span(text):
+    """`text` as a Markdown code span, whatever backticks it holds."""
+    fence = "`" * (max((len(r) for r in re.findall("`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def replay_markdown(name, meta, lints, missed, has, candidates, skipped):
+    """The replay's report: a row per lint (fixed, caught, missed, recall) and, under it, examples of what was missed.
+    "Nothing was missed" is said only of a replay that checked something and skipped nothing."""
     t = {k: sum(e[k] for e in lints.values()) for k in ("fixed", "at_base", "caught", "extra")}
     md = [f"## {name} replay", "", meta, "",
           "Fixed: clippy's findings at a fix's parent that the fix removed and its change added (not at its base); "
@@ -517,14 +536,21 @@ def replay_markdown(name, meta, lints, missed, has):
     r = f"{t['caught'] / t['fixed']:.0%}" if t["fixed"] else ""
     md.append(f"| **all** | | **{t['fixed']}** | **{t['caught']}** | **{t['fixed'] - t['caught']}** | **{r}** | **{t['extra']}** | **{t['at_base']}** |")
     md += ["", "### Missed", ""]
-    if not missed:
+    if candidates - len(skipped) < 1:
+        md.append(f"Nothing was measured: {candidates} candidate commits, {len(skipped)} skipped.")
+    elif skipped:
+        md.append(f"{len(skipped)} of {candidates} candidate commits weren't checked, so what follows may be incomplete.")
+    elif not missed:
         md.append("Nothing was missed.")
     for lint, found in sorted(missed.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         md.append(f"- `{lint}`: {len(found)} missed, {'ported' if lint in has else 'not ported'}")
         for x in found[:EXAMPLES]:
-            md.append(f"  - `{x['file']}:{x['line']}` at {x['commit'][:12]}: `{x['text']}`")
+            md.append(f"  - `{x['file']}:{x['line']}` at {x['commit'][:12]}: {code_span(x['text'])}")
         if len(found) > EXAMPLES:
             md.append(f"  - and {len(found) - EXAMPLES} more, in the JSON")
+    if skipped:
+        md += ["", "### Skipped", ""]
+        md += [f"- {x['commit'][:12]}: {x['why']}" for x in skipped]
     md.append("")
     md.append("Unresolved sites: none counted; the syntax tier resolves no names, so it has nothing to leave unresolved.")
     return "\n".join(md) + "\n"
@@ -587,6 +613,7 @@ def replay(args):
                 git(tree, "checkout", "--quiet", "--detach", "--force", p)
                 by_ws = packages(tree, names)
                 if not by_ws:
+                    skip(i, c, "none of its files is in a package")
                     continue
                 at_p = run_clippy(p, by_ws)
                 at_c = run_clippy(c, by_ws) if at_p is not None else None
@@ -655,12 +682,14 @@ def replay(args):
     head = git(repo, "rev-parse", args.until).strip()
     meta = (f"{name}: {len(fixes)} fix commits of {len(found)} candidates ({len(skipped)} skipped) up to {head[:12]}"
             f"{' (pull requests too)' if args.prs else ''}; {version(['cargo', 'clippy', '--version'])}; toolchain {TOOLCHAIN}.")
-    text = replay_markdown(name, meta, lints, examples, ported())
+    text = replay_markdown(name, meta, lints, examples, ported(), len(found), skipped)
     (out / f"{name}-replay.md").write_text(text)
     doc = {"repo": name, "until": head, "prs": args.prs, "candidates": len(found), "totals": t, "lints": lints, "missed": examples, "fixes": fixes,
            "skipped": skipped}
     (out / f"{name}-replay.json").write_text(json.dumps(doc, indent=2) + "\n")
     print(text)
+    if len(found) - len(skipped) < 1:
+        sys.exit(f"nothing was measured: {len(found)} candidate commits, {len(skipped)} skipped")
     base_file = REPO / f"scoreboard/{name}-replay.json"
     if args.update:
         base_file.write_text(json.dumps({k: {x: v[x] for x in ("fixed", "caught", "recall")} for k, v in lints.items()}, indent=2) + "\n")
