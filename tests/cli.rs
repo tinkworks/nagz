@@ -100,20 +100,254 @@ fn an_unknown_revision_and_a_missing_one_are_errors_of_their_own() {
     assert_eq!(d.nagz(&["--base"]).status.code(), Some(2));
 }
 
+/// A symbolic link, of which git keeps only where it leads.
+#[cfg(unix)]
+fn link(d: &Dir, to: &str, at: &str) {
+    let at = d.0.join(at);
+    std::fs::create_dir_all(at.parent().expect("a parent")).expect("a directory");
+    std::os::unix::fs::symlink(to, at).expect("a symlink");
+}
+
 #[cfg(unix)]
 #[test]
-fn a_symlinked_file_is_skipped_on_both_sides() {
+fn a_symlinked_module_is_checked_on_both_sides() {
     let d = repo();
     d.write("shared/gen.rs", "pub fn g(o: Option<u8>) -> u8 { o.unwrap() }\n");
-    std::os::unix::fs::symlink("../shared/gen.rs", d.0.join("src/gen.rs")).expect("a symlink");
+    link(&d, "../shared/gen.rs", "src/gen.rs");
     d.write("src/lib.rs", "mod old;\nmod new;\nmod gen;\n");
     d.git(&["add", "-A"]);
     d.git(&["commit", "-q", "-m", "link"]);
+    // What the base had is no news.
     d.write("src/lib.rs", "mod old;\nmod new;\nmod gen;\npub fn q() {}\n");
     let out = d.nagz(&["--base", "main"]);
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), ""));
+    assert!(String::from_utf8_lossy(&d.nagz(&[]).stdout).contains("src/gen.rs:1:"));
+    // A change to the file that the link leads to is one to the module.
+    d.write("shared/gen.rs", "pub fn g(x: u8) -> u8 { dbg!(x) }\n");
+    let out = d.nagz(&["--base", "main"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "{stdout}");
-    assert!(!stdout.contains("src/gen.rs"), "{stdout}");
+    assert!(out.status.code() == Some(1) && stdout.contains("--> src/gen.rs:1:"), "{stdout}");
+    // So is one to where it leads.
+    d.git(&["checkout", "-q", "shared/gen.rs"]);
+    d.write("shared/other.rs", "pub fn g(x: u8) -> u8 { dbg!(x) }\n");
+    std::fs::remove_file(d.0.join("src/gen.rs")).expect("a link of ours");
+    link(&d, "../shared/other.rs", "src/gen.rs");
+    let out = d.nagz(&["--base", "main"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.code() == Some(1) && stdout.contains("--> src/gen.rs:1:"), "{stdout}");
+}
+
+/// As clippy 1.100.1 has them with `--workspace --all-targets` (2026-12-20): each under the path of the link.
+#[cfg(unix)]
+#[test]
+fn what_a_link_leads_to_is_checked() {
+    let d = Dir::new();
+    d.write("Cargo.toml", &format!("{DENY_UNWRAP}[workspace]\nmembers = [\"crates/*\"]\n"));
+    d.write("src/lib.rs", "pub mod g;\npub mod plat;\n");
+    d.write("shared/gen.rs", &format!("pub mod sub;\n{UNWRAP}"));
+    d.write("src/g/sub.rs", UNWRAP);
+    d.write("shared/plat/mod.rs", UNWRAP);
+    d.write("shared/plat/unused.rs", UNWRAP);
+    d.write("shared/t.rs", UNWRAP);
+    d.write("shared/benches/b.rs", UNWRAP);
+    d.write("elsewhere/c/Cargo.toml", &DENY_UNWRAP.replace("\"a\"", "\"c\""));
+    d.write("elsewhere/c/src/lib.rs", UNWRAP);
+    for (to, at) in [
+        ("../shared/gen.rs", "src/g.rs"),
+        ("../shared/plat", "src/plat"),
+        ("../shared/t.rs", "tests/t.rs"),
+        ("../shared/t.rs", "src/no_module.rs"),
+        ("shared/benches", "benches"),
+        ("../elsewhere/c", "crates/c"),
+        // A cycle.
+        ("..", "src/up"),
+    ] {
+        link(&d, to, at);
+    }
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+    for args in [&[][..], &["--base", "main"]] {
+        let out = d.nagz(args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for path in ["src/g.rs:2", "src/g/sub.rs:1", "src/plat/mod.rs:1", "tests/t.rs:1", "benches/b.rs:1", "crates/c/src/lib.rs:1"] {
+            assert!(stdout.contains(&format!("--> {path}:")), "{args:?} {path} {stdout}{}", String::from_utf8_lossy(&out.stderr));
+        }
+        assert!(!stdout.contains("no_module") && !stdout.contains("src/up") && !stdout.contains("src/plat/unused"), "{args:?} {stdout}");
+        assert_eq!(out.status.code(), Some(1));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_module_outside_of_the_tree_is_an_error() {
+    let outer = Dir::new();
+    outer.write("out/x.rs", "");
+    outer.write("out/plat/mod.rs", "");
+    for (lib, to, at, error) in [
+        ("mod gen;\n", "../../out/x.rs", "src/gen.rs", "src/gen.rs"),
+        ("mod gen;\n", "gone.rs", "src/gen.rs", "src/gen.rs"),
+        ("mod plat;\n", "../../out/plat", "src/plat", "src/plat/mod.rs"),
+        ("mod plat;\n", "../gone", "src/plat", "src/plat/mod.rs"),
+        ("", "../../out/x.rs", "tests/t.rs", "tests/t.rs"),
+        ("#[path = \"../../out/x.rs\"]\nmod x;\n", "x", "README", "out/x.rs"),
+        ("", "../../out/x.rs", "src/not_used.rs", ""),
+    ] {
+        let _ = std::fs::remove_dir_all(outer.0.join("in"));
+        let d = Dir(outer.0.join("in"));
+        d.write("Cargo.toml", PACKAGE);
+        d.write("src/lib.rs", lib);
+        link(&d, to, at);
+        let out = d.nagz(&[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(if error.is_empty() { 0 } else { 4 }), "{lib} {at} -> {to}: {stderr}");
+        assert!(error.is_empty() || stderr.contains(&format!("{error} wasn't checked")), "{lib} {at} -> {to}: {stderr}");
+    }
+}
+
+/// Cargo 1.100.1 fails for each that isn't there, and clippy lints each that is outside (2026-12-20).
+#[test]
+fn a_target_that_is_not_in_the_tree_is_an_error() {
+    let outer = Dir::new();
+    outer.write("out/x.rs", "");
+    for (about, table, error) in [
+        ("", "[lib]\npath = \"../out/x.rs\"\n", "out/x.rs wasn't checked"),
+        ("", "[[bin]]\nname = \"b\"\npath = \"../out/x.rs\"\n", "out/x.rs wasn't checked"),
+        ("build = \"../out/x.rs\"\n", "", "out/x.rs wasn't checked"),
+        ("", "[lib]\npath = \"gone.rs\"\n", "`gone.rs`"),
+        ("", "[[bin]]\nname = \"b\"\n", "`[[bin]] b` has no `path`"),
+        ("", "[[test]]\nname = \"t\"\n", "`[[test]] t` has no `path`"),
+        ("", "[[bench]]\nname = \"b\"\npath = \"gone.rs\"\n", "`gone.rs`"),
+        ("build = \"gone.rs\"\n", "", "`gone.rs`"),
+        ("build = false\n", "[[example]]\nname = \"e\"\n", ""),
+    ] {
+        let d = Dir(outer.0.join("in"));
+        d.write("Cargo.toml", &format!("{PACKAGE}{about}{table}"));
+        d.write("src/lib.rs", "");
+        d.write("examples/e.rs", "");
+        let out = d.nagz(&[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(if error.is_empty() { 0 } else { 4 }), "{about}{table}{stderr}");
+        assert!(stderr.contains(error), "{about}{table}{stderr}");
+    }
+    let (_, code, errors) = run(&[("Cargo.toml", PACKAGE), ("src/other.rs", "")], &[]);
+    assert_eq!((code, errors.len()), (Some(4), 1), "{errors:?}");
+    assert!(errors[0].contains("the package has no target"), "{errors:?}");
+}
+
+/// Paths were compared as text: from `a/../one`, the crate-wide lints found nothing.
+#[cfg(unix)]
+#[test]
+fn a_root_gives_the_same_answer_however_it_is_written() {
+    let d = Dir::new();
+    d.write("one/Cargo.toml", PACKAGE);
+    d.write("one/src/lib.rs", "pub mod m;\n#[path = \"m.rs\"]\npub mod again;\n");
+    d.write("one/src/m.rs", &format!("pub unsafe fn f() {{}}\n{BOOL}"));
+    d.write("a/b/x", "");
+    link(&d, "one", "linked");
+    link(&d, "a/b", "deep");
+    let absolute = d.0.join("one").display().to_string();
+    let run = |root: &str, dir: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).current_dir(d.0.join(dir)).output().expect("nagz runs");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code())
+    };
+    let want = run("one", "");
+    for lint in ["missing_safety_doc", "duplicate_mod", "needless_bool"] {
+        assert!(want.0.contains(lint), "{want:?}");
+    }
+    let roots = ["a/../one", "./one", "one/", "one/.", "./a/./../one/", "linked", "linked/", "deep/../../one", "one/src/..", &absolute];
+    for (root, dir) in
+        roots.map(|root| (root, "")).into_iter().chain([(".", "one"), ("..", "one/src"), ("../one", "one"), ("../../one", "deep")])
+    {
+        assert_eq!(run(root, dir), want, "{root} from {dir:?}");
+    }
+}
+
+/// Clippy 1.100.1 checks each (2026-12-20).
+#[test]
+fn a_module_or_a_member_in_a_directory_that_is_left_out_is_checked() {
+    let d = Dir::new();
+    let member = DENY_UNWRAP.replace("\"a\"", "\"v\"");
+    let root = "[workspace]\nmembers = [\"vendor/v\"]\n[dependencies]\nw = { path = \"vendor/w\" }\n";
+    d.write("Cargo.toml", &format!("{DENY_UNWRAP}{root}"));
+    d.write("src/lib.rs", "pub mod target;\n#[path = \".hid/y.rs\"]\npub mod y;\n#[path = \"x.inc\"]\npub mod x;\n");
+    d.write("src/target/mod.rs", &format!("pub mod vendor;\n{UNWRAP}"));
+    d.write("src/target/vendor.rs", UNWRAP);
+    d.write("src/target/debug.rs", UNWRAP);
+    d.write("src/.hid/y.rs", UNWRAP);
+    d.write("src/x.inc", UNWRAP);
+    d.write("tests/vendor/main.rs", UNWRAP);
+    for name in ["v", "w", "other"] {
+        d.write(&format!("vendor/{name}/Cargo.toml"), &member.replace("\"v\"", &format!("\"{name}\"")));
+        d.write(&format!("vendor/{name}/src/lib.rs"), UNWRAP);
+    }
+    d.write("target/debug/build/x.rs", UNWRAP);
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+    for args in [&[][..], &["--base", "main"]] {
+        let out = d.nagz(args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut found: Vec<&str> = stdout.lines().filter_map(|l| l.trim().strip_prefix("--> ")?.split(':').next()).collect();
+        found.sort_unstable();
+        let mut want = vec!["src/.hid/y.rs", "src/target/mod.rs", "src/target/vendor.rs", "src/x.inc"];
+        want.extend(["tests/vendor/main.rs", "vendor/v/src/lib.rs", "vendor/w/src/lib.rs"]);
+        assert_eq!((found, out.status.code()), (want, Some(1)), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// Cargo and clippy 1.100.1 fail on each of the first, and warn about each of the others (2026-12-20).
+#[test]
+fn a_manifest_that_cargo_refuses_is_an_error_and_one_it_warns_about_a_warning() {
+    let shared = "[package]\nname = \"a\"\n[lints]\nworkspace = true\n[workspace]\n";
+    for (manifest, clippy, names) in [
+        ("[package]\nname = \"a\"\n[lints.clippy\n", "", "Cargo.toml wasn't checked: line 3: "),
+        ("[package]\nname = \"a\"\n[lints.clippy]\ntodo = \"denied\"\n", "", "`lints.clippy.todo` is `denied`"),
+        (shared, "", "no `[workspace.lints]`"),
+        (PACKAGE, "too-many-arguments-treshold = 3\n", "clippy.toml wasn't checked: clippy 1.100.1 has no key"),
+        (PACKAGE, "allow-unwrap-in-tests = \"yes\"\n", "`allow-unwrap-in-tests` is not"),
+    ] {
+        let files = [("Cargo.toml", manifest), ("clippy.toml", clippy), ("src/lib.rs", "")];
+        let (_, code, errors) = run(&files, &[]);
+        assert_eq!((code, errors.len()), (Some(4), 1), "{manifest}{clippy} {errors:?}");
+        assert!(errors[0].contains(names), "{errors:?}");
+    }
+    let d = repo();
+    d.write("Cargo.toml", &MANIFEST.replace("unwrap_used = \"warn\"", "unwrap-used = \"warn\""));
+    for (args, unwraps) in [(&[][..], true), (&["--base", "main"], false)] {
+        let out = d.nagz(args);
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!((out.status.code(), stdout.contains("unwrap_used")), (Some(0), unwraps), "{stdout}{stderr}");
+        assert!(stderr.contains("warning: Cargo.toml: `workspace.lints.clippy.unwrap-used`"), "{stderr}");
+    }
+    d.write("Cargo.toml", &MANIFEST.replace("\"warn\"", "\"warning\""));
+    assert_eq!(d.nagz(&["--base", "main"]).status.code(), Some(4));
+}
+
+/// A test's data, or another tool's: cargo never reads it.
+#[test]
+fn a_broken_manifest_that_no_member_has_is_a_warning() {
+    let manifest = format!("{PACKAGE}[workspace]\n");
+    let files =
+        [("Cargo.toml", manifest.as_str()), ("src/lib.rs", ""), ("tests/data/bad/Cargo.toml", "[package"), ("tests/data/bad/a.rs", "")];
+    let (_, code, errors) = run(&files, &[]);
+    assert_eq!((code, errors), (Some(0), vec![]));
+}
+
+#[test]
+fn a_file_that_nests_too_deep_is_an_error() {
+    let deep = |open: &str, n: usize, close: &str| format!("pub fn f() {{ {}0{} }}\n", open.repeat(n), close.repeat(n));
+    let modules = format!("{}{}", "mod a {".repeat(3_000), "}".repeat(3_000));
+    let argument = format!("pub fn f() {{ println!(\"{{}}\", {}0{}); }}\n", "(".repeat(3_000), ")".repeat(3_000));
+    for text in [deep("(", 3_000, ")"), deep("{", 2_000, "}"), deep("(", 200_000, ")"), modules, argument] {
+        let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "mod m;\n"), ("src/m.rs", text.as_str())];
+        let (found, code, errors) = run(&files, &[]);
+        assert_eq!((found.len(), code, errors.len()), (0, Some(4), 1), "{} {errors:?}", &text[..40]);
+        assert!(errors[0].starts_with("src/m.rs wasn't checked: its code nests too deep"), "{errors:?}");
+        // No crate has it.
+        let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", ""), ("src/m.rs", text.as_str())];
+        assert_eq!(run(&files, &[]).1, Some(0));
+    }
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", &deep("(", 150, ")"))];
+    assert_eq!(run(&files, &[]).1, Some(0));
 }
 
 #[test]
@@ -375,7 +609,7 @@ fn a_file_with_more_ways_than_are_followed_is_an_error() {
     let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     let (_, code, errors) = run(&files, &[]);
     assert_eq!((code, errors.len()), (Some(4), 1), "{errors:?}");
-    assert!(errors[0].starts_with("tests/common/mod.rs wasn't checked in every way"), "{errors:?}");
+    assert!(errors[0].starts_with("tests/common/mod.rs wasn't checked: not in every way"), "{errors:?}");
 }
 
 #[test]
@@ -570,9 +804,15 @@ fn a_directory_that_cannot_be_listed_is_an_error_only_where_a_crate_may_have_fil
         ("src/gone", "#[path = \"gone/x.rs\"]\nmod x;\n", 4),
         ("tests", "", 4),
         ("crates/c", "", 4),
+        // A path dependency of the root and one of a member.
+        ("dep", "", 4),
+        ("far/dep", "", 4),
     ] {
         let d = Dir::new();
-        d.write("Cargo.toml", &format!("{PACKAGE}[workspace]\nmembers = [\"crates/*\"]\n"));
+        let depends = |on: &str, of: &str| if dir == of { format!("[dependencies]\nx = {{ path = \"{on}\" }}\n") } else { String::new() };
+        let root = if dir == "far/dep" { depends("m", "far/dep") } else { depends("dep", "dep") };
+        d.write("Cargo.toml", &format!("{PACKAGE}[workspace]\nmembers = [\"crates/*\"]\n{root}"));
+        d.write("m/Cargo.toml", &format!("{}{}", PACKAGE.replace("\"a\"", "\"m\""), depends("../far/dep", "far/dep")));
         d.write("src/lib.rs", lib);
         d.write(&format!("{dir}/x.rs"), "");
         let path = d.0.join(dir);

@@ -2,34 +2,89 @@
 //! store, an API's answer) so a caller never writes a checkout to lint it.
 //!
 //! Only `.rs` files and `Cargo.toml`s matter, and only outside `target/`, `node_modules/`,
-//! `vendor/` and hidden directories.
+//! `vendor/` and hidden directories, unless a crate needs one there ([`crate::needed`]): then it is asked for by its path.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::ops::Bound;
+use std::path::{Component, Path, PathBuf};
 
 /// Directories no Rust source worth linting is in.
-const SKIPPED: &[&str] = &["target", "node_modules", "vendor"];
+pub(crate) const SKIPPED: &[&str] = &["target", "node_modules", "vendor"];
+
+/// The directories of a package in which cargo looks for targets. Only a link with such a name is worth a look: a tree may
+/// have thousands of others.
+const SOUGHT: &[&str] = &["src", "bin", "tests", "benches", "examples"];
+
+/// Whether the directory `name` is left out when a tree is listed.
+pub(crate) fn skipped(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    (name.starts_with('.') && name != "." && name != "..") || SKIPPED.contains(&&*name)
+}
+
+/// Whether a file of this name is one that this tool reads.
+pub(crate) fn named(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    path.extension().is_some_and(|e| e == "rs") || matches!(name.as_deref(), Some("Cargo.toml" | "clippy.toml" | ".clippy.toml"))
+}
 
 /// Is `path` (relative to the tree's root) a file this tool reads?
 pub(crate) fn wanted(path: &Path) -> bool {
-    let name = path.file_name().map(|n| n.to_string_lossy());
-    let kind =
-        path.extension().is_some_and(|e| e == "rs") || matches!(name.as_deref(), Some("Cargo.toml" | "clippy.toml" | ".clippy.toml"));
-    let skipped = path.parent().into_iter().flat_map(Path::components).any(|c| {
-        let c = c.as_os_str().to_string_lossy();
-        c.starts_with('.') || SKIPPED.contains(&&*c)
-    });
-    kind && !skipped
+    named(path) && listed_dir(path)
+}
+
+/// Whether no directory above `path` is left out.
+fn listed_dir(path: &Path) -> bool {
+    !path.parent().into_iter().flat_map(Path::components).any(|c| skipped(c.as_os_str()))
+}
+
+/// What a directory holds, at any depth.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// Its files that [`Files::paths`] would have.
+    pub paths: Vec<PathBuf>,
+    /// The symbolic links beside them: those with such a file's name, and those to a directory. A directory on disk gives
+    /// of these only the ones where cargo looks for targets.
+    pub links: Vec<PathBuf>,
+    /// The directories that couldn't be listed.
+    pub unlisted: Vec<PathBuf>,
 }
 
 /// A tree of files: every path in it, and each one's bytes.
 pub trait Files: Sync {
     /// The root that every path starts with.
     fn root(&self) -> &Path;
-    /// Every `.rs` file, `Cargo.toml` and `clippy.toml` in the tree, sorted.
+    /// Every `.rs` file, `Cargo.toml` and `clippy.toml` in the tree, sorted, but for those in `target/`, `vendor/`,
+    /// `node_modules/` and hidden directories and for symbolic links.
     fn paths(&self) -> &[PathBuf];
-    /// Whether `path` is one of [`Files::paths`].
+    /// Whether there is a file `path`, one that [`Files::paths`] leaves out too: a `mod target;` asks for
+    /// `src/target/mod.rs`. A tree that says no of a file that it left out makes nagz miss it without a word. A link that
+    /// leads to no file of the tree is one that can't be read.
     fn has(&self, path: &Path) -> bool;
+    /// The symbolic links that [`Files::paths`] leaves out, as [`Listing::links`] has them.
+    fn links(&self) -> &[PathBuf] {
+        &[]
+    }
+    /// The path without links of the file or directory that `path` leads to.
+    fn real(&self, path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
+    /// The directories directly in `dir`, links to one and those that [`Files::paths`] leaves out too.
+    fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for path in self.paths().iter().filter_map(|p| p.strip_prefix(dir).ok()) {
+            let mut parts = path.components();
+            if let (Some(first), Some(_)) = (parts.next(), parts.next())
+                && dirs.last().is_none_or(|d| d.file_name() != Some(first.as_os_str()))
+            {
+                dirs.push(dir.join(first));
+            }
+        }
+        dirs
+    }
+    /// What is in `dir`, a directory that [`Files::paths`] leaves out or a link to one, by paths that start with `dir`.
+    fn below(&self, _dir: &Path) -> Listing {
+        Listing::default()
+    }
     /// The directories that couldn't be listed: what is in them isn't in [`Files::paths`].
     fn unlisted(&self) -> &[PathBuf] {
         &[]
@@ -42,42 +97,56 @@ pub trait Files: Sync {
     }
 }
 
-/// A directory on disk, listed once.
+/// A directory on disk, listed once. What the listing leaves out is looked at when it is asked for.
 pub struct Dir {
+    /// With no link and no `..` in it: paths are compared as text.
     root: PathBuf,
-    paths: Vec<PathBuf>,
+    listing: Listing,
     set: HashSet<PathBuf>,
-    unlisted: Vec<PathBuf>,
 }
 
 impl Dir {
     /// List the files under `root`.
     #[must_use]
     pub fn new(root: &Path) -> Dir {
-        let (mut paths, mut unlisted) = (Vec::new(), Vec::new());
-        walk(root, root, &mut paths, &mut unlisted);
-        paths.sort();
-        let set = paths.iter().cloned().collect();
-        Dir { root: root.to_path_buf(), paths, set, unlisted }
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let mut listing = Listing::default();
+        walk(&root, &mut listing);
+        listing.paths.sort();
+        let set = listing.paths.iter().cloned().collect();
+        Dir { root, listing, set }
+    }
+
+    /// Where `path` leads, when that is in the tree.
+    fn inside(&self, path: &Path) -> Option<PathBuf> {
+        std::fs::canonicalize(path).ok().filter(|real| real.starts_with(&self.root))
     }
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, unlisted: &mut Vec<PathBuf>) {
+fn walk(dir: &Path, out: &mut Listing) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        unlisted.push(dir.to_path_buf());
+        out.unlisted.push(dir.to_path_buf());
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if kind.is_dir() {
-            if !name.starts_with('.') && !SKIPPED.contains(&&*name) {
-                walk(root, &path, out, unlisted);
+    for entry in entries {
+        let Some((entry, kind)) = entry.ok().and_then(|e| e.file_type().ok().map(|kind| (e, kind))) else {
+            // Something is here, and not what.
+            if out.unlisted.last().is_none_or(|last| last != dir) {
+                out.unlisted.push(dir.to_path_buf());
             }
-        } else if kind.is_file() && wanted(path.strip_prefix(root).unwrap_or(&path)) {
-            out.push(path);
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if !skipped(&entry.file_name()) {
+                walk(&path, out);
+            }
+        } else if kind.is_file() {
+            if named(&path) {
+                out.paths.push(path);
+            }
+        } else if kind.is_symlink() && (named(&path) || SOUGHT.iter().any(|name| entry.file_name() == *name)) {
+            out.links.push(path);
         }
     }
 }
@@ -87,34 +156,203 @@ impl Files for Dir {
         &self.root
     }
     fn paths(&self) -> &[PathBuf] {
-        &self.paths
+        &self.listing.paths
     }
     fn has(&self, path: &Path) -> bool {
-        self.set.contains(path)
+        // A link that leads nowhere, here or above, is there and can't be read.
+        let broken = |p: &&Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()) && std::fs::metadata(p).is_err();
+        let there = || match std::fs::metadata(path) {
+            Ok(found) => found.is_file(),
+            Err(_) => {
+                path.ancestors().take_while(|p| *p != self.root).find(|p| std::fs::symlink_metadata(p).is_ok()).as_ref().is_some_and(broken)
+            }
+        };
+        self.set.contains(path) || (path.starts_with(&self.root) && there())
     }
     fn unlisted(&self) -> &[PathBuf] {
-        &self.unlisted
+        &self.listing.unlisted
+    }
+    fn links(&self) -> &[PathBuf] {
+        &self.listing.links
+    }
+    fn real(&self, path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+    fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+        let mut dirs: Vec<PathBuf> = entries.filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        dirs
+    }
+    fn below(&self, dir: &Path) -> Listing {
+        let mut listing = Listing::default();
+        if self.inside(dir).is_some() {
+            walk(dir, &mut listing);
+            listing.paths.sort();
+        }
+        listing
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        std::fs::read(path).ok()
+        // What a doc comment includes from outside of the tree is read, and no link that leads there.
+        let plain = self.set.contains(path) || !path.starts_with(&self.root);
+        if plain || self.inside(path).is_some() { std::fs::read(path).ok() } else { None }
+    }
+}
+
+/// Where a path of a [`Store`] leads.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Leads {
+    /// To this file or directory, if there is one.
+    To(PathBuf),
+    /// By a link that leads to nothing in the tree.
+    Nowhere,
+}
+
+/// Every file of a tree by its path from the root, with what is known of it, and its symbolic links.
+pub(crate) struct Store<T> {
+    files: BTreeMap<PathBuf, T>,
+    /// Where each leads, as the link says it.
+    links: BTreeMap<PathBuf, PathBuf>,
+    paths: Vec<PathBuf>,
+    /// Those that [`Files::links`] gives.
+    shown: Vec<PathBuf>,
+}
+
+/// Whether there is something in `dir`.
+fn holds<T>(map: &BTreeMap<PathBuf, T>, dir: &Path) -> bool {
+    // A directory's paths follow it: paths compare by component.
+    map.range::<Path, _>((Bound::Excluded(dir), Bound::Unbounded)).next().is_some_and(|(p, _)| p.starts_with(dir))
+}
+
+impl<T> Store<T> {
+    pub(crate) fn new(files: BTreeMap<PathBuf, T>, links: BTreeMap<PathBuf, PathBuf>) -> Store<T> {
+        let paths = files.keys().filter(|p| wanted(p)).cloned().collect();
+        let mut store = Store { files, links, paths, shown: Vec::new() };
+        store.shown = store.links.keys().filter(|p| listed_dir(p) && store.is_shown(p)).cloned().collect();
+        store
+    }
+
+    fn is_shown(&self, link: &Path) -> bool {
+        named(link) || (link.file_name().is_some_and(|n| !skipped(n)) && self.is_dir(link))
+    }
+
+    pub(crate) fn leads(&self, path: &Path) -> Leads {
+        if self.links.is_empty() {
+            return Leads::To(path.to_path_buf());
+        }
+        let mut todo: Vec<PathBuf> = path.components().rev().map(|c| PathBuf::from(c.as_os_str())).collect();
+        // How many of `todo` no link named, once one was followed: what a link names has to be there.
+        let (mut at, mut followed, mut rest) = (PathBuf::new(), 0, usize::MAX);
+        while let Some(part) = todo.pop() {
+            match part.components().next() {
+                Some(Component::Normal(_)) => at.push(&part),
+                Some(Component::ParentDir) if !at.pop() => return Leads::Nowhere,
+                Some(Component::RootDir | Component::Prefix(_)) => return Leads::Nowhere,
+                _ => {}
+            }
+            if let Some(to) = self.links.get(&at) {
+                followed += 1;
+                // As many as Linux follows.
+                if followed > 40 {
+                    return Leads::Nowhere;
+                }
+                rest = rest.min(todo.len());
+                at.pop();
+                todo.extend(to.components().rev().map(|c| PathBuf::from(c.as_os_str())));
+            } else if todo.len() >= rest && !(self.files.contains_key(&at) || self.holds(&at)) {
+                return Leads::Nowhere;
+            }
+        }
+        Leads::To(at)
+    }
+
+    fn holds(&self, dir: &Path) -> bool {
+        dir.as_os_str().is_empty() || holds(&self.files, dir) || holds(&self.links, dir)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        matches!(self.leads(path), Leads::To(to) if self.holds(&to))
+    }
+
+    /// What is known of the file that `path` leads to, with its path.
+    pub(crate) fn get(&self, path: &Path) -> Option<(&Path, &T)> {
+        match self.leads(path) {
+            Leads::To(to) => self.files.get_key_value(&to).map(|(p, t)| (p.as_path(), t)),
+            Leads::Nowhere => None,
+        }
+    }
+
+    pub(crate) fn has(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+            || match self.leads(path) {
+                Leads::To(to) => self.files.contains_key(&to),
+                Leads::Nowhere => true,
+            }
+    }
+
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    pub(crate) fn links(&self) -> &[PathBuf] {
+        &self.shown
+    }
+
+    pub(crate) fn real(&self, path: &Path) -> PathBuf {
+        match self.leads(path) {
+            Leads::To(to) => to,
+            Leads::Nowhere => path.to_path_buf(),
+        }
+    }
+
+    /// The paths below `dir`, with those of its links, from `dir`.
+    fn inside<'a, V>(map: &'a BTreeMap<PathBuf, V>, dir: &'a Path) -> impl Iterator<Item = &'a Path> {
+        let below = map.range::<Path, _>((Bound::Excluded(dir), Bound::Unbounded)).map(|(p, _)| p.as_path());
+        below.take_while(move |p| p.starts_with(dir)).filter_map(move |p| p.strip_prefix(dir).ok())
+    }
+
+    pub(crate) fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let Leads::To(real) = self.leads(dir) else { return Vec::new() };
+        let of_files = Store::<T>::inside(&self.files, &real).filter(|p| p.components().count() > 1);
+        let of_links = Store::<T>::inside(&self.links, &real).filter(|p| p.components().count() > 1 || self.is_dir(&real.join(p)));
+        let first = |p: &Path| p.components().next().map(|c| dir.join(c));
+        let mut dirs: Vec<PathBuf> = of_files.chain(of_links).filter_map(first).collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    pub(crate) fn below(&self, dir: &Path) -> Listing {
+        let Leads::To(real) = self.leads(dir) else { return Listing::default() };
+        let paths = Store::<T>::inside(&self.files, &real).filter(|p| wanted(p)).map(|p| dir.join(p)).collect();
+        let links = Store::<T>::inside(&self.links, &real).filter(|p| listed_dir(p) && self.is_shown(&real.join(p)));
+        Listing { paths, links: links.map(|p| dir.join(p)).collect(), unlisted: Vec::new() }
     }
 }
 
 /// Files held in memory, by their path from the tree's root (`crates/a/src/lib.rs`).
-#[derive(Default)]
 pub struct Memory {
-    files: BTreeMap<PathBuf, Vec<u8>>,
-    paths: Vec<PathBuf>,
+    store: Store<Vec<u8>>,
+}
+
+impl Default for Memory {
+    fn default() -> Memory {
+        Memory::new([])
+    }
 }
 
 impl Memory {
-    /// The tree of `files`; a path this tool doesn't read (not `.rs`, `Cargo.toml` or `clippy.toml`, or under
-    /// `target/` or a hidden directory) is dropped.
+    /// The tree of `files`. [`Files::paths`] leaves out what this tool doesn't read: what is not `.rs`, `Cargo.toml` or
+    /// `clippy.toml`, or is under `target/`, `vendor/` or a hidden directory. A crate may still load it by a `mod`.
     #[must_use]
     pub fn new(files: impl IntoIterator<Item = (PathBuf, Vec<u8>)>) -> Memory {
-        let files: BTreeMap<PathBuf, Vec<u8>> = files.into_iter().filter(|(p, _)| wanted(p)).collect();
-        let paths = files.keys().cloned().collect();
-        Memory { files, paths }
+        Memory { store: Store::new(files.into_iter().collect(), BTreeMap::new()) }
+    }
+
+    /// [`Memory::new`] with symbolic links: the path of each and what it says, `../shared/gen.rs`.
+    #[must_use]
+    pub fn with_links(files: impl IntoIterator<Item = (PathBuf, Vec<u8>)>, links: impl IntoIterator<Item = (PathBuf, PathBuf)>) -> Memory {
+        Memory { store: Store::new(files.into_iter().collect(), links.into_iter().collect()) }
     }
 }
 
@@ -123,13 +361,25 @@ impl Files for Memory {
         Path::new("")
     }
     fn paths(&self) -> &[PathBuf] {
-        &self.paths
+        self.store.paths()
     }
     fn has(&self, path: &Path) -> bool {
-        self.files.contains_key(path)
+        self.store.has(path)
+    }
+    fn links(&self) -> &[PathBuf] {
+        self.store.links()
+    }
+    fn real(&self, path: &Path) -> PathBuf {
+        self.store.real(path)
+    }
+    fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        self.store.dirs_in(dir)
+    }
+    fn below(&self, dir: &Path) -> Listing {
+        self.store.below(dir)
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        self.files.get(path).cloned()
+        self.store.get(path).map(|(_, bytes)| bytes.clone())
     }
 }
 
@@ -138,7 +388,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn memory_keeps_only_what_is_read() {
+    fn memory_lists_only_what_is_read_and_has_the_rest() {
         let m = Memory::new([
             (PathBuf::from("Cargo.toml"), Vec::new()),
             (PathBuf::from("a/src/lib.rs"), Vec::new()),
@@ -147,6 +397,65 @@ mod tests {
             (PathBuf::from(".hidden/y.rs"), Vec::new()),
         ]);
         assert_eq!(m.paths(), [PathBuf::from("Cargo.toml"), PathBuf::from("a/src/lib.rs")]);
-        assert!(m.has(Path::new("a/src/lib.rs")));
+        assert!(m.has(Path::new("a/src/lib.rs")) && m.has(Path::new("target/debug/x.rs")));
+        assert!(!m.has(Path::new("a/src")) && !m.has(Path::new("a/src/b.rs")));
+    }
+
+    #[test]
+    fn a_link_leads_where_it_says_inside_the_tree() {
+        let files = ["shared/gen.rs", "shared/plat/mod.rs", "shared/plat/target/x.rs", "shared/plat/in/a.rs", "src/lib.rs"];
+        let links = [
+            ("src/gen.rs", "../shared/gen.rs"),
+            ("src/plat", "../shared/plat"),
+            ("src/again.rs", "gen.rs"),
+            ("src/up", ".."),
+            ("src/out.rs", "../../out.rs"),
+            ("src/abs.rs", "/etc/out.rs"),
+            ("src/gone.rs", "nothing.rs"),
+            ("src/round.rs", "round.rs"),
+            ("src/lost", "../nothing"),
+            ("shared/plat/b.rs", "mod.rs"),
+            ("README", "shared"),
+            ("notes", "shared/gen.rs"),
+        ];
+        let links = links.map(|(a, b)| (PathBuf::from(a), PathBuf::from(b)));
+        let m = Memory::with_links(files.map(|p| (PathBuf::from(p), p.as_bytes().to_vec())), links);
+        let read = |p: &str| (m.has(Path::new(p)), m.read(Path::new(p)).map(|b| String::from_utf8(b).expect("UTF-8")));
+        for (path, to) in [
+            ("src/gen.rs", "shared/gen.rs"),
+            ("src/again.rs", "shared/gen.rs"),
+            ("src/plat/mod.rs", "shared/plat/mod.rs"),
+            ("src/plat/b.rs", "shared/plat/mod.rs"),
+            ("src/up/src/up/src/lib.rs", "src/lib.rs"),
+        ] {
+            assert_eq!(read(path), (true, Some(to.to_string())), "{path}");
+            assert_eq!(m.real(Path::new(path)), Path::new(to), "{path}");
+        }
+        for path in ["src/lost/mod.rs", "src/out.rs", "src/abs.rs", "src/gone.rs", "src/round.rs"] {
+            assert_eq!(read(path), (true, None), "{path}");
+        }
+        for path in ["src/plat", "src/plat/c.rs", "src/plat/c/mod.rs", "src/gen.rs/c.rs", "src/other.rs"] {
+            assert_eq!(read(path), (false, None), "{path}");
+        }
+        let shown: Vec<_> = m.links().iter().map(|p| p.to_string_lossy()).collect();
+        assert_eq!(
+            shown,
+            [
+                "README",
+                "shared/plat/b.rs",
+                "src/abs.rs",
+                "src/again.rs",
+                "src/gen.rs",
+                "src/gone.rs",
+                "src/out.rs",
+                "src/plat",
+                "src/round.rs",
+                "src/up"
+            ]
+        );
+        assert_eq!(m.dirs_in(Path::new("src")), [PathBuf::from("src/plat"), PathBuf::from("src/up")]);
+        let below = m.below(Path::new("src/plat"));
+        assert_eq!(below.paths, [PathBuf::from("src/plat/in/a.rs"), PathBuf::from("src/plat/mod.rs")]);
+        assert_eq!(below.links, [PathBuf::from("src/plat/b.rs")]);
     }
 }

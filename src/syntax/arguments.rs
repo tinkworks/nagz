@@ -6,11 +6,12 @@
 //! next as in the file. Arguments that don't parse as that are left alone.
 
 use super::{Place, bare};
+use crate::nesting;
 use crate::source::own_attrs;
 use crate::work::{counted, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
-use ra_ap_syntax::{Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -389,8 +390,13 @@ fn attrs(node: &SyntaxNode) -> Vec<String> {
     chain.iter().flat_map(own_attrs).collect()
 }
 
-/// The arguments' tree, and how far a token's place in it is from its place after `tree`'s start.
+/// The arguments' tree, and how far a token's place in it is from its place after `tree`'s start. `None` for a `tree`
+/// that nothing closes, as in a file that is cut off: what its last byte is isn't known.
 fn parse(tree: &SyntaxNode, takes: Takes) -> Option<(SyntaxNode, TextSize)> {
+    use SyntaxKind as K;
+    if !matches!(tree.last_child_or_token()?.kind(), K::R_PAREN | K::R_BRACK | K::R_CURLY) {
+        return None;
+    }
     let text = tree.text().to_string();
     let inside = text.get(1..text.len().checked_sub(1)?)?;
     // The same column as in the file, which a lint compares with that of a later line: a long line of calls doesn't
@@ -415,7 +421,7 @@ fn parse(tree: &SyntaxNode, takes: Takes) -> Option<(SyntaxNode, TextSize)> {
         }
     };
     let shift = TextSize::of(before.as_str()) - TextSize::from(1);
-    let parse = SourceFile::parse(&format!("{before}{inside}{after}"), Edition::Edition2024);
+    let parse = nesting::parse(&format!("{before}{inside}{after}"), Edition::Edition2024)?;
     parse.errors().is_empty().then(|| (parse.syntax_node(), shift))
 }
 

@@ -9,10 +9,12 @@
 use crate::builds::{Features, NEVER, may_lack};
 use crate::config::sets_a_level;
 use crate::files::Files;
+use crate::needed::any_in;
+use crate::nesting;
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{Builds, targets};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -103,18 +105,38 @@ fn path_attr(module: &ast::Module) -> Option<String> {
     })
 }
 
-/// `a/b/../c` as `a/c`: a `#[path]` may climb, and a tree's paths don't.
+/// The name of `module`, which is that of its file: `type` for `mod r#type;`. A keyword of edition 2024, such as `gen`, is a
+/// name in the others, and the parser takes it for an error.
+pub(crate) fn module_name(module: &ast::Module) -> Option<String> {
+    let keyword = || module.syntax().children().find(|n| n.kind() == SyntaxKind::ERROR).map(|n| n.text().to_string());
+    let name = module.name().map(|n| n.text().to_string()).or_else(keyword)?;
+    Some(name.strip_prefix("r#").unwrap_or(&name).to_string())
+}
+
+/// The paths that the `cfg_attr`s of `module` may give it.
+fn cfg_paths(module: &ast::Module) -> Vec<String> {
+    let of = |text: String| {
+        let rest = text.strip_prefix("cfg_attr(")?;
+        let found = rest.split(",path=\"").skip(1).filter_map(|p| p.split_once('"')).map(|(path, _)| path.to_string());
+        Some(found.collect::<Vec<_>>())
+    };
+    module.attrs().filter_map(|a| of(attr_text(&a))).flatten().collect()
+}
+
+/// `a/b/../c` as `a/c`: a `#[path]` may climb, and a tree's paths don't. What climbs out of where the path starts keeps its
+/// `..`.
 pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
             // A leading `.` stays: a tree listed from `.` names its files `./src/..`.
             std::path::Component::CurDir if !out.as_os_str().is_empty() => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
+            std::path::Component::ParentDir => match out.components().next_back() {
+                Some(std::path::Component::Normal(_)) => drop(out.pop()),
+                Some(std::path::Component::CurDir) => out = PathBuf::from(".."),
+                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
+                Some(std::path::Component::ParentDir) | None => out.push(".."),
+            },
             other => out.push(other),
         }
     }
@@ -129,6 +151,8 @@ pub struct ModDecl {
     pub name: String,
     /// `#[path = ".."]`, if it has one.
     pub path: Option<String>,
+    /// The paths that a `cfg_attr` may give it.
+    pub cfg_paths: Vec<String>,
     /// The kept attributes of the inline modules around it and of the declaration itself.
     pub above: Inherited,
     /// It is `pub`, or an inline module around it is.
@@ -146,14 +170,15 @@ pub struct Summary {
     pub macros: StdNames,
 }
 
-/// The [`Summary`] of a file's text. A file with no `mod name;` and no macro of one of std's names needs no parse.
+/// The [`Summary`] of a file's text. A file with no `mod name;` and no macro of one of std's names needs no parse. One that
+/// nests too deep to be parsed ([`Report::too_deep`](crate::Report::too_deep)) has an empty summary, whatever it declares.
 #[must_use]
 pub fn summarize(text: &str) -> Summary {
     let (modules, macros) = (declares_file_module(text), arguments::may_rename_std(text));
     if !modules && !macros {
         return Summary::default();
     }
-    let source = SourceFile::parse(text, Edition::Edition2024).tree();
+    let Some(source) = nesting::tree(text) else { return Summary::default() };
     let mut summary = Summary::default();
     if modules {
         kept(source.attrs(), &mut summary.inner);
@@ -168,7 +193,7 @@ pub fn summarize(text: &str) -> Summary {
 fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, above: &Inherited, around: [bool; 2], out: &mut Vec<ModDecl>) {
     for item in items {
         let ast::Item::Module(module) = item else { continue };
-        let Some(name) = module.name().map(|n| n.text().to_string()) else { continue };
+        let Some(name) = module_name(&module) else { continue };
         let public = around[0] || matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
         let macro_use = around[1] || module.attrs().any(|a| attr_text(&a).contains("macro_use"));
         let mut here = above.clone();
@@ -180,7 +205,15 @@ fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, abo
             collect(list.items(), inline, &here, [public, macro_use], out);
             inline.pop();
         } else {
-            out.push(ModDecl { inline: inline.clone(), name, path: path_attr(&module), above: here, public, macro_use });
+            out.push(ModDecl {
+                inline: inline.clone(),
+                name,
+                path: path_attr(&module),
+                cfg_paths: cfg_paths(&module),
+                above: here,
+                public,
+                macro_use,
+            });
         }
     }
 }
@@ -199,11 +232,15 @@ fn places(file: &Path, mod_rs: bool, decl: &ModDecl) -> Vec<PathBuf> {
     let nested: PathBuf = decl.inline.iter().fold(children, |p, m| p.join(m));
     // `#[path]` at the top level is relative to the file's directory; inside inline modules, to their directory.
     let candidates = match &decl.path {
-        Some(path) if decl.inline.is_empty() => vec![dir.join(path)],
-        Some(path) => vec![nested.join(path)],
+        Some(path) => vec![if decl.inline.is_empty() { dir } else { &nested }.join(path)],
         None => vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")],
     };
     candidates.into_iter().map(|c| normalize(&c)).collect()
+}
+
+/// Whether `path` is in the tree of `root`.
+pub(crate) fn inside(root: &Path, path: &Path) -> bool {
+    path.starts_with(root) && (!root.as_os_str().is_empty() || !path.starts_with(".."))
 }
 
 /// The files of the crate whose root is `root`, which is one of them.
@@ -258,6 +295,10 @@ pub(crate) struct ModTree {
     cut: BTreeSet<PathBuf>,
     /// Where a `mod` looks for a file and there is none.
     absent: BTreeSet<PathBuf>,
+    /// Those of them that aren't in the tree: nobody can say whether there is one.
+    outside: BTreeSet<PathBuf>,
+    /// The files that a `mod` loads if a `cfg_attr` says so. Their crate isn't known to have them.
+    perhaps: BTreeSet<PathBuf>,
 }
 
 impl ModTree {
@@ -295,7 +336,18 @@ impl ModTree {
 
     /// Whether a `mod` looks for a file in `dir` or below it and finds none.
     pub(crate) fn lacks(&self, dir: &Path) -> bool {
-        self.absent.iter().any(|p| p.starts_with(dir))
+        any_in(&self.absent, dir)
+    }
+
+    /// The files that a `mod` loads from outside of the tree.
+    pub(crate) fn outside(&self) -> &BTreeSet<PathBuf> {
+        &self.outside
+    }
+
+    /// The files that a crate has, or may have by a `cfg_attr`, with those that these load.
+    pub(crate) fn reached(&self, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> HashSet<PathBuf> {
+        let perhaps = self.perhaps.iter().filter(|p| !self.files.contains_key(*p)).flat_map(|p| files_below(p, summaries, files));
+        self.files.keys().cloned().chain(perhaps).collect()
     }
 
     /// The files whose answer, or that of the files below them, lacks a crate's.
@@ -333,8 +385,16 @@ impl ModTree {
         here.test |= summary.inner.test;
         around.push(file.to_path_buf());
         for decl in &summary.mods {
+            for path in &decl.cfg_paths {
+                let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
+                let (place, found) = (places(file, mod_rs, &one), loads(file, mod_rs, &one, files));
+                self.perhaps.extend(found);
+                self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)));
+            }
             let Some(child) = loads(file, mod_rs, decl, files) else {
-                self.absent.extend(places(file, mod_rs, decl));
+                let places = places(file, mod_rs, decl);
+                self.outside.extend(places.iter().filter(|p| !inside(files.root(), p)).cloned());
+                self.absent.extend(places);
                 continue;
             };
             let mut inherited = here.clone();
@@ -351,6 +411,7 @@ impl ModTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ra_ap_syntax::{Edition, SourceFile};
 
     fn attrs_of(text: &str) -> Inherited {
         let source = SourceFile::parse(text, Edition::Edition2024).tree();
@@ -422,6 +483,28 @@ mod tests {
     fn normalizing_keeps_a_leading_dot() {
         assert_eq!(normalize(Path::new("./src/a/../b.rs")), Path::new("./src/b.rs"));
         assert_eq!(normalize(Path::new("src/a/../b.rs")), Path::new("src/b.rs"));
+        assert_eq!(normalize(Path::new("./src/../../b.rs")), Path::new("../b.rs"));
+        assert_eq!(normalize(Path::new("src/../../../b.rs")), Path::new("../../b.rs"));
+        assert_eq!(normalize(Path::new("/a/../../b.rs")), Path::new("/b.rs"));
+    }
+
+    /// A caller may give as many directories that can't be listed as the tree has links, and a crate may lack as many files.
+    #[test]
+    fn asking_what_a_directory_lacks_looks_at_one_path() {
+        let tree = ModTree { absent: (0..2_000).map(|i| PathBuf::from(format!("src/m{i}/x.rs"))).collect(), ..ModTree::default() };
+        let mut found = 0;
+        let steps = crate::work::steps(|| {
+            found = (0..3_000).filter(|i| tree.lacks(Path::new(&format!("src/m{i}")))).count();
+        });
+        assert_eq!((found, steps), (2_000, 3_000));
+        assert!(tree.lacks(Path::new("src")) && tree.lacks(Path::new("src/m1/x.rs")) && !tree.lacks(Path::new("src/m")));
+    }
+
+    #[test]
+    fn a_module_s_name_is_its_file_s() {
+        let mods = summarize("mod gen;\nmod r#type;\nmod async { mod r#gen; }\nmod b;\n").mods;
+        let names: Vec<(&[String], &str)> = mods.iter().map(|m| (m.inline.as_slice(), m.name.as_str())).collect();
+        assert_eq!(names, [(&[][..], "gen"), (&[], "type"), (&["async".to_string()], "gen"), (&[], "b")]);
     }
 
     #[test]

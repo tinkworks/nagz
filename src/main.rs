@@ -8,7 +8,9 @@
 //! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file is one), 3 git couldn't
-//! answer, 4 nothing at deny, but a file of a crate wasn't checked, or not in every way that its crates have it.
+//! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
+//! nests too deep or is outside of the tree, or a `Cargo.toml` or `clippy.toml` that cargo or clippy refuses. What they only
+//! warn about is a warning on stderr.
 
 use nagz::{Cache, Config, Lint, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
@@ -68,7 +70,8 @@ fn main() {
             std::process::exit(2);
         }
         let report = lint_tree(&root, &config, &mut cache, threads);
-        if report.files == 0 && report.unlisted.is_empty() {
+        let unchecked = report.unchecked();
+        if report.files == 0 && unchecked.is_empty() {
             eprintln!("{}: no Rust file to check", root.display());
             std::process::exit(2);
         }
@@ -84,10 +87,8 @@ fn main() {
             started.elapsed().as_millis()
         );
         note_skipped(&report.skipped);
-        exit_code(
-            report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny),
-            &[(&report.unreadable, UNREADABLE), (&report.unlisted, UNLISTED), (&report.cut, CUT)],
-        )
+        warn(&report.warnings);
+        exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &unchecked, &[])
     };
     if let Some(Err(e)) = cache_file.as_ref().map(|path| std::fs::write(path, cache.to_bytes())) {
         eprintln!("cache not written: {e}");
@@ -95,27 +96,29 @@ fn main() {
     std::process::exit(code);
 }
 
-const UNREADABLE: &str = "wasn't checked: it can't be read as UTF-8 text";
-const UNLISTED: &str = "wasn't checked: the directory can't be listed, and may hold a crate's files";
-const CUT: &str = "wasn't checked in every way that its crates have it: more than 64 differ, or it is below more than 64 other files";
-const UNREADABLE_BASE: &str = "wasn't checked at the base, where it can't be read as UTF-8 text: what it had already counts as added";
-const CUT_BASE: &str = "wasn't checked at the base in every way that its crates have it: what it had already may count as added";
-
 /// Name what wasn't read and no crate uses, which is no error.
 fn note_skipped(paths: &[String]) {
     for path in paths {
-        eprintln!("note: {path} wasn't checked: it can't be read, and no crate uses it");
+        eprintln!("note: {path} wasn't checked: it can't be read or nests too deep, and no crate uses it");
     }
 }
 
-/// The code to exit with, after naming the files that weren't checked, each list with what is said of them.
-fn exit_code(denied: bool, unchecked: &[(&[String], &str)]) -> i32 {
-    for (paths, what) in unchecked {
-        for path in *paths {
-            eprintln!("error: {path} {what}");
-        }
+/// Say what cargo or clippy would warn about.
+fn warn(warnings: &[(String, String)]) {
+    for (path, why) in warnings {
+        eprintln!("warning: {path}: {why}");
     }
-    if denied { 1 } else { 4 * i32::from(unchecked.iter().any(|(paths, _)| !paths.is_empty())) }
+}
+
+/// The code to exit with, after naming what wasn't checked, at the head and at the base.
+fn exit_code(denied: bool, unchecked: &[(String, String)], at_base: &[(String, String)]) -> i32 {
+    for (path, why) in unchecked {
+        eprintln!("error: {path} wasn't checked: {why}");
+    }
+    for (path, why) in at_base {
+        eprintln!("error: {path} wasn't checked at the base, so what it had already may count as added: {why}");
+    }
+    if denied { 1 } else { 4 * i32::from(!(unchecked.is_empty() && at_base.is_empty())) }
 }
 
 /// `--base`: print what the change adds; the code to exit with.
@@ -153,7 +156,7 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         started.elapsed().as_millis()
     );
     note_skipped(&found.skipped);
-    let unchecked: [(&[String], &str); 4] =
-        [(&found.unreadable, UNREADABLE), (&found.cut, CUT), (&found.unreadable_base, UNREADABLE_BASE), (&found.cut_base, CUT_BASE)];
-    Ok(exit_code(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny), &unchecked))
+    warn(&found.warnings);
+    let denied = found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny);
+    Ok(exit_code(denied, &found.unchecked, &found.unchecked_base))
 }
