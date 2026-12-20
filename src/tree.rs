@@ -362,13 +362,15 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
 }
 
 /// The levels of each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
-/// root, which are those of an example's or a test's too.
+/// root, which are those of an example's or a test's too. A target that needs a feature that is off isn't built, and clippy
+/// reads nothing of it.
 fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<Config> {
     packages
         .iter()
         .flat_map(|(dir, config)| {
             let roots: Vec<Config> = targets(dir, source)
                 .iter()
+                .filter(|t| t.is_built(&config.features))
                 .filter_map(|t| source.text(&t.root))
                 .map(|text| {
                     let mut own = config.without_crate_root();

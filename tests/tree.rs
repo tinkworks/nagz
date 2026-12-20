@@ -373,3 +373,19 @@ fn lint_groups_priority_is_a_finding_of_each_crate_with_the_attributes_of_its_ow
     d.write("examples/ex/main.rs", "#![warn(clippy::all)]\nfn main() {}\n");
     assert_eq!(found(&d), [("Cargo.toml".to_string(), Lint::LintGroupsPriority)]);
 }
+
+#[test]
+fn a_target_that_needs_a_feature_that_is_off_is_not_a_crate_for_lint_groups_priority() {
+    let d = Dir::new();
+    let manifest = |default: &str| {
+        format!(
+            "[package]\nname = \"a\"\nedition = \"2021\"\n[features]\nextra = []\ndefault = [{default}]\n[[bin]]\nname = \"b\"\npath = \"src/main.rs\"\nrequired-features = [\"extra\"]\n[lints.clippy]\nbyte_char_slices = \"warn\"\nall = {{ level = \"allow\", priority = 0 }}\n"
+        )
+    };
+    d.write("src/lib.rs", "");
+    d.write("src/main.rs", "#![warn(clippy::all)]\nfn main() {}\n");
+    d.write("Cargo.toml", &manifest(""));
+    assert!(found(&d).is_empty(), "{:?}", found(&d));
+    d.write("Cargo.toml", &manifest("\"extra\""));
+    assert_eq!(found(&d), [("Cargo.toml".to_string(), Lint::LintGroupsPriority)]);
+}
