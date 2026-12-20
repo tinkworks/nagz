@@ -77,6 +77,7 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
         out.push(Finding { lint, level, line, column, message });
     };
     let outside = tokens::Scope::default();
+    let names = tokens::Names::default();
     for node in file.syntax().descendants() {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
         match node.kind() {
@@ -85,13 +86,13 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
                     if let Some((lint, message)) = std_macro(&call) {
                         at(lint, &node, message.into());
                     }
-                    for found in tokens::macro_arguments(&call) {
+                    for found in tokens::macro_arguments(&call, &names) {
                         report(found.lint, &node, found.start, found.message.into(), &found.scope);
                     }
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e, None)) {
+                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e, None, &names)) {
                     let scope = if lint == Lint::UnwrapUsed { &tokens::Scope::outside(&node) } else { &outside };
                     report(lint, &node, tokens::expr_start(&node), message.into(), scope);
                 }
@@ -153,15 +154,15 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
 }
 
 /// What `unwrap_used` or `byte_char_slices` says of `e` itself. `call` is the macro call that `e` is an argument of,
-/// when it is in a tree of its own.
-pub(crate) fn expression(e: &ast::Expr, call: Option<&SyntaxNode>) -> Option<(Lint, &'static str)> {
+/// when it is in a tree of its own; `names` are the file's.
+pub(crate) fn expression(e: &ast::Expr, call: Option<&SyntaxNode>, names: &tokens::Names) -> Option<(Lint, &'static str)> {
     match e {
         ast::Expr::MethodCallExpr(call) => {
             let no_args = call.arg_list().is_some_and(|a| a.args().next().is_none());
             let message = tokens::unwrap_message(call.name_ref()?.text())?;
             no_args.then_some((Lint::UnwrapUsed, message))
         }
-        ast::Expr::CallExpr(function_call) => tokens::unwrap_by_path(function_call, call).map(|message| (Lint::UnwrapUsed, message)),
+        ast::Expr::CallExpr(function_call) => tokens::unwrap_by_path(function_call, call, names).map(|message| (Lint::UnwrapUsed, message)),
         _ => tokens::is_byte_char_slice(e).then_some((Lint::ByteCharSlices, tokens::BYTE_CHARS)),
     }
 }

@@ -24,9 +24,9 @@ nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed
 ```
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
-unknown revision), 4 nothing at deny, but a file wasn't checked. That is one whose code may nest deeper than 64,000
-tokens, or whose modules and function bodies nest more than 32 deep: an error on stderr names it, and the other files
-are checked.
+unknown revision), 4 nothing at deny, but a file wasn't checked. That is one that isn't UTF-8 text, whose code may
+nest deeper than 64,000 tokens, or whose modules and function bodies nest more than 32 deep: an error on stderr names
+it, and the side with `--base`, and the other files are checked.
 
 ### A change against its base
 
@@ -109,7 +109,7 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::byte_char_slices` | 26 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
-| `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
+| `clippy::missing_safety_doc` | 38 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
 | `clippy::needless_return` | 7 | 0 | 0 | parity |
@@ -117,9 +117,9 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 53 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 58 | 0 | 0 | parity |
 | `unsafe_code` | 5 | 0 | 0 | parity |
-| **all** | **165** | **0** | **0** | |
+| **all** | **174** | **0** | **0** | |
 
 ### Last simee run
 

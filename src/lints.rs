@@ -115,8 +115,8 @@ impl Lint {
             Lint::MissingSafetyDoc => {
                 "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
                  `include_str!` and `concat!` count as having the section; an item under a `cfg` that is off for the build, or in a \
-                 target whose features are; a name that two globs of a module give, which clippy takes from one of them and this \
-                 from neither; a name that an import this can't follow may have hides a glob's; with `--base`, a change to an included file alone"
+                 target whose features are; a name that two globs of a module give, or may by their `cfg`s, which clippy takes \
+                 from one of them and this from neither; a name that an import this can't follow may have hides a glob's; with `--base`, a change to an included file alone"
             }
             Lint::NeedlessBool => "an `Ok(true)` guard takes any capitalized call for a tuple constructor, which clippy resolves",
             Lint::NeedlessRangeLoop => {
@@ -134,7 +134,8 @@ impl Lint {
                 "an `unwrap` or `unwrap_err` that isn't Option's or Result's, which clippy ignores and this flags; in a macro's arguments, \
                  a call that the macro drops, rewrites or makes part of a constant, and one in a macro's own `const`, `static` or \
                  `enum` syntax, which is taken for a constant unless what it calls is seen not to be `const`; a call through an \
-                 alias that another file or module has, by a path (`super::O::unwrap`) or through an import; with \
+                 alias that another file or module has, by a path (`super::O::unwrap`) or through an import, or that is given \
+                 `Infallible`; an `x.unwrap()` that can't panic, the error being `Infallible` or `!`, which this flags; with \
                  `allow-unwrap-in-tests`, a function that another file's macro makes a `#[test]` of, or code that the attribute of \
                  a macro named after tests is on and that isn't one"
             }

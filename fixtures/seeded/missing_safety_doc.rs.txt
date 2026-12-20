@@ -255,6 +255,46 @@ use has_a_private_one::*;
 use has_a_public_one::*;
 pub use helper::helped;
 
+// Nor does it bring in a private name, so the other glob's is exported.
+pub mod private_beside {
+    mod traits {
+        pub trait Conv {
+            unsafe fn conv(); //~ clippy::missing_safety_doc
+        }
+    }
+    mod impls {
+        use super::traits::Conv;
+        impl Conv for u8 {
+            unsafe fn conv() {}
+        }
+        fn init() {}
+        use std::mem::swap as take;
+    }
+    mod functions {
+        pub unsafe fn init() {} //~ clippy::missing_safety_doc
+        pub unsafe fn take() {} //~ clippy::missing_safety_doc
+    }
+    pub use functions::*;
+    pub use impls::*;
+    pub use traits::*;
+}
+
+// Two globs, of which one build has the name from one.
+pub mod one_for_each_build {
+    mod functions {
+        #[cfg(any(unix, windows))]
+        pub unsafe fn split() {} //~ clippy::missing_safety_doc
+    }
+    mod foreign {
+        unsafe extern "C" {
+            #[cfg(not(any(unix, windows)))]
+            pub fn split();
+        }
+    }
+    pub use foreign::*;
+    pub use functions::*;
+}
+
 // Each `_` is a name of its own.
 mod unnamed {
     pub trait One {

@@ -5,7 +5,8 @@
 //! nesting can't fill, and a text that would need too big a one isn't worked on, which a run reports.
 //!
 //! The nesting isn't known before the parse. What bounds it is known from a scan: each level takes a token, and those
-//! that count are the ones in the groups (`(..)`, `[..]`, `{..}`) still open, since the last `;` or `,` in each.
+//! that count are the ones in the groups (`(..)`, `[..]`, `{..}`) still open, since the last `;` or `,` in each, or since
+//! the last `{..}` that what comes next can't go on from.
 
 use ra_ap_syntax::{Edition, Parse, SourceFile};
 use std::cell::Cell;
@@ -74,63 +75,210 @@ pub(crate) fn within<R: Send>(text: &str, work: impl FnOnce() -> R + Send) -> Op
     })
 }
 
-/// A group that is open: its closing delimiter, the tokens in it since what came before was over, and whether one of
-/// them may open a list that isn't a group (`<a, b>` and `|a, b|`), where a comma ends nothing.
+/// A group that is open.
+#[derive(Default)]
 struct Group {
+    /// Its closing delimiter.
     close: u8,
+    /// The tokens in it since what came before was over.
     tokens: usize,
+    /// Those of the groups in it that may not be over where they seem to be.
+    kept: usize,
+    /// How many `<` among them no `>` has closed.
+    angles: usize,
+    /// Whether one of them is a `|`, which may open a closure's parameters.
+    bars: bool,
+    /// Whether one of them may open a list that isn't a group (`<a, b>` and `|a, b|`), where a comma ends nothing.
     listed: bool,
+    /// Whether the last thing in it is a `{..}`.
+    braced: bool,
+    /// The first character of the last token in it.
+    last: u8,
+    /// Whether the last thing in it is a `#` or a `#!`.
+    pound: bool,
+    /// It is an attribute's `[..]`.
+    attribute: bool,
+    /// Whether the last thing in it needs more, for which the parser may take a `;`, a `,` or the closing delimiter.
+    unfinished: bool,
+    /// Whether one of them is an `impl` whose `for` hasn't come.
+    implements: bool,
+    /// What comes after a pattern, of a `for` or a `let`, until it has come: the parser goes on from the braces without.
+    awaits: Option<&'static [u8]>,
+}
+
+impl Group {
+    fn new(close: u8) -> Group {
+        Group { close, ..Group::default() }
+    }
 }
 
 /// No less than the levels that the code in `text` nests.
 fn bound(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
+    starts(text).into_iter().map(|at| scan(&text.as_bytes()[at..])).max().unwrap_or(0)
+}
+
+/// Where the code may start: at the start, or after a `#!` line and a script's `---` block, whose text is no code.
+fn starts(text: &str) -> Vec<usize> {
+    let line = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n + 1);
+    let mut out = vec![0];
+    if text.starts_with("#!") {
+        out.push(line(0));
+    }
+    let from = out[out.len() - 1];
+    let block = text[from..].trim_start();
+    let fence = &block[..block.bytes().take_while(|&b| b == b'-').count()];
+    if fence.len() > 2
+        && let Some(end) = block.find(&format!("\n{fence}"))
+    {
+        out.push(line(text.len() - block.len() + end + 1));
+    }
+    out
+}
+
+fn scan(bytes: &[u8]) -> usize {
     // The file's own group, which nothing closes: a space doesn't get that far.
-    let mut open = vec![Group { close: b' ', tokens: 0, listed: false }];
+    let mut open = vec![Group::new(b' ')];
     let (mut now, mut most, mut i) = (0usize, 0usize, 0usize);
     while i < bytes.len() {
         let byte = bytes[i];
-        if byte.is_ascii_whitespace() {
-            i += 1;
+        let space = blank(bytes, i);
+        if space > 0 {
+            i += space;
             continue;
         }
-        if byte == b'/' && matches!(at(i + 1), b'/' | b'*') {
+        if byte == b'/' && matches!(bytes.get(i + 1), Some(b'/' | b'*')) {
             i = after_comment(bytes, i);
             continue;
         }
         let Some(group) = open.last_mut() else { break };
         if byte == group.close {
-            now -= group.tokens;
+            let Group { tokens, kept, attribute, .. } = *group;
+            // `{ a, .. }` and `a::{*}` are whole.
+            let unfinished = group.unfinished && !matches!(group.last, b'.' | b'*');
             open.pop();
+            if let Some(around) = open.last_mut() {
+                (around.braced, around.unfinished) = (byte == b'}' && !unfinished, unfinished || attribute);
+                // Then the parser may take the delimiter for what is missing, and the group goes on.
+                if unfinished {
+                    around.kept += tokens + kept;
+                } else {
+                    now -= tokens + kept;
+                }
+            }
             i += 1;
             continue;
         }
+        let ends = !group.unfinished && group.awaits.is_none() && (byte == b';' || (byte == b',' && !group.listed));
         // What comes after isn't in what came before.
-        if byte == b';' || (byte == b',' && !group.listed) {
+        if ends || (group.braced && group.angles == 0 && !group.bars && group.awaits.is_none() && starts_anew(bytes, i)) {
             now -= group.tokens;
-            (group.tokens, group.listed) = (0, false);
+            *group = Group { kept: group.kept, attribute: group.attribute, ..Group::new(group.close) };
+        }
+        if ends {
             i += 1;
             continue;
         }
+        group.braced = false;
         group.tokens += 1;
         now += 1;
         most = most.max(now);
-        i = match byte {
+        let end = match byte {
             b'"' => after_string(bytes, i),
             b'\'' => after_quote(bytes, i),
             _ if in_a_name(byte) => after_name(bytes, i),
             _ => i + 1,
         };
-        match byte {
-            b'<' | b'|' => group.listed = true,
-            b'(' => open.push(Group { close: b')', tokens: 0, listed: false }),
-            b'[' => open.push(Group { close: b']', tokens: 0, listed: false }),
-            b'{' => open.push(Group { close: b'}', tokens: 0, listed: false }),
+        // The end of `->` or `=>`.
+        let arrow = i > 0 && matches!(bytes[i - 1], b'-' | b'=');
+        let token = bytes.get(i..end).unwrap_or_default();
+        let attribute = byte == b'[' && group.pound;
+        group.pound = byte == b'#' || (group.pound && byte == b'!');
+        group.unfinished = needs_more(token) || (byte == b'>' && (group.angles == 0 || arrow || group.unfinished));
+        group.last = byte;
+        match token {
+            b"impl" => group.implements = true,
+            // `for<'a> fn(&'a T)` is a type.
+            b"for" if bytes.get(end) == Some(&b'<') => {}
+            b"for" if !std::mem::take(&mut group.implements) => group.awaits = Some(b"in"),
+            b"let" => group.awaits = Some(b"="),
+            _ if group.awaits == Some(token) => group.awaits = None,
             _ => {}
         }
+        match byte {
+            b'<' => (group.angles, group.listed) = (group.angles + 1, true),
+            b'>' if !arrow => group.angles = group.angles.saturating_sub(1),
+            b'|' => (group.bars, group.listed) = (true, true),
+            b'(' => open.push(Group::new(b')')),
+            b'[' => open.push(Group { attribute, ..Group::new(b']') }),
+            b'{' => open.push(Group::new(b'}')),
+            _ => {}
+        }
+        i = end;
     }
     most
+}
+
+/// Is the token at `i`, after a `{..}` and outside every `<..>` and `|..|`, in nothing that the braces end: the next
+/// item, statement or arm? An operator goes on from the braces, and so do a few keywords.
+fn starts_anew(bytes: &[u8], i: usize) -> bool {
+    match bytes[i] {
+        b'#' | b'"' | b'\'' => true,
+        byte if byte.is_ascii_alphanumeric() || byte == b'_' => {
+            !matches!(&bytes[i..after_name(bytes, i)], b"as" | b"else" | b"in" | b"where")
+        }
+        _ => false,
+    }
+}
+
+/// Is `token` an operator, or a keyword that something must follow?
+fn needs_more(token: &[u8]) -> bool {
+    match token {
+        // A lifetime, or a character.
+        [b'\'', .., last] => *last != b'\'',
+        [b'_' | b'"' | b'>' | b'?', ..] => false,
+        [byte, ..] if byte.is_ascii_punctuation() => true,
+        _ => matches!(
+            token,
+            b"as"
+                | b"async"
+                | b"const"
+                | b"dyn"
+                | b"else"
+                | b"enum"
+                | b"extern"
+                | b"fn"
+                | b"for"
+                | b"if"
+                | b"impl"
+                | b"in"
+                | b"let"
+                | b"loop"
+                | b"match"
+                | b"mod"
+                | b"move"
+                | b"mut"
+                | b"pub"
+                | b"ref"
+                | b"static"
+                | b"struct"
+                | b"trait"
+                | b"type"
+                | b"unsafe"
+                | b"use"
+                | b"where"
+                | b"while"
+        ),
+    }
+}
+
+/// How long the white space at `i` is, as rustc's lexer has it: one character, or 0 for none.
+fn blank(bytes: &[u8], i: usize) -> usize {
+    match bytes[i..] {
+        [b'\t'..=b'\r' | b' ', ..] => 1,
+        [0xC2, 0x85, ..] => 2,
+        [0xE2, 0x80, 0x8E | 0x8F | 0xA8 | 0xA9, ..] => 3,
+        _ => 0,
+    }
 }
 
 fn in_a_name(byte: u8) -> bool {
@@ -194,7 +342,7 @@ fn after_quote(bytes: &[u8], i: usize) -> usize {
 
 /// The end of the name, number or raw string that starts at `i`.
 fn after_name(bytes: &[u8], i: usize) -> usize {
-    let end = bytes[i..].iter().position(|&b| !in_a_name(b)).map_or(bytes.len(), |n| i + n);
+    let end = (i..bytes.len()).find(|&n| !in_a_name(bytes[n]) || blank(bytes, n) > 0).unwrap_or(bytes.len());
     if !matches!(&bytes[i..end], b"r" | b"br" | b"cr") {
         return end;
     }
@@ -220,6 +368,7 @@ fn after_name(bytes: &[u8], i: usize) -> usize {
 mod tests {
     use super::*;
     use crate::{Config, Level, Lint, lint_source};
+    use ra_ap_syntax::{AstNode, WalkEvent};
 
     #[test]
     fn what_is_open_counts_and_what_is_over_does_not() {
@@ -237,6 +386,18 @@ mod tests {
             ("r#a b", 4),
             ("'(' '\\'' 'a' '\u{e9}' 'b", 5),
             ("br\"\\\" ( (", 3),
+            // Siblings, and what goes on from the braces.
+            ("fn a() {} fn b() {} #[c] fn d() {}", 6),
+            ("A => {} \"b\" => {} 1 => {} _ => {}", 4),
+            ("a {} + a {} as b {} else {} where {} in {}", 14),
+            ("V<{} fn V<{} fn", 8),
+            ("V<a> {} fn", 5),
+            ("f() -> V<{} a", 8),
+            ("|a {} b {} c", 6),
+            ("a\u{2028}a\u{85}a\u{b}a", 4),
+            ("#!/bin/x \"\na b c d e", 7),
+            ("#![a(b c d)]\ne", 8),
+            ("#!x\n\n---y\n\"\n---\na b c d e", 8),
         ] {
             assert_eq!(bound(text), want, "{text}");
         }
@@ -254,6 +415,58 @@ mod tests {
                 })
                 .collect();
             let _ = bound(&text);
+        }
+    }
+
+    /// The levels of the tree of `text`.
+    fn levels(text: &str) -> usize {
+        let (mut now, mut most) = (0usize, 0);
+        for event in tree(text).syntax().preorder() {
+            match event {
+                WalkEvent::Enter(_) => now += 1,
+                WalkEvent::Leave(_) => now -= 1,
+            }
+            most = most.max(now);
+        }
+        most
+    }
+
+    /// Short texts, each many times over: whatever nests more for each time is in the bound.
+    #[test]
+    fn nothing_that_repeats_nests_deeper_than_the_bound() {
+        let parts = "{} {} {} S{} { } ( ) [ ] < > | , ; : :: = => -> + - ! & * . .. ? #[a] # @ 1 \"s\" 'a a T V< V::< as async \
+                     break const dyn else enum extern fn for for< if impl in let loop m! macro_rules! match mod move mut pub ref \
+                     return static struct trait type unsafe use where while";
+        let parts: Vec<&str> = parts.split(' ').collect();
+        let mut seed = 1usize;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        // What 1,200,000 random ones found, where the parser takes a delimiter for something else.
+        let found = [
+            "; = -",
+            "S {} for &",
+            "for S {} in",
+            "let S {} match match",
+            "let S {} ; ..",
+            "# } T { [ ] loop static",
+            "#[a] ; *",
+            "> ; | V< ..",
+            "for let 'a ; <",
+            "{ 'a # } fn {} a async",
+            "; impl ( V::< : for< )",
+            "async | # T mut ; =",
+        ];
+        let random = (0..1_500).map(|_| (0..2 + next(7)).map(|_| parts[next(parts.len())]).collect::<Vec<_>>().join(" "));
+        for unit in found.map(str::to_string).into_iter().chain(random) {
+            for before in ["", "fn f() { ", "type A = ", "m!( "] {
+                let text = |n: usize| format!("{before}{}", format!("{unit} ").repeat(n));
+                let (few, many) = (text(10), text(40));
+                let (deeper, more) = (levels(&many).saturating_sub(levels(&few)), bound(&many) - bound(&few));
+                // A token nests a few nodes: a name in an expression is four.
+                assert!(deeper <= more * 8, "{before}{unit}: {deeper} levels more, {more} tokens");
+            }
         }
     }
 

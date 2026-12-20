@@ -9,10 +9,12 @@ use crate::Lint;
 use crate::depth;
 use crate::modtree::attr_text;
 use crate::source::{self, head_start};
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
+use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName};
 use ra_ap_syntax::{
     AstNode, Direction, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// What `unwrap_used` says of a call of `method`, for the methods it covers.
@@ -30,7 +32,7 @@ pub(crate) const BYTE_CHARS: &str = "can be more succinctly written as a byte st
 
 /// `Option::unwrap(x)`, `<Result<u8, u8>>::unwrap_err(x)` and `(Option::unwrap)(x)`: the method called by its path, or
 /// by that of an alias of the file. `outer` is the macro call that the tree of `call` is the arguments of, if it is.
-pub(crate) fn unwrap_by_path(call: &ast::CallExpr, outer: Option<&SyntaxNode>) -> Option<&'static str> {
+pub(crate) fn unwrap_by_path(call: &ast::CallExpr, outer: Option<&SyntaxNode>, names: &Names) -> Option<&'static str> {
     let ast::Expr::PathExpr(function) = inside_parens(call.expr()?)? else { return None };
     let path = function.path()?;
     let method = path.segment()?.name_ref()?;
@@ -45,7 +47,8 @@ pub(crate) fn unwrap_by_path(call: &ast::CallExpr, outer: Option<&SyntaxNode>) -
         },
         _ => of,
     };
-    let known = is_option_or_result(&of) || is_alias(of, call.syntax(), outer, method.text() == "unwrap_err");
+    let err = method.text() == "unwrap_err";
+    let known = if is_option_or_result(&of) { can_panic(&of, err) } else { is_alias(of, call.syntax(), outer, err, names) };
     known.then_some(message)
 }
 
@@ -53,15 +56,25 @@ fn is_option_or_result(path: &ast::Path) -> bool {
     path.segment().and_then(|s| s.name_ref()).is_some_and(|n| matches!(n.text(), "Option" | "Result"))
 }
 
+/// May the `Option` or `Result` that `path` is hold what the method panics at? Clippy is silent where it can't: a
+/// `Result` whose error, or for `unwrap_err` whose value, has a type without values.
+fn can_panic(path: &ast::Path, err: bool) -> bool {
+    !type_arguments(path).nth(usize::from(!err)).is_some_and(|t| is_never(&t))
+}
+
 /// How many aliases of aliases are followed.
 const MOST_ALIASES: usize = 8;
 
 /// Is `path`, read at `from`, an alias that the file gives `Option` or `Result`? `err` says the error is unwrapped.
-fn is_alias(mut path: ast::Path, from: &SyntaxNode, outer: Option<&SyntaxNode>, err: bool) -> bool {
+fn is_alias(mut path: ast::Path, from: &SyntaxNode, outer: Option<&SyntaxNode>, err: bool, names: &Names) -> bool {
     let mut from = from.clone();
     for _ in 0..MOST_ALIASES {
         let Some(name) = single_name(&path) else { return false };
-        let found = in_scope(&from, outer, name.text(), SyntaxKind::TYPE_ALIAS);
+        // Which of the alias's types it is for isn't looked at.
+        if type_arguments(&path).any(|t| is_never(&t)) {
+            return false;
+        }
+        let found = names.in_scope(&from, outer, name.text(), SyntaxKind::TYPE_ALIAS);
         let aliases: Vec<ast::TypeAlias> = found.into_iter().filter_map(ast::TypeAlias::cast).collect();
         // One for each `cfg`, perhaps: they must all say the same.
         let mut types = aliases.iter().map(|a| match a.ty() {
@@ -70,8 +83,7 @@ fn is_alias(mut path: ast::Path, from: &SyntaxNode, outer: Option<&SyntaxNode>, 
         });
         let Some(Some(next)) = types.next() else { return false };
         if is_option_or_result(&next) {
-            // Clippy is silent where the value that would panic can't be.
-            let panics = |p: &ast::Path| is_option_or_result(p) && !is_never(p, usize::from(!err));
+            let panics = |p: &ast::Path| is_option_or_result(p) && can_panic(p, err);
             return panics(&next) && types.all(|p| p.as_ref().is_some_and(panics));
         }
         if aliases.len() > 1 {
@@ -89,69 +101,96 @@ fn single_name(path: &ast::Path) -> Option<ast::NameRef> {
     segment.name_ref()
 }
 
-/// Is the generic argument `at` of the type `path` one that has no values: `!` or `Infallible`?
-fn is_never(path: &ast::Path, at: usize) -> bool {
+/// The types among the generic arguments of `path`'s last name.
+fn type_arguments(path: &ast::Path) -> impl Iterator<Item = ast::Type> {
     let list = path.segment().and_then(|s| s.generic_arg_list());
-    let mut types = list.iter().flat_map(ast::GenericArgList::generic_args).filter_map(|a| match a {
+    list.into_iter().flat_map(|l| l.generic_args()).filter_map(|a| match a {
         ast::GenericArg::TypeArg(t) => t.ty(),
         _ => None,
-    });
-    match types.nth(at) {
-        Some(ast::Type::NeverType(_)) => true,
-        Some(ast::Type::PathType(ty)) => {
-            ty.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| n.text() == "Infallible")
-        }
+    })
+}
+
+/// Is `ty` one that has no values: `!` or `Infallible`?
+fn is_never(ty: &ast::Type) -> bool {
+    match ty {
+        ast::Type::NeverType(_) => true,
+        ast::Type::PathType(ty) => ty.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| n.text() == "Infallible"),
         _ => false,
     }
 }
 
-/// The items that `name` is at `from`, when all that the file calls that there are of `kind`: none when something else
-/// has the name, such as an import or a generic parameter, or nothing in sight has. `outer` is the macro call that the
-/// tree of `from` is the arguments of, if it is.
-fn in_scope(from: &SyntaxNode, outer: Option<&SyntaxNode>, name: &str, kind: SyntaxKind) -> Vec<SyntaxNode> {
-    let of_the_file = from.ancestors().last().is_some_and(|root| outer.is_some_and(|o| o.ancestors().last() == Some(root)));
-    let outer = outer.filter(|_| !of_the_file);
-    for scope in from.ancestors() {
-        // The function around a macro's arguments isn't the file's.
-        if outer.is_some() && scope.kind() == SyntaxKind::SOURCE_FILE {
-            break;
-        }
-        let generics = scope.children().find_map(ast::GenericParamList::cast);
-        let mut params = generics.iter().flat_map(ast::GenericParamList::generic_params);
-        if params.any(|p| p.syntax().children().find_map(ast::Name::cast).is_some_and(|n| n.text() == name)) {
-            return Vec::new();
-        }
-        if !matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
-            continue;
-        }
-        let (mut found, mut sees_parent) = (Vec::new(), false);
+/// The names in each scope of a file and of its macros' arguments, each scope read once.
+#[derive(Default)]
+pub(crate) struct Names {
+    scopes: RefCell<HashMap<SyntaxNode, Rc<Inside>>>,
+}
+
+/// The items of a block, a module or a file.
+#[derive(Default)]
+struct Inside {
+    /// By name: the items with it, and each `use` that has it in it.
+    named: HashMap<String, Vec<SyntaxNode>>,
+    /// It has a `use super::*`.
+    sees_parent: bool,
+}
+
+impl Inside {
+    fn of(scope: &SyntaxNode) -> Inside {
+        let mut out = Inside::default();
         for item in scope.children().filter_map(ast::Item::cast) {
+            let mut add = |name: &str| out.named.entry(name.to_string()).or_default().push(item.syntax().clone());
             if let ast::Item::Use(u) = &item {
-                let trees = u.syntax().descendants().filter_map(ast::UseTree::cast);
-                let gives = |t: ast::UseTree| match t.rename() {
-                    Some(r) => r.name().is_some_and(|n| n.text() == name),
-                    None => t.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| n.text() == name),
-                };
-                if trees.into_iter().any(gives) {
-                    return Vec::new();
+                for tree in u.syntax().descendants().filter_map(ast::UseTree::cast) {
+                    if let Some(rename) = tree.rename() {
+                        rename.name().iter().for_each(|n| add(n.text()));
+                    } else {
+                        tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).iter().for_each(|n| add(n.text()));
+                    }
                 }
-                sees_parent |= u.use_tree().is_some_and(|t| t.syntax().text() == "super::*");
-            } else if item.syntax().children().find_map(ast::Name::cast).is_some_and(|n| n.text() == name) {
-                if item.syntax().kind() != kind {
-                    return Vec::new();
-                }
-                found.push(item.syntax().clone());
+                out.sees_parent |= u.use_tree().is_some_and(|t| t.syntax().text() == "super::*");
+            } else {
+                item.syntax().children().find_map(ast::Name::cast).iter().for_each(|n| add(n.text()));
             }
         }
-        if !found.is_empty() {
-            return found;
-        }
-        // A module doesn't see what is around it without `use super::*`.
-        if scope.kind() == SyntaxKind::ITEM_LIST && !sees_parent {
-            return Vec::new();
-        }
+        out
     }
-    outer.map_or_else(Vec::new, |call| in_scope(call, None, name, kind))
+}
+
+impl Names {
+    fn inside(&self, scope: &SyntaxNode) -> Rc<Inside> {
+        self.scopes.borrow_mut().entry(scope.clone()).or_insert_with(|| Rc::new(Inside::of(scope))).clone()
+    }
+
+    /// The items that `name` is at `from`, when all that the file calls that there are of `kind`: none when something
+    /// else has the name, such as an import or a generic parameter, or nothing in sight has. `outer` is the macro call
+    /// that the tree of `from` is the arguments of, if it is.
+    fn in_scope(&self, from: &SyntaxNode, outer: Option<&SyntaxNode>, name: &str, kind: SyntaxKind) -> Vec<SyntaxNode> {
+        let of_the_file = from.ancestors().last().is_some_and(|root| outer.is_some_and(|o| o.ancestors().last() == Some(root)));
+        let outer = outer.filter(|_| !of_the_file);
+        for scope in from.ancestors() {
+            // The function around a macro's arguments isn't the file's.
+            if outer.is_some() && scope.kind() == SyntaxKind::SOURCE_FILE {
+                break;
+            }
+            if !matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
+                let generics = ast::AnyHasGenericParams::cast(scope).and_then(|s| s.generic_param_list());
+                let mut params = generics.iter().flat_map(ast::GenericParamList::generic_params);
+                if params.any(|p| p.syntax().children().find_map(ast::Name::cast).is_some_and(|n| n.text() == name)) {
+                    return Vec::new();
+                }
+                continue;
+            }
+            let inside = self.inside(&scope);
+            if let Some(found) = inside.named.get(name) {
+                return if found.iter().all(|item| item.kind() == kind) { found.clone() } else { Vec::new() };
+            }
+            // A module doesn't see what is around it without `use super::*`.
+            if scope.kind() == SyntaxKind::ITEM_LIST && !inside.sees_parent {
+                return Vec::new();
+            }
+        }
+        outer.map_or_else(Vec::new, |call| self.in_scope(call, None, name, kind))
+    }
 }
 
 /// Macros whose tokens never become the code they look like: they turn into text, or into tokens for another macro.
@@ -226,8 +265,8 @@ pub(crate) struct Found {
     pub(crate) scope: Scope,
 }
 
-/// The findings in the arguments of `call`, in source order.
-pub(crate) fn macro_arguments(call: &ast::MacroCall) -> Vec<Found> {
+/// The findings in the arguments of `call`, in source order; `names` are its file's.
+pub(crate) fn macro_arguments(call: &ast::MacroCall, names: &Names) -> Vec<Found> {
     let mut out = Vec::new();
     let Some(tree) = call.token_tree() else { return out };
     let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_default(|n| n.text().to_string());
@@ -247,7 +286,7 @@ pub(crate) fn macro_arguments(call: &ast::MacroCall) -> Vec<Found> {
         let range = group.text_range();
         let next = candidates.partition_point(|&at| at < range.start());
         if candidates.get(next).is_some_and(|&at| at < range.end()) {
-            Arguments::of(&group, name).lint(call.syntax(), &scope, &mut out, &mut todo);
+            Arguments::of(&group, name).lint((call.syntax(), names), &scope, &mut out, &mut todo);
         }
     }
     out.sort_by_key(|f| f.start);
@@ -321,6 +360,8 @@ struct Entry {
     begun: bool,
     /// In its `fn`, where a comma is between generic parameters or in a `where`.
     function: bool,
+    /// It is an item, which its `{ .. }` ends.
+    item: bool,
     /// After its `:`, and how many `<` are open there.
     typed: bool,
     angles: usize,
@@ -334,8 +375,22 @@ impl Entry {
             return false;
         }
         // `S { .. } => x`, `if a { .. } else { .. }`; and in cfg_if's `#[cfg(a)] { .. } else { .. }` the block alone.
-        let goes_on = |t: SyntaxToken| {
-            matches!(t.kind(), SyntaxKind::DOT | SyntaxKind::QUESTION | SyntaxKind::EQ | SyntaxKind::ELSE_KW | SyntaxKind::AS_KW)
+        let goes_on = |t: SyntaxToken| match t.kind() {
+            SyntaxKind::DOT | SyntaxKind::QUESTION | SyntaxKind::EQ | SyntaxKind::ELSE_KW | SyntaxKind::AS_KW => true,
+            // `a => { 1 } + 2`, by the first character. After a statement's block it starts another one, which is taken for
+            // part of it: that may miss a finding.
+            SyntaxKind::PLUS
+            | SyntaxKind::MINUS
+            | SyntaxKind::STAR
+            | SyntaxKind::SLASH
+            | SyntaxKind::PERCENT
+            | SyntaxKind::CARET
+            | SyntaxKind::AMP
+            | SyntaxKind::PIPE
+            | SyntaxKind::L_ANGLE
+            | SyntaxKind::R_ANGLE => !self.item,
+            SyntaxKind::BANG => !self.item && t.next_token().is_some_and(|n| n.kind() == SyntaxKind::EQ),
+            _ => false,
         };
         let next =
             std::iter::successors(inner.next_sibling_or_token(), SyntaxElement::next_sibling_or_token).find(|e| !e.kind().is_trivia());
@@ -348,7 +403,10 @@ impl Entry {
         match kind {
             SyntaxKind::SEMICOLON => return true,
             SyntaxKind::COMMA => return !self.function && self.angles == 0,
-            SyntaxKind::FN_KW => self.function |= !self.typed,
+            SyntaxKind::FN_KW if !self.typed => (self.function, self.item) = (true, true),
+            SyntaxKind::ENUM_KW | SyntaxKind::IMPL_KW | SyntaxKind::MOD_KW | SyntaxKind::STRUCT_KW | SyntaxKind::TRAIT_KW => {
+                self.item |= !self.typed;
+            }
             SyntaxKind::COLON => self.typed = true,
             SyntaxKind::EQ if self.angles == 0 => self.typed = false,
             SyntaxKind::L_ANGLE if self.typed => self.angles += 1,
@@ -563,8 +621,8 @@ impl Arguments {
     }
 
     /// Add the findings here to `out`, and the arguments that were left out, each with its scope, to `todo`. `call` is the
-    /// macro call in the file.
-    fn lint(mut self, call: &SyntaxNode, outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
+    /// macro call in the file, with the file's names.
+    fn lint(mut self, (call, names): (&SyntaxNode, &Names), outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
         let (root, shift, parsed) = self.parse();
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
         let mut nested = std::mem::take(&mut self.nested).into_iter().peekable();
@@ -592,7 +650,7 @@ impl Arguments {
             if let Some(scope) = self.scope_of(&node, scope) {
                 scopes.push((node.clone(), scope));
             }
-            let Some((lint, start, message)) = finding(&node, call) else { continue };
+            let Some((lint, start, message)) = finding(&node, call, names) else { continue };
             let borrows = BORROWS_ARGUMENTS.contains(&self.name.as_str());
             let skipped = lint == Lint::ByteCharSlices
                 && match parsed {
@@ -603,7 +661,7 @@ impl Arguments {
             let Some(at) = usize::from(start).checked_sub(shift).filter(|_| !skipped) else { continue };
             if let Some(start) = self.in_file(at) {
                 let mut scope = self.scope_at(at, shift, &scopes, outer);
-                if lint == Lint::UnwrapUsed && scope.written && runs(&node, call) {
+                if lint == Lint::UnwrapUsed && scope.written && runs(&node, call, names) {
                     scope.constant = false;
                 }
                 out.push(Found { lint, start, message, scope });
@@ -645,7 +703,7 @@ enum Parsed {
 
 /// Does `node` hold a call that no constant can make, so that what looks like a constant in a macro's arguments is the
 /// macro's own syntax: of a function in the file that isn't `const`, or of a few of std's? `outer` is the macro call.
-fn runs(node: &SyntaxNode, outer: &SyntaxNode) -> bool {
+fn runs(node: &SyntaxNode, outer: &SyntaxNode, names: &Names) -> bool {
     let mut walk = node.preorder();
     while let Some(event) = walk.next() {
         let WalkEvent::Enter(node) = event else { continue };
@@ -659,7 +717,7 @@ fn runs(node: &SyntaxNode, outer: &SyntaxNode) -> bool {
             let path = function.path()?;
             let name = path.segment()?.name_ref()?;
             if let Some(single) = single_name(&path) {
-                let found = in_scope(&node, Some(outer), single.text(), SyntaxKind::FN);
+                let found = names.in_scope(&node, Some(outer), single.text(), SyntaxKind::FN);
                 return Some(!found.is_empty() && found.into_iter().filter_map(ast::Fn::cast).all(|f| f.const_token().is_none()));
             }
             let of = path.qualifier()?.segment()?.name_ref()?;
@@ -691,14 +749,14 @@ const NOT_CONST: &[(&str, &str)] = &[
 ];
 
 /// What a lint says of `node` itself, and where. `call` is the macro call in the file.
-fn finding(node: &SyntaxNode, call: &SyntaxNode) -> Option<(Lint, TextSize, &'static str)> {
+fn finding(node: &SyntaxNode, call: &SyntaxNode, names: &Names) -> Option<(Lint, TextSize, &'static str)> {
     match node.kind() {
         SyntaxKind::MACRO_CALL => {
             let (lint, message) = source::std_macro(&ast::MacroCall::cast(node.clone())?)?;
             Some((lint, head_start(node), message))
         }
         SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-            let (lint, message) = source::expression(&ast::Expr::cast(node.clone())?, Some(call))?;
+            let (lint, message) = source::expression(&ast::Expr::cast(node.clone())?, Some(call), names)?;
             Some((lint, expr_start(node), message))
         }
         _ => None,

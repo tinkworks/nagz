@@ -65,11 +65,12 @@ pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
             }
             _ => out.push(part),
         }
-        let more = !rest.as_os_str().is_empty();
-        todo.push(rest);
-        // Only a climb asks the file system.
+        if !rest.as_os_str().is_empty() {
+            todo.push(rest);
+        }
+        // Only a climb asks the file system, and not for what the whole path names.
         if climbs
-            && more
+            && !todo.is_empty()
             && links < MOST_LINKS
             && matches!(part, Component::Normal(_))
             && let Some(to) = files.link(&root.join(&out))
@@ -224,11 +225,25 @@ mod tests {
 
     #[test]
     fn a_climb_out_of_a_symlink_leaves_where_it_leads() {
-        let links = &[("r/a", "other/deep"), ("r/b", "/else/where"), ("r/c", "/r/x"), ("r/loop", "loop"), ("r/other/deep/l", "../m")];
+        let links = &[
+            ("r/a", "other/deep"),
+            ("r/b", "/else/where"),
+            ("r/c", "/r/x"),
+            ("r/loop", "loop"),
+            ("r/other/deep/l", "../m"),
+            ("r/d", "a"),
+            ("r/e", "./d/"),
+            ("r/g", "other/../d"),
+        ];
         let files = Links(PathBuf::from("r"), links);
         let of = |path: &str| normalize(Path::new(path), &files);
         assert_eq!(of("r/a/../f.rs"), Path::new("r/other/f.rs"));
         assert_eq!(of("r/a/l/../f.rs"), Path::new("r/other/f.rs"));
+        // Links that lead to links.
+        assert_eq!(of("r/d/../f.rs"), Path::new("r/other/f.rs"));
+        assert_eq!(of("r/e/../f.rs"), Path::new("r/other/f.rs"));
+        assert_eq!(of("r/g/../f.rs"), Path::new("r/other/f.rs"));
+        assert_eq!(of("r/x/../d"), Path::new("r/d"));
         assert_eq!(of("r/a/f.rs"), Path::new("r/a/f.rs"));
         assert_eq!(of("r/b/../f.rs"), Path::new("/else/f.rs"));
         let _ = of("r/loop/../f.rs");

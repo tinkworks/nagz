@@ -333,6 +333,37 @@ entries! {
     allowed_last: vec![1, runtime().unwrap()]
 }
 
+// One that is an operand of what follows its braces.
+macro_rules! values {
+    ($($(#[$a:meta])* $n:ident => $e:expr),* $(,)?) => {
+        $($(#[$a])* fn $n() { let _ = $e; })*
+    };
+}
+
+values! {
+    #[allow(clippy::unwrap_used)]
+    allowed_sum => { 1 } + runtime().unwrap(),
+    #[allow(clippy::unwrap_used)]
+    allowed_product => match 1 { _ => 2 } * runtime().unwrap(),
+    #[allow(clippy::unwrap_used)]
+    allowed_mask => { 2 } & runtime().unwrap(),
+    #[allow(clippy::unwrap_used)]
+    allowed_difference => { 2 } - runtime().unwrap(),
+    #[allow(clippy::unwrap_used)]
+    allowed_comparison => { 2 } != runtime().unwrap(),
+    #[allow(clippy::unwrap_used)]
+    allowed_order => { 2 } < runtime().unwrap(),
+    a_sum => { 1 } + runtime().unwrap(), //~ clippy::unwrap_used
+}
+
+fn after_an_item(x: &mut u8) {
+    tokens! {
+        #[allow(clippy::unwrap_used)]
+        fn inner() {}
+        *x = runtime().unwrap(); //~ clippy::unwrap_used
+    }
+}
+
 // Aliases of the file.
 type Maybe = Option<u8>;
 type Again = Maybe;
@@ -358,6 +389,19 @@ fn by_alias(x: Maybe, r: Outcome<u8>, n: Never) {
         Maybe::unwrap(1);
         println!("{:?}", Maybe::unwrap(1));
     }
+}
+
+type Either<T, E> = Result<T, E>;
+
+fn by_a_type_that_cannot_panic(n: Never, o: Result<std::convert::Infallible, u8>) {
+    Result::<u8, std::convert::Infallible>::unwrap(n);
+    <Result<u8, std::convert::Infallible>>::unwrap(n);
+    Either::<u8, std::convert::Infallible>::unwrap(n);
+    Either::<std::convert::Infallible, u8>::unwrap_err(o);
+    Result::<std::convert::Infallible, u8>::unwrap_err(o);
+    Result::<u8, u8>::unwrap(Ok(1)); //~ clippy::unwrap_used
+    Either::<u8, u8>::unwrap(Ok(1)); //~ clippy::unwrap_used
+    Option::<u8>::unwrap(Some(1)); //~ clippy::unwrap_used
 }
 
 trait Unwraps {

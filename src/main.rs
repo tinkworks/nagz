@@ -7,7 +7,7 @@
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer, 4 nothing at deny, but a
-//! file whose code nests too deep wasn't checked.
+//! file wasn't checked: it isn't UTF-8 text, or its code may nest too deep.
 
 use nagz::{Cache, Config, Lint, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
@@ -65,7 +65,10 @@ fn main() {
             loaded.as_millis(),
             started.elapsed().as_millis()
         );
-        exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &report.unchecked)
+        exit_code(
+            report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny),
+            &[(&report.unreadable, UNREADABLE), (&report.unchecked, TOO_DEEP)],
+        )
     };
     if let Some(Err(e)) = cache_file.as_ref().map(|path| std::fs::write(path, cache.to_bytes())) {
         eprintln!("cache not written: {e}");
@@ -73,12 +76,19 @@ fn main() {
     std::process::exit(code);
 }
 
-/// The code to exit with, after naming the files that weren't checked.
-fn exit_code(denied: bool, unchecked: &[String]) -> i32 {
-    for path in unchecked {
-        eprintln!("error: {path} wasn't checked: its code nests too deep");
+const UNREADABLE: &str = "wasn't checked: it can't be read as UTF-8 text";
+const TOO_DEEP: &str = "wasn't checked: its code may nest too deep";
+const UNREADABLE_BASE: &str = "wasn't checked at the base, where it can't be read as UTF-8 text: what it had already counts as added";
+const TOO_DEEP_BASE: &str = "wasn't checked at the base, where its code may nest too deep: what it had already counts as added";
+
+/// The code to exit with, after naming the files that weren't checked, each list with what is said of them.
+fn exit_code(denied: bool, unchecked: &[(&[String], &str)]) -> i32 {
+    for (paths, what) in unchecked {
+        for path in *paths {
+            eprintln!("error: {path} {what}");
+        }
     }
-    if denied { 1 } else { 4 * i32::from(!unchecked.is_empty()) }
+    if denied { 1 } else { 4 * i32::from(unchecked.iter().any(|(paths, _)| !paths.is_empty())) }
 }
 
 /// `--base`: print what the change adds; the code to exit with.
@@ -115,5 +125,11 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         found.added.len(),
         started.elapsed().as_millis()
     );
-    Ok(exit_code(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny), &found.unchecked))
+    let unchecked: [(&[String], &str); 4] = [
+        (&found.unreadable, UNREADABLE),
+        (&found.unchecked, TOO_DEEP),
+        (&found.unreadable_base, UNREADABLE_BASE),
+        (&found.unchecked_base, TOO_DEEP_BASE),
+    ];
+    Ok(exit_code(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny), &unchecked))
 }

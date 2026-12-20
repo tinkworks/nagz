@@ -58,10 +58,14 @@ pub struct Change {
     pub head_files: usize,
     /// Files answered from the cache, both sides.
     pub hits: usize,
-    /// Files on either side that couldn't be read as UTF-8 text.
-    pub unreadable: usize,
-    /// The files on either side whose code nests too deep to be checked: what is added may lack theirs.
+    /// The files that couldn't be read as UTF-8 text, as they are at the head: what is added may lack theirs.
+    pub unreadable: Vec<String>,
+    /// The files whose code may nest too deep to be checked, as they are at the head: what is added may lack theirs.
     pub unchecked: Vec<String>,
+    /// The others that couldn't be read at the base: what is added may have what they had already.
+    pub unreadable_base: Vec<String>,
+    /// The others that may nest too deep at the base.
+    pub unchecked_base: Vec<String>,
     /// Every head finding under a key whose count rose, in path then source order.
     pub added: Vec<Added>,
 }
@@ -256,12 +260,17 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
     let scope = reach(base, head, changed);
     let before = lint_scoped(base, config, cache, threads, Some(&scope));
     let after = lint_scoped(head, config, cache, threads, Some(&scope));
+    let said: BTreeSet<&String> = after.unreadable.iter().chain(&after.unchecked).collect();
+    let at_the_base = |paths: Vec<String>| paths.into_iter().filter(|p| !said.contains(p)).collect();
+    let (unreadable_base, unchecked_base) = (at_the_base(before.unreadable), at_the_base(before.unchecked));
     let mut change = Change {
         base_files: before.files,
         head_files: after.files,
         hits: before.hits + after.hits,
-        unreadable: before.unreadable + after.unreadable,
-        unchecked: before.unchecked.into_iter().chain(after.unchecked).collect::<BTreeSet<_>>().into_iter().collect(),
+        unreadable: after.unreadable,
+        unchecked: after.unchecked,
+        unreadable_base,
+        unchecked_base,
         added: Vec::new(),
     };
     change.added = subtract(&locate(base, before.findings), &locate(head, after.findings));

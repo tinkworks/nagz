@@ -15,7 +15,7 @@
     "clippy_only": 0
   },
   "clippy::missing_safety_doc": {
-    "both": 34,
+    "both": 38,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -55,7 +55,7 @@
     "clippy_only": 0
   },
   "clippy::unwrap_used": {
-    "both": 53,
+    "both": 58,
     "nagz_only": 0,
     "clippy_only": 0
   },

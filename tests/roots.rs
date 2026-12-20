@@ -205,6 +205,11 @@ fn a_file_that_nests_too_deep_is_not_checked_and_the_run_says_so() {
             assert_eq!(places(&out), ["src/lib.rs:2:33"]);
         }
     }
+    // Nor one that isn't text.
+    std::fs::write(d.0.join("src/deep.rs"), b"// \xff\npub fn f() {}\n").expect("a file");
+    let out = d.nagz(".", &["."]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("error: src/deep.rs wasn't checked: it can't be read as UTF-8"));
     d.write("src/lib.rs", "#![deny(clippy::unwrap_used)]\nmod deep;\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
     assert_eq!(d.nagz(".", &["."]).status.code(), Some(1));
 }
@@ -220,7 +225,46 @@ fn a_base_with_a_file_that_nests_too_deep_says_so() {
     d.write("src/lib.rs", &format!("pub fn f() {{ {}x; }}\n", "!".repeat(70_000)));
     let out = d.nagz(".", &[".", "--base", "main"]);
     assert_eq!(out.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("error: src/lib.rs wasn't checked"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("error: src/lib.rs wasn't checked: "));
+    // The other way round, the head is checked and what it adds isn't known.
+    d.git(&["commit", "-q", "-a", "-m", "deep"]);
+    d.write("src/lib.rs", "pub unsafe fn f() {}\n");
+    let out = d.nagz(".", &[".", "--base", "main"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(places(&out), ["src/lib.rs:1:1"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("error: src/lib.rs wasn't checked at the base"));
+}
+
+#[test]
+fn a_flat_file_is_checked_however_long_it_is() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
+    let each = |line: &str| (0..8_000).map(|i| line.replace('N', &i.to_string())).collect::<String>();
+    for text in [
+        each("pub fn fN<T>(a: V<T>, b: u8) -> V<u8> { a }\n"),
+        each("#[repr(C)] #[derive(Copy, Clone)] pub struct SN { pub a: u8 }\n"),
+        each("impl<'a> T for S<N> { const A: u8 = N; }\n"),
+        format!("fn f() {{ match a {{ {} }} }}\n", each("A::B { .. } if c => { d() }\n\"N\" => { d() }\n")),
+        format!("fn f() {{ {} }}\n", each("if a == N { b() } else { c() }\nfor a in b { c() }\n")),
+    ] {
+        d.write("src/lib.rs", &format!("{text}{UNWRAP}"));
+        let out = d.nagz(".", &["."]);
+        assert_eq!(out.status.code(), Some(0), "{}: {}", &text[..40], String::from_utf8_lossy(&out.stderr));
+        assert_eq!(places(&out).len(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chain_of_symlinks_is_followed() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
+    d.write("src/lib.rs", "#[allow(clippy::unwrap_used)]\n#[path = \"../b/../z.rs\"]\npub mod z;\n");
+    d.write("other/deep/x", "");
+    d.write("other/z.rs", UNWRAP);
+    std::os::unix::fs::symlink("other/deep", d.0.join("a")).expect("a symlink");
+    std::os::unix::fs::symlink("a", d.0.join("b")).expect("a symlink");
+    assert_eq!(places(&d.nagz(".", &["."])), [""; 0]);
 }
 
 #[test]

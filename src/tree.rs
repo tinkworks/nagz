@@ -15,10 +15,11 @@ pub struct Report {
     pub files: usize,
     /// Files answered from the cache.
     pub hits: usize,
-    /// Files that couldn't be read as UTF-8 text.
-    pub unreadable: usize,
-    /// The files whose code nests too deep to be checked, relative to the root. A run with one has no whole answer: what
-    /// such a file says to others, such as an `allow` for its modules, is missing too.
+    /// The files that couldn't be read as UTF-8 text, relative to the root. A run with one, or with one of
+    /// [`Report::unchecked`], has no whole answer: what such a file says to others, such as an `allow` for its modules,
+    /// is missing too.
+    pub unreadable: Vec<String>,
+    /// The files whose code may nest too deep to be checked, relative to the root.
     pub unchecked: Vec<String>,
     /// Path (relative to the root) and finding, in path then source order.
     pub findings: Vec<(String, Finding)>,
@@ -279,12 +280,12 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
     for (i, answer) in done.into_iter().enumerate() {
         let Some(answer) = answer else { continue };
         report.files += 1;
+        let path = shown(&files[i].0);
         let Some(Answer { key, found, hit, too_deep, .. }) = answer else {
-            report.unreadable += 1;
+            report.unreadable.push(path);
             continue;
         };
         report.hits += usize::from(hit);
-        let path = shown(&files[i].0);
         if too_deep {
             unchecked.insert(path);
             continue;

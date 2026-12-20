@@ -68,6 +68,9 @@ pub(crate) enum Item {
     Fn {
         name: String,
         vis: Vis,
+        /// The predicates of its `#[cfg(..)]`s.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
         undocumented: Option<Undocumented>,
     },
     Trait {
@@ -87,6 +90,9 @@ pub(crate) enum Item {
     Type {
         name: String,
         vis: Vis,
+        /// The predicates of its `#[cfg(..)]`s.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
         alias: Vec<String>,
     },
     /// A constant, a static, a foreign function or the constructor of a tuple or unit struct: a name that hides
@@ -94,6 +100,9 @@ pub(crate) enum Item {
     Value {
         name: String,
         vis: Vis,
+        /// The predicates of its `#[cfg(..)]`s.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
     },
     /// A block with items, such as a function's body: a scope nothing outside it can name.
     Block {
@@ -296,13 +305,13 @@ fn vis(item: &impl HasVisibility) -> Vis {
 }
 
 /// The constructor of a struct that has one, with who can name it: those who can name all its fields.
-fn constructor(s: &ast::Struct) -> Option<Item> {
+fn constructor(s: &ast::Struct, cfg: &[String]) -> Option<Item> {
     let fields = match s.field_list() {
         Some(ast::FieldList::RecordFieldList(_)) => return None,
         Some(ast::FieldList::TupleFieldList(l)) => l.fields().map(|f| vis(&f)).min(),
         None => None,
     };
-    Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)) })
+    Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)), cfg: cfg.to_vec() })
 }
 
 fn name(item: &impl HasName) -> String {
@@ -463,7 +472,7 @@ impl Reader<'_> {
                 }
             }
             ast::Item::Fn(f) => {
-                out.push(Item::Fn { name: name(f), vis: vis(f), undocumented: self.function(f, &attrs) });
+                out.push(Item::Fn { name: name(f), vis: vis(f), cfg: attrs.cfg.clone(), undocumented: self.function(f, &attrs) });
                 self.block(node, &attrs, out);
             }
             ast::Item::Trait(t) => {
@@ -487,8 +496,8 @@ impl Reader<'_> {
                 }
             }
             ast::Item::Struct(s) => {
-                out.push(Item::Type { name: name(s), vis: vis(s), alias: Vec::new() });
-                out.extend(constructor(s));
+                out.push(Item::Type { name: name(s), vis: vis(s), cfg: attrs.cfg.clone(), alias: Vec::new() });
+                out.extend(constructor(s, &attrs.cfg));
             }
             ast::Item::ExternCrate(c) => {
                 let Some(of) = c.name_ref().map(|n| bare(n.text())) else { return };
@@ -497,26 +506,27 @@ impl Reader<'_> {
             }
             ast::Item::ExternBlock(b) => {
                 for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
-                    if attrs_of(metas(item.syntax())).is_none() {
-                        continue;
-                    }
+                    let Some(own) = attrs_of(metas(item.syntax())) else { continue };
+                    let cfg = attrs.then(&own).cfg;
                     match &item {
-                        ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f) }),
-                        ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s) }),
-                        ast::ExternItem::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), alias: Vec::new() }),
+                        ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg }),
+                        ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s), cfg }),
+                        ast::ExternItem::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), cfg, alias: Vec::new() }),
                         ast::ExternItem::MacroCall(_) => {}
                     }
                 }
             }
-            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), vis: vis(e), alias: Vec::new() }),
-            ast::Item::Union(u) => out.push(Item::Type { name: name(u), vis: vis(u), alias: Vec::new() }),
-            ast::Item::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), alias: type_path(t.ty()) }),
+            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), vis: vis(e), cfg: attrs.cfg.clone(), alias: Vec::new() }),
+            ast::Item::Union(u) => out.push(Item::Type { name: name(u), vis: vis(u), cfg: attrs.cfg.clone(), alias: Vec::new() }),
+            ast::Item::TypeAlias(t) => {
+                out.push(Item::Type { name: name(t), vis: vis(t), cfg: attrs.cfg.clone(), alias: type_path(t.ty()) });
+            }
             ast::Item::Const(c) => {
-                out.push(Item::Value { name: name(c), vis: vis(c) });
+                out.push(Item::Value { name: name(c), vis: vis(c), cfg: attrs.cfg.clone() });
                 self.block(node, &attrs, out);
             }
             ast::Item::Static(s) => {
-                out.push(Item::Value { name: name(s), vis: vis(s) });
+                out.push(Item::Value { name: name(s), vis: vis(s), cfg: attrs.cfg.clone() });
                 self.block(node, &attrs, out);
             }
             _ => {}
