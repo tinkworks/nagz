@@ -1,0 +1,143 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::approx_constant)]
+
+pub fn consts() {
+    let a = 3.14; //~ clippy::approx_constant
+    let b = 3.1415; //~ clippy::approx_constant
+    let c = 3.14159; //~ clippy::approx_constant
+    let d = 3.141592653589793; //~ clippy::approx_constant
+    let e = 2.718; //~ clippy::approx_constant
+    let f = 2.71828; //~ clippy::approx_constant
+    let g = 2.7182818; //~ clippy::approx_constant
+    let h = 0.318; //~ clippy::approx_constant
+    let h2 = 0.3183; //~ clippy::approx_constant
+    let i = 0.7071; //~ clippy::approx_constant
+    let i2 = 0.70711; //~ clippy::approx_constant
+    let j = 0.63662; //~ clippy::approx_constant
+    let k = 1.12838; //~ clippy::approx_constant
+    let l = 1.5707; //~ clippy::approx_constant
+    let l2 = 1.57080; //~ clippy::approx_constant
+    let m = 1.0471; //~ clippy::approx_constant
+    let m2 = 1.04720; //~ clippy::approx_constant
+    let n = 0.7853; //~ clippy::approx_constant
+    let n2 = 0.78540; //~ clippy::approx_constant
+    let o = 0.5235; //~ clippy::approx_constant
+    let o2 = 0.52360; //~ clippy::approx_constant
+    let p = 0.3926; //~ clippy::approx_constant
+    let p2 = 0.39270; //~ clippy::approx_constant
+    let q = 0.6931; //~ clippy::approx_constant
+    let q2 = 0.69315; //~ clippy::approx_constant
+    let r = 2.3025; //~ clippy::approx_constant
+    let r2 = 2.30259; //~ clippy::approx_constant
+    let s = 3.3219; //~ clippy::approx_constant
+    let s2 = 3.32193; //~ clippy::approx_constant
+    let t = 1.4426; //~ clippy::approx_constant
+    let t2 = 1.44270; //~ clippy::approx_constant
+    let u = 0.3010; //~ clippy::approx_constant
+    let u2 = 0.30103; //~ clippy::approx_constant
+    let v = 0.4342; //~ clippy::approx_constant
+    let v2 = 0.43429; //~ clippy::approx_constant
+    let w = 1.4142; //~ clippy::approx_constant
+    let w2 = 1.41421; //~ clippy::approx_constant
+    let x = 6.283; //~ clippy::approx_constant
+    let x2 = 6.2831; //~ clippy::approx_constant
+    let y = 0.5772; //~ clippy::approx_constant
+    let y2 = 0.57721; //~ clippy::approx_constant
+    let z = 1.6180; //~ clippy::approx_constant
+    let z2 = 1.61803; //~ clippy::approx_constant
+}
+
+pub fn forms() {
+    let a = 3.14_f32; //~ clippy::approx_constant
+    let b = 3.14f64; //~ clippy::approx_constant
+    let c = 3_14_f64;
+    let d = 3.14159_f32; //~ clippy::approx_constant
+    let e = -3.14159; //~ clippy::approx_constant
+    let f = 3.14159e0; //~ clippy::approx_constant
+    let g = 31.4159e-1; //~ clippy::approx_constant
+    let h = 3.;
+    let i = 3.14159265358979323846264338327950288; //~ clippy::approx_constant
+    let j = 0003f64; //~ clippy::approx_constant
+    let k = 0003f32; //~ clippy::approx_constant
+    let l = 3141f64;
+    let m = 0x3f32;
+    let p = 314159e-5; //~ clippy::approx_constant
+    let q = 3.1415926535; //~ clippy::approx_constant
+    let r = 3.1416; //~ clippy::approx_constant
+    let s = 3.1417;
+    let t = 3.14160;
+    let u = 3.141; //~ clippy::approx_constant
+    let v = 2.7183; //~ clippy::approx_constant
+    let w = 2.718; //~ clippy::approx_constant
+    let x = 2.71;
+}
+
+pub fn places(x: f64) -> f64 {
+    match x {
+        3.14159 => 1.0, //~ clippy::approx_constant
+        2.71828..=3.0 => 2.0, //~ clippy::approx_constant
+        _ => 0.0,
+    }
+}
+
+const C: f64 = 3.14159; //~ clippy::approx_constant
+static S: f64 = 2.71828; //~ clippy::approx_constant
+pub struct T { f: f64 }
+impl T { const K: f64 = 1.41421; } //~ clippy::approx_constant
+
+#[doc = "3.14159"]
+pub fn attr() {}
+
+macro_rules! my_macro { ($e:expr) => {}; }
+pub fn macros() {
+    println!("{}", 3.14159); //~ clippy::approx_constant
+    let v = vec![3.14159, 2.71828]; //~ clippy::approx_constant
+    assert_eq!(3.14159, 1.0); //~ clippy::approx_constant
+    let s = format!("{}", 2.71828); //~ clippy::approx_constant
+    dbg!(3.14159); //~ clippy::approx_constant
+    eprintln!("{:.2}", 3.14159); //~ clippy::approx_constant
+    my_macro!(3.14159);
+    let a = [3.14159; 3]; //~ clippy::approx_constant
+    let c = || 3.14159; //~ clippy::approx_constant
+}
+
+
+#[clippy::msrv = "1.46"]
+pub fn old() {
+    let a = 6.283;
+    let b = 3.32193; //~ clippy::approx_constant
+    let c = 3.1415; //~ clippy::approx_constant
+    let d = 0.5772;
+}
+
+#[clippy::msrv = "1.47"]
+pub fn newer() {
+    let a = 6.283; //~ clippy::approx_constant
+    let b = 3.32193; //~ clippy::approx_constant
+    let c = 0.5772;
+}
+
+#[clippy::msrv = "1.42"]
+pub mod older {
+    pub fn f() {
+        let a = 3.32193;
+        let b = 0.30103;
+        let c = 2.71828; //~ clippy::approx_constant
+    }
+}
+
+#[clippy::msrv = "1.94"]
+pub fn newest() {
+    let a = 0.5772; //~ clippy::approx_constant
+    let b = 1.6180; //~ clippy::approx_constant
+}
+
+#[allow(clippy::approx_constant)]
+pub fn allowed() { let a = 3.14159; }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { let a = 3.14159; } //~ clippy::approx_constant
+}

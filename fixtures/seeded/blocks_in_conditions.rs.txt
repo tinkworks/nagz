@@ -1,0 +1,149 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::blocks_in_conditions)]
+
+use std::sync::Mutex;
+
+fn check() -> bool {
+    true
+}
+
+fn braces(a: bool, b: u8, o: Option<u8>, m: &Mutex<Vec<u8>>) {
+    if { a } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if { b == 1 } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if { check() } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if { !a } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if { a && check() } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if { b + 1 > 2 } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    while { a } {
+        check();
+    }
+    match { b } { //~ clippy::blocks_in_conditions
+        1 => {}
+        _ => {}
+    }
+    match { o } { //~ clippy::blocks_in_conditions
+        Some(_) => {}
+        None => {}
+    }
+    if ({ a }) { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if { unsafe { check() } } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if { (a) } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if { 'l: { a } } { //~ clippy::blocks_in_conditions
+        check();
+    }
+    if let Some(1) = { o } {
+        check();
+    }
+    if { m.lock().unwrap().is_empty() } {
+        check();
+    }
+    if { m.lock().unwrap().len() } > 1 {
+        check();
+    }
+    if { return } {
+        check();
+    }
+    if { a }.then(|| 1).is_some() {
+        check();
+    }
+}
+
+fn blocks(a: bool, b: u8, o: Option<u8>) {
+    if { //~ clippy::blocks_in_conditions
+        let x = a;
+        x
+    } {
+        check();
+    }
+    if { //~ clippy::blocks_in_conditions
+        check();
+        a
+    } {
+        check();
+    }
+    match { //~ clippy::blocks_in_conditions
+        let y = b;
+        y
+    } {
+        1 => {}
+        _ => {}
+    }
+    if a && {
+        let z = check();
+        z
+    } {
+        check();
+    }
+    if {
+        let x = a;
+        x
+    } && check() {
+        check();
+    }
+    while {
+        check();
+        a
+    } {
+        check();
+    }
+    if (|| {
+        let x = a;
+        x
+    })() {
+        check();
+    }
+    let v = if { check(); a } { 1 } else { 2 }; //~ clippy::blocks_in_conditions
+}
+
+fn fine(a: bool, b: u8) {
+    if a {
+        check();
+    }
+    if check() {
+        check();
+    }
+    if unsafe { check() } {
+        check();
+    }
+    match b {
+        1 => {}
+        _ => {}
+    }
+    if a && (b == 1) {}
+    if (|| a)() {}
+    let c = { a };
+    if c {}
+}
+
+#[allow(clippy::blocks_in_conditions)]
+fn allowed(a: bool) {
+    if { a } {}
+}
+
+// What `matches!` expands to has no block that is the code's.
+fn gap_matches(a: bool) {
+    let _ = matches!({ 1 }, 1 | 2);
+    let _ = matches!({ 1 }, 1 if a);
+    println!("{}", matches!({ 1 }, 1 | 2));
+    if matches!({ 1 }, 1 if a) { println!(); }
+    match { 1 } { _ => {} } //~ clippy::blocks_in_conditions
+}

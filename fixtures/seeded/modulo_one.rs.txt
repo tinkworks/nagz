@@ -1,0 +1,56 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::modulo_one)]
+
+pub fn modulo(x: u32, y: i32, z: usize) {
+    let a = x % 1u32; //~ clippy::modulo_one
+    let b = z % 1usize; //~ clippy::modulo_one
+    let c = x % 1_u8 as u32;
+    let d = y % -1; //~ clippy::modulo_one
+    let e = y % -1i32; //~ clippy::modulo_one
+    let f = y % (-1); //~ clippy::modulo_one
+    let g = y % (-(1)); //~ clippy::modulo_one
+    let h = y % - 1; //~ clippy::modulo_one
+    let i = x % 1; //~ clippy::modulo_one
+    let j = y % 1; //~ clippy::modulo_one
+    let k = x % (1); //~ clippy::modulo_one
+    let l = x % 0x1u32; //~ clippy::modulo_one
+    let m = x % 2;
+    let n = x % 0;
+    let o = y % -2;
+    let p = y % 1i32; //~ clippy::modulo_one
+    let s = x / 1;
+    let mut t = x;
+    t %= 1;
+    t %= 1u32;
+    let v = (x % 1u32) + 1; //~ clippy::modulo_one
+    let w = 5.0 % 1.0;
+    let aa = y % -1_0;
+    let bb = y % -0x1; //~ clippy::modulo_one
+    let cc = x % 01; //~ clippy::modulo_one
+    let dd = x % 0b1; //~ clippy::modulo_one
+    let ee = x % 1_0;
+    let ff = x % 1.0e0 as u32;
+    let gg = 7.5 % 1.0;
+    let hh = y % -1 % 1; //~ clippy::modulo_one
+    let ii = x % 1 % 1; //~ clippy::modulo_one
+}
+
+pub fn macros(y: i32, x: u8) {
+    assert_eq!(y % -1, 0); //~ clippy::modulo_one
+    dbg!(y % -1); //~ clippy::modulo_one
+    println!("{}", x % 1); //~ clippy::modulo_one
+    let v = vec![x % 1u8]; //~ clippy::modulo_one
+    let s = format!("{}", (y % (-1))); //~ clippy::modulo_one
+}
+
+pub const C: u32 = 5 % 1; //~ clippy::modulo_one
+
+#[allow(clippy::modulo_one)]
+pub fn allowed(x: u32) { let a = x % 1; }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { let a = 3 % 1; } //~ clippy::modulo_one
+}

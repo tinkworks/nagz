@@ -589,3 +589,165 @@ fn a_directory_that_cannot_be_listed_is_an_error_only_where_a_crate_may_have_fil
         }
     }
 }
+
+/// Runs nagz in `dir` with these arguments and no others.
+fn nagz_in(dir: &Dir, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nagz")).args(args).current_dir(&dir.0).output().expect("nagz runs")
+}
+
+#[test]
+fn the_directory_goes_anywhere_and_is_the_current_one_when_left_out() {
+    let d = repo();
+    for args in [&[][..], &["."], &["--threads", "2"], &["--threads", "2", "."], &[".", "--threads", "2"], &["--cache", "target/c"]] {
+        let out = nagz_in(&d, args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("--> src/old.rs:2:5"), "{args:?}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+    }
+    for args in [&["-D", "warnings"][..], &["-D", "warnings", "."], &["--deny=warnings", "."]] {
+        assert_eq!(nagz_in(&d, args).status.code(), Some(1), "{args:?}");
+    }
+    // An option is never the directory: without its own directory `--base` reads this one's git.
+    let out = nagz_in(&d, &["--base", "main"]);
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(0), 0));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("base="));
+}
+
+/// None of these says what to check, and a run that checks nothing isn't a pass.
+#[test]
+fn a_wrong_argument_is_not_a_pass() {
+    let d = repo();
+    let wrong = [
+        &["no-such-directory"][..],
+        &["src/lib.rs"],
+        &[""],
+        &[".", "src"],
+        &["--no-such-option"],
+        &["-h"],
+        &[".", "--threads"],
+        &[".", "--threads", "many"],
+        &[".", "--cache"],
+        &[".", "--cache", "--threads", "2"],
+        &[".", "--base"],
+        &[".", "--base", "--cache", "c"],
+        &[".", "--force-warn"],
+        &[".", "--force-warn", "clippy::no_such_lint"],
+        &[".", "-D"],
+        &["-D", "."],
+        &["-D", "--base", "main"],
+        &["-D", "clippy::todo"],
+        &["--deny=clippy::todo"],
+        &["--document-private-items"],
+        &["--package", "a"],
+        &["no-such-directory", "--doc-links"],
+        &["--doc-links", "no-such-directory"],
+        &["--doc-links", "--package"],
+        &["--doc-links", "--package", "--document-private-items"],
+        &["--doc-links", "-D"],
+        &["--doc-links", "-D", "rustdoc::broken_intra_doc_links"],
+        &["--doc-links", "--base", "main"],
+        &["--doc-links", "-D", "warnings", "--base", "main"],
+        &["--doc-links", "--cache", "c"],
+        &["--doc-links", "--force-warn", "clippy::todo"],
+    ];
+    for args in wrong {
+        let out = nagz_in(&d, args);
+        assert_eq!((out.status.code(), out.stdout.len()), (Some(2), 0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+}
+
+/// Without the `types` feature there is no answer to give, and that isn't a pass.
+#[cfg(not(feature = "types"))]
+#[test]
+fn doc_links_need_the_feature() {
+    let dir = Dir::new();
+    dir.write("src/lib.rs", "//! [`Gone`]\n");
+    for args in [&["--doc-links"][..], &["--doc-links", "-D", "warnings"], &["--doc-links", "--package", "a"]] {
+        let out = dir.nagz(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--features types"), "{args:?}");
+    }
+}
+
+#[test]
+fn doc_link_options_need_doc_links() {
+    let dir = Dir::new();
+    let other_checks = ["--doc-links", "--force-warn", "clippy::todo"];
+    for args in [&["--document-private-items"][..], &["--package", "x"], &["--package"], &other_checks] {
+        assert_eq!(dir.nagz(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+/// The lines (as `line:column`) that a run prints, in order.
+fn places(out: &Output) -> Vec<String> {
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().filter_map(|l| l.trim().strip_prefix("--> ")).map(String::from).collect()
+}
+
+#[test]
+fn the_rust_version_and_the_edition_of_a_package_decide_what_a_lint_may_suggest() {
+    let code = "pub fn f() -> f64 { 6.283 }\npub fn g() -> *const u8 { b\"a\\0\".as_ptr() }\n";
+    let manifest = |extra: &str| {
+        format!(
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n{extra}\n[lints.clippy]\nmanual_c_str_literals = \"warn\"\napprox_constant = \"warn\"\n"
+        )
+    };
+    // `TAU` is 1.47's and `c".."` is 1.77's, in edition 2021.
+    for (extra, clippy_toml, want) in [
+        ("edition = \"2021\"", None, 2),
+        ("edition = \"2021\"\nrust-version = \"1.46\"", None, 0),
+        ("edition = \"2021\"\nrust-version = \"1.47\"", None, 1),
+        ("edition = \"2021\"\nrust-version = \"1.46\"", Some("msrv = \"1.80\"\n"), 2),
+        ("edition = \"2021\"\nrust-version = \"1.80\"", Some("msrv = \"1.46\"\n"), 0),
+        ("edition = \"2018\"", None, 1),
+        ("", None, 1),
+    ] {
+        let d = Dir::new();
+        d.write("Cargo.toml", &manifest(extra));
+        d.write("src/lib.rs", code);
+        if let Some(toml) = clippy_toml {
+            d.write("clippy.toml", toml);
+        }
+        let out = d.nagz(&[]);
+        assert_eq!(places(&out).len(), want, "{extra:?} {clippy_toml:?}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
+fn a_member_takes_the_edition_and_the_rust_version_of_the_workspace() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"m\"]\n[workspace.package]\nedition = \"2021\"\nrust-version = \"1.70\"\n");
+    d.write(
+        "m/Cargo.toml",
+        "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition.workspace = true\nrust-version.workspace = true\n[lints.clippy]\nmanual_c_str_literals = \"warn\"\n",
+    );
+    d.write("m/src/lib.rs", "pub fn g() -> *const u8 { b\"a\\0\".as_ptr() }\n");
+    assert_eq!(places(&d.nagz(&[])).len(), 0);
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"m\"]\n[workspace.package]\nedition = \"2021\"\nrust-version = \"1.80\"\n");
+    assert_eq!(places(&d.nagz(&[])).len(), 1);
+}
+
+#[test]
+fn allow_print_in_tests_silences_the_print_lints_in_tests_and_not_the_write_lints() {
+    let code = "pub fn f(o: &mut String) { println!(\"\"); let _ = writeln!(o, \"\"); }\n#[test]\nfn t(o: &mut String) { println!(\"\"); let _ = writeln!(o, \"\"); }\n";
+    for (toml, want) in [("", 4), ("allow-print-in-tests = true\n", 3)] {
+        let d = Dir::new();
+        d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        d.write("src/lib.rs", code);
+        d.write("clippy.toml", toml);
+        assert_eq!(places(&d.nagz(&[])).len(), want, "{toml:?}");
+    }
+}
+
+#[test]
+fn a_no_std_crate_says_core() {
+    let code = "pub fn f() { let _ = std::iter::Empty::<u8>::default(); }\n";
+    for (root, message) in [("", "`std::iter::empty()`"), ("#![no_std]\n", "`core::iter::empty()`")] {
+        let d = Dir::new();
+        d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        d.write("src/lib.rs", &format!("{root}{code}"));
+        let out = d.nagz(&[]);
+        assert!(String::from_utf8_lossy(&out.stdout).contains(message), "{}", String::from_utf8_lossy(&out.stdout));
+    }
+}

@@ -96,7 +96,17 @@ jobs:
       # A filter that matches no test fails the run.
       - run: cargo nextest run --locked --cargo-profile ci --profile ci -E "${TEST:-all()}"
         env:
+          # rustc's own warnings fail here, so that this doesn't hang on clippy.
+          CARGO_BUILD_WARNINGS: deny
           TEST: ${{ inputs.test }}
+      # The doc-link check, which the default build doesn't have, against real rustdoc (tests/doclinks.rs). rust-analyzer
+      # reads the standard library's source, and does it several times faster with `opt-level = 1`, which costs less in
+      # building than it saves; debug assertions and overflow checks stay on.
+      - if: ${{ !inputs.test }}
+        run: |
+          rustup component add rust-src
+          cargo clippy --locked --all-targets --features types --profile ci -- -D warnings
+          CARGO_PROFILE_CI_OPT_LEVEL=1 cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + test(doclinks::)'
       # Real clippy on the pinned toolchain against the fixtures' marks (fidelity.sh), then the parity scoreboard:
       # fails when a lint that was at parity with clippy no longer is (README, scoreboard/fixtures.json).
       - if: ${{ !inputs.test }}
@@ -104,6 +114,7 @@ jobs:
           scripts/fidelity.sh
           cargo build --locked --profile ci --bin nagz
           NAGZ=target/ci/nagz python3 -I scripts/scoreboard.py fixtures --check >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/test_scoreboard.py
       # Main saves for everyone, after the tests passed.
       - if: github.event_name == 'push' && steps.setup.outputs.toolchain != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

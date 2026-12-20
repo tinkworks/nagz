@@ -1,0 +1,110 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::cmp_null)]
+
+use std::ptr;
+use std::ptr::null as nothing;
+
+pub fn nulls(p: *const u8, q: *mut u8) {
+    let a = p == ptr::null(); //~ clippy::cmp_null
+    let b = ptr::null() == p; //~ clippy::cmp_null
+    let c = q != ptr::null_mut(); //~ clippy::cmp_null
+    let d = p == std::ptr::null(); //~ clippy::cmp_null
+    let e = p == core::ptr::null(); //~ clippy::cmp_null
+    let f = p == ::std::ptr::null(); //~ clippy::cmp_null
+    let g = p == nothing(); //~ clippy::cmp_null
+    let h = p == ptr::null::<u8>(); //~ clippy::cmp_null
+    let i = (p) == (ptr::null()); //~ clippy::cmp_null
+    let j = p.is_null();
+    let k = ptr::null::<u8>() == ptr::null::<u8>();
+    let l = ptr::null::<u8>() == (ptr::null() as *const u8); //~ clippy::cmp_null
+    let m = p == other::null();
+    let n = p == null();
+    let o = ptr::eq(p, ptr::null());
+    let r = q == ptr::null_mut::<u8>(); //~ clippy::cmp_null
+    let s = (p == ptr::null()) && true; //~ clippy::cmp_null
+    let t = p as usize == 0;
+    let u = p == std::ptr::null_mut() as *const u8;
+    let v = p != ptr::null(); //~ clippy::cmp_null
+    let w = q == std::ptr::null_mut(); //~ clippy::cmp_null
+    let x = ptr::null() != q as *const u8; //~ clippy::cmp_null
+    let y = p == ptr::null() || q == ptr::null_mut(); //~ clippy::cmp_null
+}
+
+mod other {
+    pub fn null() -> *const u8 { std::ptr::null() }
+    pub fn f(p: *const u8) -> bool {
+        p == null()
+    }
+}
+fn null() -> *const u8 { std::ptr::null() }
+
+mod shadowed {
+    mod ptr { pub fn null() -> *const u8 { std::ptr::null() } }
+    pub fn f(p: *const u8) -> bool { p == ptr::null() }
+}
+mod imported {
+    use std::ptr;
+    pub fn f(p: *const u8) -> bool { p == ptr::null() } //~ clippy::cmp_null
+    pub fn g(p: *const u8) -> bool {
+        use std::ptr::null_mut as zero;
+        p == zero() //~ clippy::cmp_null
+    }
+}
+mod local {
+    pub fn f(p: *const u8) -> bool {
+        let null = || std::ptr::null();
+        p == null()
+    }
+    pub fn g(p: *const u8) -> bool {
+        use std::ptr::null;
+        p == null() //~ clippy::cmp_null
+    }
+}
+mod glob {
+    use std::ptr::*;
+    pub fn f(p: *const u8) -> bool { p == null() } //~ clippy::cmp_null
+}
+mod renamed_mod {
+    use std::ptr as pointers;
+    pub fn f(p: *const u8) -> bool { p == pointers::null() } //~ clippy::cmp_null
+}
+mod grouped {
+    use std::{ptr, mem};
+    pub fn f(p: *const u8) -> bool { p == ptr::null() } //~ clippy::cmp_null
+}
+mod grouped_self {
+    use std::ptr::{self, null_mut};
+    pub fn f(p: *const u8, q: *mut u8) -> bool { p == ptr::null() || q == null_mut() } //~ clippy::cmp_null
+}
+
+pub fn macros(p: *const u8) {
+    assert!(p == std::ptr::null()); //~ clippy::cmp_null
+    let v = vec![p == std::ptr::null()]; //~ clippy::cmp_null
+    dbg!(p != ptr::null()); //~ clippy::cmp_null
+    println!("{}", p == ptr::null()); //~ clippy::cmp_null
+}
+
+#[allow(clippy::cmp_null)]
+pub fn allowed(p: *const u8) { let a = p == ptr::null(); }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { let p: *const u8 = 0 as *const u8; let a = p == std::ptr::null(); } //~ clippy::cmp_null
+}
+
+mod hidden_by_globs {
+    pub mod shapes { pub struct Shape; }
+    use self::shapes::*;
+    pub fn f(p: *const u8) -> bool { p == std::ptr::null() } //~ clippy::cmp_null
+    pub fn g(p: *const u8) -> bool { p == core::ptr::null() } //~ clippy::cmp_null
+    pub mod under_parent {
+        use super::*;
+        pub fn h(p: *const u8) -> bool { p == std::ptr::null() } //~ clippy::cmp_null
+    }
+    pub mod under_prelude {
+        use std::io::prelude::*;
+        pub fn h(p: *const u8) -> bool { p == std::ptr::null() } //~ clippy::cmp_null
+    }
+}

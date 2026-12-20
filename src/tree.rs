@@ -43,6 +43,8 @@ struct Packages<'f> {
     files: &'f dyn Files,
     root: PathBuf,
     workspace: Config,
+    /// The root's `Cargo.toml`, for the edition and the Rust version that a package takes from it.
+    workspace_manifest: toml::Table,
     excluded: Vec<PathBuf>,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
@@ -57,10 +59,12 @@ impl<'f> Packages<'f> {
         let root = files.root();
         let mut workspace = base.clone();
         let mut excluded = Vec::new();
+        let mut workspace_manifest = toml::Table::new();
         if let Some(text) = files.text(&root.join("Cargo.toml")) {
             // A manifest that doesn't parse leaves the defaults; cargo would refuse it first.
             let _ = workspace.apply_manifest(&text, true);
             let doc = text.parse::<toml::Table>().unwrap_or_default();
+            workspace_manifest.clone_from(&doc);
             let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
             excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
         }
@@ -68,6 +72,7 @@ impl<'f> Packages<'f> {
             files,
             root: root.to_path_buf(),
             workspace,
+            workspace_manifest,
             excluded,
             configs: Vec::new(),
             by_dir: HashMap::new(),
@@ -132,6 +137,10 @@ impl<'f> Packages<'f> {
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
+            config.flow.apply_package(&doc, Some(&self.workspace_manifest));
+            if package {
+                config.apply_package(&doc, &self.workspace);
+            }
             if let Some(clippy) = self.clippy_toml(dir) {
                 // One that doesn't parse leaves the defaults; clippy would refuse it first.
                 let _ = config.apply_clippy_toml(&clippy);
@@ -188,7 +197,8 @@ pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: im
                 })
             })
             .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+        // A worker that panicked took its answers with it: without them the run would look clean.
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, r)| r).collect()
@@ -477,4 +487,25 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Option<Answer> {
     // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
     let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
     Some(Answer { key, found: lint_syntax(text, &file, &work.crates, &work.macros), hit: false, outline })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_threads;
+
+    /// The answers of a worker that panicked were dropped, and what was left looked like a clean run.
+    #[test]
+    fn a_panic_in_one_worker_reaches_the_caller() {
+        let items: Vec<u32> = (0..64).collect();
+        for threads in [1, 4] {
+            assert_eq!(on_threads(&items, threads, |i| i + 1), (1..65).collect::<Vec<_>>());
+            let run = std::panic::catch_unwind(|| {
+                on_threads(&items, threads, |i| {
+                    assert_ne!(*i, 40, "on purpose");
+                    *i
+                })
+            });
+            assert!(run.is_err(), "{threads} threads: the run must not answer with {run:?}");
+        }
+    }
 }

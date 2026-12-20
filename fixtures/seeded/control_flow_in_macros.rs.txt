@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). The lints of control flow and
+// matches in the arguments of std's macros, which clippy sees as written, and in those of other macros, which nobody sees.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(
+    clippy::collapsible_if,
+    clippy::blocks_in_conditions,
+    clippy::if_same_then_else,
+    clippy::manual_range_patterns,
+    clippy::match_single_binding,
+    clippy::needless_borrowed_reference,
+    clippy::needless_bool_assign,
+    clippy::needless_ifs,
+    clippy::self_assignment,
+    clippy::some_filter,
+    clippy::unused_unit
+)]
+
+fn g() {}
+
+macro_rules! other {
+    ($($t:tt)*) => {};
+}
+
+use std::io::Write as _;
+
+fn arguments(a: bool, b: bool, x: u8, mut y: u8, o: Option<u8>) {
+    println!("{}", if a { if b { 1 } else { 2 } } else { 3 });
+    println!("{}", { if a { if b { g(); } } 1 }); //~ clippy::collapsible_if
+    println!("{}", { if a {} 1 }); //~ clippy::needless_ifs
+    println!("{}", if a { 1 } else { 1 }); //~ clippy::if_same_then_else
+    println!("{}", if { a } { 1 } else { 2 }); //~ clippy::blocks_in_conditions
+    println!("{}", match x { z => z }); //~ clippy::match_single_binding
+    println!("{}", { y = y; 1 }); //~ clippy::self_assignment
+    println!("{}", { return (); 1 }); //~ clippy::unused_unit
+    println!("{:?}", { (); () }); //~ clippy::unused_unit
+    println!("{y}", y = y);
+    assert!(matches!(x, 1 | 2 | 3)); //~ clippy::manual_range_patterns
+    assert!(matches!(&x, &ref z)); //~ clippy::needless_borrowed_reference
+    assert_eq!(x, { if a { if b { 1 } else { 2 } } else { 3 } });
+    assert_eq!(x, { if a { if b { g(); } } 1 }); //~ clippy::collapsible_if
+    debug_assert!({ let mut flag = false; if a { flag = true; } else { flag = false; } flag }); //~ clippy::needless_bool_assign
+    let v = vec![if a { 1 } else { 1 }, 2]; //~ clippy::if_same_then_else
+    let s = format!("{}", match o { Some(n) => n, None => 0 });
+    write!(std::io::stdout(), "{}", { if a {} 1 }).unwrap(); //~ clippy::needless_ifs
+    panic!("{}", { if a {} 1 }); //~ clippy::needless_ifs
+}
+
+fn others(a: bool, b: bool, x: u8, mut y: u8) {
+    other!(if a { if b { g(); } });
+    other!({ if a {} });
+    other!(y = y);
+    other!(match x { z => z });
+    other!(matches!(x, 1 | 2 | 3));
+}
+
+fn filtered(a: bool, y: u8) {
+    println!("{:?}", Some(y).filter(|_| a)); //~ clippy::some_filter
+    other!(Some(y).filter(|_| a));
+}
