@@ -47,8 +47,9 @@ template, so a bump is made there and copied out, never here.
   (levels from `Cargo.toml`), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
 - `src/doclinks/` — `--doc-links` (README, "Doc links"), only with the `types` feature: `load.rs` (the workspace as a doc build
-  sees it, or an error), `items.rs` (whose docs rustdoc reads), `links.rs` (Markdown), `resolve.rs` (what a link names),
-  `levels.rs`. `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
+  sees it, or an error), `items.rs` (whose docs rustdoc reads), `uses.rs` (what a `use` is in them), `docs.rs` (their text
+  and its places), `links.rs` (Markdown), `resolve.rs` (what a link names), `textual.rs` (which `macro_rules!` it can name),
+  `levels.rs`, `config.rs` (cargo's flags). `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.

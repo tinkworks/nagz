@@ -4,8 +4,8 @@
 //! they turn on. A link to either resolves in an editor and is broken in rustdoc, so both are taken out again before
 //! anything is resolved. Whatever can't be loaded is an [`Error`]: rust-analyzer itself would go on without it.
 
-use super::Error;
 use super::levels::Flags;
+use super::{Error, config};
 use ra_ap_cfg::{CfgAtom, CfgDiff};
 use ra_ap_hir as hir;
 use ra_ap_ide_db::RootDatabase;
@@ -94,6 +94,17 @@ pub(super) struct Workspace {
     pub(super) vfs: Vfs,
     pub(super) root: PathBuf,
     pub(super) crates: Vec<Crate>,
+    /// What cargo documents and this doesn't read.
+    pub(super) gaps: Vec<String>,
+}
+
+impl Workspace {
+    /// What to call a file: its path in the workspace.
+    pub(super) fn name_of(&self, file: hir::HirFileId) -> String {
+        let path = self.vfs.file_path(file.original_file(&self.db).file_id(&self.db)).to_string();
+        let root = self.root.display().to_string();
+        path.strip_prefix(&root).map_or(path.clone(), |p| p.trim_start_matches('/').to_owned())
+    }
 }
 
 /// The output of cargo in `root`.
@@ -128,9 +139,14 @@ fn documented<'a>(package: &'a Package, on: &HashSet<String>) -> Vec<&'a Target>
     package.targets.iter().filter(wanted).collect()
 }
 
-/// Loads the workspace that `root` is in. `packages`: only these are checked, all when empty. `rustdoc_args`: what
-/// `RUSTDOCFLAGS` has.
-pub(super) fn load(root: &Path, packages: &[String], rustdoc_args: &[String]) -> Result<Workspace, Error> {
+/// The tests, examples and benches of `package` with `doc = true`, which `cargo doc` documents too.
+fn documented_others<'a>(package: &'a Package, on: &HashSet<String>) -> impl Iterator<Item = &'a Target> {
+    let wanted = |t: &&Target| t.doc && !t.is_lib() && !t.is_bin() && t.required_features.iter().all(|f| on.contains(f));
+    package.targets.iter().filter(wanted)
+}
+
+/// Loads the workspace that `root` is in. `packages`: only these are checked, all when empty.
+pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Result<Workspace, Error> {
     let text = cargo(root, &["metadata", "--format-version", "1"])?;
     let metadata: Metadata = serde_json::from_str(&text).map_err(|e| Error::Load(format!("cargo metadata: {e}")))?;
     let members: Vec<&Package> = metadata.packages.iter().filter(|p| metadata.workspace_members.contains(&p.id)).collect();
@@ -148,16 +164,24 @@ pub(super) fn load(root: &Path, packages: &[String], rustdoc_args: &[String]) ->
     let (mut db, vfs) = database(&metadata.workspace_root)?;
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| Error::Load(format!("{}: {e}", p.display())));
     let workspace_manifest = read(&metadata.workspace_root.join("Cargo.toml"))?;
-    let cfgs = cfg_args(rustdoc_args);
+    let cfgs = cfg_args(&args.rustdoc);
     let mut crates = Vec::new();
+    let mut gaps = Vec::new();
     for (package, dir) in members.iter().zip(&dirs) {
         let on = &on[dir];
         let targets = documented(package, on);
         let mut flags = Flags::from_manifest(&read(&package.manifest_path)?, &workspace_manifest)
             .map_err(|e| Error::Load(format!("{}: {e}", package.manifest_path.display())))?;
-        flags.add_args(rustdoc_args);
+        flags.add_args(&args.rustdoc);
         let dev_only = dev_only(&metadata, package);
-        let off: Vec<&String> = package.features.keys().filter(|f| !on.contains(*f)).collect();
+        let feature = |f: &String| CfgAtom::KeyValue { key: hir::Symbol::intern("feature"), value: hir::Symbol::intern(f) };
+        let mut off: Vec<CfgAtom> = package.features.keys().filter(|f| !on.contains(*f)).map(feature).collect();
+        off.extend(args.rustc_only.iter().filter(|c| !cfgs.contains(c)).cloned());
+        let selected = packages.is_empty() || packages.contains(&package.name);
+        if selected {
+            let others = documented_others(package, on);
+            gaps.extend(others.map(|t| format!("{}: not read: {} with `doc = true`", t.src_path.display(), t.kind.join(", "))));
+        }
         for target in &package.targets {
             let found = crates_of(&db, &vfs, target);
             let wanted = targets.iter().any(|t| t.src_path == target.src_path && t.name == target.name);
@@ -166,16 +190,16 @@ pub(super) fn load(root: &Path, packages: &[String], rustdoc_args: &[String]) ->
             }
             for krate in found {
                 as_documented(&mut db, krate, &off, &cfgs, &dev_only);
-                if wanted && (packages.is_empty() || packages.contains(&package.name)) {
+                if wanted && selected {
                     crates.push(Crate { krate: krate.into(), bin: target.is_bin(), flags: flags.clone() });
                 }
             }
         }
     }
-    if crates.is_empty() {
+    if crates.is_empty() && gaps.is_empty() {
         return Err(Error::Load("cargo doc has no crate to document here".into()));
     }
-    Ok(Workspace { db, vfs, root: metadata.workspace_root, crates })
+    Ok(Workspace { db, vfs, root: metadata.workspace_root, crates, gaps })
 }
 
 /// The names by which only `package`'s tests, examples and benches know a crate.
@@ -197,14 +221,13 @@ fn crates_of(db: &RootDatabase, vfs: &Vfs, target: &Target) -> Vec<base_db::Crat
     base_db::all_crates(db).iter().copied().filter(same).collect()
 }
 
-/// Gives `krate` the `cfg`s and dependencies rustdoc builds it with.
-fn as_documented(db: &mut RootDatabase, krate: base_db::Crate, off: &[&String], cfgs: &[CfgAtom], dev_only: &HashSet<String>) {
+/// Gives `krate` the `cfg`s and dependencies rustdoc builds it with. `off`: the `cfg`s it has only in other builds.
+fn as_documented(db: &mut RootDatabase, krate: base_db::Crate, off: &[CfgAtom], cfgs: &[CfgAtom], dev_only: &HashSet<String>) {
     let mut options = krate.cfg_options(db).clone();
     let mut enable = vec![CfgAtom::Flag(hir::Symbol::intern("doc"))];
     enable.extend(cfgs.iter().cloned());
     let mut disable = vec![CfgAtom::Flag(hir::Symbol::intern("rust_analyzer"))];
-    let feature = |f: &&String| CfgAtom::KeyValue { key: hir::Symbol::intern("feature"), value: hir::Symbol::intern(f) };
-    disable.extend(off.iter().map(feature));
+    disable.extend(off.iter().cloned());
     options.apply_diff(CfgDiff::new(enable, disable));
     krate.set_cfg_options(db).to(options);
     if !dev_only.is_empty() {
@@ -218,13 +241,7 @@ fn as_documented(db: &mut RootDatabase, krate: base_db::Crate, off: &[&String], 
 fn cfg_args(args: &[String]) -> Vec<CfgAtom> {
     let next = args.iter().zip(args.iter().skip(1)).filter(|(a, _)| *a == "--cfg").map(|(_, v)| v.as_str());
     let joined = args.iter().filter_map(|a| a.strip_prefix("--cfg="));
-    let atom = |text: &str| match text.split_once('=') {
-        Some((key, value)) => {
-            CfgAtom::KeyValue { key: hir::Symbol::intern(key.trim()), value: hir::Symbol::intern(value.trim().trim_matches('"')) }
-        }
-        None => CfgAtom::Flag(hir::Symbol::intern(text.trim())),
-    };
-    next.chain(joined).map(atom).collect()
+    next.chain(joined).map(config::atom).collect()
 }
 
 /// rust-analyzer's database of the workspace at `root`. rust-analyzer goes on when a part fails (a build script, the
@@ -261,6 +278,13 @@ fn database(root: &Path) -> Result<(RootDatabase, Vfs), Error> {
     let (mut db, vfs, server) =
         load_workspace(workspace, &config.extra_env, &options).map_err(|e| load("the workspace", &format!("{e:#}")))?;
     join_packages(&mut db, &vfs);
+    // rustc skips a byte order mark; rust-analyzer's parser doesn't, and takes the file's first attribute for something else.
+    for (file, _) in vfs.iter() {
+        let text = db.file_text(file).text(&db).strip_prefix('\u{feff}').map(str::to_owned);
+        if let Some(text) = text {
+            db.set_file_text(file, &text);
+        }
+    }
     // Crates with a proc macro keep the server alive; a workspace without one may have none.
     let macros: BTreeSet<_> = base_db::all_crates(&db)
         .iter()
@@ -336,6 +360,7 @@ mod tests {
         };
         assert_eq!(names(&[]), ["a_b", "tool"]);
         assert_eq!(names(&["extra"]), ["a_b", "tool", "extra"]);
+        assert_eq!(documented_others(&package, &HashSet::new()).map(|t| t.name.as_str()).collect::<Vec<_>>(), ["t"]);
     }
 
     #[test]

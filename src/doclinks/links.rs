@@ -13,6 +13,8 @@ pub(super) struct Link {
     pub(super) dest: String,
     /// Where rustdoc underlines it: the destination if it finds it, else the whole link.
     pub(super) range: Range<usize>,
+    /// The range is the whole link.
+    pub(super) whole: bool,
 }
 
 /// The namespaces of a path, as rustc has them.
@@ -51,48 +53,91 @@ pub(super) struct DocPath {
     pub(super) fragment: Option<String>,
 }
 
+/// rustdoc's `main_body_opts`.
+const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_SMART_PUNCTUATION);
+
 /// The links of `md` in rustdoc's order: those in the text, then the definitions (`[x]: path`) nothing uses.
 pub(super) fn links(md: &str) -> Vec<Link> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_SMART_PUNCTUATION;
     let mut callback = |l: BrokenLink<'_>| Some((CowStr::from(l.reference.into_string()), CowStr::from("")));
-    let events = Parser::new_with_broken_link_callback(md, options, Some(&mut callback)).into_offset_iter();
+    let events = Parser::new_with_broken_link_callback(md, OPTIONS, Some(&mut callback)).into_offset_iter();
     let mut definitions: BTreeMap<String, (bool, String, Range<usize>)> =
         events.reference_definitions().iter().map(|(label, d)| (label.to_owned(), (false, d.dest.to_string(), d.span.clone()))).collect();
     let mut out = Vec::new();
     for (event, span) in events {
         let Event::Start(Tag::Link { link_type, dest_url, id, .. }) = event else { continue };
-        let range = match link_type {
+        let mut all = span.clone();
+        let inside = match link_type {
             LinkType::ReferenceUnknown | LinkType::ShortcutUnknown => last_bracketed(md, span, b'[', b']'),
             LinkType::CollapsedUnknown => first_bracketed(md, span),
             LinkType::Inline => last_bracketed(md, span, b'(', b')'),
-            LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => match definitions.get_mut(&id[..]) {
-                Some((used, _, at)) => {
-                    *used = true;
-                    definition_dest(md, at.clone())
-                }
-                None => span,
-            },
+            LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => definitions.get_mut(&id[..]).and_then(|(used, _, at)| {
+                *used = true;
+                all = at.clone();
+                definition_dest(md, at.clone())
+            }),
             // `<https://..>` and `<a@b.c>`.
             _ => continue,
         };
-        out.push(Link { kind: link_type, dest: dest_url.into_string(), range });
+        out.push(Link { kind: link_type, dest: dest_url.into_string(), whole: inside.is_none(), range: inside.unwrap_or(all) });
     }
     for (used, dest, at) in definitions.into_values() {
         if !used {
-            out.push(Link { kind: LinkType::Reference, dest, range: definition_dest(md, at) });
+            let inside = definition_dest(md, at.clone());
+            out.push(Link { kind: LinkType::Reference, dest, whole: inside.is_none(), range: inside.unwrap_or(at) });
         }
     }
     out
 }
 
-/// What is inside the last `open`..`close` pair of `span`, or `span` when there is none.
-fn last_bracketed(md: &str, span: Range<usize>, open: u8, close: u8) -> Range<usize> {
+/// What rustc resolves before rustdoc asks, for each link in `md`: its path, the paths above that and its text
+/// (`attrs_to_preprocessed_links`).
+pub(super) fn looked_up(md: &str) -> Vec<String> {
+    let mut callback = |l: BrokenLink<'_>| Some((CowStr::from(l.reference.into_string()), CowStr::from("")));
+    let mut events = Parser::new_with_broken_link_callback(md, OPTIONS, Some(&mut callback));
+    let mut out: Vec<String> = events.reference_definitions().iter().map(|(_, d)| simple_path(&d.dest)).collect();
+    while let Some(event) = events.next() {
+        let Event::Start(Tag::Link { link_type, dest_url, .. }) = event else { continue };
+        if matches!(link_type, LinkType::Autolink | LinkType::Email) {
+            continue;
+        }
+        out.push(simple_path(&dest_url));
+        if matches!(link_type, LinkType::Collapsed | LinkType::CollapsedUnknown) {
+            continue;
+        }
+        let mut text = String::new();
+        for event in events.by_ref() {
+            match event {
+                Event::Text(t) | Event::Code(t) => text.push_str(&t),
+                Event::End(_) => break,
+                _ => {}
+            }
+        }
+        out.push(text);
+    }
+    let above = |p: &String| p.match_indices("::").map(|(i, _)| p[..i].to_owned()).collect::<Vec<_>>();
+    let above: Vec<String> = out.iter().flat_map(above).collect();
+    out.extend(above);
+    out
+}
+
+/// rustc's `preprocess_link`: the path rustdoc's own gives, when that gives one.
+fn simple_path(link: &str) -> String {
+    let link = link.replace('`', "");
+    let link = link.split('#').next().unwrap_or("").trim();
+    let link = link.split_once('@').map_or(link, |(_, path)| path);
+    let link = ["()", "{}", "[]"].iter().fold(link, |l, s| l.strip_suffix(s).unwrap_or(l));
+    let link = link.strip_suffix('!').filter(|l| !l.is_empty()).unwrap_or(link).trim();
+    strip_generics(link).unwrap_or_else(|Malformed| link.to_owned())
+}
+
+/// What is inside the last `open`..`close` pair of `span`.
+fn last_bracketed(md: &str, span: Range<usize>, open: u8, close: u8) -> Option<Range<usize>> {
     let bytes = md.as_bytes();
-    let Some(end) = span.clone().rev().find(|&i| bytes[i] == close) else { return span };
+    let end = span.clone().rev().find(|&i| bytes[i] == close)?;
     let mut nesting = 1;
     for i in (span.start..end).rev() {
         if bytes[i] == close {
@@ -101,16 +146,16 @@ fn last_bracketed(md: &str, span: Range<usize>, open: u8, close: u8) -> Range<us
             nesting -= 1;
         }
         if nesting == 0 {
-            return i + 1..end;
+            return Some(i + 1..end);
         }
     }
-    span
+    None
 }
 
-/// What is inside the first `[`..`]` pair of `span`, or `span` when there is none.
-fn first_bracketed(md: &str, span: Range<usize>) -> Range<usize> {
+/// What is inside the first `[`..`]` pair of `span`.
+fn first_bracketed(md: &str, span: Range<usize>) -> Option<Range<usize>> {
     let bytes = md.as_bytes();
-    let Some(start) = span.clone().find(|&i| bytes[i] == b'[') else { return span };
+    let start = span.clone().find(|&i| bytes[i] == b'[')?;
     let mut nesting = 0;
     for (i, byte) in bytes.iter().enumerate().take(span.end).skip(start) {
         match byte {
@@ -119,33 +164,31 @@ fn first_bracketed(md: &str, span: Range<usize>) -> Range<usize> {
             _ => {}
         }
         if nesting == 0 {
-            return start + 1..i;
+            return Some(start + 1..i);
         }
     }
-    span
+    None
 }
 
 /// The destination in a definition, `[label]: <dest> "title"`.
-fn definition_dest(md: &str, span: Range<usize>) -> Range<usize> {
+fn definition_dest(md: &str, span: Range<usize>) -> Option<Range<usize>> {
     let text = &md[span.clone()];
     let mut depth = 0;
-    let Some(colon) = text.bytes().position(|b| {
+    let colon = text.bytes().position(|b| {
         match b {
             b'[' => depth += 1,
             b']' => depth -= 1,
             _ => {}
         }
         b == b':' && depth == 0
-    }) else {
-        return span;
-    };
+    })?;
     let rest = &text[colon + 1..];
-    let Some(skipped) = rest.find(|c: char| !c.is_ascii_whitespace()) else { return span };
+    let skipped = rest.find(|c: char| !c.is_ascii_whitespace())?;
     let (rest, start) = (&rest[skipped..], span.start + colon + 1 + skipped);
-    match rest.strip_prefix('<').and_then(|r| r.find('>')) {
+    Some(match rest.strip_prefix('<').and_then(|r| r.find('>')) {
         Some(len) => start + 1..start + 1 + len,
         None => start..start + rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len()),
-    }
+    })
 }
 
 /// rustdoc's `preprocess_link`: `None` for a link that isn't an intra-doc link, `Some(Err)` with rustdoc's message
@@ -350,6 +393,13 @@ mod tests {
         assert_eq!(paths("[`Vec<T>`] [`Option<u8>::map`]"), [plain("Vec"), plain("Option::map")]);
         let bad = read("[`a<b`] [`Vec<>`] [`Vec<<T>>`] [`<Vec as Trait>::x`] [`a:b<T>`] [`<T>`]");
         assert!(bad.iter().all(|l| matches!(l, Some(Err(_)))), "{bad:?}");
+    }
+
+    #[test]
+    fn lists_what_rustc_looks_up_first() {
+        let mut paths = looked_up("[`m!`] [`text`](macro@n) [a][`b::C<T>::d`]\n\n[e]: f#g");
+        paths.sort();
+        assert_eq!(paths, ["a", "b", "b::C", "b::C::d", "f", "m", "m!", "n", "text"]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
-//! `nagz <root> [--cache FILE] [--threads N] [--base REV] [--force-warn LINT]..`
-//! `nagz <root> --doc-links [--document-private-items] [--package NAME]...`
+//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT]..`
+//! `nagz [root] --doc-links [--document-private-items] [--package NAME]...`
 //!
+//! Without `root`, the current directory.
 //! Lints every Rust file under `root` at the levels of its root `Cargo.toml` and prints what it
 //! finds in clippy's shape, then one line of timings on stderr. With `--base REV`, `root` is in a git
 //! checkout: it lints only what the working tree's change since the merge base of `REV` and `HEAD`
@@ -17,58 +18,72 @@ use nagz::{Cache, Config, Lint, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-fn main() {
-    let mut args = std::env::args().skip(1);
-    let root = PathBuf::from(args.next().unwrap_or_else(|| ".".into()));
-    let (mut cache_file, mut threads) = (None, std::thread::available_parallelism().map_or(1, usize::from));
-    let mut config = Config::default();
-    let mut base = None;
-    let (mut doc_links, mut private_items, mut packages) = (false, false, Vec::new());
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--cache" => cache_file = args.next().map(PathBuf::from),
-            "--threads" => threads = args.next().and_then(|n| n.parse().ok()).unwrap_or(threads),
-            "--force-warn" => {
-                let name = args.next().unwrap_or_default();
-                let Some(lint) = Lint::from_name(&name) else {
-                    eprintln!("--force-warn {name}: not a lint nagz ports");
-                    std::process::exit(2);
-                };
-                config.force_warn.push(lint);
-            }
-            "--base" => {
-                let Some(rev) = args.next() else {
-                    eprintln!("--base needs a revision");
-                    std::process::exit(2);
-                };
-                base = Some(rev);
-            }
-            "--doc-links" => doc_links = true,
-            "--document-private-items" => private_items = true,
-            "--package" | "-p" => {
-                let Some(name) = args.next() else {
-                    eprintln!("{arg} needs a package's name");
-                    std::process::exit(2);
-                };
-                packages.push(name);
-            }
-            other => {
-                eprintln!("unknown argument {other}");
-                std::process::exit(2);
+/// The command line.
+#[derive(Default)]
+struct Args {
+    root: PathBuf,
+    cache_file: Option<PathBuf>,
+    threads: Option<usize>,
+    config: Config,
+    base: Option<String>,
+    doc_links: bool,
+    private_items: bool,
+    packages: Vec<String>,
+}
+
+impl Args {
+    /// Reads the arguments after the program's name: options and one directory, in any order. Whatever isn't right is an
+    /// error: nagz would check something else than it was asked, and say it is fine.
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+        let mut out = Args::default();
+        let mut root = None;
+        while let Some(arg) = args.next() {
+            let mut value = |what: &str| args.next().filter(|v| !v.starts_with('-')).ok_or_else(|| format!("{arg} needs {what}"));
+            match arg.as_str() {
+                "--cache" => out.cache_file = Some(value("a file")?.into()),
+                "--threads" => {
+                    let n = value("a number")?;
+                    out.threads = Some(n.parse().map_err(|_| format!("--threads {n}: not a number"))?);
+                }
+                "--force-warn" => {
+                    let name = value("a lint")?;
+                    out.config
+                        .force_warn
+                        .push(Lint::from_name(&name).ok_or_else(|| format!("--force-warn {name}: not a lint nagz ports"))?);
+                }
+                "--base" => out.base = Some(value("a revision")?),
+                "--doc-links" => out.doc_links = true,
+                "--document-private-items" => out.private_items = true,
+                "--package" | "-p" => out.packages.push(value("a package's name")?),
+                option if option.starts_with('-') => return Err(format!("unknown argument {option}")),
+                _ if root.is_none() => root = Some(arg),
+                _ => return Err(format!("{arg}: there is a directory already")),
             }
         }
+        out.root = root.unwrap_or_else(|| ".".into()).into();
+        if !out.root.is_dir() {
+            return Err(format!("{}: not a directory", out.root.display()));
+        }
+        if out.doc_links && (out.base.is_some() || out.cache_file.is_some() || !out.config.force_warn.is_empty()) {
+            return Err("--doc-links reads the whole workspace: it takes no --base, --cache or --force-warn".into());
+        }
+        if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
+            return Err("--document-private-items and --package go with --doc-links".into());
+        }
+        Ok(out)
     }
-    if doc_links {
-        if base.is_some() || cache_file.is_some() || !config.force_warn.is_empty() {
-            eprintln!("--doc-links reads the whole workspace: it takes no --base, --cache or --force-warn");
+}
+
+fn main() {
+    let Args { root, cache_file, threads, config, base, doc_links, private_items, packages } = Args::parse(std::env::args().skip(1))
+        .unwrap_or_else(|why| {
+            eprintln!("nagz: {why}");
             std::process::exit(2);
-        }
+        });
+    if doc_links {
         std::process::exit(check_doc_links(&root, packages, private_items));
     }
-    if private_items || !packages.is_empty() {
-        eprintln!("--document-private-items and --package go with --doc-links");
-        std::process::exit(2);
-    }
+    let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let started = Instant::now();
     let mut cache = cache_file.as_ref().and_then(|p| std::fs::read(p).ok()).map_or_default(|b| Cache::from_bytes(&b));
     let loaded = started.elapsed();

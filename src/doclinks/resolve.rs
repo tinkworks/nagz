@@ -3,6 +3,7 @@
 
 use super::items::{Item, as_assoc};
 use super::links::{Dis, Ns};
+use super::textual::Textual;
 use ra_ap_hir::{self as hir, HasVisibility};
 use ra_ap_hir_def::builtin_type::BuiltinType;
 use ra_ap_hir_def::item_scope::ItemInNs;
@@ -28,15 +29,17 @@ pub(super) struct Found {
     pub(super) on_page: bool,
     /// The trait impl that has the associated item, when that isn't in `res`: a derived one.
     pub(super) derived: Option<hir::Impl>,
+    /// It is of raw pointers, which rustdoc refuses to link to.
+    pub(super) of_pointer: bool,
 }
 
 impl Found {
     fn item(res: Res) -> Found {
-        Found { res, on_page: false, derived: None }
+        Found { res, on_page: false, derived: None, of_pointer: false }
     }
 
     fn assoc(res: Res) -> Found {
-        Found { res, on_page: true, derived: None }
+        Found { res, on_page: true, derived: None, of_pointer: false }
     }
 
     /// The word rustdoc has for the kind of item.
@@ -56,6 +59,7 @@ impl Found {
                     hir::ModuleDef::EnumVariant(_) => "variant",
                     hir::ModuleDef::Const(_) if assoc => "associated constant",
                     hir::ModuleDef::Const(_) => "constant",
+                    // The word is the same for a `static mut`: see `is_plain_static`.
                     hir::ModuleDef::Static(_) => "static",
                     hir::ModuleDef::Trait(_) => "trait",
                     hir::ModuleDef::TypeAlias(_) if assoc => "associated type",
@@ -69,6 +73,46 @@ impl Found {
                 }
             }
         }
+    }
+
+    /// Whether `static@` can say it: not a `static mut`, nor one of an `extern` block without `safe`. rustdoc compares
+    /// rustc's `DefKind`, which has both.
+    pub(super) fn is_plain_static(&self, db: &RootDatabase) -> bool {
+        let Res::Def(hir::ModuleDef::Static(s)) = self.res else { return false };
+        let safe = || hir::HasSource::source(s, db).is_some_and(|n| n.value.safe_token().is_some());
+        !s.is_mut(db) && (s.extern_block(db).is_none() || safe())
+    }
+}
+
+/// The kind of a path and the names in it.
+fn segments(path: &str) -> Option<(hir::PathKind, Vec<&str>)> {
+    let mut segments: Vec<&str> = path.split("::").collect();
+    let supers = segments.iter().take_while(|s| **s == "super").count();
+    let kind = match segments[0] {
+        "" => hir::PathKind::Abs,
+        "crate" => hir::PathKind::Crate,
+        "self" => hir::PathKind::SELF,
+        "super" => hir::PathKind::Super(u8::try_from(supers).ok()?),
+        _ => hir::PathKind::Plain,
+    };
+    segments.drain(..if kind == hir::PathKind::Plain { 0 } else { supers.max(1) });
+    segments.iter().all(|s| !s.is_empty()).then_some((kind, segments))
+}
+
+fn in_items(db: &RootDatabase, module: hir::Module, kind: hir::PathKind, names: &[&str]) -> PerNs {
+    let path = hir::ModPath::from_segments(kind, names.iter().map(|s| hir::Name::new_root(s)));
+    hir::ModuleId::from(module).resolver(db).resolve_module_path_in_items(db, &path)
+}
+
+/// The module `path` names in `module`.
+pub(super) fn module_at(db: &RootDatabase, module: hir::Module, path: &str) -> Option<hir::Module> {
+    if path.is_empty() {
+        return Some(module);
+    }
+    let (kind, names) = segments(path)?;
+    match in_items(db, module, kind, &names).types?.def {
+        ModuleDefId::ModuleId(m) => Some(m.into()),
+        _ => None,
     }
 }
 
@@ -159,9 +203,11 @@ pub(super) struct Resolver<'db> {
 
 /// Where a link is: the item with the docs, and the module its paths start in.
 #[derive(Clone, Copy)]
-pub(super) struct At {
+pub(super) struct At<'a> {
     pub(super) item: Item,
     pub(super) module: hir::Module,
+    /// The crate's own macros.
+    pub(super) macros: &'a Textual,
 }
 
 impl<'db> Resolver<'db> {
@@ -180,7 +226,7 @@ impl<'db> Resolver<'db> {
     }
 
     /// Everything `path` names in `ns`: empty when it is unresolved.
-    pub(super) fn resolve(&self, at: At, path: &str, ns: Ns, dis: Option<Dis>) -> Vec<Found> {
+    pub(super) fn resolve(&self, at: At<'_>, path: &str, ns: Ns, dis: Option<Dis>) -> Vec<Found> {
         if let Some(res) = self.path(at, path, ns) {
             let variant = matches!(res, Res::Def(hir::ModuleDef::EnumVariant(_)));
             return vec![Found { on_page: variant, ..Found::item(res) }];
@@ -195,7 +241,7 @@ impl<'db> Resolver<'db> {
     }
 
     /// `Enum::Variant::field`.
-    fn variant_field(&self, at: At, root: &str, field: &str) -> Option<Found> {
+    fn variant_field(&self, at: At<'_>, root: &str, field: &str) -> Option<Found> {
         let (root, variant) = root.rsplit_once("::")?;
         let ty = match self.path(at, root, Ns::Types)? {
             Res::Def(hir::ModuleDef::Adt(adt)) => adt,
@@ -209,14 +255,14 @@ impl<'db> Resolver<'db> {
     }
 
     /// A whole path, without associated items: rustdoc's `resolve_path`.
-    fn path(&self, at: At, path: &str, ns: Ns) -> Option<Res> {
+    fn path(&self, at: At<'_>, path: &str, ns: Ns) -> Option<Res> {
         if ns == Ns::Types && path == "Self" {
             return self.self_ty(at.item);
         }
-        let found = self.in_module(at.module, path, ns);
         if ns == Ns::Macros && !path.contains("::") {
-            return found.filter(|f| self.macro_has_path(at.module, path, *f));
+            return self.macro_named(at, path);
         }
+        let found = self.in_module(at.module, path, ns);
         found.or_else(|| (ns == Ns::Types).then(|| primitive(path)).flatten().map(Res::Primitive))
     }
 
@@ -226,7 +272,8 @@ impl<'db> Resolver<'db> {
         Some(match item {
             Item::Use(..) => return None,
             Item::Impl(i) => return of_impl(i),
-            Item::Module(m) => Res::Def(m.into()),
+            // For an `extern crate` it is that item, which no finding tells from its module.
+            Item::Module(m) | Item::ExternCrate(_, m) => Res::Def(m.into()),
             Item::Field(f) => Res::Def(match f.parent_def(db) {
                 hir::Variant::Struct(s) => hir::Adt::Struct(s).into(),
                 hir::Variant::Union(u) => hir::Adt::Union(u).into(),
@@ -243,24 +290,8 @@ impl<'db> Resolver<'db> {
 
     /// `path` in the scope of `module`, through the prelude, the extern crates and, for macros, textual scope.
     fn in_module(&self, module: hir::Module, path: &str, ns: Ns) -> Option<Res> {
-        let mut segments: Vec<&str> = path.split("::").collect();
-        let supers = segments.iter().take_while(|s| **s == "super").count();
-        let kind = match segments[0] {
-            "" => hir::PathKind::Abs,
-            "crate" => hir::PathKind::Crate,
-            "self" => hir::PathKind::SELF,
-            "super" => hir::PathKind::Super(u8::try_from(supers).ok()?),
-            _ => hir::PathKind::Plain,
-        };
-        segments.drain(..if kind == hir::PathKind::Plain { 0 } else { supers.max(1) });
-        if segments.iter().any(|s| s.is_empty()) {
-            return None;
-        }
-        let lookup = |len: usize| {
-            let names = segments[..len].iter().map(|s| hir::Name::new_root(s));
-            let path = hir::ModPath::from_segments(kind, names);
-            hir::ModuleId::from(module).resolver(self.db).resolve_module_path_in_items(self.db, &path)
-        };
+        let (kind, segments) = segments(path)?;
+        let lookup = |len: usize| in_items(self.db, module, kind, &segments[..len]);
         let all = lookup(segments.len());
         // What another crate keeps private, rustc doesn't know about; rust-analyzer does.
         for len in 1..=segments.len() {
@@ -292,23 +323,32 @@ impl<'db> Resolver<'db> {
         }
     }
 
-    /// Whether a macro's name resolves here. rustdoc has no textual scope: a crate's own `macro_rules!` is found only where
-    /// it has a path, by `#[macro_export]` or a `use`.
-    fn macro_has_path(&self, module: hir::Module, name: &str, found: Res) -> bool {
-        let Res::Def(hir::ModuleDef::Macro(m)) = found else { return true };
-        let id = hir::ModuleId::from(module);
-        let by_path = id.def_map(self.db)[id].scope.get(&hir::Name::new_root(name)).macros.is_some();
-        by_path || m.module(self.db).krate(self.db) != module.krate(self.db)
+    /// A macro by its name alone: in textual scope, then as any item, by `#[macro_export]` or a `use`, then from another
+    /// crate.
+    fn macro_named(&self, at: At<'_>, name: &str) -> Option<Res> {
+        let db = self.db;
+        if let Some(m) = at.macros.find(db, at.module, name) {
+            return Some(Res::Def(m.into()));
+        }
+        let found = self.in_module(at.module, name, Ns::Macros)?;
+        let Res::Def(hir::ModuleDef::Macro(m)) = found else { return Some(found) };
+        let id = hir::ModuleId::from(at.module);
+        let by_path = id.def_map(db)[id].scope.get(&hir::Name::new_root(name)).macros.is_some();
+        if by_path || m.module(db).krate(db) != at.module.krate(db) {
+            return Some(found);
+        }
+        // rust-analyzer has the crate's own macro, which is out of scope: one of the prelude may have the name too.
+        self.in_module(at.module, &format!("std::{name}"), Ns::Macros)
     }
 
     /// rustdoc's `resolve_associated_item`.
-    fn associated(&self, at: At, base: Res, name: &str, ns: Ns, dis: Option<Dis>) -> Vec<Found> {
+    fn associated(&self, at: At<'_>, base: Res, name: &str, ns: Ns, dis: Option<Dis>) -> Vec<Found> {
         let db = self.db;
         match base {
             Res::Primitive(p) => {
                 let inherent = self.primitives.get(p).into_iter().flatten();
-                let found: Vec<Found> =
-                    inherent.flat_map(|i| named(db, i.items(db), name, ns)).map(|i| Found::assoc(assoc_res(i))).collect();
+                let one = |i| Found { of_pointer: p == "pointer", ..Found::assoc(assoc_res(i)) };
+                let found: Vec<Found> = inherent.flat_map(|i| named(db, i.items(db), name, ns)).map(one).collect();
                 if !found.is_empty() {
                     return found;
                 }
@@ -324,7 +364,7 @@ impl<'db> Resolver<'db> {
         }
     }
 
-    fn on_adt(&self, at: At, adt: hir::Adt, name: &str, ns: Ns, dis: Option<Dis>) -> Vec<Found> {
+    fn on_adt(&self, at: At<'_>, adt: hir::Adt, name: &str, ns: Ns, dis: Option<Dis>) -> Vec<Found> {
         let db = self.db;
         if let (Ns::Types, hir::Adt::Enum(e)) = (ns, adt)
             && let Some(v) = e.variants(db).into_iter().find(|v| v.name(db).as_str() == name)
@@ -354,7 +394,7 @@ impl<'db> Resolver<'db> {
 
     /// The items called `name` of the traits in scope that have an impl for `ty` itself: not a blanket one, and not one
     /// for a reference to it.
-    fn of_traits(&self, at: At, ty: &hir::Type<'_>, name: &str, ns: Ns) -> Vec<Found> {
+    fn of_traits(&self, at: At<'_>, ty: &hir::Type<'_>, name: &str, ns: Ns) -> Vec<Found> {
         let db = self.db;
         let in_scope: HashSet<TraitId> = hir::ModuleId::from(at.module).resolver(db).traits_in_scope(db).into_iter().collect();
         let same = |of: &hir::Type<'_>| match ty.as_adt() {

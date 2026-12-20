@@ -19,6 +19,9 @@ pub mod outlined;
 pub mod outer_only;
 pub mod shapes;
 mod private;
+pub mod imports;
+pub mod textual;
+pub mod written;
 
 include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 

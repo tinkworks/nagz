@@ -1,10 +1,11 @@
 //! The items rustdoc reads the docs of, where they are written, and which of them are exported.
 
+use super::uses::with_those_behind;
 use ra_ap_hir::{self as hir, AsAssocItem, HasAttrs, HasSource, HasVisibility};
 use ra_ap_hir_def::attrs::AttrFlags;
 use ra_ap_hir_def::item_scope::ImportOrExternCrate;
 use ra_ap_hir_def::src::HasSource as _;
-use ra_ap_hir_def::{AttrDefId, Intern, ItemLoc, Lookup, ModuleDefId, UseId};
+use ra_ap_hir_def::{AttrDefId, ExternCrateId, Intern, ItemLoc, Lookup, ModuleDefId, UseId};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 use std::collections::HashSet;
@@ -19,6 +20,7 @@ pub(super) enum Item {
     Impl(hir::Impl),
     /// A `use`, in the module that has it.
     Use(UseId, hir::Module),
+    ExternCrate(ExternCrateId, hir::Module),
 }
 
 macro_rules! each_def {
@@ -56,21 +58,20 @@ pub(super) fn as_assoc(db: &RootDatabase, def: hir::ModuleDef) -> Option<hir::As
     }
 }
 
-fn hidden_def(db: &RootDatabase, def: hir::ModuleDef) -> bool {
+pub(super) fn hidden_def(db: &RootDatabase, def: hir::ModuleDef) -> bool {
     each_def!(def, x => x.attrs(db).is_doc_hidden(), false)
 }
 
-impl Item {
-    pub(super) fn docs(self, db: &RootDatabase) -> Option<&hir::Docs> {
-        match self {
-            Item::Module(m) => m.hir_docs(db),
-            Item::Def(d) => each_def!(d, x => x.hir_docs(db), None),
-            Item::Field(f) => f.hir_docs(db),
-            Item::Impl(i) => i.hir_docs(db),
-            Item::Use(u, _) => AttrFlags::docs(db, AttrDefId::UseId(u)),
-        }
-    }
+pub(super) fn hidden_attr(db: &RootDatabase, owner: AttrDefId) -> bool {
+    AttrFlags::query(db, owner).contains(AttrFlags::IS_DOC_HIDDEN)
+}
 
+/// Whether a `use` or an `extern crate` is `pub`.
+pub(super) fn public(node: &impl ast::HasVisibility) -> bool {
+    node.visibility().is_some_and(|v| v.syntax().text() == "pub")
+}
+
+impl Item {
     /// The nodes with the item's attributes, outermost first: two for a `mod x;` and its file.
     pub(super) fn nodes(self, db: &RootDatabase) -> Vec<hir::InFile<SyntaxNode>> {
         let one = match self {
@@ -89,6 +90,7 @@ impl Item {
             Item::Field(f) => source(db, f),
             Item::Impl(i) => source(db, i),
             Item::Use(u, _) => Some(u.lookup(db).source(db).map(|n| n.syntax().clone())),
+            Item::ExternCrate(e, _) => Some(e.lookup(db).source(db).map(|n| n.syntax().clone())),
         };
         one.into_iter().collect()
     }
@@ -96,13 +98,14 @@ impl Item {
     /// The module the item is in: itself for a module.
     pub(super) fn module(self, db: &RootDatabase) -> Option<hir::Module> {
         match self {
-            Item::Module(m) | Item::Use(_, m) => Some(m),
+            Item::Module(m) | Item::Use(_, m) | Item::ExternCrate(_, m) => Some(m),
             Item::Def(d) => d.module(db),
             Item::Field(f) => Some(f.parent_def(db).module(db)),
             Item::Impl(i) => Some(i.module(db)),
         }
     }
 
+    /// What rustdoc calls the item in a message.
     pub(super) fn name(self, db: &RootDatabase) -> String {
         let name = match self {
             Item::Module(m) if m.parent(db).is_none() => {
@@ -112,20 +115,24 @@ impl Item {
             Item::Module(m) => m.name(db),
             Item::Def(d) => d.name(db),
             Item::Field(f) => Some(f.name(db)),
-            Item::Impl(_) => None,
-            // The item, when its page is in this crate's docs.
-            Item::Use(u, m) => u.lookup(db).source(db).value.use_tree().and_then(|t| {
-                let name = t.rename().and_then(|r| ast::HasName::name(&r)).map(|n| n.text().to_string());
-                let last = t.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map(|n| n.text().to_string());
-                let name = hir::Name::new_root(&name.or(last)?);
-                let id = hir::ModuleId::from(m);
-                let item = id.def_map(db)[id].scope.get(&name);
-                let local = item.iter_items().any(|(i, _)| i.krate(db).is_some_and(|k| hir::Crate::from(k) == m.krate(db)));
-                local.then_some(name)
-            }),
+            Item::Impl(_) | Item::Use(..) => None,
+            Item::ExternCrate(e, _) => {
+                let source = e.lookup(db).source(db).value;
+                let name = source.rename().and_then(|r| ast::HasName::name(&r)).map(|n| n.text().to_owned());
+                let name = name.or_else(|| source.name_ref().map(|n| n.text().to_owned()));
+                name.map(|n| hir::Name::new_root(&n))
+            }
         };
-        name.map_or_else(|| "<unknown>".to_owned(), |n| n.as_str().to_owned())
+        name.map_or_else(|| UNNAMED.to_owned(), |n| n.as_str().to_owned())
     }
+}
+
+/// rustdoc's word for an item without a name.
+pub(super) const UNNAMED: &str = "<unknown>";
+
+/// Whether `def` says it is public; not whether its module is.
+pub(super) fn is_public(db: &RootDatabase, def: hir::ModuleDef) -> bool {
+    each_def!(def, x => x.visibility(db) == hir::Visibility::Public, true)
 }
 
 /// A source node of any kind: `hir::Module` has none by this trait, and its own case above.
@@ -162,6 +169,8 @@ pub(super) struct Seen {
     exported: HashSet<hir::ModuleDef>,
     /// Reachable so without passing anything `#[doc(hidden)]`.
     shown: HashSet<hir::ModuleDef>,
+    /// The `use`s that bring an exported name in. One that brings in nothing new isn't exported.
+    used: HashSet<UseId>,
     /// `--document-private-items`.
     private_items: bool,
 }
@@ -174,26 +183,36 @@ impl Seen {
         // Nothing of a binary is, whatever it says.
         let exported = if bin { HashSet::new() } else { reachable(db, krate, outside, false) };
         let shown = reachable(db, krate, outside, true);
-        Some(Seen { krate, exported, shown, private_items: private_items || bin })
+        let mut used = Vec::new();
+        for module in krate.modules(db).into_iter().filter(|m| exported.contains(&(*m).into())) {
+            let visible = names(db, module).filter(|(_, vis, _)| vis.is_visible_from(db, outside.into()));
+            used.extend(visible.filter_map(|(_, _, import)| Some((use_of(import?)?, module))));
+        }
+        let used = with_those_behind(db, used);
+        Some(Seen { krate, exported, shown, used, private_items: private_items || bin })
     }
 
     pub(super) fn krate(&self) -> hir::Crate {
         self.krate
     }
 
-    /// Every item whose docs rustdoc checks.
+    /// Every item that can have docs, those rustdoc doesn't check too.
     pub(super) fn items(&self, db: &RootDatabase) -> Vec<Item> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for module in self.krate.modules(db) {
             let mut add = |item: Item| {
-                if self.checked(db, item) && seen.insert(item) {
+                if seen.insert(item) {
                     out.push(item);
                 }
             };
             add(Item::Module(module));
             for u in uses(db, module) {
                 add(Item::Use(u, module));
+            }
+            let id = hir::ModuleId::from(module);
+            for e in id.def_map(db)[id].scope.extern_crate_decls() {
+                add(Item::ExternCrate(e, module));
             }
             let macros = module.legacy_macros(db).into_iter().map(hir::ModuleDef::from);
             for def in module.declarations(db).into_iter().chain(macros) {
@@ -227,8 +246,27 @@ impl Seen {
     }
 
     /// Whether rustdoc checks `item`'s links: not what `strip_hidden` and `strip_private` removed.
-    fn checked(&self, db: &RootDatabase, item: Item) -> bool {
+    pub(super) fn checked(&self, db: &RootDatabase, item: Item) -> bool {
         (self.private_items || self.item_exported(db, item)) && !self.removed(db, item)
+    }
+
+    /// Whether rustc looks up the links of `item` for rustdoc, which is for more items than rustdoc checks:
+    /// `MaybeExported::eval`.
+    pub(super) fn looked_up(&self, db: &RootDatabase, item: Item) -> bool {
+        let of_impl = |i: hir::Impl, public: bool| i.trait_(db).map_or(public, |t| self.local_def_exported(db, t.into()) != Some(false));
+        self.private_items
+            || match item {
+                Item::Impl(i) => of_impl(i, true),
+                Item::Use(u, _) if u.lookup(db).source(db).value.use_tree().is_some_and(|t| t.use_tree_list().is_some()) => {
+                    !self.removed(db, item)
+                }
+                Item::Use(..) | Item::ExternCrate(..) => self.item_exported(db, item) && !self.removed(db, item),
+                Item::Def(d) => match as_assoc(db, d).map(|a| (a, a.container(db))) {
+                    Some((a, hir::AssocItemContainer::Impl(i))) => of_impl(i, a.visibility(db) == hir::Visibility::Public),
+                    _ => self.item_exported(db, item),
+                },
+                _ => self.item_exported(db, item),
+            }
     }
 
     /// Whether `#[doc(hidden)]` takes `item` out. It only empties a module, a field and a variant: their own docs stay,
@@ -236,11 +274,8 @@ impl Seen {
     fn removed(&self, db: &RootDatabase, item: Item) -> bool {
         match item {
             Item::Module(_) => false,
-            Item::Use(u, _) => {
-                let node = u.lookup(db).source(db).value;
-                let public = ast::HasVisibility::visibility(&node).is_some_and(|v| v.syntax().text() == "pub");
-                !public || AttrFlags::query(db, AttrDefId::UseId(u)).contains(AttrFlags::IS_DOC_HIDDEN)
-            }
+            Item::Use(u, _) => !public(&u.lookup(db).source(db).value) || hidden_attr(db, AttrDefId::UseId(u)),
+            Item::ExternCrate(e, _) => !public(&e.lookup(db).source(db).value) || hidden_attr(db, AttrDefId::ExternCrateId(e)),
             Item::Impl(i) => self.impl_removed(db, i),
             Item::Field(f) => match f.parent_def(db) {
                 hir::Variant::Struct(s) => hidden_def(db, hir::Adt::Struct(s).into()),
@@ -309,7 +344,8 @@ impl Seen {
 
     fn item_exported(&self, db: &RootDatabase, item: Item) -> bool {
         match item {
-            Item::Module(m) | Item::Use(_, m) => self.exported.contains(&m.into()),
+            Item::Module(m) | Item::ExternCrate(_, m) => self.exported.contains(&m.into()),
+            Item::Use(u, _) => self.used.contains(&u),
             Item::Def(d) => self.def_exported(db, d),
             Item::Field(f) => self.field_exported(db, f),
             Item::Impl(i) => self.impl_exported(db, i),
@@ -386,16 +422,28 @@ fn uses(db: &RootDatabase, module: hir::Module) -> Vec<UseId> {
     let written = written.iter().filter(|u| configured(db, module.krate(db), u.syntax()));
     let mut out: Vec<UseId> =
         written.map(|u| ItemLoc { container: id, id: hir::InFile::new(source.file_id, ids.ast_id(u)) }.intern(db)).collect();
-    for (_, item) in id.def_map(db)[id].scope.entries() {
-        let imports =
-            [item.types.and_then(|i| i.import), item.values.and_then(|i| i.import).map(Into::into), item.macros.and_then(|i| i.import)];
-        out.extend(imports.into_iter().flatten().filter_map(|i| match i {
-            ImportOrExternCrate::Glob(g) => Some(g.use_),
-            ImportOrExternCrate::Import(i) => Some(i.use_),
-            ImportOrExternCrate::ExternCrate(_) => None,
-        }));
-    }
+    out.extend(names(db, module).filter_map(|(_, _, import)| use_of(import?)));
     out
+}
+
+/// The `use` an import is of.
+pub(super) fn use_of(import: ImportOrExternCrate) -> Option<UseId> {
+    match import {
+        ImportOrExternCrate::Glob(g) => Some(g.use_),
+        ImportOrExternCrate::Import(i) => Some(i.use_),
+        ImportOrExternCrate::ExternCrate(_) => None,
+    }
+}
+
+/// What each name in `module` is, in every namespace, who sees it, and the import it is from.
+fn names(db: &RootDatabase, module: hir::Module) -> impl Iterator<Item = (ModuleDefId, hir::Visibility, Option<ImportOrExternCrate>)> {
+    let id = hir::ModuleId::from(module);
+    id.def_map(db)[id].scope.entries().flat_map(|(_, item)| {
+        let types = item.types.map(|i| (i.def, i.vis, i.import));
+        let values = item.values.map(|i| (i.def, i.vis, i.import.map(Into::into)));
+        let macros = item.macros.map(|i| (ModuleDefId::MacroId(i.def), i.vis, i.import));
+        [types, values, macros].into_iter().flatten()
+    })
 }
 
 /// The items of `krate` reachable from its root by what `outside` can see. `shown`: not through a `#[doc(hidden)]`
@@ -404,34 +452,25 @@ fn reachable(db: &RootDatabase, krate: hir::Crate, outside: hir::Module, shown: 
     let root = krate.root_module(db);
     let outside = hir::ModuleId::from(outside);
     let hidden_import = |import: Option<ImportOrExternCrate>| {
-        let owner = match import {
-            None => return false,
-            Some(ImportOrExternCrate::Glob(g)) => AttrDefId::UseId(g.use_),
-            Some(ImportOrExternCrate::Import(i)) => AttrDefId::UseId(i.use_),
-            Some(ImportOrExternCrate::ExternCrate(e)) => AttrDefId::ExternCrateId(e),
-        };
-        AttrFlags::query(db, owner).contains(AttrFlags::IS_DOC_HIDDEN)
+        import.is_some_and(|i| match i {
+            ImportOrExternCrate::ExternCrate(e) => hidden_attr(db, AttrDefId::ExternCrateId(e)),
+            _ => use_of(i).is_some_and(|u| hidden_attr(db, AttrDefId::UseId(u))),
+        })
     };
     let mut found = HashSet::from([hir::ModuleDef::from(root)]);
     let mut stack = vec![root];
     while let Some(module) = stack.pop() {
-        let id = hir::ModuleId::from(module);
-        for (_, item) in id.def_map(db)[id].scope.entries() {
-            let types = item.types.map(|i| (i.def, i.vis, i.import));
-            let values = item.values.map(|i| (i.def, i.vis, i.import.map(Into::into)));
-            let macros = item.macros.map(|i| (ModuleDefId::MacroId(i.def), i.vis, i.import));
-            for (def, vis, import) in [types, values, macros].into_iter().flatten() {
-                let def = hir::ModuleDef::from(def);
-                let of = if let hir::ModuleDef::Module(m) = def { Some(m) } else { def.module(db) };
-                let local = of.is_some_and(|m| m.krate(db) == krate);
-                if !local || !vis.is_visible_from(db, outside) || (shown && (hidden_import(import) || hidden_def(db, def))) {
-                    continue;
-                }
-                if found.insert(def)
-                    && let hir::ModuleDef::Module(m) = def
-                {
-                    stack.push(m);
-                }
+        for (def, vis, import) in names(db, module) {
+            let def = hir::ModuleDef::from(def);
+            let of = if let hir::ModuleDef::Module(m) = def { Some(m) } else { def.module(db) };
+            let local = of.is_some_and(|m| m.krate(db) == krate);
+            if !local || !vis.is_visible_from(db, outside) || (shown && (hidden_import(import) || hidden_def(db, def))) {
+                continue;
+            }
+            if found.insert(def)
+                && let hir::ModuleDef::Module(m) = def
+            {
+                stack.push(m);
             }
         }
     }

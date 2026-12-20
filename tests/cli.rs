@@ -127,6 +127,59 @@ fn a_tree_named_dot_hands_a_parent_s_allow_down() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
 
+/// Runs nagz in `dir` with these arguments and no others.
+fn nagz_in(dir: &Dir, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nagz")).args(args).current_dir(&dir.0).output().expect("nagz runs")
+}
+
+#[test]
+fn the_directory_goes_anywhere_and_is_the_current_one_when_left_out() {
+    let d = repo();
+    for args in [&[][..], &["."], &["--threads", "2"], &["--threads", "2", "."], &[".", "--threads", "2"], &["--cache", "target/c"]] {
+        let out = nagz_in(&d, args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("--> src/old.rs:2:5"), "{args:?}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+    }
+    // An option is never the directory: without its own directory `--base` reads this one's git.
+    let out = nagz_in(&d, &["--base", "main"]);
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(0), 0));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("base="));
+}
+
+/// None of these says what to check, and a run that checks nothing isn't a pass.
+#[test]
+fn a_wrong_argument_is_not_a_pass() {
+    let d = repo();
+    let wrong = [
+        &["no-such-directory"][..],
+        &["src/lib.rs"],
+        &[""],
+        &[".", "src"],
+        &["--no-such-option"],
+        &["-h"],
+        &[".", "--threads"],
+        &[".", "--threads", "many"],
+        &[".", "--cache"],
+        &[".", "--cache", "--threads", "2"],
+        &[".", "--base"],
+        &[".", "--base", "--cache", "c"],
+        &[".", "--force-warn"],
+        &[".", "--force-warn", "clippy::no_such_lint"],
+        &["--document-private-items"],
+        &["--package", "a"],
+        &["no-such-directory", "--doc-links"],
+        &["--doc-links", "no-such-directory"],
+        &["--doc-links", "--package"],
+        &["--doc-links", "--package", "--document-private-items"],
+    ];
+    for args in wrong {
+        let out = nagz_in(&d, args);
+        assert_eq!((out.status.code(), out.stdout.len()), (Some(2), 0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+}
+
 /// Without the `types` feature there is no answer to give, and that isn't a pass.
 #[cfg(not(feature = "types"))]
 #[test]

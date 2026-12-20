@@ -18,10 +18,12 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 ## Use
 
 ```bash
-nagz <root> [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
-nagz <root> --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
-nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
+nagz [root] [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
+nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
+nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
 ```
+
+`root` is a directory, the current one when left out; anything else is a bad argument.
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
 unknown revision). `--doc-links` has two more, below.
@@ -58,13 +60,13 @@ git listing the two trees and the untracked files, and reading the package for i
 ```bash
 cargo install --locked --git https://github.com/tinkworks/nagz --features types   # not in the released binaries
 rustup component add rust-src                                                     # for the workspace's toolchain
-nagz <root> --doc-links                                # what `cargo doc --workspace --no-deps` reports of intra-doc links
-nagz <root> --doc-links --document-private-items       # with that flag of `cargo doc`
-nagz <root> --doc-links --package <name>               # one package's docs; may be repeated
+nagz [root] --doc-links                                # what `cargo doc --workspace --no-deps` reports of intra-doc links
+nagz [root] --doc-links --document-private-items       # with that flag of `cargo doc`
+nagz [root] --doc-links --package <name>               # one package's docs; may be repeated
 ```
 
 `rustdoc::broken_intra_doc_links` and `rustdoc::private_intra_doc_links`, with rustdoc's messages, places and levels
-(`[lints.rustdoc]`, `RUSTDOCFLAGS`, attributes). It resolves names with rust-analyzer's `ra_ap_hir`, which is most of a
+(`[lints.rustdoc]`, `RUSTDOCFLAGS`, cargo's configuration files, attributes). It resolves names with rust-analyzer's `ra_ap_hir`, which is most of a
 rust-analyzer, so it is behind the `types` feature, off by default: the default build has none of its dependencies. It
 loads the whole workspace and runs its build scripts and proc macros (by `cargo check`), so it isn't a sub-second
 check; what it saves over `cargo doc` is the documentation of every crate.
@@ -73,17 +75,28 @@ Exit codes: 0, 1 and 2 as above (2 too for a build without the feature), and
 
 - 4: the workspace can't be loaded: cargo refuses it, a build script or proc macro doesn't build or run, or the standard
   library's source is missing. Nothing was checked.
-- 5: it was loaded, but a module, crate, import or macro in a checked crate doesn't resolve or expand, because it is wrong
-  or because rust-analyzer can't. The findings are printed and each gap is on stderr; links to what is missing may be
-  reported wrongly, and links in it not at all.
+- 5: it was loaded, but not all of it was checked. The findings are printed and each gap is on stderr; links to what is
+  missing may be reported wrongly, and links in it not at all. A gap is, in a checked crate:
+  - a module, crate, import or macro that doesn't resolve or expand, because it is wrong or because rust-analyzer can't;
+  - a file that is missing or isn't UTF-8, or a syntax error;
+  - docs whose text nagz doesn't know: an `include_str!` of a file it can't read, `env!` of a variable that isn't set,
+    `file!`, `line!`;
+  - a link to a method of a raw pointer, which rustdoc refuses by its own rule;
+  - an example, test or benchmark with `doc = true`, which `cargo doc` documents and nagz doesn't.
 
-`tests/doclinks.rs` compares it with rustdoc in both passes on a workspace with every shape of link. What it doesn't do:
+`tests/doclinks.rs` compares it with rustdoc in both passes on the shapes of links and docs in `tests/doc-links-workspace`:
+the 294 findings of the public pass and the 311 with private items are the same (2026-12-20, rustdoc 1.100.1). A shape that
+isn't there can differ. What it doesn't do:
 
 - tell of an import or macro that rust-analyzer can't resolve in a dependency: a link to what it brings in is reported as
   broken;
 - check the code: a type error is `cargo check`'s to find;
-- read impls written inside function bodies, or links in `#[deprecated(note)]`;
-- take `--features`, `--target` or `--base`: it checks the default features on the host;
+- read the docs of items and impls written inside function bodies;
+- tell that a link names a `#[cfg(doc)]` item of another workspace crate, which rustdoc doesn't see there: it takes the link
+  for a good one;
+- give `stringify!` in a `#[doc = ..]` the exact spaces rustc does;
+- take `--features`, `--target` or `--base`, or follow `build.target` of cargo's configuration: it checks the default
+  features on the host;
 - follow the rules of each rustdoc version: they are 1.100.1's.
 
 Run on 2026-12-20, an Apple M3 Max with 16 cores and 128 GB, shared with other work (1-minute load 14 to 20), `CARGO_BUILD_JOBS=6`,
@@ -100,8 +113,9 @@ largest process's, not the sum:
 
 With no `target` at all the first nagz run took 29.6 s, `cargo check` of the dependencies included. On the seeded copy
 file, line, column, level and message agree on all 1,239 broken and 1,582 of 1,583 private links of the public pass, and
-on 1,658 and 1,582 of 1,583 with private items. The one missing is a second message at a place nagz reports: rustdoc says
-it again for an item re-exported under another name.
+on 1,658 and 1,582 of 1,583 with private items. The one missing was a second message at a place nagz reports: rustdoc says
+it again for an item re-exported under another name. nagz does too since, by the fixture; simee wasn't run again, and the
+times are from before that change.
 
 ## The parity scoreboard
 

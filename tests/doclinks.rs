@@ -102,7 +102,13 @@ fn stderr(out: &Output) -> String {
 fn findings_are_rustdocs() {
     let dir = Dir::new("parity");
     copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/doc-links-workspace"), &dir.0);
-    for (args, at_least) in [(&[][..], 120), (&["--document-private-items"][..], 135)] {
+    // Written here, where no editor or checkout changes them back: a byte order mark, and Windows line ends.
+    let read = |rel: &str| std::fs::read_to_string(dir.0.join(rel)).expect("a file");
+    let (root, written, outside) = (read("links/src/lib.rs"), read("links/src/written.rs"), read("OUTSIDE.md"));
+    dir.write("links/src/lib.rs", &format!("\u{feff}{root}"));
+    dir.write("links/src/written.rs", &written.replace('\n', "\r\n"));
+    dir.write("OUTSIDE.md", &format!("\u{feff}{}", outside.replace('\n', "\r\n")));
+    for (args, at_least) in [(&[][..], 294), (&["--document-private-items"][..], 311)] {
         let out = dir.nagz(args);
         let (ours, theirs) = (nagz(&out), rustdoc(&dir, args));
         let only = |a: &Findings, b: &Findings| a.difference(b).cloned().collect::<Vec<_>>().join("\n  ");
@@ -179,6 +185,79 @@ fn what_is_not_expanded_is_not_a_pass() {
     assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
     assert_eq!(nagz(&out).len(), 1);
     assert!(stderr(&out).contains("not resolved: src/lib.rs: macro not expanded: picky::items"), "{}", stderr(&out));
+}
+
+/// Docs, files and targets that aren't read are each named, and not a pass, though what is read has no wrong link.
+#[test]
+fn what_is_not_read_is_not_a_pass() {
+    let lib = r#"//! Docs.
+#![doc = include_str!("GONE.md")]
+#![doc = include_str!("latin1.md")]
+
+mod latin1;
+mod typo;
+
+#[doc = concat!("In a macro: ", include_str!("../../outside.md"))]
+pub struct Outside;
+#[doc = env!("NAGZ_TEST_NOT_SET")]
+pub struct Environment;
+#[doc = concat!("At ", line!())]
+pub struct Line;
+#[cfg_attr(all(), doc = "Fine.", doc = missing!())]
+pub struct Macro;
+#[doc = include_str!("GONE_TOO.md")]
+struct Private;
+#[doc = concat!("At ", line!(), ", where nobody looks")]
+struct Unseen;
+/// [`pointer::add`]
+pub struct Pointer;
+"#;
+    let dir = Dir::library("unread", "\n[[example]]\nname = \"shown\"\ndoc = true\n", lib);
+    dir.write("src/typo.rs", "/// Docs.\npub struct Before;\n\npub fn a( { }\n").write("examples/shown.rs", "//! [`Gone`]\nfn main() {}\n");
+    for file in ["src/latin1.rs", "src/latin1.md"] {
+        std::fs::write(dir.0.join(file), b"//! [`Gone`] \xe9\n").expect("a file");
+    }
+    let out = dir.nagz(&[]);
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(5), 0), "{}", stderr(&out));
+    for gap in [
+        "src/lib.rs: docs not read: doc = include_str!(\"GONE.md\"): ",
+        "src/lib.rs: docs not read: doc = include_str!(\"latin1.md\"): ",
+        "src/lib.rs: docs not read: doc = concat!(\"In a macro: \", include_str!(\"../../outside.md\")): ",
+        "src/lib.rs: docs not read: doc = env!(\"NAGZ_TEST_NOT_SET\"): ",
+        "src/lib.rs: docs not read: doc = concat!(\"At \", line!()): ",
+        "src/lib.rs: docs not read: doc = missing!(): unresolved macro",
+        "src/lib.rs: docs not read: doc = include_str!(\"GONE_TOO.md\"): ",
+        "src/lib.rs: [pointer::add]: ",
+        "src/latin1.rs: not read: it isn't UTF-8",
+        "src/typo.rs:4: syntax error: ",
+        "examples/shown.rs: not read: example with `doc = true`",
+    ] {
+        assert!(stderr(&out).contains(gap), "{gap}: {}", stderr(&out));
+    }
+    assert!(!stderr(&out).contains("where nobody looks"), "{}", stderr(&out));
+}
+
+/// Flags from every place cargo has for them, and the `cfg`s of `rustflags`, which rustdoc doesn't get.
+#[test]
+fn flags_are_cargos() {
+    let dir = Dir::library(
+        "flags",
+        "\n[lints.rust]\nunexpected_cfgs = \"allow\"\n",
+        "//! [`Special`], [`Documented`], [`Both`], [`Gone`].\n\n/// For rustc.\n#[cfg(special)]\npub struct Special;\n\n\
+         /// For rustdoc.\n#[cfg(documented)]\npub struct Documented;\n\n/// For both.\n#[cfg(both)]\npub struct Both;\n",
+    );
+    dir.write(
+        ".cargo/config.toml",
+        "include = [\"more.toml\"]\n\n[build]\nrustflags = [\"--cfg\", \"special\", \"--cfg=both\"]\n\
+         rustdocflags = [\"--cfg\", \"special\"]\n\n\
+         [target.'cfg(all())']\nrustdocflags = [\"-D\", \"warnings\", \"--cfg=both\"]\n\n\
+         [target.'cfg(not(all()))']\nrustdocflags = [\"-A\", \"warnings\"]\n",
+    );
+    dir.write(".cargo/more.toml", "[target.'cfg(all())']\nrustdocflags = [\"--cfg\", \"documented\"]\n");
+    let out = dir.nagz(&[]);
+    assert_eq!(nagz(&out), rustdoc(&dir, &[]), "{}", stderr(&out));
+    // `Special` and `Gone`.
+    assert_eq!((nagz(&out).len(), out.status.code()), (2, Some(1)), "{}", stderr(&out));
 }
 
 #[test]
