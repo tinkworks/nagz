@@ -7,6 +7,11 @@ leak-timeout = { period = "500ms", result = "fail" }
 filter = 'test(=a_change_adds_exactly_what_the_full_runs_differ_by)'
 slow-timeout = { period = "30s", terminate-after = 3 }
 
+# Real `cargo doc` and `cargo check` on a small workspace, several times, in a debug build.
+[[profile.default.overrides]]
+filter = "binary(doclinks)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [profile.ci]
 fail-fast = false
 # No retries: a retry hides a real bug.

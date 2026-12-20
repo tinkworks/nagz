@@ -1,0 +1,70 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::needless_borrowed_reference)]
+
+struct S {
+    a: u8,
+    b: u8,
+}
+
+struct T(u8, u8);
+
+struct R<'a> {
+    a: &'a u8,
+    b: &'a u8,
+}
+
+fn references(x: &u8, v: &[u8], t: &(u8, u8), s: &S, u: &T) {
+    let &ref a = x; //~ clippy::needless_borrowed_reference
+    let (&ref b, c) = (x, 1); //~ clippy::needless_borrowed_reference
+    let &(ref d, ref e) = t; //~ clippy::needless_borrowed_reference
+    let &(ref f, _) = t; //~ clippy::needless_borrowed_reference
+    let &[ref g, ref h] = v else { return }; //~ clippy::needless_borrowed_reference
+    let &[ref i, _, ..] = v else { return }; //~ clippy::needless_borrowed_reference
+    let &S { a: ref j, b: ref k } = s; //~ clippy::needless_borrowed_reference
+    let &S { ref a, ref b } = s; //~ clippy::needless_borrowed_reference
+    let &S { ref a, .. } = s; //~ clippy::needless_borrowed_reference
+    let &T(ref l, ref m) = u; //~ clippy::needless_borrowed_reference
+    let &(ref n) = x; //~ clippy::needless_borrowed_reference
+    let &(ref o, ref p) = t; //~ clippy::needless_borrowed_reference
+    match x {
+        &ref q => {} //~ clippy::needless_borrowed_reference
+    }
+    if let Some(&ref r) = Some(x) {} //~ clippy::needless_borrowed_reference
+    for &(ref s, ref t) in [(1, 2)].iter() {} //~ clippy::needless_borrowed_reference
+}
+
+fn not_this(x: &u8, xm: &mut u8, v: &[u8], t: &(u8, u8), r: R<'_>, u: &mut (u8, u8)) {
+    // Not `ref`, `ref mut`, or a binding with a sub-pattern.
+    let &a = x;
+    let &mut (ref mut b, ref mut c) = u;
+    let &mut ref mut f = xm;
+    let &ref h @ _ = x;
+    let &(ref i, j) = t;
+    if let &(ref g, 1) = t {}
+    // `rest @ ..` binds the rest by value.
+    let &[ref k, ref rest @ ..] = v else { return };
+    // Nothing is `ref`.
+    let &(_, _) = t;
+    let &(..) = t;
+    // In an or-pattern every alternative has the one binding mode.
+    match x {
+        &ref y | &ref y => {}
+    }
+    match t {
+        &(ref y, _) | &(_, ref y) => {}
+    }
+    match Some(x) {
+        Some(&ref y) | Some(&ref y) => {}
+        None => {}
+    }
+    // The field of a struct pattern doesn't carry the parent on: the or-pattern above it isn't looked for.
+    match r {
+        R { a: &ref y, b: _ } | R { a: _, b: &ref y } => {} //~ clippy::needless_borrowed_reference
+    }
+}
+
+#[allow(clippy::needless_borrowed_reference)]
+fn allowed(x: &u8) {
+    let &ref a = x;
+}

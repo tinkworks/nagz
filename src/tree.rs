@@ -43,6 +43,8 @@ struct Packages<'f> {
     files: &'f dyn Files,
     root: PathBuf,
     workspace: Config,
+    /// The root's `Cargo.toml`, for the edition and the Rust version that a package takes from it.
+    workspace_manifest: toml::Table,
     excluded: Vec<PathBuf>,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
@@ -57,10 +59,12 @@ impl<'f> Packages<'f> {
         let root = files.root();
         let mut workspace = base.clone();
         let mut excluded = Vec::new();
+        let mut workspace_manifest = toml::Table::new();
         if let Some(text) = files.text(&root.join("Cargo.toml")) {
             // A manifest that doesn't parse leaves the defaults; cargo would refuse it first.
             let _ = workspace.apply_manifest(&text, true);
             let doc = text.parse::<toml::Table>().unwrap_or_default();
+            workspace_manifest.clone_from(&doc);
             let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
             excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
         }
@@ -68,6 +72,7 @@ impl<'f> Packages<'f> {
             files,
             root: root.to_path_buf(),
             workspace,
+            workspace_manifest,
             excluded,
             configs: Vec::new(),
             by_dir: HashMap::new(),
@@ -132,6 +137,7 @@ impl<'f> Packages<'f> {
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
+            config.flow.apply_package(&doc, Some(&self.workspace_manifest));
             if package {
                 config.apply_package(&doc, &self.workspace);
             }
@@ -351,8 +357,28 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         report.findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
         report.findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
-    crate::cargo_lints::add(source, &mut report.findings, package_levels.iter().map(|(_, config)| *config));
+    crate::cargo_lints::add(source, &mut report.findings, || crate_levels(source, &package_levels));
     report
+}
+
+/// The levels of each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
+/// root, which are those of an example's or a test's too.
+fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<Config> {
+    packages
+        .iter()
+        .flat_map(|(dir, config)| {
+            let roots: Vec<Config> = targets(dir, source)
+                .iter()
+                .filter_map(|t| source.text(&t.root))
+                .map(|text| {
+                    let mut own = config.without_crate_root();
+                    own.allow_from_crate_root(&text);
+                    own
+                })
+                .collect();
+            if roots.is_empty() { vec![(*config).clone()] } else { roots }
+        })
+        .collect()
 }
 
 /// The crates that have a file in one of `views`, by their package's configuration among `configs`.

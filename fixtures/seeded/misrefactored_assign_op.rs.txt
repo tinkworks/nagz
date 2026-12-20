@@ -1,0 +1,63 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::misrefactored_assign_op)]
+
+struct S {
+    a: u8,
+    b: u8,
+}
+
+fn f() -> u8 {
+    1
+}
+
+fn misrefactored(mut a: u8, mut b: u8, mut s: S, mut v: Vec<u8>, mut x: f64, mut flag: bool) {
+    a += a + 1; //~ clippy::misrefactored_assign_op
+    a -= a - 1; //~ clippy::misrefactored_assign_op
+    a *= a * b; //~ clippy::misrefactored_assign_op
+    a /= a / b; //~ clippy::misrefactored_assign_op
+    a %= a % b; //~ clippy::misrefactored_assign_op
+    a &= a & b; //~ clippy::misrefactored_assign_op
+    a |= a | b; //~ clippy::misrefactored_assign_op
+    a ^= a ^ b; //~ clippy::misrefactored_assign_op
+    a <<= a << b; //~ clippy::misrefactored_assign_op
+    a >>= a >> b; //~ clippy::misrefactored_assign_op
+    s.a += s.a + b; //~ clippy::misrefactored_assign_op
+    v[0] += v[0] + b; //~ clippy::misrefactored_assign_op
+    a += (a + b); //~ clippy::misrefactored_assign_op
+    (a) += a + b; //~ clippy::misrefactored_assign_op
+    x += x + 1.0; //~ clippy::misrefactored_assign_op
+    // The other way round, for the operators that give the same either way.
+    a += b + a; //~ clippy::misrefactored_assign_op
+    a *= b * a; //~ clippy::misrefactored_assign_op
+    a &= b & a; //~ clippy::misrefactored_assign_op
+    a |= b | a; //~ clippy::misrefactored_assign_op
+    a ^= b ^ a; //~ clippy::misrefactored_assign_op
+    s.a += s.b + s.a; //~ clippy::misrefactored_assign_op
+}
+
+fn fine(mut a: u8, mut b: u8, mut s: S, mut v: Vec<u8>) {
+    // Not the operator of the assignment, or not the same place, or another way round.
+    a += a - 1;
+    a += b + 1;
+    a -= b - a;
+    a /= b / a;
+    a %= b % a;
+    a <<= b << a;
+    a >>= b >> a;
+    s.a += s.b + s.a - 1;
+    a += b;
+    a = a + 1;
+    a = a + b;
+    // A call is not the same place twice.
+    v[0] += v[f() as usize] + 1;
+    a += f() + 1;
+    // A pair of operations.
+    a += a + b + 1;
+    a += (a + b) + 1;
+}
+
+#[allow(clippy::misrefactored_assign_op)]
+fn allowed(mut a: u8) {
+    a += a + 1;
+}

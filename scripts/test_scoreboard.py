@@ -9,6 +9,28 @@ sb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sb)
 
 
+class ForeignSettings(unittest.TestCase):
+    def test_a_checkout_inside_this_repository_is_refused(self):
+        for folder in (sb.REPO, sb.REPO / "target/scoreboard/checkouts"):
+            self.assertIn("inside", sb.foreign_settings(str(folder)))
+
+    def test_a_clippy_toml_above_the_checkouts_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = pathlib.Path(d).resolve() / "a/b"
+            self.assertIsNone(sb.foreign_settings(str(folder)))
+            for name in ("clippy.toml", ".clippy.toml"):
+                file = folder.parents[1] / name
+                file.write_text("")
+                self.assertIn(str(file), sb.foreign_settings(str(folder)))
+                file.unlink()
+
+    def test_corpus_stops_before_any_run(self):
+        args = argparse.Namespace(all=False, names=["simee"], checkouts=str(sb.REPO / "target/x"))
+        with mock.patch.object(sb, "compare") as compare, self.assertRaises(SystemExit):
+            sb.corpus(args)
+        compare.assert_not_called()
+
+
 class TargetDirectory(unittest.TestCase):
     def test_follows_cargo_target_dir(self):
         # The directory needn't exist: cargo metadata only reports it.

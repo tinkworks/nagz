@@ -1,4 +1,6 @@
 [graph]
+# The `types` feature's dependencies too.
+all-features = true
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"]
 
 [advisories]
@@ -8,6 +10,12 @@ yanked = "deny"
 # The tool's own license is FSL-1.1-ALv2; it is published, so cargo-deny checks it too.
 allow = ["Apache-2.0", "FSL-1.1-ALv2", "ISC", "MIT", "Unicode-3.0"]
 unused-allowed-license = "allow"
+# Only in a build with the `types` feature, which no release has: permissive, and allowed for these crates alone.
+exceptions = [
+    { crate = "foldhash", allow = ["Zlib"] },
+    { crate = "notify", allow = ["CC0-1.0"] },
+    { crate = "rustc_apfloat", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
 
 [bans]
 # One version of every crate. Skip one only for a duplicate we can't control, with a reason.
@@ -18,6 +26,14 @@ allow-wildcard-paths = true
 skip = [
     { crate = "rustc-hash@1", reason = "rowan 0.18 (ra_ap_syntax) pins 1; ra_ap_syntax itself uses 2" },
     { crate = "winnow@0.7", reason = "ra_ap_parser (ra_ap_syntax) pins 0.7; toml uses 1" },
+    { crate = "hashbrown@0.14", reason = "rowan 0.18 (ra_ap_syntax) pins it, and dashmap 6 with the `types` feature" },
+    # The `types` feature, rust-analyzer's own dependencies (ra_ap_* 0.0.372):
+    { crate = "foldhash@0.1", reason = "hashbrown 0.15" },
+    { crate = "hashbrown@0.15", reason = "petgraph 0.8 (ra_ap_hir_ty)" },
+    { crate = "lock_api@0.4", reason = "dashmap 6 (ra_ap_base_db)" },
+    { crate = "parking_lot_core@0.9", reason = "dashmap 6 (ra_ap_base_db)" },
+    { crate = "syn@2", reason = "rustc's macros (ra-ap-rustc_type_ir_macros), at build time" },
+    { crate = "synstructure@0.13", reason = "rustc's macros (ra-ap-rustc_type_ir_macros), at build time" },
 ]
 
 [sources]

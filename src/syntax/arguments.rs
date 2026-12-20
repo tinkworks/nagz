@@ -356,7 +356,7 @@ pub(super) fn check(
     super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
-    let walk = may_find(tree);
+    let walk = may_find(tree) || super::flow::may_find(name.text(), tree, config);
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }

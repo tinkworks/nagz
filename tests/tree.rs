@@ -361,3 +361,15 @@ fn the_rust_version_is_the_members_own_or_the_workspaces_only_when_it_says_so() 
         assert!(packed_found("", inherits_lints), "none, inherits {inherits_lints}");
     }
 }
+
+#[test]
+fn lint_groups_priority_is_a_finding_of_each_crate_with_the_attributes_of_its_own_root() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n[lints.clippy]\nbyte_char_slices = \"warn\"\nall = { level = \"allow\", priority = 0 }\n");
+    d.write("src/lib.rs", "");
+    // The group allows the lint in the only crate: nothing is said.
+    assert!(found(&d).is_empty(), "{:?}", found(&d));
+    // An example that raises `clippy::all` is a crate where it is said.
+    d.write("examples/ex/main.rs", "#![warn(clippy::all)]\nfn main() {}\n");
+    assert_eq!(found(&d), [("Cargo.toml".to_string(), Lint::LintGroupsPriority)]);
+}

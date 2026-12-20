@@ -61,10 +61,14 @@ fn findings_are_the_marks() {
 
 #[test]
 fn every_lint_is_in_the_fixture() {
-    // The lints that a file of fixtures/seeded marks have a fixture of their own: one a crate loads twice (`duplicate_mod`)
-    // takes more than one file, and a manifest's lint (`lint_groups_priority`) has no Rust to be in.
+    // The lints that a file of fixtures/seeded marks have a fixture of their own: a manifest's lint (`lint_groups_priority`) has
+    // no Rust to be in.
     let named: BTreeSet<_> = marks().into_iter().map(|(_, l)| l).chain(seeded_lints()).collect();
-    let all: BTreeSet<_> = Lint::ALL.iter().map(|l| l.name().to_string()).collect();
+    // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
+    // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
+    let own_crate = [Lint::BlockScrutinee];
+    let one_file = Lint::ALL.iter().filter(|l| !own_crate.contains(l));
+    let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
 }
 
