@@ -101,6 +101,12 @@ const KNOWN: &[Known] = &[
         note: "#42 (2): nagz parses every file as edition 2024, where `gen` is a keyword, and lints nothing in the function",
     },
     Known {
+        tag: "self:pub-method",
+        lints: &["clippy::unused_self"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: whether a `pub` method of a `pub` type is exported (a type of another file than its `mod`'s)",
+    },
+    Known {
         tag: "map-unwrap-or:unsettled",
         lints: &["clippy::map_unwrap_or"],
         way: Way::NagzSilent,
@@ -256,6 +262,14 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("src/lib.rs", "pub fn f(v: &[u8]) -> u8 {\n    v.iter().next().map(|x| x + 1).unwrap_or(0)\n}\n".into()),
             ],
         ),
+        (
+            "self:pub-method",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs", "mod a;\n".into()),
+                ("src/a.rs", "pub struct S;\nimpl S {\n    pub fn m(&self) -> u8 {\n        1\n    }\n}\n".into()),
+            ],
+        ),
         tie("same-priority:all", "all", "needless_return", "pub fn f() -> u8 {\n    return 1;\n}\n"),
         tie("same-priority:style", "style", "needless_return", "pub fn f() -> u8 {\n    return 1;\n}\n"),
         tie("same-priority:complexity", "complexity", "needless_bool", "pub fn f(x: bool) -> bool {\n    if x { true } else { false }\n}\n"),
@@ -350,6 +364,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("unwrap:gen-ident", &[("src/lib.rs", 2, "clippy::unwrap_used")], &[]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
+    ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
     ("same-priority:all", &[], &[("src/lib.rs", 2, "clippy::needless_return")]),
     ("same-priority:style", &[("src/lib.rs", 2, "clippy::needless_return")], &[]),
     ("same-priority:complexity", &[], &[("src/lib.rs", 2, "clippy::needless_bool")]),
