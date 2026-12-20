@@ -1,0 +1,103 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A doc comment can't have the
+// mark in it, so the line of the item says how far up with `^`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::doc_lazy_continuation)]
+
+/// - An item
+/// that goes on.
+pub fn list() {} //~^ clippy::doc_lazy_continuation
+
+/// 1. An item
+///    that goes on in line.
+/// And one that doesn't.
+pub fn numbered() {} //~^ clippy::doc_lazy_continuation
+
+/// * Star
+/// lazy
+pub fn star() {} //~^ clippy::doc_lazy_continuation
+
+/// - Outer
+///   - Inner
+///   lazy of the inner one
+/// lazy of the outer one
+pub fn nested() {} //~^ clippy::doc_lazy_continuation
+//~^^^ clippy::doc_lazy_continuation
+
+/// > A quote
+/// that goes on.
+pub fn quote() {} //~^ clippy::doc_lazy_continuation
+
+/// > A quote
+/// > that goes on.
+/// But this does not.
+pub fn quote_then_text() {} //~^ clippy::doc_lazy_continuation
+
+/// - An item in a list
+///
+///   with a paragraph
+/// and a lazy line.
+pub fn paragraph_then_lazy() {} //~^ clippy::doc_lazy_continuation
+
+/** - A block comment
+ * lazy
+ */
+pub fn block() {}
+//~^^^ clippy::doc_lazy_continuation
+
+pub struct Field {
+    /// - An item
+    /// lazy
+    pub a: u8, //~^ clippy::doc_lazy_continuation
+}
+
+mod inner {
+    //! - An item
+    //! lazy
+    //~^ clippy::doc_lazy_continuation
+}
+
+/// - An item
+///     over, which is another lint's.
+pub fn wrong_lint() {}
+
+/// - An item
+///   that goes on.
+///
+/// A paragraph.
+pub fn fine() {}
+
+/// - An item
+///
+/// A paragraph after a blank line.
+pub fn blank_line() {}
+
+/// A paragraph
+/// that goes on.
+pub fn no_list() {}
+
+/// - An item
+///   - Nested
+///     deeper
+pub fn indented() {}
+
+/// > A quote
+/// > that goes on.
+///
+/// A paragraph.
+pub fn quote_fine() {}
+
+/// ```text
+/// - not a list
+/// lazy
+/// ```
+pub fn in_code() {}
+
+/// - An item
+/// lazy but allowed.
+#[allow(clippy::doc_lazy_continuation)]
+pub fn allowed() {}
+
+/// - An item
+/// lazy but hidden.
+#[doc(hidden)]
+pub fn hidden() {}

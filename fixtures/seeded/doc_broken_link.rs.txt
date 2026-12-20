@@ -1,0 +1,68 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A doc comment can't have the
+// mark in it, so the line of the item says how far up with `^`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::doc_broken_link)]
+
+/// A [broken link](https://
+/// github.com/rust-lang/rust-clippy/) of an address.
+pub fn url() {} //~^^ clippy::doc_broken_link
+
+/// A [relative link](path/to
+/// /somewhere) in two lines.
+pub fn relative() {} //~^^ clippy::doc_broken_link
+
+/// A [link](
+/// with the address on the next line).
+pub fn after_the_paren() {} //~^^ clippy::doc_broken_link
+
+/// First line.
+/// A [link](a/b
+/// c/d) on the second.
+pub fn second() {} //~^^ clippy::doc_broken_link
+
+/** A [link](a/b
+ * c/d) in a block comment.
+ */
+pub fn block() {}
+//~^^^^ clippy::doc_broken_link
+
+pub struct Field {
+    /// A [link](a/b
+    /// c/d) of a field.
+    pub a: u8, //~^^ clippy::doc_broken_link
+}
+
+/// A [good link](https://github.com/rust-lang/rust-clippy/) in one line.
+pub fn good() {}
+
+/// A [link] (not an address) and a [link][other] with a name.
+///
+/// [link]: https://example.com
+/// [other]: https://example.com
+pub fn references() {}
+
+/// An address without the closing parenthesis: [link](a/b
+pub fn unclosed() {}
+
+/// A [link](a/b
+/// ) with the end of it alone.
+pub fn closing_alone() {}
+
+/// A [link](
+/// a/b) in the same way.
+pub fn opening_alone() {}
+
+/// Some [text]
+/// (in parentheses) after a break.
+pub fn text_then_parens() {}
+
+/// A [link](a/b
+/// c/d) that is allowed.
+#[allow(clippy::doc_broken_link)]
+pub fn allowed() {}
+
+/// ```
+/// [link](a/b
+/// c/d)
+/// ```
+pub fn in_code() {}

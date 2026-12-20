@@ -1,0 +1,70 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A doc comment can't have the
+// mark in it, so the line of the item says how far up with `^`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::doc_nested_refdefs)]
+
+/// - [link]: https://example.com
+pub fn in_a_list() {} //~^ clippy::doc_nested_refdefs
+
+/// * [link]: https://example.com
+///   and some text
+pub fn in_a_star_list() {} //~^^ clippy::doc_nested_refdefs
+
+/// 1. [link]: https://example.com
+pub fn in_a_numbered_list() {} //~^ clippy::doc_nested_refdefs
+
+/// > [link]: https://example.com
+pub fn in_a_quote() {} //~^ clippy::doc_nested_refdefs
+
+/// A paragraph.
+///
+/// > [link]: https://example.com
+/// > and a line.
+pub fn in_a_quote_later() {} //~^^ clippy::doc_nested_refdefs
+
+/// - An item
+///   - [link]: https://example.com
+pub fn nested_list() {} //~^ clippy::doc_nested_refdefs
+
+/// - [a] and [b]
+///
+/// - [`link`]: https://example.com
+pub fn second_item() {} //~^ clippy::doc_nested_refdefs
+
+/** - [link]: https://example.com
+ */
+pub fn block() {}
+//~^^^ clippy::doc_nested_refdefs
+
+pub struct Field {
+    /// - [link]: https://example.com
+    pub a: u8, //~^ clippy::doc_nested_refdefs
+}
+
+/// [link]: https://example.com
+pub fn at_the_top() {}
+
+/// A paragraph with a [link].
+///
+/// [link]: https://example.com
+pub fn at_the_end() {}
+
+/// - An item with a [link] in it.
+///
+/// [link]: https://example.com
+pub fn after_a_list() {}
+
+/// - An item with text [link]: not a definition.
+pub fn not_at_the_start() {}
+
+/// > A quote with text [link]: not a definition.
+pub fn text_in_a_quote() {}
+
+/// ```text
+/// - [link]: https://example.com
+/// ```
+pub fn in_code() {}
+
+/// - [link]: https://example.com but allowed.
+#[allow(clippy::doc_nested_refdefs)]
+pub fn allowed() {}
