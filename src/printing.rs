@@ -45,16 +45,6 @@ pub(crate) fn keeps_arguments(name: &str) -> bool {
     )
 }
 
-/// The macro's name that a message of [`of`] is for.
-pub(crate) fn name(message: &str) -> Option<&str> {
-    message.strip_prefix("use of `")?.strip_suffix("!`")
-}
-
-/// Is `name` one of the macros?
-pub(crate) fn is_name(name: &str) -> bool {
-    of(name).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use crate::{Config, Level, Lint, lint_source};
@@ -77,17 +67,17 @@ mod tests {
         // Another crate's macro of the name, and a rename of something else.
         assert_eq!(at(&both(), "use mine::println as say;\nfn f() { say!(); }"), []);
         assert_eq!(at(&both(), "use std::io as say;\nfn f() { say!(); }"), []);
+        // Where something else in the file has the name, it is not known which is called.
+        let text = "mod a { use std::println as p; }\nmod b { macro_rules! p { () => {}; } fn f() { p!(); } }";
+        assert_eq!(at(&both(), text), []);
+        let text = "use std::format as p;\n#[cfg(any())]\nuse std::println as p;\nfn f() { p!(); }";
+        assert_eq!(at(&both(), text), []);
     }
 
     #[test]
     fn each_macro_is_its_lint_s() {
         let text = "fn f() { print!(); println!(); eprint!(); eprintln!(); }";
         assert_eq!(at(&both(), text), [(Lint::PrintStdout, 10), (Lint::PrintStdout, 20), (Lint::PrintStderr, 32), (Lint::PrintStderr, 43)]);
-        assert_eq!(of_message("use of `println!`"), Some("println"));
-    }
-
-    fn of_message(message: &str) -> Option<&str> {
-        super::name(message)
     }
 
     #[test]

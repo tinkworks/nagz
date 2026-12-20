@@ -83,3 +83,23 @@ mod renamed {
         say!("x"); //~ clippy::print_stdout
     }
 }
+
+mod rename_in_one_module {
+    use std::println as clash;
+}
+mod macro_in_another {
+    macro_rules! clash {
+        ($($t:tt)*) => {};
+    }
+    fn f() {
+        clash!("x");
+    }
+}
+
+#[cfg(not(any()))]
+use std::format as flip;
+#[cfg(any())]
+use std::println as flip;
+fn flipped() {
+    flip!("x");
+}

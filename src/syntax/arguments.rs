@@ -82,7 +82,7 @@ pub(super) fn name_and_tree(call: &SyntaxNode) -> Option<(SyntaxToken, SyntaxNod
 }
 
 /// Is `call` of std's macro of that name, as far as its path and the file say?
-fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
+pub(super) fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
     let Some(path) = call.path() else { return false };
     match path.qualifier() {
         Some(q) => matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"),
@@ -178,6 +178,8 @@ struct Found {
     rules: HashSet<String>,
     /// The std macros that `use std::name as alias;` gives another name, by that name.
     aliases: HashMap<String, String>,
+    /// How many times the file gives each of `names`: a rename of std's macro is an alias only where it is the one.
+    bound: HashMap<String, usize>,
     /// The words in the `macro_rules!` of each outermost function, which can name a variable, by where it starts.
     local: HashMap<TextSize, HashSet<String>>,
 }
@@ -205,7 +207,9 @@ impl<'a> OwnMacros<'a> {
     pub(crate) fn alias(&self, call: &ast::MacroCall) -> Option<&str> {
         let path = call.path().filter(|p| p.qualifier().is_none())?;
         let name = path.segment()?.name_ref()?;
-        self.found().aliases.get(bare(name.text())).map(String::as_str)
+        let found = self.found();
+        let name = bare(name.text());
+        found.aliases.get(name).filter(|_| found.bound.get(name) == Some(&1)).map(String::as_str)
     }
 
     /// Is one of `names` a word in a `macro_rules!` of the function around `node`?
@@ -244,7 +248,9 @@ impl Found {
                     }
                     SyntaxKind::MACRO_DEF => {
                         let name = ast::MacroDef::cast(node).and_then(|m| m.name());
-                        out.names.extend(name.map(|n| bare(n.text()).to_string()));
+                        if let Some(n) = name {
+                            out.bind(bare(n.text()));
+                        }
                     }
                     SyntaxKind::USE => {
                         if let Some(tree) = ast::Use::cast(node).and_then(|u| u.use_tree()) {
@@ -256,7 +262,7 @@ impl Found {
                 NodeOrToken::Token(token) if token.kind().is_trivia() => {}
                 NodeOrToken::Token(token) => {
                     if before[1] {
-                        out.names.insert(bare(token.text()).to_string());
+                        out.bind(bare(token.text()));
                         out.rules.insert(bare(token.text()).to_string());
                     }
                     before = [token.text() == "macro_rules", before[0] && token.kind() == SyntaxKind::BANG];
@@ -264,6 +270,12 @@ impl Found {
             }
         }
         out
+    }
+
+    /// The file gives `name` to a macro.
+    fn bind(&mut self, name: &str) {
+        self.names.insert(name.to_string());
+        *self.bound.entry(name.to_string()).or_default() += 1;
     }
 
     /// The names that `tree` brings in from other crates than std, or under a new name. `root` is where its path starts,
@@ -280,10 +292,14 @@ impl Found {
             if let (Some(alias), Some(own), Some("std" | "core")) = (alias.clone(), own, root) {
                 self.aliases.insert(alias, own);
             }
-            self.names.extend(alias);
+            if let Some(a) = &alias {
+                self.bind(a);
+            }
         } else if root.is_none_or(|r| !LIKE_STD.contains(&r)) {
             let name = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
-            self.names.extend(name.map(|n| bare(n.text()).to_string()));
+            if let Some(n) = name {
+                self.bind(bare(n.text()));
+            }
         }
     }
 }
@@ -367,8 +383,11 @@ pub(super) fn check(
     sink: &mut Inner<'_>,
 ) {
     let depth = outside.map_or(0, |p| p.depth + 1);
+    super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
     let Some(takes) = takes(bare(name.text())) else { return };
-    if depth >= DEEPEST || !may_find(tree) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
+    let printing = super::idioms::print::format_index(bare(name.text())).is_some();
+    let walk = may_find(tree);
+    if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
     let Some((root, shift)) = parse(tree, takes) else { return };
@@ -376,6 +395,17 @@ pub(super) fn check(
     let place = Place { call, outside, format, depth };
     let opens = tree.text_range().start();
     let in_file = |at: TextSize| Some(opens + at.checked_sub(shift)?);
+    if printing && let Some(wrapper) = root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast) {
+        let name = bare(name.text());
+        super::idioms::print::check(call, name, &wrapper, &place, &in_file, &mut |lint, start, message| {
+            // The attributes around the call, inside these arguments, are those of the print lints.
+            let above = if matches!(lint, Lint::PrintStdout | Lint::PrintStderr) { attrs(call) } else { Vec::new() };
+            sink(lint, start, message, above);
+        });
+    }
+    if !walk {
+        return;
+    }
     for node in root.descendants() {
         super::check(&node, config, Some(&place), &mut |lint, at, start, message| {
             if let Some(start) = in_file(start) {
@@ -475,7 +505,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
             K::INT_NUMBER | K::FLOAT_NUMBER => {
                 one |= text.trim_start_matches(['0', 'x', '_', 'b', 'o']).starts_with('1');
                 wide |= super::bit_masks::is_odd(text);
-                super::literals::is_odd(text)
+                super::literals::is_odd(text) || super::idioms::may_matter(&token)
             }
             K::STRING | K::BYTE_STRING | K::C_STRING => {
                 super::raw_strings::is_raw(text)
@@ -483,15 +513,15 @@ fn may_find(tree: &SyntaxNode) -> bool {
                     || text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2))
             }
             // `'a'..'z'`, and `('a')..('z')`.
-            K::CHAR => rest || super::unicode::is_odd(text),
-            K::BYTE => rest,
+            K::CHAR => rest || super::unicode::is_odd(text) || super::idioms::may_matter(&token),
+            K::BYTE => rest || super::idioms::may_matter(&token),
             K::L_PAREN if solid == K::L_PAREN => token.parent().is_some_and(|t| closes(&t) == Some(K::R_PAREN)),
             // An `else` that is empty or ends its line, and an `if` or a block on the line where another ended.
             K::L_CURLY if solid == K::ELSE_KW => next_solid(&token) == Some(K::R_CURLY),
             K::L_CURLY | K::IF_KW if solid == K::R_CURLY => !new_line,
             K::WHITESPACE if last == K::ELSE_KW => text.contains('\n'),
             K::AT | K::CONST_KW | K::FN_KW | K::POUND | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
-            K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()),
+            K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()) || super::idioms::may_matter(&token),
             // `&&` at the start of a line, and a closure's `->`.
             K::AMP | K::AMP2 if infix && new_line => true,
             K::R_ANGLE if last == K::MINUS => true,
@@ -512,7 +542,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 }
                 shift |= matches!(kind, K::SHL | K::SHR | K::CARET) || (matches!(kind, K::L_ANGLE | K::R_ANGLE) && last == kind);
                 arithmetic |= infix && matches!(kind, K::PLUS | K::SLASH | K::PERCENT | K::MINUS | K::STAR);
-                false
+                super::idioms::may_matter(&token)
             }
         };
         if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {

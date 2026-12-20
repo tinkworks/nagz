@@ -71,6 +71,15 @@ pub struct Config {
     pub allow_unwrap_in_tests: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
+    /// `allow-print-in-tests` in clippy.toml: the print lints (`print_stdout`, `print_stderr`, `print_literal`, `print_with_newline`
+    /// and `println_empty_string`) are silent in test code.
+    pub allow_print_in_tests: bool,
+    /// The crate root has `#![no_std]`.
+    pub no_std: bool,
+    /// The package's edition: 2015 when its `Cargo.toml` has none, and 2024 for a file without one.
+    pub edition: u16,
+    /// The edition of a root manifest's `[workspace.package]`, which a member takes with `.workspace = true`.
+    workspace_package: Option<u16>,
     /// `unreadable-literal-lint-fractions` in clippy.toml: a long fraction without groups is `unreadable_literal`'s, and
     /// not compared with the groups before the point.
     pub lint_fractions: bool,
@@ -80,8 +89,6 @@ pub struct Config {
     pub macro_braces: Vec<(String, char)>,
     /// `msrv` in clippy.toml is before Rust 1.17, the first that elides the `'static` of a constant.
     pub elides_no_static: bool,
-    /// `allow-print-in-tests` in clippy.toml: `print_stdout` and `print_stderr` are silent in test code.
-    pub allow_print_in_tests: bool,
     /// `allow-one-hash-in-raw-strings` in clippy.toml: `r#""#` is no more hashes than `needless_raw_string_hashes` needs.
     pub allow_one_hash_in_raw_strings: bool,
     /// `msrv` in clippy.toml, which wins over `rust-version` in Cargo.toml.
@@ -112,11 +119,14 @@ impl Default for Config {
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
             allow_dbg_in_tests: false,
+            allow_print_in_tests: false,
+            no_std: false,
+            edition: 2024,
+            workspace_package: None,
             lint_fractions: true,
             check_private_items: false,
             macro_braces: Vec::new(),
             elides_no_static: false,
-            allow_print_in_tests: false,
             allow_one_hash_in_raw_strings: false,
             msrv_clippy_toml: None,
             msrv_cargo: None,
@@ -147,6 +157,11 @@ pub(crate) fn is_before(version: &str, minor: u32) -> bool {
     parts.next() == Some(Ok(1)) && parts.next().is_some_and(|m| m.is_ok_and(|m| m < minor))
 }
 
+/// The edition that `Cargo.toml`'s `edition` is, as a year.
+fn year_of(edition: &toml::Value) -> Option<u16> {
+    edition.as_str()?.parse().ok()
+}
+
 /// Whether `name` names `lint`: by itself (false) or by one of its groups (true).
 fn names(lint: Lint, name: &str) -> Option<bool> {
     if name == lint.name() { Some(false) } else { lint.groups().contains(&name).then_some(true) }
@@ -165,22 +180,11 @@ impl Config {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
     }
 
-    /// Whether `name` is `warnings`, a ported lint, or a group of clippy's: what `-W` and the like can take.
+    /// Whether `name` is `warnings`, a ported lint, or a group that a ported lint is in: what `-W` and the like can take.
+    /// A group of clippy's with no ported lint in it is refused as a lint is: it would check nothing more.
     #[must_use]
     pub fn knows(name: &str) -> bool {
-        const GROUPS: [&str; 10] = [
-            "clippy::all",
-            "clippy::cargo",
-            "clippy::complexity",
-            "clippy::correctness",
-            "clippy::nursery",
-            "clippy::pedantic",
-            "clippy::perf",
-            "clippy::restriction",
-            "clippy::style",
-            "clippy::suspicious",
-        ];
-        name == WARNINGS || GROUPS.contains(&name) || Lint::ALL.iter().any(|&l| names(l, name).is_some())
+        name == WARNINGS || Lint::ALL.iter().any(|&l| names(l, name).is_some())
     }
 
     /// Set the level of the lint or group `name` as `-W name`, `-A`, `-D` or `-F` does on the command line, after the
@@ -227,6 +231,7 @@ impl Config {
     /// applying to every file of the crate: a file doesn't see the root's attributes by itself.
     pub fn allow_from_crate_root(&mut self, root_source: &str) {
         self.crate_levels.extend(crate::source::crate_levels(root_source));
+        self.no_std |= crate::source::is_no_std(root_source);
     }
 
     /// This without the levels [`Config::allow_from_crate_root`] added: what a walk from a crate's root, which reads
@@ -305,6 +310,9 @@ impl Config {
         if let Some(b) = flag("allow-dbg-in-tests")? {
             self.allow_dbg_in_tests = b;
         }
+        if let Some(b) = flag("allow-print-in-tests")? {
+            self.allow_print_in_tests = b;
+        }
         if let Some(b) = flag("unreadable-literal-lint-fractions")? {
             self.lint_fractions = b;
         }
@@ -317,9 +325,6 @@ impl Config {
                 self.macro_braces.push((name.to_string(), brace));
             }
         }
-        if let Some(b) = flag("allow-print-in-tests")? {
-            self.allow_print_in_tests = b;
-        }
         if let Some(b) = flag("allow-one-hash-in-raw-strings")? {
             self.allow_one_hash_in_raw_strings = b;
         }
@@ -328,6 +333,17 @@ impl Config {
             self.msrv_clippy_toml = parse_version(version);
         }
         Ok(())
+    }
+
+    /// Take the edition and `rust-version` of the package that the manifest `doc` describes: its own, or those of the
+    /// root's `[workspace.package]` (`workspace`, which has been through [`Config::apply_manifest`]) when it says
+    /// `.workspace = true`. A package with no edition is in 2015.
+    pub(crate) fn apply_package(&mut self, doc: &toml::Table, workspace: &Config) {
+        let package = doc.get("package").and_then(toml::Value::as_table);
+        let key = |name: &str| package.and_then(|p| p.get(name));
+        let inherited = |value: Option<&toml::Value>| value.and_then(|v| v.get("workspace")).and_then(toml::Value::as_bool) == Some(true);
+        self.edition =
+            if inherited(key("edition")) { workspace.workspace_package } else { key("edition").and_then(year_of) }.unwrap_or(2015);
     }
 
     /// Apply the lint tables of one manifest on top of `self`: `[workspace.lints.*]` when
@@ -339,6 +355,9 @@ impl Config {
     pub fn apply_manifest(&mut self, text: &str, workspace: bool) -> Result<(), String> {
         let doc: toml::Table = text.parse().map_err(|e| format!("manifest: {e}"))?;
         let root = if workspace { doc.get("workspace").and_then(toml::Value::as_table) } else { Some(&doc) };
+        if let Some(package) = root.filter(|_| workspace).and_then(|w| w.get("package")).and_then(toml::Value::as_table) {
+            self.workspace_package = package.get("edition").and_then(year_of);
+        }
         let Some(lints) = root.and_then(|r| r.get("lints")).and_then(toml::Value::as_table) else {
             return Ok(());
         };

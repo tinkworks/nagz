@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 63 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 80 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -33,7 +33,7 @@ in every way that its crates have it: stderr names it.
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 48 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 80 lints,
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -106,6 +106,41 @@ simee at the pin (`scoreboard/simee.pin`, 1,632 linted files) with one function 
 
 Each `--base` run printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
 git listing the two trees and the untracked files, and reading the package for its module tree.
+
+## Property tests
+
+`tests/props` runs [tear](https://github.com/anomalyco/tear) (`tear-pbt`, a dev-dependency pinned by commit: it isn't on
+crates.io) over generated crates. A crate is one package or two in a workspace, with a library and up to three more
+targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
+groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
+glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
+nearly triggers 13 of the 80 ported lints (`byte_char_slices`, `dbg_macro`, `duplicate_mod`, `missing_safety_doc`, `needless_bool`,
+`needless_range_loop`, `needless_return`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
+and `unwrap_used`); the other 67 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+and a `PBT_REPLAY=tpbt2_...` line.
+
+- **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
+  in one, so that clippy's start-up is paid once) and must give the same findings by lint, file and line. A crate that doesn't
+  compile fails as a generator error. A difference passes only where an entry of `KNOWN` (the gaps of `Lint::gap` and the
+  differences filed in #42) tags its line, excuses its lint and its direction (nagz silent, or nagz extra); every other
+  difference fails. The smallest crate of each entry is pinned with the findings clippy and nagz give on it, and an entry
+  whose difference is gone fails the test, so the list only shrinks.
+- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
+  off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
+  file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
+  shapes (nested and chained globs, nested modules, long method and operator chains, nested blocks, parens and types, many
+  functions, modules and attributes) at four times the size within 40 times, which a factorial lookup fails.
+
+```bash
+cargo nextest run --test props                                   # a pull request: fixed seed, few cases
+NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
+PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
+```
+
+Run on 2026-12-20 on a 4 vCPU, 3 GB VM (Intel Xeon @ 2.20GHz), `cargo test --profile ci --test props`: the seven tests (six
+properties and the pinned crates) take 5.6 s (8 crates against clippy, 6 to 40 cases of each of the others) and the tear crates
+and the test build 7 s more (the build as of the first commit). With `NAGZ_PROPS=weekly` (1,000 crates against clippy, 400 to
+4,000 cases of each of the others, one test at a time) the six properties took 684 s, at the first commit.
 
 ## The parity scoreboard
 
@@ -185,23 +220,28 @@ the command line (`-W clippy::pedantic`, after the manifest's levels and before 
 
 ### Last fixtures run
 
-Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command above:
+Run on 2026-12-20, a 4 vCPU Intel Xeon @ 2.20GHz VM with 7 GB, toolchain 1.100.1, command above (80 lints, 79 fixtures):
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
-|---|--:|--:|--:|---|
-| `clippy::allow_attributes` | 114 | 0 | 6 |  |
-| `clippy::allow_attributes_without_reason` | 141 | 0 | 7 |  |
+| `clippy::allow_attributes` | 131 | 0 | 6 |  |
+| `clippy::allow_attributes_without_reason` | 175 | 0 | 7 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
+| `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
+| `clippy::chars_last_cmp` | 27 | 0 | 0 | parity |
+| `clippy::chars_next_cmp` | 22 | 0 | 0 | parity |
+| `clippy::cmp_null` | 33 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 6 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 8 | 0 | 0 | parity |
 | `clippy::decimal_bitwise_operands` | 25 | 0 | 0 | parity |
-| `clippy::doc_comment_double_space_linebreaks` | 23 | 0 | 0 | parity |
+| `clippy::default_instead_of_iter_empty` | 22 | 0 | 0 | parity |
+| `clippy::doc_comment_double_space_linebreaks` | 28 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
+| `clippy::explicit_write` | 30 | 0 | 0 | parity |
 | `clippy::ignore_without_reason` | 8 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
 | `clippy::inline_always` | 21 | 0 | 0 | parity |
@@ -209,28 +249,34 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::large_digit_groups` | 17 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
+| `clippy::manual_c_str_literals` | 61 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
 | `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
+| `clippy::modulo_one` | 26 | 0 | 0 | parity |
 | `clippy::multi_assignments` | 5 | 0 | 0 | parity |
 | `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
 | `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
+| `clippy::needless_parens_on_range_literals` | 30 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
 | `clippy::needless_raw_string_hashes` | 18 | 0 | 0 | parity |
-| `clippy::needless_raw_strings` | 21 | 0 | 0 | parity |
+| `clippy::needless_raw_strings` | 75 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
-| `clippy::non_ascii_literal` | 18 | 0 | 0 | parity |
+| `clippy::non_ascii_literal` | 22 | 0 | 0 | parity |
 | `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
 | `clippy::octal_escapes` | 10 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
 | `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
 | `clippy::possible_missing_else` | 8 | 0 | 0 | parity |
 | `clippy::precedence` | 16 | 0 | 0 | parity |
-| `clippy::print_stderr` | 16 | 0 | 0 | parity |
-| `clippy::print_stdout` | 69 | 0 | 2 |  |
+| `clippy::print_literal` | 76 | 0 | 0 | parity |
+| `clippy::print_stderr` | 24 | 0 | 0 | parity |
+| `clippy::print_stdout` | 260 | 0 | 2 |  |
+| `clippy::print_with_newline` | 29 | 0 | 0 | parity |
+| `clippy::println_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
@@ -241,23 +287,25 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::suspicious_else_formatting` | 7 | 0 | 0 | parity |
 | `clippy::suspicious_unary_op_formatting` | 9 | 0 | 0 | parity |
 | `clippy::tabs_in_doc_comments` | 10 | 0 | 0 | parity |
-| `clippy::todo` | 2 | 0 | 0 | parity |
+| `clippy::todo` | 4 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
 | `clippy::unicode_not_nfc` | 13 | 0 | 0 | parity |
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
-| `clippy::unreadable_literal` | 33 | 0 | 0 | parity |
+| `clippy::unreadable_literal` | 38 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 39 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 42 | 0 | 0 | parity |
+| `clippy::useless_concat` | 30 | 0 | 0 | parity |
+| `clippy::write_literal` | 78 | 0 | 0 | parity |
+| `clippy::write_with_newline` | 29 | 0 | 0 | parity |
+| `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
-| `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **1099** | **0** | **15** | |
+| `clippy::zero_ptr` | 31 | 0 | 0 | parity |
+| `unsafe_code` | 18 | 0 | 0 | parity |
+| **all** | **2058** | **0** | **15** | |
 
-
-The rows of the 15 lints that #44's first batch ported were run on 2026-12-20, a 4 vCPU Intel Xeon @ 2.20GHz VM with 7 GB,
-toolchain 1.100.1, the same command; the other rows are as the Mac gave them, and so is the total's part for them. The
-15 findings that only clippy gives are in other macros' arguments: attributes (`tokens! { #[allow(..)] fn .. }`,
+The 15 findings that only clippy gives are in other macros' arguments: attributes (`tokens! { #[allow(..)] fn .. }`,
 `cfg_if!`), which this can't tell are kept, and two `println!`s, which this leaves to std's macros.
 
 Those lints were also compared with clippy on this repository, on tinkworks/mek, pgmig, ci-setup, one-unit and tot at

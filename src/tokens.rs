@@ -141,9 +141,7 @@ pub(crate) fn macro_arguments(call: &ast::MacroCall) -> Vec<Found> {
 fn is_candidate(token: &SyntaxToken) -> bool {
     match token.kind() {
         SyntaxKind::BYTE => true,
-        SyntaxKind::IDENT => {
-            unwrap_message(token.text()).is_some() || matches!(token.text(), "dbg" | "todo") || crate::printing::is_name(token.text())
-        }
+        SyntaxKind::IDENT => unwrap_message(token.text()).is_some() || matches!(token.text(), "dbg" | "todo"),
         _ => false,
     }
 }
@@ -350,7 +348,6 @@ impl Arguments {
             let Some((lint, start, message)) = finding(&node) else { continue };
             let skipped = match lint {
                 Lint::UnwrapUsed => scope.constant,
-                Lint::PrintStderr | Lint::PrintStdout => !crate::printing::keeps_arguments(&self.name),
                 Lint::ByteCharSlices => match parsed {
                     Parsed::Call => BORROWS_ARGUMENTS.contains(&self.name.as_str()) && is_whole_argument(&node),
                     Parsed::Body => false,
@@ -396,7 +393,8 @@ fn finding(node: &SyntaxNode) -> Option<(Lint, TextSize, &'static str)> {
     match node.kind() {
         SyntaxKind::MACRO_CALL => {
             let (lint, message) = source::std_macro(&ast::MacroCall::cast(node.clone())?)?;
-            Some((lint, head_start(node), message))
+            // The prints are `syntax::idioms::print`'s there: clippy doesn't see one that another macro passes on whole.
+            (!matches!(lint, Lint::PrintStdout | Lint::PrintStderr)).then(|| (lint, head_start(node), message))
         }
         SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
             let (lint, message) = source::expression(&ast::Expr::cast(node.clone())?)?;

@@ -11,6 +11,7 @@ mod doc_breaks;
 mod empty_lines;
 mod expressions;
 mod formatting;
+mod idioms;
 mod items;
 mod literals;
 mod macro_calls;
@@ -26,6 +27,9 @@ use crate::{Config, Lint, source};
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
 use std::rc::Rc;
+
+/// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
+pub(crate) use idioms::gap;
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;
@@ -78,6 +82,7 @@ pub(crate) fn lint(
 /// Run the lints on `node` itself. `outside` is the macro call whose arguments `node` is in.
 fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
+    idioms::check(node, config, outside, sink);
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
         K::ATTR => attributes::check(node, config, sink),

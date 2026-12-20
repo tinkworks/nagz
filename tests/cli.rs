@@ -145,7 +145,7 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
     // A lint or a group by name, as rustc takes it, and no name at all.
     // A name that is no ported lint and no group is refused, as `--force-warn` does: a typo, a lint nagz doesn't port.
-    for name in ["clippy::unread_literal", "clippy::expect_used"] {
+    for name in ["clippy::unread_literal", "clippy::expect_used", "clippy::perf", "clippy::nursery", "clippy::cargo"] {
         for args in [&["-D", name][..], &["-W", name], &["-A", name], &["-F", name]] {
             assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
         }
@@ -600,5 +600,78 @@ fn a_directory_that_cannot_be_listed_is_an_error_only_where_a_crate_may_have_fil
             assert_eq!(out.status.code(), Some(code), "{dir} {lib} {stderr}");
             assert!(stderr.contains(&format!("{dir} wasn't checked")), "{dir} {stderr}");
         }
+    }
+}
+
+/// The lines (as `line:column`) that a run prints, in order.
+fn places(out: &Output) -> Vec<String> {
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().filter_map(|l| l.trim().strip_prefix("--> ")).map(String::from).collect()
+}
+
+#[test]
+fn the_rust_version_and_the_edition_of_a_package_decide_what_a_lint_may_suggest() {
+    let code = "pub fn f() -> f64 { 6.283 }\npub fn g() -> *const u8 { b\"a\\0\".as_ptr() }\n";
+    let manifest = |extra: &str| {
+        format!(
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n{extra}\n[lints.clippy]\nmanual_c_str_literals = \"warn\"\napprox_constant = \"warn\"\n"
+        )
+    };
+    // `TAU` is 1.47's and `c".."` is 1.77's, in edition 2021.
+    for (extra, clippy_toml, want) in [
+        ("edition = \"2021\"", None, 2),
+        ("edition = \"2021\"\nrust-version = \"1.46\"", None, 0),
+        ("edition = \"2021\"\nrust-version = \"1.47\"", None, 1),
+        ("edition = \"2021\"\nrust-version = \"1.46\"", Some("msrv = \"1.80\"\n"), 2),
+        ("edition = \"2021\"\nrust-version = \"1.80\"", Some("msrv = \"1.46\"\n"), 0),
+        ("edition = \"2018\"", None, 1),
+        ("", None, 1),
+    ] {
+        let d = Dir::new();
+        d.write("Cargo.toml", &manifest(extra));
+        d.write("src/lib.rs", code);
+        if let Some(toml) = clippy_toml {
+            d.write("clippy.toml", toml);
+        }
+        let out = d.nagz(&[]);
+        assert_eq!(places(&out).len(), want, "{extra:?} {clippy_toml:?}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
+fn a_member_takes_the_edition_and_the_rust_version_of_the_workspace() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"m\"]\n[workspace.package]\nedition = \"2021\"\nrust-version = \"1.70\"\n");
+    d.write(
+        "m/Cargo.toml",
+        "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition.workspace = true\nrust-version.workspace = true\n[lints.clippy]\nmanual_c_str_literals = \"warn\"\n",
+    );
+    d.write("m/src/lib.rs", "pub fn g() -> *const u8 { b\"a\\0\".as_ptr() }\n");
+    assert_eq!(places(&d.nagz(&[])).len(), 0);
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"m\"]\n[workspace.package]\nedition = \"2021\"\nrust-version = \"1.80\"\n");
+    assert_eq!(places(&d.nagz(&[])).len(), 1);
+}
+
+#[test]
+fn allow_print_in_tests_silences_the_print_lints_in_tests_and_not_the_write_lints() {
+    let code = "pub fn f(o: &mut String) { println!(\"\"); let _ = writeln!(o, \"\"); }\n#[test]\nfn t(o: &mut String) { println!(\"\"); let _ = writeln!(o, \"\"); }\n";
+    for (toml, want) in [("", 4), ("allow-print-in-tests = true\n", 3)] {
+        let d = Dir::new();
+        d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        d.write("src/lib.rs", code);
+        d.write("clippy.toml", toml);
+        assert_eq!(places(&d.nagz(&[])).len(), want, "{toml:?}");
+    }
+}
+
+#[test]
+fn a_no_std_crate_says_core() {
+    let code = "pub fn f() { let _ = std::iter::Empty::<u8>::default(); }\n";
+    for (root, message) in [("", "`std::iter::empty()`"), ("#![no_std]\n", "`core::iter::empty()`")] {
+        let d = Dir::new();
+        d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        d.write("src/lib.rs", &format!("{root}{code}"));
+        let out = d.nagz(&[]);
+        assert!(String::from_utf8_lossy(&out.stdout).contains(message), "{}", String::from_utf8_lossy(&out.stdout));
     }
 }
