@@ -10,10 +10,11 @@
 mod url;
 mod words;
 
-use super::items::may_be_rewritten;
+use super::empty_lines;
 use super::{Place, Sink};
 use crate::outline::{Meta, metas};
 use crate::safety_doc::{Kind, markdown};
+use crate::source::own_attrs;
 use crate::{Config, Lint};
 use pulldown_cmark::{BrokenLink, CowStr, Event, Options as Markdown, Parser, Tag, TagEnd};
 use ra_ap_syntax::ast::{self, AttrKind, HasAttrs};
@@ -105,6 +106,69 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
     let mut reader = Reader { docs: &docs, valid: &config.docs, report: &mut report };
     reader.read();
+}
+
+/// The helper attributes of derives that are common, with the derives they belong to: `#[serde(..)]` is no attribute macro
+/// when the item derives `Serialize` or `Deserialize`.
+const HELPERS: &[(&str, &[&str])] = &[
+    ("serde", &["Serialize", "Deserialize"]),
+    ("clap", &["Parser", "Args", "Subcommand", "ValueEnum"]),
+    ("arg", &["Parser", "Args"]),
+    ("command", &["Parser", "Args", "Subcommand"]),
+    ("value", &["ValueEnum"]),
+    ("group", &["Args"]),
+    ("error", &["Error"]),
+    ("from", &["Error"]),
+    ("source", &["Error"]),
+    ("backtrace", &["Error"]),
+    ("schemars", &["JsonSchema"]),
+    ("borsh", &["BorshSerialize", "BorshDeserialize", "BorshSchema"]),
+    ("zeroize", &["Zeroize", "ZeroizeOnDrop"]),
+    ("ts", &["TS"]),
+    ("sqlx", &["FromRow", "Type", "Encode", "Decode"]),
+    ("bincode", &["Encode", "Decode"]),
+    ("builder", &["Builder", "TypedBuilder"]),
+    ("prost", &["Message", "Oneof", "Enumeration"]),
+    ("tabled", &["Tabled"]),
+    (
+        "strum",
+        &[
+            "AsRefStr",
+            "Display",
+            "EnumCount",
+            "EnumDiscriminants",
+            "EnumIs",
+            "EnumIter",
+            "EnumMessage",
+            "EnumProperty",
+            "EnumString",
+            "EnumTable",
+            "FromRepr",
+            "IntoStaticStr",
+            "VariantArray",
+            "VariantNames",
+        ],
+    ),
+];
+
+/// Whether an attribute of `node` (an item) can be a macro that gets its tokens, and so rewrite the docs: as
+/// [`may_be_rewritten`](super::items::may_be_rewritten), but an attribute that is a helper of a derive on the same item is not.
+fn may_be_rewritten(node: &SyntaxNode) -> bool {
+    if !ast::Item::can_cast(node.kind()) {
+        return false;
+    }
+    let attrs: Vec<String> = own_attrs(node).collect();
+    let derived = |helper: &str| {
+        let Some((_, derives)) = HELPERS.iter().find(|(name, _)| *name == helper) else { return false };
+        attrs
+            .iter()
+            .filter_map(|a| a.strip_prefix("derive("))
+            .any(|list| list.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|word| derives.contains(&word)))
+    };
+    attrs.iter().any(|a| {
+        let name = a.split(['(', '=', '[', '{', ')']).next().unwrap_or("");
+        empty_lines::kind(a).may_be_a_macro() && !derived(name)
+    })
 }
 
 /// Whether clippy reads the docs of what is of this kind. An expression has them as a statement, and a macro's call is
@@ -672,6 +736,16 @@ mod tests {
         // A `cfg_attr` that is settled and off is no attribute, and one that is on is.
         assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[cfg_attr(docsrs, doc(hidden))]\nfn f() {}\n"), [(1, 5)]);
         assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[cfg_attr(not(docsrs), doc(hidden))]\nfn f() {}\n"), []);
+    }
+
+    #[test]
+    fn a_helper_of_a_derive_is_no_attribute_macro() {
+        let text = |attrs: &str| format!("/// foo_bar\n{attrs}\nstruct S;\n");
+        assert_eq!(places(Lint::DocMarkdown, &text("#[derive(Debug, Serialize)]\n#[serde(rename_all = \"snake_case\")]")), [(1, 5)]);
+        assert_eq!(places(Lint::DocMarkdown, &text("#[derive(serde::Deserialize)]\n#[serde(default)]")), [(1, 5)]);
+        // Without its derive it may be a macro that changes the docs.
+        assert_eq!(places(Lint::DocMarkdown, &text("#[derive(Debug)]\n#[serde(default)]")), []);
+        assert_eq!(places(Lint::DocMarkdown, &text("#[derive(Serialize)]\n#[unknown(x)]")), []);
     }
 
     #[test]
