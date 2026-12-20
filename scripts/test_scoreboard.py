@@ -50,7 +50,7 @@ class ReplayReport(unittest.TestCase):
         return [{"commit": "a" * 40, "file": f"src/m{i}.rs", "line": i + 1, "text": f"let x = y * 1; // {i}"} for i in range(n)]
 
     def test_lists_each_missed_lint_with_examples(self):
-        text = sb.replay_markdown("simee", "meta", self.LINTS, {"clippy::identity_op": self.missed(5)}, {"clippy::unwrap_used"}, 1, [], 1)
+        text = sb.replay_markdown("simee", "meta", self.LINTS, {"clippy::identity_op": self.missed(5)}, {"clippy::unwrap_used"}, 1, [])
         self.assertIn("- `clippy::identity_op`: 5 missed, not ported", text)
         self.assertIn("  - `src/m0.rs:1` at aaaaaaaaaaaa: `let x = y * 1; // 0`", text)
         self.assertIn("  - `src/m2.rs:3`", text)
@@ -58,8 +58,10 @@ class ReplayReport(unittest.TestCase):
         self.assertIn("and 2 more, in the JSON", text)
         self.assertNotIn("`clippy::unwrap_used`: ", text.split("### Missed")[1])
 
-    def report(self, missed, candidates, skipped, measured=1):
-        return sb.replay_markdown("simee", "meta", self.LINTS, missed, set(), candidates, skipped, measured)
+    NONE = {"clippy::identity_op": {"fixed": 0, "at_base": 2, "caught": 0, "extra": 0, "recall": None}}
+
+    def report(self, missed, candidates, skipped, measured=True):
+        return sb.replay_markdown("simee", "meta", self.LINTS if measured else self.NONE, missed, set(), candidates, skipped)
 
     def test_nothing_missed_only_when_all_linted(self):
         text = self.report({}, 4, [])
@@ -68,9 +70,9 @@ class ReplayReport(unittest.TestCase):
 
     def test_everything_skipped_is_not_nothing_missed(self):
         skipped = [{"commit": "b" * 40, "why": "nagz failed"}, {"commit": "c" * 40, "why": "no base for P's change"}]
-        text = self.report({}, 2, skipped, measured=0)
+        text = self.report({}, 2, skipped, measured=False)
         self.assertNotIn("Nothing was missed", text)
-        self.assertIn("Nothing was measured: 2 candidate commits, none fixed a finding that nagz was run on, 2 skipped.", text)
+        self.assertIn("Nothing was measured: 2 candidate commits, no finding that a fix removed was measured, 2 skipped.", text)
         self.assertIn("- bbbbbbbbbbbb: nagz failed", text)
         self.assertIn("- cccccccccccc: no base for P's change", text)
 
@@ -82,12 +84,17 @@ class ReplayReport(unittest.TestCase):
 
     def test_candidates_without_a_fix_is_not_nothing_missed(self):
         # No candidate removed a finding, so nagz never ran: 4 candidates, 0 skipped, 0 measured.
-        text = self.report({}, 4, [], measured=0)
+        text = self.report({}, 4, [], measured=False)
         self.assertNotIn("Nothing was missed", text)
         self.assertIn("Nothing was measured: 4 candidate commits", text)
 
+    def test_everything_already_at_the_base_is_not_nothing_missed(self):
+        text = self.report({}, 1, [], measured=False)
+        self.assertNotIn("Nothing was missed", text)
+        self.assertIn("Nothing was measured", text)
+
     def test_no_candidate_is_not_nothing_missed(self):
-        text = self.report({}, 0, [], measured=0)
+        text = self.report({}, 0, [], measured=False)
         self.assertNotIn("Nothing was missed", text)
         self.assertIn("Nothing was measured: 0 candidate commits", text)
 
@@ -97,7 +104,7 @@ class ReplayReport(unittest.TestCase):
         self.assertEqual(sb.code_span("`a"), "`` `a ``")
 
     def test_most_missed_first(self):
-        text = sb.replay_markdown("simee", "meta", self.LINTS, {"clippy::a": self.missed(1), "clippy::b": self.missed(2)}, set(), 1, [], 1)
+        text = sb.replay_markdown("simee", "meta", self.LINTS, {"clippy::a": self.missed(1), "clippy::b": self.missed(2)}, set(), 1, [])
         self.assertLess(text.index("`clippy::b`: 2"), text.index("`clippy::a`: 1"))
 
 
