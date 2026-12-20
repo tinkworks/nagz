@@ -51,6 +51,12 @@ run was not repeated.
 | a function added there, the whole answer again | 26 to 27 s | 17 to 26 s | 70 s | 3.7 to 3.8 s | 21 to 31 s |
 | peak RSS | 7.9 GB | 7.7 GB | 8.6 GB | 7.8 GB | 10.3 GB after 3 new databases |
 
+The engine's columns are from e4957e0. The version after it, which asks every crate again, took on 6 threads 20.9 s for the
+first pass, 0.26 and 0.13 s for the statement, 21.4 and 20.6 s for the function, and 9.1 GB, with the 1-minute load at 6.7
+at the start; e4957e0 ten minutes earlier, at 9.4: 27.4 s, 0.26 and 0.06 s, 25.5 and 21.7 s, 9.2 GB. So asking every
+crate again costs about 0.07 s, and the rest of the difference is the host. It sees 64,495 bodies, 36 more, in files that
+two packages share; the findings are the same 6,244.
+
 "Stale engine" is the one before the fix below (00c75b4). It kept its database after every edit, and could be wrong.
 The fix leaves the first pass's work as it was; what differs there is the host.
 
@@ -75,16 +81,19 @@ the moment the inner inference returns, so only a fix in rust-analyzer closes th
 **So the engine doesn't rely on those dependencies.** A lost one does no harm while what it was on keeps its value. The
 database is kept only for an edit between the braces of one function that changes nothing the solver can read: the rest
 of the file parses to the same tree with the same item ids, the body declares no item, the function isn't `const`, no
-procedural or `macro_rules` macro is around it, no file includes it as text, and what its `impl Trait` or its future
-stands for is the same type. `src/engine/reach.rs` checks each of these before and after the edit and is the place to
-read the argument. Everything else gets a new database, with the old one's files, crates and procedural macros. A crate
-that doesn't use the edited one, directly or not, keeps its findings.
+procedural or `macro_rules` macro is around it, no macro reads the file and no function's body has it as a module, and
+what its `impl Trait` or its future stands for is the same type. `src/engine/reach.rs` checks each of these before and
+after the edit and is the place to read the argument. Who else has the file is read from rust-analyzer's own tables, the
+macro calls it expanded and the modules it found, not from the text: `include!(concat!(..))`, a macro around `include!`
+and `#[cfg_attr(all(), path = "..")]` hide the name from any search. After an edit that keeps the database every body of
+every crate is asked again, and salsa knows that nearly all are unchanged. Everything else gets a new database, with the
+old one's files, crates and procedural macros. A crate that doesn't use the edited one, directly or not, keeps its
+findings.
 
 **What that costs.** A new signature, item, import, attribute or comment outside a body costs a pass, where the stale
-engine took 0.2 to 5 s: 22 to 43 s in `sim-core`, which nearly all of simee uses, and 16 s for a crate that 14,920
-bodies use (6 threads, the hand edits below). In simee 121 of some 50,000 functions are `const fn`, none is async, and
-108 of 1,833 files have a name that some file includes (`main.rs` and `mod.rs` among them), so most edits in a body are
-fast there. In async code a body under `#[tokio::test]`, `#[tokio::main]`, `#[instrument]` or `#[async_trait]` is not.
+engine took 0.2 to 5 s: 22 to 40 s in `sim-core`, which nearly all of simee uses, and 14 s for a crate that 14,937
+bodies use (6 threads, the hand edits below, the load at 6.3 at the start). In simee 121 of some 50,000 functions are `const fn` and none is async, so
+most edits in a body are fast there. In async code a body under `#[tokio::test]`, `#[tokio::main]`, `#[instrument]` or `#[async_trait]` is not.
 
 **Memory grows.** Each new database left 0.2 to 0.9 GB behind (9 to 10.7 GB after 5), most likely rust-analyzer's table
 of types, which is per process; the call that cleans it up is `unsafe`. A process that stays needs a limit and a
@@ -92,21 +101,35 @@ restart.
 
 **What is tested.** `src/engine/props.rs` (tear) edits a workspace of two crates at random (bodies, signatures, impls,
 associated types, imports, macros, attributes, constants, futures and `impl Trait` checked for `Send`, broken code) and
-compares with a new database after every edit. With a caller above its callee and a `Send` bound, the stale engine
-failed it within the usual 100 cases. On 2026-12-20, same Mac, `NAGZ_HIR_RUNS=4000 cargo test --release -- --nocapture
-a_recheck` made 38,957 edits in two runs, of which 16,076 changed the findings, 3,309 of them on a kept database, with
-no difference. Twenty pairs of texts, there and back, check which edits keep the database. On simee, six edits in a row
-(a body, a signature, a `use`, a macro, a method's return type and `#[must_use]`, a crate-wide `allow`) each gave what a
-new process gives.
+compares with a new database after every edit. On 2026-12-20, same Mac, `NAGZ_HIR_RUNS=4000 cargo test --release --
+--nocapture a_recheck` made 39,646 edits in two runs, of which 16,719 changed the findings, 2,865 of them on a kept
+database, with no difference.
+Three slots are in bodies that others can see into: a hidden type, a `const fn`'s value and an impl in a body, each read
+by a function whose dependency on it rust-analyzer loses. With the check for any of the three taken out of `reach.rs`, the
+property fails within its usual 100 cases. It also passes without the checks of the tree outside the body, the items' ids,
+a constant in a hidden type, a closure's arguments and the count of functions per module, so it says nothing about those
+five: they are caution, and of them only the closure's arguments have a test that fails. Twenty pairs of texts, there and
+back, check which edits keep the database, and ten ways to have a file in a second crate check that it is linted there
+again. On simee, six edits in a row (a body, a signature, a `use`, a macro, a method's return type and `#[must_use]`, a
+crate-wide `allow`) each gave what a new process gives.
 
 **What isn't proven.** That nothing else of a body reaches the solver is read from rust-analyzer's source at 0.0.372,
 not proven by a machine: its `coroutine_hidden_types` is empty, and when a version fills it in, what a future holds
 across an `await` counts too. Read that again with every bump. Known and not handled: a constant that calls a function
-that isn't `const` (doesn't compile, or needs nightly's const traits). Proc macro libraries and build scripts' output
+that isn't `const` (doesn't compile, or needs nightly's const traits), and a module declared inside a signature
+(`[u8; { #[path = ".."] mod m; 1 }]`), which isn't seen to have its file. Proc macro libraries and build scripts' output
 are as they were at the load.
 
-**A file two crates include** is linted in each (`a_file_two_crates_include_is_linted_in_both`: the same call is an
-`Option` in one crate and a `Result` in the other). The first version gave the first crate's answer only.
+**A file two crates have**, as a module or by `include!`, is linted in each (`a_file_two_crates_include_is_linted_in_both`:
+the same call is an `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer
+only. Two packages can share one too: rust-analyzer gives each package a source root and follows no path out of it, so
+the engine puts the workspace's packages into one (`a_file_of_another_package_is_linted_in_both`). A file outside every
+package of the workspace still isn't found, and what is in it is not linted.
+
+**A panic in rust-analyzer** costs the bodies it is in, not the run. Functions whose hidden types need each other, which
+rustc rejects, do it. Each such body is named on stderr and the exit code is 3. Whether rust-analyzer panics on that code
+depends on which function it meets first, so after an edit that kept the database it can lint what a new process can't. A
+stack overflow still ends the process.
 
 **What is left of the first pass**, by the innermost part of each sample on one thread: inference 36%, macro expansion
 21%, the trait solver 21%, impl tables, signatures and attributes 6%, lowering bodies 6%, salsa 4%, parsing 4%, name
@@ -124,9 +147,12 @@ shrinks with threads and not with a better lint, and another lint on the same ty
 - New and deleted files, `Cargo.toml`, features and build script output. `Engine::change` only takes new text for files
   it knows; the rest needs a load, and only reloading the whole workspace exists.
 - The solver cache fixed in rust-analyzer, so that an edit outside a body costs what the edit reaches and not a pass.
-- Lint levels from `Cargo.toml` and the command line, and real parsing of attributes: now text matching for the two lints
-  and their groups, and `#[cfg_attr(all(), allow(..))]`, `#[allow(warnings)]` and clippy's `allow-unwrap-in-consts = false`
-  are not honored.
+- Lint levels from `Cargo.toml` and the command line. Attributes are parsed, for the two lints and their groups, but
+  `cfg_attr` only with `test` as its whole condition; `#[allow(warnings)]` and clippy's `allow-unwrap-in-consts = false` are
+  not honored.
+- An `impl` inside a function's body counts everywhere in rustc, and in rust-analyzer only inside that body: what uses it
+  elsewhere has no type, and no finding.
+- A count of the code that rust-analyzer has no type for. Now it gives no finding and says nothing.
 - `tear-pbt` is a git dependency without a version, which the root `deny.toml` refuses; CI doesn't check the spike.
 - Positions for lints that aren't about an expression (items, patterns, types), and constants inside signatures (array
   lengths, const arguments), which have no body of their own here. Code that only another target or feature compiles

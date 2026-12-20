@@ -9,11 +9,15 @@
 //! - [`crate_bodies`] names the bodies of a crate. A file that two crates include has bodies in both.
 //!
 //! [`Engine::check`] walks every body of every workspace crate on N threads, a clone of the database on each. After an
-//! edit the same call is the re-check. [`Engine::change`] decides what an edit can reach (`reach.rs`): inside one
-//! function's body, only that body; anything else, the edited crate and those that use it, on a new database.
+//! edit the same call is the re-check. [`Engine::change`] decides what an edit can reach (`reach.rs`). After one inside a
+//! function's body that nothing else can see, every body of every crate is asked again and salsa knows which to lint;
+//! after any other, the edited crate and those that use it are linted on a new database.
+//!
+//! A body that rust-analyzer panics on is named ([`Engine::failures`]) and doesn't end the run.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hir_def::attrs::AttrFlags;
@@ -76,11 +80,12 @@ pub struct Candidate {
     message: String,
 }
 
-/// What one body gives: its candidates, and the bodies of the items declared inside it.
+/// What one body gives: its candidates, the bodies of the items declared inside it and the files it has as modules.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct BodyLint {
     candidates: Vec<Candidate>,
     nested: Vec<DefWithBodyId>,
+    files: Vec<FileId>,
 }
 
 /// A candidate that no `allow` covers, at its place in a file.
@@ -108,6 +113,7 @@ pub fn candidates(db: &dyn HirDatabase, def: DefWithBodyId) -> BodyLint {
     let mut out = BodyLint::default();
     for (_, scope) in body.blocks(db) {
         bodies_of(db, scope, &mut out.nested);
+        out.files.extend(files_of(db, scope));
     }
     let infer = InferenceResult::of(db, def);
     let cx = Cx { db, def, body, infer };
@@ -341,6 +347,11 @@ pub fn crate_bodies(db: &dyn HirDatabase, krate: Crate) -> Vec<DefWithBodyId> {
     out
 }
 
+/// The files that are modules of a map.
+fn files_of(db: &dyn HirDatabase, map: &DefMap) -> impl Iterator<Item = FileId> {
+    map.modules().filter_map(move |(_, module)| Some(module.origin.file_id()?.file_id(db)))
+}
+
 fn bodies_of(db: &dyn HirDatabase, map: &DefMap, out: &mut Vec<DefWithBodyId>) {
     let assoc = |item: &AssocItemId, out: &mut Vec<DefWithBodyId>| match *item {
         AssocItemId::FunctionId(f) => out.push(f.into()),
@@ -383,25 +394,48 @@ struct Said {
 }
 
 impl Levels {
+    /// Reads the attributes of each node in `chain`, innermost first. Of those on one node the last counts, as in rustc.
     fn read(&mut self, chain: impl Iterator<Item = SyntaxNode>) {
         for owner in chain.filter_map(ast::AnyHasAttrs::cast) {
-            for at in owner.attrs() {
-                let t: String = at.syntax().text().to_string().split_whitespace().collect();
-                self.in_test |= t.contains("cfg(test)") || t == "#[test]" || t.ends_with("::test]");
-                let body = t.trim_start_matches("#!").trim_start_matches('#').trim_start_matches('[');
-                let (body, test_only) = match body.strip_prefix("cfg_attr(test,") {
-                    Some(rest) => (rest, true),
-                    None => (body, false),
-                };
-                let allow = body.starts_with("allow(") || body.starts_with("expect(");
-                if !allow && !["warn(", "deny(", "forbid("].iter().any(|l| body.starts_with(l)) {
-                    continue;
-                }
-                let names: Vec<&str> = t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').collect();
-                let named = Lint::ALL.into_iter().filter(|l| names.contains(&l.name()) || names.contains(&l.group()));
-                self.said.extend(named.map(|lint| Said { lint, allow, test_only }));
+            let before = self.said.len();
+            for meta in owner.attrs().filter_map(|at| at.meta()) {
+                self.read_meta(&meta, false);
+            }
+            self.said[before..].reverse();
+        }
+    }
+
+    fn read_meta(&mut self, meta: &ast::Meta, test_only: bool) {
+        let squeezed = |node: &SyntaxNode| node.text().to_string().split_whitespace().collect::<String>();
+        let (path, list) = match meta {
+            ast::Meta::CfgAttrMeta(cfg) if cfg.cfg_predicate().is_some_and(|p| squeezed(p.syntax()) == "test") => {
+                return cfg.metas().for_each(|meta| self.read_meta(&meta, true));
+            }
+            ast::Meta::CfgMeta(cfg) => {
+                self.in_test |= squeezed(cfg.syntax()).contains("cfg(test)");
+                return;
+            }
+            ast::Meta::PathMeta(meta) => (meta.path(), None),
+            ast::Meta::TokenTreeMeta(meta) => (meta.path(), meta.token_tree()),
+            _ => return,
+        };
+        let Some(path) = path.map(|p| squeezed(p.syntax())) else { return };
+        self.in_test |= path == "test" || path.ends_with("::test");
+        let allow = matches!(&*path, "allow" | "expect");
+        if !allow && !matches!(&*path, "warn" | "deny" | "forbid") {
+            return;
+        }
+        // The names between the commas. `reason = ".."` is one of the parts too, and equal to no name.
+        let mut parts = vec![String::new()];
+        for token in list.iter().flat_map(|l| l.syntax().children_with_tokens()).filter_map(|e| e.into_token()) {
+            match token.kind() {
+                SyntaxKind::COMMA => parts.push(String::new()),
+                SyntaxKind::WHITESPACE | SyntaxKind::COMMENT | SyntaxKind::L_PAREN | SyntaxKind::R_PAREN => {}
+                _ => parts.last_mut().expect("never empty").push_str(token.text()),
             }
         }
+        let named = Lint::ALL.into_iter().filter(|l| parts.iter().any(|p| p == l.name() || p == l.group()));
+        self.said.extend(named.map(|lint| Said { lint, allow, test_only }));
     }
 }
 
@@ -488,10 +522,15 @@ fn in_derive(db: &dyn HirDatabase, mut file: hir_expand::HirFileId) -> bool {
 /// Type inference can recurse deeply; the main thread of a Linux or macOS process gets 8 MiB, others 2.
 const STACK: usize = 64 << 20;
 
-/// One crate's findings, and the files its modules are in.
+/// One crate's findings, and the files it has as modules.
+#[derive(Default)]
 struct Answer {
     files: Vec<FileId>,
+    /// Those that only a function's body has, which the crate's module tree doesn't name.
+    in_bodies: Vec<FileId>,
     found: Vec<Placed>,
+    /// What rust-analyzer panicked on, so that its findings are missing here: see [`Engine::failures`].
+    failed: Vec<String>,
 }
 
 pub struct Engine {
@@ -500,7 +539,8 @@ pub struct Engine {
     /// is dropped.
     names: HashMap<FileId, String>,
     threads: usize,
-    /// The crates whose findings no edit since can have changed.
+    /// The crates whose findings no edit since can have changed. Empty after an edit that kept the database: then
+    /// rust-analyzer says what it can have changed.
     answers: HashMap<Crate, Answer>,
 }
 
@@ -508,44 +548,55 @@ impl Engine {
     pub fn new(mut db: RootDatabase, names: impl IntoIterator<Item = (FileId, String)>, threads: usize) -> Engine {
         // As `load_workspace_at` does; `reach::fresh` can't read the setting back.
         db.enable_proc_attr_macros();
-        Engine { db, names: names.into_iter().collect(), threads: threads.max(1), answers: HashMap::new() }
+        let names: HashMap<_, _> = names.into_iter().collect();
+        reach::one_source_root(&mut db, |file| names.contains_key(&file));
+        Engine { db, names, threads: threads.max(1), answers: HashMap::new() }
     }
 
     /// New contents for files the workspace already has. A new or deleted file, or a changed `Cargo.toml`, needs a load.
-    /// Returns whether the database was kept: whether the edit is one that `reach.rs` is sure about.
+    /// Returns whether the database was kept: whether the edit is one that `reach.rs` is sure about. It is sure about
+    /// none before [`Engine::check`] has seen the last one.
     pub fn change(&mut self, files: impl IntoIterator<Item = (FileId, String)>) -> bool {
         let mut files: Vec<_> = files.into_iter().collect();
         files.retain(|(file, text)| **self.db.file_text(*file).text(&self.db) != **text);
+        // What a crate has is known once all of it was computed.
+        let known = self.crates().iter().all(|k| self.answers.get(k).is_some_and(|a| a.failed.is_empty()));
         // Each edited file in each crate that has it, and where the text differs.
-        let (mut edits, mut edited) = (Vec::new(), Some(HashSet::new()));
+        let (mut edits, mut edited) = (Vec::new(), known.then(HashSet::new));
         for (file, text) in &files {
-            let (old, new) = reach::difference(self.db.file_text(*file).text(&self.db), text);
-            let crates = self.crates_with(*file);
-            edits.extend(crates.iter().map(|&krate| (krate, *file, old, new)));
-            // In no crate that we lint, or read by a macro: who depends on it isn't known.
-            match &mut edited {
-                Some(edited) if !crates.is_empty() && !reach::is_included(&self.db, *file) => edited.extend(crates),
-                _ => edited = None,
+            let Some(so_far) = &mut edited else { break };
+            let crates: Vec<Crate> = self.answers.iter().filter(|(_, a)| a.files.contains(file)).map(|(&krate, _)| krate).collect();
+            // In no crate that we lint, read by a macro or in a body: who depends on it isn't known.
+            let hidden = self.answers.values().any(|a| a.in_bodies.contains(file)) || reach::is_included(&self.db, *file);
+            if crates.is_empty() || hidden {
+                edited = None;
+                break;
             }
+            let (old, new) = reach::difference(self.db.file_text(*file).text(&self.db), text);
+            edits.extend(crates.iter().map(|&krate| (krate, *file, old, new)));
+            so_far.extend(crates);
         }
         let around = |db: &RootDatabase, new: bool| {
             let of = |&(krate, file, was, is)| reach::Around::of(db, krate, file, if new { is } else { was });
             edits.iter().map(of).collect::<Option<Vec<_>>>()
         };
-        let before = edited.is_some().then(|| self.on_a_thread(|db| around(db, false))).flatten();
+        // A panic is "can't tell" too.
+        let before = edited.is_some().then(|| self.on_a_thread(|db| around(db, false)).ok().flatten()).flatten();
         let mut change = ra_ap_hir::ChangeWithProcMacros::default();
         for (file, text) in files {
             change.change_file(file, Some(text));
         }
         self.db.apply_change(change);
         let kept = before.is_some_and(|before| {
-            self.on_a_thread(|db| {
+            let same = |db: &RootDatabase| {
                 around(db, true).is_some_and(|after| before.iter().zip(&after).all(|(before, after)| before.is_as_before(db, after)))
-            })
+            };
+            self.on_a_thread(same).unwrap_or(false)
         });
-        match (kept, edited) {
-            (true, Some(edited)) => self.answers.retain(|krate, _| !edited.contains(krate)),
-            (_, edited) => self.start_over(edited),
+        if kept {
+            self.answers.clear();
+        } else {
+            self.start_over(edited);
         }
         kept
     }
@@ -564,57 +615,78 @@ impl Engine {
         self.answers = self.answers.drain().map(|(krate, answer)| (ids[&krate], answer)).collect();
     }
 
-    fn crates_with(&self, file: FileId) -> Vec<Crate> {
-        let has = |krate: &Crate| match self.answers.get(krate) {
-            Some(answer) => answer.files.contains(&file),
-            None => crate_def_map(&self.db, *krate).modules_for_file(&self.db, file).next().is_some(),
-        };
-        self.crates().into_iter().filter(has).collect()
-    }
-
     pub fn crates(&self) -> Vec<Crate> {
         let ours = |k: &Crate| self.names.contains_key(&k.data(&self.db).root_file_id);
         all_crates(&self.db).iter().copied().filter(ours).collect()
     }
 
-    /// Every finding of the workspace. The first call computes everything; after [`Engine::change`], what it can reach.
+    /// Every finding of the workspace, but for what [`Engine::failures`] names. The first call computes everything; after
+    /// [`Engine::change`], what it can reach.
     pub fn check(&mut self) -> BTreeSet<Finding> {
         let crates: Vec<Crate> = self.crates().into_iter().filter(|k| !self.answers.contains_key(k)).collect();
-        let bodies = self.each(&crates, |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
-        let placed = self.each(&bodies, |db, (krate, def), out| {
-            let mut found = Vec::new();
-            lint_body(db, def, &mut found);
-            out.extend(found.into_iter().map(|p| (krate, p)));
+        let (bodies, no_map) = self.each(&crates, |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
+        let (linted, no_lint) = self.each(&bodies, |db, (krate, def), out| {
+            let (mut found, mut files) = (Vec::new(), Vec::new());
+            lint_body(db, def, &mut found, &mut files);
+            if !found.is_empty() || !files.is_empty() {
+                out.push((krate, found, files));
+            }
         });
-        for krate in crates {
-            let modules = crate_def_map(&self.db, krate).modules();
-            let files = modules.filter_map(|(_, m)| Some(m.origin.file_id()?.file_id(&self.db))).collect();
-            self.answers.insert(krate, Answer { files, found: Vec::new() });
+        self.answers.extend(crates.into_iter().map(|krate| (krate, Answer::default())));
+        for (krate, why) in no_map {
+            let root = krate.data(&self.db).root_file_id;
+            let root = self.names.get(&root).cloned().unwrap_or_default();
+            self.answer(krate).failed.push(format!("the crate at {root}: {why}"));
         }
-        for (krate, p) in placed {
-            self.answers.get_mut(&krate).expect("a crate just linted").found.push(p);
+        for ((krate, def), why) in no_lint {
+            let place = self.on_a_thread(|db| written(db, def)).ok().flatten();
+            let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
+            let place = place.unwrap_or_else(|| format!("{def:?}"));
+            self.answer(krate).failed.push(format!("the body at {place}: {why}"));
+        }
+        for (krate, found, files) in linted {
+            let answer = self.answer(krate);
+            answer.found.extend(found);
+            answer.in_bodies.extend(files);
+        }
+        for (&krate, answer) in self.answers.iter_mut().filter(|(_, a)| a.files.is_empty() && a.failed.is_empty()) {
+            answer.files = files_of(&self.db, crate_def_map(&self.db, krate)).collect();
         }
         let name = |p: &Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message.clone()));
         self.answers.values().flat_map(|a| &a.found).filter_map(name).collect()
     }
 
-    /// Runs `f` on a thread with the stack that inference can need.
-    fn on_a_thread<R: Send>(&self, f: impl FnOnce(&RootDatabase) -> R + Send) -> R {
+    fn answer(&mut self, krate: Crate) -> &mut Answer {
+        self.answers.get_mut(&krate).expect("a crate just linted")
+    }
+
+    /// What the last [`Engine::check`] couldn't lint, because rust-analyzer panicked on it. Its findings aren't known.
+    pub fn failures(&self) -> BTreeSet<&str> {
+        self.answers.values().flat_map(|a| &a.failed).map(String::as_str).collect()
+    }
+
+    /// Runs `f` on a thread with the stack that inference can need. The error is a panic's.
+    fn on_a_thread<R: Send>(&self, f: impl FnOnce(&RootDatabase) -> R + Send) -> std::thread::Result<R> {
         let db = self.db.clone();
         std::thread::scope(|s| {
             let thread = std::thread::Builder::new().stack_size(STACK);
             let thread = thread.spawn_scoped(s, move || hir_ty::attach_db(&db, || f(&db))).expect("a thread");
-            thread.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+            thread.join()
         })
     }
 
-    /// Runs `f` on every item, on `threads` threads that each have their own handle on the database.
-    fn each<T: Copy + Sync, R: Send>(&self, items: &[T], f: impl Fn(&RootDatabase, T, &mut Vec<R>) + Sync) -> Vec<R> {
+    /// Runs `f` on every item, on `threads` threads that each have their own handle on the database. The second list is
+    /// the items that `f` panicked on, and why.
+    fn each<T: Copy + Send + Sync, R: Send>(
+        &self,
+        items: &[T],
+        f: impl Fn(&RootDatabase, T, &mut Vec<R>) + Sync,
+    ) -> (Vec<R>, Vec<(T, String)>) {
         let next = AtomicUsize::new(0);
         // A run of neighbors at a time: they share their file's parse.
         const RUN: usize = 8;
         let work = |db: &RootDatabase| {
-            let mut out = Vec::new();
+            let (mut out, mut failed) = (Vec::new(), Vec::new());
             hir_ty::attach_db(db, || {
                 loop {
                     let start = next.fetch_add(RUN, Ordering::Relaxed);
@@ -622,11 +694,18 @@ impl Engine {
                     if run.is_empty() {
                         break;
                     }
-                    items[run].iter().for_each(|&item| f(db, item, &mut out));
+                    for &item in &items[run] {
+                        let before = out.len();
+                        if let Err(why) = catch_unwind(AssertUnwindSafe(|| f(db, item, &mut out))) {
+                            out.truncate(before);
+                            failed.push((item, said(&*why)));
+                        }
+                    }
                 }
             });
-            out
+            (out, failed)
         };
+        let (mut out, mut failed) = (Vec::new(), Vec::new());
         std::thread::scope(|s| {
             let spawn = |_| {
                 let db = self.db.clone();
@@ -634,18 +713,44 @@ impl Engine {
                 thread.spawn_scoped(s, || work(&{ db })).expect("a thread")
             };
             let threads: Vec<_> = (0..self.threads).map(spawn).collect();
-            let join = |t: std::thread::ScopedJoinHandle<'_, Vec<R>>| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-            threads.into_iter().flat_map(join).collect()
-        })
+            for thread in threads {
+                let (found, why) = thread.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                out.extend(found);
+                failed.extend(why);
+            }
+        });
+        (out, failed)
     }
 }
 
-fn lint_body(db: &RootDatabase, def: DefWithBodyId, out: &mut Vec<Placed>) {
+/// The first line of a panic's message. A query that waited for one that panicked has none.
+fn said(why: &(dyn std::any::Any + Send)) -> String {
+    let text = why.downcast_ref::<String>().map(String::as_str).or_else(|| why.downcast_ref::<&str>().copied());
+    text.and_then(|t| t.lines().next()).unwrap_or("rust-analyzer panicked").to_owned()
+}
+
+/// The file and line a body's item is written at.
+fn written(db: &RootDatabase, def: DefWithBodyId) -> Option<(FileId, u32)> {
+    let (file, range) = match def {
+        DefWithBodyId::FunctionId(f) => (f.lookup(db).id.file_id, f.lookup(db).id.to_range(db)),
+        DefWithBodyId::ConstId(c) => (c.lookup(db).id.file_id, c.lookup(db).id.to_range(db)),
+        DefWithBodyId::StaticId(s) => (s.lookup(db).id.file_id, s.lookup(db).id.to_range(db)),
+        DefWithBodyId::VariantId(v) => (v.lookup(db).id.file_id, v.lookup(db).id.to_range(db)),
+    };
+    let at = hir_expand::InFile::new(file, range).original_node_file_range_rooted(db);
+    let file = at.file_id.file_id(db);
+    Some((file, ide_db::line_index(db, file).line_col(at.range.start()).line + 1))
+}
+
+/// Adds the findings of a body and of those declared inside it, and the files they have as modules.
+fn lint_body(db: &RootDatabase, def: DefWithBodyId, out: &mut Vec<Placed>, files: &mut Vec<FileId>) {
     // The trait solver's cache also holds answers from inside a cycle of bodies that infer each other, which depend on
     // where the cycle was entered. With an empty cache they reach no other body, whichever thread came here first.
     hir_ty::next_solver::clear_tls_solver_cache();
     out.extend(findings(db, def).iter().cloned());
-    for &def in &candidates(db, def).nested {
-        lint_body(db, def, out);
+    let body = candidates(db, def);
+    files.extend(&body.files);
+    for &def in &body.nested {
+        lint_body(db, def, out, files);
     }
 }

@@ -14,6 +14,9 @@
 //! - no macro but a built-in attribute (`#[test]`) sees it: a procedural macro may write anything from a body;
 //! - what its `impl Trait` or its future stands for is the same type, and it can't define an associated type's.
 //!
+//! That holds in each crate whose modules the file is in. The engine refuses a file that a macro reads ([`is_included`]) or
+//! a body has as a module: there the same body can mean, and hide, something else.
+//!
 //! The solver reads signatures, items, impls, constants' values and those hidden types, and nothing else of a body:
 //! `coroutine_hidden_types` in `ra_ap_hir_ty` 0.0.372 is empty, so not even what a future holds across an `await`. Check
 //! that again with every bump. For any other edit the engine makes a new database from the old one's inputs ([`fresh`]).
@@ -23,16 +26,18 @@ use std::collections::HashMap;
 use hir_def::expr_store::Body;
 use hir_def::nameres::crate_def_map;
 use hir_def::{DefWithBodyId, FunctionId, Lookup};
+use hir_expand::builtin::include_input_to_file_id;
 use hir_expand::proc_macro::ProcMacros;
-use hir_expand::{HirFileId, MacroDefKind};
+use hir_expand::{HirFileId, MacroCallId, MacroCallKind, MacroDefKind};
 use hir_ty::InferenceResult;
 use hir_ty::db::InternedClosure;
 use hir_ty::next_solver::{GenericArgs, StoredTy, Ty, TyKind};
 use ide_db::RootDatabase;
+use ide_db::base_db::salsa::plumbing::{FromId, SalsaStructInDb, ZalsaDatabase};
 use ide_db::base_db::salsa::{Durability, Setter};
 use ide_db::base_db::{
-    Crate, CrateGraphBuilder, DependencyBuilder, EditionedFileId, FileChange, LibraryRoots, LocalRoots, SourceDatabase, SourceRootId,
-    all_crates,
+    Crate, CrateGraphBuilder, DependencyBuilder, EditionedFileId, FileChange, LibraryRoots, LocalRoots, SourceDatabase, SourceRoot,
+    SourceRootId, all_crates,
 };
 use ra_ap_hir_def as hir_def;
 use ra_ap_hir_expand as hir_expand;
@@ -42,6 +47,7 @@ use ra_ap_rustc_type_ir::{TypeFlags, TypeVisitableExt, inherent::IntoKind};
 use ra_ap_syntax::ast;
 use ra_ap_syntax::{AstNode, NodeOrToken, Parse, SyntaxKind, SyntaxNode, TextRange, TextSize, WalkEvent};
 use ra_ap_vfs::FileId;
+use ra_ap_vfs::file_set::FileSet;
 
 use super::crate_bodies;
 
@@ -224,37 +230,52 @@ fn same_to_the_solver<'db>(db: &'db RootDatabase, a: Ty<'db>, b: Ty<'db>) -> boo
         }
 }
 
-/// Whether a file of the workspace may read `file` as text or tokens (`include!`, `include_str!`), or have it as a module
-/// inside a function's body, which only `#[path]` can do: its name in a string a little after one of those.
+/// Whether a macro may read `file` as code or as text. Not a search of the text: every `include!`, `include_str!` and
+/// `include_bytes!` that rust-analyzer has expanded in any crate, however it was written, is in its table of macro calls
+/// with the path it came to. One that it hasn't expanded has given nothing to anyone yet.
 pub fn is_included(db: &RootDatabase, file: FileId) -> bool {
-    let root = db.source_root(db.file_source_root(file).source_root_id(db)).source_root(db);
-    let Some(path) = root.path_for_file(&file).map(ToString::to_string) else { return true };
-    let name = format!("{}\"", path.rsplit(['/', '\\']).next().unwrap_or(&path));
-    let includes = |file: FileId| {
-        let text = db.file_text(file).text(db);
-        text.match_indices(&name).any(|(at, _)| {
-            let before = &text.as_bytes()[at.saturating_sub(200)..at];
-            let after = |word: &[u8]| before.windows(word.len()).any(|w| w == word);
-            let inside = |n: SyntaxNode| matches!(n.kind(), SyntaxKind::STMT_LIST | SyntaxKind::TOKEN_TREE);
-            let in_a_body = || {
-                let tree = EditionedFileId::current_edition(db, file).parse(db).syntax_node();
-                tree.covering_element(TextRange::empty(size(at))).ancestors().any(inside)
-            };
-            after(b"include") || after(b"#[path") && in_a_body()
-        })
-    };
-    LocalRoots::get(db).roots(db).iter().any(|&root| db.source_root(root).source_root(db).iter().any(includes))
+    let calls = MacroCallId::entries(db.zalsa()).map(|entry| MacroCallId::from_id(entry.key_index()));
+    calls.filter(|call| call.is_include_like_macro(db)).any(|call| {
+        let kind = &call.loc(db).kind;
+        // Without one this is the call's argument on its own, which reads nothing.
+        let MacroCallKind::FnLike { eager: Some(_), .. } = kind else { return false };
+        match include_input_to_file_id(db, call, &call.macro_arg_considering_derives(db, kind).0) {
+            Ok(read) => read.file_id(db) == file,
+            // No such file, or the one the call is in.
+            Err(_) => kind.file_id().original_file_respecting_includes(db).file_id(db) == file,
+        }
+    })
+}
+
+fn source_roots(db: &RootDatabase) -> Vec<SourceRoot> {
+    let roots = LocalRoots::get(db).roots(db).len() + LibraryRoots::get(db).roots(db).len();
+    (0..roots).map(|i| SourceRoot::clone(&db.source_root(SourceRootId(i.try_into().expect("a root's id"))).source_root(db))).collect()
+}
+
+/// Puts the packages whose files are `ours` into one source root. rust-analyzer makes one for each package and doesn't
+/// follow a path out of it, so a `#[path]` or an `include!` of another package's file would be no file.
+pub fn one_source_root(db: &mut RootDatabase, ours: impl Fn(FileId) -> bool) {
+    let (ours, mut roots): (Vec<_>, Vec<_>) = source_roots(db).into_iter().partition(|r| !r.is_library && r.iter().any(&ours));
+    let mut files = FileSet::default();
+    for root in &ours {
+        for file in root.iter() {
+            files.insert(file, root.path_for_file(&file).expect("a file of the root").clone());
+        }
+    }
+    roots.push(SourceRoot::new_local(files));
+    let mut change = FileChange::default();
+    change.set_roots(roots);
+    change.apply(db);
 }
 
 /// A new database with the same files, crates and procedural macros and nothing computed, and each crate's new id.
 pub fn fresh(old: &RootDatabase) -> (RootDatabase, HashMap<Crate, Crate>) {
     let mut change = FileChange::default();
-    let roots = LocalRoots::get(old).roots(old).len() + LibraryRoots::get(old).roots(old).len();
-    let roots: Vec<_> = (0..roots).map(|i| old.source_root(SourceRootId(i.try_into().expect("a root's id"))).source_root(old)).collect();
+    let roots = source_roots(old);
     for file in roots.iter().flat_map(|root| root.iter()) {
         change.change_file(file, Some(old.file_text(file).text(old).to_string()));
     }
-    change.set_roots(roots.iter().map(|root| (**root).clone()).collect());
+    change.set_roots(roots);
 
     let mut graph = CrateGraphBuilder::default();
     let mut ids = HashMap::new();

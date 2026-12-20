@@ -75,13 +75,33 @@ pub mod future {
         type Output;
     }
 }
+mod macros {
+    #[rustc_builtin_macro]
+    #[macro_export]
+    macro_rules! include {
+        ($file:expr $(,)?) => {{}};
+    }
+    #[rustc_builtin_macro]
+    #[macro_export]
+    macro_rules! include_str {
+        ($file:expr $(,)?) => {{}};
+    }
+    #[rustc_builtin_macro]
+    #[macro_export]
+    macro_rules! concat {}
+    #[rustc_builtin_macro]
+    #[macro_export]
+    macro_rules! stringify {}
+}
 pub mod prelude {
     pub mod v1 {
         pub use crate::{
+            concat, include, include_str,
             iter::Iterator,
             marker::{Clone, Copy, Send, Sized},
             option::Option::{self, None, Some},
             result::Result::{self, Err, Ok},
+            stringify,
         };
     }
     pub mod rust_2015 {
