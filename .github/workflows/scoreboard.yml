@@ -36,7 +36,8 @@ jobs:
   # scoreboard/simee-replay.json.
   replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    # About two hours cold on 4 vCPU (README, "Last simee replay").
+    timeout-minutes: 300
     steps:
       - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
         id: setup
