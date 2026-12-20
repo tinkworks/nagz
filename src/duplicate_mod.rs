@@ -35,7 +35,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut V
             // Loads that no build has together, such as one per platform, are no duplicates.
             let again: Vec<usize> = (i + 1..loads.len())
                 .filter(|&j| !krate.alternatives(first.module, loads[j].module))
-                .filter(|&j| cfg::together(first.attrs.cfg.iter().chain(&loads[j].attrs.cfg).map(String::as_str)))
+                .filter(|&j| cfg::together(first.attrs.cfg.iter().chain(&loads[j].attrs.cfg).map(String::as_str)) == Some(true))
                 .collect();
             if again.is_empty() {
                 continue;

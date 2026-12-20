@@ -5,7 +5,7 @@
     "clippy_only": 0
   },
   "clippy::dbg_macro": {
-    "both": 6,
+    "both": 8,
     "nagz_only": 0,
     "clippy_only": 0
   },

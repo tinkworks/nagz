@@ -157,18 +157,21 @@ fn possible(atoms: &[&str], on: impl Fn(usize) -> bool) -> bool {
     families.len() < 2 && !families.iter().any(|f| family_off(f))
 }
 
-/// Can one build of clippy's have every predicate in `texts`? No when there are too many names to try.
-pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
+/// Can one build of clippy's have every predicate in `texts`? `None` when there are too many names to try: which answer
+/// is then the safe one, the caller knows.
+pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<bool> {
     let all = Cfg::All(texts.into_iter().map(parse).collect());
     let mut names = BTreeSet::new();
     atoms(&all, &mut names);
     let names: Vec<&str> = names.into_iter().collect();
-    names.len() <= MAX_ATOMS
-        && (0u32..1 << names.len()).any(|case| {
-            let on = |i: usize| case >> i & 1 == 1;
-            let value = |atom: &str| settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
-            possible(&names, on) && eval(&all, &value) == Some(true)
-        })
+    if names.len() > MAX_ATOMS {
+        return None;
+    }
+    Some((0u32..1 << names.len()).any(|case| {
+        let on = |i: usize| case >> i & 1 == 1;
+        let value = |atom: &str| settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
+        possible(&names, on) && eval(&all, &value) == Some(true)
+    }))
 }
 
 #[cfg(test)]
@@ -186,20 +189,29 @@ mod tests {
     }
 
     #[test]
+    fn too_many_names_to_try_are_no_answer() {
+        let any = |n: usize| format!("any({})", (0..n).map(|i| format!("feature=\"{i}\"")).collect::<Vec<_>>().join(","));
+        assert_eq!(super::together([any(12).as_str()]), Some(true));
+        assert_eq!(super::together([any(13).as_str()]), None);
+        assert_eq!(super::together([any(12).as_str(), "unix"]), None);
+    }
+
+    #[test]
     fn predicates_of_one_build_hold_together() {
-        assert!(together([]));
-        assert!(together(["unix", "target_os=\"linux\"", "test"]));
-        assert!(together(["feature=\"a\"", "feature=\"b\""]));
-        assert!(together(["any(windows,unix)", "not(windows)"]));
-        assert!(!together(["unix", "not(unix)"]));
-        assert!(!together(["unix", "windows"]));
-        assert!(!together(["not(unix)", "target_os=\"linux\""]));
-        assert!(!together(["target_os=\"linux\"", "target_os=\"macos\""]));
-        assert!(!together(["target_arch=\"x86_64\"", "all(test,target_arch=\"aarch64\")"]));
-        assert!(!together(["docsrs"]));
-        assert!(!together(["windows", "target_os=\"redox\""]));
-        assert!(!together(["unix", "target_os=\"wasi\""]));
-        assert!(together(["not(unix)", "target_os=\"wasi\""]));
-        assert!(together(["unix", "target_os=\"horizon\""]));
+        let together = |texts: &[&str]| super::together(texts.iter().copied()) == Some(true);
+        assert!(together(&[]));
+        assert!(together(&["unix", "target_os=\"linux\"", "test"]));
+        assert!(together(&["feature=\"a\"", "feature=\"b\""]));
+        assert!(together(&["any(windows,unix)", "not(windows)"]));
+        assert!(!together(&["unix", "not(unix)"]));
+        assert!(!together(&["unix", "windows"]));
+        assert!(!together(&["not(unix)", "target_os=\"linux\""]));
+        assert!(!together(&["target_os=\"linux\"", "target_os=\"macos\""]));
+        assert!(!together(&["target_arch=\"x86_64\"", "all(test,target_arch=\"aarch64\")"]));
+        assert!(!together(&["docsrs"]));
+        assert!(!together(&["windows", "target_os=\"redox\""]));
+        assert!(!together(&["unix", "target_os=\"wasi\""]));
+        assert!(together(&["not(unix)", "target_os=\"wasi\""]));
+        assert!(together(&["unix", "target_os=\"horizon\""]));
     }
 }

@@ -1,12 +1,16 @@
-//! How deep a text's code can nest, so that no file overflows the stack (#29).
+//! How deep a text's code can nest, so that no Rust code overflows the stack (#29).
 //!
 //! The parser, and the tree it makes, take some stack for each level of nesting, and `a.b().c()` or `a + b + c` nests as
-//! deep as it is long. A crash is no answer, and neither is silence: so the work on a text runs on a stack that its
-//! nesting can't fill, and a text that would need too big a one isn't worked on, which a run reports.
+//! deep as it is long. A crash is no answer, and neither is silence: so the work on a text runs on a stack made for its
+//! nesting, and a text that would need too big a one isn't worked on, which a run reports.
 //!
 //! The nesting isn't known before the parse. What bounds it is known from a scan: each level takes a token, and those
 //! that count are the ones in the groups (`(..)`, `[..]`, `{..}`) still open, since the last `;` or `,` in each, or since
 //! the last `{..}` that what comes next can't go on from.
+//!
+//! That holds for code. In a text that no Rust parser accepts, the parser may take any token for part of what came
+//! before, so thousands of copies of one nonsense line can nest deeper than the scan says, such as 5,000 of
+//! `> ; *{} < break a{}` in a function: the process then aborts (SIGABRT), which no run takes for success.
 
 use ra_ap_syntax::{Edition, Parse, SourceFile};
 use std::cell::Cell;
@@ -50,8 +54,8 @@ pub(crate) fn done_with(parse: Parse<SourceFile>) {
     }
 }
 
-/// `work`, which parses `text` and looks at the tree, on a stack that it can't overflow. `None`, and no work, when the
-/// text may nest too deep.
+/// `work`, which parses `text` and looks at the tree, on a stack that has room for its nesting. `None`, and no work, when
+/// the text may nest too deep.
 pub(crate) fn within<R: Send>(text: &str, work: impl FnOnce() -> R + Send) -> Option<R> {
     let deepest = bound(text);
     if deepest <= ANYWHERE {
@@ -112,7 +116,7 @@ impl Group {
     }
 }
 
-/// No less than the levels that the code in `text` nests.
+/// No less than the levels that the code in `text` nests; for a text that isn't Rust it may be less.
 fn bound(text: &str) -> usize {
     starts(text).into_iter().map(|at| scan(&text.as_bytes()[at..])).max().unwrap_or(0)
 }

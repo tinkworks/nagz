@@ -295,6 +295,77 @@ pub mod one_for_each_build {
     pub use functions::*;
 }
 
+// Two globs may give the name, as far as nagz can tell: from neither, as clippy has it in this order.
+pub mod under_many_names {
+    mod safe {
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly",
+            target_os = "solaris",
+            target_os = "illumos",
+            target_os = "haiku",
+            target_os = "aix",
+            target_os = "hurd"
+        ))]
+        pub fn init() {}
+    }
+    mod functions {
+        pub unsafe fn init() {}
+    }
+    pub use safe::*;
+    pub use functions::*;
+}
+pub mod elsewhere_in_one_build {
+    mod foreign {
+        #[cfg(not(windows))]
+        pub use std::mem::swap as init;
+        #[cfg(windows)]
+        pub fn init() {}
+    }
+    mod functions {
+        #[cfg(not(windows))]
+        pub unsafe fn init() {}
+    }
+    pub use foreign::*;
+    pub use functions::*;
+}
+pub mod behind_a_name_that_is_off {
+    mod safe {
+        pub fn init() {}
+    }
+    mod own {
+        #[cfg(windows)]
+        pub fn init() {}
+        #[cfg(not(windows))]
+        pub use super::safe::*;
+    }
+    mod functions {
+        #[cfg(not(windows))]
+        pub unsafe fn init() {}
+    }
+    pub use functions::*;
+    pub use own::*;
+}
+pub mod through_another_glob {
+    mod outer {
+        mod foreign {
+            pub use std::mem::swap as init;
+        }
+        pub use foreign::*;
+    }
+    mod functions {
+        pub unsafe fn init() {}
+    }
+    pub use functions::*;
+    pub use outer::*;
+}
+
 // Each `_` is a name of its own.
 mod unnamed {
     pub trait One {

@@ -313,6 +313,8 @@ fn lint_one(r: Option<&Read>, config: &Config, above: &Inherited, known: &Cache)
     if let Some(found) = known.get(&key) {
         return Some(Answer { key, found: found.to_vec(), hit: true, too_deep: false, outline: None });
     }
+    // Also one that no `mod` nagz sees reaches: an `include!`, a macro's `mod` or a build script may, and a run that stays
+    // silent would say that the file was checked.
     let text = std::str::from_utf8(bytes).ok()?;
     let done = depth::within(text, || {
         let file = depth::tree(text);

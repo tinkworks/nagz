@@ -26,7 +26,10 @@ nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
 unknown revision), 4 nothing at deny, but a file wasn't checked. That is one that isn't UTF-8 text, whose code may
 nest deeper than 64,000 tokens, or whose modules and function bodies nest more than 32 deep: an error on stderr names
-it, and the side with `--base`, and the other files are checked.
+it, and the side with `--base`, and the other files are checked. A `.rs` file that isn't UTF-8 counts even when it is
+only data, since nagz can't tell that no `include!`, macro or build script loads it: name its directory in the root
+`Cargo.toml`'s `[workspace] exclude` to leave it out. A text of thousands of repeated tokens that isn't Rust can still
+overflow the stack, and the process then aborts.
 
 ### Use it in a repository
 
@@ -47,6 +50,12 @@ And what to know of nagz itself before it gates anything:
 - It reports code under a `cfg` that is off, which clippy skips.
 - `needless_range_loop` doesn't read macro arguments, so it can report a loop that clippy accepts because of what an
   `assert_eq!` or `println!` in it names.
+- In a macro's arguments, an attribute on a `{ .. }` can count for what follows it: when an operator comes next, and the
+  arguments aren't Rust's own syntax or parse as one expression (`m!(#[allow(..)] for a in b {} -c.unwrap())`), nagz
+  takes both for one expression and misses a finding that clippy may report.
+- `missing_safety_doc` finds nothing for a name that two globs of a module give, or may give, where clippy picks one.
+  It doesn't see the names in another crate's glob: `pub use dep::*; pub use own::*;` with an `f` in both is reported as
+  `own`'s, and clippy may take `dep`'s.
 - Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`).
 
 From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
@@ -157,7 +166,7 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::byte_char_slices` | 26 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 6 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 8 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 38 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
@@ -169,7 +178,7 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 58 | 0 | 0 | parity |
 | `unsafe_code` | 5 | 0 | 0 | parity |
-| **all** | **174** | **0** | **0** | |
+| **all** | **176** | **0** | **0** | |
 
 ### Last corpora run
 

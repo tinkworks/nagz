@@ -21,6 +21,14 @@ pub enum Lint {
     UnwrapUsed,
 }
 
+/// What each lint that looks in a macro's arguments gets wrong there ([`crate::tokens`]).
+macro_rules! in_arguments {
+    () => {
+        "; in a macro's arguments that aren't Rust's own syntax, or that parse as one expression, an attribute on a `{ .. }` counts \
+         for what follows an operator after it too, as in `#[allow(..)] for a in b {} -c.unwrap()`"
+    };
+}
+
 impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
@@ -101,22 +109,28 @@ impl Lint {
     #[must_use]
     pub fn gap(self) -> &'static str {
         match self {
-            Lint::ByteCharSlices => {
+            Lint::ByteCharSlices => concat!(
                 "in another macro's arguments, what the macro makes of the array is guessed: one before a `=>` that no `match` explains \
-                 is taken for a pattern, any other for an expression, and only well-known macros are known to borrow it"
-            }
-            Lint::DbgMacro | Lint::Todo => {
+                 is taken for a pattern, any other for an expression, and only well-known macros are known to borrow it",
+                in_arguments!()
+            ),
+            Lint::DbgMacro | Lint::Todo => concat!(
                 "a macro of that name that isn't std's; in another macro's arguments, a call that the macro drops or rewrites; with \
-                 `allow-dbg-in-tests`, a function that another file's macro makes a `#[test]` of"
-            }
+                 `allow-dbg-in-tests`, a function that another file's macro makes a `#[test]` of",
+                in_arguments!()
+            ),
             Lint::DuplicateMod => {
-                "a module that a macro writes or a symlink loads; two loads under `cfg`s that can both be on, in a build that has one off"
+                "a module that a macro writes or a symlink loads; two loads under `cfg`s that can both be on, in a build that has one off; two whose \
+                 `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
                 "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
                  `include_str!` and `concat!` count as having the section; an item under a `cfg` that is off for the build, or in a \
-                 target whose features are; a name that two globs of a module give, or may by their `cfg`s, which clippy takes \
-                 from one of them and this from neither; a name that an import this can't follow may have hides a glob's; with `--base`, a change to an included file alone"
+                 target whose features are; a name that two globs of a module give, or may as far as this can tell (by their `cfg`s, \
+                 up to 12 names in them, or through an import that it can't follow), which clippy takes from one of them and this \
+                 from neither; a name that an import this can't follow may have hides a glob's; a name that a glob of another \
+                 crate or of an `enum` gives too, which clippy may take from there and this doesn't; with `--base`, a change \
+                 to an included file alone"
             }
             Lint::NeedlessBool => "an `Ok(true)` guard takes any capitalized call for a tuple constructor, which clippy resolves",
             Lint::NeedlessRangeLoop => {
@@ -130,15 +144,16 @@ impl Lint {
                  a macro's arguments isn't scored"
             }
             Lint::UnsafeCode => "code a macro expands to, and code under a `cfg` that is off for the build",
-            Lint::UnwrapUsed => {
+            Lint::UnwrapUsed => concat!(
                 "an `unwrap` or `unwrap_err` that isn't Option's or Result's, which clippy ignores and this flags; in a macro's arguments, \
                  a call that the macro drops, rewrites or makes part of a constant, and one in a macro's own `const`, `static` or \
                  `enum` syntax, which is taken for a constant unless what it calls is seen not to be `const`; a call through an \
                  alias that another file or module has, by a path (`super::O::unwrap`) or through an import, or that is given \
                  `Infallible`; an `x.unwrap()` that can't panic, the error being `Infallible` or `!`, which this flags; with \
                  `allow-unwrap-in-tests`, a function that another file's macro makes a `#[test]` of, or code that the attribute of \
-                 a macro named after tests is on and that isn't one"
-            }
+                 a macro named after tests is on and that isn't one",
+                in_arguments!()
+            ),
         }
     }
 }

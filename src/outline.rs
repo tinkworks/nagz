@@ -6,7 +6,7 @@ use crate::depth;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 
 /// A line and a column, 1-based.
@@ -132,7 +132,8 @@ pub(crate) struct Use {
     pub path: Vec<String>,
     /// The name it has here; `None` for a glob, empty for `_`.
     pub name: Option<String>,
-    /// The predicates of its `#[cfg(..)]`s, for a glob.
+    /// The predicates of its `#[cfg(..)]`s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cfg: Vec<String>,
 }
 
@@ -228,8 +229,18 @@ fn flatten(meta: ast::Meta, when: Option<&str>, out: &mut Vec<Meta>) {
     }
 }
 
+/// The text of `node` without white space and comments, and with each raw string as a plain one, so that one predicate
+/// has one spelling.
 fn squeeze(node: &SyntaxNode) -> String {
-    node.text().to_string().chars().filter(|c| !c.is_whitespace()).collect()
+    let mut out = String::new();
+    for token in node.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia()) {
+        let raw = ast::String::cast(token.clone()).filter(|_| token.text().starts_with('r'));
+        match raw.and_then(|s| s.value().ok().map(std::borrow::Cow::into_owned)).filter(|v| !v.contains(['"', '\\'])) {
+            Some(value) => out.extend(["\"", &value, "\""]),
+            None => out.extend(token.text().chars().filter(|c| !c.is_whitespace())),
+        }
+    }
+    out
 }
 
 /// The attributes and doc comments of the item `node`, outer then inner, in source order.
@@ -246,7 +257,7 @@ pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
                 }
             }
             ast::AnyAttr::DocComment(d) => {
-                let tokens = d.syntax().children_with_tokens().filter_map(ra_ap_syntax::NodeOrToken::into_token);
+                let tokens = d.syntax().children_with_tokens().filter_map(NodeOrToken::into_token);
                 out.extend(tokens.filter_map(ast::AnyComment::cast).map(Meta::Doc));
             }
         }
@@ -375,7 +386,7 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, cfg: &[String], out: &m
         Some(r) => name(&r),
         None => path.last().cloned().unwrap_or_default(),
     };
-    out.push(Item::Use(Use { vis, path, name: Some(name), cfg: Vec::new() }));
+    out.push(Item::Use(Use { vis, path, name: Some(name), cfg: cfg.to_vec() }));
 }
 
 struct Reader<'a> {
@@ -502,7 +513,7 @@ impl Reader<'_> {
             ast::Item::ExternCrate(c) => {
                 let Some(of) = c.name_ref().map(|n| bare(n.text())) else { return };
                 let name = c.rename().map_or_else(|| of.clone(), |r| name(&r));
-                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name), cfg: Vec::new() }));
+                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name), cfg: attrs.cfg }));
             }
             ast::Item::ExternBlock(b) => {
                 for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
@@ -572,6 +583,16 @@ mod tests {
         assert_eq!(m.start, At { line: 2, column: 1 });
         assert_eq!(m.paths, [(Some("windows".to_string()), "win.rs".to_string()), (None, "a b.rs".to_string())]);
         assert!(m.vis == Vis::Public && m.items.is_none());
+    }
+
+    #[test]
+    fn a_predicate_has_one_spelling() {
+        let cfg = |text: &str| match outline(&format!("#[cfg({text})]\nuse a;\n")).items.as_slice() {
+            [Item::Use(u)] => u.cfg.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cfg("all(// for a, b\nunix, /* ) */ feature = \"a\")"), ["all(unix,feature=\"a\")"]);
+        assert_eq!(cfg("target_os = r#\"linux\"#"), ["target_os=\"linux\""]);
     }
 
     #[test]

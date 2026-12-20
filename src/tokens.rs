@@ -347,6 +347,8 @@ struct Attribute {
     /// Where it starts and where what it is on ends, in the text.
     start: usize,
     end: usize,
+    /// Where what it is on may end already: after a `{ .. }`, where an operator may also start what comes next.
+    doubt: usize,
     /// The one above it.
     above: Option<usize>,
 }
@@ -365,20 +367,22 @@ struct Entry {
     /// After its `:`, and how many `<` are open there.
     typed: bool,
     angles: usize,
+    /// Where it may have ended, in the text ([`Attribute::doubt`]).
+    doubt: Option<usize>,
 }
 
 impl Entry {
-    /// Read the group `inner`, and say whether the entry ends with it.
-    fn group(&mut self, inner: &SyntaxNode) -> bool {
+    /// Read the group `inner`, which ends at `end` in the text, and say whether the entry ends with it.
+    fn group(&mut self, inner: &SyntaxNode, end: usize) -> bool {
         let begun = std::mem::replace(&mut self.begun, true);
         if inner.first_token().is_none_or(|t| t.kind() != SyntaxKind::L_CURLY) {
             return false;
         }
         // `S { .. } => x`, `if a { .. } else { .. }`; and in cfg_if's `#[cfg(a)] { .. } else { .. }` the block alone.
-        let goes_on = |t: SyntaxToken| match t.kind() {
+        let goes_on = |t: &SyntaxToken| match t.kind() {
             SyntaxKind::DOT | SyntaxKind::QUESTION | SyntaxKind::EQ | SyntaxKind::ELSE_KW | SyntaxKind::AS_KW => true,
-            // `a => { 1 } + 2`, by the first character. After a statement's block it starts another one, which is taken for
-            // part of it: that may miss a finding.
+            // `a => { 1 } + 2`, by the first character. After a statement's block or an arm's it may start the next one,
+            // which only the tree can say: see `doubt`.
             SyntaxKind::PLUS
             | SyntaxKind::MINUS
             | SyntaxKind::STAR
@@ -394,7 +398,17 @@ impl Entry {
         };
         let next =
             std::iter::successors(inner.next_sibling_or_token(), SyntaxElement::next_sibling_or_token).find(|e| !e.kind().is_trivia());
-        !(begun && next.and_then(NodeOrToken::into_token).is_some_and(goes_on))
+        let Some(next) = next.and_then(NodeOrToken::into_token).filter(|t| begun && goes_on(t)) else { return true };
+        // `..=1 => x` is an arm, and no statement or arm starts with the others.
+        let sure = match next.kind() {
+            SyntaxKind::QUESTION | SyntaxKind::EQ | SyntaxKind::ELSE_KW | SyntaxKind::AS_KW => true,
+            SyntaxKind::DOT => next.next_token().is_none_or(|n| n.kind() != SyntaxKind::DOT),
+            _ => false,
+        };
+        if !sure {
+            self.doubt.get_or_insert(end);
+        }
+        false
     }
 
     /// Read a token that comes after `last`, and say whether the entry ends with it.
@@ -462,7 +476,7 @@ impl Arguments {
                     before = [inner.first_token(), None, None];
                     if attribute {
                         entry.begun = false;
-                    } else if entry.group(&inner) {
+                    } else if entry.group(&inner, self.text.len()) {
                         self.end(&mut entry, above);
                     }
                     continue;
@@ -492,7 +506,13 @@ impl Arguments {
                     if let Some(text) = attribute_after(&token) {
                         entry.attr.get_or_insert(self.attrs.len());
                         let start = self.text.len();
-                        self.attrs.push(Attribute { text, start, end: usize::MAX, above: self.above.replace(self.attrs.len()) });
+                        self.attrs.push(Attribute {
+                            text,
+                            start,
+                            end: usize::MAX,
+                            doubt: usize::MAX,
+                            above: self.above.replace(self.attrs.len()),
+                        });
                     }
                 }
                 SyntaxKind::REF_KW if last == Some(SyntaxKind::STATIC_KW) => {
@@ -533,7 +553,8 @@ impl Arguments {
     fn end(&mut self, entry: &mut Entry, above: Option<usize>) {
         if let Some(first) = entry.attr {
             let end = self.text.len();
-            self.attrs[first..].iter_mut().for_each(|a| a.end = a.end.min(end));
+            let doubt = entry.doubt.unwrap_or(end);
+            self.attrs[first..].iter_mut().for_each(|a| (a.end, a.doubt) = (a.end.min(end), a.doubt.min(doubt)));
             self.above = above;
         }
         *entry = Entry::default();
@@ -578,29 +599,30 @@ impl Arguments {
         u32::try_from(file + at.saturating_sub(start)).ok().map(TextSize::from)
     }
 
-    /// The arguments' tree, how long the text before them is, and whether they parsed as a call's, as a body or neither.
-    /// The parser gives a tree for any text, and one with errors still has the expressions it could make out.
-    fn parse(&self) -> (SyntaxNode, usize, Parsed) {
+    /// The arguments' tree. The parser gives one for any text, and one with errors still has the expressions it could make
+    /// out.
+    fn parse(&self) -> Tree {
         let edition = if self.gen_name { Edition::Edition2021 } else { Edition::Edition2024 };
         let parse = |text: String| {
             let parse = SourceFile::parse(&text, edition);
-            let out = (parse.syntax_node(), parse.errors().is_empty());
+            let out = (parse.syntax_node(), parse.errors().iter().map(|e| e.range().start()).collect::<Vec<_>>());
             depth::done_with(parse);
             out
         };
         if !self.statements && !takes_a_pattern(&self.name) {
-            let (tree, clean) = parse(format!("{AS_CALL}{}\n); }}", self.text));
-            if clean {
-                return (tree, AS_CALL.len(), Parsed::Call);
+            let (root, errors) = parse(format!("{AS_CALL}{}\n); }}", self.text));
+            if errors.is_empty() {
+                return Tree { root, shift: AS_CALL.len(), parsed: Parsed::Call, errors };
             }
         }
-        let (tree, clean) = parse(format!("{AS_BODY}{}\n}}", self.text));
-        (tree, AS_BODY.len(), if clean { Parsed::Body } else { Parsed::WithErrors })
+        let (root, errors) = parse(format!("{AS_BODY}{}\n}}", self.text));
+        Tree { root, shift: AS_BODY.len(), parsed: if errors.is_empty() { Parsed::Body } else { Parsed::WithErrors }, errors }
     }
 
     /// The scope at `at` in the text, where the tree has the nodes `scopes` with scopes of their own around it: the
     /// innermost one's, and the attributes there that the tree doesn't have above it.
-    fn scope_at(&self, at: usize, shift: usize, scopes: &[(SyntaxNode, Scope)], outer: &Scope) -> Scope {
+    fn scope_at(&self, at: usize, tree: &Tree, scopes: &[(SyntaxNode, Scope)], outer: &Scope) -> Scope {
+        let shift = tree.shift;
         let mut scope = scopes.last().map_or(outer, |(_, s)| s).clone();
         let innermost = self.attrs.partition_point(|a| a.start <= at).checked_sub(1);
         let above = std::iter::successors(innermost, |&i| self.attrs[i].above).map(|i| &self.attrs[i]).filter(|a| at < a.end);
@@ -612,6 +634,11 @@ impl Arguments {
         let mut attrs: Vec<(usize, String)> =
             in_tree.map(|a| (usize::from(a.syntax().text_range().start()).saturating_sub(shift), attr_text(&a))).collect();
         missed.retain(|(start, _)| !attrs.iter().any(|(known, _)| known == start));
+        // Where the tokens leave it open and the tree doesn't, the tree is right that it isn't above.
+        missed.retain(|(start, _)| {
+            let i = self.attrs.partition_point(|a| a.start < *start);
+            at < self.attrs[i].doubt || !tree.knows(*start)
+        });
         if !missed.is_empty() {
             attrs.append(&mut missed);
             attrs.sort_by_key(|(start, _)| *start);
@@ -623,16 +650,17 @@ impl Arguments {
     /// Add the findings here to `out`, and the arguments that were left out, each with its scope, to `todo`. `call` is the
     /// macro call in the file, with the file's names.
     fn lint(mut self, (call, names): (&SyntaxNode, &Names), outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
-        let (root, shift, parsed) = self.parse();
+        let tree = self.parse();
+        let (shift, parsed) = (tree.shift, tree.parsed);
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
         let mut nested = std::mem::take(&mut self.nested).into_iter().peekable();
-        for event in root.preorder_with_tokens() {
+        for event in tree.root.preorder_with_tokens() {
             let node = match event {
                 WalkEvent::Enter(NodeOrToken::Node(node)) => node,
                 WalkEvent::Enter(NodeOrToken::Token(token)) => {
                     let at = usize::from(token.text_range().start());
                     if let Some((open, inner)) = nested.next_if(|(open, _)| open + shift == at) {
-                        todo.push((inner, self.scope_at(open, shift, &scopes, outer)));
+                        todo.push((inner, self.scope_at(open, &tree, &scopes, outer)));
                     }
                     continue;
                 }
@@ -660,7 +688,7 @@ impl Arguments {
                 };
             let Some(at) = usize::from(start).checked_sub(shift).filter(|_| !skipped) else { continue };
             if let Some(start) = self.in_file(at) {
-                let mut scope = self.scope_at(at, shift, &scopes, outer);
+                let mut scope = self.scope_at(at, &tree, &scopes, outer);
                 if lint == Lint::UnwrapUsed && scope.written && runs(&node, call, names) {
                     scope.constant = false;
                 }
@@ -694,11 +722,43 @@ impl Arguments {
 }
 
 /// How a macro's arguments parsed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Parsed {
     Call,
     Body,
     WithErrors,
+}
+
+/// The tree of a macro's arguments.
+struct Tree {
+    root: SyntaxNode,
+    /// How long the text before them is.
+    shift: usize,
+    parsed: Parsed,
+    /// Where the parser's errors are.
+    errors: Vec<TextSize>,
+}
+
+impl Tree {
+    /// Whether the tree says what the attribute at `start` in the arguments is on: the `{ .. }` it is in, with statements,
+    /// arms or items, has no error. Other errors may be the macro's own syntax around it, as in `cfg_if!`'s `if #[cfg(a)]`.
+    fn knows(&self, start: usize) -> bool {
+        let at = TextSize::try_from(start + self.shift).ok().and_then(|at| self.root.token_at_offset(at).right_biased());
+        let braced = |n: &SyntaxNode| {
+            matches!(
+                n.kind(),
+                SyntaxKind::ASSOC_ITEM_LIST
+                    | SyntaxKind::EXTERN_ITEM_LIST
+                    | SyntaxKind::ITEM_LIST
+                    | SyntaxKind::MATCH_ARM_LIST
+                    | SyntaxKind::STMT_LIST
+            )
+        };
+        let Some(list) = at.and_then(|t| t.parent_ancestors().find(braced)) else { return false };
+        // A call's arguments aren't in braces, but the function's that is put around them.
+        let own = usize::from(list.text_range().start()) >= self.shift;
+        (own || self.parsed != Parsed::Call) && !self.errors.iter().any(|&e| list.text_range().contains(e))
+    }
 }
 
 /// Does `node` hold a call that no constant can make, so that what looks like a constant in a macro's arguments is the
@@ -966,6 +1026,26 @@ mod tests {
             ("prop! { #[test] fn t<A, B>(a in 0..3) { Some(a).unwrap(); } fn u() { Some(1u8).unwrap(); } }", 1),
         ] {
             assert_eq!(lint_source(src, &config).len(), want, "{src}");
+        }
+    }
+
+    /// Clippy 0.1.100 reports each (2026-12-20), with macros that pass the tokens on.
+    #[test]
+    fn an_attribute_on_a_block_does_not_reach_the_next_statement_or_arm() {
+        let allow = "#[allow(clippy::unwrap_used)]";
+        for (body, want) in [
+            (format!("cfg_if! {{ if #[cfg(unix)] {{ fn g() {{ {allow} if k {{ x.unwrap(); }}\n*b = c.unwrap(); }} }} else {{}} }}"), 3),
+            (format!("id! {{ {allow} if k {{ x.unwrap(); }}\n*b = c.unwrap(); }}"), 3),
+            (format!("id! {{ {allow} for _ in a {{}}\n-c.unwrap(); }}"), 3),
+            (format!("id! {{ {allow} {{}}\n*b = vec![\nc.unwrap()]; }}"), 4),
+            (format!("id!(match k {{ {allow} 0 => {{ x.unwrap() }}\n-1 => c.unwrap(), _ => 1 }});"), 3),
+            (format!("id!(match k {{ {allow} 0 => {{ x.unwrap() }}\n..=1 => c.unwrap(), _ => 1 }});"), 3),
+        ] {
+            assert_eq!(found(Lint::UnwrapUsed, &body).iter().map(|f| f.0).collect::<Vec<_>>(), [want], "{body}");
+        }
+        // It still goes on where the arguments are the macro's own syntax, or parse as one expression: `Lint::gap` says so.
+        for body in [format!("arms! {{ {allow} a => {{ 1 }}\n+ c.unwrap(), }}"), format!("id!({allow} for _ in a {{}}\n- c.unwrap());")] {
+            assert_eq!(found(Lint::UnwrapUsed, &body), [], "{body}");
         }
     }
 

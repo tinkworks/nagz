@@ -240,6 +240,14 @@ mod tests {
     }
 
     #[test]
+    fn a_cfg_with_too_many_names_to_try_does_not_need_test() {
+        // 12 names, and `not(test)` is one more.
+        let names: String = (0..11).map(|i| format!("feature = \"{i}\", ")).collect();
+        assert!(!attrs_of(&format!("#![cfg(any({names}feature = \"test\"))]\n")).test);
+        assert!(attrs_of("#![cfg(all(unix, test))]\n").test);
+    }
+
+    #[test]
     fn nothing_kept_is_empty() {
         assert!(attrs_of("#![doc = \"x\"]\n").is_empty());
     }

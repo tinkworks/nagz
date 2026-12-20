@@ -32,6 +32,9 @@ struct Found {
     places: Vec<Place>,
     /// It may be something else too, that another crate's glob brings in.
     open: bool,
+    /// It is, or is in some build, something that isn't in `places`: what an import that leads out of the crate names, or
+    /// what a glob gives where a name that hides it has a `cfg` that is off.
+    elsewhere: bool,
 }
 
 /// What a `use` of one name brings in, by space.
@@ -44,7 +47,7 @@ impl Import {
     /// Whether it takes its name in `space`: no only when it is seen to be just something in the other one.
     fn takes(&self, space: Space) -> bool {
         let (this, other) = (&self.found[space as usize], &self.found[1 - space as usize]);
-        !this.places.is_empty() || this.open || other.places.is_empty()
+        !this.places.is_empty() || this.open || this.elsewhere || other.places.is_empty()
     }
 }
 
@@ -67,8 +70,8 @@ struct Globs {
 struct Given {
     /// The items, each with the module that the glob it comes through names.
     places: Vec<(usize, Place)>,
-    /// One of them gives something of another crate's.
-    foreign: bool,
+    /// Those of these modules that may give something else too ([`Found::elsewhere`]).
+    elsewhere: Vec<usize>,
 }
 
 /// A name of a module.
@@ -110,6 +113,14 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
 /// The space of an item that isn't an import.
 fn space_of(item: &Item) -> Space {
     if matches!(item, Item::Fn { .. } | Item::Value { .. }) { Space::Value } else { Space::Type }
+}
+
+/// The predicates of an item's own `#[cfg(..)]`s.
+fn cfg_of(item: &Item) -> &[String] {
+    match item {
+        Item::Mod(Mod { attrs, .. }) | Item::Trait { attrs, .. } | Item::Impl { attrs, .. } | Item::Block { attrs, .. } => &attrs.cfg,
+        Item::Use(Use { cfg, .. }) | Item::Fn { cfg, .. } | Item::Type { cfg, .. } | Item::Value { cfg, .. } => cfg,
+    }
 }
 
 impl<'c, 'a> Names<'c, 'a> {
@@ -174,9 +185,10 @@ impl<'c, 'a> Names<'c, 'a> {
             let mut more = false;
             self.imports.get_mut().clear();
             for (m, u, found) in &mut globs {
-                for target in self.modules_at(*m, &u.path) {
+                let (targets, elsewhere) = self.modules_at(*m, &u.path);
+                for target in targets {
                     let globs = &mut self.globs[*m];
-                    if !*found {
+                    if !*found && !elsewhere {
                         *found = true;
                         globs.foreign -= 1;
                         globs.foreign_shared -= usize::from(u.vis > Vis::Private);
@@ -218,32 +230,46 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// Whether an item or an import of `m` itself takes `name`, so that its globs don't give it.
     fn takes(&self, m: usize, name: &str, space: Space) -> bool {
-        self.gives(m, name, space, |_| true)
+        self.takers(m, name, space).next().is_some()
     }
 
-    /// [`Names::takes`] by one whose visibility is `usable`.
-    fn gives(&self, m: usize, name: &str, space: Space, usable: impl Fn(Vis) -> bool) -> bool {
+    /// The items and imports of `m` itself that take `name`.
+    fn takers(&self, m: usize, name: &str, space: Space) -> impl Iterator<Item = &'a Item> {
         // Each `_` is a name of its own.
-        !name.is_empty()
-            && self.index[m].get(name).into_iter().flatten().any(|&i| {
-                self.count();
-                let item = &self.krate.modules[m].items[i];
-                named(item).is_some_and(|(_, vis)| usable(vis))
-                    && match item {
-                        Item::Use(u) => self.import(m, i, u).takes(space),
-                        item => space_of(item) == space,
-                    }
-            })
+        let called = if name.is_empty() { None } else { self.index[m].get(name) };
+        called.into_iter().flatten().filter_map(move |&i| {
+            self.count();
+            let item = &self.krate.modules[m].items[i];
+            let takes = match item {
+                Item::Use(u) => self.import(m, i, u).takes(space),
+                item => space_of(item) == space,
+            };
+            takes.then_some(item)
+        })
+    }
+
+    /// Whether `m` may lack every one of its own that takes `name`, in a build that has `m`: then its globs may give it.
+    fn may_lack(&self, m: usize, name: &str, space: Space) -> bool {
+        let mut cfgs = Vec::new();
+        for item in self.takers(m, name, space) {
+            match cfg_of(item) {
+                [] => return false,
+                cfg => cfgs.push(format!("all({})", cfg.join(","))),
+            }
+        }
+        let none = format!("not(any({}))", cfgs.join(","));
+        cfg::together(self.krate.modules[m].attrs.cfg.iter().map(String::as_str).chain([none.as_str()])) != Some(false)
     }
 
     /// The items called `name` in the module `m` that the module `from` can use, through imports and globs.
     fn lookup(&self, m: usize, name: &str, space: Space, from: usize) -> Found {
         let mut out = Found::default();
         let Some(defined) = self.defined.get(name) else { return out };
-        let mut todo = vec![(m, self.krate.holds(m, from))];
+        // With each module, whether it is only looked at for a build that lacks the name that hides its own.
+        let mut todo = vec![(m, self.krate.holds(m, from), false)];
         let mut seen = HashSet::new();
-        while let Some((m, inside)) = todo.pop() {
-            if !seen.insert((m, inside)) {
+        while let Some((m, inside, behind)) = todo.pop() {
+            if (behind && out.elsewhere) || !seen.insert((m, inside, behind)) {
                 continue;
             }
             self.count();
@@ -256,21 +282,34 @@ impl<'c, 'a> Names<'c, 'a> {
                 if let Item::Use(u) = item {
                     let import = self.import(m, i, u);
                     let found = &import.found[space as usize];
-                    out.places.extend(&found.places);
-                    out.open |= found.open || import.found.iter().all(|f| f.places.is_empty());
+                    let out_of_sight = import.found.iter().all(|f| f.places.is_empty());
+                    out.elsewhere |= found.elsewhere || out_of_sight || (behind && import.takes(space));
+                    out.open |= !behind && (found.open || out_of_sight);
+                    if !behind {
+                        out.places.extend(&found.places);
+                    }
                 } else if space_of(item) == space {
-                    out.places.push((m, i));
+                    if behind {
+                        out.elsewhere = true;
+                    } else {
+                        out.places.push((m, i));
+                    }
                 }
             }
-            if self.takes(m, name, space) {
+            let hidden = self.takes(m, name, space);
+            if hidden && (out.elsewhere || !self.may_lack(m, name, space)) {
                 continue;
             }
+            let behind = behind || hidden;
             let globs = &self.globs[m];
-            out.open |= if inside { globs.foreign } else { globs.foreign_shared } > 0;
+            let foreign = if inside { globs.foreign } else { globs.foreign_shared } > 0;
+            // Another crate's glob is likely to give a name that the module has itself only where it is missing.
+            out.elsewhere |= behind && foreign;
+            out.open |= !behind && foreign;
             let mut go = |target: usize, vis: Vis| {
                 self.count();
                 if usable(vis) {
-                    todo.push((target, self.krate.holds(target, m)));
+                    todo.push((target, self.krate.holds(target, m), behind));
                 }
             };
             globs.deeper.iter().for_each(|&(target, vis)| go(target, vis));
@@ -299,10 +338,9 @@ impl<'c, 'a> Names<'c, 'a> {
         let mut given = Given::default();
         for target in from {
             self.count();
-            let found = self.lookup(target, name, space, m);
-            let inside = self.krate.holds(target, m);
             // A private name in the module isn't one that its glob gives.
-            given.foreign |= found.places.is_empty() && self.gives(target, name, space, |vis| inside || vis > Vis::Private);
+            let found = self.lookup(target, name, space, m);
+            given.elsewhere.extend(found.elsewhere.then_some(target));
             given.places.extend(found.places.into_iter().map(|place| (target, place)));
         }
         let given = Rc::new(given);
@@ -314,22 +352,19 @@ impl<'c, 'a> Names<'c, 'a> {
     /// name, and takes only one of them for exported: which, its order of resolution says.
     fn contested(&self, m: usize, name: &'a str, space: Space, place: Place) -> bool {
         let given = self.given(m, name, space);
-        if given.foreign {
+        let ours: Vec<usize> = given.places.iter().filter(|(_, p)| *p == place).map(|(target, _)| *target).collect();
+        // One module gives one thing in a build, so what else it may give is no rival of its own.
+        if given.elsewhere.iter().any(|other| ours.iter().any(|target| target != other)) {
             return true;
         }
         let globs = &self.globs[m];
         let cfgs = |target: usize, (at, i): Place| {
-            let item = match &self.krate.modules[at].items[i] {
-                Item::Mod(m) => &m.attrs.cfg[..],
-                Item::Trait { attrs, .. } => &attrs.cfg[..],
-                Item::Fn { cfg, .. } | Item::Type { cfg, .. } | Item::Value { cfg, .. } => cfg,
-                Item::Use(_) | Item::Impl { .. } | Item::Block { .. } => &[],
-            };
+            let item = cfg_of(&self.krate.modules[at].items[i]);
             globs.cfgs.get(&target).into_iter().flatten().chain(&self.krate.modules[at].attrs.cfg).chain(item).map(String::as_str)
         };
-        let ours: Vec<usize> = given.places.iter().filter(|(_, p)| *p == place).map(|(target, _)| *target).collect();
         given.places.iter().any(|&(to, other)| {
-            let together = |&target: &usize| cfg::together(cfgs(target, place).chain(cfgs(to, other)));
+            // Too many names to try may be on together.
+            let together = |&target: &usize| cfg::together(cfgs(target, place).chain(cfgs(to, other))) != Some(false);
             // Two of one name in one module are for two builds, or rustc refuses them.
             other.0 != place.0 && !self.krate.alternatives(other.0, place.0) && ours.iter().any(together)
         })
@@ -361,14 +396,17 @@ impl<'c, 'a> Names<'c, 'a> {
         import
     }
 
-    /// The modules `path`, a glob's in `m`, names.
-    fn modules_at(&self, m: usize, path: &[String]) -> Vec<usize> {
+    /// The modules `path`, a glob's in `m`, names, and whether it may name something else too.
+    fn modules_at(&self, m: usize, path: &[String]) -> (Vec<usize>, bool) {
         match path {
             // `use crate::*`, `use super::*`: no item, so not one `resolve` finds.
             [.., last] if matches!(last.as_str(), "crate" | "self" | "super") => {
-                self.start(m, path).map(|(at, _)| at).into_iter().collect()
+                (self.start(m, path).map(|(at, _)| at).into_iter().collect(), false)
             }
-            _ => self.children(&self.resolve(m, path, Space::Type, true).places),
+            _ => {
+                let found = self.resolve(m, path, Space::Type, true);
+                (self.children(&found.places), found.elsewhere)
+            }
         }
     }
 
@@ -414,11 +452,12 @@ impl<'c, 'a> Names<'c, 'a> {
             }
         };
         while next < path.len() {
-            let mut inner = Found::default();
+            let mut inner = Found { elsewhere: found.elsewhere, ..Found::default() };
             for at in self.children(&found.places) {
-                let Found { places, open } = self.lookup(at, &path[next], space_at(next), m);
+                let Found { places, open, elsewhere } = self.lookup(at, &path[next], space_at(next), m);
                 inner.places.extend(places);
                 inner.open |= open;
+                inner.elsewhere |= elsewhere;
             }
             found = inner;
             next += 1;
@@ -636,6 +675,49 @@ mod tests {
             [1]
         );
         assert_eq!(lines("pub mod a {\npub unsafe fn f() {} }\nmod b { pub fn f() {} }\npub use a::*;\npub use b::*;\n"), [2]);
+    }
+
+    /// Clippy 0.1.100 reports none of them in one order of the globs at least, and most in neither (2026-12-20).
+    #[test]
+    fn a_name_that_another_glob_may_give_is_neither_s() {
+        let neither = |modules: &str| {
+            for globs in ["pub use a::*;\npub use b::*;\n", "pub use b::*;\npub use a::*;\n"] {
+                assert_eq!(lines(&format!("{modules}\n{globs}")), [0; 0], "{modules}");
+            }
+        };
+        // More names in the `cfg`s than are tried, on one item and on two.
+        let any = |from: usize, to: usize| {
+            let names: Vec<String> = (from..to).map(|i| format!("feature = \"{i}\"")).collect();
+            format!("#[cfg(any({}))]", names.join(", "))
+        };
+        neither(&format!("mod a {{ {} pub fn f() {{}} }}\nmod b {{ pub unsafe fn f() {{}} }}", any(0, 13)));
+        neither(&format!("{} mod a {{ pub fn f() {{}} }}\n{} mod b {{ pub unsafe fn f() {{}} }}", any(0, 7), any(6, 13)));
+        // Something else than the item of its own that the module has in another build.
+        let rival = "mod b { #[cfg(unix)] pub unsafe fn f() {} }";
+        for a in [
+            "mod a { #[cfg(unix)] pub use std::mem::swap as f; #[cfg(windows)] pub fn f() {} }",
+            "mod c { pub fn f() {} }\nmod a { #[cfg(windows)] pub fn f() {} #[cfg(unix)] pub use super::c::*; }",
+            "mod c { pub fn f() {} }\nmod a { #[cfg(windows)] fn f() {} pub use super::c::*; }",
+            "mod a { #[cfg(windows)] pub fn f() {} #[cfg(unix)] pub use dep::*; }",
+            // Through another glob, and through a module that is another crate's in one build.
+            "mod a { mod c { pub use std::mem::swap as f; } pub use c::*; }",
+            "mod c { #[cfg(unix)] pub use dep as d; #[cfg(windows)] pub mod d { pub fn f() {} } }\nmod a { pub use super::c::d::f; }",
+        ] {
+            neither(&format!("{a}\n{rival}"));
+        }
+    }
+
+    /// Clippy 0.1.100 reports each (2026-12-20).
+    #[test]
+    fn what_a_module_gives_in_another_build_is_no_rival_of_its_own() {
+        let globs = "pub use a::*;\npub use b::*;\n";
+        let own = "#[cfg(unix)] pub unsafe fn f() {}";
+        assert_eq!(lines(&format!("mod a {{ #[cfg(windows)] pub use dep::f; {own} }}\nmod b {{ pub fn g() {{}} }}\n{globs}")), [1]);
+        // Nor is what a name hides in every build that has the module.
+        let a = "#[cfg(windows)] mod a { pub use super::c::*; #[cfg(windows)] pub fn f() {} }\n#[cfg(windows)] pub use a::*;";
+        let text = format!("mod c {{ pub fn f() {{}} }}\n{a}\nmod b {{ {own} }}\npub use b::*;\n");
+        assert_eq!(lines(&text), [4]);
+        assert_eq!(lines(&text.replace("#[cfg(windows)] pub fn", "#[cfg(test)] pub fn").replace("#[cfg(windows)]", "")), [0; 0]);
     }
 
     /// Clippy 0.1.100 reports each (2026-12-20).
