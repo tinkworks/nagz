@@ -445,7 +445,7 @@ impl Lint {
             Lint::PossibleMissingComma => "an array in a macro's arguments other than `vec!`'s",
             Lint::RedundantStaticLifetimes => {
                 "a constant in the arguments of `thread_local!` and the like; `rust-version` in Cargo.toml before \
-                 1.17"
+                 1.17; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it"
             }
             Lint::SingleComponentPathImports => "a `self::name` in a macro's tokens counts as a use of the import",
             Lint::TabsInDocComments => "docs under an attribute that may be a macro, or in a macro's arguments",
@@ -455,11 +455,11 @@ impl Lint {
             }
             Lint::UnsafeRemovedFromName => "an import that a macro writes",
             Lint::AllowAttributes | Lint::AllowAttributesWithoutReason | Lint::IgnoreWithoutReason | Lint::ShouldPanicWithoutExpect => {
-                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides"
+                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`)"
             }
             Lint::DecimalBitwiseOperands => "an operator in the arguments of a macro that isn't std's",
             Lint::DocCommentDoubleSpaceLinebreaks => {
-                "docs written as `/** */` or `#[doc = ..]`, or in a macro's arguments; a module's `//!` in its own file, which joins the docs of its `mod`; docs under an attribute that may be a macro"
+                "docs written as `/** */` or `#[doc = ..]`, or in a macro's arguments; a module's `//!` in its own file, which joins the docs of its `mod`; docs under an attribute that may be a macro; docs with a `cfg_attr` that a feature decides and gives `doc = ..` or `doc(hidden)`"
             }
             Lint::InlineAlways => {
                 "a function that a macro writes or that is in another macro's arguments, or an `inline` in a `cfg_attr` that a feature or a target decides; a function whose body starts with a call of a macro that isn't std's, which may expand to nothing that clippy takes for work"

@@ -11,7 +11,8 @@ const SHADOWS: &[(Lint, Lint)] = &[(Lint::NeedlessRawStrings, Lint::NeedlessRawS
 /// Drop the findings of a lint that a finding of the lint that shadows it, at the same place, says clippy doesn't make.
 pub(crate) fn drop_shadowed(found: &mut Vec<Finding>) {
     for &(shadow, hidden) in SHADOWS {
-        let shadows: Vec<(u32, u32)> = found.iter().filter(|f| f.lint == shadow).map(|f| (f.line, f.column)).collect();
+        let shadows: std::collections::HashSet<(u32, u32)> =
+            found.iter().filter(|f| f.lint == shadow).map(|f| (f.line, f.column)).collect();
         if !shadows.is_empty() {
             found.retain(|f| f.lint != hidden || !shadows.contains(&(f.line, f.column)));
         }

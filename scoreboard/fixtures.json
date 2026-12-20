@@ -40,7 +40,7 @@
     "clippy_only": 0
   },
   "clippy::doc_comment_double_space_linebreaks": {
-    "both": 23,
+    "both": 28,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -205,7 +205,7 @@
     "clippy_only": 0
   },
   "clippy::print_stdout": {
-    "both": 69,
+    "both": 70,
     "nagz_only": 0,
     "clippy_only": 2
   },

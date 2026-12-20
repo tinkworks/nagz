@@ -142,3 +142,30 @@ use std::fmt; //~^^ clippy::doc_comment_double_space_linebreaks
 /// const  
 /// doc
 const C: u8 = 1; //~^^ clippy::doc_comment_double_space_linebreaks
+/// cfg_attr that gives a derive  
+/// more
+#[cfg_attr(feature = "off", derive(Debug))]
+struct V1; //~^^^ clippy::doc_comment_double_space_linebreaks
+/// cfg_attr that gives doc(cfg)  
+/// more
+#[cfg_attr(docsrs, doc(cfg(feature = "on")))]
+struct V2; //~^^^ clippy::doc_comment_double_space_linebreaks
+/// doc alias  
+/// more
+#[doc(alias = "x")]
+struct V3; //~^^^ clippy::doc_comment_double_space_linebreaks
+/// cfg_attr that gives a doc string  
+/// more
+#[cfg_attr(any(), doc = "more")]
+struct V4; //~^^^ clippy::doc_comment_double_space_linebreaks
+/// doc hidden  
+/// more
+#[doc(hidden)]
+struct V5;
+/// cfg_attr that gives doc(hidden)  
+/// more
+#[cfg_attr(all(), doc(hidden))]
+struct V6;
+/// space, tab, space 	 
+/// more
+fn v7() {} //~^^ clippy::doc_comment_double_space_linebreaks

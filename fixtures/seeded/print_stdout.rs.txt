@@ -76,3 +76,10 @@ mod tests {
         println!("x"); //~ clippy::print_stdout
     }
 }
+
+mod renamed {
+    use std::println as say;
+    fn f() {
+        say!("x"); //~ clippy::print_stdout
+    }
+}

@@ -10,6 +10,7 @@ use super::{Sink, items};
 use crate::Lint;
 use crate::modtree::attr_text;
 use crate::safety_doc::{Kind, markdown};
+use crate::source::cfg_attr;
 use crate::work::{counted, step};
 use ra_ap_syntax::ast::{self, AstNode, AstToken};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
@@ -36,6 +37,29 @@ fn is_first(node: &SyntaxNode) -> bool {
     counted(before).find(|n| n.kind() != SyntaxKind::ATTR).is_none_or(|n| n.kind() != SyntaxKind::DOC_COMMENT)
 }
 
+/// Is the attribute `text`, as [`attr_text`] gives it, `doc = ..` or `doc(hidden)`, or a `cfg_attr` with one of them? The
+/// other `doc(..)` (`alias`, `cfg`, `html_*`) leave the docs as they are.
+fn holds_docs(text: &str) -> bool {
+    if let Some((when, attrs)) = cfg_attr(text) {
+        // A predicate that is off in every build gives nothing.
+        return crate::cfg::known(when) != Some(false) && attrs.into_iter().any(holds_docs);
+    }
+    let Some(rest) = text.strip_prefix("doc") else { return false };
+    match rest.chars().next() {
+        Some('=') => true,
+        Some('(') => {
+            let list = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or_default();
+            crate::cfg::split(list).into_iter().any(|a| a == "hidden" || a.starts_with("hidden=") || a.starts_with("hidden("))
+        }
+        _ => false,
+    }
+}
+
+/// Does the line end in two spaces or tabs, however mixed? Markdown takes that for a break, a tab beside a space too.
+fn ends_in_blanks(line: &str) -> bool {
+    line.len() - line.trim_end_matches([' ', '\t']).len() >= 2
+}
+
 /// Look for the break in the docs of the item that the doc comment `node` is the first of.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(of) = node.parent().filter(|_| is_first(node)) else { return };
@@ -55,9 +79,8 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let (mut comments, mut mixed) = (Vec::new(), false);
     for (i, sibling) in nodes.into_iter().enumerate() {
         if let Some(attr) = ast::Attr::cast(sibling.clone()) {
-            // Another way to write docs, or to hide them, or an attribute that may add some.
-            let text = attr_text(&attr);
-            if text.starts_with("doc") || text.starts_with("cfg_attr(") {
+            // Another way to write docs, or to hide them. A macro that may add some is `may_be_rewritten`'s below.
+            if holds_docs(&attr_text(&attr)) {
                 return;
             }
         } else {
@@ -70,7 +93,7 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
         return;
     }
     // Few docs have a line that ends in two spaces; and where it is in the source is only told for `///` and `//!`.
-    if !comments.iter().all(|c| c.shape().is_line()) || !comments.iter().any(|c| c.text().ends_with("  ")) {
+    if !comments.iter().all(|c| c.shape().is_line()) || !comments.iter().any(|c| ends_in_blanks(c.text())) {
         return;
     }
     // `///!` is a `//!` mistyped: only that is said of it.
@@ -236,6 +259,24 @@ mod tests {
         ] {
             assert_eq!(places(BREAKS, text), [], "{text}");
         }
+    }
+
+    #[test]
+    fn only_docs_written_another_way_end_the_check() {
+        let derive = "#[cfg_attr(feature = \"off\", derive(Debug))]";
+        for attr in [derive, "#[cfg_attr(docsrs, doc(cfg(feature = \"on\")))]", "#[doc(alias = \"x\")]", "#[cfg_attr(any(), doc = \"c\")]"]
+        {
+            assert_eq!(places(BREAKS, &format!("/// a  \n/// b\n{attr}\nstruct S;\n")), [(1, 6)], "{attr}");
+        }
+        for attr in ["#[cfg_attr(feature = \"on\", doc = \"c\")]", "#[cfg_attr(all(), doc(hidden))]", "#[doc(alias = \"x\", hidden)]"] {
+            assert_eq!(places(BREAKS, &format!("/// a  \n/// b\n{attr}\nstruct S;\n")), [], "{attr}");
+        }
+    }
+
+    #[test]
+    fn two_blanks_of_either_kind_are_a_break() {
+        assert_eq!(places(BREAKS, "/// a \t \n/// b\nfn f() {}\n"), [(1, 6)]);
+        assert_eq!(places(BREAKS, "/// a\t \n/// b\nfn f() {}\n"), [(1, 6)]);
     }
 
     #[test]

@@ -71,6 +71,15 @@ mod tests {
     }
 
     #[test]
+    fn a_std_macro_under_another_name_is_still_std_s() {
+        let text = "use std::println as say;\nuse core::{eprint as warn};\nfn f() { say!(); warn!(); }";
+        assert_eq!(at(&both(), text), [(Lint::PrintStdout, 10), (Lint::PrintStderr, 18)]);
+        // Another crate's macro of the name, and a rename of something else.
+        assert_eq!(at(&both(), "use mine::println as say;\nfn f() { say!(); }"), []);
+        assert_eq!(at(&both(), "use std::io as say;\nfn f() { say!(); }"), []);
+    }
+
+    #[test]
     fn each_macro_is_its_lint_s() {
         let text = "fn f() { print!(); println!(); eprint!(); eprintln!(); }";
         assert_eq!(at(&both(), text), [(Lint::PrintStdout, 10), (Lint::PrintStdout, 20), (Lint::PrintStderr, 32), (Lint::PrintStderr, 43)]);

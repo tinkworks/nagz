@@ -165,8 +165,27 @@ impl Config {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
     }
 
+    /// Whether `name` is `warnings`, a ported lint, or a group of clippy's: what `-W` and the like can take.
+    #[must_use]
+    pub fn knows(name: &str) -> bool {
+        const GROUPS: [&str; 10] = [
+            "clippy::all",
+            "clippy::cargo",
+            "clippy::complexity",
+            "clippy::correctness",
+            "clippy::nursery",
+            "clippy::pedantic",
+            "clippy::perf",
+            "clippy::restriction",
+            "clippy::style",
+            "clippy::suspicious",
+        ];
+        name == WARNINGS || GROUPS.contains(&name) || Lint::ALL.iter().any(|&l| names(l, name).is_some())
+    }
+
     /// Set the level of the lint or group `name` as `-W name`, `-A`, `-D` or `-F` does on the command line, after the
-    /// manifest's levels and before attributes. A name that no ported lint has is ignored, as in a manifest.
+    /// manifest's levels and before attributes. A name that no ported lint has is ignored, as in a manifest; the command
+    /// line refuses one first, with [`Config::knows`].
     pub fn set_on_command_line(&mut self, name: &str, level: Level) {
         if name == WARNINGS && self.warnings != Level::Forbid {
             self.warnings = level;

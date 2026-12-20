@@ -109,8 +109,8 @@ fn lint_for(
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    if let Some((lint, message)) = std_macro(&call)
-                        && !own.defines(&call)
+                    if let Some((lint, message)) =
+                        std_macro(&call).filter(|_| !own.defines(&call)).or_else(|| own.alias(&call).and_then(std_named))
                     {
                         at(lint, &node, message.into());
                     }
@@ -199,11 +199,15 @@ pub(crate) fn std_macro(call: &ast::MacroCall) -> Option<(Lint, &'static str)> {
     let path = call.path()?;
     // `dbg!` and `std::dbg!` are std's; `my::dbg!` isn't.
     let std_path = path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"));
-    match path.segment()?.name_ref()?.text() {
-        "dbg" if std_path => Some((Lint::DbgMacro, tokens::DBG)),
-        "todo" if std_path => Some((Lint::Todo, tokens::TODO)),
-        name if std_path => crate::printing::of(name),
-        _ => None,
+    std_named(path.segment()?.name_ref()?.text()).filter(|_| std_path)
+}
+
+/// What `dbg_macro`, `todo` or a print lint says of a call of std's macro `name`.
+fn std_named(name: &str) -> Option<(Lint, &'static str)> {
+    match name {
+        "dbg" => Some((Lint::DbgMacro, tokens::DBG)),
+        "todo" => Some((Lint::Todo, tokens::TODO)),
+        name => crate::printing::of(name),
     }
 }
 

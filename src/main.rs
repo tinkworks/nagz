@@ -39,6 +39,7 @@ fn main() {
                     eprintln!("{arg} needs a lint or a group");
                     std::process::exit(2);
                 };
+                refuse_unknown(&arg, &name);
                 if matches!(arg.as_str(), "-D" | "--deny") && name == "warnings" {
                     config.deny_warnings = true;
                 } else {
@@ -46,8 +47,10 @@ fn main() {
                 }
             }
             // `-Wclippy::pedantic`, as rustc takes it.
-            flag if flag.len() > 2 && matches!(&flag[..2], "-D" | "-W" | "-A" | "-F") => {
-                config.set_on_command_line(&flag[2..], command_line_level(&flag[..2]));
+            flag if flag.len() > 2 && flag.get(..2).is_some_and(|f| matches!(f, "-D" | "-W" | "-A" | "-F")) => {
+                let (letter, name) = flag.split_at(2);
+                refuse_unknown(letter, name);
+                config.set_on_command_line(name, command_line_level(letter));
             }
             "--base" => {
                 let Some(rev) = args.next() else {
@@ -101,6 +104,14 @@ fn main() {
         eprintln!("cache not written: {e}");
     }
     std::process::exit(code);
+}
+
+/// Exit 2 for a name that is no ported lint and no group, as `--force-warn` does: a typo would pass in silence.
+fn refuse_unknown(flag: &str, name: &str) {
+    if !Config::knows(name) {
+        eprintln!("{flag} {name}: not a lint nagz ports, nor a group");
+        std::process::exit(2);
+    }
 }
 
 /// The level that `-W` and the like set.

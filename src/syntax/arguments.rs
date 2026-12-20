@@ -176,6 +176,8 @@ struct Found {
     names: HashSet<String>,
     /// Those of `names` that a `macro_rules!` has.
     rules: HashSet<String>,
+    /// The std macros that `use std::name as alias;` gives another name, by that name.
+    aliases: HashMap<String, String>,
     /// The words in the `macro_rules!` of each outermost function, which can name a variable, by where it starts.
     local: HashMap<TextSize, HashSet<String>>,
 }
@@ -197,6 +199,13 @@ impl<'a> OwnMacros<'a> {
     pub(crate) fn defines(&self, call: &ast::MacroCall) -> bool {
         let Some(path) = call.path().filter(|p| p.qualifier().is_none()) else { return false };
         path.segment().and_then(|s| s.name_ref()).is_some_and(|n| self.has(bare(n.text())))
+    }
+
+    /// The std macro that `call`, by a name alone, is an import of std's under another name (`use std::println as p;`).
+    pub(crate) fn alias(&self, call: &ast::MacroCall) -> Option<&str> {
+        let path = call.path().filter(|p| p.qualifier().is_none())?;
+        let name = path.segment()?.name_ref()?;
+        self.found().aliases.get(bare(name.text())).map(String::as_str)
     }
 
     /// Is one of `names` a word in a `macro_rules!` of the function around `node`?
@@ -266,7 +275,12 @@ impl Found {
         if let Some(inner) = tree.use_tree_list() {
             inner.use_trees().for_each(|t| self.imports(&t, root));
         } else if let Some(new) = tree.rename() {
-            self.names.extend(new.name().map(|n| bare(n.text()).to_string()));
+            let alias = new.name().map(|n| bare(n.text()).to_string());
+            let own = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map(|n| bare(n.text()).to_string());
+            if let (Some(alias), Some(own), Some("std" | "core")) = (alias.clone(), own, root) {
+                self.aliases.insert(alias, own);
+            }
+            self.names.extend(alias);
         } else if root.is_none_or(|r| !LIKE_STD.contains(&r)) {
             let name = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
             self.names.extend(name.map(|n| bare(n.text()).to_string()));
