@@ -9,6 +9,9 @@ use ra_ap_syntax::ast::{self, AstNode};
 /// Run the lint on `node`, the statements of a block.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(list) = ast::StmtList::cast(node.clone()) else { return };
+    if body_of_a_rewritten_function(node) {
+        return;
+    }
     let mut statements = crate::work::counted(statements(&list));
     // Those before the first statement are skipped: what may be an item or a statement, and is no more known than that,
     // isn't one.
@@ -69,77 +72,35 @@ fn what_it_is(stmt: &ast::Stmt) -> What {
     }
 }
 
-/// What the attributes of `item` do to it: an attribute that isn't one of rustc's own may be a macro that writes other items
-/// or none, and `derive` writes the impls.
-fn of_attributes(item: &ast::Item) -> What {
-    use ast::HasAttrs;
-    let mut out = What::Item;
-    for attr in item.attrs() {
-        let text = attr.syntax().text().to_string();
-        let name: String = text
-            .trim_start_matches('#')
-            .trim_start_matches('[')
-            .chars()
-            .take_while(|c| !matches!(c, '(' | '=' | ']'))
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        match name.as_str() {
-            "derive" | "cfg_attr" if attr.syntax().text().to_string().contains("derive") => {
-                if attr.syntax().text().to_string().split_whitespace().collect::<String>() == "#[derive()]" {
-                    continue;
-                }
-                out = What::Derives;
-            }
-            "allow"
-            | "warn"
-            | "deny"
-            | "forbid"
-            | "expect"
-            | "cfg"
-            | "cfg_attr"
-            | "doc"
-            | "inline"
-            | "must_use"
-            | "deprecated"
-            | "repr"
-            | "non_exhaustive"
-            | "track_caller"
-            | "cold"
-            | "no_mangle"
-            | "link"
-            | "link_name"
-            | "export_name"
-            | "used"
-            | "automatically_derived"
-            | "rustfmt::skip"
-            | "clippy::all"
-            | "macro_use"
-            | "path"
-            | "unsafe"
-            | "target_feature"
-            | "no_std"
-            | "global_allocator"
-            | "ignore"
-            | "should_panic"
-            | "recursion_limit"
-            | "type_length_limit"
-            | "instruction_set"
-            | "naked" => {}
-            // `#[serde(..)]` and the like are helpers of a `derive`, and nothing else is known here.
-            _ if matches!(out, What::Derives) => {}
-            _ => return What::Unknown,
-        }
-    }
-    out
-}
-
 fn of_call(call: &ast::MacroCall) -> What {
     let known = call.path().is_some_and(|p| {
         let std = p.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"));
         std && p.segment().and_then(|s| s.name_ref()).is_some_and(|n| EXPRESSIONS.contains(&n.text()))
     });
-    if known { What::Statement } else { What::Unknown }
+    // The logging macros of `log` and `tracing` write statements, whatever else a macro by a name may write.
+    let logging = call.path().is_some_and(|p| {
+        p.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "log" | "tracing" | "::log" | "::tracing"))
+            && p.segment().and_then(|s| s.name_ref()).is_some_and(|n| LOGGING.contains(&n.text()))
+    });
+    if known || logging { What::Statement } else { What::Unknown }
 }
+
+/// The macros of `log` and `tracing` that write a statement.
+const LOGGING: &[&str] = &[
+    "debug",
+    "debug_span",
+    "error",
+    "error_span",
+    "event",
+    "info",
+    "info_span",
+    "log",
+    "span",
+    "trace",
+    "trace_span",
+    "warn",
+    "warn_span",
+];
 
 /// The macros of std that write an expression and no item.
 const EXPRESSIONS: &[&str] = &[
@@ -178,6 +139,89 @@ const EXPRESSIONS: &[&str] = &[
     "writeln",
 ];
 
+/// Is `node` the body of a function that an attribute macro may rewrite? One that wraps the body in a block of its own,
+/// as `#[tracing::instrument]` does, leaves clippy nothing to lint in that block's items (the blocks in it are still
+/// linted). `#[tokio::main]`, `#[tokio::test]`, `#[async_trait]` and `#[test]` don't.
+fn body_of_a_rewritten_function(node: &SyntaxNode) -> bool {
+    use ast::HasAttrs;
+    let Some(function) = node.parent().and_then(|block| block.parent()).and_then(ast::Fn::cast) else { return false };
+    function.attrs().any(|attr| !is_known(&name_of(&attr)))
+}
+
+/// The name of an attribute, with its path: `tokio::main`, `allow`.
+fn name_of(attr: &ast::Attr) -> String {
+    let text = attr.syntax().text().to_string();
+    text.trim_start_matches('#')
+        .trim_start_matches('!')
+        .trim_start_matches('[')
+        .chars()
+        .take_while(|c| !matches!(c, '(' | '=' | ']'))
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// An attribute that rustc has, or a macro whose effect on a function's body is known.
+fn is_known(name: &str) -> bool {
+    matches!(
+        name,
+        "allow"
+            | "warn"
+            | "deny"
+            | "forbid"
+            | "expect"
+            | "cfg"
+            | "cfg_attr"
+            | "doc"
+            | "inline"
+            | "must_use"
+            | "deprecated"
+            | "repr"
+            | "non_exhaustive"
+            | "track_caller"
+            | "cold"
+            | "no_mangle"
+            | "link"
+            | "link_name"
+            | "export_name"
+            | "used"
+            | "automatically_derived"
+            | "macro_use"
+            | "path"
+            | "unsafe"
+            | "target_feature"
+            | "ignore"
+            | "should_panic"
+            | "test"
+            | "bench"
+            | "instruction_set"
+            | "naked"
+            | "tokio::main"
+            | "tokio::test"
+            | "async_trait"
+            | "async_trait::async_trait"
+    ) || name.starts_with("rustfmt::")
+        || name.starts_with("clippy::")
+}
+
+/// What the attributes of `item` do to it: an attribute that isn't one of rustc's own may be a macro that writes other items
+/// or none, and `derive` writes the impls.
+fn of_attributes(item: &ast::Item) -> What {
+    use ast::HasAttrs;
+    let mut out = What::Item;
+    for attr in item.attrs() {
+        let name = name_of(&attr);
+        if matches!(name.as_str(), "derive" | "cfg_attr") && attr.syntax().text().to_string().contains("derive") {
+            if attr.syntax().text().to_string().split_whitespace().collect::<String>() != "#[derive()]" {
+                out = What::Derives;
+            }
+        } else if !is_known(&name) && !matches!(out, What::Derives) {
+            // `#[serde(..)]` and the like are helpers of a `derive`, and nothing else is known here.
+            return What::Unknown;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Lint;
@@ -185,6 +229,36 @@ mod tests {
 
     fn found(body: &str) -> Vec<(u32, u32)> {
         places(Lint::ItemsAfterStatements, &format!("fn f() {{\n{body}\n}}\n"))
+    }
+
+    #[test]
+    fn the_body_that_an_attribute_macro_rewrites_is_left_alone() {
+        let found = |attr: &str, body: &str| places(Lint::ItemsAfterStatements, &format!("{attr}\nfn f() {{\n{body}\n}}\n"));
+        // Verified with clippy and the macros: `#[tracing::instrument]` wraps the body in a block of its own.
+        assert_eq!(found("#[tracing::instrument]", "g();\nfn h() {}"), []);
+        assert_eq!(found("#[instrument(skip(a))]", "g();\nfn h() {}"), []);
+        assert_eq!(found("#[tracing::instrument]", "if a {\ng();\nfn h() {}\n}"), [(5, 1)]);
+        assert_eq!(found("#[tracing::instrument]", "let c = || {\ng();\nfn h() {}\n};"), [(5, 1)]);
+        assert_eq!(found("#[tracing::instrument]\n#[inline]", "g();\nfn h() {}"), []);
+        for attr in [
+            "#[tokio::main]",
+            "#[tokio::test]",
+            "#[test]",
+            "#[inline]",
+            "#[allow(unused)]",
+            "#[rustfmt::skip]",
+            "#[async_trait::async_trait]",
+        ] {
+            assert_eq!(found(attr, "g();\nfn h() {}"), [(4, 1)], "{attr}");
+        }
+    }
+
+    #[test]
+    fn a_logging_macro_is_a_statement() {
+        assert_eq!(found("debug!(\"a\");\nfn h() {}"), [(3, 1)]);
+        assert_eq!(found("tracing::info!(\"a\");\nfn h() {}"), [(3, 1)]);
+        assert_eq!(found("my::debug!(\"a\");\nfn h() {}"), []);
+        assert_eq!(found("mine!(\"a\");\nfn h() {}"), []);
     }
 
     #[test]
@@ -198,7 +272,7 @@ mod tests {
         assert_eq!(found("g();\n#[derive()]\nstruct S;\nfn h() {}"), [(4, 1), (5, 1)]);
         assert_eq!(found("#[derive(Debug)]\nstruct S;\ng();\nfn h() {}"), [(5, 1)]);
         // An attribute that isn't rustc's may be a macro that replaces the item.
-        assert_eq!(found("g();\n#[tokio::main]\nfn h() {}\nfn i() {}"), []);
+        assert_eq!(found("g();\n#[wasm_bindgen]\nfn h() {}\nfn i() {}"), []);
         assert_eq!(found("g();\n#[my_attribute]\nfn h() {}\nfn i() {}"), []);
     }
 
