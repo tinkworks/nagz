@@ -80,6 +80,15 @@ pub struct Config {
     pub macro_braces: Vec<(String, char)>,
     /// `msrv` in clippy.toml is before Rust 1.17, the first that elides the `'static` of a constant.
     pub elides_no_static: bool,
+    /// `allow-print-in-tests` in clippy.toml: `print_stdout` and `print_stderr` are silent in test code.
+    pub allow_print_in_tests: bool,
+    /// `allow-one-hash-in-raw-strings` in clippy.toml: `r#""#` is no more hashes than `needless_raw_string_hashes` needs.
+    pub allow_one_hash_in_raw_strings: bool,
+    /// `msrv` in clippy.toml, which wins over `rust-version` in Cargo.toml.
+    msrv_clippy_toml: Option<Version>,
+    msrv_cargo: Option<Version>,
+    /// What `-W`, `-A`, `-D` and `-F` name on the command line, in order: they come after the manifest's levels.
+    command_line: Vec<(String, Level)>,
     /// The crate root's level attributes (`warn(..)`, `cfg_attr(test,allow(..))`), in order, for every file of the
     /// crate.
     crate_levels: Vec<String>,
@@ -107,12 +116,29 @@ impl Default for Config {
             check_private_items: false,
             macro_braces: Vec::new(),
             elides_no_static: false,
+            allow_print_in_tests: false,
+            allow_one_hash_in_raw_strings: false,
+            msrv_clippy_toml: None,
+            msrv_cargo: None,
+            command_line: Vec::new(),
             crate_levels: Vec::new(),
             features: Features::new(),
             force_warn: Vec::new(),
             deny_warnings: false,
         }
     }
+}
+
+/// A Rust version: major, minor and patch.
+pub(crate) type Version = (u64, u64, u64);
+
+/// `1.70` and `1.70.0` as a version.
+pub(crate) fn parse_version(text: &str) -> Option<Version> {
+    let mut parts = text.trim().split('.').map(str::parse::<u64>);
+    let major = parts.next()?.ok()?;
+    let minor = parts.next()?.ok()?;
+    let patch = parts.next().transpose().ok()?.unwrap_or(0);
+    parts.next().is_none().then_some((major, minor, patch))
 }
 
 /// Whether the Rust `version` ("1.16" or "1.16.0") is before 1.`minor`.
@@ -137,6 +163,40 @@ impl Config {
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
+    }
+
+    /// Set the level of the lint or group `name` as `-W name`, `-A`, `-D` or `-F` does on the command line, after the
+    /// manifest's levels and before attributes. A name that no ported lint has is ignored, as in a manifest.
+    pub fn set_on_command_line(&mut self, name: &str, level: Level) {
+        if name == WARNINGS && self.warnings != Level::Forbid {
+            self.warnings = level;
+        }
+        self.command_line.push((name.to_string(), level));
+    }
+
+    /// Take the command line's levels from `other`, which has them.
+    pub(crate) fn command_line_from(&mut self, other: &Config) {
+        self.command_line.clear();
+        for (name, level) in &other.command_line {
+            self.set_on_command_line(name, *level);
+        }
+    }
+
+    /// Take the `rust-version` of a package's manifest (`manifest`) as the `msrv` that `clippy.toml` doesn't give.
+    /// `workspace` is the root's `[workspace.package] rust-version`, for a package that says `rust-version.workspace`.
+    pub(crate) fn set_rust_version(&mut self, manifest: &toml::Table, workspace: Option<&str>) {
+        let own = manifest.get("package").and_then(|p| p.get("rust-version"));
+        let text = match own {
+            Some(toml::Value::String(version)) => Some(version.as_str()),
+            Some(toml::Value::Table(_)) => workspace,
+            _ => None,
+        };
+        self.msrv_cargo = text.and_then(parse_version);
+    }
+
+    /// The Rust version the crate must build with: `msrv` in clippy.toml, else `rust-version` in Cargo.toml.
+    pub(crate) fn msrv(&self) -> Option<Version> {
+        self.msrv_clippy_toml.or(self.msrv_cargo)
     }
 
     /// Set the level of `lint`.
@@ -167,6 +227,11 @@ impl Config {
             return Level::Warn;
         }
         let mut own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
+        for (name, level) in &self.command_line {
+            if let Some(by_group) = names(lint, name) {
+                own = own.then(Set { level: *level, by_group });
+            }
+        }
         // The command line comes after the manifest, and there nothing lowers a `forbid`.
         let warnings = if self.deny_warnings { self.warnings.max(Level::Deny) } else { self.warnings };
         let mut warnings = Set { level: warnings, by_group: true };
@@ -233,8 +298,15 @@ impl Config {
                 self.macro_braces.push((name.to_string(), brace));
             }
         }
+        if let Some(b) = flag("allow-print-in-tests")? {
+            self.allow_print_in_tests = b;
+        }
+        if let Some(b) = flag("allow-one-hash-in-raw-strings")? {
+            self.allow_one_hash_in_raw_strings = b;
+        }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
+            self.msrv_clippy_toml = parse_version(version);
         }
         Ok(())
     }

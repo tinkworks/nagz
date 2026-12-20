@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 48 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 63 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -22,6 +22,7 @@ nagz <root> [--cache FILE] [--threads N]   # lints every .rs under root at the l
 nagz <root> --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
 nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
 nagz <root> -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
+nagz <root> -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
 ```
 
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` too.
@@ -167,7 +168,11 @@ there, which stacks the same way by itself, after `-D warnings` if that is given
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
 `RUSTFLAGS` isn't read. The nearest
 `clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`,
-`check-private-items`, `standard-macro-braces`, `unreadable-literal-lint-fractions` and an `msrv` before 1.17.
+`check-private-items`, `standard-macro-braces`, `unreadable-literal-lint-fractions`, `allow-print-in-tests`,
+`allow-one-hash-in-raw-strings` and an `msrv` (before 1.17 for `redundant_static_lifetimes`, before 1.81 for the two
+`allow_attributes` lints), which is `rust-version` in `Cargo.toml` when `clippy.toml` has none and `#![clippy::msrv]` where an
+item or a module says. The lints of clippy's `restriction` and `pedantic` groups are off until a manifest, an attribute or
+the command line (`-W clippy::pedantic`, after the manifest's levels and before attributes) turns them on.
 
 ### Last fixtures run
 
@@ -175,18 +180,25 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
+| `clippy::allow_attributes` | 114 | 0 | 6 |  |
+| `clippy::allow_attributes_without_reason` | 141 | 0 | 7 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
+| `clippy::decimal_bitwise_operands` | 25 | 0 | 0 | parity |
+| `clippy::doc_comment_double_space_linebreaks` | 23 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
+| `clippy::ignore_without_reason` | 8 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
+| `clippy::inline_always` | 21 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
+| `clippy::large_digit_groups` | 17 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
@@ -198,17 +210,23 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
+| `clippy::needless_raw_string_hashes` | 18 | 0 | 0 | parity |
+| `clippy::needless_raw_strings` | 21 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
+| `clippy::non_ascii_literal` | 18 | 0 | 0 | parity |
 | `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
 | `clippy::octal_escapes` | 10 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
 | `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
 | `clippy::possible_missing_else` | 8 | 0 | 0 | parity |
 | `clippy::precedence` | 16 | 0 | 0 | parity |
+| `clippy::print_stderr` | 16 | 0 | 0 | parity |
+| `clippy::print_stdout` | 69 | 0 | 2 |  |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
 | `clippy::redundant_static_lifetimes` | 14 | 0 | 0 | parity |
+| `clippy::should_panic_without_expect` | 8 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
 | `clippy::suspicious_assignment_formatting` | 7 | 0 | 0 | parity |
 | `clippy::suspicious_else_formatting` | 7 | 0 | 0 | parity |
@@ -217,13 +235,35 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
+| `clippy::unicode_not_nfc` | 13 | 0 | 0 | parity |
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
+| `clippy::unreadable_literal` | 33 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 39 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **554** | **0** | **0** | |
+| **all** | **1099** | **0** | **15** | |
+
+
+The rows of the 15 lints that #44's first batch ported were run on 2026-12-20, a 4 vCPU Intel Xeon @ 2.20GHz VM with 7 GB,
+toolchain 1.100.1, the same command; the other rows are as the Mac gave them, and so is the total's part for them. The
+15 findings that only clippy gives are in other macros' arguments: attributes (`tokens! { #[allow(..)] fn .. }`,
+`cfg_if!`), which this can't tell are kept, and two `println!`s, which this leaves to std's macros.
+
+Those lints were also compared with clippy on this repository, on tinkworks/mek, pgmig, ci-setup, one-unit and tot at
+main (2026-12-20, with each one's own `clippy.toml` and CI arguments, `--force-warn` as well as `-W`), and on 212 crates of
+crates.io (a lock of 240, 28 of which clippy didn't build here), as crates of their own with `--lib --bins` and, where it
+built, `--tests`, and `--force-warn` of the 15: of 75,143 findings of clippy's on the crates, 74,342 are nagz's too. The 801
+that only clippy gives are in the arguments of a macro that isn't std's (430), in a `macro_rules!` body that is called (152),
+in a `cfg_attr(feature = ..)` or a function whose body starts with a macro of the crate's (215), and in a module directory
+called `vendor` (4, #50). The findings only nagz gives are in files that clippy didn't build (this target, a feature) or in
+code under a `cfg`, a test that didn't build here included; the repositories gave 6 of them (3 in `tot`'s nested workspace,
+#49, 3 under `cfg(feature = ..)` in mek) and mek 2 clippy-only: a string in `json!` and one in a `for` of a `#[tokio::test]`.
+
+Time, `nagz ~/.cargo/registry/src` (23,758 files, 4 threads, no cache, release build, 4 vCPU Intel Xeon @ 2.20GHz, 2026-12-20,
+four runs each, `total_ms` on stderr): 24.8 to 28.3 s at the base (the branch of #40), 26.3 to 29.6 s with these lints off
+(they are off by default), 32.0 to 34.6 s with the 15 on (`-W clippy::..` for each).
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its

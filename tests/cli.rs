@@ -143,7 +143,9 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(1));
     d.write("src/new.rs", "#![warn(warnings)]\npub fn loud(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
-    assert_eq!(d.nagz(&["-D", "clippy::todo"]).status.code(), Some(2));
+    // A lint or a group by name, as rustc takes it, and no name at all.
+    assert_eq!(d.nagz(&["-D", "clippy::todo"]).status.code(), Some(0));
+    assert_eq!(d.nagz(&["-D", "clippy::unwrap_used"]).status.code(), Some(1));
     assert_eq!(d.nagz(&["-D"]).status.code(), Some(2));
 }
 

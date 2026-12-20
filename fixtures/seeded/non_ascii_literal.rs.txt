@@ -1,0 +1,71 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"); where it points is the start of the
+// literal. A pattern, an attribute's value, a byte string and a C string aren't looked at, nor is a format string with an
+// argument in it.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::non_ascii_literal)]
+
+fn literals() {
+    let _ = "é"; //~ clippy::non_ascii_literal
+    let _ = "日本語"; //~ clippy::non_ascii_literal
+    let _ = r"é"; //~ clippy::non_ascii_literal
+    let _ = r#"é"#; //~ clippy::non_ascii_literal
+    let _ = 'é'; //~ clippy::non_ascii_literal
+    let _ = "e\u{301}";
+    let _ = "\u{e9}";
+    let _ = "abc";
+    let _ = b"abc";
+    let _ = c"é";
+    // é in a comment
+}
+
+/// é in a doc comment
+fn doc() {}
+
+fn places() {
+    match "x" {
+        "é" => {}
+        _ => {}
+    }
+    match 'x' {
+        'é'..='ü' => {}
+        _ => {}
+    }
+    #[doc = "é"]
+    fn f() {}
+    let _ = [0u8; { "é".len() }]; //~ clippy::non_ascii_literal
+}
+
+fn in_macros(f: &mut String) {
+    use std::fmt::Write;
+    println!("é"); //~ clippy::non_ascii_literal
+    print!("é {{}}"); //~ clippy::non_ascii_literal
+    println!(r"é"); //~ clippy::non_ascii_literal
+    println!("é{}", 1);
+    println!("{}é", 1);
+    println!("é{f}");
+    println!("{}", "é"); //~ clippy::non_ascii_literal
+    println!("é {}", "é"); //~ clippy::non_ascii_literal
+    assert_eq!("é", "ü"); //~ clippy::non_ascii_literal
+    assert!(true, "é"); //~ clippy::non_ascii_literal
+    assert!(true, "é{}", 1);
+    let _ = format!("é"); //~ clippy::non_ascii_literal
+    let _ = format!("é{}", 1);
+    write!(f, "é"); //~ clippy::non_ascii_literal
+    let _ = vec!["é"]; //~ clippy::non_ascii_literal
+    let _ = concat!("é", "é");
+    let _ = stringify!(é);
+    if f.is_empty() {
+        panic!("é"); //~ clippy::non_ascii_literal
+    }
+}
+
+// Levels.
+#[allow(clippy::non_ascii_literal, reason = "the function")]
+fn allowed() -> &'static str {
+    "é"
+}
+
+#[allow(clippy::restriction, reason = "the group")]
+fn allowed_by_the_group() -> &'static str {
+    "é"
+}

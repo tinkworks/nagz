@@ -1,0 +1,135 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). Every `allow` here has a reason, which
+// `allow_attributes_without_reason` asks for, so that one has nothing to say; `allow_attributes_without_reason.rs.txt` has the rest.
+#![allow(dead_code, unused, clippy::all, reason = "an inner attribute is no `#[allow]`")]
+
+#[allow(dead_code, reason = "x")] //~ clippy::allow_attributes
+fn plain() {}
+
+#[ allow (dead_code, reason = "x")] //~ clippy::allow_attributes
+fn spaced() {}
+
+#[allow(dead_code, /* a comment */ reason = "x",)] //~ clippy::allow_attributes
+fn comment_and_comma() {}
+
+/// A doc comment before.
+#[allow(dead_code, reason = "x")] //~ clippy::allow_attributes
+#[derive(Debug)]
+struct Derived;
+
+#[allow(dead_code, reason = "x")] //~ clippy::allow_attributes
+#[allow(unused, reason = "x")] //~ clippy::allow_attributes
+fn two() {}
+
+#[allow(dead_code, reason = "x")] #[allow(unused, reason = "x")] fn one_line() {} //~ clippy::allow_attributes
+
+struct Field {
+    #[allow(dead_code, reason = "x")] //~ clippy::allow_attributes
+    a: u8,
+}
+
+enum Variant {
+    #[allow(dead_code, reason = "x")] //~ clippy::allow_attributes
+    A,
+}
+
+impl Field {
+    #[allow(dead_code, reason = "x")] //~ clippy::allow_attributes
+    fn method(#[allow(unused, reason = "x")] x: u8) {} //~ clippy::allow_attributes
+}
+
+fn statements() {
+    #[allow(unused, reason = "x")] //~ clippy::allow_attributes
+    let x = 1;
+    #[allow(unused, reason = "x")] //~ clippy::allow_attributes
+    { 1 };
+    #[allow(unused, reason = "x")] //~ clippy::allow_attributes
+    if true {}
+    let _closure = |#[allow(unused, reason = "x")] x: u8| 1; //~ clippy::allow_attributes
+}
+
+fn in_macros() {
+    assert!({
+        #[allow(unused, reason = "x")] //~ clippy::allow_attributes
+        let _y = 1;
+        true
+    });
+    println!("{}", {
+        #[allow(unused, reason = "x")] //~ clippy::allow_attributes
+        let a = 1;
+        a
+    });
+}
+
+mod inner {
+    #![allow(dead_code, reason = "x")]
+}
+
+// `expect`, and what isn't the attribute `allow`.
+#[expect(dead_code, reason = "x")]
+fn expected() {}
+
+#[r#allow(dead_code, reason = "x")]
+fn raw_name() {}
+
+// One in a `cfg_attr` counts where the predicate holds in a build: `test` does in the build of tests.
+#[cfg_attr(test, allow(dead_code, reason = "x"))] //~ clippy::allow_attributes
+fn cfg_attr_in_tests() {}
+
+#[cfg_attr(not(test), allow(dead_code, reason = "x"))] //~ clippy::allow_attributes
+fn cfg_attr_not_in_tests() {}
+
+#[cfg_attr(not(docsrs), cfg_attr(not(miri), allow(dead_code, reason = "x")))] //~ clippy::allow_attributes
+fn nested_cfg_attr() {}
+
+#[cfg_attr(docsrs, allow(dead_code, reason = "x"))]
+#[cfg_attr(feature = "not_a_feature", allow(dead_code, reason = "x"))]
+fn cfg_attr_off() {}
+
+macro_rules! unused_macro {
+    () => {
+        #[allow(dead_code, reason = "x")]
+        fn never_written() {}
+    };
+}
+
+macro_rules! own_macro {
+    () => {};
+}
+
+// Attributes of a macro call go with the call.
+fn on_calls() {
+    #[allow(unused, reason = "x")]
+    println!("x");
+    #[allow(unused, reason = "x")]
+    own_macro! {}
+    #[allow(unused, reason = "x")]
+    own_macro!();
+}
+
+// Levels.
+#[allow(clippy::allow_attributes, reason = "the next attribute")]
+#[allow(dead_code, reason = "x")]
+fn allowed_by_the_one_before() {}
+
+#[expect(clippy::allow_attributes, reason = "the next attribute")]
+#[allow(dead_code, reason = "x")]
+fn expected_by_the_one_before() {}
+
+#[allow(clippy::allow_attributes, reason = "everything in it")]
+mod allowed {
+    #[allow(dead_code, reason = "x")]
+    fn f() {}
+}
+
+// An attribute is checked against the `msrv` it is under: `reason` came with Rust 1.81.
+#[clippy::msrv = "1.80"]
+mod old_rust {
+    #[allow(dead_code)]
+    fn f() {}
+}
+
+#[clippy::msrv = "1.81"]
+mod new_rust {
+    #[allow(dead_code, reason = "x")] //~ clippy::allow_attributes
+    fn f() {}
+}

@@ -1,0 +1,78 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"); where it points is the start of the
+// macro's path. A build script's prints are clippy's to leave alone, and `allow-print-in-tests` in clippy.toml silences tests: neither can be set in a fixture (they are unit tests).
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::print_stdout)]
+
+fn calls() {
+    println!("x"); //~ clippy::print_stdout
+    print!("x"); //~ clippy::print_stdout
+    std::println!("x"); //~ clippy::print_stdout
+    ::std::print!("x"); //~ clippy::print_stdout
+    eprintln!("x");
+    eprint!("x");
+    let _ = { println!("in a block"); }; //~ clippy::print_stdout
+    println!("{}", { println!("nested"); 1 }); //~ clippy::print_stdout
+}
+
+fn in_std_macros() {
+    assert!({ println!("in assert"); true }); //~ clippy::print_stdout
+    let _ = vec![{ println!("in vec"); 1 }]; //~ clippy::print_stdout
+    let _ = format!("{}", { print!("in format"); 1 }); //~ clippy::print_stdout
+    assert_eq!(1, { println!("in assert_eq"); 1 }); //~ clippy::print_stdout
+}
+
+macro_rules! prints {
+    () => {
+        println!("in a macro")
+    };
+}
+
+// A call in another macro's arguments is clippy's to see where the macro keeps it: not known here. One a `macro_rules!` writes
+// is where it is written, and not at the call.
+fn through_macros() {
+    prints!();
+}
+
+fn not_prints() {
+    use std::io::Write;
+    write!(std::io::stdout(), "x");
+    writeln!(std::io::stdout(), "x");
+    dbg!(1);
+    format!("x");
+    let s = stringify!(println!("x"));
+    let _ = "println!";
+}
+
+// Levels.
+#[allow(clippy::print_stdout, reason = "the function")]
+fn allowed() {
+    println!("x");
+}
+
+#[allow(clippy::restriction, reason = "the group")]
+fn allowed_by_the_group() {
+    println!("x");
+}
+
+#[expect(clippy::print_stdout, reason = "the statement")]
+fn expected() {
+    println!("x");
+}
+
+// An attribute on a macro call goes with the call when it expands: it allows nothing.
+fn an_attribute_on_a_call_allows_nothing() {
+    #[allow(clippy::print_stdout, reason = "the statement")]
+    println!("x"); //~ clippy::print_stdout
+}
+
+#[test]
+fn a_test() {
+    println!("x"); //~ clippy::print_stdout
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper() {
+        println!("x"); //~ clippy::print_stdout
+    }
+}

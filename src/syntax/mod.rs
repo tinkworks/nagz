@@ -5,6 +5,9 @@
 //! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
 
 pub(crate) mod arguments;
+mod attributes;
+mod bit_masks;
+mod doc_breaks;
 mod empty_lines;
 mod expressions;
 mod formatting;
@@ -12,8 +15,11 @@ mod items;
 mod literals;
 mod macro_calls;
 mod patterns;
+pub(crate) mod raw_strings;
+pub(crate) mod shadows;
 pub(crate) mod single_imports;
 mod underscores;
+mod unicode;
 
 use crate::tokens::Scope;
 use crate::{Config, Lint, source};
@@ -43,6 +49,16 @@ pub(crate) fn lint(
     own: &arguments::OwnMacros<'_>,
     report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &Scope),
 ) {
+    if matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::FN) {
+        attributes::conditional(node, config, &mut |lint, start, message, cfg| {
+            let mut scope = Scope::default();
+            if let Some(cfg) = cfg {
+                scope.attrs = Rc::new(vec![cfg.to_string()]);
+                scope.test = cfg == "cfg(test)";
+            }
+            report(lint, node, start, message, &scope);
+        });
+    }
     let mut sink =
         |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
     if node.kind() != SyntaxKind::MACRO_CALL {
@@ -64,11 +80,20 @@ fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
     use SyntaxKind as K;
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
-        K::LITERAL => literals::check(node, config, outside, sink),
-        K::DOC_COMMENT => items::tabs(node, sink),
+        K::ATTR => attributes::check(node, config, sink),
+        K::LITERAL => {
+            literals::check(node, config, outside, sink);
+            raw_strings::check(node, config, sink);
+            unicode::check(node, outside, sink);
+        }
+        K::DOC_COMMENT => {
+            items::tabs(node, sink);
+            doc_breaks::check(node, sink);
+        }
         K::CALL_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR => expressions::check(node, outside, sink),
         K::ARRAY_EXPR => formatting::check(node, outside, sink),
         K::BIN_EXPR | K::IF_EXPR => {
+            bit_masks::check(node, sink);
             expressions::check(node, outside, sink);
             formatting::check(node, outside, sink);
         }

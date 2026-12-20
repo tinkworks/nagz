@@ -1,11 +1,12 @@
-//! `nagz <root> [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings]`
+//! `nagz <root> [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //!
 //! Lints every Rust file under `root` at the levels of its root `Cargo.toml` and prints what it
 //! finds in clippy's shape, then one line of timings on stderr. With `--base REV`, `root` is in a git
 //! checkout: it lints only what the working tree's change since the merge base of `REV` and `HEAD`
 //! reaches, on both sides, and prints only the findings the change adds. `--force-warn`
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
-//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides.
+//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides. `-W`, `-A`, `-D` and
+//! `-F` set the level of a lint or a group (`-W clippy::pedantic`) after the manifest's and before attributes.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file is one), 3 git couldn't
 //! answer, 4 nothing at deny, but a file of a crate wasn't checked, or not in every way that its crates have it.
@@ -33,13 +34,20 @@ fn main() {
                 config.force_warn.push(lint);
             }
             "-Dwarnings" | "--deny=warnings" => config.deny_warnings = true,
-            "-D" | "--deny" => {
-                let name = args.next().unwrap_or_default();
-                if name != "warnings" {
-                    eprintln!("{arg} {name}: only `{arg} warnings` is known");
+            "-D" | "--deny" | "-W" | "--warn" | "-A" | "--allow" | "-F" | "--forbid" => {
+                let Some(name) = args.next() else {
+                    eprintln!("{arg} needs a lint or a group");
                     std::process::exit(2);
+                };
+                if matches!(arg.as_str(), "-D" | "--deny") && name == "warnings" {
+                    config.deny_warnings = true;
+                } else {
+                    config.set_on_command_line(&name, command_line_level(&arg));
                 }
-                config.deny_warnings = true;
+            }
+            // `-Wclippy::pedantic`, as rustc takes it.
+            flag if flag.len() > 2 && matches!(&flag[..2], "-D" | "-W" | "-A" | "-F") => {
+                config.set_on_command_line(&flag[2..], command_line_level(&flag[..2]));
             }
             "--base" => {
                 let Some(rev) = args.next() else {
@@ -93,6 +101,16 @@ fn main() {
         eprintln!("cache not written: {e}");
     }
     std::process::exit(code);
+}
+
+/// The level that `-W` and the like set.
+fn command_line_level(flag: &str) -> nagz::Level {
+    match flag {
+        "-A" | "--allow" => nagz::Level::Allow,
+        "-W" | "--warn" => nagz::Level::Warn,
+        "-F" | "--forbid" => nagz::Level::Forbid,
+        _ => nagz::Level::Deny,
+    }
 }
 
 const UNREADABLE: &str = "wasn't checked: it can't be read as UTF-8 text";

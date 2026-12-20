@@ -1,0 +1,57 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A group of more than four digits
+// after the first is `large_digit_groups`'; the digits before it may be fewer than the group's.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::large_digit_groups)]
+
+fn integers() {
+    let _: u64 = 6186491_8973511; //~ clippy::large_digit_groups
+    let _: u64 = 1_23456; //~ clippy::large_digit_groups
+    let _: u64 = 12_34567_u64; //~ clippy::large_digit_groups
+    let _: u64 = 1_00000_00000; //~ clippy::large_digit_groups
+    // clippy takes the second group of a hex, binary or octal number off before it looks at the groups' size: none is large.
+    let _: u32 = 0x1_23456;
+    let _: u32 = 0b1_01010;
+    let _: u64 = 1_2345;
+    let _: u64 = 12_345;
+    let _: u64 = 61_864_918_973_511;
+    let _: u64 = 1_0000;
+    let _: u64 = 0xFFFF_FFFF;
+    let _: u64 = 0xF_FFFF_FFFF;
+}
+
+fn floats() {
+    let _: f64 = 1_23456.0; //~ clippy::large_digit_groups
+    let _: f64 = 0.12345_6; //~ clippy::large_digit_groups
+    let _: f64 = 0.123_456_789;
+    let _: f64 = 1_234.567_89;
+    let _: f64 = 1_23456e2; //~ clippy::large_digit_groups
+}
+
+fn places() {
+    match 1_23456_u64 { //~ clippy::large_digit_groups
+        1_23456 => {} //~ clippy::large_digit_groups
+        _ => {}
+    }
+    let _ = [0u8; 1_23456]; //~ clippy::large_digit_groups
+    let _ = -1_23456_i64; //~ clippy::large_digit_groups
+}
+
+const A: u64 = 1_23456; //~ clippy::large_digit_groups
+
+fn in_macros() {
+    assert_eq!(1_23456_u64, 2_34567); //~ clippy::large_digit_groups
+    println!("{}", 1_23456); //~ clippy::large_digit_groups
+    let _ = vec![1_23456_u64]; //~ clippy::large_digit_groups
+    let _ = stringify!(1_23456);
+}
+
+// Levels.
+#[allow(clippy::large_digit_groups, reason = "the function")]
+fn allowed() -> u64 {
+    1_23456
+}
+
+#[allow(clippy::pedantic, reason = "the group")]
+fn allowed_by_the_group() -> u64 {
+    1_23456
+}

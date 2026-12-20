@@ -21,6 +21,7 @@ mod modtree;
 mod names;
 mod needless;
 mod outline;
+mod printing;
 mod safety_doc;
 mod source;
 mod syntax;

@@ -115,12 +115,13 @@ fn lint_for(
                         at(lint, &node, message.into());
                     }
                     let found = tokens::macro_arguments(&call).into_iter();
-                    let is_own = |lint| match lint {
+                    let is_own = |found: &tokens::Found| match found.lint {
                         Lint::DbgMacro => own.has("dbg"),
                         Lint::Todo => own.has("todo"),
+                        Lint::PrintStderr | Lint::PrintStdout => crate::printing::name(found.message).is_some_and(|n| own.has(n)),
                         _ => false,
                     };
-                    for found in found.filter(|f| !is_own(f.lint)) {
+                    for found in found.filter(|f| !is_own(f)) {
                         report(found.lint, &node, found.start, found.message.into(), &found.scope);
                     }
                 }
@@ -174,6 +175,7 @@ fn lint_for(
         }
         crate::syntax::lint(&node, config, own, &mut report);
     }
+    crate::syntax::shadows::drop_shadowed(&mut out);
     out
 }
 
@@ -200,6 +202,7 @@ pub(crate) fn std_macro(call: &ast::MacroCall) -> Option<(Lint, &'static str)> {
     match path.segment()?.name_ref()?.text() {
         "dbg" if std_path => Some((Lint::DbgMacro, tokens::DBG)),
         "todo" if std_path => Some((Lint::Todo, tokens::TODO)),
+        name if std_path => crate::printing::of(name),
         _ => None,
     }
 }
@@ -405,6 +408,7 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
+        Lint::PrintStderr | Lint::PrintStdout => config.allow_print_in_tests,
         _ => false,
     };
     let only_tests = |view: &View| view.above.test || inner.test || *test;
@@ -416,7 +420,11 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     let mut levels = BTreeSet::new();
     for view in &crates[at].views {
-        if (only_tests(view) && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
+        // clippy leaves a build script's prints to it: that is how it talks to cargo.
+        if (only_tests(view) && in_tests_allowed)
+            || (lint == Lint::SingleComponentPathImports && !view.private)
+            || (lint == Lint::PrintStdout && view.builds == Builds::Script)
+        {
             continue;
         }
         let having = having(&crates[at], view);

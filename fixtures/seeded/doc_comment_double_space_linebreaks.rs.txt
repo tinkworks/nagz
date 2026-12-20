@@ -1,0 +1,144 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"); where it points is the two spaces of
+// the first line of the item's docs that ends in them and has a line after it that isn't an attribute. A mark can't sit
+// on a doc comment's line, so it is on the first line below that isn't one, with a caret for each line up. Docs that are
+// `/** */` comments and a `#[doc = ".."]` aren't looked at here.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+//! Crate docs  
+//! second line
+ //~^^ clippy::doc_comment_double_space_linebreaks
+/// First line  
+/// second line.
+fn a() {} //~^^ clippy::doc_comment_double_space_linebreaks
+
+/// Three spaces   
+/// next
+fn b() {} //~^^ clippy::doc_comment_double_space_linebreaks
+
+/// Four spaces    
+/// next
+fn c() {} //~^^ clippy::doc_comment_double_space_linebreaks
+
+/// Backslash\
+/// next
+fn d() {}
+
+/// End of paragraph  
+///
+/// next
+fn e() {}
+
+/// Last line  
+fn f() {}
+
+/// A tab	
+/// next
+fn g() {}
+
+/// ```
+/// code  
+/// more
+/// ```
+fn h() {}
+
+/// - item  
+///   continued
+/// - other
+fn i() {} //~^^^ clippy::doc_comment_double_space_linebreaks
+
+/// `inline  
+/// code` text
+fn j() {}
+
+/// > quote  
+/// > more
+fn k() {} //~^^ clippy::doc_comment_double_space_linebreaks
+
+/// # Heading  
+/// text
+fn l() {}
+
+///     indented code  
+///     more
+fn m() {} //~^^ clippy::doc_comment_double_space_linebreaks
+
+/// a  
+/// b  
+/// c
+fn n() {} //~^^^ clippy::doc_comment_double_space_linebreaks
+
+///   indented  
+///   second
+fn o() {} //~^^ clippy::doc_comment_double_space_linebreaks
+
+/// one
+/// two  
+/// three  
+fn p() {} //~^^ clippy::doc_comment_double_space_linebreaks
+
+/// Two  
+/// breaks  
+/// here
+struct S { //~^^^ clippy::doc_comment_double_space_linebreaks
+    /// field  
+    /// docs
+    a: u8, //~^^ clippy::doc_comment_double_space_linebreaks
+}
+enum E {
+    /// variant  
+    /// docs
+    A, //~^^ clippy::doc_comment_double_space_linebreaks
+}
+impl S {
+    /// method  
+    /// docs
+    fn m(&self) {} //~^^ clippy::doc_comment_double_space_linebreaks
+}
+trait T {
+    /// trait fn  
+    /// docs
+    fn t(); //~^^ clippy::doc_comment_double_space_linebreaks
+}
+/// attr in between  
+#[derive(Debug)]
+/// second  
+/// third
+struct U; //~^^ clippy::doc_comment_double_space_linebreaks
+mod m {
+    //! inner mod  
+    //! docs
+} //~^^ clippy::doc_comment_double_space_linebreaks
+/// html<br>  
+/// text
+fn q() {} //~^^ clippy::doc_comment_double_space_linebreaks
+/// | a | b |  
+/// |---|---|
+fn r() {}
+/// line  
+fn s() {
+    /// stmt  
+    /// docs
+    let x = 1; //~^^ clippy::doc_comment_double_space_linebreaks
+}
+/// ends with space 
+/// next
+fn t() {}
+/// Hello  
+/// world
+#[allow(clippy::doc_comment_double_space_linebreaks)]
+fn u() {}
+#[doc = "attr  \nmore"]
+fn w() {}
+macro_rules! mac {
+    () => {};
+}
+/// macro doc  
+/// more
+macro_rules! mac2 { //~^^ clippy::doc_comment_double_space_linebreaks
+    () => {};
+}
+/// use doc  
+/// more
+use std::fmt; //~^^ clippy::doc_comment_double_space_linebreaks
+/// const  
+/// doc
+const C: u8 = 1; //~^^ clippy::doc_comment_double_space_linebreaks

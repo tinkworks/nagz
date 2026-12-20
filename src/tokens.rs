@@ -141,7 +141,9 @@ pub(crate) fn macro_arguments(call: &ast::MacroCall) -> Vec<Found> {
 fn is_candidate(token: &SyntaxToken) -> bool {
     match token.kind() {
         SyntaxKind::BYTE => true,
-        SyntaxKind::IDENT => unwrap_message(token.text()).is_some() || matches!(token.text(), "dbg" | "todo"),
+        SyntaxKind::IDENT => {
+            unwrap_message(token.text()).is_some() || matches!(token.text(), "dbg" | "todo") || crate::printing::is_name(token.text())
+        }
         _ => false,
     }
 }
@@ -348,6 +350,7 @@ impl Arguments {
             let Some((lint, start, message)) = finding(&node) else { continue };
             let skipped = match lint {
                 Lint::UnwrapUsed => scope.constant,
+                Lint::PrintStderr | Lint::PrintStdout => !crate::printing::keeps_arguments(&self.name),
                 Lint::ByteCharSlices => match parsed {
                     Parsed::Call => BORROWS_ARGUMENTS.contains(&self.name.as_str()) && is_whole_argument(&node),
                     Parsed::Body => false,

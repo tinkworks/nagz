@@ -43,6 +43,8 @@ struct Packages<'f> {
     files: &'f dyn Files,
     root: PathBuf,
     workspace: Config,
+    /// `[workspace.package] rust-version` of the root.
+    rust_version: Option<String>,
     excluded: Vec<PathBuf>,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
@@ -57,17 +59,20 @@ impl<'f> Packages<'f> {
         let root = files.root();
         let mut workspace = base.clone();
         let mut excluded = Vec::new();
+        let mut rust_version = None;
         if let Some(text) = files.text(&root.join("Cargo.toml")) {
             // A manifest that doesn't parse leaves the defaults; cargo would refuse it first.
             let _ = workspace.apply_manifest(&text, true);
             let doc = text.parse::<toml::Table>().unwrap_or_default();
             let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
+            rust_version = doc.get("workspace").and_then(|w| w.get("package")?.get("rust-version")?.as_str()).map(String::from);
             excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
         }
         Packages {
             files,
             root: root.to_path_buf(),
             workspace,
+            rust_version,
             excluded,
             configs: Vec::new(),
             by_dir: HashMap::new(),
@@ -128,6 +133,8 @@ impl<'f> Packages<'f> {
             let package = doc.contains_key("package");
             let mut config = if inherits || (dir == self.root && !package) { self.workspace.clone() } else { Config::default() };
             config.force_warn.clone_from(&self.workspace.force_warn);
+            config.command_line_from(&self.workspace);
+            config.set_rust_version(&doc, self.rust_version.as_deref());
             config.deny_warnings = self.workspace.deny_warnings;
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);

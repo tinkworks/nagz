@@ -446,6 +446,8 @@ fn only_comma(tree: &SyntaxNode) -> Option<SyntaxToken> {
 fn may_find(tree: &SyntaxNode) -> bool {
     use SyntaxKind as K;
     let (mut shift, mut arithmetic, mut at_least, mut one, mut rest, mut wild) = (false, false, false, false, false, false);
+    // A bitwise operator, and a decimal number that `decimal_bitwise_operands` may take for one.
+    let (mut masks, mut wide) = (false, false);
     // `=`s that assign, and `&`s and `|`s between two values: tokens here are one character, so `==` is two of them.
     let (mut binds, mut equals, mut bits, mut counted) = (false, 0, 0, false);
     // The token before, and the one before that is no space.
@@ -458,17 +460,23 @@ fn may_find(tree: &SyntaxNode) -> bool {
         let found = match kind {
             K::INT_NUMBER | K::FLOAT_NUMBER => {
                 one |= text.trim_start_matches(['0', 'x', '_', 'b', 'o']).starts_with('1');
+                wide |= super::bit_masks::is_odd(text);
                 super::literals::is_odd(text)
             }
-            K::STRING | K::BYTE_STRING | K::C_STRING => text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2)),
+            K::STRING | K::BYTE_STRING | K::C_STRING => {
+                super::raw_strings::is_raw(text)
+                    || (kind == K::STRING && super::unicode::is_odd(text))
+                    || text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2))
+            }
             // `'a'..'z'`, and `('a')..('z')`.
-            K::CHAR | K::BYTE => rest,
+            K::CHAR => rest || super::unicode::is_odd(text),
+            K::BYTE => rest,
             K::L_PAREN if solid == K::L_PAREN => token.parent().is_some_and(|t| closes(&t) == Some(K::R_PAREN)),
             // An `else` that is empty or ends its line, and an `if` or a block on the line where another ended.
             K::L_CURLY if solid == K::ELSE_KW => next_solid(&token) == Some(K::R_CURLY),
             K::L_CURLY | K::IF_KW if solid == K::R_CURLY => !new_line,
             K::WHITESPACE if last == K::ELSE_KW => text.contains('\n'),
-            K::AT | K::CONST_KW | K::FN_KW | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
+            K::AT | K::CONST_KW | K::FN_KW | K::POUND | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
             K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()),
             // `&&` at the start of a line, and a closure's `->`.
             K::AMP | K::AMP2 if infix && new_line => true,
@@ -478,6 +486,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
             _ => {
                 binds |= kind == K::LET_KW;
                 wild |= kind == K::UNDERSCORE;
+                masks |= matches!(kind, K::AMP | K::PIPE | K::CARET | K::AMPEQ | K::PIPEEQ | K::CARETEQ);
                 rest |= kind == K::DOT2 || (kind == K::DOT && last == K::DOT);
                 at_least |= matches!(kind, K::LTEQ | K::GTEQ) || (kind == K::EQ && matches!(last, K::L_ANGLE | K::R_ANGLE));
                 match kind {
@@ -492,7 +501,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 false
             }
         };
-        if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 {
+        if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
             return true;
         }
         counted = infix && last != kind;
