@@ -1,0 +1,39 @@
+{
+ "commit": "6783ad5e43e2be74339b5986606c32e94b2b070b",
+ "hosts": {
+  "aarch64-apple-darwin": {
+   "force-warn": {
+    "clippy::too_many_arguments": {
+     "both": 3,
+     "clippy_only": [],
+     "nagz_only": []
+    },
+    "unsafe_code": {
+     "both": 7,
+     "clippy_only": [
+      "crates/pgmig-ffi/src/lib.rs:148",
+      "crates/pgmig-ffi/src/lib.rs:165",
+      "crates/pgmig-ffi/src/lib.rs:184"
+     ],
+     "nagz_only": []
+    }
+   },
+   "levels": {},
+   "lints": [
+    "clippy::byte_char_slices",
+    "clippy::dbg_macro",
+    "clippy::duplicate_mod",
+    "clippy::missing_safety_doc",
+    "clippy::needless_bool",
+    "clippy::needless_range_loop",
+    "clippy::needless_return",
+    "clippy::redundant_field_names",
+    "clippy::todo",
+    "clippy::too_many_arguments",
+    "clippy::type_complexity",
+    "clippy::unwrap_used",
+    "unsafe_code"
+   ]
+  }
+ }
+}
