@@ -119,7 +119,8 @@ and a `PBT_REPLAY=tpbt2_...` line.
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
   in one, so that clippy's start-up is paid once) and must give the same findings by lint, file and line. A crate that doesn't
   compile fails as a generator error. A difference caused by a known gap passes, and is listed by name in `KNOWN` (the gaps of
-  `Lint::gap` and the differences filed in #42); every other difference fails.
+  `Lint::gap` and the differences filed in #42); every other difference fails. A smaller crate of each entry is pinned, and
+  an entry whose difference is gone fails the test, so the list only shrinks.
 - **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
   off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
