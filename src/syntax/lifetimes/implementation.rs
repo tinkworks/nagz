@@ -95,6 +95,15 @@ impl Walker<'_> {
         match node.kind() {
             K::LIFETIME => self.lifetime(node),
             K::TOKEN_TREE => self.tokens(node),
+            // What a macro of this file writes may use the impl's lifetimes.
+            K::MACRO_CALL => {
+                let name = ast::MacroCall::cast(node.clone()).and_then(|c| c.path()?.segment()?.name_ref());
+                let written = name.and_then(|n| self.scope.decls.lifetimes_written(n.text()).map(<[String]>::to_vec));
+                for lifetime in written.iter().flatten() {
+                    self.unknown_use(lifetime);
+                }
+                self.children(node);
+            }
             // What an item in a body says is about its own generics.
             _ if is_item(node) && node.parent().is_some_and(|p| p.kind() == K::STMT_LIST) => {}
             K::WHERE_PRED => {

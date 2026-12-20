@@ -1,5 +1,6 @@
 //! `needless_lifetimes` and `elidable_lifetime_names` on a function, and its `extra_unused_lifetimes`.
 
+use super::decls::Decls;
 use super::refs::{Mode, Name, Refs, Scope};
 use super::{Sink, is_item, msrv_allows};
 use crate::{Config, Lint};
@@ -214,7 +215,7 @@ fn elide(f: &ast::Fn, sig: &Signature, config: &Config, scope: &Scope, uncertain
     if input.unelided_dyn || output.unelided_dyn || input.exotic || output.exotic {
         return None;
     }
-    if non_elidable_self_type(f, config, scope, uncertain) || f.body().is_some_and(|b| names_a_lifetime(b.syntax())) {
+    if non_elidable_self_type(f, config, scope, uncertain) || f.body().is_some_and(|b| names_a_lifetime(b.syntax(), &scope.decls)) {
         return None;
     }
     let declared = |name: &str| sig.lifetimes.iter().any(|(d, _)| d == name);
@@ -268,8 +269,9 @@ fn non_elidable_self_type(f: &ast::Fn, config: &Config, scope: &Scope, uncertain
     !refs.all().is_empty()
 }
 
-/// Is a lifetime written in the body, the labels aside? clippy sees the code of macros too, and this its arguments only.
-fn names_a_lifetime(node: &SyntaxNode) -> bool {
+/// Is a lifetime written in the body, the labels aside? clippy sees the code of macros too: this sees the arguments of a call
+/// and what the file's own `macro_rules!` write.
+fn names_a_lifetime(node: &SyntaxNode, decls: &Decls) -> bool {
     node.children_with_tokens().any(|element| match element {
         NodeOrToken::Token(t) => {
             let label = t
@@ -278,7 +280,16 @@ fn names_a_lifetime(node: &SyntaxNode) -> bool {
                 .is_some_and(|p| matches!(p.kind(), SyntaxKind::LABEL | SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR));
             t.kind() == SyntaxKind::LIFETIME_IDENT && !matches!(t.text(), "'_" | "'static") && !label
         }
-        NodeOrToken::Node(n) => !is_item(&n) && names_a_lifetime(&n),
+        NodeOrToken::Node(n) => {
+            if is_item(&n) {
+                return false;
+            }
+            let written = ast::MacroCall::cast(n.clone()).and_then(|call| {
+                let name = call.path()?.segment()?.name_ref()?;
+                decls.lifetimes_written(name.text()).map(|l| l.iter().any(|l| !matches!(l.as_str(), "'_" | "'static")))
+            });
+            written == Some(true) || names_a_lifetime(&n, decls)
+        }
     })
 }
 

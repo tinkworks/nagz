@@ -138,14 +138,14 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::NeedlessLifetimes | Lint::ElidableLifetimeNames => {
             "clippy reads resolved lifetimes, nagz the text: a path that may hide a lifetime parameter (`Ref<u8>` is `Ref<'_, u8>`) is known \
-             only from the file's own types and traits, its `use`s and std's well-known names, and where that decides, nagz says nothing; \
-             it says nothing too of an item under a macro attribute that may rewrite it, of a `use<..>` bound, and of code a macro writes \
-             (a `macro_rules!` body or a call's output, where clippy does lint)"
+             only from the file's own types and traits, its `use`s and std's well-known names, and nagz says nothing where that decides \
+             (a type of another file or crate); nor does it where a `macro_rules!` of the file writes a lifetime, on an item under a macro \
+             attribute, or with a `use<..>` bound. What a macro writes isn't seen, so it lints no function that one writes, where clippy does"
         }
         Lint::ExtraUnusedLifetimes => {
             "clippy reads resolved lifetimes, nagz the text: a lifetime that code a macro writes may use is known for the `macro_rules!` \
-             of the file only, and an impl whose macro is another file's is left alone; nothing is said of an item under a macro attribute \
-             that may rewrite it, and nagz doesn't look into macro expansions (clippy lints a function a `macro_rules!` body writes)"
+             of the file only, and an `impl` that holds a call of another macro is left alone; nothing is said of an item under a macro \
+             attribute, and nagz doesn't look into expansions, so it lints no function that a macro writes, where clippy does"
         }
         _ => "",
     }
@@ -505,6 +505,19 @@ mod tests {
         assert_eq!(unused("fn f(x: &dyn for<'b> Lt<'b>) {}"), NONE);
         assert_eq!(unused("fn f<T>(x: T) where for<'b> &'b T: Debug {}"), NONE);
         assert_eq!(unused("fn f<T>(x: T) where for<'b> T: Tr {}"), NONE);
+    }
+
+    #[test]
+    fn a_macro_of_the_file_that_writes_a_lifetime_may_use_the_functions() {
+        let m = "macro_rules! m { () => { let _x: Option<&'a u8> = None; } } ";
+        assert!(!needless(&format!("{m}fn f<'a>(x: &'a u8) {{ m!(); }}")));
+        assert!(!needless(&format!("fn f<'a>(x: &'a u8) {{ m!(); }} {m}")));
+        assert!(!needless("fn f<'a>(x: &'a u8) { macro_rules! k { () => { let _y: &'a u8 = &0; } } k!(); }"));
+        // One that writes none, or `'static`, doesn't, and nor does one of another file.
+        assert!(needless("macro_rules! m { () => { let _x: &'static u8 = &0; } } fn f<'a>(x: &'a u8) { m!(); }"));
+        assert!(needless("fn f<'a>(x: &'a u8) { other::m!(); println!(\"{}\", x); }"));
+        assert_eq!(unused(&format!("{m}impl<'a> S {{ fn g(&self) {{ m!(); }} }}")), NONE);
+        assert_eq!(unused("macro_rules! m { () => { let _x: &'static u8 = &0; } } impl<'a> S { fn g(&self) { m!(); } }"), [61]);
     }
 
     #[test]

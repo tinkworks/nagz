@@ -257,7 +257,7 @@ use types::{Flat as Renamed, Inner};
 pub fn imported<'a>(x: &'a u8, y: Renamed) -> &'a u8 { x } //~ clippy::needless_lifetimes
 pub fn imported_hidden<'a>(x: &'a u8, y: Inner) -> &'a u8 { x }
 pub fn by_path<'a>(x: &'a u8, y: types::Flat) -> &'a u8 { x } //~ clippy::needless_lifetimes
-pub fn by_path_hidden<'a>(x: &'a u8, y: crate::types::Inner) -> &'a u8 { x }
+pub fn by_path_hidden<'a>(x: &'a u8, y: self::types::Inner) -> &'a u8 { x }
 pub fn std_by_module<'a>(x: &'a u8, y: std::collections::HashMap<u8, u8>) -> &'a u8 { x } //~ clippy::needless_lifetimes
 pub fn std_hidden<'a>(x: &'a u8, y: std::str::Chars) -> &'a u8 { x }
 pub fn std_path<'a>(x: &'a u8, y: &dyn std::fmt::Display) {} //~ clippy::needless_lifetimes
