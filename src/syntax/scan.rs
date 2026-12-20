@@ -11,11 +11,13 @@ pub(crate) struct Names {
     pub(crate) exit: bool,
     /// An identifier `cognitive_complexity` is somewhere, as in an attribute that sets a threshold.
     pub(crate) cognitive_complexity: bool,
+    /// `Option as ..` is somewhere: an import that gives `Option` another name.
+    pub(crate) option_renamed: bool,
 }
 
 thread_local! {
     /// The names of the file that is being linted on this thread; all of them, where none is.
-    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true }) };
+    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true }) };
     /// How many times a file was entered on this thread.
     static ENTERED: Cell<u64> = const { Cell::new(0) };
 }
@@ -39,7 +41,9 @@ pub(crate) fn names() -> Names {
 }
 
 fn read(root: &SyntaxNode) -> Names {
-    let mut names = Names { exit: false, cognitive_complexity: false };
+    let mut names = Names { exit: false, cognitive_complexity: false, option_renamed: false };
+    // The last word that is not trivia is `Option`, so that an `as` after it renames it.
+    let mut after_option = false;
     let green = root.green();
     let mut stack = vec![green.children()];
     while let Some(children) = stack.last_mut() {
@@ -50,7 +54,14 @@ fn read(root: &SyntaxNode) -> Names {
         match child {
             NodeOrToken::Node(n) => stack.push(n.children()),
             NodeOrToken::Token(t) => {
-                if SyntaxKind::from(t.kind().0) == SyntaxKind::IDENT {
+                let kind = SyntaxKind::from(t.kind().0);
+                if kind == SyntaxKind::AS_KW && after_option {
+                    names.option_renamed = true;
+                }
+                if !kind.is_trivia() {
+                    after_option = kind == SyntaxKind::IDENT && t.text() == "Option";
+                }
+                if kind == SyntaxKind::IDENT {
                     match t.text() {
                         "exit" => names.exit = true,
                         "cognitive_complexity" => names.cognitive_complexity = true,

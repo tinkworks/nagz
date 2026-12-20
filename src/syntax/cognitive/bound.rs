@@ -6,13 +6,7 @@ use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 /// What the call of the macro `name` may add to the score: `debug_assert!` adds 2, `assert!`, `matches!` and `ready!` 1, and
 /// no other macro of std's any (a macro that isn't std's adds none that this knows of).
 fn adds(name: &str) -> u64 {
-    if name.starts_with("debug_assert") {
-        2
-    } else if name.starts_with("assert") || name == "matches" || name == "ready" {
-        1
-    } else {
-        0
-    }
+    if name.starts_with("debug_assert") { 2 } else { u64::from(name.starts_with("assert") || name == "matches" || name == "ready") }
 }
 
 /// Counts that no way of scoring or counting a function's code can go over.
