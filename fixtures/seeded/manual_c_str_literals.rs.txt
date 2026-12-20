@@ -1,0 +1,146 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::manual_c_str_literals)]
+
+use std::ffi::{CStr, c_char};
+
+pub fn as_ptrs() {
+    let a = b"foo\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let b = "foo\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let c = b"foo\0".as_ptr().cast::<c_char>(); //~ clippy::manual_c_str_literals
+    let d = b"foo\0".as_ptr() as *const c_char; //~ clippy::manual_c_str_literals
+    let e = b"foo\0".as_ptr().cast::<c_char>().cast::<u8>(); //~ clippy::manual_c_str_literals
+    let f = b"foo".as_ptr();
+    let g = b"foo\x00".as_ptr(); //~ clippy::manual_c_str_literals
+    let h = "foo\u{0}".as_ptr();
+    let i = "foo\0\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let j = br"foo\0".as_ptr();
+    let k = r"foo\0".as_ptr();
+    let l = ("foo\0").as_ptr(); //~ clippy::manual_c_str_literals
+    let m = b"\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let n = "\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let o = ((b"foo\0".as_ptr())).cast::<c_char>(); //~ clippy::manual_c_str_literals
+    let p = (b"foo\0".as_ptr() as *const c_char) as *const u8; //~ clippy::manual_c_str_literals
+    let q = b"foo\0".as_ptr().cast_mut(); //~ clippy::manual_c_str_literals
+    let r = b"ab\0c\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let s = b"foo\n".as_ptr();
+    let t = b"foo\\0".as_ptr();
+    let u = "ab\u{e9}\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let v = b"foo\0"[0..].as_ptr();
+    let w = b"foo\0".as_slice().as_ptr();
+    let x = unsafe { b"foo\0".as_ptr().add(0) } as usize; //~ clippy::manual_c_str_literals
+    let y = "foo
+\0".as_ptr(); //~^ clippy::manual_c_str_literals
+    let z = "foo\
+        \0".as_ptr(); //~^ clippy::manual_c_str_literals
+}
+
+pub fn from_ptr() {
+    let a = unsafe { CStr::from_ptr(b"foo\0".as_ptr().cast()) }; //~ clippy::manual_c_str_literals
+    let b = unsafe { CStr::from_ptr("foo\0".as_ptr().cast()) };
+    let c = unsafe { CStr::from_ptr(b"foo\0".as_ptr() as *const c_char) }; //~ clippy::manual_c_str_literals
+    let d = unsafe { CStr::from_ptr(b"foo".as_ptr().cast()) };
+    let e = unsafe { CStr::from_ptr((b"foo\0".as_ptr()).cast()) }; //~ clippy::manual_c_str_literals
+    let f = unsafe { std::ffi::CStr::from_ptr(b"foo\0".as_ptr().cast()) }; //~ clippy::manual_c_str_literals
+    let g = unsafe { core::ffi::CStr::from_ptr(b"foo\0".as_ptr().cast::<c_char>()) }; //~ clippy::manual_c_str_literals
+    let h = unsafe { CStr::from_ptr(br"foo\0".as_ptr().cast()) };
+    let i = unsafe { CStr::from_ptr(b"foo\0".as_ptr().cast::<c_char>().cast()) }; //~ clippy::manual_c_str_literals
+    let ptr = b"foo\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let j = unsafe { CStr::from_ptr(ptr.cast()) };
+    let k = unsafe { <CStr>::from_ptr(b"foo\0".as_ptr().cast()) }; //~ clippy::manual_c_str_literals
+    let l = unsafe { CStr::from_ptr(b"foo\0".as_ptr().cast::<c_char>()).to_bytes() }; //~ clippy::manual_c_str_literals
+}
+
+pub fn from_bytes() {
+    let a = CStr::from_bytes_with_nul(b"foo\0").unwrap(); //~ clippy::manual_c_str_literals
+    let b = CStr::from_bytes_with_nul(b"foo\0").expect("x"); //~ clippy::manual_c_str_literals
+    let c = CStr::from_bytes_with_nul(b"foo\0"); //~ clippy::manual_c_str_literals
+    let d = CStr::from_bytes_with_nul(b"foo");
+    let e = unsafe { CStr::from_bytes_with_nul_unchecked(b"foo\0") }; //~ clippy::manual_c_str_literals
+    let f = std::ffi::CStr::from_bytes_with_nul(b"foo\0").unwrap(); //~ clippy::manual_c_str_literals
+    let g = CStr::from_bytes_until_nul(b"foo\0");
+    let h = CStr::from_bytes_with_nul("foo\0".as_bytes());
+    let i = <CStr>::from_bytes_with_nul(b"foo\0").unwrap(); //~ clippy::manual_c_str_literals
+    let j = CStr::from_bytes_with_nul(br"foo\0").unwrap();
+    let k = CStr::from_bytes_with_nul(b"foo\0").unwrap_or_default(); //~ clippy::manual_c_str_literals
+    let l = CStr::from_bytes_with_nul((b"foo\0")).unwrap(); //~ clippy::manual_c_str_literals
+    let m = (CStr::from_bytes_with_nul(b"foo\0")).unwrap(); //~ clippy::manual_c_str_literals
+    let n = CStr::from_bytes_with_nul(b"foo\x00").unwrap(); //~ clippy::manual_c_str_literals
+    let o = CStr::from_bytes_with_nul(b"foo\0").map(|c| c.to_bytes()); //~ clippy::manual_c_str_literals
+    let p = CStr::from_bytes_with_nul(b"foo\0").ok(); //~ clippy::manual_c_str_literals
+    let q = Some(CStr::from_bytes_with_nul(b"foo\0").unwrap()); //~ clippy::manual_c_str_literals
+    let r = CStr::from_bytes_with_nul(b"a\0b\0").unwrap(); //~ clippy::manual_c_str_literals
+    let s = CStr::from_bytes_with_nul(b"foo\0").unwrap().to_bytes(); //~ clippy::manual_c_str_literals
+    let t = CStr::from_bytes_with_nul(c"foo".to_bytes_with_nul()).unwrap();
+}
+
+mod aliased {
+    use std::ffi::CStr as C;
+    pub fn f() {
+        let a = C::from_bytes_with_nul(b"foo\0").unwrap(); //~ clippy::manual_c_str_literals
+        let b = unsafe { C::from_ptr(b"foo\0".as_ptr().cast()) }; //~ clippy::manual_c_str_literals
+        let c = b"foo\0".as_ptr().cast::<u8>(); //~ clippy::manual_c_str_literals
+    }
+}
+
+mod other {
+    pub struct CStr;
+    impl CStr {
+        pub fn from_bytes_with_nul(b: &[u8]) -> Result<u8, u8> { Ok(0) }
+        pub unsafe fn from_ptr(p: *const u8) -> u8 { 0 }
+    }
+    pub fn f() {
+        let a = CStr::from_bytes_with_nul(b"foo\0").unwrap();
+        let b = unsafe { CStr::from_ptr(b"foo\0".as_ptr().cast()) }; //~ clippy::manual_c_str_literals
+        let c = unsafe { CStr::from_ptr(b"foo\0".as_ptr()) }; //~ clippy::manual_c_str_literals
+        let d = std::ffi::CStr::from_bytes_with_nul(b"foo\0").unwrap(); //~ clippy::manual_c_str_literals
+    }
+}
+
+mod globbed {
+    use std::ffi::*;
+    pub fn f() {
+        let a = CStr::from_bytes_with_nul(b"foo\0").unwrap(); //~ clippy::manual_c_str_literals
+    }
+}
+
+mod versions {
+    #[clippy::msrv = "1.76"]
+    pub fn old() {
+        let a = b"foo\0".as_ptr();
+        let b = std::ffi::CStr::from_bytes_with_nul(b"foo\0").unwrap();
+    }
+    #[clippy::msrv = "1.77"]
+    pub fn new() {
+        let a = b"foo\0".as_ptr(); //~ clippy::manual_c_str_literals
+        let b = std::ffi::CStr::from_bytes_with_nul(b"foo\0").unwrap(); //~ clippy::manual_c_str_literals
+    }
+}
+
+pub fn macros() {
+    println!("{:?}", b"foo\0".as_ptr()); //~ clippy::manual_c_str_literals
+    let v = vec![b"foo\0".as_ptr()]; //~ clippy::manual_c_str_literals
+    assert_eq!(std::ffi::CStr::from_bytes_with_nul(b"foo\0").unwrap().to_bytes(), b"foo"); //~ clippy::manual_c_str_literals
+    dbg!(CStr::from_bytes_with_nul(b"foo\0")); //~ clippy::manual_c_str_literals
+    let a = format!("{:?}", unsafe { CStr::from_ptr(b"foo\0".as_ptr().cast()) }); //~ clippy::manual_c_str_literals
+}
+
+#[allow(clippy::manual_c_str_literals)]
+pub fn allowed() { let a = b"foo\0".as_ptr(); }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { let a = b"foo\0".as_ptr(); } //~ clippy::manual_c_str_literals
+}
+
+mod hidden_by_globs {
+    pub mod shapes { pub struct Shape; }
+    use self::shapes::*;
+    pub fn f() { let a = std::ffi::CStr::from_bytes_with_nul(b"a\0").unwrap(); } //~ clippy::manual_c_str_literals
+    pub fn g() { let a = std::ffi::c_str::CStr::from_bytes_with_nul(b"a\0").unwrap(); } //~ clippy::manual_c_str_literals
+    pub mod under_parent {
+        use super::*;
+        pub fn h() { let a = std::ffi::CStr::from_bytes_with_nul(b"a\0").unwrap(); } //~ clippy::manual_c_str_literals
+    }
+}

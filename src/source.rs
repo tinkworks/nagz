@@ -418,6 +418,8 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
+        Lint::ExplicitWrite => true,
+        Lint::PrintLiteral | Lint::PrintWithNewline | Lint::PrintlnEmptyString => config.allow_print_in_tests,
         _ => false,
     };
     let only_tests = |view: &View| view.above.test || inner.test || *test;
@@ -589,11 +591,14 @@ impl LineIndex {
     }
 }
 
-/// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them.
-pub(crate) fn crate_levels(text: &str) -> Vec<String> {
+/// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them, and whether
+/// it has `#![no_std]`.
+pub(crate) fn crate_attrs(text: &str) -> (Vec<String>, bool) {
     // One that nests too deep is refused where it is linted.
-    let Some(file) = nesting::tree(text) else { return Vec::new() };
-    file.attrs().map(|a| attr_text(&a)).filter(|a| sets_a_level(a)).collect()
+    let Some(file) = nesting::tree(text) else { return (Vec::new(), false) };
+    let attrs: Vec<String> = file.attrs().map(|a| attr_text(&a)).collect();
+    let no_std = attrs.iter().any(|a| a == "no_std");
+    (attrs.into_iter().filter(|a| sets_a_level(a)).collect(), no_std)
 }
 
 #[cfg(test)]

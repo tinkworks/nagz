@@ -1,9 +1,9 @@
 //! A file that stops in the middle, as one that is being written or was cut off does: every lint runs on it, and none
-//! panics.
+//! panics. The fixtures are cut wherever a token may end, the cases here at every character.
 
-use nagz::{Config, Level, Lint, items_at, lint_source, summarize};
+use nagz::{Cache, Config, Level, Lint, Memory, items_at, lint_files, lint_source, summarize};
 use std::panic::catch_unwind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What the fixtures don't have: a pattern's macro as the last thing in a file, and what isn't ASCII beside a cut.
 const MORE: &[&str] = &[
@@ -37,6 +37,8 @@ fn no_file_that_is_cut_off_makes_a_lint_panic() {
     for &lint in Lint::ALL {
         config.set(lint, Level::Warn);
     }
+    // One lint is off without it.
+    config.apply_clippy_toml("excessive-nesting-threshold = 1\nlint-commented-code = true\n").expect("valid");
     let pieces = pieces();
     assert!(pieces.len() > 300, "{} pieces", pieces.len());
     let threads = std::thread::available_parallelism().map_or(1, usize::from).min(4);
@@ -48,8 +50,22 @@ fn no_file_that_is_cut_off_makes_a_lint_panic() {
     });
 }
 
+/// Where a token may end in `text`: before every character that isn't a letter, a digit or `_` and before every one that
+/// follows such a character. A cut inside a word is a shorter word, which a cut between tokens has already.
+fn token_ends(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut before = None;
+    text.char_indices().filter_map(move |(at, c)| {
+        let end = !(word(c) && before.is_some_and(word));
+        before = Some(c);
+        end.then_some(at)
+    })
+}
+
+/// Every cut of `text`: at each character of the hand-written cases, and where a token may end in the fixtures.
 fn cut_everywhere(text: &str, config: &Config) {
-    for (end, _) in text.char_indices() {
+    let ends: Vec<usize> = if MORE.contains(&text) { text.char_indices().map(|(at, _)| at).collect() } else { token_ends(text).collect() };
+    for end in ends {
         let cut = &text[..end];
         let run = catch_unwind(|| {
             let _ = summarize(cut);
@@ -58,4 +74,24 @@ fn cut_everywhere(text: &str, config: &Config) {
         });
         assert!(run.is_ok(), "cut after {cut:?}");
     }
+}
+
+/// The lints for an older edition, on their fixtures: the package's manifest says which edition it is.
+#[test]
+fn no_file_of_an_older_edition_that_is_cut_off_makes_a_lint_panic() {
+    let manifest = "[package]\nname = \"a\"\nedition = \"2021\"\n[lints.clippy]\nall = \"warn\"\n";
+    let mut cuts = 0;
+    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded/edition-2021")).expect("the fixtures") {
+        let text = std::fs::read_to_string(entry.expect("an entry").path()).expect("a fixture");
+        for item in text.split_inclusive("\n}\n") {
+            for (end, _) in item.char_indices() {
+                let files = [("Cargo.toml", manifest), ("src/lib.rs", &item[..end])];
+                let files = Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
+                let report = lint_files(&files, &Config::default(), &mut Cache::default(), 1);
+                assert_eq!((report.files, report.unchecked()), (1, vec![]), "cut after {:?}", &item[..end]);
+                cuts += 1;
+            }
+        }
+    }
+    assert!(cuts > 500, "{cuts} cuts");
 }

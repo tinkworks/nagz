@@ -22,7 +22,8 @@ at warn, checks that clippy fires exactly where the marks are. Findings of clipp
 `corpus` runs on real repositories. Each is a file scoreboard/NAME.pin: its first line is the commit and the GitHub
 repository, and each line after it is one clippy run as `DIR: ARGS`, the workspace's directory and the arguments that
 the repository's own CI gives (`.: --all-targets --profile ci` when there is none). It fetches the commit into
-DIR/NAME (default <target directory>/scoreboard/checkouts), runs clippy as each line says and nagz in each directory, and joins
+DIR/NAME (default nagz-checkouts in the system's temporary directory; never below this repository, whose clippy.toml
+clippy would read for a checkout that has none), runs clippy as each line says and nagz in each directory, and joins
 the runs, since nagz reads every file whatever the features. It does that twice:
 - levels: at the repository's own lint levels.
 - force-warn: every ported lint at every place it fires, one an attribute or Cargo.toml allows too (rustc's
@@ -246,6 +247,14 @@ def beside_a_fixture(f):
     return any((REPO / p).with_name(p.name + ".rs.txt").is_file() for p in f.relative_to(REPO).parents if p.name)
 
 
+def fixture_group(f):
+    """The edition and the clippy.toml a fixture is compiled with: a fixture in a directory `edition-2021`, and one with a
+    `<name>.clippy.toml` beside it, each have a crate of their own."""
+    edition = next((p.name.removeprefix("edition-") for p in f.parents if p.name.startswith("edition-")), "2024")
+    toml = f.with_name(f.name.removesuffix(".rs.txt") + ".clippy.toml")
+    return edition, toml.read_text() if toml.is_file() else ""
+
+
 def fixtures(args):
     # `x/` beside the fixture `x.rs.txt` holds the files that it loads: copied beside it, and no fixtures of their own.
     files = sorted(f for f in (REPO / "fixtures").rglob("*.rs.txt") if not beside_a_fixture(f))
@@ -256,29 +265,39 @@ def fixtures(args):
             if m:
                 marks.setdefault(f.name.removesuffix(".rs.txt"), set()).add((i - len(m[1]), m[2]))
     lints = sorted({m for ms in marks.values() for _, m in ms})
-    with tempfile.TemporaryDirectory() as d:
-        d = pathlib.Path(d)
-        (d / "src").mkdir()
-        names = [f.name.removesuffix(".rs.txt").replace("-", "_") for f in files]
-        for f, n in zip(files, names):
-            shutil.copy(f, d / "src" / f"{n}.rs")
-            loaded = f.with_name(f.name.removesuffix(".rs.txt"))
-            for x in sorted(p for p in loaded.rglob("*") if p.is_file()):
-                to = d / "src" / n / x.relative_to(loaded)
-                to.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(x, to.with_name(to.name.removesuffix(".txt") if to.name.endswith(".rs.txt") else to.name))
-        (d / "src/lib.rs").write_text("".join(f"mod {n};\npub use {n}::*;\n" if n in PRIVATE else f"pub mod {n};\n" for n in names))
-        levels = "".join(f'{l.split("::")[1]} = "warn"\n' for l in lints if l.startswith("clippy::"))
-        rustc = "".join(f'{l} = "warn"\n' for l in lints if not l.startswith("clippy::"))
-        (d / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.rust]\n{rustc}[workspace.lints.clippy]\n{levels}')
-        clip = clippy(d, [])
-        want = {(f"src/{n}.rs", line, lint) for f, n in zip(files, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
-        if want - clip:
-            for x in sorted(want - clip): print("marked, clippy silent:", x)
-            sys.exit("a fixture disagrees with real clippy: fix the fixture (marks are what clippy does)")
-        for x in sorted(clip - want): print("clippy fires, unmarked (counted as clippy-only unless nagz agrees):", x)
-        ngz = nagz(d, nagz_binary())
-        result = table(clip, ngz)
+    groups = {}
+    for f in files:
+        groups.setdefault(fixture_group(f), []).append(f)
+    clip, ngz, want = set(), set(), set()
+    for number, ((edition, config), members) in enumerate(sorted(groups.items(), key=lambda g: g[0] != ("2024", ""))):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "src").mkdir()
+            # The first crate's files keep their names, the others' are told apart by a prefix.
+            prefix = f"g{number}_" if number else ""
+            plain = [f.name.removesuffix(".rs.txt").replace("-", "_") for f in members]
+            names = [prefix + n for n in plain]
+            for f, n in zip(members, names):
+                shutil.copy(f, d / "src" / f"{n}.rs")
+                loaded = f.with_name(f.name.removesuffix(".rs.txt"))
+                for x in sorted(p for p in loaded.rglob("*") if p.is_file()):
+                    to = d / "src" / n / x.relative_to(loaded)
+                    to.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(x, to.with_name(to.name.removesuffix(".txt") if to.name.endswith(".rs.txt") else to.name))
+            (d / "src/lib.rs").write_text("".join(f"mod {n};\npub use {n}::*;\n" if p in PRIVATE else f"pub mod {n};\n" for p, n in zip(plain, names)))
+            levels = "".join(f'{l.split("::")[1]} = "warn"\n' for l in lints if l.startswith("clippy::"))
+            rustc = "".join(f'{l} = "warn"\n' for l in lints if not l.startswith("clippy::"))
+            (d / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "{edition}"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.rust]\n{rustc}[workspace.lints.clippy]\n{levels}')
+            if config:
+                (d / "clippy.toml").write_text(config)
+            clip |= clippy(d, [])
+            ngz |= nagz(d, nagz_binary())
+        want |= {(f"src/{n}.rs", line, lint) for f, n in zip(members, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
+    if want - clip:
+        for x in sorted(want - clip): print("marked, clippy silent:", x)
+        sys.exit("a fixture disagrees with real clippy: fix the fixture (marks are what clippy does)")
+    for x in sorted(clip - want): print("clippy fires, unmarked (counted as clippy-only unless nagz agrees):", x)
+    result = table(clip, ngz)
     doc = write(pathlib.Path(args.out), "fixtures", "Fixtures", f"{len(files)} fixtures, {sum(map(len, marks.values()))} seeded findings", result)
     base = REPO / "scoreboard/fixtures.json"
     if args.update:
@@ -381,7 +400,23 @@ def compare(name, args, binary):
     return result
 
 
+def foreign_settings(checkouts):
+    """Why a checkout below this folder would not be linted at its own settings, or None. Clippy takes the nearest clippy.toml
+    of a workspace's folder or any folder above it, and cargo reads this repository's .cargo/config.toml from below it."""
+    folder = pathlib.Path(checkouts).resolve()
+    if folder == REPO or REPO in folder.parents:
+        return f"{folder} is inside {REPO}"
+    for above in (folder, *folder.parents):
+        for name in ("clippy.toml", ".clippy.toml"):
+            if (above / name).is_file():
+                return f"clippy would read {above / name}"
+    return None
+
+
 def corpus(args):
+    why = foreign_settings(args.checkouts)
+    if why:
+        sys.exit(f"--checkouts: the corpora would not be linted at their own settings: {why}")
     names = corpora() if args.all else args.names
     if not names:
         sys.exit(f"name a corpus, or --all: {', '.join(corpora())}")
@@ -733,7 +768,7 @@ def main():
     if a.cmd != "corpora" and a.out is None:
         a.out = str(target_directory() / "scoreboard")
     if a.cmd == "corpus" and a.checkouts is None:
-        a.checkouts = str(target_directory() / "scoreboard/checkouts")
+        a.checkouts = str(pathlib.Path(tempfile.gettempdir()) / "nagz-checkouts")
     try:
         {"fixtures": fixtures, "corpus": corpus, "corpora": lambda _: print(json.dumps(corpora())), "replay": replay}[a.cmd](a)
     except Failed as e:

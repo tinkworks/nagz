@@ -71,6 +71,18 @@ pub struct Config {
     pub allow_unwrap_in_tests: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
+    /// `allow-print-in-tests` in clippy.toml: `print_literal`, `print_with_newline` and `println_empty_string` are silent in
+    /// test code.
+    pub allow_print_in_tests: bool,
+    /// The minor version of the crate's `msrv` in clippy.toml, or else `rust-version` in Cargo.toml: `1.43` is 43.
+    pub msrv: Option<u32>,
+    /// The crate root has `#![no_std]`.
+    pub no_std: bool,
+    /// The package's edition: 2015 when its `Cargo.toml` has none, and 2024 for a file without one.
+    pub edition: u16,
+    /// The edition and `rust-version` of a root manifest's `[workspace.package]`, which a member takes with
+    /// `.workspace = true`.
+    workspace_package: (Option<u16>, Option<u32>),
     /// `unreadable-literal-lint-fractions` in clippy.toml: a long fraction without groups is `unreadable_literal`'s, and
     /// not compared with the groups before the point.
     pub lint_fractions: bool,
@@ -89,6 +101,8 @@ pub struct Config {
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
     pub deny_warnings: bool,
+    /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
+    pub(crate) flow: crate::syntax::flow::Flow,
 }
 
 impl Default for Config {
@@ -103,6 +117,11 @@ impl Default for Config {
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
             allow_dbg_in_tests: false,
+            allow_print_in_tests: false,
+            msrv: None,
+            no_std: false,
+            edition: 2024,
+            workspace_package: (None, None),
             lint_fractions: true,
             check_private_items: false,
             macro_braces: Vec::new(),
@@ -111,6 +130,7 @@ impl Default for Config {
             features: Features::new(),
             force_warn: Vec::new(),
             deny_warnings: false,
+            flow: crate::syntax::flow::Flow::default(),
         }
     }
 }
@@ -119,6 +139,17 @@ impl Default for Config {
 pub(crate) fn is_before(version: &str, minor: u32) -> bool {
     let mut parts = version.split('.').map(str::parse::<u32>);
     parts.next() == Some(Ok(1)) && parts.next().is_some_and(|m| m.is_ok_and(|m| m < minor))
+}
+
+/// The minor version of the Rust `version` ("1.16" or "1.16.0"): 16.
+pub(crate) fn minor_of(version: &str) -> Option<u32> {
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    (parts.next() == Some(Ok(1))).then(|| parts.next()?.ok()).flatten()
+}
+
+/// The edition that `Cargo.toml`'s `edition` is, as a year.
+fn year_of(edition: &toml::Value) -> Option<u16> {
+    edition.as_str()?.parse().ok()
 }
 
 /// Whether `name` names `lint`: by itself (false) or by one of its groups (true).
@@ -147,7 +178,9 @@ impl Config {
     /// Take the crate root's level attributes (`#![allow(..)]`, `#![warn(..)]`, `#![cfg_attr(test, allow(..))]`) as
     /// applying to every file of the crate: a file doesn't see the root's attributes by itself.
     pub fn allow_from_crate_root(&mut self, root_source: &str) {
-        self.crate_levels.extend(crate::source::crate_levels(root_source));
+        let (levels, no_std) = crate::source::crate_attrs(root_source);
+        self.crate_levels.extend(levels);
+        self.no_std |= no_std;
     }
 
     /// This without the levels [`Config::allow_from_crate_root`] added: what a walk from a crate's root, which reads
@@ -215,6 +248,7 @@ impl Config {
         for (key, flag) in [
             ("allow-unwrap-in-tests", &mut self.allow_unwrap_in_tests),
             ("allow-dbg-in-tests", &mut self.allow_dbg_in_tests),
+            ("allow-print-in-tests", &mut self.allow_print_in_tests),
             ("unreadable-literal-lint-fractions", &mut self.lint_fractions),
             ("check-private-items", &mut self.check_private_items),
         ] {
@@ -228,7 +262,26 @@ impl Config {
         }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
+            self.msrv = minor_of(version);
         }
+        self.flow.take_clippy_toml(doc);
+    }
+
+    /// Take the edition and `rust-version` of the package that the manifest `doc` describes: its own, or those of the
+    /// root's `[workspace.package]` (`workspace`, which has been through [`Config::take_workspace_package`]) when it says
+    /// `.workspace = true`. A package with no edition is in 2015.
+    pub(crate) fn apply_package(&mut self, doc: &toml::Table, workspace: &Config) {
+        let package = doc.get("package").and_then(toml::Value::as_table);
+        let key = |name: &str| package.and_then(|p| p.get(name));
+        let inherited = |value: Option<&toml::Value>| value.and_then(|v| v.get("workspace")).and_then(toml::Value::as_bool) == Some(true);
+        self.edition =
+            if inherited(key("edition")) { workspace.workspace_package.0 } else { key("edition").and_then(year_of) }.unwrap_or(2015);
+        let version = if inherited(key("rust-version")) {
+            workspace.workspace_package.1
+        } else {
+            key("rust-version").and_then(toml::Value::as_str).and_then(minor_of)
+        };
+        self.msrv = version;
     }
 
     /// Apply the lint tables of one manifest on top of `self`: `[workspace.lints.*]` when
@@ -244,8 +297,19 @@ impl Config {
         if let Some(tool) = lints.no_tool.as_ref().filter(|_| !workspace) {
             return Err(format!("rustc knows no tool `{tool}` with lints"));
         }
+        if workspace {
+            self.take_workspace_package(&doc);
+        }
         self.take_lints(&lints);
         Ok(())
+    }
+
+    /// Keep the edition and `rust-version` in `[workspace.package]` of the root's manifest `doc`, for [`Config::apply_package`].
+    pub(crate) fn take_workspace_package(&mut self, doc: &toml::Table) {
+        if let Some(package) = doc.get("workspace").and_then(|w| w.get("package")).and_then(toml::Value::as_table) {
+            let version = package.get("rust-version").and_then(toml::Value::as_str).and_then(minor_of);
+            self.workspace_package = (package.get("edition").and_then(year_of), version);
+        }
     }
 
     /// Set the levels that a manifest gives. A group's name sets every lint in it.

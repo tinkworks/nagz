@@ -79,6 +79,8 @@ struct Packages<'f> {
     workspace: Config,
     /// The lints of the root's `[workspace.lints]`.
     shared: Option<Lints>,
+    /// The root's `Cargo.toml`, for the edition and the Rust version that a package takes from it.
+    workspace_manifest: toml::Table,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
     /// The features that are on, by package directory.
@@ -103,6 +105,7 @@ impl<'f> Packages<'f> {
             files,
             workspace: base.clone(),
             shared: None,
+            workspace_manifest: toml::Table::new(),
             configs: Vec::new(),
             by_dir: HashMap::new(),
             features: enabled(files),
@@ -121,6 +124,8 @@ impl<'f> Packages<'f> {
             if let Some(shared) = &packages.shared {
                 packages.workspace.take_lints(shared);
             }
+            packages.workspace.take_workspace_package(&doc);
+            packages.workspace_manifest = doc;
         }
         packages
     }
@@ -233,6 +238,10 @@ impl<'f> Packages<'f> {
         config.force_warn.clone_from(&self.workspace.force_warn);
         config.deny_warnings = self.workspace.deny_warnings;
         config.take_lints(&lints);
+        config.flow.apply_package(&doc, Some(&self.workspace_manifest));
+        if doc.contains_key("package") {
+            config.apply_package(&doc, &self.workspace);
+        }
         let in_use = if lints.inherits { self.shared.as_ref() } else { Some(&lints) };
         let why = match in_use {
             Some(Lints { no_tool: Some(tool), .. }) => Some(format!("rustc knows no tool `{tool}` with lints")),

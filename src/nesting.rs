@@ -197,7 +197,11 @@ mod tests {
                 let _ = (summarize(&text), items_at(&text, &[(1, 1)]));
                 if let Some(file) = tree(&text) {
                     let view = View { above: Inherited::default(), builds: Builds::Both, of_root: None, private: true, mod_rs: true };
-                    let _ = lint_syntax(&text, &file, &[Crates { config: &config, views: vec![view] }], &StdNames::default());
+                    // Some lints are for an older edition, and one is off without a threshold.
+                    for edition in [2024, 2021] {
+                        (config.edition, config.flow.edition, config.flow.nesting_threshold) = (edition, edition, 1);
+                        let _ = lint_syntax(&text, &file, &[Crates { config: &config, views: vec![view.clone()] }], &StdNames::default());
+                    }
                     let _ = lint_alone(&text, &config, &Inherited::default());
                 }
             });
@@ -219,6 +223,18 @@ mod tests {
         ("fn f() {", "a = ", "x", "", "}"),
         ("fn f() {", "|a| ", "x", "", "}"),
         ("fn f() {", "match ", "x", "", "}"),
+        ("fn f() {", "match {", "x", "} { _ => {} }", "}"),
+        ("fn f() {", "if a { ", "x", "}", "}"),
+        ("fn f() {", "if a { b } else { ", "b", "}", "}"),
+        ("fn f() {", "if { ", "a", "} { b } else { b }", "}"),
+        ("fn f() {", "loop { ", "", "}", "}"),
+        ("fn f() {", "for i in [", "a", "] { g(i) }", "}"),
+        ("fn f() {", "return { ", "()", "}", "}"),
+        ("fn f() { a", ".filter(|x| x.is_some()).map(Option::unwrap)", "", "", "}"),
+        ("fn f() {", "println!(\"{}\", ", "\"a\"", ")", "}"),
+        ("fn f() {", "concat!(", "\"a\"", ")", "}"),
+        ("fn f() { matches!(a, ", "&(", "1 | 2", ")", "); }"),
+        ("fn f() { let ", "&(ref a, ", "_", ")", " = 1; }"),
         ("fn f() {", "match x { _ => ", "x", "}", "}"),
         ("fn f() {", "for i in 0..3 { ", "a[i];", "}", "}"),
         ("fn f() {", "if a {} else ", "{}", "", "}"),

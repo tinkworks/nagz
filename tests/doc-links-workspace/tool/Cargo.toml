@@ -1,0 +1,14 @@
+[package]
+name = "tool"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "undocumented"
+doc = false
+
+[lints.rustdoc]
+all = { level = "allow", priority = -1 }
+broken_intra_doc_links = "warn"
+private_intra_doc_links = "warn"

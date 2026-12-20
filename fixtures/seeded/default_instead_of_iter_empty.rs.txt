@@ -1,0 +1,86 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::default_instead_of_iter_empty)]
+
+use std::iter;
+use std::iter::Empty;
+
+pub fn paths() {
+    let a: Empty<u8> = Empty::default(); //~ clippy::default_instead_of_iter_empty
+    let b = Empty::<u8>::default(); //~ clippy::default_instead_of_iter_empty
+    let c: iter::Empty<u8> = iter::Empty::default(); //~ clippy::default_instead_of_iter_empty
+    let d = std::iter::Empty::<u8>::default(); //~ clippy::default_instead_of_iter_empty
+    let e = core::iter::Empty::<u8>::default(); //~ clippy::default_instead_of_iter_empty
+    let f = ::std::iter::Empty::<u8>::default(); //~ clippy::default_instead_of_iter_empty
+    let g = <Empty<u8>>::default(); //~ clippy::default_instead_of_iter_empty
+    let h = <std::iter::Empty<u8>>::default(); //~ clippy::default_instead_of_iter_empty
+    let i = <Empty<u8> as Default>::default();
+    let k: Empty<u8> = Default::default();
+    let l = std::iter::empty::<u8>();
+    let m = iter::empty::<u8>();
+    let n = Empty::<u8>::default;
+    let o = (Empty::<u8>::default)(); //~ clippy::default_instead_of_iter_empty
+    let p = Empty::<u8>::default().next(); //~ clippy::default_instead_of_iter_empty
+}
+
+mod other {
+    pub struct Empty<T>(T);
+    impl<T: Default> Default for Empty<T> { fn default() -> Self { Empty(T::default()) } }
+    pub fn f() { let a = Empty::<u8>::default(); }
+}
+
+mod alias {
+    type Empty = std::iter::Empty<u8>;
+    pub fn f() { let a = Empty::default(); }
+}
+
+mod glob {
+    use std::iter::*;
+    pub fn f() { let a = Empty::<u8>::default(); } //~ clippy::default_instead_of_iter_empty
+}
+
+mod renamed {
+    use std::iter::Empty as E;
+    use std::iter as it;
+    pub fn f() { let a = E::<u8>::default(); let b = it::Empty::<u8>::default(); } //~ clippy::default_instead_of_iter_empty
+}
+
+mod local {
+    pub fn f() {
+        use std::iter::Empty;
+        let a = Empty::<u8>::default(); //~ clippy::default_instead_of_iter_empty
+        let b = { use std::iter::Empty as X; X::<u8>::default() }; //~ clippy::default_instead_of_iter_empty
+    }
+    pub fn g() {
+        struct Empty;
+        impl Empty { fn default() -> u8 { 0 } }
+        let a = Empty::default();
+    }
+}
+
+pub fn macros() {
+    println!("{:?}", Empty::<u8>::default().count()); //~ clippy::default_instead_of_iter_empty
+    assert_eq!(Empty::<u8>::default().count(), 0); //~ clippy::default_instead_of_iter_empty
+    let v = vec![Empty::<u8>::default()]; //~ clippy::default_instead_of_iter_empty
+    dbg!(iter::Empty::<u8>::default()); //~ clippy::default_instead_of_iter_empty
+}
+
+#[allow(clippy::default_instead_of_iter_empty)]
+pub fn allowed() { let a = Empty::<u8>::default(); }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { let a = std::iter::Empty::<u8>::default(); } //~ clippy::default_instead_of_iter_empty
+}
+
+mod hidden_by_globs {
+    use std::iter::Iterator as _;
+    pub mod shapes { pub struct Shape; }
+    use self::shapes::*;
+    pub fn f() { let a = std::iter::Empty::<u8>::default(); } //~ clippy::default_instead_of_iter_empty
+    pub mod under_parent {
+        use super::*;
+        pub fn g() { let a = std::iter::Empty::<u8>::default(); } //~ clippy::default_instead_of_iter_empty
+    }
+}
