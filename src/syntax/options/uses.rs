@@ -7,7 +7,7 @@ use super::super::Place;
 use super::super::idioms::around;
 use super::ty::{Cx, Ty};
 use ra_ap_syntax::ast::{self, AstNode};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextRange, TextSize};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextRange};
 
 /// A use of a name that may be a local.
 pub(super) struct Mention {

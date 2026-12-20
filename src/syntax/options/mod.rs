@@ -69,6 +69,6 @@ mod tests {
     #[test]
     fn open_options_are_found() {
         let src = "use std::fs::OpenOptions;\nfn f() {\n    OpenOptions::new().read(true).read(true).open(\"a\");\n}\n";
-        assert_eq!(places(Lint::NonsensicalOpenOptions, src), [(3, 37)]);
+        assert_eq!(places(Lint::NonsensicalOpenOptions, src), [(3, 35)]);
     }
 }
