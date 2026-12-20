@@ -10,6 +10,7 @@ pub(crate) mod cognitive;
 pub(crate) mod declarations;
 mod empty_lines;
 mod expressions;
+pub(crate) mod flow;
 mod formatting;
 mod idioms;
 mod items;
@@ -23,6 +24,7 @@ mod underscores;
 pub(crate) mod uses;
 
 use crate::tokens::Scope;
+use crate::work::metered;
 use crate::{Config, Lint, source};
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
@@ -56,9 +58,9 @@ pub(crate) fn lint(
     let mut sink =
         |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
     if node.kind() != SyntaxKind::MACRO_CALL {
-        check(node, config, None, &mut sink);
+        check(node, config, own, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
-        macro_calls::braces(node, &name, &tree, config, &mut sink);
+        metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
             let test = attrs.iter().any(|a| source::is_test_attr(a));
             let mut scope = Scope::default();
@@ -70,47 +72,50 @@ pub(crate) fn lint(
 }
 
 /// Run the lints on `node` itself. `outside` is the macro call whose arguments `node` is in.
-fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
+    metered("flow", || flow::check(node, config, outside, sink));
     idioms::check(node, config, outside, sink);
     options::check(node, config, outside, sink);
-    cognitive::check(node, config, outside, sink);
+    cognitive::check(node, config, own, outside, sink);
     uses::check(node, config, outside, sink);
     declarations::check(node, config, outside, sink);
-    blocks::check(node, config, outside, sink);
+    blocks::check(node, config, own, outside, sink);
     match node.kind() {
-        K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
-        K::LITERAL => literals::check(node, config, outside, sink),
-        K::DOC_COMMENT => items::tabs(node, sink),
-        K::CALL_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR => expressions::check(node, outside, sink),
-        K::ARRAY_EXPR => formatting::check(node, outside, sink),
+        K::SOURCE_FILE if outside.is_none() => metered("single_imports", || single_imports::check(node, sink)),
+        K::LITERAL => metered("literals", || literals::check(node, config, outside, sink)),
+        K::DOC_COMMENT => metered("tabs_in_doc_comments", || items::tabs(node, sink)),
+        K::CALL_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR => metered("expressions", || expressions::check(node, outside, sink)),
+        K::ARRAY_EXPR => metered("formatting", || formatting::check(node, outside, sink)),
         K::BIN_EXPR | K::IF_EXPR => {
-            expressions::check(node, outside, sink);
-            formatting::check(node, outside, sink);
+            metered("expressions", || expressions::check(node, outside, sink));
+            metered("formatting", || formatting::check(node, outside, sink));
         }
-        K::RANGE_EXPR | K::RANGE_PAT => patterns::almost_complete_range(node, sink),
-        K::IDENT_PAT | K::SLICE_PAT | K::TUPLE_PAT | K::TUPLE_STRUCT_PAT | K::RECORD_PAT => patterns::check(node, sink),
+        K::RANGE_EXPR | K::RANGE_PAT => metered("almost_complete_range", || patterns::almost_complete_range(node, sink)),
+        K::IDENT_PAT | K::SLICE_PAT | K::TUPLE_PAT | K::TUPLE_STRUCT_PAT | K::RECORD_PAT => {
+            metered("patterns", || patterns::check(node, sink));
+        }
         K::LET_STMT => {
-            items::underscore_type(node, sink);
-            underscores::check(node, outside, sink);
+            metered("let_with_type_underscore", || items::underscore_type(node, sink));
+            metered("underscores", || underscores::check(node, outside, sink));
         }
-        K::MATCH_ARM | K::PARAM => underscores::check(node, outside, sink),
-        K::TYPE_PARAM => items::builtin_type_shadow(node, sink),
-        K::SELF_PARAM => items::arbitrary_self_type(node, sink),
+        K::MATCH_ARM | K::PARAM => metered("underscores", || underscores::check(node, outside, sink)),
+        K::TYPE_PARAM => metered("builtin_type_shadow", || items::builtin_type_shadow(node, sink)),
+        K::SELF_PARAM => metered("needless_arbitrary_self_type", || items::arbitrary_self_type(node, sink)),
         K::MACRO_RULES | K::MACRO_DEF => {
-            macro_calls::definition(node, config, sink);
+            metered("macro_definitions", || macro_calls::definition(node, config, sink));
             item(node, sink);
         }
         K::FN => {
-            items::bound_locations(node, sink);
+            metered("multiple_bound_locations", || items::bound_locations(node, sink));
             item(node, sink);
         }
         K::CONST | K::STATIC => {
-            items::static_lifetimes(node, config, sink);
+            metered("redundant_static_lifetimes", || items::static_lifetimes(node, config, sink));
             item(node, sink);
         }
         K::USE => {
-            items::unsafe_removed(node, sink);
+            metered("unsafe_removed_from_name", || items::unsafe_removed(node, sink));
             item(node, sink);
         }
         K::ENUM | K::EXTERN_BLOCK | K::EXTERN_CRATE | K::IMPL | K::MODULE | K::STRUCT | K::TRAIT | K::TYPE_ALIAS | K::UNION => {
@@ -122,8 +127,8 @@ fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
 
 /// The lints on any item.
 fn item(node: &SyntaxNode, sink: &mut Sink<'_>) {
-    items::pub_self(node, sink);
-    empty_lines::check(node, sink);
+    metered("needless_pub_self", || items::pub_self(node, sink));
+    metered("empty_lines", || empty_lines::check(node, sink));
 }
 
 /// The first token before `node` that is no whitespace.

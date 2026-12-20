@@ -7,6 +7,7 @@ use crate::outline::{Outline, outline_of};
 use crate::source::{Crates, lint_syntax};
 use crate::syntax::arguments::StdNames;
 use crate::targets::{Builds, may_hold_members, may_hold_targets, targets};
+use crate::work::metered;
 use crate::{Cache, Config, Finding, Lint, crate_lints};
 use ra_ap_syntax::{Edition, SourceFile};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -43,6 +44,8 @@ struct Packages<'f> {
     files: &'f dyn Files,
     root: PathBuf,
     workspace: Config,
+    /// The root's `Cargo.toml`, for the edition and the Rust version that a package takes from it.
+    workspace_manifest: toml::Table,
     excluded: Vec<PathBuf>,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
@@ -57,10 +60,12 @@ impl<'f> Packages<'f> {
         let root = files.root();
         let mut workspace = base.clone();
         let mut excluded = Vec::new();
+        let mut workspace_manifest = toml::Table::new();
         if let Some(text) = files.text(&root.join("Cargo.toml")) {
             // A manifest that doesn't parse leaves the defaults; cargo would refuse it first.
             let _ = workspace.apply_manifest(&text, true);
             let doc = text.parse::<toml::Table>().unwrap_or_default();
+            workspace_manifest.clone_from(&doc);
             let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
             excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
         }
@@ -68,6 +73,7 @@ impl<'f> Packages<'f> {
             files,
             root: root.to_path_buf(),
             workspace,
+            workspace_manifest,
             excluded,
             configs: Vec::new(),
             by_dir: HashMap::new(),
@@ -132,6 +138,7 @@ impl<'f> Packages<'f> {
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
+            config.flow.apply_package(&doc, Some(&self.workspace_manifest));
             if package {
                 config.apply_package(&doc, &self.workspace);
             }
@@ -176,9 +183,13 @@ fn test_file(path: &Path) -> bool {
 
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.
 pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    // With one, here: no thread to start, and the counts of `work` are this thread's.
+    if threads <= 1 {
+        return items.iter().map(work).collect();
+    }
     let next = AtomicUsize::new(0);
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.max(1))
+        let workers: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
                     let mut mine = Vec::new();
@@ -316,7 +327,7 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
     let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
     let mut crate_wide: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
-    let (found, cut) = crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads);
+    let (found, cut) = metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads));
     for (path, f) in found {
         crate_wide.entry(shown(&path)).or_default().push(f);
     }
@@ -479,7 +490,7 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Option<Answer> {
     let text = std::str::from_utf8(bytes).ok()?;
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
     // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
-    let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
+    let outline = known.outline(bytes_key).is_none().then(|| metered("crate_lints", || outline_of(text, &file)));
     Some(Answer { key, found: lint_syntax(text, &file, &work.crates, &work.macros), hit: false, outline })
 }
 

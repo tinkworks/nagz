@@ -1,0 +1,1904 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A mark is on the last line of
+// the first block, so that no comment is inside a block that the lint compares.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::if_same_then_else)]
+
+struct S {
+    x: u8,
+    y: u8,
+}
+
+fn g(_: u8) {}
+macro_rules! own {
+    ($x:expr) => {
+        g($x)
+    };
+}
+macro_rules! own_line {
+    ($x:expr) => {
+        g($x + line!() as u8)
+    };
+}
+fn gg(_: u8, _: u8) {}
+fn rr(_: u8) -> Option<u8> {
+    None
+}
+fn g2(_: bool) {}
+fn g3(_: i32) {}
+fn g4(_: u32) {}
+fn g5(_: u8) {}
+fn g6<T>(_: T) {}
+fn h(_: f64) {}
+fn k(_: &str) {}
+fn k2(_: char) {}
+fn k3(_: &[u8]) {}
+fn r() -> Option<u8> {
+    None
+}
+
+// same call
+fn case_0(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a);
+    }
+    None
+}
+
+// different call
+fn case_1(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a);
+    }
+    else {
+        g(b);
+    }
+    None
+}
+
+// statement and value
+fn case_2(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a)
+    }
+    else {
+        g(a);
+    }
+    None
+}
+
+// local renamed
+fn case_3(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let y = a; g(y);
+    }
+    None
+}
+
+// local not renamed but outer
+fn case_4(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; g(b);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let y = a; g(b);
+    }
+    None
+}
+
+// local used differs
+fn case_5(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; g(x);
+    }
+    else {
+        let y = a; g(a);
+    }
+    None
+}
+
+// shadow: outer name vs local
+fn case_6(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let a = 1; g(a);
+    }
+    else {
+        let b = 1; g(a);
+    }
+    None
+}
+
+// two locals swapped
+fn case_7(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; let y = b; gg(x, y);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let y = a; let x = b; gg(y, x);
+    }
+    None
+}
+
+// two locals crossed
+fn case_8(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; let y = b; gg(x, y);
+    }
+    else {
+        let y = a; let x = b; gg(x, y);
+    }
+    None
+}
+
+// mut local
+fn case_9(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let mut x = a; x += 1; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let mut x = a; x += 1; g(x);
+    }
+    None
+}
+
+// mut vs not
+fn case_10(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let mut x = a; g(x);
+    }
+    else {
+        let x = a; g(x);
+    }
+    None
+}
+
+// typed let
+fn case_11(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x: u8 = a; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x: u8 = a; g(x);
+    }
+    None
+}
+
+// typed vs untyped
+fn case_12(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x: u8 = a; g(x);
+    }
+    else {
+        let x = a; g(x);
+    }
+    None
+}
+
+// let else
+fn case_13(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let Some(x) = o else { return None; }; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let Some(y) = o else { return None; }; g(y);
+    }
+    None
+}
+
+// comment in one
+fn case_14(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        // c
+g(a);
+    }
+    else {
+        g(a);
+    }
+    None
+}
+
+// same comment
+fn case_15(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        // c
+g(a);
+    } //~^^^ clippy::if_same_then_else
+    else {
+        // c
+g(a);
+    }
+    None
+}
+
+// different comment
+fn case_16(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        // c
+g(a);
+    }
+    else {
+        // d
+g(a);
+    }
+    None
+}
+
+// trailing comment after tail
+fn case_17(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a) // c
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a)
+    }
+    None
+}
+
+// comment after stmt
+fn case_18(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a); // c
+    }
+    else {
+        g(a);
+    }
+    None
+}
+
+// comment before stmt, other pos
+fn case_19(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a);
+// c
+g(b);
+    }
+    else {
+        g(a);
+g(b);
+// c
+    }
+    None
+}
+
+// empty blocks
+fn case_20(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        
+    } //~^^ clippy::if_same_then_else
+    else {
+        
+    }
+    None
+}
+
+// empty with spaces
+fn case_21(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+         
+    } //~^^ clippy::if_same_then_else
+    else {
+        
+    }
+    None
+}
+
+// empty with comment
+fn case_22(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        // c
+    }
+    else {
+        
+    }
+    None
+}
+
+// empty both comment same
+fn case_23(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        // c
+    } //~^^ clippy::if_same_then_else
+    else {
+        // c
+    }
+    None
+}
+
+// semicolon only
+fn case_24(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        ;
+    } //~^^ clippy::if_same_then_else
+    else {
+        
+    }
+    None
+}
+
+// macro same
+fn case_25(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        println!("{}", a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        println!("{}", a);
+    }
+    None
+}
+
+// macro differs
+fn case_26(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        println!("{}", a);
+    }
+    else {
+        println!("{}", b);
+    }
+    None
+}
+
+// macro with local
+fn case_27(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; println!("{}", x);
+    }
+    else {
+        let y = a; println!("{}", y);
+    }
+    None
+}
+
+// macro inline capture
+fn case_28(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; println!("{x}");
+    }
+    else {
+        let y = a; println!("{y}");
+    }
+    None
+}
+
+// macro inline capture same
+fn case_29(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; println!("{x}");
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x = a; println!("{x}");
+    }
+    None
+}
+
+// dbg both
+fn case_30(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        dbg!(a);
+    }
+    else {
+        dbg!(a);
+    }
+    None
+}
+
+// line macro both
+fn case_31(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(line!() as u8);
+    }
+    else {
+        g(line!() as u8);
+    }
+    None
+}
+
+// own macro both
+fn case_32(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        own!(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        own!(a);
+    }
+    None
+}
+
+// own macro with line both
+fn case_33(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        own_line!(a);
+    }
+    else {
+        own_line!(a);
+    }
+    None
+}
+
+// todo both
+fn case_34(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        todo!();
+    }
+    else {
+        todo!();
+    }
+    None
+}
+
+// todo vs other
+fn case_35(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        todo!();
+    }
+    else {
+        g(a);
+    }
+    None
+}
+
+// unimplemented both
+fn case_36(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        unimplemented!()
+    }
+    else {
+        unimplemented!()
+    }
+    None
+}
+
+// panic both
+fn case_37(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        panic!("x")
+    } //~^^ clippy::if_same_then_else
+    else {
+        panic!("x")
+    }
+    None
+}
+
+// unreachable both
+fn case_38(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        unreachable!()
+    } //~^^ clippy::if_same_then_else
+    else {
+        unreachable!()
+    }
+    None
+}
+
+// vec macro
+fn case_39(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let v = vec![a, b]; g(v.len() as u8);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let v = vec![a, b]; g(v.len() as u8);
+    }
+    None
+}
+
+// assert
+fn case_40(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        assert!(a > b); g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        assert!(a > b); g(a);
+    }
+    None
+}
+
+// return same
+fn case_41(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        return None;
+    } //~^^ clippy::if_same_then_else
+    else {
+        return None;
+    }
+    None
+}
+
+// return value
+fn case_42(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        return rr(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        return rr(a);
+    }
+    None
+}
+
+// return block form
+fn case_43(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        return None;
+    }
+    else {
+        { return None; }
+    }
+    None
+}
+
+// closure same
+fn case_44(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let f = |x: u8| x + 1; g(f(a));
+    }
+    else {
+        let f = |x: u8| x + 1; g(f(a));
+    }
+    None
+}
+
+// literal 1 vs 0x1
+fn case_45(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(1);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(0x1);
+    }
+    None
+}
+
+// literal underscores
+fn case_46(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(1_0);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(10);
+    }
+    None
+}
+
+// literal suffix same
+fn case_47(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(1u8);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(1u8);
+    }
+    None
+}
+
+// float spelling
+fn case_48(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        h(1.0);
+    } //~^^ clippy::if_same_then_else
+    else {
+        h(1.00);
+    }
+    None
+}
+
+// float spelling same
+fn case_49(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        h(1.5);
+    } //~^^ clippy::if_same_then_else
+    else {
+        h(1.5);
+    }
+    None
+}
+
+// float exponent
+fn case_50(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        h(1e3);
+    } //~^^ clippy::if_same_then_else
+    else {
+        h(1000.0);
+    }
+    None
+}
+
+// string raw
+fn case_51(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        k("a");
+    } //~^^ clippy::if_same_then_else
+    else {
+        k(r"a");
+    }
+    None
+}
+
+// string escape
+fn case_52(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        k("a\n");
+    } //~^^ clippy::if_same_then_else
+    else {
+        k("a\u{a}");
+    }
+    None
+}
+
+// char
+fn case_53(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        k2('a');
+    } //~^^ clippy::if_same_then_else
+    else {
+        k2('\u{61}');
+    }
+    None
+}
+
+// bytes
+fn case_54(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        k3(b"a");
+    } //~^^ clippy::if_same_then_else
+    else {
+        k3(b"a");
+    }
+    None
+}
+
+// bool
+fn case_55(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g2(true);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g2(true);
+    }
+    None
+}
+
+// eq swapped
+fn case_56(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g2(a == b);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g2(b == a);
+    }
+    None
+}
+
+// lt gt swapped
+fn case_57(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g2(a < b);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g2(b > a);
+    }
+    None
+}
+
+// le ge swapped
+fn case_58(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g2(a <= b);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g2(b >= a);
+    }
+    None
+}
+
+// lt le
+fn case_59(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g2(a < b);
+    }
+    else {
+        g2(b >= a);
+    }
+    None
+}
+
+// sub swapped
+fn case_60(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a - b);
+    }
+    else {
+        g(b - a);
+    }
+    None
+}
+
+// and swapped
+fn case_61(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g2(a > 1 && b > 1);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g2(b > 1 && a > 1);
+    }
+    None
+}
+
+// add same
+fn case_62(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a + b);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a + b);
+    }
+    None
+}
+
+// const eval
+fn case_63(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(1 + 1);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(2);
+    }
+    None
+}
+
+// neg
+fn case_64(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g3(-1);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g3(-1);
+    }
+    None
+}
+
+// not
+fn case_65(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g2(!(a > b));
+    } //~^^ clippy::if_same_then_else
+    else {
+        g2(!(a > b));
+    }
+    None
+}
+
+// deref
+fn case_66(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let r = &a; g(*r);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let r = &a; g(*r);
+    }
+    None
+}
+
+// ref mut
+fn case_67(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let mut r = a; let q = &mut r; *q += 1;
+    } //~^^ clippy::if_same_then_else
+    else {
+        let mut r = a; let q = &mut r; *q += 1;
+    }
+    None
+}
+
+// cast
+fn case_68(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g((a as u32) as u8);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g((a as u32) as u8);
+    }
+    None
+}
+
+// cast different
+fn case_69(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a as u8);
+    }
+    else {
+        g(a as i8 as u8);
+    }
+    None
+}
+
+// cast to path
+fn case_70(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g4(a as u32);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g4(a as u32);
+    }
+    None
+}
+
+// cast to fn ptr
+fn case_71(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let f = g as fn(u8); f(a);
+    }
+    else {
+        let f = g as fn(u8); f(a);
+    }
+    None
+}
+
+// cast to never-ish tuple
+fn case_72(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let t = (a, b) as (u8, u8); g(t.0);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let t = (a, b) as (u8, u8); g(t.0);
+    }
+    None
+}
+
+// field
+fn case_73(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(s.x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(s.x);
+    }
+    None
+}
+
+// field other
+fn case_74(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(s.x);
+    }
+    else {
+        g(s.y);
+    }
+    None
+}
+
+// tuple index
+fn case_75(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(t.0);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(t.0);
+    }
+    None
+}
+
+// index
+fn case_76(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(v[0]);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(v[0]);
+    }
+    None
+}
+
+// index other
+fn case_77(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(v[0]);
+    }
+    else {
+        g(v[1]);
+    }
+    None
+}
+
+// method
+fn case_78(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(v.len() as u8);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(v.len() as u8);
+    }
+    None
+}
+
+// method turbofish
+fn case_79(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let n = v.iter().map(|x| *x).sum::<u8>(); g(n);
+    }
+    else {
+        let n = v.iter().map(|x| *x).sum::<u8>(); g(n);
+    }
+    None
+}
+
+// method turbofish differs
+fn case_80(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let n = v.iter().copied().sum::<u8>(); g(n);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let n = v.iter().copied().sum::<u8>(); g(n);
+    }
+    None
+}
+
+// method turbofish same no closure
+fn case_81(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let n = v.iter().copied().sum::<u8>(); g(n);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let n = v.iter().copied().sum::<u8>(); g(n);
+    }
+    None
+}
+
+// path call
+fn case_82(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(u8::MAX);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(u8::MAX);
+    }
+    None
+}
+
+// path generic
+fn case_83(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let v2 = Vec::<u8>::new(); g(v2.len() as u8);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let v2 = Vec::<u8>::new(); g(v2.len() as u8);
+    }
+    None
+}
+
+// path generic differs
+fn case_84(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let v2 = Vec::<u8>::new(); g(v2.len() as u8);
+    }
+    else {
+        let v2: Vec<u8> = Vec::new(); g(v2.len() as u8);
+    }
+    None
+}
+
+// struct lit
+fn case_85(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let t = S { x: a, y: b }; g(t.x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let t = S { x: a, y: b }; g(t.x);
+    }
+    None
+}
+
+// struct lit shorthand
+fn case_86(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = a; let y = b; let t = S { x, y }; g(t.x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x = a; let y = b; let t = S { x: x, y: y }; g(t.x);
+    }
+    None
+}
+
+// struct lit order
+fn case_87(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let t = S { x: a, y: b }; g(t.x);
+    }
+    else {
+        let t = S { y: b, x: a }; g(t.x);
+    }
+    None
+}
+
+// struct update
+fn case_88(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let t = S { x: a, ..S { x: 0, y: 0 } }; g(t.x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let t = S { x: a, ..S { x: 0, y: 0 } }; g(t.x);
+    }
+    None
+}
+
+// tuple
+fn case_89(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let t = (a, b); g(t.0);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let t = (a, b); g(t.0);
+    }
+    None
+}
+
+// array
+fn case_90(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let t = [a, b]; g(t[0]);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let t = [a, b]; g(t[0]);
+    }
+    None
+}
+
+// array repeat
+fn case_91(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let t = [a; 3]; g(t[0]);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let t = [a; 3]; g(t[0]);
+    }
+    None
+}
+
+// array repeat differs
+fn case_92(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let t = [a; 3]; g(t[0]);
+    }
+    else {
+        let t = [a; 4]; g(t[0]);
+    }
+    None
+}
+
+// range
+fn case_93(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let r = 0..a; g(r.start);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let r = 0..a; g(r.start);
+    }
+    None
+}
+
+// range incl
+fn case_94(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        for i in 0..=a { g(i); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        for i in 0..=a { g(i); }
+    }
+    None
+}
+
+// range excl vs incl
+fn case_95(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        for i in 0..a { g(i); }
+    }
+    else {
+        for i in 0..=a { g(i); }
+    }
+    None
+}
+
+// for renamed
+fn case_96(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        for i in 0..a { g(i); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        for j in 0..a { g(j); }
+    }
+    None
+}
+
+// for pat tuple
+fn case_97(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        for (i, x) in v.iter().enumerate() { g(i as u8 + *x); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        for (j, y) in v.iter().enumerate() { g(j as u8 + *y); }
+    }
+    None
+}
+
+// while
+fn case_98(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        while a > 0 { g(a); break; }
+    } //~^^ clippy::if_same_then_else
+    else {
+        while a > 0 { g(a); break; }
+    }
+    None
+}
+
+// while let
+fn case_99(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        while let Some(x) = o { g(x); break; }
+    } //~^^ clippy::if_same_then_else
+    else {
+        while let Some(y) = o { g(y); break; }
+    }
+    None
+}
+
+// loop label
+fn case_100(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        'l: loop { g(a); break 'l; }
+    } //~^^ clippy::if_same_then_else
+    else {
+        'l: loop { g(a); break 'l; }
+    }
+    None
+}
+
+// loop label differs
+fn case_101(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        'l: loop { g(a); break 'l; }
+    }
+    else {
+        'm: loop { g(a); break 'm; }
+    }
+    None
+}
+
+// loop break value
+fn case_102(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = loop { break a; }; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x = loop { break a; }; g(x);
+    }
+    None
+}
+
+// if inside
+fn case_103(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if a > b { g(a); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        if a > b { g(a); }
+    }
+    None
+}
+
+// if else inside
+fn case_104(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if a > b { g(a); } else { g(b); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        if a > b { g(a); } else { g(b); }
+    }
+    None
+}
+
+// if inside differs
+fn case_105(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if a > b { g(a); }
+    }
+    else {
+        if a > b { g(b); }
+    }
+    None
+}
+
+// if let inside
+fn case_106(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if let Some(x) = o { g(x); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        if let Some(y) = o { g(y); }
+    }
+    None
+}
+
+// if let inside differs
+fn case_107(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if let Some(x) = o { g(x); }
+    }
+    else {
+        if let Some(y) = o { g(a); }
+    }
+    None
+}
+
+// let chain
+fn case_108(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if a > 1 && let Some(x) = o { g(x); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        if a > 1 && let Some(y) = o { g(y); }
+    }
+    None
+}
+
+// match
+fn case_109(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match a { 0 => g(1), 1 => g(2), _ => g(3) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match a { 0 => g(1), 1 => g(2), _ => g(3) }
+    }
+    None
+}
+
+// match binding
+fn case_110(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match o { Some(x) => g(x), None => g(0) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match o { Some(y) => g(y), None => g(0) }
+    }
+    None
+}
+
+// match binding differs
+fn case_111(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match o { Some(x) => g(x), None => g(0) }
+    }
+    else {
+        match o { Some(y) => g(a), None => g(0) }
+    }
+    None
+}
+
+// match or pattern
+fn case_112(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match a { 0 | 1 => g(1), _ => g(3) }
+    }
+    else {
+        match a { 0 | 1 => g(1), _ => g(3) }
+    }
+    None
+}
+
+// match guard
+fn case_113(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match o { Some(x) if x > 1 => g(x), _ => g(0) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match o { Some(y) if y > 1 => g(y), _ => g(0) }
+    }
+    None
+}
+
+// match ref pattern
+fn case_114(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match o { Some(ref x) => g(*x), None => g(0) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match o { Some(ref y) => g(*y), None => g(0) }
+    }
+    None
+}
+
+// match range pat
+fn case_115(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match a { 0..=5 => g(1), _ => g(3) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match a { 0..=5 => g(1), _ => g(3) }
+    }
+    None
+}
+
+// match struct pat
+fn case_116(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match s { S { x, y } => g(x + y) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match s { S { x: p, y: q } => g(p + q) }
+    }
+    None
+}
+
+// match struct pat rest
+fn case_117(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match s { S { x, .. } => g(x) }
+    }
+    else {
+        match s { S { x, y: _ } => g(x) }
+    }
+    None
+}
+
+// match tuple pat
+fn case_118(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match (a, b) { (0, _) => g(1), (x, y) => g(x + y) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match (a, b) { (0, _) => g(1), (p, q) => g(p + q) }
+    }
+    None
+}
+
+// match slice pat
+fn case_119(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match v.as_slice() { [x, ..] => g(*x), [] => g(0) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match v.as_slice() { [y, ..] => g(*y), [] => g(0) }
+    }
+    None
+}
+
+// match slice rest binding
+fn case_120(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match v.as_slice() { [x, rest @ ..] => g(*x + rest.len() as u8), [] => g(0) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match v.as_slice() { [y, tail @ ..] => g(*y + tail.len() as u8), [] => g(0) }
+    }
+    None
+}
+
+// match wildcard vs binding
+fn case_121(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match o { Some(_) => g(1), None => g(0) }
+    }
+    else {
+        match o { Some(x) => g(1), None => g(0) }
+    }
+    None
+}
+
+// match at binding
+fn case_122(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match a { n @ 0..=5 => g(n), _ => g(0) }
+    } //~^^ clippy::if_same_then_else
+    else {
+        match a { m @ 0..=5 => g(m), _ => g(0) }
+    }
+    None
+}
+
+// match scrutinee differs
+fn case_123(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        match a { _ => g(1) }
+    }
+    else {
+        match b { _ => g(1) }
+    }
+    None
+}
+
+// try
+fn case_124(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if o.is_none() { return None; } g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        if o.is_none() { return None; } g(a);
+    }
+    None
+}
+
+// question
+fn case_125(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = r()?; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x = r()?; g(x);
+    }
+    None
+}
+
+// question differs
+fn case_126(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = r()?; g(x);
+    }
+    else {
+        let x = r()?; g(a);
+    }
+    None
+}
+
+// unsafe nested
+fn case_127(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        unsafe { g5(a); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        unsafe { g5(a); }
+    }
+    None
+}
+
+// unsafe vs plain nested
+fn case_128(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        unsafe { g5(a); }
+    }
+    else {
+        { g5(a); }
+    }
+    None
+}
+
+// labeled block
+fn case_129(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = 'l: { if a > 1 { break 'l 1; } 2 }; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x = 'l: { if a > 1 { break 'l 1; } 2 }; g(x);
+    }
+    None
+}
+
+// const block
+fn case_130(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = const { 1 + 1 }; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x = const { 1 + 1 }; g(x);
+    }
+    None
+}
+
+// nested block
+fn case_131(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        { g(a); }
+    } //~^^ clippy::if_same_then_else
+    else {
+        { g(a); }
+    }
+    None
+}
+
+// nested block comment
+fn case_132(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        { // c
+ g(a); }
+    }
+    else {
+        { g(a); }
+    }
+    None
+}
+
+// nested empty block comment
+fn case_133(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = { /* c */ }; g6(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x = { }; g6(x);
+    }
+    None
+}
+
+// unit vs empty block
+fn case_134(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let x = (); g6(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let x = {}; g6(x);
+    }
+    None
+}
+
+// nested return block
+fn case_135(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if a > 1 { return None; }
+    } //~^^ clippy::if_same_then_else
+    else {
+        if a > 1 { return None }
+    }
+    None
+}
+
+// nested return block 2
+fn case_136(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if a > 1 { return None; }
+    }
+    else {
+        if a > 1 { { return None; } }
+    }
+    None
+}
+
+// assignment
+fn case_137(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let mut x = 0; x = a; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let mut x = 0; x = a; g(x);
+    }
+    None
+}
+
+// compound assignment
+fn case_138(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let mut x = 0; x += a; g(x);
+    }
+    else {
+        let mut x = 0; x -= a; g(x);
+    }
+    None
+}
+
+// use stmt
+fn case_139(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        use std::mem::swap; g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        use std::mem::swap; g(a);
+    }
+    None
+}
+
+// await-less async
+fn case_140(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a);
+    }
+    None
+}
+
+// attribute on stmt
+fn case_141(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        #[allow(unused)] let x = a; g(a);
+    }
+    else {
+        let x = a; g(a);
+    }
+    None
+}
+
+// attribute on stmt same
+fn case_142(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        #[allow(unused)] let x = a; g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        #[allow(unused)] let x = a; g(a);
+    }
+    None
+}
+
+// attribute on expr stmt
+fn case_143(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        #[allow(unused_must_use)] g(a);
+    }
+    else {
+        g(a);
+    }
+    None
+}
+
+// cfg stmt
+fn case_144(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a); #[cfg(any())] g(b);
+    }
+    else {
+        g(a);
+    }
+    None
+}
+
+// cfg stmt both
+fn case_145(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a); #[cfg(any())] g(b);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a); #[cfg(any())] g(b);
+    }
+    None
+}
+
+// path with qself
+fn case_146(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(<u8 as Default>::default());
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(<u8 as Default>::default());
+    }
+    None
+}
+
+// self path
+fn case_147(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a);
+    }
+    None
+}
+
+// neg literal
+fn case_148(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        g3(-1);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g3(- 1);
+    }
+    None
+}
+
+// raw ident
+fn case_149(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let r#type = a; g(r#type);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let r#type = a; g(r#type);
+    }
+    None
+}
+
+// deeply nested
+fn case_150(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        if a > 1 { if b > 1 { g(a); } else { g(b); } }
+    } //~^^ clippy::if_same_then_else
+    else {
+        if a > 1 { if b > 1 { g(a); } else { g(b); } }
+    }
+    None
+}
+
+// ref patterns let
+fn case_151(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let &x = &a; g(x);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let &y = &a; g(y);
+    }
+    None
+}
+
+// tuple let
+fn case_152(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let (x, y) = (a, b); g(x + y);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let (p, q) = (a, b); g(p + q);
+    }
+    None
+}
+
+// struct let
+fn case_153(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let S { x, y } = s; g(x + y);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let S { x, y } = s; g(x + y);
+    }
+    None
+}
+
+// underscore let
+fn case_154(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let _ = a; g(b);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let _ = a; g(b);
+    }
+    None
+}
+
+// underscore name
+fn case_155(c: bool, a: u8, b: u8, o: Option<u8>, v: Vec<u8>, s: S, t: (u8, u8)) -> Option<u8> {
+    if c {
+        let _x = a; g(b);
+    } //~^^ clippy::if_same_then_else
+    else {
+        let _y = a; g(b);
+    }
+    None
+}
+
+
+// Chains: each pair of blocks one after the other is compared, and one of the `else`.
+fn chains(c: bool, d: bool, a: u8, o: Option<u8>) {
+    if c {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else if d {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a);
+    }
+    if c {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else if d {
+        g(a);
+    }
+    else {
+        g(1);
+    }
+    if c {
+        g(1);
+    }
+    else if d {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a);
+    }
+    if c {
+        g(a);
+    }
+    else if d {
+        g(2);
+    }
+    else if c && d {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a);
+    }
+    // A `let` in the condition of either block of a pair.
+    if let Some(_) = o {
+        g(a);
+    }
+    else {
+        g(a);
+    }
+    if c {
+        g(a);
+    }
+    else if let Some(_) = o {
+        g(a);
+    }
+    else {
+        g(a);
+    }
+    if c {
+        g(a);
+    }
+    else if d && let Some(_) = o {
+        g(a);
+    }
+    else {
+        g(2);
+    }
+    if c && let Some(_) = o {
+        g(a);
+    }
+    else if d {
+        g(a);
+    } //~^^ clippy::if_same_then_else
+    else {
+        g(a);
+    }
+    // An `if` in an `else` block is no part of the chain.
+    if c {
+        g(a);
+    }
+    else {
+        if d {
+            g(a);
+        } //~^^ clippy::if_same_then_else
+        else {
+            g(a);
+        }
+    }
+    // As a value, and in a macro's arguments.
+    let v = if c {
+        1
+    } //~^^ clippy::if_same_then_else
+    else {
+        1
+    };
+    println!("{}", if c { 1 } else { 1 }); //~ clippy::if_same_then_else
+    assert!(if c { a > 1 } else { a > 1 }); //~ clippy::if_same_then_else
+}
+
+#[allow(clippy::if_same_then_else)]
+fn allowed(c: bool, a: u8) {
+    if c {
+        g(a);
+    }
+    else {
+        g(a);
+    }
+}
+
+fn levels(c: bool, a: u8) {
+    #[allow(clippy::if_same_then_else)]
+    if c {
+        g(a);
+    }
+    else {
+        g(a);
+    }
+    if c {
+        #[allow(clippy::if_same_then_else)]
+        if c {
+            g(a);
+        }
+        else {
+            g(a);
+        }
+    }
+    else {
+        g(2);
+    }
+}
+
+// Macros of std that write the same at each call.
+fn gap_macros(c: bool) {
+    let _ = if c { env!("CARGO_PKG_NAME") } else { env!("CARGO_PKG_NAME") }; //~ clippy::if_same_then_else
+    let _ = if c { option_env!("CARGO_PKG_NAME") } else { option_env!("CARGO_PKG_NAME") }; //~ clippy::if_same_then_else
+    let _ = if c { cfg!(test) } else { cfg!(test) }; //~ clippy::if_same_then_else
+    let _ = if c { file!() } else { file!() }; //~ clippy::if_same_then_else
+    let _ = if c { module_path!() } else { module_path!() }; //~ clippy::if_same_then_else
+    let _ = if c { include_str!("lib.rs") } else { include_str!("lib.rs") }; //~ clippy::if_same_then_else
+}

@@ -7,6 +7,7 @@ mod reach;
 mod types;
 
 use super::{Place, Sink};
+use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
@@ -14,16 +15,27 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
         SyntaxKind::STRUCT => {
-            bools::structure(node, config, sink);
-            names::check(node, config, sink);
+            metered("excessive_bools", || bools::structure(node, config, sink));
+            metered("struct_field_names", || names::check(node, config, sink));
         }
         SyntaxKind::FN => {
-            bools::function(node, config, sink);
-            literal_bound::check(node, sink);
+            metered("excessive_bools", || bools::function(node, config, sink));
+            metered("unnecessary_literal_bound", || literal_bound::check(node, sink));
         }
         _ => {}
     }
-    types::check(node, config, outside, sink);
+    if matches!(
+        node.kind(),
+        SyntaxKind::REF_TYPE
+            | SyntaxKind::FN
+            | SyntaxKind::RECORD_FIELD
+            | SyntaxKind::TUPLE_FIELD
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::TYPE_ALIAS
+    ) {
+        metered("option_types", || types::check(node, config, outside, sink));
+    }
 }
 
 /// What the lints of this module get wrong, which [`Lint::gap`] says.

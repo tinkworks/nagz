@@ -6,22 +6,24 @@ mod items_after_statements;
 mod manual_assert;
 mod unsafe_comments;
 
+use super::arguments::OwnMacros;
 use super::{Place, Sink};
+use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast;
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
         SyntaxKind::IF_EXPR => {
-            collapsible_else_if::check(node, config, sink);
-            if_not_else::check(node, sink);
-            manual_assert::check(node, outside, sink);
+            metered("collapsible_else_if", || collapsible_else_if::check(node, config, sink));
+            metered("if_not_else", || if_not_else::check(node, sink));
+            metered("manual_assert", || manual_assert::check(node, own, outside, sink));
         }
-        SyntaxKind::STMT_LIST => items_after_statements::check(node, sink),
-        SyntaxKind::BLOCK_EXPR => unsafe_comments::block(node, config, outside, sink),
-        SyntaxKind::IMPL => unsafe_comments::unsafe_impl(node, config, outside, sink),
+        SyntaxKind::STMT_LIST => metered("items_after_statements", || items_after_statements::check(node, sink)),
+        SyntaxKind::BLOCK_EXPR => metered("undocumented_unsafe_blocks", || unsafe_comments::block(node, config, outside, sink)),
+        SyntaxKind::IMPL => metered("undocumented_unsafe_blocks", || unsafe_comments::unsafe_impl(node, config, outside, sink)),
         _ => {}
     }
 }

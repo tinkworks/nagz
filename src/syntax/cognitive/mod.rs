@@ -4,7 +4,9 @@ mod bound;
 mod complexity;
 mod lines;
 
+use super::arguments::OwnMacros;
 use super::{Place, Sink};
+use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextRange};
 use std::cell::Cell;
@@ -15,11 +17,17 @@ thread_local! {
 }
 
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     // What is in a macro's arguments is part of the function around the call, which counts it (and its closures).
     if outside.is_some() {
         return;
     }
+    if matches!(node.kind(), SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR) {
+        metered("size_of_functions", || size(node, config, own, sink));
+    }
+}
+
+fn size(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, sink: &mut Sink<'_>) {
     match node.kind() {
         SyntaxKind::FN => {
             let bound = bound::of(node);
@@ -27,7 +35,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
                 lines::check(node, config, sink);
             }
             if bound.score > config.cognitive_complexity_threshold || crate::syntax::scan::names().cognitive_complexity {
-                complexity::check_fn(node, config, sink);
+                complexity::check_fn(node, config, own, sink);
             } else {
                 // Nested ones are met after it: the first stays while it is the one around.
                 let (file, threshold) = (crate::syntax::scan::file_number(), config.cognitive_complexity_threshold);
@@ -44,7 +52,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
                 return;
             }
             if bound::of(node).score > config.cognitive_complexity_threshold || crate::syntax::scan::names().cognitive_complexity {
-                complexity::check_closure(node, config, sink);
+                complexity::check_closure(node, config, own, sink);
             }
         }
         _ => {}

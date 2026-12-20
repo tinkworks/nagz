@@ -7,6 +7,7 @@
 #![warn(clippy::redundant_field_names, clippy::too_many_arguments, clippy::type_complexity)]
 #![warn(unsafe_code)]
 #![warn(clippy::mistyped_literal_suffixes, clippy::option_env_unwrap, clippy::possible_missing_comma)]
+#![warn(clippy::self_assignment)]
 #![warn(clippy::approx_constant, clippy::modulo_one)]
 
 pub struct P {
@@ -240,6 +241,112 @@ pub fn spaces(a: bool, b: bool) {
     if b {
         //~^^ clippy::suspicious_else_formatting
     }
+}
+
+pub fn nested_ifs(a: bool, b: bool) {
+    if a {
+        if b {
+            tabbed();
+        }
+    } //~^^^^ clippy::collapsible_if
+}
+
+pub fn same_blocks(a: bool) {
+    if a {
+        tabbed();
+    }
+    else {
+        tabbed();
+    } //~^^^^^ clippy::if_same_then_else
+}
+
+pub fn empty_if(a: bool) {
+    if a {} //~ clippy::needless_ifs
+    tabbed();
+}
+
+pub fn assigned_bools(a: bool, mut flag: bool) {
+    if a {
+        flag = true;
+    } else {
+        flag = false;
+    } //~^^^^ clippy::needless_bool_assign
+}
+
+pub fn braces_in_a_condition(a: bool) {
+    if { a } { //~ clippy::blocks_in_conditions
+        tabbed();
+    }
+}
+
+pub fn spinning() {
+    loop {} //~ clippy::empty_loop
+}
+
+pub fn once(x: u8) {
+    for _ in [x] { //~ clippy::single_element_loop
+        tabbed();
+    }
+}
+
+pub fn reserving() -> Vec<u8> {
+    let mut w: Vec<u8> = Vec::new();
+    w.reserve(2);
+    w.push(1);
+    w
+} //~^^^^ clippy::reserve_after_initialization
+
+pub fn taking(mut flag: bool) -> bool {
+    if flag {
+        flag = false;
+        true
+    } else {
+        false
+    } //~^^^^^ clippy::manual_take
+}
+
+pub fn filtered(x: u8, a: bool) -> Option<u8> {
+    Some(x).filter(|_| a) //~ clippy::some_filter
+}
+
+pub struct Wrap(pub u8);
+
+pub fn destructured(w: Wrap) -> u8 {
+    let y = match w { Wrap(n) => n }; //~ clippy::infallible_destructuring_match
+    y
+}
+
+pub fn single_arm(x: u8) -> u8 {
+    let z = match x { y => y + 1 }; //~ clippy::match_single_binding
+    z
+}
+
+pub fn ranges(x: u8) {
+    match x {
+        1 | 2 | 3 => tabbed(), //~ clippy::manual_range_patterns
+        _ => {}
+    }
+}
+
+pub fn borrowed(x: &u8) -> u8 {
+    let &ref r = x; //~ clippy::needless_borrowed_reference
+    *r
+}
+
+pub fn assigned_to_itself(mut x: u8) -> u8 {
+    x = x; //~ clippy::self_assignment
+    x += x + 1; //~ clippy::misrefactored_assign_op
+    x
+}
+
+pub struct Waker;
+
+impl std::task::Wake for Waker { //~ clippy::manual_noop_waker
+    fn wake(self: std::sync::Arc<Self>) {}
+}
+
+pub fn unit() -> () { //~ clippy::unused_unit
+    tabbed();
 }
 
 pub fn idioms(p: *const u8, s: &str, mut out: String) {

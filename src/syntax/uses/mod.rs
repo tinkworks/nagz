@@ -11,6 +11,7 @@ mod unused_async;
 mod unused_self;
 
 use super::{Place, Sink};
+use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
@@ -18,11 +19,13 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
-        SyntaxKind::CALL_EXPR => exit::check(node, outside, sink),
-        SyntaxKind::PATH_EXPR | SyntaxKind::METHOD_CALL_EXPR => disallowed::check(node, config, outside, sink),
+        SyntaxKind::CALL_EXPR => metered("exit", || exit::check(node, outside, sink)),
+        SyntaxKind::PATH_EXPR | SyntaxKind::METHOD_CALL_EXPR => {
+            metered("disallowed_methods", || disallowed::check(node, config, outside, sink));
+        }
         SyntaxKind::FN if outside.is_none() => {
-            unused_async::check(node, sink);
-            unused_self::check(node, config, sink);
+            metered("unused_async", || unused_async::check(node, sink));
+            metered("unused_self", || unused_self::check(node, config, sink));
         }
         _ => {}
     }

@@ -1,0 +1,27 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). This one is compiled as edition
+// 2021, where an `if let` can't be joined to an `if` by `&&`.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::collapsible_if)]
+
+fn z() {}
+
+fn editions(x: bool, y: bool, o: Option<u8>, p: Option<u8>) {
+    if x {
+        if y { z(); }
+    } //~^^ clippy::collapsible_if
+    if x && y {
+        if x || y { z(); }
+    } //~^^ clippy::collapsible_if
+    if let Some(q) = o {
+        if y { z(); }
+    }
+    if x {
+        if let Some(q) = o { z(); }
+    }
+    if let Some(q) = o {
+        if let Some(r) = p { z(); }
+    }
+    if x {
+        if o.is_some() && p.is_some() { z(); }
+    } //~^^ clippy::collapsible_if
+}

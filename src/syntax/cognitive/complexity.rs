@@ -9,25 +9,15 @@
 
 use super::Sink;
 use crate::source::own_attrs;
-use crate::syntax::arguments::{self, OwnMacros, StdNames};
+use crate::syntax::arguments::{self, OwnMacros};
 use crate::work::{counted, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextSize, WalkEvent};
-use std::cell::{OnceCell, RefCell};
-use std::rc::Rc;
-
-/// The names that the package's other files give to macros of std's: this has the one file.
-static NO_NAMES: StdNames =
-    StdNames { open: std::collections::BTreeSet::new(), by_attribute: std::collections::BTreeSet::new(), exported: false };
+use std::cell::RefCell;
 
 /// How deep a macro's arguments are in those of another macro, at most.
 const DEEPEST: usize = 8;
-
-thread_local! {
-    /// The macros that the last file looked at has, which each of its functions needs.
-    static OWN: RefCell<Option<(SyntaxNode, Rc<OwnMacros<'static>>)>> = const { RefCell::new(None) };
-}
 
 /// What the `use`s of a file say of the names of macros: two answers, found once for each file.
 #[derive(Clone, Copy)]
@@ -64,36 +54,21 @@ fn imports(node: &SyntaxNode) -> Imports {
     })
 }
 
-fn own_macros(node: &SyntaxNode) -> Rc<OwnMacros<'static>> {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    OWN.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        match cell.as_ref() {
-            Some((file, own)) if *file == root => Rc::clone(own),
-            _ => {
-                let own = Rc::new(OwnMacros::new(&root, &NO_NAMES));
-                *cell = Some((root, Rc::clone(&own)));
-                own
-            }
-        }
-    })
-}
-
 /// Run the lint on a function `node`.
-pub(super) fn check_fn(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+pub(super) fn check_fn(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, sink: &mut Sink<'_>) {
     let Some(f) = ast::Fn::cast(node.clone()) else { return };
     let (Some(body), Some(name)) = (f.body(), f.name()) else { return };
     let kind = body_type(f.ret_type(), &body, false);
-    let mut run = Run::new(node);
+    let mut run = Run::new(own);
     run.score(body.syntax(), kind, name.syntax().text_range().start(), node);
     run.finish(config, sink);
 }
 
 /// Run the lint on a closure `node`.
-pub(super) fn check_closure(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+pub(super) fn check_closure(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, sink: &mut Sink<'_>) {
     let Some(closure) = ast::ClosureExpr::cast(node.clone()) else { return };
     let Some(start) = closure.param_list().map(|p| p.syntax().text_range().start()) else { return };
-    let mut run = Run::new(node);
+    let mut run = Run::new(own);
     run.closure(&closure, start, node);
     run.finish(config, sink);
 }
@@ -168,9 +143,8 @@ struct Found {
     scores: Vec<(u64, u64)>,
 }
 
-struct Run {
-    own: OnceCell<Rc<OwnMacros<'static>>>,
-    from: SyntaxNode,
+struct Run<'a> {
+    own: &'a OwnMacros<'a>,
     found: Vec<Found>,
     /// Where each level of macro arguments is, to put a place in them in the file: where the arguments start in the
     /// text around, and how many characters this puts before them.
@@ -181,13 +155,13 @@ struct Run {
     cfg: bool,
 }
 
-impl Run {
-    fn new(from: &SyntaxNode) -> Run {
-        Run { own: OnceCell::new(), from: from.clone(), found: Vec::new(), maps: Vec::new(), call: None, cfg: true }
+impl<'a> Run<'a> {
+    fn new(own: &'a OwnMacros<'a>) -> Run<'a> {
+        Run { own, found: Vec::new(), maps: Vec::new(), call: None, cfg: true }
     }
 
-    fn own(&self) -> &OwnMacros<'static> {
-        self.own.get_or_init(|| own_macros(&self.from))
+    fn own(&self) -> &OwnMacros<'a> {
+        self.own
     }
 
     /// Count the body `root`, in each way it could be, and keep what is found.

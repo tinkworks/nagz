@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run real clippy on the fixtures in fixtures/*.rs.txt (not levels.rs.txt, and not those below fixtures/) and compare where
 # it fires with the marks in the files (the lines the unit test expects of nagz). Each fixture is a module of one crate,
-# with fixtures/clippy.toml beside it. Needs cargo, clippy and python3.
+# Needs cargo, clippy and python3.
 #   scripts/fidelity.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,6 +13,8 @@ printf '[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[works
 for f in "$here"/fixtures/*.rs.txt; do
     name=$(basename "$f" .rs.txt)
     [ "$name" = levels ] && continue
+    # One with options of its own (`<name>.clippy.toml`) needs a crate of its own: scoreboard.py fixtures runs it.
+    [ -f "$here/fixtures/$name.clippy.toml" ] && continue
     cp "$f" "$work/src/$name.rs"
     # `single_component_path_imports` is looked for in a module that isn't `pub`.
     if [ "$name" = violations ]; then
@@ -21,7 +23,6 @@ for f in "$here"/fixtures/*.rs.txt; do
         printf 'pub mod %s;\n' "$name" >> "$work/src/lib.rs"
     fi
 done
-[ -f "$here/fixtures/clippy.toml" ] && cp "$here/fixtures/clippy.toml" "$work/clippy.toml"
 # The pinned toolchain's clippy, as the scoreboard uses: lints change between releases.
 cp "$here/rust-toolchain.toml" "$work/"
 (cd "$work" && cargo clippy --message-format=json --quiet > "$work/out.json" 2> "$work/err.txt") || { cat "$work/err.txt" >&2; exit 1; }

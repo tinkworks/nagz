@@ -1,0 +1,211 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). Each lint here is allowed in one
+// place or another, where the lint looks for its level: on the statement, the expression, a block or an item around it.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(
+    clippy::collapsible_if,
+    clippy::empty_loop,
+    clippy::if_same_then_else,
+    clippy::match_single_binding,
+    clippy::needless_borrowed_reference,
+    clippy::needless_ifs,
+    clippy::needless_bool_assign,
+    clippy::self_assignment,
+    clippy::single_element_loop,
+    clippy::unused_unit
+)]
+
+fn g() {}
+
+fn needless_ifs(a: bool) {
+    if a {} //~ clippy::needless_ifs
+    #[allow(clippy::needless_ifs)]
+    if a {}
+    #[expect(clippy::needless_ifs)]
+    if a {}
+    #[allow(clippy::needless_ifs)]
+    {
+        if a {}
+    }
+    {
+        #![allow(clippy::needless_ifs)]
+        if a {}
+    }
+    let c = || {
+        #[allow(clippy::needless_ifs)]
+        if a {}
+        1
+    };
+    #[warn(clippy::needless_ifs)]
+    #[allow(clippy::all)]
+    if a {}
+}
+
+fn collapsible_if(a: bool, b: bool) {
+    if a {
+        if b {
+            g();
+        }
+    } //~^^^^ clippy::collapsible_if
+    #[allow(clippy::collapsible_if)]
+    if a {
+        if b {
+            g();
+        }
+    }
+    if a {
+        #[allow(clippy::collapsible_if)]
+        if b {
+            g();
+        }
+    }
+    if a {
+        #[expect(clippy::collapsible_if)]
+        if b {
+            g();
+        }
+    }
+    if a {
+        #[expect(clippy::style)]
+        if b {
+            g();
+        }
+    }
+    if a {
+        #[expect(clippy::all)]
+        if b {
+            g();
+        }
+    }
+    if a {
+        #[expect(clippy::needless_return)]
+        if b {
+            g();
+        }
+    }
+    if a {
+        #[warn(clippy::collapsible_if)]
+        if b {
+            g();
+        }
+    }
+}
+
+fn if_same_then_else(a: bool, b: bool) {
+    if a {
+        g();
+    }
+    else {
+        g();
+    } //~^^^^^ clippy::if_same_then_else
+    #[allow(clippy::if_same_then_else)]
+    if a {
+        g();
+    }
+    else {
+        g();
+    }
+    if a {
+        g();
+    }
+    else if b {
+        #[allow(clippy::if_same_then_else)]
+        g();
+    }
+    else {
+        g();
+    }
+    #[allow(clippy::if_same_then_else)]
+    {
+        if a {
+            g();
+        }
+        else {
+            g();
+        }
+    }
+}
+
+fn match_single_binding(x: u8) {
+    match x { y => g() } //~ clippy::match_single_binding
+    #[allow(clippy::match_single_binding)]
+    match x { y => g() }
+    #[allow(clippy::match_single_binding)]
+    let a = match x { y => y };
+    let b = match x { y => y }; //~ clippy::match_single_binding
+    let c;
+    #[allow(clippy::match_single_binding)]
+    {
+        c = match x { y => y };
+    }
+}
+
+fn borrowed(x: &u8) {
+    let &ref a = x; //~ clippy::needless_borrowed_reference
+    #[allow(clippy::needless_borrowed_reference)]
+    let &ref b = x;
+    #[allow(clippy::needless_borrowed_reference)]
+    match x {
+        &ref y => {}
+    }
+    match x {
+        #[allow(clippy::needless_borrowed_reference)]
+        &ref y => {}
+    }
+}
+
+fn self_assignment(mut a: u8) {
+    #[allow(clippy::self_assignment)]
+    {
+        a = a;
+    }
+    #[allow(clippy::self_assignment)]
+    let _x = { a = a; 1 };
+    #[allow(clippy::self_assignment)]
+    let _y = || {
+        a = a;
+    };
+    a = a; //~ clippy::self_assignment
+}
+
+fn loops(a: u8) {
+    #[allow(clippy::single_element_loop)]
+    for x in [a] {
+        g();
+    }
+    for x in [a] {
+        #[allow(clippy::single_element_loop)]
+        g();
+    } //~^^^ clippy::single_element_loop
+    #[allow(clippy::empty_loop)]
+    loop {}
+    #[allow(clippy::empty_loop)]
+    let _l = || loop {};
+}
+
+fn units() -> () { //~ clippy::unused_unit
+    ()
+} //~^ clippy::unused_unit
+
+#[allow(clippy::unused_unit)]
+fn allowed() -> () {
+    ()
+}
+
+fn returns() {
+    #[allow(clippy::unused_unit)]
+    return ();
+}
+
+fn bools(a: bool, mut x: bool) {
+    #[allow(clippy::needless_bool_assign)]
+    if a {
+        x = true;
+    } else {
+        x = false;
+    }
+    if a {
+        x = true;
+    } else {
+        x = false;
+    } //~^^^^ clippy::needless_bool_assign
+}

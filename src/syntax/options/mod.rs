@@ -11,6 +11,7 @@ mod ty;
 mod uses;
 
 use super::{Place, Sink};
+use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::AstNode;
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, ast};
@@ -23,9 +24,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     // The name of the method decides which of them has to look at the call: most calls are of none.
     let Some(name) = node.children().find_map(ast::NameRef::cast) else { return };
     match name.text() {
-        "unwrap_or" | "unwrap_or_else" => map_unwrap_or::check(node, config, outside, sink),
-        "open" => open_options::check(node, outside, sink),
-        "set_readonly" => permissions::check(node, outside, sink),
+        "unwrap_or" | "unwrap_or_else" => metered("options", || map_unwrap_or::check(node, config, outside, sink)),
+        "open" => metered("options", || open_options::check(node, outside, sink)),
+        "set_readonly" => metered("options", || permissions::check(node, outside, sink)),
         _ => {}
     }
 }

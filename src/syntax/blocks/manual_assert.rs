@@ -2,14 +2,13 @@
 
 use super::{Place, Sink, peel_parens, statements};
 use crate::Lint;
-use crate::syntax::arguments::{self, OwnMacros, StdNames};
+use crate::syntax::arguments::{self, OwnMacros};
 use crate::tokens::expr_start;
 use ra_ap_syntax::ast::{self, AstNode, BinaryOp, ElseBranch};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
-use std::cell::RefCell;
 
 /// Run the lint on `node`, an `if`. Not in the arguments of a macro: whether `panic!` is std's there isn't known.
-pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() {
         return;
     }
@@ -38,35 +37,15 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
     {
         return;
     }
-    let Some(root) = crate::work::counted(node.ancestors()).last() else { return };
     let Some(path) = call.path() else { return };
     let std = match path.qualifier() {
         Some(q) => matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"),
-        None => !file_names_panic(&root),
+        None => !own.has("panic"),
     };
     if !std {
         return;
     }
     sink(Lint::ManualAssert, node, expr_start(node), "only a `panic!` in `if`-then statement".into());
-}
-
-thread_local! {
-    /// The last file asked about, and whether it gives the name `panic` to a macro of its own. One scan of a file, not one for
-    /// each `if` in it.
-    static LAST: RefCell<Option<(SyntaxNode, bool)>> = const { RefCell::new(None) };
-}
-
-/// Does the file at `root` define or import a macro named `panic`?
-fn file_names_panic(root: &SyntaxNode) -> bool {
-    LAST.with_borrow_mut(|last| match last {
-        Some((cached, answer)) if cached == root => *answer,
-        _ => {
-            let macros = StdNames::default();
-            let answer = OwnMacros::new(root, &macros).has("panic");
-            *last = Some((root.clone(), answer));
-            answer
-        }
-    })
 }
 
 /// Is there a `let` in the condition, as one of the operands of its operators?

@@ -15,11 +15,11 @@ fn all_warn() -> Config {
     c
 }
 
-/// `all_warn` with the options of `fixtures/clippy.toml`, which the scoreboard gives clippy as well.
-fn fixture_config() -> Config {
+/// `all_warn` with the options of the fixture's own `<name>.clippy.toml`, which the scoreboard gives clippy as well.
+fn fixture_config(name: &str) -> Config {
     let mut c = all_warn();
-    c.apply_clippy_toml(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/clippy.toml")).unwrap_or_default())
-        .expect("fixtures/clippy.toml is valid");
+    let toml = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name.replace(".rs.txt", ".clippy.toml"));
+    c.apply_clippy_toml(&std::fs::read_to_string(toml).unwrap_or_default()).expect("the fixture's clippy.toml is valid");
     c
 }
 
@@ -59,7 +59,8 @@ fn fixtures() -> Vec<(String, String)> {
 #[test]
 fn findings_are_the_marks() {
     for (name, text) in fixtures() {
-        let found: BTreeSet<_> = lint_source(&text, &fixture_config()).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
+        let found: BTreeSet<_> =
+            lint_source(&text, &fixture_config(&name)).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
         assert_eq!(found, marks_of(&text), "{name}");
     }
 }
@@ -67,8 +68,10 @@ fn findings_are_the_marks() {
 #[test]
 fn every_lint_is_in_the_fixture() {
     let named: BTreeSet<_> = fixtures().iter().flat_map(|(_, text)| marks_of(text)).map(|(_, l)| l).collect();
-    // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt.
-    let one_file = Lint::ALL.iter().filter(|l| **l != Lint::DuplicateMod);
+    // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
+    // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
+    let own_crate = [Lint::DuplicateMod, Lint::BlockScrutinee, Lint::ExcessiveNesting];
+    let one_file = Lint::ALL.iter().filter(|l| !own_crate.contains(l));
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
 }
