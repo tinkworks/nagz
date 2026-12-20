@@ -590,6 +590,95 @@ fn a_directory_that_cannot_be_listed_is_an_error_only_where_a_crate_may_have_fil
     }
 }
 
+/// Runs nagz in `dir` with these arguments and no others.
+fn nagz_in(dir: &Dir, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nagz")).args(args).current_dir(&dir.0).output().expect("nagz runs")
+}
+
+#[test]
+fn the_directory_goes_anywhere_and_is_the_current_one_when_left_out() {
+    let d = repo();
+    for args in [&[][..], &["."], &["--threads", "2"], &["--threads", "2", "."], &[".", "--threads", "2"], &["--cache", "target/c"]] {
+        let out = nagz_in(&d, args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("--> src/old.rs:2:5"), "{args:?}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+    }
+    for args in [&["-D", "warnings"][..], &["-D", "warnings", "."], &["--deny=warnings", "."]] {
+        assert_eq!(nagz_in(&d, args).status.code(), Some(1), "{args:?}");
+    }
+    // An option is never the directory: without its own directory `--base` reads this one's git.
+    let out = nagz_in(&d, &["--base", "main"]);
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(0), 0));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("base="));
+}
+
+/// None of these says what to check, and a run that checks nothing isn't a pass.
+#[test]
+fn a_wrong_argument_is_not_a_pass() {
+    let d = repo();
+    let wrong = [
+        &["no-such-directory"][..],
+        &["src/lib.rs"],
+        &[""],
+        &[".", "src"],
+        &["--no-such-option"],
+        &["-h"],
+        &[".", "--threads"],
+        &[".", "--threads", "many"],
+        &[".", "--cache"],
+        &[".", "--cache", "--threads", "2"],
+        &[".", "--base"],
+        &[".", "--base", "--cache", "c"],
+        &[".", "--force-warn"],
+        &[".", "--force-warn", "clippy::no_such_lint"],
+        &[".", "-D"],
+        &["-D", "."],
+        &["-D", "--base", "main"],
+        &["-D", "clippy::todo"],
+        &["--deny=clippy::todo"],
+        &["--document-private-items"],
+        &["--package", "a"],
+        &["no-such-directory", "--doc-links"],
+        &["--doc-links", "no-such-directory"],
+        &["--doc-links", "--package"],
+        &["--doc-links", "--package", "--document-private-items"],
+        &["--doc-links", "-D"],
+        &["--doc-links", "-D", "rustdoc::broken_intra_doc_links"],
+        &["--doc-links", "--base", "main"],
+        &["--doc-links", "-D", "warnings", "--base", "main"],
+        &["--doc-links", "--cache", "c"],
+        &["--doc-links", "--force-warn", "clippy::todo"],
+    ];
+    for args in wrong {
+        let out = nagz_in(&d, args);
+        assert_eq!((out.status.code(), out.stdout.len()), (Some(2), 0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+}
+
+/// Without the `types` feature there is no answer to give, and that isn't a pass.
+#[cfg(not(feature = "types"))]
+#[test]
+fn doc_links_need_the_feature() {
+    let dir = Dir::new();
+    dir.write("src/lib.rs", "//! [`Gone`]\n");
+    for args in [&["--doc-links"][..], &["--doc-links", "-D", "warnings"], &["--doc-links", "--package", "a"]] {
+        let out = dir.nagz(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--features types"), "{args:?}");
+    }
+}
+
+#[test]
+fn doc_link_options_need_doc_links() {
+    let dir = Dir::new();
+    let other_checks = ["--doc-links", "--force-warn", "clippy::todo"];
+    for args in [&["--document-private-items"][..], &["--package", "x"], &["--package"], &other_checks] {
+        assert_eq!(dir.nagz(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
 /// The lines (as `line:column`) that a run prints, in order.
 fn places(out: &Output) -> Vec<String> {
     let text = String::from_utf8_lossy(&out.stdout);

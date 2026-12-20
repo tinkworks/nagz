@@ -12,6 +12,8 @@ mod change;
 mod complexity;
 mod config;
 mod crate_lints;
+#[cfg(feature = "types")]
+pub mod doclinks;
 mod duplicate_mod;
 mod files;
 pub mod git;
