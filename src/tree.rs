@@ -40,8 +40,9 @@ pub struct Report {
     /// of it or to nothing.
     pub outside: Vec<String>,
     /// Each `Cargo.toml` and `clippy.toml` that cargo or clippy refuses, and why. The files under it were checked at the
-    /// levels that could be read: the defaults for a file that doesn't parse. Each file with a `mod` that a build may have
-    /// and that has no file in the tree is here too: rustc refuses its crate.
+    /// levels that could be read: the defaults for a file that doesn't parse. Each file with a `mod` that a build of every
+    /// target may have and that has no file in the tree is here too: rustc refuses its crate. One that only some targets
+    /// lack is in [`Report::warnings`].
     pub refused: Vec<(String, String)>,
     /// The others with something that cargo or clippy warns about, and what.
     pub warnings: Vec<(String, String)>,
@@ -508,7 +509,7 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
     let outside = tree.outside().iter().chain(&packages.outside).chain(&source.outside).collect::<BTreeSet<_>>();
     let outside = outside.into_iter().map(|p| shown(p)).collect();
     let refused = packages.refused.iter().chain(tree.missing()).map(|(p, why)| (shown(p), why.clone())).collect();
-    let warnings = packages.warnings.iter().map(|(p, why)| (shown(p), why.clone())).collect();
+    let warnings = packages.warnings.iter().chain(tree.lacking()).map(|(p, why)| (shown(p), why.clone())).collect();
     let mut report = Report { cut: cut.into_iter().collect(), unlisted, skipped, outside, refused, warnings, ..Report::default() };
     keep_summaries(&read, cache);
     // Without any crate, every file is linted by itself.

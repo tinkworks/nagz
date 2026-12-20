@@ -216,11 +216,9 @@ fn a_member_or_a_target_directory_that_leads_out_of_the_tree_is_an_error() {
     for (members, to, at) in [
         ("crates/*", "../../out/pkg", "crates/o"),
         ("crates/o", "../../out/pkg", "crates/o"),
-        ("crates/o", "../gone", "crates/o"),
         ("", "../out/t", "tests"),
         ("", "../out/t", "examples"),
         ("", "../../out/t", "src/bin"),
-        ("", "../out/gone", "tests"),
     ] {
         let _ = std::fs::remove_dir_all(outer.0.join("in"));
         let d = Dir(outer.0.join("in"));
@@ -236,6 +234,55 @@ fn a_member_or_a_target_directory_that_leads_out_of_the_tree_is_an_error() {
             assert_eq!(out.status.code(), Some(4), "{members} {at} -> {to} {args:?}: {stderr}");
             assert!(stderr.contains(&format!("{at} wasn't checked")), "{members} {at} -> {to} {args:?}: {stderr}");
         }
+    }
+}
+
+/// Cargo 1.100.1 takes a link to nothing, or to a file, for no member and no directory of targets, and clippy gives 0
+/// (2026-12-20): so does nagz, with and without `--base`.
+#[cfg(unix)]
+#[test]
+fn a_link_to_nothing_or_to_a_file_is_no_directory_of_cargo_s() {
+    let outer = Dir::new();
+    outer.write("out/x.rs", "");
+    for (members, to, at) in [
+        ("crates/*", "../gone", "crates/o"),
+        ("crates/*", "../../out/x.rs", "crates/o"),
+        ("crates/o", "../gone", "crates/o"),
+        ("", "../out/gone", "tests"),
+        ("", "gone", "examples"),
+    ] {
+        let _ = std::fs::remove_dir_all(outer.0.join("in"));
+        let d = Dir(outer.0.join("in"));
+        let workspace = if members.is_empty() { String::new() } else { format!("[workspace]\nmembers = [\"{members}\"]\n") };
+        d.write("Cargo.toml", &format!("{PACKAGE}{workspace}"));
+        d.write("src/lib.rs", "");
+        link(&d, to, at);
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+        for args in [&[][..], &["--base", "main"]] {
+            let out = d.nagz(args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{members} {at} -> {to} {args:?}: {stderr}");
+            assert!(!stderr.contains("error"), "{members} {at} -> {to} {args:?}: {stderr}");
+        }
+    }
+}
+
+/// As rustc 1.100.1 finds them (2026-12-20): a `cfg_attr(.., path = ..)` on an inline module names the directory of its
+/// modules in the builds where it holds, and the one of its name in the others.
+#[test]
+fn an_inline_module_s_cfg_attr_path_names_where_its_modules_are_too() {
+    for (lib, want) in [
+        (
+            "#[cfg_attr(unix, path = \"vendor\")]\nmod m {\n    mod n;\n}\n",
+            vec!["error unwrap_used src/m/n.rs:1", "error unwrap_used src/vendor/n.rs:1"],
+        ),
+        ("#[cfg_attr(all(), path = \"vendor\")]\nmod m {\n    mod n;\n}\n", vec!["error unwrap_used src/vendor/n.rs:1"]),
+    ] {
+        let files = [("Cargo.toml", DENY_UNWRAP), ("src/lib.rs", lib), ("src/vendor/n.rs", UNWRAP), ("src/m/n.rs", UNWRAP)];
+        let files = if want.len() == 1 { &files[..3] } else { &files[..] };
+        let want: Vec<String> = want.into_iter().map(String::from).collect();
+        assert_eq!(run(files, &[]), (want, Some(1), vec![]), "{lib}");
     }
 }
 
@@ -301,48 +348,57 @@ fn a_pattern_in_members_that_matches_a_directory_with_no_manifest_is_an_error() 
     }
 }
 
-/// Rustc 1.100.1 fails on each of the first with `cargo clippy --all-targets` on Linux and macOS, and on the
-/// `cfg(windows)` one on Windows; on none of the last (2026-12-20). A `mod` that a build may have and that has no file
-/// leaves nothing to check.
+/// Rustc 1.100.1 with `cargo clippy --all-targets` (`--all-features` for the feature) fails on each that is an error,
+/// on macOS and Linux; on Windows on the `cfg(windows)` one, and on targets that are neither on those under `unix` and
+/// `windows`; on no target on the others (2026-12-20). A `mod` that every target may have and that has no file leaves
+/// nothing to check. One that only some targets lack is a warning: such a crate may refuse those with `compile_error!`.
 #[test]
-fn a_module_with_no_file_is_an_error() {
-    for (path, text, more) in [
-        ("src/lib.rs", "mod m;\n", ""),
-        ("src/lib.rs", "#[path = \"nope.rs\"]\nmod m;\n", ""),
-        ("src/lib.rs", "#[cfg_attr(unix, path = \"u.rs\")]\nmod m;\n", "src/m.rs"),
-        ("src/lib.rs", "#[cfg(test)]\nmod tests;\n", ""),
-        ("src/lib.rs", "#[cfg(windows)]\nmod w;\n", ""),
-        ("src/lib.rs", "mod m {\n    mod n;\n}\n", ""),
-        ("src/lib.rs", "mod m;\n", "src/m.rs"),
-        ("build.rs", "mod gen;\nfn main() {}\n", ""),
-        ("src/lib.rs", "#[cfg(any())]\nmod off;\n", ""),
-        ("src/lib.rs", "#[cfg(all(test, not(test)))]\nmod off;\n", ""),
-        ("src/lib.rs", "#[cfg_attr(any(), path = \"u.rs\")]\nmod m;\n", "src/m.rs"),
-        ("src/lib.rs", "#[cfg(any())]\nmod m {\n    mod n;\n}\n", ""),
+fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
+    const ERROR: u8 = 4;
+    const WARNING: u8 = 1;
+    let feature = format!("{PACKAGE}[features]\nx = []\n");
+    for (path, text, more, want) in [
+        ("src/lib.rs", "mod m;\n", "", ERROR),
+        ("src/lib.rs", "#[path = \"nope.rs\"]\nmod m;\n", "", ERROR),
+        ("src/lib.rs", "#[cfg(test)]\nmod tests;\n", "", ERROR),
+        ("src/lib.rs", "#[cfg(feature = \"x\")]\nmod m;\n", "", ERROR),
+        ("src/lib.rs", "mod m {\n    mod n;\n}\n", "", ERROR),
+        ("build.rs", "mod gen;\nfn main() {}\n", "", ERROR),
+        ("src/lib.rs", "#[cfg_attr(feature = \"x\", path = \"u.rs\")]\nmod m;\n", "src/m.rs", ERROR),
+        ("src/lib.rs", "#[cfg_attr(unix, path = \"u.rs\")]\nmod m;\n", "src/m.rs", WARNING),
+        ("src/lib.rs", "#[cfg(windows)]\nmod w;\n", "", WARNING),
+        ("src/lib.rs", "#[cfg_attr(unix, path = \"u.rs\")]\n#[cfg_attr(windows, path = \"w.rs\")]\nmod m;\n", "src/u.rs", WARNING),
+        ("src/lib.rs", "#[cfg_attr(unix, path = \"u.rs\")]\n#[cfg_attr(windows, path = \"u.rs\")]\nmod m;\n", "src/u.rs", WARNING),
+        ("src/lib.rs", "#[cfg(unix)]\n#[cfg_attr(unix, path = \"u.rs\")]\nmod m;\n", "src/u.rs", 0),
+        ("src/lib.rs", "#[cfg_attr(all(), path = \"u.rs\")]\nmod m;\n", "src/u.rs", 0),
+        ("src/lib.rs", "#[cfg_attr(not(unix), path = \"u.rs\")]\nmod m;\n", "src/m.rs", WARNING),
+        ("src/lib.rs", "mod m;\n", "src/m.rs", 0),
+        ("src/lib.rs", "#[cfg(any())]\nmod off;\n", "", 0),
+        ("src/lib.rs", "#[cfg(all(test, not(test)))]\nmod off;\n", "", 0),
+        ("src/lib.rs", "#[cfg_attr(any(), path = \"u.rs\")]\nmod m;\n", "src/m.rs", 0),
+        ("src/lib.rs", "#[cfg(any())]\nmod m {\n    mod n;\n}\n", "", 0),
     ] {
-        let fails = !text.contains("any()") && !text.contains("not(test)");
-        let fails = fails && !(more == "src/m.rs" && text == "mod m;\n");
-        let src = if path == "build.rs" { vec![("src/lib.rs", "")] } else { vec![] };
-        let mut files = vec![("Cargo.toml", PACKAGE), (path, text)];
-        files.extend(src);
+        let d = Dir::new();
+        d.write("Cargo.toml", &feature);
+        d.write("src/lib.rs", "");
+        d.write(path, text);
         if !more.is_empty() {
-            files.push((more, ""));
+            d.write(more, "");
         }
-        let (_, code, errors) = run(&files, &[]);
-        assert_eq!(code, Some(if fails { 4 } else { 0 }), "{text} {errors:?}");
-        if fails {
-            assert!(
-                errors.len() == 1 && errors[0].starts_with(&format!("{path} wasn't checked: rustc finds no file")),
-                "{text} {errors:?}"
-            );
-        }
+        let out = d.nagz(&[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let error = format!("error: {path} wasn't checked: rustc refuses its crate: there is no file for `mod");
+        let warning = format!("warning: {path}: on some targets rustc refuses its crate: there is no file for `mod");
+        let said = [stderr.contains(&error), stderr.contains(&warning)];
+        let code = if want == ERROR { 4 } else { 0 };
+        assert_eq!((out.status.code(), said), (Some(code), [want == ERROR, want == WARNING]), "{text} {stderr}");
     }
     // A change that adds one.
     let d = repo();
     d.write("src/lib.rs", "mod old;\nmod new;\nmod gone;\n");
     let out = d.nagz(&["--base", "main"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.code() == Some(4) && stderr.contains("src/lib.rs wasn't checked: rustc finds no file for `mod gone`"), "{stderr}");
+    assert!(out.status.code() == Some(4) && stderr.contains("there is no file for `mod gone`"), "{stderr}");
 }
 
 /// Cargo 1.100.1 fails for each that isn't there, and clippy lints each that is outside (2026-12-20).

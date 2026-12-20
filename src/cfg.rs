@@ -194,9 +194,57 @@ pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
         })
 }
 
+/// Whether a name says what a target, or a profile, is: those differ between builds that no flag of cargo's picks.
+fn of_a_target(atom: &str) -> bool {
+    let key = atom.split_once('=').map_or(atom, |(key, _)| key);
+    family(atom).is_some()
+        || key.starts_with("target_")
+        || matches!(key, "unix" | "windows" | "debug_assertions" | "panic" | "overflow_checks")
+}
+
+/// Whether every target, with some features and with `cfg(test)` or without, has a build with every predicate in
+/// `texts`. `None` when there are too many names to try.
+pub(crate) fn on_every_target<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<bool> {
+    let all = Cfg::All(texts.into_iter().map(parse).collect());
+    let mut names = BTreeSet::new();
+    atoms(&all, &mut names);
+    if names.len() > MAX_ATOMS {
+        return None;
+    }
+    let (targets, others): (Vec<&str>, Vec<&str>) = names.into_iter().partition(|n| of_a_target(n));
+    let every = (0u32..1 << targets.len()).all(|case| {
+        let target = |i: usize| case >> i & 1 == 1;
+        !possible(&targets, target)
+            || (0u32..1 << others.len()).any(|more| {
+                let value = |atom: &str| {
+                    let at = |list: &[&str]| list.iter().position(|n| *n == atom);
+                    settled(atom).or_else(|| at(&targets).map(target)).or_else(|| at(&others).map(|i| more >> i & 1 == 1))
+                };
+                eval(&all, &value) == Some(true)
+            })
+    });
+    Some(every)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_on_every_target_needs_no_name_of_a_target() {
+        for (texts, want) in [
+            (&[][..], Some(true)),
+            (&["feature=\"x\""][..], Some(true)),
+            (&["test", "not(feature=\"x\")"][..], Some(true)),
+            (&["not(unix)", "not(windows)"][..], Some(false)),
+            (&["windows"][..], Some(false)),
+            (&["any(unix,not(unix))"][..], Some(true)),
+            (&["any(windows,feature=\"x\")"][..], Some(true)),
+            (&["all(unix,feature=\"x\")"][..], Some(false)),
+        ] {
+            assert_eq!(on_every_target(texts.iter().copied()), want, "{texts:?}");
+        }
+    }
 
     #[test]
     fn a_clippy_run_settles_what_other_tools_set() {

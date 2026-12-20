@@ -268,10 +268,13 @@ impl Files for Worktree {
         self.store.real(path)
     }
     fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
-        self.store.dirs_in(dir)
+        // The disk says what a link out of the tree leads to: cargo takes only a directory.
+        self.store.dirs_in(dir).into_iter().filter(|d| self.dir.join(d).is_dir()).collect()
     }
     fn below(&self, dir: &Path) -> Listing {
-        self.store.below(dir)
+        let listing = self.store.below(dir);
+        // A link to nothing is no directory, for cargo too.
+        if listing.outside.is_empty() || self.dir.join(dir).is_dir() { listing } else { Listing::default() }
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         let (real, ()) = self.store.get(path)?;

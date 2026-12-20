@@ -191,7 +191,8 @@ impl Files for Dir {
         if self.inside(dir).is_some() {
             walk(dir, &mut listing);
             listing.paths.sort();
-        } else if dir.ancestors().take_while(|d| *d != self.root).any(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_symlink())) {
+        } else if std::fs::canonicalize(dir).is_ok() {
+            // A link out of the tree. One to nothing is no directory, for cargo too.
             listing.outside.push(dir.to_path_buf());
         }
         listing

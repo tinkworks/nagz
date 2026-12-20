@@ -38,8 +38,10 @@ not as clippy would have: stderr names it and says why. That is one of:
   `examples/`, `src/bin/` and the like) that is a link out of the root or to nothing: run nagz on the directory that holds
   both;
 - a `mod` with no file, by its name, a `#[path]` or a `cfg_attr(.., path = ..)`, in a crate or a build script, which rustc
-  refuses (E0583). One under a `cfg` that is off in every build, such as `cfg(any())`, is none; one under a feature or a
-  target is, as with `cfg(windows)`, which fails only there;
+  refuses (E0583), in a build of every target: with no `cfg`, under `cfg(test)` or under a feature, which
+  `--all-features` turns on. One that only some targets lack, such as `#[cfg(windows)] mod w;` or a `mod sys;` with a
+  `cfg_attr` path for `unix` and one for `windows`, is a warning: a crate may refuse those targets with `compile_error!`.
+  One that no build lacks, or that no build has, such as `cfg(any())`, is none;
 - a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
 - a file that nests too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax tree in each
   other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, or text
@@ -57,7 +59,7 @@ What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, 
 neither has is none: nagz can't tell a typing error from a lint that it doesn't port.
 
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
-root, an inline module's `#[path]` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
+root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
 looked at, and a `**` in `members` isn't followed into one.
 
 ### Use it in a repository

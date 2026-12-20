@@ -228,6 +228,16 @@ fn collect(
             kept(list.attrs(), &mut here);
             on.extend(cfgs_of(list.attrs()));
             // Its modules live in the directory of its name, or in the one its `#[path]` names.
+            // A `cfg_attr(.., path = ..)` names another directory in the builds where it holds.
+            let given = if path_attr(&module).is_some() { Vec::new() } else { cfg_paths(&module) };
+            for (path, cfg) in &given {
+                let mut with = on.clone();
+                with.push(cfg.clone());
+                inline.push((name.clone(), Some(path.clone())));
+                collect(list.items(), inline, (&here, &with), [public, macro_use], out);
+                inline.pop();
+            }
+            on.extend(given.iter().map(|(_, cfg)| format!("not({cfg})")));
             inline.push((name, path_attr(&module)));
             collect(list.items(), inline, (&here, &on), [public, macro_use], out);
             inline.pop();
@@ -345,6 +355,8 @@ pub(crate) struct ModTree {
     perhaps: BTreeSet<PathBuf>,
     /// Each file with a `mod` that a build may have and that has no file in the tree, and what rustc says of it.
     missing: BTreeSet<(PathBuf, String)>,
+    /// Those that only some targets lack, and what rustc says of them there.
+    lacking: BTreeSet<(PathBuf, String)>,
     /// The files that a build may have, by package, walked as such.
     built: HashSet<(PathBuf, usize)>,
 }
@@ -365,8 +377,8 @@ impl ModTree {
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
                 let start = Inherited { attrs, test: target.test };
                 let view = View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, mod_rs: true };
-                let built = (target.is_built(on), on);
-                tree.file(&target.root, (at, view), built, (summaries, files), &mut Vec::new());
+                let conds = if target.test { vec!["test".to_string()] } else { Vec::new() };
+                tree.file(&target.root, (at, view), (target.is_built(on), on, &conds), (summaries, files), &mut Vec::new());
             }
         }
         tree
@@ -398,6 +410,11 @@ impl ModTree {
         &self.missing
     }
 
+    /// Each file with a `mod` whose file only some targets lack, and why: a warning.
+    pub(crate) fn lacking(&self) -> &BTreeSet<(PathBuf, String)> {
+        &self.lacking
+    }
+
     /// The files that a crate has, or may have by a `cfg_attr`, with those that these load.
     pub(crate) fn reached(&self, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> HashSet<PathBuf> {
         let perhaps = self.perhaps.iter().filter(|p| !self.files.contains_key(*p)).flat_map(|p| files_below(p, summaries, files));
@@ -416,7 +433,7 @@ impl ModTree {
         &mut self,
         file: &Path,
         (package, view): (usize, View),
-        (built, on): (bool, &Features),
+        (built, on, conds): (bool, &Features, &[String]),
         (summaries, files): (&HashMap<PathBuf, Summary>, &dyn Files),
         around: &mut Vec<PathBuf>,
     ) {
@@ -452,11 +469,18 @@ impl ModTree {
         around.push(file.to_path_buf());
         for decl in &summary.mods {
             let built = built && may_build(&decl.cfgs, here.test || decl.above.test);
+            // The predicates of every build that has the `mod`.
+            let mut has = conds.to_vec();
+            has.extend(summary.cfgs.iter().chain(&decl.cfgs).cloned());
+            if (here.test || decl.above.test) && !has.iter().any(|c| c == "test") {
+                has.push("test".to_string());
+            }
             for (path, cfg) in &decl.cfg_paths {
                 let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
                 let (place, found) = (places(file, mod_rs, &one), loads(file, mod_rs, &one, files));
-                if found.is_none() && built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test) {
-                    self.lost(file, &one, &place, files);
+                if found.is_none() && built {
+                    let with: Vec<String> = has.iter().chain([cfg]).cloned().collect();
+                    self.lost(file, &one, &place, &with, files);
                 }
                 self.perhaps.extend(found);
                 self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)));
@@ -464,7 +488,10 @@ impl ModTree {
             let Some(child) = loads(file, mod_rs, decl, files) else {
                 let places = places(file, mod_rs, decl);
                 if built {
-                    self.lost(file, decl, &places, files);
+                    // Only the builds where no `cfg_attr` gives it a path look for the file of its name.
+                    let off = decl.cfg_paths.iter().map(|(_, cfg)| format!("not({cfg})"));
+                    let without: Vec<String> = has.iter().cloned().chain(off).collect();
+                    self.lost(file, decl, &places, &without, files);
                 }
                 self.outside.extend(places.iter().filter(|p| !inside(files.root(), p)).cloned());
                 self.absent.extend(places);
@@ -475,19 +502,27 @@ impl ModTree {
             inherited.test |= decl.above.test;
             let mod_rs = modules_beside(decl, &child);
             let view = View { above: inherited, builds, of_root, private: private && !decl.public, mod_rs };
-            self.file(&child, (package, view), (built, on), (summaries, files), around);
+            self.file(&child, (package, view), (built, on, &has), (summaries, files), around);
         }
         around.pop();
     }
 
-    /// Note that `decl` in `file` finds none of `places` in the tree. One outside of the tree is [`ModTree::outside`]'s.
-    fn lost(&mut self, file: &Path, decl: &ModDecl, places: &[PathBuf], files: &dyn Files) {
-        if places.iter().any(|p| !inside(files.root(), p)) {
+    /// Note that `decl` in `file` finds none of `places` in the tree in the builds where all of `cfgs` hold. One outside of
+    /// the tree is [`ModTree::outside`]'s. Where only some targets lack it, it is a warning: a crate may refuse the others
+    /// with a `compile_error!`.
+    fn lost(&mut self, file: &Path, decl: &ModDecl, places: &[PathBuf], cfgs: &[String], files: &dyn Files) {
+        if places.iter().any(|p| !inside(files.root(), p)) || !crate::cfg::together(cfgs.iter().map(String::as_str)) {
             return;
         }
         let names: Vec<String> = places.iter().map(|p| format!("`{}`", p.strip_prefix(files.root()).unwrap_or(p).display())).collect();
-        let why = format!("rustc finds no file for `mod {}`: there is no {}", decl.name, names.join(" or "));
-        self.missing.insert((file.to_path_buf(), why));
+        let names = names.join(" or ");
+        if crate::cfg::on_every_target(cfgs.iter().map(String::as_str)) == Some(false) {
+            let why = format!("on some targets rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
+            self.lacking.insert((file.to_path_buf(), why));
+        } else {
+            let why = format!("rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
+            self.missing.insert((file.to_path_buf(), why));
+        }
     }
 }
 

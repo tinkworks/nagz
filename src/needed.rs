@@ -232,7 +232,8 @@ impl<'f> Whole<'f> {
                 }
                 for name in SKIPPED {
                     let main = dir.join(name).join("main.rs");
-                    if source.has(&main) {
+                    // Cargo takes one that is a file: no link to nothing.
+                    if source.has(&main) && source.read(&main).is_some() {
                         whole.add(main, true);
                     }
                 }
@@ -306,7 +307,7 @@ mod tests {
         let chars = |s: &str| s.chars().collect::<Vec<char>>();
         for (pattern, yes, no) in [
             ("*", "a", "\0"),
-            ("a*", "abc", "ba"),
+            ("a*", "abc", "ca"),
             ("*-sys", "z-sys", "z-sy"),
             ("a?c", "abc", "ac"),
             ("[a-c]x", "bx", "dx"),
