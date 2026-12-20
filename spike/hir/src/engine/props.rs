@@ -24,7 +24,7 @@ use super::{Engine, Finding, candidates, crate_bodies};
 const CORE: &str = include_str!("core.rs.txt");
 
 /// Path, the crate it is the root of, and the text.
-const FILES: [(&str, &str, &str); 7] = [
+const FILES: [(&str, &str, &str); 9] = [
     (
         "/base/lib.rs",
         "crate:base cfg:test",
@@ -91,8 +91,8 @@ pub fn loops() { loop { It.next().unwrap(); Other.shown(); } }
 ",
     ),
     // What a body can let others see: a hidden type, a constant's value, an impl. Each `seen_` function gets an answer from
-    // the solver's cache that computing the length of its array left there, so rust-analyzer doesn't know that it depends
-    // on the body that the slot is in. Only `reach.rs` can.
+    // the solver's cache that computing the length of its array left there, so unpatched rust-analyzer doesn't know that it
+    // depends on the body that the slot is in; the patched solver cache does.
     (
         "/base/lost.rs",
         "",
@@ -125,7 +125,10 @@ fn scope() {
         "use base::{run, a::{It, Other, make, fails, declared, hidden}, b::{Show, Loud}};
 #[path = \"../shared/common.rs\"]
 mod common;
+#[path = \"../shared/inc.rs\"]
+mod inc;
 pub struct Local;
+impl Local { pub fn only(&self) -> u8 { 1 } }
 impl Local { pub fn get(&self) -> @app_get@ { loop {} } }
 fn main() { run!(make()); run!(It.shown()); declared(); @app_body@ }
 fn same_goals() { let mut it = It; it.next().unwrap(); it.next().unwrap().unwrap(); It.loud(); Other.loud(); Other.loud().unwrap(); }
@@ -141,9 +144,26 @@ fn local_fn() { let f = make; f(); (f)(); let c = || { make(); 1u8 }; c(); }
 pub fn shared() { Local.get(); Local.get().unwrap(); @common_body@ }
 ",
     ),
+    // `solo` reads it with `include!` and `app` has it as a module. `app` doesn't use `solo`, so an edit in `app` keeps the
+    // answer of `solo`, on a new database that hasn't expanded the `include!`.
+    (
+        "/shared/inc.rs",
+        "",
+        "pub fn included() { crate::Local.get(); crate::Local.get().unwrap(); @inc_body@ }
+@inc_item@
+",
+    ),
+    (
+        "/solo/lib.rs",
+        "crate:solo cfg:test",
+        "pub struct Local;
+impl Local { pub fn get(&self) -> Option<u8> { None } pub fn only(&self) -> Result<u8, u8> { Ok(1) } }
+include!(\"../shared/inc.rs\");
+",
+    ),
 ];
 
-const SLOTS: [(&str, &[&str]); 30] = [
+const SLOTS: [(&str, &[&str]); 32] = [
     ("opaque", &["1u8", "NoSend", "Some(1u8).unwrap(); 1u8"]),
     ("length", &["1", "2", "1 + 1"]),
     (
@@ -213,7 +233,19 @@ const SLOTS: [(&str, &[&str]); 30] = [
     ("app_body", &["", "make().unwrap();", "Ok::<u8, u8>(1).unwrap_err();", "fn f() { make(); } f();", "run!(run!(make()));"]),
     ("common_allow", &["", "#[expect(clippy::unwrap_used)]", "#[cfg(nothing)]", "/* moved */ "]),
     ("common_body", &["", "Local.get().unwrap().unwrap();", "Local.get(); \n Local.get();"]),
+    ("inc_body", &["", "crate::Local.get().unwrap().unwrap();", "Some(1u8).unwrap();"]),
+    ("inc_item", &["", "pub fn extra() { crate::Local.only(); }", "pub fn extra() { crate::Local.only().unwrap(); }", "pub struct Extra;"]),
 ];
+
+/// The slots that decide whether the answer of a crate that an edit doesn't reach is still true: an edit of `app`, then of
+/// the file that `solo` includes. The generator picks them more often than the rest.
+const HOT: [&str; 6] = ["app_get", "app_get", "app_body", "inc_item", "inc_item", "inc_body"];
+
+/// The slot that the generator's number stands for.
+fn slot_at(n: usize) -> usize {
+    let named = |name: &str| SLOTS.iter().position(|(slot, _)| *slot == name).expect("a slot");
+    if n < SLOTS.len() { n } else { named(HOT[(n - SLOTS.len()) % HOT.len()]) }
+}
 
 type Choices = Vec<usize>;
 
@@ -321,7 +353,7 @@ fn a_file_two_crates_include_is_linted_in_both() {
     let mut choices = vec![0; SLOTS.len()];
     let found = |choices: &Choices| {
         let all = lines(&scratch(&render(choices)));
-        all.into_iter().filter(|f| f.starts_with("/shared/")).collect::<Vec<_>>()
+        all.into_iter().filter(|f| f.starts_with("/shared/common.rs")).collect::<Vec<_>>()
     };
     let option = "/shared/common.rs:3:32 clippy::unwrap_used used `unwrap()` on an `Option` value";
     let result = "/shared/common.rs:3:32 clippy::unwrap_used used `unwrap()` on a `Result` value";
@@ -388,13 +420,26 @@ fn an_associated_type_reaches_a_body_that_infers_another_first() {
     }
 }
 
+/// The sequence that the random test needs luck for: an edit in `app` keeps the answer of `base`, which includes the file
+/// that the next edit changes.
+#[test]
+fn an_edit_of_a_file_that_a_kept_crate_includes_reaches_it() {
+    let slot = |slot: &str| SLOTS.iter().position(|(name, _)| *name == slot).expect("a slot");
+    let start = vec![0; SLOTS.len()];
+    for (item, to) in [(1, 0), (2, 0), (1, 3), (3, 1)] {
+        let edits = [(slot("app_get"), 1), (slot("inc_item"), item), (slot("app_get"), 2), (slot("inc_item"), to)];
+        assert_eq!(incremental_is_full(&start, &edits, 1).map(|n| n >= 2), Ok(true), "{item} {to}");
+    }
+}
+
 #[test]
 fn a_recheck_gives_what_a_full_pass_gives() {
     let (edits_run, edits_seen) = (Cell::new(0), Cell::new(0));
     let start = gens::vec(gens::usize_range(0..=5), SLOTS.len()..=SLOTS.len());
-    let edits = gens::vec(gens::tuple((gens::usize_range(0..=SLOTS.len() - 1), gens::usize_range(0..=5))), 1..=8);
+    let edits = gens::vec(gens::tuple((gens::usize_range(0..=SLOTS.len() + 4 * HOT.len() - 1), gens::usize_range(0..=5))), 1..=8);
     let threads = gens::usize_range(1..=3);
     property((start, edits, threads), |_cx, (start, edits, threads): (Choices, Vec<(usize, usize)>, usize)| {
+        let edits: Vec<_> = edits.iter().map(|&(n, to)| (slot_at(n), to)).collect();
         match incremental_is_full(&start, &edits, threads) {
             Ok(changed) => {
                 edits_run.set(edits_run.get() + edits.len());
@@ -503,6 +548,61 @@ fn a_file_another_crate_reads_is_linted_there_again() {
             assert_eq!(full.len(), findings, "{elsewhere}: {full:?}");
             if found != full {
                 wrong.push(format!("{elsewhere}: found {found:?}, a new engine {full:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An edit in one crate keeps the answer of the other, on a new database that hasn't expanded anything of it. Then the
+/// file that the other reads changes, with an edit that makes yet another database. The finding it gives or takes away is
+/// in the crate whose answer was kept, so each way of reading a file is remembered across the first edit.
+#[test]
+fn a_kept_answer_still_knows_the_file_it_read() {
+    let local = |of: &str| format!("pub struct Local; impl Local {{ pub fn get(&self) -> {of} {{ loop {{}} }} }}");
+    let part = |call: &str, items: &str| format!("pub fn f() {{ {call} }}\n{items}");
+    let (without, with) = (part("", ""), part("crate::Local.get();", "pub fn z() {}"));
+    let mut wrong = Vec::new();
+    // In one package, and in two that have a path between them.
+    for packages in [1, 2] {
+        for elsewhere in ELSEWHERE {
+            // The edit that comes first is in `one`, which has the file as a module, or in `two`, which reads it otherwise.
+            for first in [0, 1] {
+                for appears in [true, false] {
+                    let (start, end) = if appears { (&without, &with) } else { (&with, &without) };
+                    let (module, roots, meta, part_at) = match packages {
+                        1 => ("mod part;", ["/one.rs", "/two.rs"], ["crate:one", "crate:two"], "/part.rs"),
+                        _ => (
+                            "#[path = \"../two/part.rs\"] mod part;",
+                            ["/one/lib.rs", "/two/lib.rs"],
+                            ["crate:one new_source_root:local", "crate:two new_source_root:local"],
+                            "/two/part.rs",
+                        ),
+                    };
+                    let texts = [format!("{module} {}", local("u8")), format!("{elsewhere}\n{}", local("Result<u8, u8>"))];
+                    let more = |texts: &[String; 2]| {
+                        let mut texts = texts.clone();
+                        texts[first].push_str("\nfn more() {}\n");
+                        texts
+                    };
+                    let run = |texts: &[String; 2], part: &str| {
+                        load(&[(roots[0], meta[0], &texts[0]), (roots[1], meta[1], &texts[1]), (part_at, "", part)], 1)
+                    };
+                    let what = format!(
+                        "{packages} package(s), {elsewhere}, first edit in crate {first}, finding {}",
+                        ["goes", "appears"][usize::from(appears)]
+                    );
+                    let mut warm = run(&texts, start);
+                    warm.check();
+                    let edited = more(&texts);
+                    warm.change([(FileId::from_raw(first as u32), edited[first].clone())]);
+                    let _ = warm.check();
+                    warm.change([(FileId::from_raw(2), end.clone())]);
+                    let (found, full) = (lines(&warm.check()), lines(&run(&edited, end).check()));
+                    if found != full || full.len() != usize::from(appears) {
+                        wrong.push(format!("{what}: found {found:?}, a new engine {full:?}"));
+                    }
+                }
             }
         }
     }
@@ -701,6 +801,21 @@ fn a_file_that_a_body_has_as_a_module_is_linted_there_again() {
     let new = part("Some(1u8).unwrap();");
     warm.change([(FileId::from_raw(2), new.clone())]);
     assert_eq!(warm.check(), run(&new).check());
+}
+
+/// An edit in a crate leaves the findings of those that don't use it alone.
+#[test]
+fn a_crate_that_does_not_use_the_edited_one_is_not_linted_again() {
+    let mut choices = vec![0; SLOTS.len()];
+    let mut warm = engine(&render(&choices), 1);
+    let all = warm.check();
+    let slot = SLOTS.iter().position(|(name, _)| *name == "app_get").expect("a slot");
+    choices[slot] = 1;
+    let main = FILES.iter().position(|(path, ..)| *path == "/app/main.rs").expect("a file");
+    warm.change([(FileId::from_raw(main as u32), render(&choices)[main].clone())]);
+    let after = warm.check();
+    assert_ne!(after, all);
+    assert_eq!(after, scratch(&render(&choices)));
 }
 
 /// clippy 1.100.1 on the same lines, with its default settings: what only runs at compile time may unwrap.
