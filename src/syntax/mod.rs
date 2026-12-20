@@ -88,7 +88,7 @@ fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
         K::ATTR => attributes::check(node, config, sink),
         K::LITERAL => {
             literals::check(node, config, outside, sink);
-            raw_strings::check(node, config, sink);
+            raw_strings::check(node, config, outside, sink);
             unicode::check(node, outside, sink);
         }
         K::DOC_COMMENT => {

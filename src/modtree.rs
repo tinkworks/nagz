@@ -144,17 +144,20 @@ pub struct Summary {
     pub inner: Inherited,
     pub mods: Vec<ModDecl>,
     pub macros: StdNames,
+    /// The text has a `macro_rules!`, which a file that renames a macro of std's may not know the names of.
+    pub has_rules: bool,
 }
 
 /// The [`Summary`] of a file's text. A file with no `mod name;` and no macro of one of std's names needs no parse.
 #[must_use]
 pub fn summarize(text: &str) -> Summary {
     let (modules, macros) = (declares_file_module(text), arguments::may_rename_std(text));
+    let has_rules = text.contains("macro_rules");
     if !modules && !macros {
-        return Summary::default();
+        return Summary { has_rules, ..Summary::default() };
     }
     let source = SourceFile::parse(text, Edition::Edition2024).tree();
-    let mut summary = Summary::default();
+    let mut summary = Summary { has_rules, ..Summary::default() };
     if modules {
         kept(source.attrs(), &mut summary.inner);
         collect(source.items(), &mut Vec::new(), &Inherited::default(), [false; 2], &mut summary.mods);

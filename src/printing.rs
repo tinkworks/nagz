@@ -67,6 +67,9 @@ mod tests {
         // Another crate's macro of the name, and a rename of something else.
         assert_eq!(at(&both(), "use mine::println as say;\nfn f() { say!(); }"), []);
         assert_eq!(at(&both(), "use std::io as say;\nfn f() { say!(); }"), []);
+        // Another crate's macros by a glob may have the name.
+        assert_eq!(at(&both(), "use std::println as p;\nuse other::*;\nfn f() { p!(); }"), []);
+        assert_eq!(at(&both(), "use std::println as p;\nuse std::fmt::*;\nfn f() { p!(); }").len(), 1);
         // Where something else in the file has the name, it is not known which is called.
         let text = "mod a { use std::println as p; }\nmod b { macro_rules! p { () => {}; } fn f() { p!(); } }";
         assert_eq!(at(&both(), text), []);

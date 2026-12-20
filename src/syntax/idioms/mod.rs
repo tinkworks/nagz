@@ -105,7 +105,7 @@ fn in_const(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
 
 /// `node` and what is around it, innermost first. A macro's arguments are parsed apart: the nodes around its call go on
 /// from the last of those in the arguments.
-fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
+pub(in crate::syntax) fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
     let mut out: Vec<SyntaxNode> = node.ancestors().collect();
     let mut place = outside;
     while let Some(p) = place {

@@ -21,10 +21,10 @@ pub(crate) fn drop_shadowed(found: &mut Vec<Finding>) {
 
 /// Is `lint` under an `#[expect(..)]` of it, or of its group, around `node`? Its level is then neither allow nor warn:
 /// clippy, which looks for the lint it shadows only where that is allowed, doesn't look.
-pub(super) fn is_expected(node: &SyntaxNode, lint: Lint) -> bool {
+pub(super) fn is_expected(node: &SyntaxNode, outside: Option<&super::Place<'_>>, lint: Lint) -> bool {
     let named = |text: &str| {
         let list = text.strip_prefix("expect(").and_then(|t| t.strip_suffix(')')).unwrap_or_default();
         list.split(',').any(|name| name == lint.name() || lint.groups().contains(&name))
     };
-    node.ancestors().flat_map(|n| own_attrs(&n)).any(|a| named(&a))
+    super::idioms::around(node, outside).iter().flat_map(own_attrs).any(|a| named(&a))
 }

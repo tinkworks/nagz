@@ -30,7 +30,7 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
     let text = token.text();
     let start = token.text_range().start();
     sink(Lint::NonAsciiLiteral, node, start, "literal non-ASCII character detected".into());
-    if text.chars().zip(text.nfc()).any(|(a, b)| a != b) && !super::shadows::is_expected(node, Lint::NonAsciiLiteral) {
+    if text.chars().zip(text.nfc()).any(|(a, b)| a != b) && !super::shadows::is_expected(node, outside, Lint::NonAsciiLiteral) {
         sink(Lint::UnicodeNotNfc, node, start, "non-NFC Unicode sequence detected".into());
     }
 }

@@ -124,11 +124,13 @@ pub struct StdNames {
     pub by_attribute: BTreeSet<String>,
     /// The file has a `#[macro_export]`, so another crate may call them.
     pub exported: bool,
+    /// Another file of a package that has the file has a `macro_rules!`: a name that the file renames may be its.
+    pub others: bool,
 }
 
 impl StdNames {
     pub(crate) fn is_empty(&self) -> bool {
-        self.open.is_empty() && self.by_attribute.is_empty()
+        self.open.is_empty() && self.by_attribute.is_empty() && !self.others
     }
 
     pub(crate) fn extend(&mut self, more: &StdNames) {
@@ -159,7 +161,7 @@ pub(crate) fn std_names(file: &SyntaxNode) -> StdNames {
     }
     let exported = exported && !names.is_empty();
     let (open, by_attribute) = if open { (names, BTreeSet::new()) } else { (BTreeSet::new(), names) };
-    StdNames { open, by_attribute, exported }
+    StdNames { open, by_attribute, exported, others: false }
 }
 
 /// The names that a file gives to macros of its own or of another crate, by a definition or an import by name. Looked
@@ -178,6 +180,8 @@ struct Found {
     rules: HashSet<String>,
     /// The std macros that `use std::name as alias;` gives another name, by that name.
     aliases: HashMap<String, String>,
+    /// A `use` of another crate's has a `*`: any name may be one of its macros.
+    glob: bool,
     /// How many times the file gives each of `names`: a rename of std's macro is an alias only where it is the one.
     bound: HashMap<String, usize>,
     /// The words in the `macro_rules!` of each outermost function, which can name a variable, by where it starts.
@@ -208,6 +212,9 @@ impl<'a> OwnMacros<'a> {
         let path = call.path().filter(|p| p.qualifier().is_none())?;
         let name = path.segment()?.name_ref()?;
         let found = self.found();
+        if found.glob || self.package.others {
+            return None;
+        }
         let name = bare(name.text());
         found.aliases.get(name).filter(|_| found.bound.get(name) == Some(&1)).map(String::as_str)
     }
@@ -296,6 +303,7 @@ impl Found {
                 self.bind(a);
             }
         } else if root.is_none_or(|r| !LIKE_STD.contains(&r)) {
+            self.glob |= tree.star_token().is_some();
             let name = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
             if let Some(n) = name {
                 self.bind(bare(n.text()));

@@ -252,11 +252,15 @@ impl Config {
         }
         let mut own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
         for (name, level) in &self.command_line {
+            // Nothing on the command line lowers a `forbid`, one of a group's too (which an attribute may lower by
+            // the lint's name): `by_group` stays what the attributes after it need.
+            if own.level == Level::Forbid && *level != Level::Forbid {
+                continue;
+            }
             if let Some(by_group) = names(lint, name) {
                 own = own.then(Set { level: *level, by_group });
             }
         }
-        // The command line comes after the manifest, and there nothing lowers a `forbid`.
         let warnings = if self.deny_warnings { self.warnings.max(Level::Deny) } else { self.warnings };
         let mut warnings = Set { level: warnings, by_group: true };
         let mut apply = |text: &str| {

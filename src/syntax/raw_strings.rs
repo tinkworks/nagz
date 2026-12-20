@@ -5,7 +5,7 @@ use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
-pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&super::Place<'_>>, sink: &mut Sink<'_>) {
     let Some(token) = ast::Literal::cast(node.clone()).map(|l| l.token()) else { return };
     let prefix = match token.kind() {
         SyntaxKind::STRING => "r",
@@ -29,7 +29,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
         required = required.max(1);
     }
     // `needless_raw_strings` is looked at before this, and is none of this when it is expected.
-    let hidden = !content.contains(['\\', '"']) && super::shadows::is_expected(node, Lint::NeedlessRawStrings);
+    let hidden = !content.contains(['\\', '"']) && super::shadows::is_expected(node, outside, Lint::NeedlessRawStrings);
     if required < max && !hidden {
         sink(Lint::NeedlessRawStringHashes, node, start, "unnecessary hashes around raw string literal".into());
     }
@@ -106,5 +106,20 @@ mod tests {
         assert_eq!(lints(&config), [Lint::NeedlessRawStringHashes]);
         config.set(Lint::NeedlessRawStrings, Level::Warn);
         assert_eq!(lints(&config), [Lint::NeedlessRawStrings]);
+    }
+
+    #[test]
+    fn an_expect_around_a_macro_hides_the_lint_it_shadows_in_its_arguments() {
+        let mut config = Config::default();
+        for lint in [Lint::NeedlessRawStringHashes, Lint::UnicodeNotNfc] {
+            config.set(lint, Level::Warn);
+        }
+        let lints = |text: &str| lint_source(text, &config).iter().map(|f| f.lint).collect::<Vec<_>>();
+        let raw = "fn f() { let _ = format!(\"{}\", r#\"a\"#); }\n";
+        assert_eq!(lints(raw), [Lint::NeedlessRawStringHashes]);
+        assert_eq!(lints(&format!("#[expect(clippy::needless_raw_strings)]\n{raw}")), []);
+        let nfc = "fn f() { let _ = format!(\"{}\", \"e\u{301}\"); }\n";
+        assert_eq!(lints(nfc), [Lint::UnicodeNotNfc]);
+        assert_eq!(lints(&format!("#[expect(clippy::non_ascii_literal)]\n{nfc}")), []);
     }
 }

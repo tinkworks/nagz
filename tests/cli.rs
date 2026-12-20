@@ -675,3 +675,46 @@ fn a_no_std_crate_says_core() {
         assert!(String::from_utf8_lossy(&out.stdout).contains(message), "{}", String::from_utf8_lossy(&out.stdout));
     }
 }
+
+#[test]
+fn nothing_on_the_command_line_lowers_a_forbid() {
+    // clippy 1.100.1 (2026-12-20): `-F` of a group, then `-A` or `-W` of a lint in it or of the group: an error all the same.
+    let lib = "pub fn f() -> u8 {\n    return 1;\n}\n";
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", lib)];
+    let error = ["error needless_return src/lib.rs:2"];
+    for later in
+        [&["-A", "clippy::needless_return"][..], &["-A", "clippy::style"], &["-W", "clippy::needless_return"], &["-W", "clippy::style"]]
+    {
+        let args: Vec<&str> = ["-F", "clippy::style"].iter().chain(later).copied().collect();
+        same_as_clippy(&files, &args, &error, true);
+    }
+    // The same from the manifest, which a lint of the command line comes after.
+    let manifest = format!("{PACKAGE}[lints.clippy]\nstyle = {{ level = \"forbid\", priority = -1 }}\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", lib)];
+    for later in [&["-A", "clippy::needless_return"][..], &["-W", "clippy::needless_return"], &["-A", "clippy::style"]] {
+        same_as_clippy(&files, later, &error, true);
+    }
+}
+
+#[test]
+fn the_command_line_sets_warnings_after_a_package_s_own_manifest() {
+    // clippy 1.100.1 (2026-12-20), `[lints.rust] warnings = "allow"` in the package.
+    let manifest = format!("{PACKAGE}[lints.rust]\nwarnings = \"allow\"\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "pub fn f() -> u8 {\n    return 1;\n}\n")];
+    same_as_clippy(&files, &[], &[], false);
+    same_as_clippy(&files, &["-W", "warnings"], &["warning needless_return src/lib.rs:2"], false);
+    same_as_clippy(&files, &["-F", "warnings"], &["error needless_return src/lib.rs:2"], true);
+    same_as_clippy(&files, &["-D", "warnings"], &["error needless_return src/lib.rs:2"], true);
+}
+
+#[test]
+fn a_renamed_std_macro_is_left_alone_where_another_file_may_have_the_name() {
+    // clippy 1.100.1 (2026-12-20): `p!` is the textual macro of `mac.rs`, not std's.
+    let lib = "#[macro_use]\nmod mac;\n#[allow(unused_imports)]\nuse std::println as p;\npub fn f() {\n    p!(\"x\");\n}\n";
+    let mac = "macro_rules! p {\n    ($($t:tt)*) => {};\n}\n";
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", lib), ("src/mac.rs", mac)];
+    same_as_clippy(&files, &["-W", "clippy::print_stdout"], &[], false);
+    // With no macro of the package's, it is std's.
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "use std::println as p;\npub fn f() {\n    p!(\"x\");\n}\n")];
+    same_as_clippy(&files, &["-W", "clippy::print_stdout"], &["warning print_stdout src/lib.rs:3"], false);
+}
