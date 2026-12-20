@@ -62,24 +62,3 @@ pub(super) fn of(node: &SyntaxNode) -> Bound {
     }
     bound
 }
-
-/// Does the file name `cognitive_complexity` anywhere: an attribute may then set a threshold below the configured one?
-pub(super) fn mentions_the_attribute(root: &SyntaxNode) -> bool {
-    let green = root.green();
-    let mut stack = vec![green.children()];
-    while let Some(children) = stack.last_mut() {
-        let Some(child) = children.next() else {
-            stack.pop();
-            continue;
-        };
-        match child {
-            NodeOrToken::Node(n) => stack.push(n.children()),
-            NodeOrToken::Token(t) => {
-                if SyntaxKind::from(t.kind().0) == SyntaxKind::IDENT && t.text() == "cognitive_complexity" {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}

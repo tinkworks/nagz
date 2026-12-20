@@ -11,9 +11,9 @@ use std::collections::HashSet;
 /// Run the lint on `node`, the statements of a block.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(list) = ast::StmtList::cast(node.clone()) else { return };
-    if body_of_a_rewritten_function(node) {
-        return;
-    }
+    // Whether an attribute macro rewrites the function is asked only of a block that has something to report.
+    let rewritten = std::cell::OnceCell::new();
+    let rewritten = || *rewritten.get_or_init(|| body_of_a_rewritten_function(node));
     let mut statements = crate::work::counted(statements(&list));
     // Those before the first statement are skipped: what may be an item or a statement, and is no more known than that,
     // isn't one.
@@ -22,18 +22,25 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     }
     for stmt in statements {
         match (what_it_is(&stmt), &stmt) {
-            (What::Item, ast::Stmt::Item(item)) => sink(
-                Lint::ItemsAfterStatements,
-                item.syntax(),
-                head_start(item.syntax()),
-                "adding items after statements is confusing, since items exist from the start of the scope".into(),
-            ),
+            (What::Item, ast::Stmt::Item(item)) => {
+                if rewritten() {
+                    return;
+                }
+                sink(
+                    Lint::ItemsAfterStatements,
+                    item.syntax(),
+                    head_start(item.syntax()),
+                    "adding items after statements is confusing, since items exist from the start of the scope".into(),
+                );
+            }
             (What::Item | What::Macro | What::Statement, _) => {}
             // clippy stops at an item that a macro writes, and this doesn't know whether one does.
             (What::Unknown, _) => return,
             // The item is found, and the impls that its `derive` writes are what clippy stops at.
             (What::Derives, _) => {
-                if let ast::Stmt::Item(item) = &stmt {
+                if let ast::Stmt::Item(item) = &stmt
+                    && !rewritten()
+                {
                     sink(
                         Lint::ItemsAfterStatements,
                         item.syntax(),

@@ -17,6 +17,7 @@ mod literals;
 mod macro_calls;
 pub(crate) mod options;
 mod patterns;
+pub(crate) mod scan;
 pub(crate) mod single_imports;
 mod underscores;
 pub(crate) mod uses;

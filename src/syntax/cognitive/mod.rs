@@ -7,28 +7,6 @@ mod lines;
 use super::{Place, Sink};
 use crate::{Config, Lint};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
-use std::cell::RefCell;
-
-thread_local! {
-    /// Whether the last file looked at names the attribute that sets a threshold.
-    static ATTRIBUTE: RefCell<Option<(SyntaxNode, bool)>> = const { RefCell::new(None) };
-}
-
-/// Does the file of `node` name `cognitive_complexity`, as an attribute that sets a threshold does? Read once for each file.
-fn file_sets_a_threshold(node: &SyntaxNode) -> bool {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    ATTRIBUTE.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        match cell.as_ref() {
-            Some((file, answer)) if *file == root => *answer,
-            _ => {
-                let answer = bound::mentions_the_attribute(&root);
-                *cell = Some((root, answer));
-                answer
-            }
-        }
-    })
-}
 
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
@@ -42,12 +20,12 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             if bound.lines > config.too_many_lines_threshold {
                 lines::check(node, config, sink);
             }
-            if bound.score > config.cognitive_complexity_threshold || file_sets_a_threshold(node) {
+            if bound.score > config.cognitive_complexity_threshold || crate::syntax::scan::names(node).cognitive_complexity {
                 complexity::check_fn(node, config, sink);
             }
         }
         SyntaxKind::CLOSURE_EXPR => {
-            if bound::of(node).score > config.cognitive_complexity_threshold || file_sets_a_threshold(node) {
+            if bound::of(node).score > config.cognitive_complexity_threshold || crate::syntax::scan::names(node).cognitive_complexity {
                 complexity::check_closure(node, config, sink);
             }
         }

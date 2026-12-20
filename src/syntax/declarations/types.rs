@@ -93,6 +93,10 @@ fn top(
     outside: Option<&Place<'_>>,
     sink: &mut Sink<'_>,
 ) {
+    // Only a type that has the word `Option` can be one of the two lints'.
+    if !crate::syntax::scan::has_ident(ty.syntax(), "Option") {
+        return;
+    }
     // What the lints of `types` may not change in what a crate exports, and the type of a whole item either way.
     // `type_complexity` stops the walk where it reports a type, at the first, un-nested type only.
     if score(ty, parameter) > config.type_complexity_threshold {
