@@ -1,0 +1,163 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::empty_line_after_doc_comments)]
+
+/// A doc.
+
+fn one_line() {} //~^^ clippy::empty_line_after_doc_comments
+
+/// A doc.
+/// More of it.
+
+
+pub struct TwoLines; //~^^^ clippy::empty_line_after_doc_comments
+
+/// A doc.
+
+/// Another.
+fn between_docs() {} //~^^^ clippy::empty_line_after_doc_comments
+
+/** A block. */
+
+enum AfterABlock { //~^^ clippy::empty_line_after_doc_comments
+    /// Not for a variant.
+
+    A,
+}
+
+/// A doc.
+
+#[inline]
+fn before_an_attribute() {} //~^^^ clippy::empty_line_after_doc_comments
+
+/// A doc.
+// fn commented_out() {}
+
+fn after_a_comment() {} //~^^^ clippy::empty_line_after_doc_comments
+
+/// A doc.
+
+// A comment.
+fn before_a_comment() {} //~^^^ clippy::empty_line_after_doc_comments
+
+/// A doc.
+
+/* A block. */
+
+mod after_a_block_comment { //~^^^^ clippy::empty_line_after_doc_comments
+    /// A doc.
+
+    const IN_A_MODULE: u8 = 1; //~^^ clippy::empty_line_after_doc_comments
+}
+
+impl TwoLines {
+    /// A doc.
+
+    fn method() { //~^^ clippy::empty_line_after_doc_comments
+        /// A doc.
+
+        fn in_a_function() {} //~^^ clippy::empty_line_after_doc_comments
+
+        /// Not for a `let`.
+
+        let a = 1;
+    }
+
+    #[must_use]
+    /// A doc.
+
+    const AFTER_AN_ATTRIBUTE: u8 = 1; //~^^ clippy::empty_line_after_doc_comments
+}
+
+trait T {
+    /// A doc.
+
+    type Of; //~^^ clippy::empty_line_after_doc_comments
+}
+
+/// A doc.
+//
+fn no_empty_line() {}
+
+/// A doc.
+fn plain() {
+    //! An inner doc.
+
+    plain();
+}
+
+/// A doc.
+
+unsafe extern "C" { //~^^ clippy::empty_line_after_doc_comments
+    /// Not for a foreign item.
+
+    fn foreign();
+}
+
+/// A doc.
+
+macro_rules! made { //~^^ clippy::empty_line_after_doc_comments
+    ($(#[$m:meta])* $name:ident) => {
+        $(#[$m])*
+        fn $name() {}
+    };
+}
+
+/// Not for a macro's call.
+
+made!(first);
+
+made! {
+    /// Not for tokens that a macro takes.
+
+    second
+}
+
+struct Fields {
+    /// Not for a field.
+
+    a: u8,
+}
+
+#[allow(clippy::empty_line_after_doc_comments)]
+mod allowed {
+    /// A doc.
+
+    fn f() {}
+}
+
+/// A doc.
+
+#[allow(clippy::suspicious)]
+fn allowed_by_its_group() {}
+
+/// A doc.
+
+#[derive(Clone)]
+struct Derived;
+
+#[derive(Clone)]
+/// A doc.
+
+struct AfterADerive; //~^^ clippy::empty_line_after_doc_comments
+
+/// A doc.
+
+#[cfg(not(doc))]
+fn before_a_cfg() {} //~^^^ clippy::empty_line_after_doc_comments
+
+#[cfg(not(doc))]
+/// A doc.
+
+fn after_a_cfg() {} //~^^ clippy::empty_line_after_doc_comments
+
+/// A doc.
+
+#[cfg_attr(docsrs, doc(hidden))]
+fn before_a_cfg_attr() {} //~^^^ clippy::empty_line_after_doc_comments
+
+#[cfg_attr(not(docsrs), doc(hidden))]
+
+/// A doc.
+
+fn after_a_cfg_attr() {} //~^^ clippy::empty_line_after_doc_comments

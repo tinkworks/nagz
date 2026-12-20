@@ -1,0 +1,61 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::nonstandard_macro_braces)]
+
+use std::fmt::Write as _;
+
+fn calls(mut w: String, a: Option<u8>) {
+    let v = vec!(1, 2); //~ clippy::nonstandard_macro_braces
+    let v = vec! { 1, 2 }; //~ clippy::nonstandard_macro_braces
+    let v = std::vec!(1); //~ clippy::nonstandard_macro_braces
+    println! { "a" } //~ clippy::nonstandard_macro_braces
+    println!["a"]; //~ clippy::nonstandard_macro_braces
+    let s = format!["a"]; //~ clippy::nonstandard_macro_braces
+    let m = matches! { a, Some(_) }; //~ clippy::nonstandard_macro_braces
+    let r = write![w, "a"]; //~ clippy::nonstandard_macro_braces
+    let p = print! {"a"}; //~ clippy::nonstandard_macro_braces
+}
+
+fn usual(mut w: String) {
+    let v = vec![1, 2];
+    let v = vec ![1];
+    println!("a");
+    let s = format!("a");
+    let v = assert! { true };
+    let s = stringify!(vec!(1));
+    // Only the macros that stand in the code by themselves are looked at.
+    println!("{:?}", vec!(1));
+}
+
+#[cfg(all(windows, unix))]
+fn not_compiled() {
+    let v = vec!(1); //~ clippy::nonstandard_macro_braces
+}
+
+macro_rules! made {
+    () => {
+        vec!(1) //~ clippy::nonstandard_macro_braces
+    };
+    ($a:expr) => {
+        [($crate::vec!($a), std::vec!($a), println![])] //~ clippy::nonstandard_macro_braces
+    };
+}
+
+#[allow(clippy::nonstandard_macro_braces)]
+fn allowed() {
+    let v = vec!(1);
+}
+
+fn an_attribute_on_the_call() {
+    #[allow(clippy::nonstandard_macro_braces)]
+    vec!(1);
+    #[expect(clippy::style)]
+    vec!(1);
+    #[warn(clippy::nonstandard_macro_braces)]
+    vec!(1); //~ clippy::nonstandard_macro_braces
+}
+
+#[cfg_attr(not(docsrs), allow(clippy::nonstandard_macro_braces))]
+fn a_cfg_attr_is_too_late() {
+    vec!(1); //~ clippy::nonstandard_macro_braces
+}

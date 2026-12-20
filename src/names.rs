@@ -69,7 +69,7 @@ impl Way<'_> {
 const LOST: &str = "?";
 
 /// `through` with as many steps as are kept, and one that says if some were not.
-fn capped<'a>(mut through: Through<'a>) -> Through<'a> {
+fn capped(mut through: Through<'_>) -> Through<'_> {
     if through.len() > STEPS {
         through.truncate(STEPS - 1);
         through.push((0, Cow::Owned(vec![LOST.to_string()])));
@@ -173,6 +173,9 @@ struct Rival {
     cfgs: Vec<String>,
 }
 
+/// What a proof of `cfg`s found, by the predicates it was asked of and those it was asked to find in them.
+type Proofs = HashMap<(Vec<String>, Vec<String>), bool>;
+
 /// A name of a module.
 type Name<'a> = (usize, &'a str, Space);
 
@@ -199,7 +202,7 @@ pub(crate) struct Names<'c, 'a> {
     given: RefCell<HashMap<Name<'a>, Rc<Given<'a>>>>,
     exported: HashSet<Place>,
     /// What the proofs of `cfg`s found, by what they were asked ([`Names::never`], [`Names::beats`]).
-    proofs: RefCell<HashMap<(Vec<String>, Vec<String>), bool>>,
+    proofs: RefCell<Proofs>,
     /// The modules and items looked at, and the cases of `cfg`s tried, which the tests bound.
     work: Cell<usize>,
     /// What is left to spend on proofs ([`FUEL_BASE`]).
@@ -992,7 +995,7 @@ mod tests {
     #[test]
     fn a_name_that_another_glob_may_give_is_not_proven_to_be_neither_s() {
         let reported = |modules: &str| {
-            let line = modules.lines().position(|line| line.contains("mod b")).unwrap() as u32 + 1;
+            let line = u32::try_from(modules.lines().take_while(|line| !line.contains("mod b")).count()).unwrap() + 1;
             for globs in ["pub use a::*;\npub use b::*;\n", "pub use b::*;\npub use a::*;\n"] {
                 assert_eq!(lines(&format!("{modules}\n{globs}")), [line], "{modules}");
             }
@@ -1238,7 +1241,7 @@ mod tests {
     }
 
     /// Clippy 0.1.100 reports the function (2026-12-20): a module that an import names by another name, under a `cfg`
-    /// (lz4_flex).
+    /// (`lz4_flex`).
     #[test]
     fn a_glob_of_an_alias_under_a_cfg_gives_what_the_module_has() {
         let (imp, f) = ("mod imp {\npub unsafe fn run() {}\n}\n", "");

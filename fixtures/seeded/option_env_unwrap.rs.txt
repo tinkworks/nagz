@@ -1,0 +1,31 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::unwrap_used)]
+#![warn(clippy::option_env_unwrap)]
+
+fn unwrapped() {
+    let a = option_env!("PATH").unwrap(); //~ clippy::option_env_unwrap
+    let a = option_env!("PATH").expect("a path"); //~ clippy::option_env_unwrap
+    let a = option_env!("PATH") //~ clippy::option_env_unwrap
+        .unwrap();
+    let a = option_env! { "PATH" }.unwrap().len(); //~ clippy::option_env_unwrap
+}
+
+fn others() {
+    let a = option_env!("PATH");
+    let a = option_env!("PATH").unwrap_or("a");
+    let a = option_env!("PATH").map(str::len).unwrap();
+    let a = env!("PATH");
+    let a = std::option_env!("PATH").unwrap();
+    let a = std::env::var("PATH").unwrap();
+    let a = (option_env!("PATH")).unwrap();
+    let a = Option::unwrap(option_env!("PATH"));
+}
+
+#[allow(clippy::option_env_unwrap)]
+fn allowed() -> &'static str {
+    option_env!("PATH").unwrap()
+}
+
+fn in_macros() {
+    println!("{}", option_env!("PATH").unwrap()); //~ clippy::option_env_unwrap
+}

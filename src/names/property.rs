@@ -223,22 +223,22 @@ impl Case {
     fn fill(&mut self) {
         let mut rng = std::mem::replace(&mut self.rng, Rng(1));
         let count = self.modules.len();
-        for m in 0..count {
+        for module in &mut self.modules {
             let mut names = NAMES.to_vec();
-            for _ in 0..1 + rng.below(3) {
+            for _ in 0..=rng.below(3) {
                 if names.is_empty() {
                     break;
                 }
                 let name = names.swap_remove(rng.below(names.len()));
                 let cfg = rng.maybe_pred(3);
-                self.modules[m].entries.push(Entry::Fn { name, cfg });
+                module.entries.push(Entry::Fn { name, cfg });
             }
         }
         for m in 0..count {
             let visible = self.visible(m);
             let mut taken: Vec<&str> = self.direct(&[m]).iter().map(|(_, name, _)| *name).collect();
             let mut aliases = 0;
-            for _ in 0..1 + rng.below(4) {
+            for _ in 0..=rng.below(4) {
                 let to = visible[rng.below(visible.len())];
                 let path = self.path(&mut rng, m, to);
                 let public = !rng.one_in(4);
@@ -250,12 +250,11 @@ impl Case {
                     8..=15 => {
                         // A function of the module, most of the time, so that the import resolves in each build that has it.
                         let direct = self.direct(&[to]);
-                        let (name, cfgs) = match direct.is_empty() || rng.one_in(5) {
-                            true => (NAMES[rng.below(NAMES.len())], Vec::new()),
-                            false => {
-                                let (_, name, cfgs) = &direct[rng.below(direct.len())];
-                                (*name, cfgs.clone())
-                            }
+                        let (name, cfgs) = if direct.is_empty() || rng.one_in(5) {
+                            (NAMES[rng.below(NAMES.len())], Vec::new())
+                        } else {
+                            let (_, name, cfgs) = &direct[rng.below(direct.len())];
+                            (*name, cfgs.clone())
                         };
                         let renamed = NAMES[rng.below(NAMES.len())];
                         let (name_here, text) = if rng.one_in(4) {
@@ -406,7 +405,7 @@ fn seeds() -> u64 {
 
 #[test]
 fn an_item_that_main_exports_and_this_does_not_is_hidden_in_every_build_that_has_it() {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) as u64;
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(4) as u64;
     let seeds = seeds();
     let outcomes: Vec<Outcome> = std::thread::scope(|scope| {
         let workers: Vec<_> =
@@ -423,31 +422,5 @@ fn an_item_that_main_exports_and_this_does_not_is_hidden_in_every_build_that_has
     }
     assert!(missed.is_empty(), "{} silent misses, the first of them:\n{}", missed.len(), missed[0]);
     // The generator reaches what the rule is about: enough that compile, and enough items that are lost.
-    assert!(compiled * 4 > seeds as usize, "{compiled} of {seeds} crates compile");
-}
-
-#[test]
-#[ignore]
-fn show() {
-    let seed: u64 = std::env::var("SEED").unwrap().parse().unwrap();
-    let (text, _) = Case::generate(seed).render();
-    println!("{text}");
-    let mut command = Command::new("rustc");
-    command.args([
-        "--edition",
-        "2021",
-        "--crate-type",
-        "lib",
-        "--emit=metadata",
-        "-o",
-        "-",
-        "-W",
-        "unreachable_pub",
-        "--error-format=short",
-        "-",
-    ]);
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
-    println!("{}", String::from_utf8_lossy(&out.stderr));
+    assert!(compiled as u64 * 4 > seeds, "{compiled} of {seeds} crates compile");
 }

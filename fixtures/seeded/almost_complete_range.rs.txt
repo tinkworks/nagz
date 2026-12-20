@@ -1,0 +1,51 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::almost_complete_range)]
+
+fn expressions() {
+    let a = 'a'..'z'; //~ clippy::almost_complete_range
+    let a = 'A'..'Z'; //~ clippy::almost_complete_range
+    let a = '0'..'9'; //~ clippy::almost_complete_range
+    let a = b'a'..b'z'; //~ clippy::almost_complete_range
+    let a = b'A'..b'Z'; //~ clippy::almost_complete_range
+    let a = b'0'..b'9'; //~ clippy::almost_complete_range
+    let a = ('a')..(('z')); //~ clippy::almost_complete_range
+    let a = ('a'..'z').contains(&'b'); //~ clippy::almost_complete_range
+    let a = '\x61'..'\u{7a}'; //~ clippy::almost_complete_range
+    for c in 'a'..'z' {} //~ clippy::almost_complete_range
+}
+
+fn patterns(a: char, b: u8) {
+    match a {
+        'a'..'z' => {} //~ clippy::almost_complete_range
+        'A'..'Z' | '0'..'9' => {} //~ clippy::almost_complete_range
+        _ => {}
+    }
+    if let b'0'..b'9' = b {} //~ clippy::almost_complete_range
+}
+
+fn complete(a: char) {
+    let b = 'a'..='z';
+    let b = 'a'..'y';
+    let b = 'b'..'z';
+    let b = 'a'..'Z';
+    let b = 'a'..;
+    let b = ..'z';
+    let b = 0..9;
+    match a {
+        'a'..='z' => {}
+        'a'..'m' => {}
+        'A'.. => {}
+        _ => {}
+    }
+}
+
+#[allow(clippy::almost_complete_range)]
+fn allowed() {
+    let a = 'a'..'z';
+}
+
+fn in_macros(a: char) {
+    assert!(matches!(a, 'a'..'z')); //~ clippy::almost_complete_range
+    assert!(('0'..'9').contains(&a)); //~ clippy::almost_complete_range
+}

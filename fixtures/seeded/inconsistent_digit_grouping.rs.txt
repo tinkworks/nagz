@@ -1,0 +1,52 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::inconsistent_digit_grouping)]
+
+fn decimal() {
+    let a = 1_23_456; //~ clippy::inconsistent_digit_grouping
+    let a = 1234_567; //~ clippy::inconsistent_digit_grouping
+    let a = 1_234_56u32; //~ clippy::inconsistent_digit_grouping
+    let a = -12_34_567; //~ clippy::inconsistent_digit_grouping
+    match 1 {
+        1_23_456 => {} //~ clippy::inconsistent_digit_grouping
+        _ => {}
+    }
+}
+
+fn floats() {
+    let a = 1_23_456.5; //~ clippy::inconsistent_digit_grouping
+    let a = 1.123_4567_8; //~ clippy::inconsistent_digit_grouping
+    let a = 12_345.678_91_f32;
+    let a = 1_234.567_8;
+    let a = 1_234.567891;
+    let a = 1_234.56789; //~ clippy::inconsistent_digit_grouping
+    let a = 12345.678_9; //~ clippy::inconsistent_digit_grouping
+    let a = 1_23_4.5e1_0; //~ clippy::inconsistent_digit_grouping
+    let a = 1_23_4e5; //~ clippy::inconsistent_digit_grouping
+    let a = 1_23_4f32; //~ clippy::inconsistent_digit_grouping
+}
+
+fn consistent() {
+    let a = 1_234_567;
+    let a = 12_345u64;
+    let a = 1_2345_6789;
+    let a = 1234567;
+    let a = 1_23;
+    let a = 1_2_3;
+    let a = 0x1_23_456;
+    let a = 1_000000_000000_i64;
+    let a = 1.5;
+    let a = 1_234.5;
+    let a = 1.5e0_2_34;
+}
+
+#[allow(clippy::inconsistent_digit_grouping)]
+fn allowed() -> u32 {
+    1_23_456
+}
+
+fn in_macros(a: u32) {
+    assert_eq!(a, 1_23_456); //~ clippy::inconsistent_digit_grouping
+    println!("{}", 1_23_456); //~ clippy::inconsistent_digit_grouping
+    stringify!(1_23_456);
+}

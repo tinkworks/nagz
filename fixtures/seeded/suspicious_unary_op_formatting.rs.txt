@@ -1,0 +1,35 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::suspicious_unary_op_formatting)]
+
+fn operators(a: i32, b: i32, c: bool, d: &i32) {
+    let e = a &- b; //~ clippy::suspicious_unary_op_formatting
+    let e = a >- b; //~ clippy::suspicious_unary_op_formatting
+    let e = c &&! c; //~ clippy::suspicious_unary_op_formatting
+    let e = a <* d; //~ clippy::suspicious_unary_op_formatting
+    let e = a
+        -- b; //~^ clippy::suspicious_unary_op_formatting
+    let e = a ==- (b); //~ clippy::suspicious_unary_op_formatting
+    let e = a &-
+        b; //~^ clippy::suspicious_unary_op_formatting
+}
+
+fn usual(a: i32, b: i32, c: bool, d: &i32) {
+    let e = a & -b;
+    let e = a >-b;
+    let e = c && !c;
+    let e = a - - b;
+    let e = a-b;
+    let e = a * *d;
+    let e = a &-
+b;
+}
+
+#[allow(clippy::suspicious_unary_op_formatting)]
+fn allowed(a: i32) -> bool {
+    a >- 1
+}
+
+fn in_macros(a: i32) {
+    assert!(a >- 1); //~ clippy::suspicious_unary_op_formatting
+}

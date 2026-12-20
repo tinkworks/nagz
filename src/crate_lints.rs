@@ -3,10 +3,13 @@
 //! They run on whole packages, after the lints that read one file, and only on packages where a scan of the text
 //! finds something to look at. A file that no target of its package loads isn't compiled, so it has no finding here.
 
+use crate::builds::NEVER;
 use crate::files::{Files, Memory, normalize};
 use crate::krate::Crate;
 use crate::modtree::{Inherited, ModDecl};
 use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
+use crate::safety_doc::Site;
+use crate::source::predicate;
 use crate::targets::{Target, targets};
 use crate::tree::on_threads;
 use crate::{Cache, Config, Finding, duplicate_mod, safety_doc};
@@ -30,7 +33,8 @@ pub(crate) struct Source<'a> {
 
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
 /// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
-/// the cache gets the ones that are used. With them, the files that these lints needed and that nest too deep.
+/// the cache gets the ones that are used. With them, the files that a crate has below more modules than a walk follows, and the
+/// files that these lints needed and that nest too deep.
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
@@ -38,7 +42,7 @@ pub(crate) fn lint_packages(
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
-) -> (Vec<(PathBuf, Finding)>, Vec<PathBuf>) {
+) -> (Vec<(PathBuf, Finding)>, BTreeSet<PathBuf>, Vec<PathBuf>) {
     let scans = on_threads(sources, threads, |s| {
         std::str::from_utf8(s.bytes).map_or((false, false), |text| (may_need_safety_docs(text), may_have_path(text)))
     });
@@ -73,7 +77,7 @@ pub(crate) fn lint_packages(
     loop {
         let missing: BTreeSet<PathBuf> = roots
             .iter()
-            .flat_map(|(target, _)| Crate::walk(&target.root, &start(target), &outlines, files).missing)
+            .flat_map(|(target, config)| Crate::walk(&target.root, &start(target, config), &outlines, files).missing)
             .filter(|p| !outlines.contains_key(p))
             .collect();
         if missing.is_empty() {
@@ -82,19 +86,76 @@ pub(crate) fn lint_packages(
         load(missing.into_iter().collect(), &mut outlines);
     }
     let found = on_threads(&roots, threads, |(target, config)| {
-        let mut krate = Crate::walk(&target.root, &start(target), &outlines, files);
+        let mut krate = Crate::walk(&target.root, &start(target, config), &outlines, files);
         krate.edition_2015 = target.edition_2015;
-        lint_crate(&krate, config, files)
+        krate.builds = target.builds;
+        let (sites, found) = lint_crate(&krate, config, files);
+        (sites, found, krate.cut)
     });
+    let (mut sites, mut duplicates, mut cut) = (Vec::new(), Vec::new(), BTreeSet::new());
+    for (of_one, found, more) in found {
+        sites.extend(of_one);
+        duplicates.extend(found);
+        cut.extend(more);
+    }
     let mut out: Vec<(PathBuf, Finding)> = Vec::new();
-    // Two crates that share a file find the same thing in it.
+    // Two crates that share a file find the same thing in it, perhaps at two levels.
     let mut known = BTreeSet::new();
-    for (path, f) in found.into_iter().flatten() {
-        if known.insert((path.clone(), f.line, f.column, f.lint)) {
+    for (path, f) in safety_doc::settle(sites).into_iter().chain(duplicates) {
+        if known.insert((path.clone(), f.line, f.column, f.lint, f.level)) {
             out.push((path, f));
         }
     }
-    (out, outlines.into_iter().filter(|(_, o)| o.too_deep).map(|(path, _)| path).collect())
+    (out, cut, outlines.into_iter().filter(|(_, o)| o.too_deep).map(|(path, _)| path).collect())
+}
+
+/// Which of `candidates` are loaded by a crate of edition 2018 or later without a `pub mod` on the way: those where
+/// clippy looks for `single_component_path_imports`.
+pub(crate) fn not_in_pub_modules(
+    candidates: &[&Path],
+    packages: &[Package<'_>],
+    sources: &[Source<'_>],
+    made: &HashMap<&str, Outline>,
+    files: &dyn Files,
+    cache: &mut Cache,
+    threads: usize,
+) -> HashSet<PathBuf> {
+    let dirs: HashSet<&Path> = packages.iter().map(|(dir, _)| *dir).collect();
+    let of: BTreeSet<&Path> = candidates.iter().filter_map(|f| f.ancestors().skip(1).find(|d| dirs.contains(d))).collect();
+    let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
+    let roots: Vec<Target> = of.into_iter().flat_map(|dir| targets(dir, files)).filter(|t| !t.edition_2015).collect();
+    let mut outlines = HashMap::new();
+    loop {
+        let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &Attrs::default(), &outlines, files)).collect();
+        let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
+        if missing.is_empty() {
+            return crates.iter().flat_map(private_files).collect();
+        }
+        load(missing.into_iter().collect(), &by_path, made, files, cache, threads, &mut outlines);
+    }
+}
+
+/// The files of `krate` that are a module with neither a `pub` nor a function around it.
+fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
+    let mut private = vec![false; krate.modules.len()];
+    let mut out = HashSet::new();
+    for (i, module) in krate.modules.iter().enumerate() {
+        private[i] |= i == 0;
+        if !private[i] {
+            continue;
+        }
+        if i == 0 || krate.loads.iter().any(|l| l.module == i) {
+            out.insert(module.file.to_path_buf());
+        }
+        for (item, children) in &module.children {
+            if matches!(&module.items[*item], Item::Mod(m) if m.vis != Vis::Public) {
+                for &child in children {
+                    private[child] = true;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The findings of a file that is a whole crate.
@@ -105,16 +166,20 @@ pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<
     let root = PathBuf::new();
     let outlines = HashMap::from([(root.clone(), outline(text))]);
     let files = Memory::default();
-    let above = Attrs { levels: above.attrs.clone(), test: above.test, ..Attrs::default() };
+    let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
+    let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
+    let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
     let krate = Crate::walk(&root, &above, &outlines, &files);
-    lint_crate(&krate, config, &files).into_iter().map(|(_, f)| f).collect()
+    let (sites, duplicates) = lint_crate(&krate, config, &files);
+    safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 
-fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> Vec<(PathBuf, Finding)> {
-    let mut out = Vec::new();
-    safety_doc::check(krate, config, &|path| files.text(&normalize(path, files)), &mut out);
-    duplicate_mod::check(krate, config, files.root(), &mut out);
-    out
+/// The places that may lack safety docs, and the modules that are loaded twice.
+fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> (Vec<Site>, Vec<(PathBuf, Finding)>) {
+    let (mut sites, mut duplicates) = (Vec::new(), Vec::new());
+    safety_doc::check(krate, config, &|path| files.text(&normalize(path, files)), &mut sites);
+    duplicate_mod::check(krate, config, files.root(), &mut duplicates);
+    (sites, duplicates)
 }
 
 /// The files that the `#[path]`s among `items` may name, for each `mod` by itself. A module's `mod`s are beside its
@@ -192,9 +257,10 @@ fn may_load_twice(
     chosen
 }
 
-/// What a target's root inherits: nothing, and an integration test is test code.
-fn start(target: &Target) -> Attrs {
-    Attrs { test: target.test, ..Attrs::default() }
+/// What a target's root inherits: an integration test is test code, and a target that cargo leaves out is in no build.
+fn start(target: &Target, config: &Config) -> Attrs {
+    let cfg = if target.is_built(&config.features) { Vec::new() } else { vec![NEVER.to_string()] };
+    Attrs { test: target.test, cfg, ..Attrs::default() }
 }
 
 /// Can one of `items` be a `missing_safety_doc`, if the crate exports it?
@@ -282,6 +348,19 @@ pub(crate) mod tests {
             ("src/orphan.rs", "pub unsafe fn f() {}\npub unsafe trait T {}\n"),
         ];
         assert_eq!(found(&files, Lint::MissingSafetyDoc), ["src/m.rs:1", "src/m.rs:2"]);
+    }
+
+    #[test]
+    fn a_file_in_two_crates_is_reported_at_the_level_of_each() {
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n"),
+            ("src/lib.rs", "pub mod m;\n"),
+            ("src/main.rs", "#![deny(clippy::missing_safety_doc)]\npub mod m;\nfn main() {}\n"),
+            ("src/m.rs", "pub unsafe fn f() {}\n"),
+        ];
+        let memory = Memory::new(files.iter().map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
+        let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+        assert_eq!(report.findings.iter().map(|(_, f)| f.level).collect::<Vec<_>>(), [Level::Warn, Level::Deny]);
     }
 
     #[test]

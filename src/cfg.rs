@@ -21,9 +21,13 @@ enum Cfg<'a> {
 
 /// `a(x),b="y,z"` as `a(x)` and `b="y,z"`: the commas outside parentheses and strings.
 pub(crate) fn split(text: &str) -> Vec<&str> {
-    let (mut depth, mut quoted, mut start, mut out) = (0usize, false, 0, Vec::new());
+    let (mut depth, mut quoted, mut escaped, mut start, mut out) = (0usize, false, false, 0, Vec::new());
     for (i, c) in text.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
         match c {
+            '\\' if quoted => escaped = true,
             '"' => quoted = !quoted,
             '(' if !quoted => depth += 1,
             ')' if !quoted => depth = depth.saturating_sub(1),
@@ -79,6 +83,25 @@ fn eval(cfg: &Cfg<'_>, value: &dyn Fn(&str) -> Option<bool>) -> Option<bool> {
         Cfg::Not(of) => eval(of, value).map(|v| !v),
         Cfg::Atom(name) => value(name),
     }
+}
+
+/// Whether the predicate holds in a build with or without `cfg(test)`, when that is the same for every target and
+/// feature.
+pub(crate) fn holds(text: &str, test: bool) -> Option<bool> {
+    eval(&parse(text), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
+}
+
+/// [`holds`] when the features `on` are the ones that are on, and no tool or build script sets a name of its own. What a
+/// target decides is still `None`.
+pub(crate) fn holds_with(text: &str, test: bool, on: &BTreeSet<String>) -> Option<bool> {
+    let value = |atom: &str| match atom.split_once('=') {
+        Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
+        Some(_) => None,
+        None if atom == "test" => Some(test),
+        None if matches!(atom, "unix" | "windows" | "debug_assertions") => None,
+        None => Some(settled(atom) == Some(true)),
+    };
+    eval(&parse(text), &value)
 }
 
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.

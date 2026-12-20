@@ -5,6 +5,7 @@
 //! needs no types, and says where it can't: [`Lint::gap`] names what each lint gets wrong without
 //! them. Findings print in clippy's shape (`warning: ... --> file:line:col`) with the lint's name.
 
+mod builds;
 mod cache;
 mod cfg;
 mod change;
@@ -23,15 +24,18 @@ mod needless;
 mod outline;
 mod safety_doc;
 mod source;
+mod syntax;
 mod targets;
 mod tokens;
 mod tree;
+mod work;
 
 pub use cache::Cache;
 pub use change::{Added, Change, Located, items_at, lint_change, lint_located, subtract};
 pub use config::{Config, Level};
 pub use files::{Dir, Files, Memory};
 pub use lints::Lint;
-pub use modtree::{Inherited, ModDecl, ModTree, Summary, summarize};
+pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
+pub use syntax::arguments::StdNames;
 pub use tree::{Report, lint_files, lint_tree};

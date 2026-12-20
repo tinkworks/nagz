@@ -1,0 +1,32 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::mixed_case_hex_literals)]
+
+fn mixed() {
+    let a = 0xAbCd; //~ clippy::mixed_case_hex_literals
+    let a = 0x1aB_u32; //~ clippy::mixed_case_hex_literals
+    let a = 0x1aBu32; //~ clippy::mixed_case_hex_literals
+    match 1 {
+        0xfF => {} //~ clippy::mixed_case_hex_literals
+        _ => {}
+    }
+}
+
+fn one_case() {
+    let a = 0xABCD;
+    let a = 0xabcd;
+    let a = 0xABCD_u32;
+    let a = 0xABCDi64;
+    let a = 0x12;
+    let a = 1E3;
+}
+
+#[allow(clippy::mixed_case_hex_literals)]
+fn allowed() -> u32 {
+    0xAb
+}
+
+fn in_macros(a: u32) {
+    assert_eq!(a, 0xAb); //~ clippy::mixed_case_hex_literals
+    println!("{:x}", 0xaB); //~ clippy::mixed_case_hex_literals
+}

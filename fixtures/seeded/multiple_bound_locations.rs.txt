@@ -1,0 +1,52 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::multiple_bound_locations)]
+
+fn one<A: Clone>(a: A) where A: Copy {} //~ clippy::multiple_bound_locations
+
+fn two<
+    A: Clone, //~ clippy::multiple_bound_locations
+    B,
+    C: ?Sized, //~ clippy::multiple_bound_locations
+>(
+    a: A,
+    b: B,
+    c: &C,
+) where
+    A: Copy,
+    B: Copy,
+    C: ToString,
+{
+}
+
+fn lifetimes<'a: 'b, 'b, 'c: 'b>(a: &'a u8, b: &'b u8, c: &'c u8) //~ clippy::multiple_bound_locations
+where
+    'a: 'c,
+{
+}
+
+struct S<T>(T);
+
+impl<T: Copy> S<T> {
+    fn method<A: Copy>(a: A) where A: Clone, T: Clone {} //~ clippy::multiple_bound_locations
+}
+
+trait T {
+    fn declared<A: Copy>(a: A) where A: Clone; //~ clippy::multiple_bound_locations
+}
+
+fn others<A: Iterator, B, const N: usize>(a: A, b: B)
+where
+    A::Item: Copy,
+    Option<A>: Clone,
+    B: Copy + Clone,
+    B: ToString,
+{
+}
+
+struct NotAFunction<T: Copy>(T)
+where
+    T: Clone;
+
+#[allow(clippy::multiple_bound_locations)]
+fn allowed<A: Clone>(a: A) where A: Copy {}

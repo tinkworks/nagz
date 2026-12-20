@@ -29,3 +29,63 @@ mod by_group {
         return 5; //~ clippy::needless_return
     }
 }
+
+// `warnings` is the level of whatever is at warn, however near the lint's own attribute is.
+#[allow(warnings)]
+#[warn(clippy::needless_return)]
+mod by_warnings {
+    #[warn(clippy::style)]
+    fn still_quiet() -> u8 {
+        return 6;
+    }
+
+    #[warn(warnings)]
+    fn loud() -> u8 {
+        return 7; //~ clippy::needless_return
+    }
+}
+
+#[forbid(clippy::style)]
+mod forbidden_by_group {
+    #[allow(clippy::needless_return)]
+    fn quiet_all_the_same() -> u8 {
+        return 8;
+    }
+}
+
+#[forbid(warnings)]
+mod forbidden_warnings {
+    #[allow(clippy::needless_return)]
+    fn quiet() -> u8 {
+        return 9;
+    }
+}
+
+// What a `reason` or a comment says names no lint.
+#[warn(clippy::needless_return)]
+mod reasons {
+    #[allow(dead_code, reason = "silences errors, warnings, clippy::all, and notes")]
+    fn loud() -> u8 {
+        return 10; //~ clippy::needless_return
+    }
+
+    #[allow(dead_code /*, warnings, clippy::all, */)]
+    fn loud_too() -> u8 {
+        return 11; //~ clippy::needless_return
+    }
+
+    #[allow(clippy::needless_return, reason = "a) b, ((")]
+    fn quiet() -> u8 {
+        return 12;
+    }
+
+    #[cfg_attr(not(docsrs), allow(clippy::needless_return))]
+    fn quiet_by_a_cfg_attr() -> u8 {
+        return 13;
+    }
+
+    fn quiet_from_inside() -> u8 {
+        #![allow(clippy::needless_return)]
+        return 14;
+    }
+}

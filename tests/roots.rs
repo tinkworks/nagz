@@ -210,14 +210,13 @@ fn a_file_that_nests_too_deep_is_not_checked_and_the_run_says_so() {
     let out = d.nagz(".", &["."]);
     assert_eq!(out.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&out.stderr).contains("error: src/deep.rs wasn't checked: it can't be read as UTF-8"));
-    // Nor can nagz tell that nothing loads one, which its directory's `exclude` says.
+    // One that no crate loads, such as a test's data, is only named.
     d.write("src/deep.rs", "");
     d.write("tests/data/x.rs", "");
     std::fs::write(d.0.join("tests/data/x.rs"), b"// \xff\n").expect("a file");
-    assert_eq!(d.nagz(".", &["."]).status.code(), Some(4));
-    let manifest = "[package]\nname = \"a\"\nedition = \"2024\"\n[workspace]\nexclude = [\"tests/data\"]\n";
-    d.write("Cargo.toml", manifest);
-    assert_eq!(d.nagz(".", &["."]).status.code(), Some(0));
+    let out = d.nagz(".", &["."]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("note: tests/data/x.rs wasn't checked: it can't be read, and no crate uses it"));
     std::fs::write(d.0.join("src/deep.rs"), b"// \xff\npub fn f() {}\n").expect("a file");
     d.write("src/lib.rs", "#![deny(clippy::unwrap_used)]\nmod deep;\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
     assert_eq!(d.nagz(".", &["."]).status.code(), Some(1));

@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 13 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 48 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -21,19 +21,22 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 nagz <root> [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
 nagz <root> --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
 nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
+nagz <root> -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
 ```
 
-Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
-unknown revision), 4 nothing at deny, but a file wasn't checked. That is one that isn't UTF-8 text, whose code may
-nest deeper than 64,000 tokens, or whose modules and function bodies nest more than 32 deep: an error on stderr names
-it, and the side with `--base`, and the other files are checked. A `.rs` file that isn't UTF-8 counts even when it is
-only data, since nagz can't tell that no `include!`, macro or build script loads it: name its directory in the root
-`Cargo.toml`'s `[workspace] exclude` to leave it out. A text of thousands of repeated tokens that isn't Rust can still
+In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` too.
+
+Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root that isn't a directory or has no Rust file
+is one), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but a file wasn't checked, or not
+in every way that its crates have it: stderr names it. A file isn't checked when it isn't UTF-8 text, when its code may
+nest deeper than 64,000 tokens, or when its modules and function bodies nest more than 32 deep: an error on stderr names
+it, and the side with `--base`, and the other files are checked. One that no crate loads, such as a test's data, is only named
+on stderr. A text of thousands of repeated tokens that isn't Rust can still
 overflow the stack, and the process then aborts.
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 13 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 48 lints,
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -46,27 +49,34 @@ nagz doesn't:
 
 And what to know of nagz itself before it gates anything:
 
-- A finding at `warn` exits 0, and there is no `-D warnings`. The steps below fail on any output instead.
+- A finding at `warn` exits 0 without `-D warnings`, which the steps below pass.
 - It reports code under a `cfg` that is off, which clippy skips.
 - `needless_range_loop` doesn't read macro arguments, so it can report a loop that clippy accepts because of what an
   `assert_eq!` or `println!` in it names.
 - In a macro's arguments, an attribute on a `{ .. }` can count for what follows it: when an operator comes next, and the
   arguments aren't Rust's own syntax or parse as one expression (`m!(#[allow(..)] for a in b {} -c.unwrap())`), nagz
   takes both for one expression and misses a finding that clippy may report.
-- `missing_safety_doc` finds nothing for a name that two globs of a module give, or may give, where clippy picks one.
-  It doesn't see the names in another crate's glob: `pub use dep::*; pub use own::*;` with an `f` in both is reported as
-  `own`'s, and clippy may take `dep`'s.
+- It doesn't expand macros. One with the name of one of std's is taken for std's when another crate gives it, by
+  `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
+  the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
+  it can miss a finding there, and gives no false one.
+- A `cfg_attr` that depends on a feature or a target sets no level.
+- `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
+  top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
+  when both come from globs of modules and the first is seen to give the name in each build that has the other, and it
+  reports the rest too, which can be a finding too many. Nor does it take for a proof an import under way, a name from a
+  `cfg` it doesn't know, two `cfg`s that aren't known to be on together, another crate's name, or a name that a `cfg`
+  leaves out of some builds, and a crate that asks for more proofs than a bound of work per crate allows (`FUEL_BASE`) is
+  read without them.
 - Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`).
 
 From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
 
 ```yaml
 - name: nagz
-  shell: bash # with pipefail
   run: |
     cargo install --locked --git https://github.com/tinkworks/nagz --rev <commit> --root "$RUNNER_TEMP/nagz"
-    "$RUNNER_TEMP/nagz/bin/nagz" . | tee "$RUNNER_TEMP/nagz.txt"
-    [[ ! -s "$RUNNER_TEMP/nagz.txt" ]]
+    "$RUNNER_TEMP/nagz/bin/nagz" . -D warnings
 ```
 
 From a release, once there is one (#18), in a repository that has `scripts/pinned-binary.sh`, with a `nagz` line in
@@ -74,27 +84,28 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
 
 ```yaml
 - name: nagz
-  shell: bash # with pipefail
   run: |
     nagz=$(scripts/pinned-binary.sh tinkworks/nagz)
-    "$nagz" . | tee "$RUNNER_TEMP/nagz.txt"
-    [[ ! -s "$RUNNER_TEMP/nagz.txt" ]]
+    "$nagz" . -D warnings
 ```
 
 ### A change against its base
 
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
 `Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
-a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`). Symlinked
+a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
+that those load, however many `#[path]`s away. Symlinked
 files are skipped on both sides, as in a full run, and a base file git can't give is an error (exit 3). The base side is read from git's
 object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path
 (`impl Foo::bar`), not by line, so a finding that an edit above it moved isn't new; a finding is printed when its
 count under that key rose. A renamed file is a deleted one and a new one. `lint_change` does the same on any two
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
-equals a full run on the head minus a full run on the base, over random workspaces and edits.
+equals a full run on the head minus a full run on the base, over random workspaces and edits. It doesn't when a crate of
+another package, which the change doesn't reach, loads a changed file by a `#[path]`: `--base` doesn't look for such a crate.
 
-Two of this tier's lints read their file's whole crate: `missing_safety_doc` (does the crate export the function?) and
-`duplicate_mod` (is the file loaded twice?). On a change they run on every file of the packages it reaches, and a
+Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
+`duplicate_mod` (is the file loaded twice?) and `single_component_path_imports`, which clippy doesn't look for in a
+`pub` module. On a change the first two run on every file of the packages it reaches, and a
 finding it adds in an unchanged file is printed too. A changed file that isn't Rust, such as one a
 `#[doc = include_str!(..)]` names, reaches nothing. The other lints read only their own file; the type tiers will add
 the files that use a changed item.
@@ -155,9 +166,24 @@ Known limits of the numbers: clippy sees one `cfg` set, and nagz sees every file
 Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lints]` (group names such as
 `restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
 (the module tree, `src/modtree.rs`), the file's own and each item's. The innermost `allow`, `expect`, `warn`,
-`deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers `forbid`. The nearest
-`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests` and
-`check-private-items`.
+`deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers a `forbid` of the lint by its name.
+A file that several crates share (a library and a binary, tests with a `common`, a `#[path]`) is linted as each has it,
+and so is a library or a binary without `cfg(test)` and with it, for a `cfg_attr(not(test), ..)`: a finding is printed
+once for each level that differs, as `cargo clippy --all-targets` does, and fails the run if one is deny. A crate that
+`cfg(test)`, `cfg(miri)` and the like leave the code out of gives it no level when another crate has it. One that a feature
+or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
+that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
+outside tests only when a manifest of the workspace turns `x` on, and a target with `required-features` only when they all
+are: with `--all-features`, clippy can find more there. A crate of another package of the workspace judges by its
+own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file that one package has in more than 64
+ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8. One that no crate loads, such
+as a test's data, is only named on stderr.
+`warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
+there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
+a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
+`RUSTFLAGS` isn't read. The nearest
+`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests`,
+`check-private-items`, `standard-macro-braces`, `unreadable-literal-lint-fractions` and an `msrv` before 1.17.
 
 ### Last fixtures run
 
@@ -165,10 +191,10 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::byte_char_slices` | 26 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 8 | 0 | 0 | parity |
+| `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 5 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
-| `clippy::missing_safety_doc` | 38 | 0 | 0 | parity |
+| `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
 | `clippy::needless_return` | 7 | 0 | 0 | parity |
@@ -176,9 +202,14 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 58 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 39 | 0 | 0 | parity |
 | `unsafe_code` | 5 | 0 | 0 | parity |
-| **all** | **176** | **0** | **0** | |
+| **all** | **148** | **0** | **0** | |
+
+The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
+a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its
+`#[cfg]`s made true. clippy gave 4,153 of nagz's 4,163 findings, with the same line, column and message, and none that
+nagz missed; the other 10 are code under a `cfg` that is off.
 
 ### Last corpora run
 
@@ -214,7 +245,7 @@ no miss. The differences:
 - The other 186 that only nagz gives are code under a `cfg` that is off on a Mac (`target_os = "linux"`, `windows`),
   which clippy didn't compile.
 - The 59 that only clippy gives are all `unsafe_code`: `unsafe extern` blocks and `#[unsafe(no_mangle)]`, which nagz
-  doesn't look for, and `unsafe` in a macro's definition or arguments, which its documentation says it doesn't see.
+  didn't look for at the time of this run and does now, and `unsafe` in a macro's definition or arguments, which its documentation says it doesn't see.
 
 `nagz <simee at the pin> [--cache FILE]` on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), 1632 files, 4
 threads, three runs each: 0.84 to 0.89 s with no cache, 0.13 to 0.15 s with every file in the cache.
@@ -224,6 +255,9 @@ than the runs differ by. The same command with `--threads 4` on 2026-12-20, Appl
 each: 0.74 to 0.84 s with no cache and 0.12 to 0.15 s cached, where the version without them (cfb8672) takes 0.76 to
 0.79 s and 0.18 to 0.19 s. They cost more on a crate of many small modules: `nagz web-sys-0.3.107 --threads 4` (1,727
 files, from crates.io) takes 0.16 s with no cache, and 0.11 to 0.12 s without them.
+
+The 35 lints of `src/syntax/` have no finding on simee. On 2026-12-20, Apple M3 Max, under other load (load average 15),
+three runs each with no cache, `--threads 4` takes 0.82 to 0.84 s, where the version without them (d783a5c) takes 0.72 s.
 
 ## License
 

@@ -5,23 +5,37 @@
 //! lint, at the crate root's level. An `allow` on a `mod`, around it or in the file takes that load out, and one load
 //! left is no finding. Targets are crates of their own: a file that two of them load is no duplicate.
 
+use crate::builds::may_have;
 use crate::krate::{Crate, Load};
 use crate::outline::At;
 use crate::{Config, Finding, Level, Lint, cfg};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Every finding in a crate, with its file. `root` is the tree's, which the message's path leaves out.
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut Vec<(PathBuf, Finding)>) {
+    // The same finding in two builds is one.
+    let mut known = BTreeSet::new();
+    let only_tests = krate.modules.first().is_some_and(|top| top.attrs.test);
+    for &test in krate.builds.all().iter().filter(|&&test| test || !only_tests) {
+        let mut found = Vec::new();
+        check_build(krate, config, root, test, &mut found);
+        out.extend(found.into_iter().filter(|(path, f)| known.insert((path.clone(), f.line, f.column, f.level))));
+    }
+}
+
+/// The findings in the build that has `cfg(test)` or not, as `test` says.
+fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out: &mut Vec<(PathBuf, Finding)>) {
     let Some(top) = krate.modules.first() else { return };
-    let level = config.level_at(Lint::DuplicateMod, top.attrs.test, top.attrs.levels.iter().map(String::as_str));
+    let level = config.level_at(Lint::DuplicateMod, test, top.attrs.levels.iter().map(String::as_str));
     if level == Level::Allow {
         return;
     }
     let mut files: BTreeMap<&Path, Vec<&Load>> = BTreeMap::new();
-    for load in &krate.loads {
+    let has = |cfg: &String| may_have(cfg, test, &config.features);
+    for load in krate.loads.iter().filter(|l| (test || !l.attrs.test) && l.attrs.cfg.iter().all(has)) {
         let levels = load.attrs.levels.iter().map(String::as_str);
-        if config.level_at(Lint::DuplicateMod, load.attrs.test, levels) != Level::Allow {
+        if config.level_at(Lint::DuplicateMod, test, levels) != Level::Allow {
             files.entry(&load.file).or_default().push(load);
         }
     }
@@ -77,6 +91,18 @@ mod tests {
         let twice = format!("{shared}#[path = \"../common.rs\"]\nmod again;\n");
         let files = [("tests/a.rs", shared), ("tests/b.rs", twice.as_str()), ("common.rs", "")];
         assert_eq!(duplicates(&files), ["tests/b.rs:1"]);
+    }
+
+    /// Clippy 1.100.1's levels with `--all-targets` (2026-12-20).
+    #[test]
+    fn a_load_counts_in_the_builds_that_have_it() {
+        let count = |cfg: &str| {
+            let root = format!(
+                "#![cfg_attr(not(test), deny(clippy::duplicate_mod))]\n{cfg}\n#[path = \"x.rs\"]\nmod a;\n#[path = \"x.rs\"]\nmod b;\n"
+            );
+            duplicates(&[("src/lib.rs", &root), ("src/x.rs", "")]).len()
+        };
+        assert_eq!((count(""), count("#[cfg(test)]"), count("#[cfg(all(test, not(miri)))]"), count("#[cfg(not(test))]")), (2, 1, 1, 1));
     }
 
     #[test]

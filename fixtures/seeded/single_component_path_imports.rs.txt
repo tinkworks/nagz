@@ -1,0 +1,85 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::single_component_path_imports)]
+
+use std; //~ clippy::single_component_path_imports
+#[allow(unused_imports)]
+// Not this one: `self::core` is somewhere below.
+pub(crate) use core;
+
+mod nested {
+    use std; //~ clippy::single_component_path_imports
+    use ::core;
+    use {
+        std as other,
+        core as more,
+    };
+    mod deeper {
+        use {core, std::fmt}; //~ clippy::single_component_path_imports
+    }
+}
+
+pub mod public {
+    // clippy doesn't look in a `pub` module, or in those in it.
+    use std;
+
+    mod private {
+        use std;
+    }
+}
+
+pub(crate) mod crate_public {
+    use std; //~ clippy::single_component_path_imports
+}
+
+mod used_by_self {
+    use core;
+    use std;
+    use self::std::fmt;
+
+    fn f() -> u8 {
+        self::core::primitive::u8::MAX
+    }
+}
+
+mod used_by_self_in_a_list {
+    use core; //~ clippy::single_component_path_imports
+    use std; //~ clippy::single_component_path_imports
+    use self::{core::fmt, std::io};
+}
+
+mod used_by_self_in_a_type {
+    use core;
+    use std; //~ clippy::single_component_path_imports
+
+    struct S {
+        a: self::core::primitive::u8,
+        b: Vec<self::std::primitive::u8>,
+        c: &'static self::std::primitive::u8,
+    }
+
+    mod nested {
+        fn f(a: self::core::primitive::u8) {}
+        use std as core;
+    }
+}
+
+mod macros {
+    macro_rules! a_macro {
+        () => {};
+    }
+    pub(crate) use a_macro;
+    pub use std;
+
+    fn f() {
+        use std;
+        mod in_a_function {
+            use std;
+        }
+    }
+}
+
+mod allowed {
+    #[allow(clippy::single_component_path_imports)]
+    use std;
+}

@@ -3,7 +3,7 @@
 //! its module has, and what rustc calls ambiguous is nothing to it. Kept as it was, but for the `cfg` that an item now
 //! has, which it doesn't read.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "it is main's, whole: what the tests don't ask is no loss")]
 
 use crate::krate::Crate;
 use crate::outline::{Item, Mod, Use, Vis};
