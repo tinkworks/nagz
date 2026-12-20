@@ -2,7 +2,7 @@
 // ending in a tilde mark (two slashes, a tilde, the lint's name) is where that lint fires; no other
 // line may have a finding. The test compares the tool with the marks, and the fidelity script
 // compares real clippy with them.
-#![allow(dead_code, unused)]
+#![allow(dead_code, unused, clippy::undocumented_unsafe_blocks)]
 #![warn(clippy::dbg_macro, clippy::todo, clippy::unwrap_used, clippy::needless_return)]
 #![warn(clippy::redundant_field_names, clippy::too_many_arguments, clippy::type_complexity)]
 #![warn(unsafe_code)]
