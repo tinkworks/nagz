@@ -1,0 +1,58 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::precedence)]
+
+fn mixed(a: u32, b: u32) {
+    let c = a << 2 + b; //~ clippy::precedence
+    let c = a + 1 << b; //~ clippy::precedence
+    let c = a * 2 >> b % 3; //~ clippy::precedence
+    let c = a & b + 1; //~ clippy::precedence
+    let c = a - 1 | b; //~ clippy::precedence
+    let c = a ^ b * 2; //~ clippy::precedence
+    let c = a / 2 ^ b << 1; //~ clippy::precedence
+    let c = 1 +
+        a << 2; //~^ clippy::precedence
+    let c = a | b | a + 1; //~ clippy::precedence
+    let c = (a & b + 1) << 1; //~ clippy::precedence
+}
+
+fn clear(a: u32, b: u32) {
+    let c = a << (2 + b);
+    let c = (a + 1) << b;
+    let c = a & b | 1;
+    // `precedence_bits`' own, which is off.
+    let c = a << 8 | b;
+    let c = a & b << 1 | b >> 2;
+    let c = a + b * 2;
+    let c = a & b == 1;
+    let c = (a + 1) as u32 | 1;
+}
+
+fn neg(a: u32) -> u32 {
+    !a & 1
+}
+
+fn closure(a: u32) {
+    let c = |x: u32| -> u32 { x }.clone(); //~ clippy::precedence
+    let c = |x: u32| x.clone();
+    let c = (|x: u32| -> u32 { x }).clone();
+}
+
+#[allow(clippy::precedence)]
+fn allowed(a: u32, b: u32) -> u32 {
+    a << 2 + b
+}
+
+macro_rules! shifted {
+    ($a:expr, $b:expr) => {
+        $a << 2 + $b
+    };
+}
+
+fn in_macros(a: u32, b: u32) {
+    shifted!(a, b);
+    assert!(a & 1 + b == 0); //~ clippy::precedence
+    assert!(a == b & 1 + a, "{}", a << 1 + b); //~ clippy::precedence
+    assert_eq!(a << 1 + b, 4); //~ clippy::precedence
+    let v = vec![a << 1 + b, 2]; //~ clippy::precedence
+}

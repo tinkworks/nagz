@@ -1,0 +1,65 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+//! An inner doc with a	tab.
+//~^ clippy::tabs_in_doc_comments
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::tabs_in_doc_comments)]
+
+/// A	tab.
+//~^ clippy::tabs_in_doc_comments
+pub struct S {
+    ///	A tab where the text starts, and	two		more.
+    //~^ clippy::tabs_in_doc_comments
+    a: u8,
+    /// None.
+    b: u8, // A	tab that is in no doc comment.
+}
+
+/** A block é	with one
+ *	and another */
+//~^^ clippy::tabs_in_doc_comments
+//~^^ clippy::tabs_in_doc_comments
+pub enum E {
+    /// A	tab.
+    //~^ clippy::tabs_in_doc_comments
+    A,
+}
+
+impl S {
+    /// A	tab.
+    //~^ clippy::tabs_in_doc_comments
+    fn f() {
+        //! A	tab.
+        //~^ clippy::tabs_in_doc_comments
+        let a = "a	tab";
+        //	A tab.
+        ////	A tab.
+        /*	A tab. */
+    }
+}
+
+#[doc = "a	tab"]
+fn an_attribute() {}
+
+/// A	tab.
+#[allow(clippy::tabs_in_doc_comments)]
+fn allowed() {}
+
+macro_rules! made {
+    ($(#[$m:meta])* $name:ident) => {
+        $(#[$m])*
+        fn $name() {}
+    };
+}
+
+made! {
+    /// A	tab.
+    first
+}
+
+/// A	tab.
+made!(second);
+
+/// A	tab.
+//~^ clippy::tabs_in_doc_comments
+#[derive(Clone)]
+struct Derived;

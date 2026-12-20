@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::redundant_static_lifetimes)]
+
+pub const NAME: &'static str = "a"; //~ clippy::redundant_static_lifetimes
+pub static STATIC: &'static str = "a"; //~ clippy::redundant_static_lifetimes
+pub static mut MUTABLE: &'static mut [u8] = &mut []; //~ clippy::redundant_static_lifetimes
+const _: &'static [u8] = b"a"; //~ clippy::redundant_static_lifetimes
+const ARRAY: &'static [u8; 1] = b"a"; //~ clippy::redundant_static_lifetimes
+const TUPLE: &'static (u8, u8) = &(1, 2); //~ clippy::redundant_static_lifetimes
+const IN_TUPLE: (u8, &'static str) = (1, "a"); //~ clippy::redundant_static_lifetimes
+const IN_ARRAY: [&'static str; 1] = ["a"]; //~ clippy::redundant_static_lifetimes
+const SLICE_OF: &[&'static str] = &["a"]; //~ clippy::redundant_static_lifetimes
+const TWO: &'static [&'static [&'static str]] = &[&["a"]]; //~ clippy::redundant_static_lifetimes
+const OF_A_REFERENCE: &'static &'static str = &"a"; //~ clippy::redundant_static_lifetimes
+const LONG: &[(
+    u8,
+    &'static std::path::Path, //~ clippy::redundant_static_lifetimes
+)] = &[];
+
+const ELIDED: &str = "a";
+const GENERIC: Option<&'static str> = None;
+const POINTER: &'static fn(&'static str) = &(inner as fn(&'static str));
+const OBJECT: &'static (dyn Sync + 'static) = &1;
+const PLAIN_OBJECT: &'static dyn Sync = &1;
+
+fn inner(_: &'static str) {
+    const IN_A_FUNCTION: &'static str = "a"; //~ clippy::redundant_static_lifetimes
+    let local: &'static str = "a";
+}
+
+struct S(&'static str);
+
+impl S {
+    const ASSOCIATED: &'static str = "a";
+}
+
+trait T {
+    const ASSOCIATED: &'static str = "a";
+}
+
+unsafe extern "C" {
+    static FOREIGN: &'static u8;
+}
+
+#[allow(clippy::redundant_static_lifetimes)]
+const ALLOWED: &'static str = "a";
+
+#[allow(clippy::style)]
+mod allowed {
+    const BY_ITS_GROUP: &'static str = "a";
+}
+
+macro_rules! constant {
+    ($name:ident, $ty:ty) => {
+        const $name: $ty = "a";
+    };
+}
+constant!(FROM_A_MACRO, &'static str);
