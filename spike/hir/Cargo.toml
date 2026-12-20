@@ -15,12 +15,22 @@ debug = false
 ra_ap_hir = "=0.0.372"
 ra_ap_ide_db = "=0.0.372"
 ra_ap_hir_def = "=0.0.372"
+ra_ap_hir_expand = "=0.0.372"
+ra_ap_hir_ty = "=0.0.372"
 ra_ap_load-cargo = "=0.0.372"
 ra_ap_project_model = "=0.0.372"
 ra_ap_syntax = "=0.0.372"
 ra_ap_vfs = "=0.0.372"
 ra_ap_paths = "=0.0.372"
 ra_ap_cfg = "=0.0.372"
-ra_ap_intern = "=0.0.372"
+# The trait that gives a type's kind, at the version `ra_ap_hir_ty` uses.
+ra-ap-rustc_type_ir = { version = "0.167", default-features = false }
+# The version the `ra_ap_*` crates use: the engine's queries live in their database.
+salsa = { version = "0.28", default-features = false, features = ["macros", "inventory"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+ra_ap_test_fixture = "=0.0.372"
+# The incremental check against a full one over random edits. Not on crates.io: pinned to a commit.
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b" }

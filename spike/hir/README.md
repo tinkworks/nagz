@@ -31,9 +31,78 @@ The first run disagreed on 31 of them, all fixed in the spike: an expression's o
 reports "unused logical operation" for `a || b;`; and a must-use value dropped inside a local macro's definition is
 reported at the call.
 
+## The warm engine (#19)
+
+`src/engine.rs` runs the two lints as salsa queries over HIR bodies, not over syntax with `Semantics`, the first
+version. Owner's Mac (M3 Max, 16 cores, 128 GB), 2026-12-20, rust 1.100.1, the seeded simee (170 crates, 64,459
+bodies), one run each, the 1-minute load below 16 at the start but not quiet. Findings were byte for byte the first
+version's in every run, and equal to clippy's on that Mac: 5,943 places (3,953 `unwrap_used`, 1,990 `unused_must_use`;
+more than the 5,798 below because macOS compiles other files), none on one side only. The Linux run was not repeated.
+
+| | first version | engine, 1 thread | 2 | 4 | 6 |
+|---|--:|--:|--:|--:|--:|
+| first pass, after loading | 55 to 62 s | 82 s | 44 s | 27 s | 20 to 22 s |
+| a statement added in a body of `sim-core/src/backoff.rs`, the whole answer again | 16 to 18 s | 0.6 to 0.9 s | 0.3 to 0.5 s | 0.2 to 0.3 s | 0.1 to 0.4 s |
+| a function added there, the whole answer again | 26 to 27 s | 17 to 26 s | 9 to 17 s | 5.7 to 5.8 s | 3.7 to 3.8 s |
+| peak RSS | 7.9 GB | 7.7 GB | 7.7 GB | 7.8 GB | 7.8 GB |
+
+Reproduce, with `RUSTUP_TOOLCHAIN=1.100.1` and `F=crates/sim-core/src/backoff.rs`:
+`/usr/bin/time -l target/release/nagz-hir-spike <seeded simee> --threads 6 --edit $F --body --edit $F`. The first version
+is `main.rs` at d783a5c.
+
+**Why an edit cost a whole pass.** `sample` on the pass after a one-body edit: salsa's verification took 3% of it and
+inference 2.5%; 69% lowered bodies again and expanded their macros again. rust-analyzer keeps only the last 512 bodies'
+source maps, 1,024 macro expansions and 128 parsed files when a change comes in (`lru` in `ra_ap_hir_def`,
+`ra_ap_hir_expand`, `ra_ap_base_db`), and `Semantics` needs all of them for every file. The engine's `candidates` query
+reads only the lowered body and its types, so salsa checks all 64,459 in well under a second and runs one. Only a body
+with a candidate reads its source map.
+
+**What an edit lints again.** A body: that body. A changed signature or macro: the bodies that use it (5 and 2 in the
+hand edits below). An added function, a removed `use`, or a method whose signature changed and got an attribute: 4,900 to 6,000
+bodies, 4 to 5 s on 6 threads. The likely reason is that bodies read their crate's whole definition map; not profiled.
+
+**It misses nothing that we found.** `src/engine/props.rs` (tear) edits a workspace of two crates at random (bodies,
+signatures, impls, associated types, imports, macros, attributes, constants, broken code) and compares with a new
+database after every edit. `cargo test --release` makes about 500 edits, at least 50 of which must change the findings;
+one run of 8,000 cases made 39,072, of which 16,541 changed them, with no difference. On simee, six edits in a row
+(a body, a signature, a `use`, a macro, a method's return type and `#[must_use]`, a crate-wide `allow`) each gave what a
+new process gives on the same files.
+
+**rust-analyzer loses a dependency.** Its trait solver keeps a cache per thread, and an answer from the cache isn't
+recorded as something the asking query read (`DepNodeIndex` is an empty struct in `ra_ap_hir_ty`'s
+`next_solver/interner.rs`). When `type Item` of an impl changed, bodies that had got it from the cache kept the old type:
+wrong findings, which the property test found at once. So the engine empties that cache before each body, which is why
+one thread takes 82 s and not 62 s. Queries that one body's inference starts still share it: that hole is smaller, the
+39,072 edits didn't hit it, and only a fix in rust-analyzer closes it.
+
+**A file two crates include** is linted in each (`a_file_two_crates_include_is_linted_in_both`: the same call is an
+`Option` in one crate and a `Result` in the other). The first version gave the first crate's answer only.
+
+**What is left of the first pass**, by the innermost part of each sample on one thread: inference 36%, macro expansion
+21%, the trait solver 21%, impl tables, signatures and attributes 6%, lowering bodies 6%, salsa 4%, parsing 4%, name
+resolution 2%. Loading is 0.6 to 1.3 s with build scripts already run. Nearly all of it is computing types once, so it
+shrinks with threads and not with a better lint, and another lint on the same types should add only its own walk (not measured).
+
+- A process kept warm pays it once and then answers as in the table. It holds about 7.7 GB meanwhile.
+- A saved state of the database isn't available: salsa can persist queries, but rust-analyzer's types don't implement
+  it. Saved findings per crate, keyed by the files of the crate and its dependencies, would skip unchanged crates in a
+  cold run; an edit in `sim-core` would still lint nearly everything.
+
+**To ship in nagz**, beyond this:
+
+- A process that stays alive, with a limit on memory. A cold run on 6 threads takes 20 to 22 s, not under a second.
+- New and deleted files, `Cargo.toml`, features and build script output. `Engine::change` only takes new text for files
+  it knows; the rest needs a load, and only reloading the whole workspace exists.
+- The solver cache fixed in rust-analyzer, or a full pass now and then that compares.
+- Lint levels from `Cargo.toml` and the command line, and real parsing of attributes (now text matching, two lints).
+- Positions for lints that aren't about an expression (items, patterns, types), and constants inside signatures (array
+  lengths, const arguments), which have no body of their own here. Code that only another target or feature compiles
+  needs another load.
+- Each lint on its own fixtures, against clippy. These two say nothing about lints that need MIR or borrow checking.
+
 ## Time and memory
 
-Cloud container, 4 vCPU, 15 GB, 2026-12-19, rust 1.100.1; the spike in release, one thread for the lint pass.
+The first version. Cloud container, 4 vCPU, 15 GB, 2026-12-19, rust 1.100.1; the spike in release, one thread for the lint pass.
 
 | | spike (`ra_ap_hir`) | clippy |
 |---|--:|--:|
@@ -45,7 +114,7 @@ Cloud container, 4 vCPU, 15 GB, 2026-12-19, rust 1.100.1; the spike in release, 
 | an added function in the same file: the edited file / every file | 3.2 to 4.0 s / 52 to 57 s | |
 | peak RSS | 6.3 GB | |
 
-Reproduce: `cargo build --release` here, then with `RUSTUP_TOOLCHAIN=1.100.1`,
+Reproduce at d783a5c: `cargo build --release` here, then with `RUSTUP_TOOLCHAIN=1.100.1`,
 `target/release/nagz-hir-spike <simee checkout> [--edit <file> --times N [--body]]` (findings on stdout in nagz's
 format, phases on stderr).
 
@@ -55,10 +124,7 @@ format, phases on stderr).
   inference, it is the rules around it (spans, macros, lint levels), and those are ordinary code.
 - A cold run is slower than clippy and takes 6.3 GB, so tier 3 is no per-check CLI. Its win is a warm process: 0.1 s
   for an edited file against clippy's minute.
-- A new revision costs 40 s for a full pass even when only a body changed. A warm process lints the changed files and
-  only then the files that could see a changed signature; why salsa re-verifies that much is not yet known.
-- A file two crates include (`#[path]`) is analyzed in one crate's context (Semantics picks the first). It made no
-  difference here; a real tier 3 walks each crate's bodies instead.
+- The 40 s after an edit, the one thread and the file two crates include are answered in "The warm engine" above.
 
 ## Doc links (#12, experiment 1)
 
@@ -122,9 +188,8 @@ Not modeled yet, and silent on this corpus. Each would need a seeded case first:
 
 Continue on `ra_ap_hir`, as a warm process, not a per-run CLI: in nagz behind a feature (`--types`) for the lints that
 need types, with the scoreboard's fixtures for each, and in mek on a warm slot or the local daemon, which keep the
-database between runs. Before that: run the first pass on every core (database snapshots per thread), find the
-40 s re-verification, and walk bodies per crate. Leaving these lints to real clippy (tinkworks/mek#341) stays the
-fallback while a lint is not at parity.
+database between runs. The speed is there ("The warm engine"); what is missing to ship is listed there.
+Leaving these lints to real clippy (tinkworks/mek#341) stays the fallback while a lint is not at parity.
 
 ## Pin and bump
 
