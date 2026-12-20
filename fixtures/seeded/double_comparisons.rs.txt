@@ -1,0 +1,93 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::double_comparisons)]
+
+pub struct S {
+    pub f: u32,
+    pub g: (u32, u32),
+}
+
+pub fn or_forms(x: u32, y: u32) {
+    let _ = x == y || x < y; //~ clippy::double_comparisons
+    let _ = x < y || x == y; //~ clippy::double_comparisons
+    let _ = x == y || x > y; //~ clippy::double_comparisons
+    let _ = x > y || x == y; //~ clippy::double_comparisons
+    let _ = x < y || x > y; //~ clippy::double_comparisons
+    let _ = x > y || x < y; //~ clippy::double_comparisons
+}
+
+pub fn and_forms(x: u32, y: u32) {
+    let _ = x <= y && x >= y; //~ clippy::double_comparisons
+    let _ = x >= y && x <= y; //~ clippy::double_comparisons
+    let _ = x != y && x >= y; //~ clippy::double_comparisons
+    let _ = x >= y && x != y; //~ clippy::double_comparisons
+    let _ = x != y && x <= y; //~ clippy::double_comparisons
+    let _ = x <= y && x != y; //~ clippy::double_comparisons
+}
+
+pub fn operands(x: u32, y: u32, a: [u32; 2], s: &S, c: i32, r: &u32) {
+    let _ = (x == y || x < y); //~ clippy::double_comparisons
+    let _ = (x < y) || (x > y); //~ clippy::double_comparisons
+    let _ = a[0] == y || a[0] < y; //~ clippy::double_comparisons
+    let _ = a[1] >= x && a[1] != x; //~ clippy::double_comparisons
+    let _ = s.f == y || s.f < y; //~ clippy::double_comparisons
+    let _ = s.g.0 == y || s.g.0 < y; //~ clippy::double_comparisons
+    let _ = x + 1 == y || x + 1 < y; //~ clippy::double_comparisons
+    let _ = !x == y || !x < y; //~ clippy::double_comparisons
+    let _ = c == -1 || c < -1; //~ clippy::double_comparisons
+    let _ = -c == 1 || -c < 1; //~ clippy::double_comparisons
+    let _ = x as u64 == 1 || (x as u64) < 1; //~ clippy::double_comparisons
+    let _ = *r == y || *r < y; //~ clippy::double_comparisons
+    let _ = &x == &y || &x < &y; //~ clippy::double_comparisons
+    let _ = x == 1 || x < 0x1; //~ clippy::double_comparisons
+    let _ = x == 1_0 || x < 10; //~ clippy::double_comparisons
+    let _ = 1 + y == x || y + 1 < x; //~ clippy::double_comparisons
+    let _ = x == y || x < y || x == 3; //~ clippy::double_comparisons
+    let _ = x > 1 && (x == y || x < y); //~ clippy::double_comparisons
+    let _ = if x == y || x < y { 1 } else { 2 }; //~ clippy::double_comparisons
+}
+
+pub fn left_alone(x: u32, y: u32, z: u32, v: Vec<u32>, s: &S) {
+    let _ = x == y || y < x;
+    let _ = x == y && x < y;
+    let _ = x == y || x <= y;
+    let _ = x != y || x < y;
+    let _ = x < y && x > y;
+    let _ = x < y || x < y;
+    let _ = x == y || x < z;
+    let _ = x == y || x < y + 0;
+    let _ = x == y || z < y;
+    let _ = x < y || y > x;
+    let _ = v.len() == 1 || v.len() < 1;
+    let _ = f(x) == y || f(x) < y;
+    let _ = x == f(y) || x < f(y);
+    let _ = x == y || x < y.min(1);
+    let _ = v[f(x) as usize] == y || v[f(x) as usize] < y;
+    let _ = (x == y) == (x < y);
+    let _ = { x } == y || { x } < y; //~ clippy::double_comparisons
+}
+
+fn f(x: u32) -> u32 {
+    x
+}
+
+pub fn in_macros(x: u32, y: u32) {
+    assert!(x == y || x < y); //~ clippy::double_comparisons
+    println!("{}", x == y || x < y); //~ clippy::double_comparisons
+    let _ = vec![x == y || x < y]; //~ clippy::double_comparisons
+    let _ = matches!(x, 1) || x == y || x < y + 1;
+}
+
+#[allow(clippy::double_comparisons)]
+pub fn allowed(x: u32, y: u32) {
+    let _ = x == y || x < y;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        let (x, y) = (1, 2);
+        let _ = x == y || x < y; //~ clippy::double_comparisons
+    }
+}

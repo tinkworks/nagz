@@ -102,6 +102,8 @@ pub struct Config {
     pub(crate) imports: crate::syntax::imports::Options,
     pub(crate) names: crate::syntax::non_expressive_names::Options,
     pub(crate) items: crate::syntax::item_lints::Options,
+    /// The options of the number lints.
+    pub(crate) numbers: crate::syntax::numbers::Options,
     /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
@@ -135,6 +137,7 @@ impl Default for Config {
             imports: Default::default(),
             names: Default::default(),
             items: Default::default(),
+            numbers: crate::syntax::numbers::Options::default(),
             force_warn: Vec::new(),
             deny_warnings: false,
         }
@@ -278,6 +281,7 @@ impl Config {
         self.imports.apply(&doc)?;
         self.names.apply(&doc)?;
         self.items.apply(&doc)?;
+        self.numbers.apply(&doc)?;
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
             self.msrv = minor_of(version);
