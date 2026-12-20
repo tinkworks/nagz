@@ -19,6 +19,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
+[dev-dependencies]
+# Property tests with shrinking and replay tokens (tests/props). Not on crates.io: pinned to a commit, as mek pins it.
+# A dev-dependency without a version is dropped when the crate is published.
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b", default-features = false }
+
 [lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
