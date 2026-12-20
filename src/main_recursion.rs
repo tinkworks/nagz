@@ -180,6 +180,8 @@ mod tests {
         let main = "fn main() {\n    main();\n}\n";
         let manifest = "[package]\nname = \"a\"\nedition = \"2024\"\n[[example]]\nname = \"x\"\ncrate-type = [\"lib\"]\n";
         assert_eq!(of(&[("Cargo.toml", manifest), ("examples/x.rs", main)]), [""; 0]);
+        let underscore = manifest.replace("crate-type", "crate_type");
+        assert_eq!(of(&[("Cargo.toml", &underscore), ("examples/x.rs", main)]), [""; 0]);
         let both = manifest.replace("[\"lib\"]", "[\"bin\"]");
         assert_eq!(of(&[("Cargo.toml", &both), ("examples/x.rs", main)]), ["examples/x.rs:2"]);
     }

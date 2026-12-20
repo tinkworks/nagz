@@ -396,7 +396,7 @@ fn in_extern_block(node: &SyntaxNode) -> bool {
 /// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates` that count
 /// ([`crate::builds`]). `inner` is what is around it within a macro's arguments.
 fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, crates: &[Crates<'_>], at: usize) -> BTreeSet<Level> {
-    let Above { attrs: own, of_file, test } = around;
+    let Above { attrs: own, of_file, test, made_test } = around;
     let config = crates[at].config;
     // clippy looks for this one before macros are expanded: a call still has its attributes, and a `cfg_attr` that
     // isn't the crate's is not yet what it gives.
@@ -421,7 +421,7 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let mut levels = BTreeSet::new();
     for view in &crates[at].views {
         let tests_skipped = if lint == Lint::DisallowedNames { in_test(view) } else { only_tests(view) };
-        if (tests_skipped && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
+        if ((tests_skipped || *made_test) && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
             continue;
         }
         let having = having(&crates[at], view);
@@ -449,6 +449,8 @@ struct Above {
     of_file: usize,
     /// Only a test build compiles it: it is under `#[cfg(test)]` or `#[test]`.
     test: bool,
+    /// A function around it has an attribute that may be a macro making a test of it.
+    made_test: bool,
 }
 
 /// [`Above`] for the nodes with a finding, each computed once, and the attributes of each node around them read once:
@@ -464,14 +466,15 @@ impl AttrsAbove {
         if let Some((_, above)) = self.last.borrow().as_ref().filter(|(last, _)| last == node) {
             return Rc::clone(above);
         }
-        let mut above = Above { attrs: Vec::new(), of_file: 0, test: false };
+        let mut above = Above { attrs: Vec::new(), of_file: 0, test: false, made_test: false };
         let mut chain: Vec<SyntaxNode> = node.ancestors().collect();
         chain.reverse();
         for around in chain {
             let mut own = self.own.borrow_mut();
             let kind = around.kind();
             let attrs = own.entry(around).or_insert_with_key(|n| Rc::new(own_attrs(n).chain(inner_attrs(n)).collect()));
-            above.test |= attrs.iter().any(|a| is_test_attr(a));
+            above.test |= attrs.iter().any(|a| needs_test(a));
+            above.made_test |= kind == SyntaxKind::FN && attrs.iter().any(|a| may_be_made_a_test(a));
             let is_call = matches!(kind, SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR);
             let stays = |a: &&String| !is_call || predicate(a).is_some();
             above.attrs.extend(attrs.iter().filter(stays).cloned());
@@ -502,73 +505,27 @@ fn call_attrs(node: &SyntaxNode) -> Vec<String> {
     around.iter().chain([node]).filter(|_| is_call).flat_map(leading_attrs).collect()
 }
 
-/// Is `attr`, as [`attr_text`] gives it, what makes an item test code to clippy: `cfg(test)`, an attribute called `test` by
-/// its last name (`tokio::test`), or one that nagz doesn't know, which a macro may expand to `#[test]` (`rstest`).
-pub(crate) fn is_test_attr(attr: &str) -> bool {
-    if attr == "cfg(test)" {
-        return true;
-    }
-    let name = attr.split(['(', '=']).next().unwrap_or(attr);
-    name.rsplit("::").next() == Some("test") || !is_known_attr(name)
+/// An attribute's name, without its path, from its text as [`attr_text`] gives it.
+fn attr_name(attr: &str) -> &str {
+    let path = attr.split(['(', '=', '[', '{']).next().unwrap_or(attr);
+    path.rsplit("::").next().unwrap_or(path)
 }
 
-/// An attribute of rustc's, of a tool or of a crate that is often used, which no macro makes a test of.
-fn is_known_attr(name: &str) -> bool {
-    const KNOWN: &[&str] = &[
-        "allow",
-        "warn",
-        "deny",
-        "forbid",
-        "expect",
-        "cfg",
-        "cfg_attr",
-        "doc",
-        "inline",
-        "derive",
-        "must_use",
-        "deprecated",
-        "repr",
-        "non_exhaustive",
-        "no_mangle",
-        "export_name",
-        "link_name",
-        "link",
-        "link_section",
-        "cold",
-        "track_caller",
-        "target_feature",
-        "automatically_derived",
-        "macro_use",
-        "macro_export",
-        "path",
-        "should_panic",
-        "ignore",
-        "bench",
-        "global_allocator",
-        "panic_handler",
-        "used",
-        "unsafe",
-        "proc_macro",
-        "proc_macro_derive",
-        "proc_macro_attribute",
-        "feature",
-        "no_std",
-        "no_main",
-        "thread_local",
-        "coverage",
-        "instruction_set",
-        "naked",
-        "optimize",
-        "default",
-        "serde",
-        "tokio::main",
-        "async_std::main",
-        "wasm_bindgen",
-        "pyfunction",
-        "pymethods",
-        "pyclass",
-    ];
-    KNOWN.contains(&name) || ["clippy::", "rustfmt::", "diagnostic::", "rustc_"].iter().any(|p| name.starts_with(p))
+/// Does the attribute make what it is on clippy's test code: `#[cfg(test)]` and nothing more in the `cfg`, `#[test]`, or
+/// one called `test` by its last name (`#[tokio::test]`)?
+pub(crate) fn is_test_attr(attr: &str) -> bool {
+    attr == "cfg(test)" || attr_name(attr) == "test"
+}
+
+/// Does the attribute keep what it is on out of every build but a test's?
+pub(crate) fn needs_test(attr: &str) -> bool {
+    is_test_attr(attr)
+}
+
+/// May the attribute, on a function, be a macro that makes a `#[test]` of it? Only for the lints that are silent in tests,
+/// and not for what the levels, the builds or what builds a variant look at.
+pub(crate) fn may_be_made_a_test(attr: &str) -> bool {
+    !is_test_attr(attr) && crate::syntax::may_be_a_macro(attr)
 }
 
 /// The attributes of `node` itself, as [`attr_text`] gives them. With its doc comments they lead its children, so a long

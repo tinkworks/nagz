@@ -36,8 +36,22 @@ pub(crate) enum Reach {
 /// tokens or in a `macro_rules!`'s body, and every word of a call of a `macro_rules!` that writes one.
 fn macro_words<'a>(krate: &Crate<'a>) -> HashSet<&'a str> {
     let items = || krate.modules.iter().flat_map(|module| module.items);
-    let writers: HashSet<&str> =
-        items().filter_map(|i| if let Item::MacroDef { name, .. } = i { Some(name.as_str()) } else { None }).collect();
+    // The `macro_rules!` that write a `use` or a `mod`, and those that call one: until no more are found.
+    let mut writers: HashSet<&str> =
+        items().filter_map(|i| if let Item::MacroDef { name, writes: true, .. } = i { Some(name.as_str()) } else { None }).collect();
+    loop {
+        let before = writers.len();
+        for item in items() {
+            if let Item::MacroDef { name, calls, .. } = item
+                && calls.iter().any(|c| writers.contains(c.as_str()))
+            {
+                writers.insert(name);
+            }
+        }
+        if writers.len() == before {
+            break;
+        }
+    }
     let mut words = HashSet::new();
     for item in items() {
         match item {

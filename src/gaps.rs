@@ -2,16 +2,28 @@
 
 use crate::Lint;
 
+/// What every lint that waits for the crate's exports gets wrong about macros.
+macro_rules! exports {
+    () => {
+        "; an item that a `use` or a `mod` in a macro's tokens names has no finding, whether the macro exports it or not, and a \
+         call of a `macro_rules!` that writes a `use` or a `mod`, or calls one that does, counts all its words the same, even \
+         when the macro is never called or writes `pub(crate) use`; an item that a macro exports in another way is reported as \
+         not exported: a proc macro's, a `macro_rules!` of another crate of the workspace, one imported under another name \
+         (`use ex as ey`), or a file that `include!` loads"
+    };
+}
+
 /// The gap of one of the lints that name items, their names or their `impl`s.
 pub(crate) fn of(lint: Lint) -> &'static str {
     match lint {
         Lint::BoxCollection => {
-            "a `Box` in a type that another lint of clippy's pass over types stops at (`Vec<Box<T>>` when the size of `T` is small, \
+            concat!(
+                "a `Box` in a type that another lint of clippy's pass over types stops at (`Vec<Box<T>>` when the size of `T` is small, \
              `Rc<Box<T>>` when it is sized), which this takes for none, or leaves out when it can't tell; an alias, or a name that a \
              path into the crate leads to; a file with a glob of the crate (`use super::*`) has none, since the glob may give the \
-             name of the type, which this doesn't look for; a `pub` item in a file that no `mod` reaches has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported; an item that a `use` or a `mod` in a macro's tokens names has no finding, whether the macro exports it or not, and a \
-             call of a `macro_rules!` that writes a `use` or a `mod` counts all its words the same; an item that a macro exports with \
-             other words (a proc macro's) is reported as not exported"
+             name of the type, which this doesn't look for; a `pub` item in a file that no `mod` reaches has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
+                exports!()
+            )
         }
         Lint::DisallowedNames => {
             "a name in a macro's arguments or that a macro writes; an identifier pattern that is a constant or a unit or tuple struct of \
@@ -21,17 +33,19 @@ pub(crate) fn of(lint: Lint) -> &'static str {
             "a function that a macro writes, and that in a `macro_rules!`, which clippy reports where it is written"
         }
         Lint::EnumVariantNames | Lint::UpperCaseAcronyms => {
-            "an item that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a `pub` item in a file \
-             that no `mod` reaches (one a macro declares) is taken for one the crate exports, and has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported; an item that a `use` or a `mod` in a macro's tokens names has no finding, whether the macro exports it or not, and a \
-             call of a `macro_rules!` that writes a `use` or a `mod` counts all its words the same; an item that a macro exports with \
-             other words (a proc macro's) is reported as not exported"
+            concat!(
+                "an item that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a `pub` item in a file \
+             that no `mod` reaches (one a macro declares) is taken for one the crate exports, and has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
+                exports!()
+            )
         }
         Lint::ExtraUnusedTypeParameters => {
-            "a function that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a body of macros that \
+            concat!(
+                "a function that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a body of macros that \
              may expand to nothing is taken for an empty one; more than eight unused parameters with a trait that may be the crate's, one of them private, leave the whole function out; a bound by a trait of the crate that a glob or a re-export of std's leads \
-             to, whose exports this can't settle, keeps the parameter from being reported; an item that a `use` or a `mod` in a macro's tokens names has no finding, whether the macro exports it or not, and a \
-             call of a `macro_rules!` that writes a `use` or a `mod` counts all its words the same; an item that a macro exports with \
-             other words (a proc macro's) is reported as not exported"
+             to, whose exports this can't settle, keeps the parameter from being reported",
+                exports!()
+            )
         }
         Lint::ItemsAfterTestModule => {
             "an item that a macro writes after the module, which clippy takes for a reason to say nothing (a macro call there makes this say \
@@ -43,12 +57,13 @@ pub(crate) fn of(lint: Lint) -> &'static str {
              anywhere in it is left alone for the whole of it"
         }
         Lint::ManualNonExhaustive => {
-            "an enum whose hidden variant is built where this can't see: a macro's tokens, an import of it under another name, an \
+            concat!(
+                "an enum whose hidden variant is built where this can't see: a macro's tokens, an import of it under another name, an \
              unqualified use of one of that name (of any enum), or a derive that isn't std's, which are all taken for building it; \
              `rust-version` in Cargo.toml and `#![clippy::msrv]` before 1.40; a `pub` item in a file that no `mod` reaches (one a macro \
-             declares) has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported; an item that a `use` or a `mod` in a macro's tokens names has no finding, whether the macro exports it or not, and a \
-             call of a `macro_rules!` that writes a `use` or a `mod` counts all its words the same; an item that a macro exports with \
-             other words (a proc macro's) is reported as not exported"
+             declares) has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
+                exports!()
+            )
         }
         Lint::ModuleInception => {
             "a module that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a `mod` in a function's \

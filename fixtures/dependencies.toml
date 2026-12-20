@@ -1,2 +1,3 @@
 # The crates the fixtures use: the scoreboard and scripts/fidelity.sh put this table in the fixtures' Cargo.toml.
 serde = { version = "1", default-features = false, features = ["std"] }
+tracing = { version = "0.1", default-features = false, features = ["attributes"] }

@@ -245,3 +245,20 @@ mod wrapped {
 wrap! {
     pub use wrapped::Pick;
 }
+
+// A macro that hands its arguments to the one that writes the `use`.
+macro_rules! forward {
+    ($path:path) => {
+        reexport!($path);
+    };
+}
+
+mod forwarded {
+    pub enum Way {
+        WayOne,
+        WayTwo,
+        WayThree,
+    }
+}
+
+forward!(forwarded::Way);

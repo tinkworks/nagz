@@ -374,7 +374,7 @@ impl Arguments {
         }
         let mut scope = around.clone();
         scope.constant = constant.unwrap_or(scope.constant);
-        scope.test |= own.iter().any(|a| source::is_test_attr(a));
+        scope.test |= own.iter().any(|a| source::needs_test(a));
         Rc::make_mut(&mut scope.attrs).extend(own);
         Some(scope)
     }

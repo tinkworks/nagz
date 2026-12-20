@@ -375,7 +375,7 @@ pub(crate) fn is_built(krate: &Crate<'_>, enumeration: &str, variant: &str, read
 /// Can the identifier `token`, which is the name of a variant, build it?
 fn builds(token: &SyntaxToken, enumeration: &str) -> bool {
     let ancestors: Vec<SyntaxNode> = token.parent_ancestors().collect();
-    if ancestors.iter().any(|a| own_attrs(a).any(|attr| crate::source::is_test_attr(&attr))) {
+    if ancestors.iter().any(|a| own_attrs(a).any(|attr| crate::source::needs_test(&attr))) {
         return false;
     }
     let kinds: Vec<SyntaxKind> = ancestors.iter().map(SyntaxNode::kind).collect();
@@ -513,6 +513,13 @@ mod tests {
         assert_eq!(lines(Lint::ManualNonExhaustive, &format!("{head}fn f() -> E {{ E::__Hidden }}\n"), &Config::default()), [0; 0]);
         let test = format!("{head}#[cfg(test)]\nmod tests {{ fn f() -> super::E {{ super::E::__Hidden }} }}\n");
         assert_eq!(lines(Lint::ManualNonExhaustive, &test, &Config::default()), [1]);
+    }
+
+    #[test]
+    fn a_variant_built_under_a_macro_s_attribute_is_built() {
+        let head = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n";
+        let built = format!("{head}#[instrument]\nfn f() -> E {{ E::__Hidden }}\n");
+        assert_eq!(lines(Lint::ManualNonExhaustive, &built, &Config::default()), [0; 0]);
     }
 
     #[test]

@@ -33,6 +33,11 @@ use std::rc::Rc;
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
 pub(crate) use idioms::gap;
 
+/// May the attribute `attr`, as [`crate::modtree::attr_text`] gives it, be a macro's?
+pub(crate) fn may_be_a_macro(attr: &str) -> bool {
+    empty_lines::kind(attr).may_be_a_macro()
+}
+
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;
 
@@ -62,7 +67,7 @@ pub(crate) fn lint(
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
         macro_calls::braces(node, &name, &tree, config, &mut sink);
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
-            let test = attrs.iter().any(|a| source::is_test_attr(a));
+            let test = attrs.iter().any(|a| source::needs_test(a));
             let mut scope = Scope::default();
             scope.attrs = Rc::new(attrs);
             scope.test = test;
@@ -176,6 +181,57 @@ mod tests {
     /// The places alone.
     pub(super) fn places(lint: Lint, text: &str) -> Vec<(u32, u32)> {
         found(lint, text).into_iter().map(|(line, column, _)| (line, column)).collect()
+    }
+
+    /// `lint`'s places in `text` with `config`, the other lints allowed.
+    fn places_with(lint: Lint, text: &str, mut config: Config) -> Vec<(u32, u32)> {
+        for &other in Lint::ALL {
+            config.set(other, Level::Allow);
+        }
+        config.set(lint, Level::Warn);
+        lint_source(text, &config).into_iter().map(|f| (f.line, f.column)).collect()
+    }
+
+    #[test]
+    fn an_attribute_that_nagz_does_not_know_is_not_a_test_for_the_levels() {
+        // A macro's attribute on a function, or on an `impl`: the crate's `cfg_attr(not(test), deny(..))` is what it is under.
+        let text = "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n#[instrument]\npub fn b(x: Option<u8>) -> u8 { x.unwrap() }\n#[instrument]\nimpl S {\n    pub fn m(x: Option<u8>) -> u8 { x.unwrap() }\n}\n";
+        let mut config = Config::default();
+        config.set(Lint::UnwrapUsed, Level::Warn);
+        let found: Vec<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.level)).collect();
+        assert_eq!(found, [(3, Level::Warn), (3, Level::Deny), (6, Level::Warn), (6, Level::Deny)]);
+    }
+
+    #[test]
+    fn only_an_unknown_attribute_on_a_function_may_make_a_test() {
+        let mut config = Config::default();
+        config.allow_unwrap_in_tests = true;
+        let unwrap = |text: &str| places_with(Lint::UnwrapUsed, text, config.clone());
+        // The function's own, which may be a macro that makes a test; not an `impl`'s, a module's or the crate's.
+        assert_eq!(unwrap("#[rstest]\nfn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+        assert_eq!(unwrap("#[instrument]\nimpl S {\n    fn m(x: Option<u8>) { x.unwrap(); }\n}\n"), [(3, 27)]);
+        assert_eq!(unwrap("#[instrument]\nmod m {\n    fn m(x: Option<u8>) { x.unwrap(); }\n}\n"), [(3, 27)]);
+        for attr in [
+            "recursion_limit = \"256\"",
+            "type_length_limit = \"256\"",
+            "windows_subsystem = \"windows\"",
+            "crate_type = \"lib\"",
+            "crate_name = \"a\"",
+        ] {
+            assert_eq!(unwrap(&format!("#![{attr}]\nfn f(x: Option<u8>) {{ x.unwrap(); }}\n")), [(2, 23)], "{attr}");
+        }
+        assert_eq!(unwrap("#[test]\nfn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+        assert_eq!(unwrap("#[tokio::test]\nasync fn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+    }
+
+    #[test]
+    fn explicit_write_and_dbg_are_found_under_an_unknown_attribute_of_an_impl() {
+        let write = "#[instrument]\nimpl S {\n    fn m() { writeln!(std::io::stdout(), \"a\").unwrap(); }\n}\n";
+        assert_eq!(places_with(Lint::ExplicitWrite, write, Config::default()), [(3, 14)]);
+        let mut config = Config::default();
+        config.allow_dbg_in_tests = true;
+        let dbg = "#![recursion_limit = \"256\"]\n#[instrument]\nimpl S {\n    fn m() { dbg!(1); }\n}\n";
+        assert_eq!(places_with(Lint::DbgMacro, dbg, config).len(), 1);
     }
 
     #[test]

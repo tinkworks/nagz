@@ -110,10 +110,14 @@ pub(crate) enum Item {
         /// All its words.
         words: Vec<String>,
     },
-    /// A `macro_rules!` whose body writes a `use` or a `mod`: a call of it may export what its arguments name.
+    /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
     MacroDef {
         name: String,
         in_use: Vec<String>,
+        /// Whether its body has a `use` or a `mod`.
+        writes: bool,
+        /// The macros that its body calls, by their last name.
+        calls: Vec<String>,
     },
     /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
     /// the crate exports.
@@ -573,10 +577,17 @@ impl Reader<'_> {
             }
             ast::Item::MacroRules(rules) => {
                 let (in_use, _) = macro_words(rules.syntax());
-                let writes =
-                    rules.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).any(|t| matches!(t.text(), "use" | "mod"));
-                if let (true, Some(name)) = (writes, rules.name()) {
-                    out.push(Item::MacroDef { name: bare(name.text()), in_use });
+                let tokens: Vec<_> = rules.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).collect();
+                let writes = tokens.iter().any(|t| matches!(t.text(), "use" | "mod"));
+                let mut calls: Vec<String> = tokens
+                    .windows(2)
+                    .filter(|w| w[0].kind() == SyntaxKind::IDENT && w[1].kind() == SyntaxKind::BANG)
+                    .map(|w| bare(w[0].text()))
+                    .collect();
+                calls.sort_unstable();
+                calls.dedup();
+                if let (true, Some(name)) = (writes || !calls.is_empty(), rules.name()) {
+                    out.push(Item::MacroDef { name: bare(name.text()), in_use, writes, calls });
                 }
             }
             _ => {}

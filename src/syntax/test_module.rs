@@ -45,9 +45,16 @@ fn says_nothing(item: &ast::Item) -> bool {
         ast::Item::ExternBlock(b) if b.unsafe_token().is_some() => true,
         _ => own_attrs(item.syntax()).any(|a| match kind(&a) {
             Kind::Kept | Kind::When { gives: Some(false), a_macro: false } => false,
+            // What a `cfg_attr` gives that the compiler keeps (a level, `inline`) writes no item.
+            Kind::When { .. } if gives_only_kept(&a) => false,
             Kind::Gone | Kind::Unknown | Kind::When { .. } => true,
         }),
     }
+}
+
+/// Does the `cfg_attr` `text` give attributes that stay, and no macro's?
+fn gives_only_kept(text: &str) -> bool {
+    crate::source::cfg_attr(text).is_some_and(|(_, given)| given.into_iter().all(|a| kind(a) == Kind::Kept || gives_only_kept(a)))
 }
 
 /// Is `item` not in a build that has `cfg(test)`?
@@ -94,6 +101,16 @@ mod tests {
         assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[tokio::main]\nfn t() {}\n"), []);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\nunsafe extern \"C\" { fn g(); }\n"), []);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\nextern \"C\" { fn g(); }\n"), [(2, 1)]);
+    }
+
+    #[test]
+    fn a_cfg_attr_that_gives_what_stays_says_nothing_of_items() {
+        let after = |attr: &str| at(&format!("#[cfg(test)]\nmod tests {{}}\n{attr}\npub fn f() {{}}\n"));
+        assert_eq!(after("#[cfg_attr(test, allow(clippy::byte_char_slices))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(any(test, windows), warn(clippy::complexity))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(test, inline, allow(dead_code))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(unix, cfg_attr(test, allow(dead_code)))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(test, allow(dead_code), instrument)]"), []);
     }
 
     #[test]
