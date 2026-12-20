@@ -1,0 +1,50 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::writeln_empty_string)]
+
+use std::fmt::Write;
+
+pub fn empties(out: &mut String, x: i32) {
+    writeln!(out, ""); //~ clippy::writeln_empty_string
+    writeln!(out, ""); //~ clippy::writeln_empty_string
+    writeln!(out, );
+    writeln!(out, );
+    writeln!(out, r""); //~ clippy::writeln_empty_string
+    writeln!(out, r#""#); //~ clippy::writeln_empty_string
+    writeln!(out, "", ); //~ clippy::writeln_empty_string
+    writeln!(out, "\n");
+    writeln!(out, " ");
+    writeln!(out, "{}", "");
+    writeln!(out, "{{}}");
+    writeln!(out, "{}", x);
+    writeln!(out,  //~ clippy::writeln_empty_string
+        ""
+    );
+    writeln!(out, concat!());
+    writeln!(out, stringify!());
+    writeln!(out, "\
+    "); //~^ clippy::writeln_empty_string
+    writeln!(out, "{x}", x = "");
+    writeln!(out, /* c */ ""); //~ clippy::writeln_empty_string
+    writeln!(out, "" /* c */); //~ clippy::writeln_empty_string
+    write!(out, "");
+    writeln!(out, "\u{0}");
+}
+
+pub fn macros(out: &mut String) {
+    let _ = vec![writeln!(out, "")];
+    let _ = Some(writeln!(out, "")); //~ clippy::writeln_empty_string
+    assert!({ writeln!(out, ""); true }); //~ clippy::writeln_empty_string
+    dbg!(writeln!(out, ""));
+    let _ = (writeln!(out, ""),); //~ clippy::writeln_empty_string
+}
+
+#[allow(clippy::writeln_empty_string)]
+pub fn allowed(out: &mut String) { writeln!(out, ""); }
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+    #[test]
+    fn t() { let out = &mut String::new(); writeln!(out, ""); } //~ clippy::writeln_empty_string
+}

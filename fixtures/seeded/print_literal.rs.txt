@@ -1,0 +1,158 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::print_literal)]
+
+pub fn literals(x: i32, y: &str) {
+    println!("{}", "a"); //~ clippy::print_literal
+    print!("{}", "a"); //~ clippy::print_literal
+    eprintln!("{}", "a"); //~ clippy::print_literal
+    eprint!("{}", "a"); //~ clippy::print_literal
+    println!("{}", 'c'); //~ clippy::print_literal
+    println!("{}", true); //~ clippy::print_literal
+    println!("{}", false); //~ clippy::print_literal
+    println!("{}", 1);
+    println!("{}", 1.5);
+    println!("{}", -1);
+    println!("{}", b'a');
+    println!("{:?}", "a");
+    println!("{:5}", "a");
+    println!("{:<}", "a");
+    println!("{:.1}", "a");
+    println!("{:#}", "a");
+    println!("{:x}", 255);
+    println!("{:}", "a"); //~ clippy::print_literal
+    println!("{:.}", "a"); //~ clippy::print_literal
+    println!("{0}", "a"); //~ clippy::print_literal
+    println!("{0} {0}", "a");
+    println!("{0} {1}", "a", y); //~ clippy::print_literal
+    println!("{} {}", y, "a"); //~ clippy::print_literal
+    println!("{} {}", "a", "b"); //~ clippy::print_literal
+    println!("{} {} {}", "a", y, "b"); //~ clippy::print_literal
+    println!("{y} {}", "a"); //~ clippy::print_literal
+    println!("{a}", a = "x"); //~ clippy::print_literal
+    println!("{a} {a}", a = "x");
+    println!("{a} {b}", a = "x", b = y); //~ clippy::print_literal
+    println!("{a} {}", "z", a = "x"); //~ clippy::print_literal
+    println!("{}{}", "a", "b"); //~ clippy::print_literal
+    println!("{1} {0}", y, "a"); //~ clippy::print_literal
+    println!("{:1$}", y, 3);
+    println!("{:.*}", 3, 1.5);
+    println!("{:w$}", "a", w = 3);
+    println!("{:.*} {}", 3, 1.5, "a"); //~ clippy::print_literal
+    println!("{} {:1$}", "a", 4); //~ clippy::print_literal
+    println!("{}", ("a"));
+    println!("{}", { "a" });
+    println!("{}", concat!("a", "b"));
+    println!("{}", stringify!(a));
+    println!("{}", "a".to_string());
+    println!("{{}} {}", "a"); //~ clippy::print_literal
+    println!("{}", "{}"); //~ clippy::print_literal
+    println!("{}", "a\nb"); //~ clippy::print_literal
+    println!("{}", "a\\b"); //~ clippy::print_literal
+    println!("{}", "a\"b"); //~ clippy::print_literal
+    println!("{}", "\u{1F600}"); //~ clippy::print_literal
+    println!("{}", "\x41"); //~ clippy::print_literal
+    println!("{}", '\n'); //~ clippy::print_literal
+    println!("{}", '\''); //~ clippy::print_literal
+    println!("{}", '"'); //~ clippy::print_literal
+    println!("{}", '\\'); //~ clippy::print_literal
+    println!("{}", r"a"); //~ clippy::print_literal
+    println!("{}", r#"a"b"#); //~ clippy::print_literal
+    println!("{}", r"a\b"); //~ clippy::print_literal
+    println!("{}", "{"); //~ clippy::print_literal
+}
+
+pub fn raw_formats(y: &str) {
+    println!(r"{}", "a"); //~ clippy::print_literal
+    println!(r"{}", "a\nb");
+    println!(r"{}", "a\\b"); //~ clippy::print_literal
+    println!(r"{}", "a\"b"); //~ clippy::print_literal
+    println!(r"{}", "a#b"); //~ clippy::print_literal
+    println!(r"{}", r"a"); //~ clippy::print_literal
+    println!(r"{}", r#"a"b"#); //~ clippy::print_literal
+    println!(r"{}", r"a#b"); //~ clippy::print_literal
+    println!(r"{}", 'a'); //~ clippy::print_literal
+    println!(r"{}", '\n');
+    println!(r"{}", '\\'); //~ clippy::print_literal
+    println!(r"{}", '"'); //~ clippy::print_literal
+    println!(r"{}", '\''); //~ clippy::print_literal
+    println!(r"{}", true); //~ clippy::print_literal
+    println!(r#"{}"#, "a"); //~ clippy::print_literal
+    println!(r##"{}"##, "a"); //~ clippy::print_literal
+    println!(r"{} {}", "a\nb", "c"); //~ clippy::print_literal
+    println!(r"{} {}", "a\nb", y);
+    println!(r"{}", "\u{41}");
+    println!(r"{}", '#'); //~ clippy::print_literal
+    println!(r"{}", "é"); //~ clippy::print_literal
+}
+
+pub fn write_family(y: &str) {
+    let mut out = String::new();
+    use std::fmt::Write;
+    write!(out, "{}", "a");
+    writeln!(out, "{}", "a");
+}
+
+pub fn spans(y: &str) {
+    println!("{} {} {}", y, "a", //~ clippy::print_literal
+        "b");
+    println!(
+        "{}",
+        "a" //~ clippy::print_literal
+    );
+    println!("{1} {0}", "a", y); //~ clippy::print_literal
+    println!("{} {}", "a", y); //~ clippy::print_literal
+    println!("{} {} {}", y, "b", "c"); //~ clippy::print_literal
+    println!("{b} {a}", a = "a", b = y); //~ clippy::print_literal
+    println!("{c} {a} {b}", a = "a", b = y, c = "c"); //~ clippy::print_literal
+}
+
+pub fn nested(y: &str) {
+    let _ = vec![println!("{}", "a")];
+    let _ = vec![(println!("{}", "a"))];
+    let _ = vec![Some(println!("{}", "a"))]; //~ clippy::print_literal
+    let _ = vec![(), println!("{}", "a")];
+    let _ = vec![println!("{}", "a"); 1];
+    let _ = vec![{ println!("{}", "a"); 1 }]; //~ clippy::print_literal
+    dbg!(println!("{}", "a"));
+    dbg!(println!("{}", "a"), 1);
+    dbg!(if true { println!("{}", "a") } else { () }); //~ clippy::print_literal
+    assert_eq!((), println!("{}", "a"));
+    assert!(println!("{}", "a") == ()); //~ clippy::print_literal
+    assert!(matches!(println!("{}", "a"), ()));
+    let _ = matches!(println!("{}", "a"), ());
+    let _ = matches!((), () if { println!("{}", "a"); true }); //~ clippy::print_literal
+    panic!("{:?}", println!("{}", "a"));
+    println!("{:?}", println!("{}", "a"));
+    println!("{:?} {}", (println!("{}", "a"), 1), "b"); //~ clippy::print_literal
+    let _ = format!("{a:?}", a = println!("{}", "a"));
+    let _ = format!("{}", { println!("{}", "a"); 1 }); //~ clippy::print_literal
+    let _ = (println!("{}", "a"),); //~ clippy::print_literal
+    let _ = [println!("{}", "a")]; //~ clippy::print_literal
+    let _ = Some(println!("{}", "a")); //~ clippy::print_literal
+    let _ = println!("{}", "a").clone(); //~ clippy::print_literal
+}
+
+macro_rules! my_print { ($($t:tt)*) => { println!($($t)*) }; }
+pub fn macros(y: &str) {
+    let s = format!("{}", "a");
+    let p = format_args!("{}", "a").to_string();
+    panic!("{}", "a");
+    assert!(true, "{}", "a");
+    unreachable!("{}", "a");
+    assert_eq!(1, 1, "{}", "a");
+    let v = vec![println!("{}", "a")];
+    dbg!(println!("{}", "a"));
+    assert!({ println!("{}", "a"); true }); //~ clippy::print_literal
+    let c = || println!("{}", "a"); //~ clippy::print_literal
+    my_print!("{}", "a");
+}
+
+#[allow(clippy::print_literal)]
+pub fn allowed() { println!("{}", "a"); }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { println!("{}", "a"); } //~ clippy::print_literal
+}

@@ -191,6 +191,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tear-pbt",
  "toml",
 ]
 
@@ -428,6 +429,35 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=74fd1de97271b8ad097bddf847905281b6650e6b#74fd1de97271b8ad097bddf847905281b6650e6b"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=74fd1de97271b8ad097bddf847905281b6650e6b#74fd1de97271b8ad097bddf847905281b6650e6b"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=74fd1de97271b8ad097bddf847905281b6650e6b#74fd1de97271b8ad097bddf847905281b6650e6b"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]

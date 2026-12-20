@@ -1,0 +1,80 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::zero_ptr)]
+
+pub fn casts() {
+    let a = 0 as *const u8; //~ clippy::zero_ptr
+    let b = 0 as *mut u8; //~ clippy::zero_ptr
+    let c: *const u8 = 0 as *const _; //~ clippy::zero_ptr
+    let d: *mut u8 = 0 as *mut _; //~ clippy::zero_ptr
+    let e = 0usize as *const u8; //~ clippy::zero_ptr
+    let f = 0_u8 as *const u8; //~ clippy::zero_ptr
+    let g = 0x0 as *const u8; //~ clippy::zero_ptr
+    let h = 0b0 as *const u8; //~ clippy::zero_ptr
+    let i = (0) as *const u8; //~ clippy::zero_ptr
+    let j = ((0usize)) as *mut u8; //~ clippy::zero_ptr
+    let k = 00 as *const u8; //~ clippy::zero_ptr
+    let l = 0_0 as *const u8; //~ clippy::zero_ptr
+
+
+    let o = 0 as *const *const u8; //~ clippy::zero_ptr
+    let p = 0i32 as *const u8; //~ clippy::zero_ptr
+    let q = 0 as *const fn(); //~ clippy::zero_ptr
+}
+
+pub fn others() {
+    let a = 1 as *const u8;
+    let b = 0x1 as *const u8;
+    let c = -0i8 as *const u8;
+    let d = 0 as usize;
+    let e = 0.0 as usize;
+    let f = 0 as usize as *const u8;
+    let g = (0 as usize) as *const u8;
+    let h = 0u8 as char;
+    let x = 0usize;
+    let i = x as *const u8;
+    let j = std::ptr::null::<u8>() as *const u8;
+    type P = *const u8;
+    let k = 0 as P;
+    let l = { 0 } as *const u8;
+
+}
+
+pub const C: *const u8 = 0 as *const u8; //~ clippy::zero_ptr
+pub static S: usize = 0;
+pub const fn cf() -> *const u8 { 0 as *const u8 } //~ clippy::zero_ptr
+pub fn arrays() -> [u8; { let _p = 0 as *const u8; 1 }] { [0; 1] } //~ clippy::zero_ptr
+pub const fn blocks() {
+    let a = 0 as *mut u8; //~ clippy::zero_ptr
+    let c = || 0 as *mut u8; //~ clippy::zero_ptr
+}
+pub fn consts() {
+    let a = const { 0 as *const u8 }; //~ clippy::zero_ptr
+}
+pub enum E { A = { let _p = 0 as *const u8; 0 } } //~ clippy::zero_ptr
+
+#[clippy::msrv = "1.23"]
+pub const fn old() -> *const u8 { 0 as *const u8 }
+#[clippy::msrv = "1.24"]
+pub const fn older() -> *const u8 { 0 as *const u8 } //~ clippy::zero_ptr
+#[clippy::msrv = "1.23"]
+pub fn old_not_const() -> *const u8 { 0 as *const u8 } //~ clippy::zero_ptr
+#[clippy::msrv = "1.23"]
+pub const OLD: *const u8 = 0 as *const u8;
+
+pub fn macros() {
+    println!("{:?}", 0 as *const u8); //~ clippy::zero_ptr
+    let v = vec![0 as *const u8]; //~ clippy::zero_ptr
+    assert_eq!(0 as *const u8, 0 as *const u8); //~ clippy::zero_ptr
+    let a = format!("{:?}", (0 as *mut u8)); //~ clippy::zero_ptr
+    dbg!(0 as *const u8); //~ clippy::zero_ptr
+}
+
+#[allow(clippy::zero_ptr)]
+pub fn allowed() { let a = 0 as *const u8; }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { let a = 0 as *const u8; } //~ clippy::zero_ptr
+}

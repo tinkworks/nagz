@@ -82,7 +82,7 @@ pub(super) fn name_and_tree(call: &SyntaxNode) -> Option<(SyntaxToken, SyntaxNod
 }
 
 /// Is `call` of std's macro of that name, as far as its path and the file say?
-fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
+pub(super) fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
     let Some(path) = call.path() else { return false };
     match path.qualifier() {
         Some(q) => matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"),
@@ -353,8 +353,11 @@ pub(super) fn check(
     sink: &mut Inner<'_>,
 ) {
     let depth = outside.map_or(0, |p| p.depth + 1);
+    super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
     let Some(takes) = takes(bare(name.text())) else { return };
-    if depth >= DEEPEST || !may_find(tree) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
+    let printing = super::idioms::print::format_index(bare(name.text())).is_some();
+    let walk = may_find(tree);
+    if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
     let Some((root, shift)) = parse(tree, takes) else { return };
@@ -362,6 +365,15 @@ pub(super) fn check(
     let place = Place { call, outside, format, depth };
     let opens = tree.text_range().start();
     let in_file = |at: TextSize| Some(opens + at.checked_sub(shift)?);
+    if printing && let Some(wrapper) = root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast) {
+        let name = bare(name.text());
+        super::idioms::print::check(call, name, &wrapper, &place, &in_file, &mut |lint, start, message| {
+            sink(lint, start, message, Vec::new());
+        });
+    }
+    if !walk {
+        return;
+    }
     for node in root.descendants() {
         super::check(&node, config, Some(&place), &mut |lint, at, start, message| {
             if let Some(start) = in_file(start) {
@@ -458,20 +470,20 @@ fn may_find(tree: &SyntaxNode) -> bool {
         let found = match kind {
             K::INT_NUMBER | K::FLOAT_NUMBER => {
                 one |= text.trim_start_matches(['0', 'x', '_', 'b', 'o']).starts_with('1');
-                super::literals::is_odd(text)
+                super::literals::is_odd(text) || super::idioms::may_matter(&token)
             }
             K::STRING | K::BYTE_STRING | K::C_STRING => {
                 text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2)) || super::invisible::has_one(text)
             }
             // `'a'..'z'`, and `('a')..('z')`.
-            K::CHAR | K::BYTE => rest || super::invisible::has_one(text),
+            K::CHAR | K::BYTE => rest || super::invisible::has_one(text) || super::idioms::may_matter(&token),
             K::L_PAREN if solid == K::L_PAREN => token.parent().is_some_and(|t| closes(&t) == Some(K::R_PAREN)),
             // An `else` that is empty or ends its line, and an `if` or a block on the line where another ended.
             K::L_CURLY if solid == K::ELSE_KW => next_solid(&token) == Some(K::R_CURLY),
             K::L_CURLY | K::IF_KW if solid == K::R_CURLY => !new_line,
             K::WHITESPACE if last == K::ELSE_KW => text.contains('\n'),
             K::AT | K::CONST_KW | K::FN_KW | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
-            K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()),
+            K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()) || super::idioms::may_matter(&token),
             // `&&` at the start of a line, and a closure's `->`.
             K::AMP | K::AMP2 if infix && new_line => true,
             K::R_ANGLE if last == K::MINUS => true,
@@ -491,7 +503,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 }
                 shift |= matches!(kind, K::SHL | K::SHR | K::CARET) || (matches!(kind, K::L_ANGLE | K::R_ANGLE) && last == kind);
                 arithmetic |= infix && matches!(kind, K::PLUS | K::SLASH | K::PERCENT | K::MINUS | K::STAR);
-                false
+                super::idioms::may_matter(&token)
             }
         };
         if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 {
