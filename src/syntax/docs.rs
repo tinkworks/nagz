@@ -14,7 +14,7 @@ use super::empty_lines;
 use super::{Place, Sink};
 use crate::outline::{Meta, metas};
 use crate::safety_doc::{Kind, markdown};
-use crate::source::own_attrs;
+use crate::source::{cfg_attr, own_attrs};
 use crate::{Config, Lint};
 use pulldown_cmark::{BrokenLink, CowStr, Event, Options as Markdown, Parser, Tag, TagEnd};
 use ra_ap_syntax::ast::{self, AttrKind, HasAttrs};
@@ -130,6 +130,7 @@ const HELPERS: &[(&str, &[&str])] = &[
     ("builder", &["Builder", "TypedBuilder"]),
     ("prost", &["Message", "Oneof", "Enumeration"]),
     ("tabled", &["Tabled"]),
+    ("uniffi", &["Error", "Enum", "Object", "Record"]),
     (
         "strum",
         &[
@@ -151,25 +152,34 @@ const HELPERS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The attribute macros that make an item of the one they are on, with its attributes, and so its docs.
+const KEEPING: &[&str] = &["async_trait", "derive_where", "flame", "instrument", "main", "no_panic", "rstest", "test", "test_case"];
+
 /// Whether an attribute of `node` (an item) can be a macro that gets its tokens, and so rewrite the docs: as
-/// [`may_be_rewritten`](super::items::may_be_rewritten), but an attribute that is a helper of a derive on the same item is not.
+/// [`may_be_rewritten`](super::items::may_be_rewritten), but an attribute that is a helper of a derive on the same item is
+/// not, nor is one of the macros that keep the docs.
 fn may_be_rewritten(node: &SyntaxNode) -> bool {
     if !ast::Item::can_cast(node.kind()) {
         return false;
     }
     let attrs: Vec<String> = own_attrs(node).collect();
+    // What a `cfg_attr` may give is taken as given.
+    let flat: Vec<&str> = attrs.iter().flat_map(|a| cfg_attr(a).map_or_else(|| vec![a.as_str()], |(_, inner)| inner)).collect();
     let derived = |helper: &str| {
         let Some((_, derives)) = HELPERS.iter().find(|(name, _)| *name == helper) else { return false };
-        attrs
-            .iter()
+        flat.iter()
             .filter_map(|a| a.strip_prefix("derive("))
             .any(|list| list.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|word| derives.contains(&word)))
     };
-    attrs.iter().any(|a| {
-        let name = a.split(['(', '=', '[', '{', ')']).next().unwrap_or("");
-        // A runtime's `#[tokio::test]` and `#[tear_pbt::test]` make a function of the one they are on, with its attributes.
-        let test = name.rsplit_once("::").is_some_and(|(_, last)| matches!(last, "test" | "main"));
-        empty_lines::kind(a).may_be_a_macro() && !derived(name) && !test
+    let keeps = |text: &str| {
+        let name = text.split(['(', '=', '[', '{', ')']).next().unwrap_or("");
+        derived(name) || KEEPING.contains(&name.rsplit("::").next().unwrap_or(name))
+    };
+    attrs.iter().any(|a| match cfg_attr(a) {
+        Some((when, inner)) => {
+            crate::cfg::known(when) != Some(false) && inner.iter().any(|i| empty_lines::kind(i).may_be_a_macro() && !keeps(i))
+        }
+        None => empty_lines::kind(a).may_be_a_macro() && !keeps(a),
     })
 }
 
@@ -750,6 +760,13 @@ mod tests {
         assert_eq!(places(Lint::DocMarkdown, &text("#[derive(Serialize)]\n#[unknown(x)]")), []);
         assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[tokio::test]\nasync fn f() {}\n"), [(1, 5)]);
         assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[tokio::other]\nasync fn f() {}\n"), []);
+        assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[instrument(level = \"trace\")]\nfn f() {}\n"), [(1, 5)]);
+        assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[cfg_attr(feature = \"x\", no_panic)]\nfn f() {}\n"), [(1, 5)]);
+        assert_eq!(
+            places(Lint::DocMarkdown, "/// foo_bar\n#[cfg_attr(feature = \"x\", derive(uniffi::Error), uniffi(flat_error))]\nenum E {}\n"),
+            [(1, 5)]
+        );
+        assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[cfg_attr(feature = \"x\", other)]\nfn f() {}\n"), []);
     }
 
     #[test]
