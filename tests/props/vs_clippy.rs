@@ -100,14 +100,14 @@ const KNOWN: &[Known] = &[
     },
     Known {
         tag: "cfg-attr-test",
-        lints: &["clippy::duplicated_attributes"],
+        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
         way: Way::NagzSilent,
-        note: "Lint::gap: an attribute that a `cfg_attr(test, ..)` gives and another that repeats it: clippy sees both in the test build",
+        note: "Lint::gap: an attribute that a `cfg_attr(test, ..)` gives, which clippy sees in the test build: one that repeats another, or `restriction` as a group",
     },
     Known {
         tag: "mod-attr-and-inner",
-        lints: &["clippy::duplicated_attributes"],
-        way: Way::NagzSilent,
+        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
+        way: Way::Either,
         note: "Lint::gap: an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file",
     },
     Known {

@@ -657,7 +657,7 @@ impl Lint {
             Lint::BlanketClippyRestrictionLints => {
                 "`restriction` on the command line other than in a manifest's `[lints]`; an attribute that a `macro_rules!` body \
                  writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature, \
-                 a target or `test`"
+                 a target or `test`; an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file"
             }
             Lint::DeprecatedCfgAttr => {
                 "an `msrv` before 1.30 that isn't the manifest's or clippy.toml's or an attribute's; an attribute in a module file that a `cfg` leaves \

@@ -784,7 +784,7 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
         if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
             t.push("cfg-attr-test");
         }
-        if form == Form::File && !c.attrs.is_empty() && !c.inner.is_empty() {
+        if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
             t.push("mod-attr-and-inner");
         }
         for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test"] {
