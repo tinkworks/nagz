@@ -8,6 +8,7 @@
 #![warn(unsafe_code)]
 #![warn(clippy::mistyped_literal_suffixes, clippy::option_env_unwrap, clippy::possible_missing_comma)]
 #![warn(clippy::self_assignment)]
+#![warn(clippy::approx_constant, clippy::modulo_one)]
 
 pub struct P {
     pub x: u8,
@@ -346,4 +347,32 @@ impl std::task::Wake for Waker { //~ clippy::manual_noop_waker
 
 pub fn unit() -> () { //~ clippy::unused_unit
     tabbed();
+}
+
+pub fn idioms(p: *const u8, s: &str, mut out: String) {
+    use std::fmt::Write;
+    let a = 3.14159; //~ clippy::approx_constant
+    let b = s.chars().last().unwrap() == 'a'; //~ clippy::chars_last_cmp
+    //~^ clippy::unwrap_used
+    let c = s.chars().next().unwrap() == 'a'; //~ clippy::chars_next_cmp
+    //~^ clippy::unwrap_used
+    let d = p == std::ptr::null(); //~ clippy::cmp_null
+    let e = std::iter::Empty::<u8>::default(); //~ clippy::default_instead_of_iter_empty
+    let f = b"f\0".as_ptr(); //~ clippy::manual_c_str_literals
+    let g = 5u8 % 1; //~ clippy::modulo_one
+    for h in (0)..2 {} //~ clippy::needless_parens_on_range_literals
+    println!("{}", "h"); //~ clippy::print_literal
+    print!("i\n"); //~ clippy::print_with_newline
+    println!(""); //~ clippy::println_empty_string
+    let j = concat!("j"); //~ clippy::useless_concat
+    let _ = writeln!(out, "{}", "k"); //~ clippy::write_literal
+    let _ = write!(out, "l\n"); //~ clippy::write_with_newline
+    let _ = writeln!(out, ""); //~ clippy::writeln_empty_string
+    let m = 0 as *const u8; //~ clippy::zero_ptr
+}
+
+pub fn explicit() {
+    use std::io::Write;
+    writeln!(std::io::stdout(), "e").unwrap(); //~ clippy::explicit_write
+    //~^ clippy::unwrap_used
 }

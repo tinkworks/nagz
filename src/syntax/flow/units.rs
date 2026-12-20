@@ -3,7 +3,7 @@
 use super::{DEEPEST, Sink, peel_parens};
 use crate::source::head_start;
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody};
+use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 
 fn is_unit_type(ty: Option<ast::Type>) -> bool {
@@ -169,8 +169,12 @@ fn diverges_inside(e: &ast::Expr, depth: usize) -> Tri {
 /// A loop ends if something in it breaks out of it, and so does one that tests a condition or has an iterator to run out
 /// of, whatever it calls.
 fn diverges_loop(e: &ast::Expr, depth: usize) -> Tri {
-    let ends_if_not =
-        |part: Option<ast::Expr>| if part.is_some_and(|p| diverges_inside(&p, depth + 1) == Tri::Yes) { Tri::Yes } else { Tri::No };
+    // What a loop tests or runs through may call what never returns, which a type tells; by the name, as far as it goes.
+    let ends_if_not = |part: Option<ast::Expr>| match part {
+        Some(p) if diverges_inside(&p, depth + 1) == Tri::Yes => Tri::Yes,
+        Some(p) if calls_what_may_not_return(p.syntax()) => Tri::Unknown,
+        _ => Tri::No,
+    };
     match e {
         ast::Expr::LoopExpr(l) => {
             let label = l.label().and_then(|l| l.lifetime()).map(|l| l.text().to_string());
@@ -180,6 +184,29 @@ fn diverges_loop(e: &ast::Expr, depth: usize) -> Tri {
         ast::Expr::ForExpr(f) => ends_if_not(f.iterable()),
         _ => Tri::Unknown,
     }
+}
+
+/// The functions of std that return `!`, and the functions of the file that are written with `-> !`.
+fn calls_what_may_not_return(head: &SyntaxNode) -> bool {
+    const NEVER: &[&str] = &["abort", "exit", "panic_any", "resume_unwind", "unreachable_unchecked"];
+    let root = head.ancestors().last().unwrap_or_else(|| head.clone());
+    head.descendants().filter(|n| n.ancestors().take_while(|a| a != head).all(|a| a.kind() != SyntaxKind::CLOSURE_EXPR)).any(|n| {
+        let name = match ast::Expr::cast(n) {
+            Some(ast::Expr::CallExpr(c)) => match c.expr() {
+                Some(ast::Expr::PathExpr(p)) => p.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()),
+                _ => None,
+            },
+            Some(ast::Expr::MethodCallExpr(m)) => m.name_ref(),
+            _ => None,
+        };
+        name.is_some_and(|name| {
+            NEVER.contains(&name.text())
+                || root.descendants().filter_map(ast::Fn::cast).any(|f| {
+                    f.name().is_some_and(|n| n.text() == name.text())
+                        && f.ret_type().is_some_and(|r| matches!(r.ty(), Some(ast::Type::NeverType(_))))
+                })
+        })
+    })
 }
 
 /// Does a `break` of the loop `l`, which has the label `label`, come in it? One in a closure, an `async` block or an item

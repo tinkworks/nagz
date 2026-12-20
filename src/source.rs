@@ -405,6 +405,8 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
+        Lint::ExplicitWrite => true,
+        Lint::PrintLiteral | Lint::PrintWithNewline | Lint::PrintlnEmptyString => config.allow_print_in_tests,
         _ => false,
     };
     let only_tests = |view: &View| view.above.test || inner.test || *test;
@@ -580,6 +582,11 @@ impl LineIndex {
 pub(crate) fn crate_levels(text: &str) -> Vec<String> {
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
     file.attrs().map(|a| attr_text(&a)).filter(|a| sets_a_level(a)).collect()
+}
+
+/// Does the crate root `text` have `#![no_std]`?
+pub(crate) fn is_no_std(text: &str) -> bool {
+    SourceFile::parse(text, Edition::Edition2024).tree().attrs().any(|a| attr_text(&a) == "no_std")
 }
 
 #[cfg(test)]

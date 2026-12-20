@@ -138,6 +138,9 @@ impl<'f> Packages<'f> {
                 let _ = config.apply_manifest(&text, false);
             }
             config.flow.apply_package(&doc, Some(&self.workspace_manifest));
+            if package {
+                config.apply_package(&doc, &self.workspace);
+            }
             if let Some(clippy) = self.clippy_toml(dir) {
                 // One that doesn't parse leaves the defaults; clippy would refuse it first.
                 let _ = config.apply_clippy_toml(&clippy);

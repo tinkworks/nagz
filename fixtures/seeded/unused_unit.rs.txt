@@ -131,3 +131,19 @@ fn gap_inner_break() -> () {
 }
 fn gap_call() {}
 fn gap_test() -> bool { true }
+
+// A loop whose condition or iterable calls what never returns is not left alone for it, but one that may is.
+fn gap_exit() -> () {
+    for _ in std::iter::once(std::process::exit(1)) {}
+}
+fn gap_exit_condition() -> () {
+    while std::convert::identity(std::process::exit(1)) {}
+}
+fn gap_die() -> ! { std::process::exit(1) }
+fn gap_local_never() -> () {
+    for _ in std::iter::once(gap_die()) {}
+}
+fn gap_calls() -> () { //~ clippy::unused_unit
+    for _ in std::iter::once(gap_id(1)) {}
+}
+fn gap_id(x: u8) -> u8 { x }
