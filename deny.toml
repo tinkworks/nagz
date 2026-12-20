@@ -21,6 +21,8 @@ exceptions = [
 # One version of every crate. Skip one only for a duplicate we can't control, with a reason.
 multiple-versions = "deny"
 wildcards = "deny"
+# A dev-dependency by git or path has no version (tear-pbt, tests/props); a registry dependency still needs one.
+allow-wildcard-paths = true
 skip = [
     { crate = "rustc-hash@1", reason = "rowan 0.18 (ra_ap_syntax) pins 1; ra_ap_syntax itself uses 2" },
     { crate = "winnow@0.7", reason = "ra_ap_parser (ra_ap_syntax) pins 0.7; toml uses 1" },
@@ -37,3 +39,5 @@ skip = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# tear-pbt is not on crates.io; Cargo.toml pins it by commit (dev-dependency, tests/props).
+allow-git = ["https://github.com/anomalyco/tear"]
