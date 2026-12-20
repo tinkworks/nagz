@@ -18,17 +18,20 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 ## Use
 
 ```bash
-nagz <root> [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
-nagz <root> --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
-nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
-nagz <root> -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
+nagz [root] [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
+nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
+nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
+nagz [root] -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
 ```
 
-In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` too.
+`root` is a directory, the current one when left out; it and the options go in any order.
+
+In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` and
+`--doc-links` too.
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root that isn't a directory or has no Rust file
 is one), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but a file wasn't checked, or not
-in every way that its crates have it: stderr names it.
+in every way that its crates have it: stderr names it. `--doc-links` has its own 4 and 5, below.
 
 ### Use it in a repository
 
@@ -105,6 +108,92 @@ simee at the pin (`scoreboard/simee.pin`, 1,632 linted files) with one function 
 
 Each `--base` run printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
 git listing the two trees and the untracked files, and reading the package for its module tree.
+
+### Doc links
+
+```bash
+cargo install --locked --git https://github.com/tinkworks/nagz --features types   # not in the released binaries
+rustup component add rust-src                                                     # for the workspace's toolchain
+nagz [root] --doc-links                                # what `cargo doc --workspace --no-deps` reports of intra-doc links
+nagz [root] --doc-links --document-private-items       # with that flag of `cargo doc`
+nagz [root] --doc-links --package <name>               # one package's docs; may be repeated
+nagz [root] --doc-links -D warnings                    # what is at warn is at deny: that flag after those of RUSTDOCFLAGS
+```
+
+`rustdoc::broken_intra_doc_links` and `rustdoc::private_intra_doc_links`, with rustdoc's messages, places and levels
+(`[lints.rustdoc]`, `RUSTDOCFLAGS`, cargo's configuration files, attributes). It resolves names with rust-analyzer's `ra_ap_hir`, which is most of a
+rust-analyzer, so it is behind the `types` feature, off by default: the default build has none of its dependencies. It
+loads the whole workspace and runs its build scripts and proc macros (by `cargo check`), so it isn't a sub-second
+check; what it saves over `cargo doc` is the documentation of every crate. Like cargo, it checks the whole workspace that
+`root` is in, from any directory of it that has a Rust file.
+
+It goes with `-D warnings`, not with `--base`, `--cache` or `--force-warn`, which are a bad argument here (exit 2): none of
+them would do anything. Exit codes: 0, 1 and 2 as above (2 too for a build without the feature), and, with `-D warnings` or
+without:
+
+- 4: the workspace can't be loaded: cargo refuses it, it has no crate to document, a build script or proc macro doesn't
+  build or run, or the standard library's source is missing. Nothing was checked.
+- 5: it was loaded, but not all of it was checked, which goes before a finding at deny (1). The findings are printed and each gap is on stderr; links to what is
+  missing may be reported wrongly, and links in it not at all. A gap is, in a checked crate:
+  - among its items, not inside a body or a type, a module, crate, import or macro that doesn't resolve or expand, because
+    it is wrong or because rust-analyzer can't;
+  - a `src/bin` that can't be listed;
+  - a module's file that is missing, can't be read, isn't UTF-8 or is there twice (`a.rs` and `a/mod.rs`), or a syntax error;
+  - docs whose text nagz doesn't know: an `include_str!` of a file it can't read, `env!` of a variable that isn't set,
+    `file!`, `line!`;
+  - a link to a method of a raw pointer, which rustdoc refuses by its own rule;
+  - an example, test or benchmark with `doc = true`, which `cargo doc` documents and nagz doesn't;
+  - a link that rustdoc 1.100.1 crashes on: in the docs of an `extern` block, which it gives to each item in the block, when
+    private items aren't documented and no other docs in the module have the link, or in the `#[deprecated]` note of a glob
+    `pub use` of another crate's module (rustdoc gets through it when that crate is in the workspace; nagz says this too);
+  - in an impl inside a body, a link that names something else there than in the module around it, or docs with a link when
+    the impl is in a module there or rust-analyzer doesn't know it (in an array length);
+  - a workspace crate with a `#[cfg]` on `debug_assertions` that others depend on, when more than that crate is checked
+    and the `dev` profile or `RUSTFLAGS` turn that off: rustdoc has it on for the crate's own docs, whatever the profile
+    says, and off in what links to it.
+
+`tests/doclinks.rs` compares it with rustdoc in both passes on the shapes of links and docs in `tests/doc-links-workspace`:
+the 422 findings of the public pass and the 467 with private items are the same (2026-12-20, rustdoc 1.100.1). Among them
+is each kind of item that is hidden or private where it is written and shown by a `use`, or not shown. A shape that isn't
+there can differ. What it doesn't do:
+
+- tell of an import or macro that rust-analyzer can't resolve in a dependency: a link to what it brings in is reported as
+  broken;
+- check the code: a type error is `cargo check`'s to find, and so is, inside a body or a type, an unknown macro, a wrong
+  `use`, a missing file or `compile_error!`: `cargo doc` fails on these, nagz doesn't;
+- tell of an `#[allow]` of a lint that is at `forbid`, nor of `--force-warn warnings`, both of which rustdoc refuses;
+- know an impl inside the body of a function, a named constant or a static outside that body: a link to a method in it is
+  reported as broken;
+- know a derive macro by its name in a submodule of its own proc macro crate: with private items a link to it through
+  `use super::*` is reported as broken, and `use crate::the_derive;` is a gap;
+- read the docs of an impl that a macro writes inside a body, or that an attribute macro is on there (rustdoc
+  has no docs for other items there);
+- tell that a link names a `#[cfg(doc)]` item of another workspace crate, which rustdoc doesn't see there: it takes the link
+  for a good one;
+- tell that an optional dependency is off when a feature that is on has it as `dependency?/feature`: cargo's metadata lists it,
+  and a link to it is taken for a good one;
+- give `stringify!` in a `#[doc = ..]` the exact spaces rustc does: a link to a path from it isn't seen;
+- take `--features`, `--target` or `--base`, or follow `build.target` of cargo's configuration: it checks the default
+  features on the host;
+- follow the rules of each rustdoc version: they are 1.100.1's.
+
+Run on 2026-12-20, an Apple M3 Max with 16 cores and 128 GB, shared with other work (1-minute load 14 to 20), `CARGO_BUILD_JOBS=6`,
+simee at the pin with its toolchain (1.99.1), dependencies already checked, one run each, `/usr/bin/time -l`. `cargo doc` is
+`cargo doc --workspace --no-deps --keep-going --message-format=json`, with `target/doc` removed first; its memory is its
+largest process's, not the sum:
+
+| simee | pass | nagz | peak memory | `cargo doc` | peak memory |
+|---|---|--:|--:|--:|--:|
+| as it is (no finding in either) | public | 12.3 s | 2.8 GB | 37.8 s | 1.4 GB |
+| as it is (no finding in either) | private items | 11.4 s | 2.9 GB | 32.8 s | 1.2 GB |
+| seeded (`spike/hir/scripts/seed_doclinks.py`) | public | 14.9 s | 2.8 GB | 39.6 s | 1.7 GB |
+| seeded | private items | 19.0 s | 2.9 GB | 28.3 s | 1.2 GB |
+
+With no `target` at all the first nagz run took 29.6 s, `cargo check` of the dependencies included. On the seeded copy
+file, line, column, level and message agree on all 1,239 broken and 1,582 of 1,583 private links of the public pass, and
+on 1,658 and 1,582 of 1,583 with private items. The one missing was a second message at a place nagz reports: rustdoc says
+it again for an item re-exported under another name. nagz does too since, by the fixture; simee wasn't run again, and the
+times are from before that change.
 
 ## Property tests
 
@@ -210,7 +299,7 @@ as a test's data, is only named on stderr.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
-`RUSTFLAGS` isn't read. The nearest
+`RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
 `clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`,
 `check-private-items`, `excessive-nesting-threshold`, `lint-commented-code`, `standard-macro-braces`,
 `unreadable-literal-lint-fractions` and an `msrv` (before 1.17 for `redundant_static_lifetimes`, and the Rust that
@@ -319,7 +408,7 @@ nagz missed; the other 10 are code under a `cfg` that is off.
 
 ### Last corpora run
 
-Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 13 ported lints,
+Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 48 ported lints (after #40),
 `python3 -I scripts/scoreboard.py corpus --all --update`. Findings as both / nagz only / clippy only. The time is
 `nagz <checkout>`'s own `total_ms`, release build, no cache, 16 threads, the slowest of three runs.
 
@@ -334,24 +423,26 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 13 
 | nagz | 0 / 0 / 0 | 0 / 0 / 0 | 9 ms |
 | one-unit | 0 / 0 / 0 | 0 / 0 / 0 | 16 ms |
 | pgmem | 0 / 0 / 0 | 21 / 0 / 0 | 65 ms |
-| pgmig | 0 / 0 / 0 | 10 / 0 / 3 | 70 ms |
+| pgmig | 0 / 0 / 0 | 13 / 0 / 0 | 70 ms |
 | release-plan | 0 / 0 / 0 | 1 / 0 / 0 | 13 ms |
 | repo-rules | 0 / 0 / 0 | 0 / 0 / 0 | 7 ms |
 | reseetz | 0 / 0 / 0 | 0 / 0 / 0 | 32 ms |
 | rust-build | 0 / 0 / 0 | 2 / 0 / 0 | 17 ms |
-| simee | 2 / 0 / 0 | 4833 / 174 / 53 | 326 ms |
-| spectra | 0 / 1 / 0 | 784 / 13 / 3 | 402 ms |
+| simee | 2 / 0 / 0 | 4873 / 174 / 13 | 326 ms |
+| spectra | 0 / 0 / 0 | 786 / 12 / 1 | 402 ms |
 | tot | 0 / 0 / 0 | 0 / 0 / 0 | 21 ms |
 
 A row of zeros says little: that repository's main has no site of a ported lint, so it can show a false finding but
 no miss. The differences:
 
-- spectra's finding at its own levels is false: `needless_range_loop` on a loop whose other containers are indexed in
-  an `assert_eq!`, whose arguments that lint doesn't read.
-- The other 186 that only nagz gives are code under a `cfg` that is off on a Mac (`target_os = "linux"`, `windows`),
-  which clippy didn't compile.
-- The 59 that only clippy gives are all `unsafe_code`: `unsafe extern` blocks and `#[unsafe(no_mangle)]`, which nagz
-  didn't look for at the time of this run and does now, and `unsafe` in a macro's definition or arguments, which its documentation says it doesn't see.
+- Nothing at the repositories' own levels differs now: spectra's `needless_range_loop` finding is gone.
+- The 186 that only nagz gives (simee 174, spectra 12) are code under a `cfg` that is off on a Mac (`target_os = "linux"`,
+  `windows`, `not(target_os = "macos")`, a feature that isn't on), which clippy didn't compile.
+- The 14 that only clippy gives (simee 13, spectra 1) are all `unsafe_code` in a macro's definition or arguments
+  (`assert_eq!(unsafe { .. }, 0)`, `vec![unsafe { .. }; n]`, `macro_rules!` bodies), which `Lint::gap` says nagz doesn't see.
+- The record is from 2026-12-20 at nagz e7a331a, the Mac above. The corpora's checkouts were outside the nagz folder:
+  inside it clippy reads nagz's `clippy.toml` (`allow-unwrap-in-tests`) and drops 3,800 of simee's `unwrap_used` sites.
+  The times in the table are from the earlier run and were not measured again.
 
 `nagz <simee at the pin> [--cache FILE]` on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), 1632 files, 4
 threads, three runs each: 0.84 to 0.89 s with no cache, 0.13 to 0.15 s with every file in the cache.

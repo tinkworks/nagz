@@ -22,7 +22,8 @@ at warn, checks that clippy fires exactly where the marks are. Findings of clipp
 `corpus` runs on real repositories. Each is a file scoreboard/NAME.pin: its first line is the commit and the GitHub
 repository, and each line after it is one clippy run as `DIR: ARGS`, the workspace's directory and the arguments that
 the repository's own CI gives (`.: --all-targets --profile ci` when there is none). It fetches the commit into
-DIR/NAME (default <target directory>/scoreboard/checkouts), runs clippy as each line says and nagz in each directory, and joins
+DIR/NAME (default nagz-checkouts in the system's temporary directory; never below this repository, whose clippy.toml
+clippy would read for a checkout that has none), runs clippy as each line says and nagz in each directory, and joins
 the runs, since nagz reads every file whatever the features. It does that twice:
 - levels: at the repository's own lint levels.
 - force-warn: every ported lint at every place it fires, one an attribute or Cargo.toml allows too (rustc's
@@ -399,7 +400,23 @@ def compare(name, args, binary):
     return result
 
 
+def foreign_settings(checkouts):
+    """Why a checkout below this folder would not be linted at its own settings, or None. Clippy takes the nearest clippy.toml
+    of a workspace's folder or any folder above it, and cargo reads this repository's .cargo/config.toml from below it."""
+    folder = pathlib.Path(checkouts).resolve()
+    if folder == REPO or REPO in folder.parents:
+        return f"{folder} is inside {REPO}"
+    for above in (folder, *folder.parents):
+        for name in ("clippy.toml", ".clippy.toml"):
+            if (above / name).is_file():
+                return f"clippy would read {above / name}"
+    return None
+
+
 def corpus(args):
+    why = foreign_settings(args.checkouts)
+    if why:
+        sys.exit(f"--checkouts: the corpora would not be linted at their own settings: {why}")
     names = corpora() if args.all else args.names
     if not names:
         sys.exit(f"name a corpus, or --all: {', '.join(corpora())}")
@@ -751,7 +768,7 @@ def main():
     if a.cmd != "corpora" and a.out is None:
         a.out = str(target_directory() / "scoreboard")
     if a.cmd == "corpus" and a.checkouts is None:
-        a.checkouts = str(target_directory() / "scoreboard/checkouts")
+        a.checkouts = str(pathlib.Path(tempfile.gettempdir()) / "nagz-checkouts")
     try:
         {"fixtures": fixtures, "corpus": corpus, "corpora": lambda _: print(json.dumps(corpora())), "replay": replay}[a.cmd](a)
     except Failed as e:

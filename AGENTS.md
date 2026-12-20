@@ -31,6 +31,8 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
 
 ```bash
 cargo fmt --check && cargo lint && cargo t
+# A change to src/doclinks/ too (the tests need `rustup component add rust-src`):
+cargo clippy --all-targets --features types -- -D warnings && cargo t --features types
 ```
 
 CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo shear`, actionlint, zizmor,
@@ -48,6 +50,11 @@ template, so a bump is made there and copied out, never here.
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
   `config.rs` (levels from `Cargo.toml`), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
+- `src/doclinks/` — `--doc-links` (README, "Doc links"), only with the `types` feature: `load.rs` (the workspace as a doc build
+  sees it, or an error), `profile.rs` (which crates have `debug_assertions`), `items.rs` (whose docs rustdoc reads), `bodies.rs` (the impls in
+  bodies, which are among them), `tree.rs` (where in the docs each item is, hidden ones shown by a `use` too), `uses.rs`
+  (what a `use` names), `docs.rs` (their text and its places), `links.rs` (Markdown), `resolve.rs` (what a link names), `textual.rs` (which `macro_rules!` it can name),
+  `levels.rs`, `config.rs` (cargo's flags). `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
 - `tests/props/` — property tests (tear): generated crates against real clippy (`KNOWN` lists the differences filed as #42) and
   properties that need no clippy (README, "Property tests"). `NAGZ_PROPS=weekly` runs many cases at a random seed.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
