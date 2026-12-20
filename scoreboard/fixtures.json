@@ -10,7 +10,7 @@
     "clippy_only": 0
   },
   "clippy::blocks_in_conditions": {
-    "both": 21,
+    "both": 22,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -60,7 +60,7 @@
     "clippy_only": 0
   },
   "clippy::empty_loop": {
-    "both": 13,
+    "both": 14,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -70,7 +70,7 @@
     "clippy_only": 0
   },
   "clippy::if_same_then_else": {
-    "both": 120,
+    "both": 126,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -80,7 +80,7 @@
     "clippy_only": 0
   },
   "clippy::infallible_destructuring_match": {
-    "both": 12,
+    "both": 13,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -115,7 +115,7 @@
     "clippy_only": 0
   },
   "clippy::match_single_binding": {
-    "both": 53,
+    "both": 58,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -245,7 +245,7 @@
     "clippy_only": 0
   },
   "clippy::reserve_after_initialization": {
-    "both": 23,
+    "both": 24,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -260,12 +260,12 @@
     "clippy_only": 0
   },
   "clippy::single_element_loop": {
-    "both": 24,
+    "both": 27,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::some_filter": {
-    "both": 22,
+    "both": 30,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -315,7 +315,7 @@
     "clippy_only": 0
   },
   "clippy::unused_unit": {
-    "both": 29,
+    "both": 33,
     "nagz_only": 0,
     "clippy_only": 0
   },

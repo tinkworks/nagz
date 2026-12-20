@@ -58,7 +58,11 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         K::METHOD_CALL_EXPR => calls::some_filter(node, config, sink),
         K::MATCH_EXPR => {
             matches::match_single_binding(node, sink);
-            branches::blocks_in_conditions(node, sink);
+            // The `match` that the arguments of `matches!` are parsed as is the macro's: its scrutinee has a span of the
+            // expansion, which clippy leaves alone.
+            if !(outside.is_some() && is_root_of_arguments(node)) {
+                branches::blocks_in_conditions(node, sink);
+            }
             branches::block_scrutinee(node, config, sink);
         }
         K::LET_EXPR => branches::block_scrutinee(node, config, sink),
@@ -82,6 +86,13 @@ pub(super) fn peel_parens(mut e: ast::Expr) -> ast::Expr {
         e = inner;
     }
     e
+}
+
+/// Is `node` the whole of what the arguments of a call are parsed as: the body of a function that is made for them?
+fn is_root_of_arguments(node: &SyntaxNode) -> bool {
+    node.parent().filter(|p| p.kind() == SyntaxKind::STMT_LIST).and_then(|list| list.parent()).is_some_and(|block| {
+        block.parent().is_some_and(|f| f.kind() == SyntaxKind::FN && f.parent().is_some_and(|r| r.kind() == SyntaxKind::SOURCE_FILE))
+    })
 }
 
 /// A block that HIR calls a plain one: not `unsafe`, `async`, `const`, `gen` or `try`.
@@ -180,6 +191,14 @@ mod tests {
     }
 
     // Each answer below is real clippy 1.100.1's (2026-12-20), by `scripts/scoreboard.py fixtures` or by hand.
+
+    #[test]
+    fn a_cfg_attr_may_give_the_panic_handler_attribute() {
+        // Real clippy, with the condition on, reports none; a function with no such attribute has the finding.
+        let handler = "#[cfg_attr(not(test), panic_handler)]\nfn p() -> ! { loop {} }\n";
+        assert_eq!(places(Lint::EmptyLoop, handler), []);
+        assert_eq!(places(Lint::EmptyLoop, "#[cfg_attr(not(test), inline)]\nfn p() -> ! { loop {} }\n"), [(2, 15)]);
+    }
 
     #[test]
     fn the_edition_and_the_msrv_say_whether_an_if_let_is_joined() {

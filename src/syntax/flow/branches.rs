@@ -292,7 +292,8 @@ pub(super) fn collapsible_if(node: &SyntaxNode, config: &Config, sink: &mut Sink
         return;
     }
     // Attributes on the inner `if` are something in the way, and so are comments, unless the options say they aren't.
-    if inner.attrs().next().is_some() {
+    // A doc comment is an attribute too.
+    if inner.attrs().next().is_some() || inner.doc_comments().next().is_some() {
         return;
     }
     for t in list.syntax().children_with_tokens().take_while(|e| *e != NodeOrToken::Node(holder.clone())) {

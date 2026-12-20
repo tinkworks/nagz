@@ -143,3 +143,22 @@ fn not_this(x: u8, t: (u8, u8), o: Option<u8>, e: E, tt: T, v: Vec<u8>) {
 fn allowed(x: u8) {
     match x { y => g(y) }
 }
+
+// An array that is written out, in a tuple that is; a struct of a module, by its path.
+mod gap_sub {
+    pub struct Near { pub z: u8 }
+    pub mod deep { pub struct Far { pub w: u8 } }
+}
+fn gap_array() {
+    match ([1u8, 2], 3) { ([a, b], c) => println!("{a}{b}{c}"), } //~ clippy::match_single_binding
+    match (&[1u8, 2], 3) { (&[a, b], c) => println!("{a}{b}{c}"), } //~ clippy::match_single_binding
+}
+fn gap_paths(n: gap_sub::Near, f: gap_sub::deep::Far) {
+    match n { gap_sub::Near { z } => println!("{z}"), } //~ clippy::match_single_binding
+    match f { self::gap_sub::deep::Far { w } => println!("{w}"), } //~ clippy::match_single_binding
+}
+mod gap_inner {
+    pub fn up(n: super::gap_sub::Near) {
+        match n { super::gap_sub::Near { z } => println!("{z}"), } //~ clippy::match_single_binding
+    }
+}

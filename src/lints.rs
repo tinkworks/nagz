@@ -480,7 +480,8 @@ impl Lint {
             }
             Lint::CollapsibleIf => "an `if` that a macro writes; an `if` with a statement beside it that a `cfg` that is off removes",
             Lint::EmptyLoop => {
-                "a loop with statements that a `cfg` that is off removes; one that an attribute macro such as `tracing::instrument` writes"
+                "a loop with statements that a `cfg` that is off removes; one that an attribute macro such as `tracing::instrument` writes; a \
+                 loop in a function with a `cfg_attr` that has `panic_handler` in it, which is left alone whether or not the condition holds"
             }
             Lint::ExcessiveNesting => {
                 "a block or an item that a macro writes, and code in the arguments or the braces of a macro that isn't std's"
@@ -488,7 +489,8 @@ impl Lint {
             Lint::IfSameThenElse => {
                 "two blocks that are the same only by types or constants: a literal with a suffix and one without, `+`, `*`, `&`, `|` or `^` with \
                  its operands swapped where the left one is a name, and constants other than integers and booleans folded; a call of a macro \
-                 of another file or crate, and an item in the blocks but a `use`; an `if` that a macro writes"
+                 of another file or crate, and an item in the blocks but a `use`; two calls of `line!` or `column!`, which are the same only \
+                 on one line; an `if` that a macro writes"
             }
             Lint::InfallibleDestructuringMatch => {
                 "a name with a capital letter in the arm, which is taken for a constant and not a binding"
@@ -496,8 +498,9 @@ impl Lint {
             Lint::ManualNoopWaker => "a `Wake` that a glob of another crate gives; an `impl` that a macro writes",
             Lint::ManualRangePatterns | Lint::NeedlessBorrowedReference => "a pattern that a macro writes",
             Lint::MatchSingleBinding => {
-                "a pattern of a struct that the file doesn't have, and a name with a capital letter in one, which clippy resolves to a struct, a \
-                 constant or a variant to tell whether the pattern can fail; a match that a macro writes"
+                "a pattern of a struct that the file doesn't have or that a path names by an import or `crate`, and a name with a capital letter \
+                 in one, which clippy resolves to a struct, a constant or a variant to tell whether the pattern can fail; an array's pattern \
+                 where the value isn't an array that is written out, since only a type tells an array from a slice; a match that a macro writes"
             }
             Lint::MisrefactoredAssignOp | Lint::SelfAssignment => {
                 "operands that are the same after names are resolved and spelled differently; an expression that a macro writes, and in a \
@@ -505,12 +508,16 @@ impl Lint {
             }
             Lint::ManualTake | Lint::NeedlessBoolAssign | Lint::NeedlessIfs => "an `if` that a macro writes",
             Lint::ReserveAfterInitialization => {
-                "a `Vec` that a type alias names or that a glob of another crate gives another meaning; `Default::default()` where the type is \
+                "a `Vec` that a type alias names or that a glob of another crate gives another meaning, and a glob of a module that isn't the \
+                 file's that gives the name `std` or `alloc`; `Default::default()` where the type is \
                  inferred; an assignment that isn't a statement of its own; a call of a macro of another crate among the statements, which may \
                  enter a block"
             }
             Lint::SingleElementLoop => "a macro of another crate that expands to a `break` or a `continue`",
-            Lint::SomeFilter => "a `Some` that a glob of another crate gives",
+            Lint::SomeFilter => {
+                "a `Some` that a glob of another crate gives; a parameter's name that a macro's arguments hide, or that a `use` or an item of \
+                 the closure does"
+            }
             Lint::UnusedUnit => {
                 "in edition 2024 a function that ends in a call or a macro of another crate, since clippy leaves alone one that never returns, \
                  which only types tell"

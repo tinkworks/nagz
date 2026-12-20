@@ -8,20 +8,28 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// The macros of std that write nothing of where they are called.
+/// The macros of std that write nothing of where they are called: what `file!` and `module_path!` write is the same at
+/// every call of a function. `line!` and `column!` are not here.
 pub(super) const OF_STD: &[&str] = &[
     "assert",
     "assert_eq",
     "assert_ne",
+    "cfg",
     "concat",
     "debug_assert",
     "debug_assert_eq",
     "debug_assert_ne",
     "eprint",
     "eprintln",
+    "env",
+    "file",
     "format",
     "format_args",
+    "include_bytes",
+    "include_str",
     "matches",
+    "module_path",
+    "option_env",
     "panic",
     "print",
     "println",
@@ -69,7 +77,7 @@ fn read(root: &SyntaxNode) -> HashSet<String> {
                 continue;
             }
             // Where it is called is what these write.
-            if matches!(t.text(), "line" | "column" | "file" | "module_path" | "dbg" | "todo" | "unimplemented") {
+            if matches!(t.text(), "line" | "column" | "dbg" | "todo" | "unimplemented") {
                 called = None;
                 break;
             }

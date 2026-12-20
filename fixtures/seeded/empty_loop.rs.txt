@@ -52,3 +52,9 @@ fn not_empty(a: bool) {
 fn allowed() {
     loop {}
 }
+
+// Not a finding where a `cfg_attr` may give the attribute that makes it what the function is for.
+#[cfg_attr(not(test), expect(dead_code))]
+fn gap_other() -> ! {
+    loop {} //~ clippy::empty_loop
+}

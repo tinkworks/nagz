@@ -127,3 +127,22 @@ fn allowed(a: u8) {
         println!("{x}");
     }
 }
+
+// A `break` in an item or a closure of the body is not a jump out of the loop.
+fn gap_nested_items() {
+    for x in [1u8] { //~ clippy::single_element_loop
+        fn inner() { loop { break; } }
+        println!("{x}");
+    }
+    for x in [1u8] { //~ clippy::single_element_loop
+        struct Z;
+        impl Z { fn m(&self) { loop { break; } } }
+        let c = || loop { break; };
+    }
+    for x in [1u8] { //~ clippy::single_element_loop
+        macro_rules! gap_m { () => { break } }
+    }
+    for x in [1u8] {
+        if x > 0 { break; }
+    }
+}

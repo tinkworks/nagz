@@ -96,3 +96,12 @@ fn allowed(w: Wrapper) -> u8 {
     };
     a
 }
+
+// `Self(x)` is the struct's constructor, which `Self::Variant(x)` is not.
+struct GapSelf(u8);
+impl GapSelf {
+    fn gap_get(self) -> u8 {
+        let v = match self { Self(v) => v }; //~ clippy::infallible_destructuring_match
+        v
+    }
+}

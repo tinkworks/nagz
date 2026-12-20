@@ -11,6 +11,7 @@ use std::rc::Rc;
 /// The names one module gives, each with the full paths of what it brings in (an item of its own is `""`).
 #[derive(Default)]
 struct Module {
+    name: String,
     parent: Option<usize>,
     bound: HashMap<String, Vec<String>>,
     /// The paths of the modules it takes everything from.
@@ -80,7 +81,9 @@ impl Imports {
             crate::work::step(1);
             if node.kind() == SyntaxKind::MODULE {
                 let parent = out.id_around(&node);
-                out.modules.push(Module { parent: Some(parent), ..Module::default() });
+                let name =
+                    ast::Module::cast(node.clone()).and_then(|m| m.name()).map_or_else(String::new, |n| super::bare(n.text()).to_string());
+                out.modules.push(Module { name, parent: Some(parent), ..Module::default() });
                 out.ids.insert(node.clone(), out.modules.len() - 1);
             }
         }
@@ -208,9 +211,10 @@ impl Imports {
     }
 
     /// Does the name `name`, as the first of a path, stand for the crate `std` or `alloc`, which nothing the module has is
-    /// called?
+    /// called? A glob of a module that isn't the file's is taken not to bring in a crate's name, as it is taken not to
+    /// bring in a name of the prelude.
     pub(super) fn is_free(&self, node: &SyntaxNode, name: &str) -> bool {
-        matches!(self.way(self.id_around(node), name, 0), Way::Unbound)
+        matches!(self.way(self.id_around(node), name, 0), Way::Unbound | Way::Maybe)
     }
 
     /// Does the path with these segments mean one of the items `full`, spelled in full (`std::task::Wake`)? The path may
@@ -237,10 +241,27 @@ impl Imports {
         })
     }
 
-    /// Is `name`, written alone around `node`, a struct that the file has and that nothing else is called?
-    pub(super) fn is_struct(&self, node: &SyntaxNode, name: &str) -> bool {
-        let at = self.id_around(node);
+    /// Is the path `segments`, written around `node`, a struct that the file has and that nothing else is called? It
+    /// goes by `self`, `super` and the names of inline modules; a name that is imported isn't followed.
+    pub(super) fn is_struct_path(&self, node: &SyntaxNode, segments: &[String]) -> bool {
+        let [modules @ .., last] = segments else { return false };
+        let mut at = self.id_around(node);
+        for (i, name) in modules.iter().enumerate() {
+            let next = match name.as_str() {
+                "self" if i == 0 => Some(at),
+                "super" => self.modules[at].parent,
+                _ => {
+                    let mut children = self.modules.iter().enumerate().filter(|(_, m)| m.parent == Some(at) && m.name == *name);
+                    match (children.next(), children.next()) {
+                        (Some((id, _)), None) if self.modules[at].bound.get(name).is_some_and(|w| w.len() == 1) => Some(id),
+                        _ => None,
+                    }
+                }
+            };
+            let Some(next) = next else { return false };
+            at = next;
+        }
         let m = &self.modules[at];
-        m.structs.get(name) == Some(&1) && m.bound.get(name).is_some_and(|w| w.len() == 1)
+        m.structs.get(last.as_str()) == Some(&1) && m.bound.get(last.as_str()).is_some_and(|w| w.len() == 1)
     }
 }

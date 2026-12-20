@@ -109,3 +109,25 @@ fn statement_unit() {
 fn allowed() -> () {
     ()
 }
+
+// From edition 2024 `-> ()` is left for a function that never returns, and not for one that ends in a loop that ends.
+fn gap_break() -> () { //~ clippy::unused_unit
+    loop { break; }
+}
+fn gap_for(v: Vec<u8>) -> () { //~ clippy::unused_unit
+    for _x in v { gap_call(); }
+}
+fn gap_while() -> () { //~ clippy::unused_unit
+    while gap_test() { }
+}
+fn gap_labeled() -> () { //~ clippy::unused_unit
+    'a: loop { loop { break 'a; } }
+}
+fn gap_never() -> () {
+    loop { gap_call(); }
+}
+fn gap_inner_break() -> () {
+    loop { loop { break; } }
+}
+fn gap_call() {}
+fn gap_test() -> bool { true }

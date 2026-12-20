@@ -138,3 +138,12 @@ fn fine(a: bool, b: u8) {
 fn allowed(a: bool) {
     if { a } {}
 }
+
+// What `matches!` expands to has no block that is the code's.
+fn gap_matches(a: bool) {
+    let _ = matches!({ 1 }, 1 | 2);
+    let _ = matches!({ 1 }, 1 if a);
+    println!("{}", matches!({ 1 }, 1 | 2));
+    if matches!({ 1 }, 1 if a) { println!(); }
+    match { 1 } { _ => {} } //~ clippy::blocks_in_conditions
+}

@@ -144,3 +144,12 @@ fn allowed() {
     a.reserve(1);
     a.push(1);
 }
+
+// A glob of another module does not bring in the name `std`.
+mod gap_glob {
+    use std::collections::*;
+    fn f() {
+        let mut v = std::vec::Vec::<u8>::new();
+        v.reserve(3); //~^ clippy::reserve_after_initialization
+    }
+}

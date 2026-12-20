@@ -17,19 +17,23 @@ enum Refutable {
 }
 
 /// clippy's `is_refutable`, as far as syntax tells: a struct's pattern is irrefutable if the file has the struct.
-fn is_refutable(pat: &ast::Pat, node: &SyntaxNode, imports: &Lazy<'_>) -> Refutable {
-    refutable_inside(pat, node, imports, 0)
+/// An array's pattern is irrefutable if its elements are, but a slice's is not, and no type says which it is: the value
+/// it is matched with does, if it is written out.
+fn is_refutable(pat: &ast::Pat, value: &ast::Expr, node: &SyntaxNode, imports: &Lazy<'_>) -> Refutable {
+    refutable_inside(pat, Some(value), node, imports, 0)
 }
 
-fn refutable_inside(pat: &ast::Pat, node: &SyntaxNode, imports: &Lazy<'_>, depth: usize) -> Refutable {
+fn refutable_inside(pat: &ast::Pat, value: Option<&ast::Expr>, node: &SyntaxNode, imports: &Lazy<'_>, depth: usize) -> Refutable {
     use Refutable::{No, Unknown, Yes};
     if depth >= DEEPEST {
         return Unknown;
     }
-    let all = |pats: Vec<ast::Pat>| {
+    // What the value, if it is written out, has where the pattern has its parts.
+    let value = value.map(|v| peel_parens(v.clone()));
+    let all = |pats: Vec<ast::Pat>, values: Vec<Option<ast::Expr>>| {
         let mut out = No;
-        for p in pats {
-            match refutable_inside(&p, node, imports, depth + 1) {
+        for (i, p) in pats.into_iter().enumerate() {
+            match refutable_inside(&p, values.get(i).and_then(Option::as_ref), node, imports, depth + 1) {
                 Yes => return Yes,
                 Unknown => out = Unknown,
                 No => {}
@@ -38,35 +42,69 @@ fn refutable_inside(pat: &ast::Pat, node: &SyntaxNode, imports: &Lazy<'_>, depth
         out
     };
     // A path that is a struct's, which has no other variants: a name of the file.
-    let struct_path = |path: Option<ast::Path>| match path {
-        Some(p) if p.qualifier().is_none() => {
-            p.segment().and_then(|s| s.name_ref()).is_some_and(|n| imports.get().is_struct(node, n.text()))
-        }
-        _ => false,
+    let struct_path = |path: Option<ast::Path>| match path.as_ref().and_then(super::calls::segments) {
+        Some(names) => imports.get().is_struct_path(node, &names),
+        None => false,
     };
+    let none = |n: usize| vec![None; n];
     match peel_pat(pat.clone()) {
         ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => No,
         ast::Pat::IdentPat(i) => {
             if is_binding(&i) {
-                i.pat().map_or(No, |p| refutable_inside(&p, node, imports, depth + 1))
+                i.pat().map_or(No, |p| refutable_inside(&p, value.as_ref(), node, imports, depth + 1))
             } else {
                 Unknown
             }
         }
-        ast::Pat::RefPat(r) => r.pat().map_or(Unknown, |p| refutable_inside(&p, node, imports, depth + 1)),
-        ast::Pat::TuplePat(t) => all(t.fields().collect()),
-        ast::Pat::OrPat(o) => all(o.pats().collect()),
+        ast::Pat::RefPat(r) => {
+            let inner = match &value {
+                Some(ast::Expr::RefExpr(v)) => v.expr(),
+                _ => None,
+            };
+            r.pat().map_or(Unknown, |p| refutable_inside(&p, inner.as_ref(), node, imports, depth + 1))
+        }
+        ast::Pat::TuplePat(t) => {
+            let fields: Vec<_> = t.fields().collect();
+            let values = match &value {
+                Some(ast::Expr::TupleExpr(v)) if !fields.iter().any(|f| matches!(f, ast::Pat::RestPat(_))) => {
+                    v.fields().map(Some).collect()
+                }
+                _ => none(fields.len()),
+            };
+            all(fields, values)
+        }
+        // An array, where the value is an array that is written out, or a reference to one.
+        ast::Pat::SlicePat(s) => {
+            let mut value = value;
+            while let Some(ast::Expr::RefExpr(r)) = &value {
+                value = r.expr().map(peel_parens);
+            }
+            let pats: Vec<_> = s.pats().collect();
+            match value {
+                Some(ast::Expr::ArrayExpr(_)) => all(pats, Vec::new()),
+                _ => Unknown,
+            }
+        }
+        ast::Pat::OrPat(o) => {
+            let pats: Vec<_> = o.pats().collect();
+            let n = pats.len();
+            all(pats, vec![value.clone(); n])
+        }
         ast::Pat::RecordPat(r) => {
             if !struct_path(r.path()) {
                 return Unknown;
             }
-            all(r.record_pat_field_list().into_iter().flat_map(|l| l.fields()).filter_map(|f| f.pat()).collect())
+            let pats: Vec<_> = r.record_pat_field_list().into_iter().flat_map(|l| l.fields()).filter_map(|f| f.pat()).collect();
+            let n = pats.len();
+            all(pats, none(n))
         }
         ast::Pat::TupleStructPat(t) => {
             if !struct_path(t.path()) {
                 return Unknown;
             }
-            all(t.fields().collect())
+            let fields: Vec<_> = t.fields().collect();
+            let n = fields.len();
+            all(fields, none(n))
         }
         ast::Pat::LiteralPat(_) | ast::Pat::RangePat(_) | ast::Pat::ConstBlockPat(_) => Yes,
         _ => Unknown,
@@ -174,7 +212,7 @@ pub(super) fn match_single_binding(node: &SyntaxNode, sink: &mut Sink<'_>) {
         return;
     }
     let imports = Lazy::new(node);
-    if is_refutable(&pat, node, &imports) != Refutable::No {
+    if is_refutable(&pat, &scrutinee, node, &imports) != Refutable::No {
         return;
     }
     // Where the lint is: what the match is the value of.

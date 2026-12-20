@@ -164,3 +164,11 @@ fn allowed(x: bool, y: bool) {
         if y { z(); }
     }
 }
+
+// A doc comment before the inner `if` is its attribute.
+fn gap_doc(x: bool, y: bool) {
+    if x {
+        /// doc
+        if y { println!("x"); }
+    }
+}

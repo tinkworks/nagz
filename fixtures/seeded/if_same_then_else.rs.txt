@@ -1892,3 +1892,13 @@ fn levels(c: bool, a: u8) {
         g(2);
     }
 }
+
+// Macros of std that write the same at each call.
+fn gap_macros(c: bool) {
+    let _ = if c { env!("CARGO_PKG_NAME") } else { env!("CARGO_PKG_NAME") }; //~ clippy::if_same_then_else
+    let _ = if c { option_env!("CARGO_PKG_NAME") } else { option_env!("CARGO_PKG_NAME") }; //~ clippy::if_same_then_else
+    let _ = if c { cfg!(test) } else { cfg!(test) }; //~ clippy::if_same_then_else
+    let _ = if c { file!() } else { file!() }; //~ clippy::if_same_then_else
+    let _ = if c { module_path!() } else { module_path!() }; //~ clippy::if_same_then_else
+    let _ = if c { include_str!("lib.rs") } else { include_str!("lib.rs") }; //~ clippy::if_same_then_else
+}

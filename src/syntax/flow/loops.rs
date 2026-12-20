@@ -17,7 +17,17 @@ pub(super) fn empty_loop(node: &SyntaxNode, sink: &mut Sink<'_>) {
         return;
     }
     let function = node.ancestors().find_map(ast::Fn::cast);
-    if function.is_some_and(|f| f.attrs().any(|a| a.simple_name().is_some_and(|n| n == "panic_handler"))) {
+    // Also one that a `cfg_attr` gives, whose condition isn't evaluated.
+    let is_handler = |a: ast::Attr| match a.simple_name().as_deref() {
+        Some("panic_handler") => true,
+        Some("cfg_attr") => a
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .any(|t| t.kind() == SyntaxKind::IDENT && t.text() == "panic_handler"),
+        _ => false,
+    };
+    if function.is_some_and(|f| f.attrs().any(is_handler)) {
         return;
     }
     sink(Lint::EmptyLoop, node, head_start(node), "empty `loop {}` wastes CPU cycles".into());
@@ -107,7 +117,7 @@ const STD_MACROS: &[&str] = &[
 ];
 
 /// Where a file jumps: each `break` and `continue`, and each call of a macro that the file defines with one in it, with
-/// where the closure or `async` block around it starts. Read once for the file, since the loops in one another each ask.
+/// where the closure, `async` block or item around it starts. Read once for the file, since the loops in one another each ask.
 struct Jumps {
     /// In the order of the file.
     at: Vec<(TextSize, Option<TextSize>)>,
@@ -146,8 +156,9 @@ impl Jumps {
         for event in counted(root.preorder_with_tokens()) {
             match event {
                 WalkEvent::Enter(NodeOrToken::Node(n)) => {
-                    let opens =
-                        n.kind() == SyntaxKind::CLOSURE_EXPR || ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some());
+                    let opens = n.kind() == SyntaxKind::CLOSURE_EXPR
+                        || (ast::Item::can_cast(n.kind()) && n.kind() != SyntaxKind::MACRO_CALL)
+                        || ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some());
                     closures.push(opens);
                     if opens {
                         around.push(n.text_range().start());
@@ -173,7 +184,7 @@ impl Jumps {
         Jumps { at }
     }
 
-    /// Is there one in `body`, in no closure or `async` block of it?
+    /// Is there one in `body`, in no closure, `async` block or item of it?
     fn in_body(&self, body: &SyntaxNode) -> bool {
         let range = body.text_range();
         let first = self.at.partition_point(|(p, _)| *p < range.start());
@@ -181,7 +192,7 @@ impl Jumps {
     }
 }
 
-/// Does `body` hold a `break` or a `continue`, in a closure or an `async` block excepted? A call of a macro that the file
+/// Does `body` hold a `break` or a `continue`, in a closure, an `async` block or an item excepted? A call of a macro that the file
 /// defines does if its definition has one: what it writes is looked for in the tokens.
 fn jumps(body: &SyntaxNode) -> bool {
     Jumps::of(body).in_body(body)

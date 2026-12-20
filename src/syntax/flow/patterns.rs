@@ -169,9 +169,9 @@ fn fires(node: &SyntaxNode) -> bool {
         return false;
     }
     let Some(ast::Pat::TupleStructPat(variant)) = arm.pat().map(peel_pat) else { return false };
-    // `Self::Variant` is a path relative to a type, and so is a qualified one.
+    // `Self::Variant` is a path relative to a type, and so is a qualified one; `Self(x)` is a constructor.
     let Some(path) = variant.path() else { return false };
-    if path.syntax().first_token().is_some_and(|t| t.text() == "<" || t.text() == "Self") {
+    if path.syntax().first_token().is_some_and(|t| t.text() == "<" || (t.text() == "Self" && path.qualifier().is_some())) {
         return false;
     }
     let fields: Vec<_> = variant.fields().filter(|f| !matches!(f, ast::Pat::RestPat(_))).collect();

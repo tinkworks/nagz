@@ -3,7 +3,7 @@
 use super::{DEEPEST, Sink, peel_parens};
 use crate::source::head_start;
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, HasAttrs};
+use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 
 fn is_unit_type(ty: Option<ast::Type>) -> bool {
@@ -150,10 +150,7 @@ fn diverges_inside(e: &ast::Expr, depth: usize) -> Tri {
                 all(arms)
             }
         }
-        E::LoopExpr(l) => {
-            let has_break = l.syntax().descendants().any(|n| n.kind() == SyntaxKind::BREAK_EXPR);
-            if has_break { Tri::Unknown } else { Tri::Yes }
-        }
+        E::LoopExpr(_) | E::WhileExpr(_) | E::ForExpr(_) => diverges_loop(e, depth),
         E::ParenExpr(p) => p.expr().map_or(Tri::Unknown, |e| diverges_inside(&e, depth + 1)),
         // A value made of others: it never gets to its end if one of them doesn't.
         _ => {
@@ -167,6 +164,47 @@ fn diverges_inside(e: &ast::Expr, depth: usize) -> Tri {
             }
         }
     }
+}
+
+/// A loop ends if something in it breaks out of it, and so does one that tests a condition or has an iterator to run out
+/// of, whatever it calls.
+fn diverges_loop(e: &ast::Expr, depth: usize) -> Tri {
+    let ends_if_not =
+        |part: Option<ast::Expr>| if part.is_some_and(|p| diverges_inside(&p, depth + 1) == Tri::Yes) { Tri::Yes } else { Tri::No };
+    match e {
+        ast::Expr::LoopExpr(l) => {
+            let label = l.label().and_then(|l| l.lifetime()).map(|l| l.text().to_string());
+            if breaks_out_of(l.syntax(), label) { Tri::No } else { Tri::Yes }
+        }
+        ast::Expr::WhileExpr(w) => ends_if_not(w.condition()),
+        ast::Expr::ForExpr(f) => ends_if_not(f.iterable()),
+        _ => Tri::Unknown,
+    }
+}
+
+/// Does a `break` of the loop `l`, which has the label `label`, come in it? One in a closure, an `async` block or an item
+/// is not of this loop, nor is one in a loop inside it, unless it names the label.
+fn breaks_out_of(l: &SyntaxNode, label: Option<String>) -> bool {
+    l.descendants().filter_map(ast::BreakExpr::cast).any(|b| {
+        let target = b.lifetime().map(|t| t.text().to_string());
+        for above in b.syntax().ancestors().skip(1) {
+            if above == *l {
+                return target.is_none() || target == label;
+            }
+            match above.kind() {
+                SyntaxKind::CLOSURE_EXPR
+                | SyntaxKind::FN
+                | SyntaxKind::IMPL
+                | SyntaxKind::TRAIT
+                | SyntaxKind::CONST
+                | SyntaxKind::STATIC => return false,
+                SyntaxKind::BLOCK_EXPR if ast::BlockExpr::cast(above.clone()).is_some_and(|b| b.async_token().is_some()) => return false,
+                SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR if target.is_none() => return false,
+                _ => {}
+            }
+        }
+        false
+    })
 }
 
 /// `return ()` and `break ()`, with `{}` as well.

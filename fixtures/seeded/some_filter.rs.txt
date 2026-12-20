@@ -78,3 +78,25 @@ mod shadowed {
 fn allowed(a: u8, b: bool) {
     let _ = Some(a).filter(|_| b);
 }
+
+// Generic arguments on the path; a parameter that a pattern of the closure hides, and a string that only has its name.
+fn gap_generics(b: bool) {
+    let _ = Some::<u8>(1).filter(|_| b); //~ clippy::some_filter
+    let _ = Option::<u8>::Some(1).filter(|_| b); //~ clippy::some_filter
+}
+fn gap_hidden(b: bool) {
+    let _ = Some(1u8).filter(|_x| { let _x = 1; b }); //~ clippy::some_filter
+    let _ = Some(1u8).filter(|_a| { println!("_a"); b }); //~ clippy::some_filter
+    let _ = Some(1u8).filter(|_a| { println!("{{_a}}"); b }); //~ clippy::some_filter
+    let _ = Some(1u8).filter(|_x| { match 1 { _x => b } }); //~ clippy::some_filter
+    let _ = Some(1u8).filter(|_x| { for _x in 0..3 { drop(_x); } b }); //~ clippy::some_filter
+    let _ = Some(1u8).filter(|_x| { if let Some(_x) = Some(1) { drop(_x); } b }); //~ clippy::some_filter
+}
+fn gap_used(b: bool) {
+    let _ = Some(1u8).filter(|_a| { println!("{_a}"); b });
+    let _ = Some(1u8).filter(|_a| { println!("{_a:?} {{_a}}"); b });
+    let _ = Some(1u8).filter(|_x| { let y = _x; b });
+    let _ = Some(1u8).filter(|_x| { let _x = *_x; b });
+    let _ = Some(1u8).filter(|_x| { for _x in 0..*_x { } b });
+    let _ = Some(1u8).filter(|_x| { match 1 { 0 => b, _ => *_x == 0 } });
+}
