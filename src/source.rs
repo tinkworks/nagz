@@ -34,7 +34,7 @@ pub fn lint_source(text: &str, config: &Config) -> Vec<Finding> {
 /// [`lint_source`], where `in_test_file` says the whole file is compiled only for tests.
 #[must_use]
 pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Finding> {
-    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: false, harness: in_test_file })
+    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: false, harness: in_test_file, test_code: in_test_file })
 }
 
 /// [`lint_source`] for a file that inherits `above` from the modules that declare it: their
@@ -405,11 +405,12 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
-        // Never in tests, whatever the options say: those of clippy's `is_in_test`, which an integration test's helper isn't.
-        Lint::DisallowedNames => true,
+        // Never in tests, whatever the options say: those of clippy's `is_in_test`, which a member's integration test helper isn't.
+        Lint::DisallowedNames | Lint::ExplicitWrite => true,
+        Lint::PrintLiteral | Lint::PrintWithNewline | Lint::PrintlnEmptyString => config.allow_print_in_tests,
         _ => false,
     };
-    let in_test = |view: &View| view.above.test || inner.test || *test;
+    let in_test = |view: &View| view.above.test || view.above.test_code || inner.test || *test;
     let only_tests = |view: &View| in_test(view) || view.above.harness;
     let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();
     let having = |of: &Crates<'_>, view: &View| {
@@ -501,8 +502,73 @@ fn call_attrs(node: &SyntaxNode) -> Vec<String> {
     around.iter().chain([node]).filter(|_| is_call).flat_map(leading_attrs).collect()
 }
 
+/// Is `attr`, as [`attr_text`] gives it, what makes an item test code to clippy: `cfg(test)`, an attribute called `test` by
+/// its last name (`tokio::test`), or one that nagz doesn't know, which a macro may expand to `#[test]` (`rstest`).
 pub(crate) fn is_test_attr(attr: &str) -> bool {
-    matches!(attr, "test" | "cfg(test)")
+    if attr == "cfg(test)" {
+        return true;
+    }
+    let name = attr.split(['(', '=']).next().unwrap_or(attr);
+    name.rsplit("::").next() == Some("test") || !is_known_attr(name)
+}
+
+/// An attribute of rustc's, of a tool or of a crate that is often used, which no macro makes a test of.
+fn is_known_attr(name: &str) -> bool {
+    const KNOWN: &[&str] = &[
+        "allow",
+        "warn",
+        "deny",
+        "forbid",
+        "expect",
+        "cfg",
+        "cfg_attr",
+        "doc",
+        "inline",
+        "derive",
+        "must_use",
+        "deprecated",
+        "repr",
+        "non_exhaustive",
+        "no_mangle",
+        "export_name",
+        "link_name",
+        "link",
+        "link_section",
+        "cold",
+        "track_caller",
+        "target_feature",
+        "automatically_derived",
+        "macro_use",
+        "macro_export",
+        "path",
+        "should_panic",
+        "ignore",
+        "bench",
+        "global_allocator",
+        "panic_handler",
+        "used",
+        "unsafe",
+        "proc_macro",
+        "proc_macro_derive",
+        "proc_macro_attribute",
+        "feature",
+        "no_std",
+        "no_main",
+        "thread_local",
+        "coverage",
+        "instruction_set",
+        "naked",
+        "optimize",
+        "default",
+        "serde",
+        "tokio::main",
+        "async_std::main",
+        "wasm_bindgen",
+        "pyfunction",
+        "pymethods",
+        "pyclass",
+    ];
+    KNOWN.contains(&name) || ["clippy::", "rustfmt::", "diagnostic::", "rustc_"].iter().any(|p| name.starts_with(p))
 }
 
 /// The attributes of `node` itself, as [`attr_text`] gives them. With its doc comments they lead its children, so a long
@@ -584,6 +650,11 @@ impl LineIndex {
 pub(crate) fn crate_levels(text: &str) -> Vec<String> {
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
     file.attrs().map(|a| attr_text(&a)).filter(|a| sets_a_level(a)).collect()
+}
+
+/// Does the crate root `text` have `#![no_std]`?
+pub(crate) fn is_no_std(text: &str) -> bool {
+    SourceFile::parse(text, Edition::Edition2024).tree().attrs().any(|a| attr_text(&a) == "no_std")
 }
 
 #[cfg(test)]

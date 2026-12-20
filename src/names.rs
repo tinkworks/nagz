@@ -32,6 +32,28 @@ pub(crate) enum Reach {
     Unknown,
 }
 
+/// The words that a macro may export, in the macros called in the place of items: those after a `use` or a `mod` in a call's
+/// tokens or in a `macro_rules!`'s body, and every word of a call of a `macro_rules!` that writes one.
+fn macro_words<'a>(krate: &Crate<'a>) -> HashSet<&'a str> {
+    let items = || krate.modules.iter().flat_map(|module| module.items);
+    let writers: HashSet<&str> =
+        items().filter_map(|i| if let Item::MacroDef { name, .. } = i { Some(name.as_str()) } else { None }).collect();
+    let mut words = HashSet::new();
+    for item in items() {
+        match item {
+            Item::Macro { name, in_use, words: all } => {
+                words.extend(in_use.iter().map(String::as_str));
+                if writers.contains(name.as_str()) {
+                    words.extend(all.iter().map(String::as_str));
+                }
+            }
+            Item::MacroDef { in_use, .. } => words.extend(in_use.iter().map(String::as_str)),
+            _ => {}
+        }
+    }
+    words
+}
+
 /// An item, by its module and its place in it.
 type Place = (usize, usize);
 
@@ -98,7 +120,7 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Trait { name, vis, .. }
         | Item::Type { name, vis, .. }
         | Item::Value { name, vis } => Some((name, *vis)),
-        Item::Impl { .. } | Item::Block { .. } | Item::Macro { .. } | Item::Gated(_) => None,
+        Item::Impl { .. } | Item::Block { .. } | Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) => None,
     }
 }
 
@@ -117,14 +139,7 @@ impl<'c, 'a> Names<'c, 'a> {
             imports: RefCell::default(),
             depth: Cell::new(0),
             exported: HashSet::new(),
-            macro_words: krate
-                .modules
-                .iter()
-                .flat_map(|module| module.items)
-                .filter_map(|item| if let Item::Macro { idents } = item { Some(idents) } else { None })
-                .flatten()
-                .map(String::as_str)
-                .collect(),
+            macro_words: macro_words(krate),
             work: Cell::new(0),
         };
         for (m, module) in krate.modules.iter().enumerate() {

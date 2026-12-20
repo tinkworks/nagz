@@ -88,6 +88,9 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
             let edition_2015 = if edition.is_some() { old(edition) } else { reader.edition_2015 };
             let needs = table.and_then(|t| t.get("required-features")).and_then(Value::as_array).into_iter().flatten();
             let needs = needs.filter_map(Value::as_str).map(String::from).collect();
+            // An example or a binary that is built as a library has no entry point.
+            let types = table.and_then(|t| t.get("crate-type")).and_then(Value::as_array);
+            let entry = entry && types.is_none_or(|types| types.iter().any(|t| t.as_str() == Some("bin")));
             let target = Target { root, builds, test, edition_2015, lib: false, needs, entry };
             if files.has(&target.root) && !out.contains(&target) {
                 out.push(target);

@@ -1,0 +1,135 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::explicit_write)]
+
+use std::io::{self, Write};
+use std::io::stdout;
+use std::io::stderr as err;
+
+pub fn writes(x: i32) -> io::Result<()> {
+    writeln!(io::stdout(), "x").unwrap(); //~ clippy::explicit_write
+    write!(io::stderr(), "x").unwrap(); //~ clippy::explicit_write
+    writeln!(std::io::stdout(), "x").unwrap(); //~ clippy::explicit_write
+    writeln!(::std::io::stderr(), "{}", x).unwrap(); //~ clippy::explicit_write
+    write!(io::stdout(), "x{}", x).unwrap(); //~ clippy::explicit_write
+    writeln!(stdout(), "x").unwrap(); //~ clippy::explicit_write
+    writeln!(err(), "x").unwrap(); //~ clippy::explicit_write
+    writeln!((io::stdout()), "x").unwrap(); //~ clippy::explicit_write
+    (writeln!(io::stdout(), "x")).unwrap(); //~ clippy::explicit_write
+    writeln!(io::stdout(), "x").unwrap().clone(); //~ clippy::explicit_write
+    writeln!(io::stdout(), "x").expect("x");
+    writeln!(io::stdout(), "x")?;
+    let _ = writeln!(io::stdout(), "x");
+    writeln!(io::stdout()).unwrap();
+    writeln!(io::stdout(), "").unwrap(); //~ clippy::explicit_write
+    writeln!(&mut io::stdout(), "x").unwrap();
+    writeln!(io::stdout().lock(), "x").unwrap();
+    writeln!(io::stdout(), concat!("a", "b")).unwrap(); //~ clippy::explicit_write
+    io::stdout().write_fmt(format_args!("x")).unwrap(); //~ clippy::explicit_write
+    io::stderr().write_fmt(format_args!("x{}", x)).unwrap(); //~ clippy::explicit_write
+    std::io::stdout().write_fmt(format_args!("x")).unwrap(); //~ clippy::explicit_write
+    io::stdout().write_fmt(format_args!("x")).expect("y");
+    io::stdout().write_all(b"x").unwrap();
+    io::stdout().write(b"x").unwrap();
+    io::stdout().flush().unwrap();
+    writeln!(io::stdout(), "x").unwrap_or(());
+    writeln!(io::stdout(), "x").unwrap_err();
+    writeln!(io::sink(), "x").unwrap();
+    writeln!(io::stdout(), "x", ).unwrap(); //~ clippy::explicit_write
+    writeln!( //~ clippy::explicit_write
+        io::stdout(),
+        "x"
+    )
+    .unwrap();
+    Ok(())
+}
+
+pub fn others(mut f: impl Write, v: &mut Vec<u8>, s: &mut String) {
+    writeln!(f, "x").unwrap();
+    writeln!(v, "x").unwrap();
+    use std::fmt::Write as _;
+    writeln!(s, "x").unwrap();
+    let mut o = io::stdout();
+    writeln!(o, "x").unwrap();
+    let l = io::stdout().lock();
+}
+
+mod other {
+    pub fn stdout() -> Vec<u8> { Vec::new() }
+    pub fn f() {
+        use std::io::Write;
+        writeln!(stdout(), "x").unwrap();
+    }
+}
+
+mod local {
+    pub fn f() {
+        use std::io::{self, Write};
+        writeln!(io::stdout(), "x").unwrap(); //~ clippy::explicit_write
+    }
+    pub fn g() {
+        mod io { pub fn stdout() -> Vec<u8> { Vec::new() } }
+        use std::io::Write;
+        writeln!(io::stdout(), "x").unwrap();
+    }
+    pub fn h() {
+        let stdout = || Vec::<u8>::new();
+        use std::io::Write;
+        writeln!(stdout(), "x").unwrap();
+    }
+}
+
+mod glob {
+    use std::io::*;
+    pub fn f() {
+        writeln!(stdout(), "x").unwrap(); //~ clippy::explicit_write
+    }
+}
+
+mod nested {
+    use std::io::{self, Write};
+    pub fn f() {
+        let _ = vec![writeln!(io::stdout(), "x").unwrap()]; //~ clippy::explicit_write
+        let _ = vec![writeln!(io::stdout(), "x")];
+        let _ = Some(writeln!(io::stdout(), "x").unwrap()); //~ clippy::explicit_write
+        assert!({ writeln!(io::stdout(), "x").unwrap(); true }); //~ clippy::explicit_write
+        dbg!(writeln!(io::stdout(), "x").unwrap()); //~ clippy::explicit_write
+        dbg!(writeln!(io::stdout(), "x")).unwrap();
+        assert_eq!((), writeln!(io::stdout(), "x").unwrap()); //~ clippy::explicit_write
+        println!("{:?}", writeln!(io::stdout(), "x").unwrap()); //~ clippy::explicit_write
+        let _ = format!("{}", { writeln!(io::stdout(), "x").unwrap(); 1 }); //~ clippy::explicit_write
+    }
+}
+
+#[allow(clippy::explicit_write)]
+pub fn allowed() { writeln!(io::stdout(), "x").unwrap(); }
+
+#[test]
+pub fn a_test() { writeln!(io::stdout(), "x").unwrap(); }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Write};
+    #[test]
+    fn t() { writeln!(io::stdout(), "x").unwrap(); }
+    pub fn helper() { writeln!(io::stdout(), "x").unwrap(); }
+}
+
+#[cfg(test)]
+pub fn only_in_tests() { writeln!(io::stdout(), "x").unwrap(); }
+
+mod hidden_by_globs {
+    use std::io::prelude::*;
+    pub fn f() { writeln!(std::io::stderr(), "x").unwrap(); } //~ clippy::explicit_write
+    pub mod under_parent {
+        use super::*;
+        pub fn g() { writeln!(std::io::stderr(), "x").unwrap(); } //~ clippy::explicit_write
+    }
+}
+mod parent_imports {
+    use std::io::{Write, stderr};
+    pub mod child {
+        use super::*;
+        pub fn f() { writeln!(stderr(), "x").unwrap(); } //~ clippy::explicit_write
+    }
+}

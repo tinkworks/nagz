@@ -176,6 +176,15 @@ mod tests {
     }
 
     #[test]
+    fn an_example_built_as_a_library_has_no_entry_point() {
+        let main = "fn main() {\n    main();\n}\n";
+        let manifest = "[package]\nname = \"a\"\nedition = \"2024\"\n[[example]]\nname = \"x\"\ncrate-type = [\"lib\"]\n";
+        assert_eq!(of(&[("Cargo.toml", manifest), ("examples/x.rs", main)]), [""; 0]);
+        let both = manifest.replace("[\"lib\"]", "[\"bin\"]");
+        assert_eq!(of(&[("Cargo.toml", &both), ("examples/x.rs", main)]), ["examples/x.rs:2"]);
+    }
+
+    #[test]
     fn a_no_std_or_no_main_program_has_none() {
         let main = "fn main() {\n    main();\n}\n";
         assert_eq!(of(&[("src/main.rs", &format!("#![no_std]\n{main}"))]), [""; 0]);

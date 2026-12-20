@@ -167,7 +167,8 @@ pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<
     let files = Memory::new([(root.clone(), text.as_bytes().to_vec())]);
     let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
-    let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test || above.harness, hidden: false };
+    let above =
+        Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test || above.harness || above.test_code, hidden: false };
     let krate = Crate::walk(&root, &above, &outlines, &files);
     let (sites, duplicates) = lint_crate(&krate, config, &files);
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
@@ -329,6 +330,22 @@ pub(crate) mod tests {
         assert_eq!(first.findings, again.findings);
         assert_eq!(again.hits, again.files);
         first.findings.into_iter().filter(|(_, f)| f.lint == lint).map(|(path, f)| format!("{path}:{}", f.line)).collect()
+    }
+
+    #[test]
+    fn only_the_workspace_s_own_tests_directory_is_test_code() {
+        // As real clippy 1.100.1 has it: a member's helper in `tests/` is not in a test, a `#[tokio::test]` is, and so is all
+        // of the root package's `tests/`.
+        let tests = "fn helper() { let foo = 1; }\n#[test]\nfn plain() { let foo = 1; }\n#[tokio::test]\nasync fn t() { let foo = 1; }\n";
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[workspace]\nmembers = [\"m\"]\n"),
+            ("src/lib.rs", ""),
+            ("tests/it.rs", tests),
+            ("m/Cargo.toml", "[package]\nname = \"m\"\nedition = \"2024\"\n"),
+            ("m/src/lib.rs", ""),
+            ("m/tests/it.rs", tests),
+        ];
+        assert_eq!(found(&files, Lint::DisallowedNames), ["m/tests/it.rs:1"]);
     }
 
     #[test]

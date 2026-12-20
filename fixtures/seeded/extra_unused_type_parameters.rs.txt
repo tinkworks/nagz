@@ -331,15 +331,15 @@ fn std_macro_only<T>() { //~ clippy::extra_unused_type_parameters
 }
 
 // A private trait leaves out its own parameter, and not the others.
-fn partly_private<T: Private, U>() {
+fn partly_private<T: Private, U>() { //~ clippy::extra_unused_type_parameters
     let _ = 1;
 }
 
-fn partly_private_where<T, U>() where T: Private {
+fn partly_private_where<T, U>() where T: Private { //~ clippy::extra_unused_type_parameters
     let _ = 1;
 }
 
-fn crate_and_plain<T: CrateOnly, U: Clone>() {
+fn crate_and_plain<T: CrateOnly, U: Clone>() { //~ clippy::extra_unused_type_parameters
     let _ = 1;
 }
 

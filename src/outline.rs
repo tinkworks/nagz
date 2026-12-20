@@ -7,7 +7,7 @@ use crate::modtree::squeeze;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 
 /// A line and a column, 1-based.
@@ -103,7 +103,17 @@ pub(crate) enum Item {
     },
     /// A macro called in the place of an item: what it may write is only known by its words.
     Macro {
-        idents: Vec<String>,
+        /// The last name of its path.
+        name: String,
+        /// The words after a `use` or a `mod` in its tokens: what it may export.
+        in_use: Vec<String>,
+        /// All its words.
+        words: Vec<String>,
+    },
+    /// A `macro_rules!` whose body writes a `use` or a `mod`: a call of it may export what its arguments name.
+    MacroDef {
+        name: String,
+        in_use: Vec<String>,
     },
     /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
     /// the crate exports.
@@ -557,20 +567,48 @@ impl Reader<'_> {
                 self.block(node, &attrs, out);
             }
             ast::Item::MacroCall(call) => {
-                let mut idents: Vec<String> = call
-                    .syntax()
-                    .descendants_with_tokens()
-                    .filter_map(ra_ap_syntax::NodeOrToken::into_token)
-                    .filter(|t| t.kind() == SyntaxKind::IDENT)
-                    .map(|t| bare(t.text()))
-                    .collect();
-                idents.sort_unstable();
-                idents.dedup();
-                out.push(Item::Macro { idents });
+                let (in_use, words) = macro_words(call.syntax());
+                let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
+                out.push(Item::Macro { name, in_use, words });
+            }
+            ast::Item::MacroRules(rules) => {
+                let (in_use, _) = macro_words(rules.syntax());
+                let writes =
+                    rules.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).any(|t| matches!(t.text(), "use" | "mod"));
+                if let (true, Some(name)) = (writes, rules.name()) {
+                    out.push(Item::MacroDef { name: bare(name.text()), in_use });
+                }
             }
             _ => {}
         }
     }
+}
+
+/// The words in the tokens of a macro: those after a `use` (up to its `;`) or a `mod`, and all of them.
+fn macro_words(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
+    let (mut in_use, mut all) = (Vec::new(), Vec::new());
+    let (mut using, mut module) = (false, false);
+    for token in node.descendants_with_tokens().filter_map(NodeOrToken::into_token) {
+        match (token.kind(), token.text()) {
+            (SyntaxKind::IDENT, text) => {
+                let word = bare(text);
+                if using || module {
+                    in_use.push(word.clone());
+                }
+                all.push(word);
+                module = false;
+            }
+            (_, "use") => using = true,
+            (_, "mod") => module = true,
+            (SyntaxKind::SEMICOLON, _) => using = false,
+            _ => {}
+        }
+    }
+    for list in [&mut in_use, &mut all] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    (in_use, all)
 }
 
 /// The file a `path = ".."` names, and when.

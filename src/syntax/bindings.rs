@@ -8,7 +8,9 @@ use crate::source::{head_start, own_attrs};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, TextSize};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() {
@@ -62,21 +64,47 @@ fn as_printed(text: &str) -> &str {
     }
 }
 
-/// Does a scope around `node` have a constant, a static or a unit or tuple struct called `name`, which an identifier pattern
-/// means instead of a new binding? Only the scopes that the node is in see them: a block, a module or the file.
+/// The names that the items of a scope (a block, a module or a file) give to a constant, a static or a unit or tuple struct,
+/// by scope; the memo is the last file's, kept with its root so that no other file can be taken for it.
+type Constants = (SyntaxNode, HashMap<SyntaxNode, Rc<HashSet<String>>>);
+
+/// Does a scope around `node`, up to its module, have a constant, a static or a unit or tuple struct called `name`, which an
+/// identifier pattern means instead of a new binding? A module doesn't see the names around it.
 fn names_a_constant(node: &SyntaxNode, name: &str) -> bool {
-    node.ancestors().filter(|a| matches!(a.kind(), SyntaxKind::STMT_LIST | SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST)).any(|scope| {
-        scope.children().any(|child| {
-            let value = match child.kind() {
-                SyntaxKind::CONST | SyntaxKind::STATIC => true,
-                SyntaxKind::STRUCT => {
-                    ast::Struct::cast(child.clone()).is_some_and(|s| !matches!(s.field_list(), Some(ast::FieldList::RecordFieldList(_))))
-                }
-                _ => false,
-            };
-            value && ast::AnyHasName::cast(child).and_then(|n| n.name()).is_some_and(|n| bare(n.text()) == name)
-        })
+    thread_local! {
+        static LAST: RefCell<Option<Constants>> = const { RefCell::new(None) };
+    }
+    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if last.as_ref().is_none_or(|(known, _)| *known != root) {
+            *last = Some((root, HashMap::new()));
+        }
+        let Some((_, scopes)) = last.as_mut() else { return false };
+        for scope in
+            node.ancestors().filter(|a| matches!(a.kind(), SyntaxKind::STMT_LIST | SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST))
+        {
+            let names = scopes.entry(scope.clone()).or_insert_with(|| Rc::new(constants_in(&scope)));
+            if names.contains(name) {
+                return true;
+            }
+            if scope.kind() != SyntaxKind::STMT_LIST {
+                break;
+            }
+        }
+        false
     })
+}
+
+fn constants_in(scope: &SyntaxNode) -> HashSet<String> {
+    let value = |child: &SyntaxNode| match child.kind() {
+        SyntaxKind::CONST | SyntaxKind::STATIC => true,
+        SyntaxKind::STRUCT => {
+            ast::Struct::cast(child.clone()).is_some_and(|s| !matches!(s.field_list(), Some(ast::FieldList::RecordFieldList(_))))
+        }
+        _ => false,
+    };
+    scope.children().filter(value).filter_map(|n| ast::AnyHasName::cast(n)?.name()).map(|n| bare(n.text()).to_string()).collect()
 }
 
 /// A binding with a name from `disallowed-names`, outside the tests.
@@ -187,6 +215,8 @@ mod tests {
         let text = "fn a() { const foo: u8 = 1; }\nfn b(foo: u8) {}\nmod m { static quux: u8 = 1; }\nfn c(quux: u8) {}\nstruct baz {}\nfn d(baz: u8) {}\n";
         assert_eq!(places(Lint::DisallowedNames, text), [(2, 6), (4, 6), (6, 6)]);
         assert_eq!(places(Lint::DisallowedNames, "fn a() { const foo: u8 = 1; let foo = 2; }\n"), []);
+        // A module doesn't see what is around it.
+        assert_eq!(places(Lint::DisallowedNames, "const foo: u8 = 1;\nmod m { fn f() { let foo = 2; } }\n"), [(2, 22)]);
     }
 
     #[test]
@@ -199,16 +229,6 @@ mod tests {
     fn tests_are_skipped() {
         assert_eq!(places(Lint::DisallowedNames, "#[test]\nfn t(foo: u8) {}\n#[cfg(test)]\nmod m { fn f() { let foo = 1; } }\n"), []);
         assert_eq!(places(Lint::DisallowedNames, "#[cfg(not(test))]\nfn t(foo: u8) {}\n"), [(2, 6)]);
-    }
-
-    #[test]
-    fn an_integration_test_s_helper_is_not_in_a_test() {
-        let found = |text: &str| {
-            let findings = crate::lint_source_in(text, &crate::Config::default(), true);
-            findings.iter().filter(|f| f.lint == Lint::DisallowedNames).map(|f| f.line).collect::<Vec<_>>()
-        };
-        // Clippy's `is_in_test` is a `#[test]` or a `cfg(test)`, not the file.
-        assert_eq!(found("fn helper(foo: u8) {}\n#[test]\nfn t(foo: u8) {}\n#[cfg(test)]\nmod m { fn f(foo: u8) {} }\n"), [1]);
     }
 
     #[test]

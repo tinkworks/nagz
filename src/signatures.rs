@@ -279,7 +279,7 @@ fn extra_unused_type_parameters(f: &ast::Fn, via: Via, out: &mut Vec<Candidate>)
 }
 
 /// How many of a function's extra parameters with traits are split between reported and left out, each way a candidate.
-const MOST_WITH_TRAITS: usize = 4;
+const MOST_WITH_TRAITS: usize = 8;
 
 /// Where clippy points for the extra parameters `extra`, by their place in the list `params`.
 fn report_start(

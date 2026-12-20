@@ -132,6 +132,9 @@ impl<'f> Packages<'f> {
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
+            if package {
+                config.apply_package(&doc, &self.workspace);
+            }
             if let Some(clippy) = self.clippy_toml(dir) {
                 // One that doesn't parse leaves the defaults; clippy would refuse it first.
                 let _ = config.apply_clippy_toml(&clippy);
@@ -171,6 +174,11 @@ fn test_file(path: &Path) -> bool {
     path.components().any(|c| c.as_os_str() == "tests") || path.file_name().is_some_and(|n| n == "tests.rs")
 }
 
+/// What a file that no crate of the tree has inherits, by its path from the root.
+fn unreached(path: &Path) -> Inherited {
+    Inherited { attrs: Vec::new(), test: false, harness: test_file(path), test_code: path.starts_with("tests") }
+}
+
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.
 pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
@@ -188,7 +196,8 @@ pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: im
                 })
             })
             .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+        // A worker that panicked took its answers with it: without them the run would look clean.
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, r)| r).collect()
@@ -277,7 +286,7 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             let in_crates = !crates.is_empty();
             if !in_crates {
                 // One that no target reaches is linted by itself.
-                let above = Inherited { attrs: Vec::new(), test: false, harness: test_file(path.strip_prefix(root).unwrap_or(path)) };
+                let above = unreached(path.strip_prefix(root).unwrap_or(path));
                 let view = View { above, builds: Builds::Plain, of_root: None, private: true, mod_rs: true };
                 crates.push(Crates { config: &configs[*at], views: vec![view] });
             }
@@ -477,4 +486,25 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Option<Answer> {
     // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
     let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
     Some(Answer { key, found: lint_syntax(text, &file, &work.crates, &work.macros), hit: false, outline })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_threads;
+
+    /// The answers of a worker that panicked were dropped, and what was left looked like a clean run.
+    #[test]
+    fn a_panic_in_one_worker_reaches_the_caller() {
+        let items: Vec<u32> = (0..64).collect();
+        for threads in [1, 4] {
+            assert_eq!(on_threads(&items, threads, |i| i + 1), (1..65).collect::<Vec<_>>());
+            let run = std::panic::catch_unwind(|| {
+                on_threads(&items, threads, |i| {
+                    assert_ne!(*i, 40, "on purpose");
+                    *i
+                })
+            });
+            assert!(run.is_err(), "{threads} threads: the run must not answer with {run:?}");
+        }
+    }
 }

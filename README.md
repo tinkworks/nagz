@@ -106,6 +106,41 @@ simee at the pin (`scoreboard/simee.pin`, 1,632 linted files) with one function 
 Each `--base` run printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
 git listing the two trees and the untracked files, and reading the package for its module tree.
 
+## Property tests
+
+`tests/props` runs [tear](https://github.com/anomalyco/tear) (`tear-pbt`, a dev-dependency pinned by commit: it isn't on
+crates.io) over generated crates. A crate is one package or two in a workspace, with a library and up to three more
+targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
+groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
+glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
+nearly triggers 13 of the 48 ported lints (`byte_char_slices`, `dbg_macro`, `duplicate_mod`, `missing_safety_doc`, `needless_bool`,
+`needless_range_loop`, `needless_return`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
+and `unwrap_used`); the other 35 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+and a `PBT_REPLAY=tpbt2_...` line.
+
+- **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
+  in one, so that clippy's start-up is paid once) and must give the same findings by lint, file and line. A crate that doesn't
+  compile fails as a generator error. A difference passes only where an entry of `KNOWN` (the gaps of `Lint::gap` and the
+  differences filed in #42) tags its line, excuses its lint and its direction (nagz silent, or nagz extra); every other
+  difference fails. The smallest crate of each entry is pinned with the findings clippy and nagz give on it, and an entry
+  whose difference is gone fails the test, so the list only shrinks.
+- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
+  off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
+  file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
+  shapes (nested and chained globs, nested modules, long method and operator chains, nested blocks, parens and types, many
+  functions, modules and attributes) at four times the size within 40 times, which a factorial lookup fails.
+
+```bash
+cargo nextest run --test props                                   # a pull request: fixed seed, few cases
+NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
+PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
+```
+
+Run on 2026-12-20 on a 4 vCPU, 3 GB VM (Intel Xeon @ 2.20GHz), `cargo test --profile ci --test props`: the seven tests (six
+properties and the pinned crates) take 5.6 s (8 crates against clippy, 6 to 40 cases of each of the others) and the tear crates
+and the test build 7 s more (the build as of the first commit). With `NAGZ_PROPS=weekly` (1,000 crates against clippy, 400 to
+4,000 cases of each of the others, one test at a time) the six properties took 684 s, at the first commit.
+
 ## The parity scoreboard
 
 ```bash
@@ -185,18 +220,24 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
+| `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::box_collection` | 44 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
+| `clippy::chars_last_cmp` | 27 | 0 | 0 | parity |
+| `clippy::chars_next_cmp` | 22 | 0 | 0 | parity |
+| `clippy::cmp_null` | 33 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
+| `clippy::default_instead_of_iter_empty` | 22 | 0 | 0 | parity |
 | `clippy::disallowed_names` | 23 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::duplicate_underscore_argument` | 12 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
-| `clippy::enum_variant_names` | 41 | 0 | 0 | parity |
+| `clippy::enum_variant_names` | 45 | 0 | 0 | parity |
+| `clippy::explicit_write` | 30 | 0 | 0 | parity |
 | `clippy::extra_unused_type_parameters` | 41 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
@@ -204,17 +245,20 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
 | `clippy::main_recursion` | 12 | 0 | 0 | parity |
+| `clippy::manual_c_str_literals` | 61 | 0 | 0 | parity |
 | `clippy::manual_non_exhaustive` | 18 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
 | `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
 | `clippy::module_inception` | 14 | 0 | 0 | parity |
+| `clippy::modulo_one` | 26 | 0 | 0 | parity |
 | `clippy::multi_assignments` | 5 | 0 | 0 | parity |
 | `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
 | `clippy::mut_from_ref` | 21 | 0 | 0 | parity |
 | `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
+| `clippy::needless_parens_on_range_literals` | 30 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
@@ -225,6 +269,9 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
 | `clippy::possible_missing_else` | 8 | 0 | 0 | parity |
 | `clippy::precedence` | 16 | 0 | 0 | parity |
+| `clippy::print_literal` | 76 | 0 | 0 | parity |
+| `clippy::print_with_newline` | 29 | 0 | 0 | parity |
+| `clippy::println_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
@@ -245,11 +292,18 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 39 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 42 | 0 | 0 | parity |
 | `clippy::upper_case_acronyms` | 22 | 0 | 0 | parity |
+| `clippy::useless_concat` | 30 | 0 | 0 | parity |
+| `clippy::write_literal` | 78 | 0 | 0 | parity |
+| `clippy::write_with_newline` | 29 | 0 | 0 | parity |
+| `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
+| `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **867** | **0** | **0** | |
+| **all** | **1506** | **0** | **0** | |
+
+The table was run again on 2026-12-20 on a 4 vCPU, 15 GB Linux VM, toolchain 1.100.1, with `python3 -I scripts/scoreboard.py fixtures --update`.
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its
@@ -266,8 +320,9 @@ exported. `src/syntax/scope.rs` says which of std's traits and types a path name
 `Unknown` where a glob or a path into the crate may hide it, which no lint takes for a finding: a file with a glob of the
 crate (`use super::*`, `use crate::prelude::*`) has no `box_collection`, `partialeq_ne_impl`, `to_string_trait_impl` or
 `serde_api_misuse` finding, a gap that the four lints' `gap` says too. Whether a crate exports an item is answered in three
-ways (`src/names.rs`'s `Reach`): exported, not exported, or unknown, when a macro that is called in the place of an item has
-the item's name or its module's among its words (it may write the `pub use`), or when the type of an `impl` isn't found;
+ways (`src/names.rs`'s `Reach`): exported, not exported, or unknown, when a macro that is called in the place of an item has the
+item's name or its module's after a `use` or a `mod` in its tokens (it may write the `pub use`), or, for a call of one of the
+crate's `macro_rules!` that writes a `use` or a `mod`, anywhere in its arguments, or when the type of an `impl` isn't found;
 what is unknown has no finding. `macro_metavars_in_unsafe`
 isn't ported: it needs the expansion of the crate's own macros (which arm an invocation matches, which fragments are
 expressions); it stays for a tier that expands macros.

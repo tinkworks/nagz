@@ -25,16 +25,19 @@ pub struct Inherited {
     pub attrs: Vec<String>,
     /// A `#[cfg(test)]` on a module above it: the file is compiled only for tests.
     pub test: bool,
-    /// The file is in an integration test's crate: compiled only for tests, but not inside a `#[test]` or a `cfg(test)`, which
-    /// is all that clippy's `is_in_test` means.
+    /// The file is in an integration test's crate: compiled only for tests, but not for that inside a `#[test]` or a
+    /// `cfg(test)`, which is what clippy's `is_in_test` means.
     pub harness: bool,
+    /// The file is test code to clippy, as a `cfg(test)` is: its crate's root, by the path that cargo gives rustc (from the
+    /// workspace's root), is in a `tests` directory. A member package's own `tests` directory isn't.
+    pub test_code: bool,
 }
 
 impl Inherited {
     /// Whether nothing is inherited.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.attrs.is_empty() && !self.test && !self.harness
+        self.attrs.is_empty() && !self.test && !self.harness && !self.test_code
     }
 }
 
@@ -277,7 +280,8 @@ impl ModTree {
         for (at, (package, on)) in packages.into_iter().enumerate() {
             for target in targets(package, files) {
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
-                let start = Inherited { attrs, test: false, harness: target.test };
+                let test_code = target.root.strip_prefix(files.root()).is_ok_and(|p| p.starts_with("tests"));
+                let start = Inherited { attrs, test: false, harness: target.test, test_code };
                 let view = View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, mod_rs: true };
                 tree.file(&target.root, (at, view), summaries, files, &mut Vec::new());
             }
