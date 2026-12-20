@@ -45,6 +45,7 @@ fn awaits(body: &SyntaxNode) -> bool {
                 }
                 NodeOrToken::Node(n) => match n.kind() {
                     SyntaxKind::AWAIT_EXPR => return true,
+                    SyntaxKind::MACRO_CALL if may_await(&n) => return true,
                     SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN | SyntaxKind::CONST | SyntaxKind::STATIC => {}
                     SyntaxKind::BLOCK_EXPR if ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some()) => {}
                     _ => stack.push(n),
@@ -53,6 +54,51 @@ fn awaits(body: &SyntaxNode) -> bool {
         }
     }
     false
+}
+
+/// Can the macro call `call` expand to an `.await`? clippy reads the expansion, where `tokio::select!`, `join!` and the like have
+/// one that this can't see; only the macros of std's that are known to write none are left out.
+fn may_await(call: &SyntaxNode) -> bool {
+    const PLAIN: &[&str] = &[
+        "assert",
+        "assert_eq",
+        "assert_ne",
+        "cfg",
+        "column",
+        "compile_error",
+        "concat",
+        "dbg",
+        "debug_assert",
+        "debug_assert_eq",
+        "debug_assert_ne",
+        "env",
+        "eprint",
+        "eprintln",
+        "file",
+        "format",
+        "format_args",
+        "include",
+        "include_bytes",
+        "include_str",
+        "line",
+        "matches",
+        "module_path",
+        "option_env",
+        "panic",
+        "print",
+        "println",
+        "stringify",
+        "todo",
+        "unimplemented",
+        "unreachable",
+        "vec",
+        "write",
+        "writeln",
+    ];
+    let Some(path) = ast::MacroCall::cast(call.clone()).and_then(|c| c.path()) else { return true };
+    let std_path = path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"));
+    let name = path.segment().and_then(|s| s.name_ref()).map(|n| bare(n.text()).to_string());
+    !(std_path && name.is_some_and(|n| PLAIN.contains(&n.as_str())))
 }
 
 /// Does the body end in an expression, which `core::future::ready` would take?
@@ -210,6 +256,16 @@ mod tests {
         assert_eq!(unused("async fn f() {}\nmod other;\n").len(), 0);
         assert_eq!(unused("mod m { async fn f() {} mod other; }\n").len(), 0);
         assert_eq!(unused("mod m { async fn f() {} }\nmod other;\n").len(), 1);
+    }
+
+    #[test]
+    fn a_macro_that_may_await_leaves_the_function_alone() {
+        // clippy reads the expansion: `tokio::select!` and `join!` poll with an `.await` that the call doesn't show.
+        assert_eq!(unused("async fn f() { tokio::select! { _ = g() => {} } }\n").len(), 0);
+        assert_eq!(unused("async fn f() { futures::join!(a, b); }\n").len(), 0);
+        assert_eq!(unused("async fn f() { my_macro!(a); }\n").len(), 0);
+        assert_eq!(unused("async fn f() { println!(\"x\"); assert!(true); }\n").len(), 1);
+        assert_eq!(unused("async fn f() { std::println!(\"x\"); }\n").len(), 1);
     }
 
     #[test]
