@@ -1,0 +1,188 @@
+//! `nagz --doc-links` against real rustdoc on `tests/doc-links-workspace`, and each of its exit codes. rustc's standard
+//! library source has to be there (`rustup component add rust-src`).
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const LINTS: [&str; 2] = ["rustdoc::broken_intra_doc_links", "rustdoc::private_intra_doc_links"];
+
+/// A directory under `CARGO_TARGET_TMPDIR`, removed on drop.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nagz-test-doclinks-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("a directory");
+        Dir(path.canonicalize().expect("a path"))
+    }
+
+    fn write(&self, rel: &str, text: &str) -> &Dir {
+        let path = self.0.join(rel);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+        std::fs::write(path, text).expect("a file");
+        self
+    }
+
+    /// A workspace of one library.
+    fn library(name: &str, manifest: &str, lib: &str) -> Dir {
+        let dir = Dir::new(name);
+        let package = "[package]\nname = \"one\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
+        dir.write("Cargo.toml", &format!("{package}{manifest}")).write("src/lib.rs", lib);
+        dir
+    }
+
+    fn nagz(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nagz"));
+        command.arg(&self.0).arg("--doc-links").args(args).env_remove("RUSTDOCFLAGS").env_remove("CARGO_ENCODED_RUSTDOCFLAGS");
+        command.output().expect("nagz runs")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a directory");
+    for entry in std::fs::read_dir(from).expect("a directory") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a type").is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("a copy");
+        }
+    }
+}
+
+/// `level: message at file:line:column by lint`.
+type Findings = BTreeSet<String>;
+
+fn rustdoc(dir: &Dir, args: &[&str]) -> Findings {
+    let mut command = Command::new("cargo");
+    command.args(["doc", "--workspace", "--no-deps", "--keep-going", "--message-format=json", "--target-dir", "target/rustdoc"]);
+    command.args(args).current_dir(&dir.0).env_remove("RUSTDOCFLAGS").env_remove("CARGO_ENCODED_RUSTDOCFLAGS");
+    let out = command.output().expect("cargo runs");
+    let mut found = Findings::new();
+    for line in String::from_utf8(out.stdout).expect("utf-8").lines() {
+        let json: serde_json::Value = serde_json::from_str(line).expect("json");
+        let message = &json["message"];
+        let Some(lint) = message["code"]["code"].as_str().filter(|c| LINTS.contains(c)) else { continue };
+        let spans = message["spans"].as_array().expect("spans");
+        let span = spans.iter().find(|s| s["is_primary"] == true).expect("a primary span");
+        let file = dir.0.join(span["file_name"].as_str().expect("a file")).canonicalize().expect("a path");
+        let file = file.strip_prefix(&dir.0).expect("in the workspace").display().to_string();
+        let (level, text) = (message["level"].as_str().expect("a level"), message["message"].as_str().expect("a message"));
+        found.insert(format!("{level}: {text} at {file}:{}:{} by {lint}", span["line_start"], span["column_start"]));
+    }
+    found
+}
+
+fn nagz(out: &Output) -> Findings {
+    let text = String::from_utf8(out.stdout.clone()).expect("utf-8");
+    let blocks = text.split("\n\n").filter(|b| !b.is_empty());
+    blocks
+        .map(|b| {
+            let lines: Vec<&str> = b.lines().collect();
+            let place = lines[1].trim_start().trim_start_matches("--> ");
+            format!("{} at {place} by {}", lines[0], lines[2].split('`').nth(1).expect("a lint"))
+        })
+        .collect()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// Both of rustdoc's passes give what real rustdoc gives: the same messages at the same places and levels.
+#[test]
+fn findings_are_rustdocs() {
+    let dir = Dir::new("parity");
+    copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/doc-links-workspace"), &dir.0);
+    for (args, at_least) in [(&[][..], 120), (&["--document-private-items"][..], 135)] {
+        let out = dir.nagz(args);
+        let (ours, theirs) = (nagz(&out), rustdoc(&dir, args));
+        let only = |a: &Findings, b: &Findings| a.difference(b).cloned().collect::<Vec<_>>().join("\n  ");
+        assert!(
+            ours == theirs,
+            "{args:?}\nonly nagz:\n  {}\nonly rustdoc:\n  {}\n{}",
+            only(&ours, &theirs),
+            only(&theirs, &ours),
+            stderr(&out)
+        );
+        assert!(theirs.len() >= at_least, "rustdoc found only {} in {args:?}", theirs.len());
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    }
+    // One package: only its findings.
+    let out = dir.nagz(&["--package", "dep"]);
+    assert!(nagz(&out).iter().all(|f| f.contains(" at dep/src/lib.rs:")) && !nagz(&out).is_empty(), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "dep's are warnings: {}", stderr(&out));
+    let out = dir.nagz(&["--package", "no-such-package"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}
+
+#[test]
+fn right_links_are_a_pass() {
+    let dir =
+        Dir::library("pass", "[lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\n", "//! [`One`]\n\n/// [`str::len`]\npub struct One;\n");
+    let out = dir.nagz(&[]);
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(0), 0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("crates=1 items=2 links=2 findings=0 unresolved=0"), "{}", stderr(&out));
+}
+
+/// Nothing that stops the workspace from loading is a pass, though rust-analyzer would go on without it.
+#[test]
+fn a_workspace_that_does_not_load_is_an_error() {
+    let no_manifest = Dir::new("no-manifest");
+    no_manifest.write("Cargo.toml", "not a manifest");
+    let no_dependency = Dir::library("no-dependency", "[dependencies]\ngone = { path = \"gone\" }\n", "//! Docs.\n");
+    let build_script = Dir::library("build-script", "", "//! Docs.\n");
+    build_script.write("build.rs", "fn main() { panic!(\"no\") }\n");
+    for dir in [no_manifest, no_dependency, build_script] {
+        let out = dir.nagz(&[]);
+        assert_eq!((out.status.code(), out.stdout.len()), (Some(4), 0), "{}: {}", dir.0.display(), stderr(&out));
+        assert!(stderr(&out).starts_with("nagz --doc-links: "), "{}", stderr(&out));
+    }
+}
+
+/// Names that aren't there, though the docs have no wrong link.
+#[test]
+fn an_unresolved_module_import_or_macro_is_not_a_pass() {
+    let dir = Dir::library("unresolved", "", "//! Docs.\nmod gone;\nuse lost::Thing;\nmissing!();\n");
+    let out = dir.nagz(&[]);
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(5), 0), "{}", stderr(&out));
+    for gap in ["unresolved module: mod gone;", "unresolved import: use lost::Thing;", "unresolved macro: missing"] {
+        assert!(stderr(&out).contains(&format!("not resolved: src/lib.rs: {gap}")), "{gap}: {}", stderr(&out));
+    }
+}
+
+/// A macro that rustc expands and rust-analyzer doesn't: the findings there are, and not a pass.
+#[test]
+fn what_is_not_expanded_is_not_a_pass() {
+    let dir = Dir::library(
+        "gap",
+        "members = [\"picky\"]\n\n[dependencies]\npicky = { path = \"picky\" }\n",
+        "//! [`Gone`]\n\npicky::items!();\n",
+    );
+    dir.write("picky/Cargo.toml", "[package]\nname = \"picky\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n");
+    dir.write(
+        "picky/src/lib.rs",
+        "use proc_macro::TokenStream;\n\n#[proc_macro]\npub fn items(_: TokenStream) -> TokenStream {\n    \
+         let host = std::env::current_exe().unwrap();\n    \
+         assert!(host.file_stem().unwrap() == \"rustc\" || host.file_stem().unwrap() == \"rustdoc\", \"not for {host:?}\");\n    \
+         TokenStream::new()\n}\n",
+    );
+    let out = dir.nagz(&[]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(nagz(&out).len(), 1);
+    assert!(stderr(&out).contains("not resolved: src/lib.rs: macro not expanded: picky::items"), "{}", stderr(&out));
+}
+
+#[test]
+fn it_takes_no_base() {
+    let out = Dir::new("base").nagz(&["--base", "HEAD"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}

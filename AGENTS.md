@@ -31,6 +31,8 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
 
 ```bash
 cargo fmt --check && cargo lint && cargo t
+# A change to src/doclinks/ too (the tests need `rustup component add rust-src`):
+cargo clippy --all-targets --features types -- -D warnings && cargo t --features types
 ```
 
 CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo shear`, actionlint, zizmor,
@@ -44,6 +46,9 @@ template, so a bump is made there and copied out, never here.
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `config.rs`
   (levels from `Cargo.toml`), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
+- `src/doclinks/` — `--doc-links` (README, "Doc links"), only with the `types` feature: `load.rs` (the workspace as a doc build
+  sees it, or an error), `items.rs` (whose docs rustdoc reads), `links.rs` (Markdown), `resolve.rs` (what a link names),
+  `levels.rs`. `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.

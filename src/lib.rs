@@ -9,6 +9,8 @@ mod cache;
 mod change;
 mod complexity;
 mod config;
+#[cfg(feature = "types")]
+pub mod doclinks;
 mod files;
 pub mod git;
 mod lints;

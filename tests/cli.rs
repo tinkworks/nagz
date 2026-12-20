@@ -126,3 +126,23 @@ fn a_tree_named_dot_hands_a_parent_s_allow_down() {
     let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(".").current_dir(&d.0).output().expect("nagz runs");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
+
+/// Without the `types` feature there is no answer to give, and that isn't a pass.
+#[cfg(not(feature = "types"))]
+#[test]
+fn doc_links_need_the_feature() {
+    let dir = Dir::new();
+    dir.write("src/lib.rs", "//! [`Gone`]\n");
+    let out = dir.nagz(&["--doc-links"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--features types"));
+}
+
+#[test]
+fn doc_link_options_need_doc_links() {
+    let dir = Dir::new();
+    let other_checks = ["--doc-links", "--force-warn", "clippy::todo"];
+    for args in [&["--document-private-items"][..], &["--package", "x"], &["--package"], &other_checks] {
+        assert_eq!(dir.nagz(args).status.code(), Some(2), "{args:?}");
+    }
+}

@@ -24,7 +24,7 @@ nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed
 ```
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
-unknown revision).
+unknown revision). `--doc-links` has two more, below.
 
 ### A change against its base
 
@@ -52,6 +52,56 @@ simee at the pin (`scoreboard/simee.pin`, 1,632 linted files) with one function 
 
 Each `--base` run printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
 git listing the two trees and the untracked files, and reading the package for its module tree.
+
+### Doc links
+
+```bash
+cargo install --locked --git https://github.com/tinkworks/nagz --features types   # not in the released binaries
+rustup component add rust-src                                                     # for the workspace's toolchain
+nagz <root> --doc-links                                # what `cargo doc --workspace --no-deps` reports of intra-doc links
+nagz <root> --doc-links --document-private-items       # with that flag of `cargo doc`
+nagz <root> --doc-links --package <name>               # one package's docs; may be repeated
+```
+
+`rustdoc::broken_intra_doc_links` and `rustdoc::private_intra_doc_links`, with rustdoc's messages, places and levels
+(`[lints.rustdoc]`, `RUSTDOCFLAGS`, attributes). It resolves names with rust-analyzer's `ra_ap_hir`, which is most of a
+rust-analyzer, so it is behind the `types` feature, off by default: the default build has none of its dependencies. It
+loads the whole workspace and runs its build scripts and proc macros (by `cargo check`), so it isn't a sub-second
+check; what it saves over `cargo doc` is the documentation of every crate.
+
+Exit codes: 0, 1 and 2 as above (2 too for a build without the feature), and
+
+- 4: the workspace can't be loaded: cargo refuses it, a build script or proc macro doesn't build or run, or the standard
+  library's source is missing. Nothing was checked.
+- 5: it was loaded, but a module, crate, import or macro in a checked crate doesn't resolve or expand, because it is wrong
+  or because rust-analyzer can't. The findings are printed and each gap is on stderr; links to what is missing may be
+  reported wrongly, and links in it not at all.
+
+`tests/doclinks.rs` compares it with rustdoc in both passes on a workspace with every shape of link. What it doesn't do:
+
+- tell of an import or macro that rust-analyzer can't resolve in a dependency: a link to what it brings in is reported as
+  broken;
+- check the code: a type error is `cargo check`'s to find;
+- read impls written inside function bodies, or links in `#[deprecated(note)]`;
+- take `--features`, `--target` or `--base`: it checks the default features on the host;
+- follow the rules of each rustdoc version: they are 1.100.1's.
+
+Run on 2026-12-20, an Apple M3 Max with 16 cores and 128 GB, shared with other work (1-minute load 14 to 20), `CARGO_BUILD_JOBS=6`,
+simee at the pin with its toolchain (1.99.1), dependencies already checked, one run each, `/usr/bin/time -l`. `cargo doc` is
+`cargo doc --workspace --no-deps --keep-going --message-format=json`, with `target/doc` removed first; its memory is its
+largest process's, not the sum:
+
+| simee | pass | nagz | peak memory | `cargo doc` | peak memory |
+|---|---|--:|--:|--:|--:|
+| as it is (no finding in either) | public | 12.3 s | 2.8 GB | 37.8 s | 1.4 GB |
+| as it is (no finding in either) | private items | 11.4 s | 2.9 GB | 32.8 s | 1.2 GB |
+| seeded (`spike/hir/scripts/seed_doclinks.py`) | public | 14.9 s | 2.8 GB | 39.6 s | 1.7 GB |
+| seeded | private items | 19.0 s | 2.9 GB | 28.3 s | 1.2 GB |
+
+With no `target` at all the first nagz run took 29.6 s, `cargo check` of the dependencies included. On the seeded copy
+file, line, column, level and message agree on all 1,239 broken and 1,582 of 1,583 private links of the public pass, and
+on 1,658 and 1,582 of 1,583 with private items. The one missing is a second message at a place nagz reports: rustdoc says
+it again for an item re-exported under another name.
 
 ## The parity scoreboard
 
