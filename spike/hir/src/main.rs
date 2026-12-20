@@ -24,6 +24,16 @@ use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
 use ra_ap_project_model::{CargoConfig, CargoFeatures, ProjectManifest, ProjectWorkspace, RustLibSource};
 use ra_ap_vfs::{FileId, Vfs, VfsPath};
 
+/// The bytes the process holds now, counted by the allocator: what `--random` reports, and `engine/props.rs` tests.
+#[global_allocator]
+static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
+
+fn live_bytes() -> usize {
+    // A reallocation is counted in both of these already.
+    let stats = ALLOCATOR.stats();
+    stats.bytes_allocated.saturating_sub(stats.bytes_deallocated)
+}
+
 mod doclinks;
 mod engine;
 mod index;
@@ -119,7 +129,8 @@ fn main() {
     let mut workspace = ProjectWorkspace::load(manifest, &cargo, &|_| {}).unwrap_or_else(|e| found(&root.display(), &e));
     let mut not_linted = Vec::new();
     let scripts = workspace.run_build_scripts(&cargo, &|_| {}).unwrap_or_else(|e| found(&"build scripts", &e));
-    let failed = scripts.error().map(|e| format!("a build script failed, so what it writes is missing: {}", e.lines().next().unwrap_or("")));
+    let failed =
+        scripts.error().map(|e| format!("a build script failed, so what it writes is missing: {}", e.lines().next().unwrap_or("")));
     not_linted.extend(failed);
     workspace.set_build_scripts(scripts);
     let (db, vfs, _proc) = load_workspace(workspace, &cargo.extra_env, &load).unwrap_or_else(|e| found(&root.display(), &e));
@@ -237,9 +248,10 @@ fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId], not_linted: 
     whole & random_edits(args, &mut engine, vfs, files)
 }
 
-/// `--random N`: N edits to random workspace files in this process, each checked, with the process's memory every 25.
-/// An edit puts a statement in a function's body, adds one with an unwrap (a finding), adds a function, or puts the file
-/// back as it was on disk. Only memory is measured, not that the answer is right: `props.rs` does that.
+/// `--random N`: N edits to random workspace files in this process, each checked, with the memory every 25. Each edit
+/// replaces what the last one put in that file with something of another type (an array of another length, a parameter of
+/// another type), adds an `unwrap` (a finding) or puts the file back as it was on disk, so the edits differ in their types,
+/// not only in their text. Only memory and time are measured, not that the answer is right: `props.rs` does that.
 fn random_edits(args: &Args, engine: &mut Engine, vfs: &Vfs, files: &[FileId]) -> bool {
     let mut state = args.seed.max(1);
     let mut next = |n: usize| {
@@ -261,11 +273,43 @@ fn random_edits(args: &Args, engine: &mut Engine, vfs: &Vfs, files: &[FileId]) -
     for n in 0..args.random {
         let i = next(original.len());
         let text = &mut current[i];
-        let body = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1)).expect("a function");
+        let marker = |kind: usize, n: usize| match kind {
+            0 => format!(
+                " /*nagz-hir*/ let _nagz_hir_edit: (Option<[u8; {n}]>, Result<[u16; {n}], &'static [u8; {m}]>, Box<dyn Fn([u8; {n}]) -> [u16; {m}]>) = loop {{}}; /*end*/",
+                m = n + 7
+            ),
+            _ => " /*nagz-hir*/ Some(1u8).unwrap(); /*end*/".to_owned(),
+        };
+        // What an earlier edit put in a function's body, or after the file.
+        let drop_marker = |text: &mut String| {
+            if let Some(from) = text.find(" /*nagz-hir*/") {
+                let to = text[from..].find("/*end*/").map_or(from, |e| from + e + "/*end*/".len());
+                text.replace_range(from..to, "");
+            }
+        };
+        let item = |n: usize| {
+            format!(
+                "\n/*nagz-hir-item*/ struct NagzHir{n}<T>(T); impl<T> NagzHir{n}<T> {{ fn m(&self) -> [u16; {n}] {{ loop {{}} }} }} fn __nagz_hir_edit(_: NagzHir{n}<[u8; {n}]>) {{}} /*end*/\n"
+            )
+        };
         match next(4) {
-            0 => text.insert_str(body, &format!(" let _nagz_hir_edit = {n};")),
-            1 => text.insert_str(body, " Some(1u8).unwrap();"),
-            2 => text.push_str(&format!("\nfn __nagz_hir_edit_{n}() {{}}\n")),
+            0 => {
+                drop_marker(text);
+                let body = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1)).expect("a function");
+                text.insert_str(body, &marker(0, n + 1));
+            }
+            1 => {
+                drop_marker(text);
+                let body = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1)).expect("a function");
+                text.insert_str(body, &marker(1, n));
+            }
+            2 => {
+                if let Some(from) = text.find("\n/*nagz-hir-item*/") {
+                    let to = text[from..].find("/*end*/\n").map_or(from, |e| from + e + "/*end*/\n".len());
+                    text.replace_range(from..to, "");
+                }
+                text.push_str(&item(n));
+            }
             _ => text.clone_from(&original[i].1),
         }
         let t = Instant::now();
@@ -274,7 +318,8 @@ fn random_edits(args: &Args, engine: &mut Engine, vfs: &Vfs, files: &[FileId]) -
         slowest = slowest.max(t.elapsed().as_secs_f64());
         whole &= all_linted(engine);
         if (n + 1) % 25 == 0 {
-            eprintln!("nagz-hir: random edit {}: {} findings, RSS {}, peak {}", n + 1, found.len(), rss(), peak());
+            let mb = |b: usize| b as f64 / 1_048_576.0;
+            eprintln!("nagz-hir: random edit {}: {} findings, live {:.0} MB, RSS {}", n + 1, found.len(), mb(live_bytes()), rss());
         }
     }
     eprintln!("nagz-hir: {} random edits in {:.1} s, the slowest {slowest:.2} s", args.random, start.elapsed().as_secs_f64());
