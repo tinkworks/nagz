@@ -3,6 +3,7 @@
 
     scripts/scoreboard.py fixtures [--check] [--update] [--out DIR]
     scripts/scoreboard.py simee CHECKOUT [--out DIR]
+    scripts/scoreboard.py replay REPO [--prs] [--since DATE] [--until REV] [--grep RE | --every] [--limit N] [--check] [--update]
 
 NAGZ=path uses that nagz binary and builds nothing.
 
@@ -17,6 +18,18 @@ at warn, checks that clippy fires exactly where the marks are. Findings of clipp
 --check compares with scoreboard/fixtures.json: a lint that was at parity (and fired) and no longer is fails the run.
 --update writes that file. `simee` runs on a checkout at the commit in scoreboard/simee.pin, with
 simee's own lint levels, and never fails: it is read by hand.
+
+`replay` measures recall on the findings that had to be fixed (#16). In REPO, a git clone, it finds fix commits: a
+commit C whose parent P has clippy findings that C removed (a finding is gone when its file, lint and line text are no
+longer among C's). For each, it runs `nagz --base B` on P, where B is where P's change starts (P's merge base with
+main for a pull request's commit, P's parent on main), and records per lint: fixed (clippy's findings at P that C
+removed), caught (of those, the ones nagz reports as added at P), missed, and extra (what nagz adds at P that clippy
+doesn't report at P). Clippy runs only on the packages C changed, at the repository's own levels (`--profile ci` when
+it has one), and its answers are kept by tree in DIR/replay-cache.json. Candidates are the non-merge commits on main
+and, with --prs, on every pull request (`refs/pull/*/head`, fetched without blobs), up to --until's commit date (default
+scoreboard/simee.pin, so the set doesn't move), whose message matches --grep (default `clippy`; --every takes all) and
+which touch a `.rs`, `Cargo.toml` or `clippy.toml`. Writes DIR/<repo>-replay.{json,md}. --check fails when a lint's
+recall fell below scoreboard/<repo>-replay.json's; --update writes that file.
 """
 import argparse, json, os, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
 
@@ -32,19 +45,28 @@ def env():
     return e
 
 
-def clippy(root, extra, nagz_root=None):
+def clippy(root, extra):
     """The set of (file, line, lint) clippy reports in `root`."""
     r = subprocess.run(["cargo", "clippy", "--all-targets", "--message-format=json", "--quiet", *extra],
                        cwd=root, env=env(), capture_output=True, text=True)
+    found = parse_clippy(r.stdout, root)
+    if found is None:
+        sys.exit("clippy did not finish:\n" + r.stderr[-3000:])
+    return found
+
+
+def parse_clippy(stdout, root):
+    """The (file, line, lint) set in clippy's JSON messages; None when the build didn't finish."""
     found, rootp = set(), str(root.resolve()) + "/"
     ok = False
-    for line in r.stdout.splitlines():
+    for line in stdout.splitlines():
         try:
             m = json.loads(line)
         except ValueError:
             continue
         if m.get("reason") == "build-finished":
-            ok = True
+            # A compile error ends the build with success false: what it reported is not the whole answer.
+            ok = m.get("success") is not False
         if m.get("reason") != "compiler-message":
             continue
         code = (m["message"].get("code") or {}).get("code") or ""
@@ -58,19 +80,17 @@ def clippy(root, extra, nagz_root=None):
         if f.startswith("/") or f.startswith("target/"):
             continue
         found.add((f, spans[0]["line_start"], code))
-    if not ok:
-        sys.exit("clippy did not finish:\n" + r.stderr[-3000:])
-    return found
+    return found if ok else None
 
 
-def nagz(root, binary):
-    r = subprocess.run([str(binary), str(root)], capture_output=True, text=True)
+def nagz(root, binary, extra=()):
+    r = subprocess.run([str(binary), str(root), *extra], capture_output=True, text=True)
     found, path = set(), None
     for line in r.stdout.splitlines():
         m = re.match(r"\s+--> (.+):(\d+):(\d+)$", line)
         if m:
             path = (m[1], int(m[2]))
-        m = re.match(r"\s+= note: `(.+)`$", line)
+        m = re.match(r"\s+= note: `([^`]+)`", line)
         if m and path:
             found.add((path[0], path[1], m[1]))
     if r.returncode not in (0, 1):
@@ -188,11 +208,200 @@ def simee(args):
     write(pathlib.Path(args.out), "simee", "simee", f"auto-mobile-oss/simee at {pin[:12]}", table(clip, ngz))
 
 
+def ported():
+    """The lints nagz ports, by the names its src/lints.rs gives them."""
+    names = set(re.findall(r'=> "((?:clippy::)?[a-z_]+)"', (REPO / "src/lints.rs").read_text()))
+    return names | RUSTC_LINTS
+
+
+def git(repo, *args, check=True):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if check and r.returncode != 0:
+        sys.exit(f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout
+
+
+def candidates(repo, args):
+    """Fix-commit candidates, oldest first: (commit, base side 'main' or 'pr')."""
+    main = args.main
+    until = git(repo, "log", "-1", "--format=%ct", args.until).strip()
+    grep = [] if args.every else ["-i", "-E", f"--grep={args.grep}"]
+    window = [f"--before={until}"] + ([f"--since={args.since}"] if args.since else [])
+    found = []
+    for c in git(repo, "rev-list", "--reverse", "--no-merges", "--first-parent", *window, *grep, main).split():
+        found.append((c, "main"))
+    if args.prs:
+        git(repo, "fetch", "--quiet", "--filter=blob:none", "origin", "+refs/pull/*/head:refs/pr/*")
+        for c in git(repo, "rev-list", "--reverse", "--no-merges", *window, *grep, "--glob=refs/pr/*", "--not", main).split():
+            found.append((c, "pr"))
+    out = []
+    for c, side in found:
+        if not git(repo, "rev-parse", "--verify", "--quiet", f"{c}^", check=False).strip():
+            continue
+        names = git(repo, "diff", "--name-only", f"{c}^", c).split()
+        if any(n.endswith(".rs") or n.endswith("Cargo.toml") or n.endswith("clippy.toml") for n in names):
+            out.append((c, side, names))
+    return out[: args.limit] if args.limit else out
+
+
+def packages(tree, names):
+    """The packages whose directories hold `names` in the checkout `tree`, by workspace: {workspace dir: [name]}.
+    A package's workspace is the nearest directory at or above it whose Cargo.toml has [workspace]."""
+    found = {}
+    for n in names:
+        d = (tree / n).parent
+        package = None
+        while True:
+            m = d / "Cargo.toml"
+            if m.is_file():
+                try:
+                    doc = tomllib.loads(m.read_text())
+                except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+                    doc = {}
+                if package is None and "package" in doc:
+                    package = doc["package"].get("name")
+                if package is not None and "workspace" in doc:
+                    found.setdefault(str(d.relative_to(tree)), set()).add(package)
+                    break
+            if d == tree:
+                if package is not None:
+                    found.setdefault(".", set()).add(package)
+                break
+            d = d.parent
+    return {w: sorted(p) for w, p in sorted(found.items())}
+
+
+def line_text(repo, rev, path, line, memo):
+    key = (rev, path)
+    if key not in memo:
+        r = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True)
+        memo[key] = r.stdout.decode("utf-8", "replace").splitlines() if r.returncode == 0 else []
+    lines = memo[key]
+    return lines[line - 1].strip() if 0 < line <= len(lines) else ""
+
+
+def replay(args):
+    repo = pathlib.Path(args.repo).resolve()
+    name = repo.name.removesuffix("-replay")
+    if args.until is None:
+        args.until = (REPO / "scoreboard/simee.pin").read_text().split()[0]
+    out = pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    cache_file = out / "replay-cache.json"
+    cache = json.loads(cache_file.read_text()) if cache_file.exists() else {}
+    binary = nagz_binary()
+    found = candidates(repo, args)
+    print(f"{len(found)} candidate commits", file=sys.stderr)
+    lints, fixes, memo = {}, [], {}
+    with tempfile.TemporaryDirectory(prefix="nagz-replay-") as tmp:
+        tree = pathlib.Path(tmp) / "tree"
+        # Kept between runs, so a second run builds only what changed.
+        target = out / "replay-target"
+
+        def run_clippy(rev, names):
+            """Clippy's findings at `rev` in the packages that hold `names` there, paths from the repository's
+            root; None if a build didn't finish."""
+            git(tree, "checkout", "--quiet", "--detach", "--force", rev)
+            by_workspace = packages(tree, names)
+            key = git(repo, "rev-parse", f"{rev}^{{tree}}").strip() + " " + json.dumps(by_workspace, sort_keys=True)
+            if key not in cache:
+                got = set()
+                for ws, pkgs in by_workspace.items():
+                    root = tree / ws
+                    profile = ["--profile", "ci"] if "[profile.ci]" in (root / "Cargo.toml").read_text() else []
+                    extra = [*profile, "-j", str(args.jobs), *[a for p in pkgs for a in ("-p", p)]]
+                    e = dict(env(), CARGO_TARGET_DIR=str(target / ws))
+                    r = subprocess.run(["cargo", "clippy", "--all-targets", "--message-format=json", "--quiet", *extra],
+                                       cwd=root, env=e, capture_output=True, text=True)
+                    part = parse_clippy(r.stdout, root)
+                    if part is None:
+                        print(f"  clippy at {rev[:12]} in {ws} did not finish: {r.stderr.strip()[-400:]}", file=sys.stderr)
+                        got = None
+                        break
+                    got |= {(f if ws == "." else f"{ws}/{f}", l, lint) for f, l, lint in part}
+                cache[key] = None if got is None else sorted(got)
+                cache_file.write_text(json.dumps(cache))
+            hit = cache[key]
+            return None if hit is None else {tuple(x) for x in hit}
+
+        git(repo, "worktree", "add", "--quiet", "--detach", str(tree), found[0][0] if found else "HEAD")
+        try:
+            for i, (c, side, names) in enumerate(found, 1):
+                p = f"{c}^"
+                print(f"[{i}/{len(found)}] {c[:12]} ({side})", file=sys.stderr, flush=True)
+                at_c = run_clippy(c, names)
+                at_p = run_clippy(p, names)
+                if at_c is None or at_p is None:
+                    print(f"[{i}/{len(found)}] {c[:12]}: clippy did not finish on one side, skipped", file=sys.stderr)
+                    continue
+                gone = lambda rev, s: {(f, lint, line_text(repo, rev, f, l, memo)) for f, l, lint in s}
+                after = gone(c, at_c)
+                fixed = {(f, l, lint) for f, l, lint in at_p if (f, lint, line_text(repo, p, f, l, memo)) not in after}
+                if not fixed:
+                    continue
+                base = git(repo, "merge-base", p, args.main).strip() if side == "pr" else git(repo, "rev-parse", f"{c}^^").strip()
+                git(tree, "checkout", "--quiet", "--detach", "--force", p)
+                pkgs = packages(tree, names)
+                # nagz, like cargo, leaves a nested workspace to itself: it runs in each workspace clippy ran in.
+                added = set()
+                for ws in pkgs:
+                    added |= {(f if ws == "." else f"{ws}/{f}", l, lint) for f, l, lint in nagz(tree / ws, binary, ["--base", base])}
+                caught = fixed & added
+                extra = added - at_p
+                fixes.append({"commit": c, "side": side, "base": base, "fixed": sorted(fixed), "caught": sorted(caught),
+                              "extra": sorted(extra)})
+                print(f"[{i}/{len(found)}] {c[:12]}: fixed {len(fixed)}, caught {len(caught)}, extra {len(extra)}", file=sys.stderr)
+                for kind, items in (("fixed", fixed), ("caught", caught), ("extra", extra)):
+                    for _, _, lint in items:
+                        e = lints.setdefault(lint, {"fixed": 0, "caught": 0, "extra": 0})
+                        e[kind] += 1
+        finally:
+            git(repo, "worktree", "remove", "--force", str(tree), check=False)
+    for e in lints.values():
+        e["recall"] = round(e["caught"] / e["fixed"], 3) if e["fixed"] else None
+    lints = dict(sorted(lints.items()))
+    t = {k: sum(e[k] for e in lints.values()) for k in ("fixed", "caught", "extra")}
+    head = git(repo, "rev-parse", args.until).strip()
+    meta = (f"{name}: {len(fixes)} fix commits of {len(found)} candidates up to {head[:12]}"
+            f"{' (pull requests too)' if args.prs else ''}; {version(['cargo', 'clippy', '--version'])}; toolchain {TOOLCHAIN}.")
+    md = [f"## {name} replay", "", meta, "", "| lint | ported | fixed | caught | missed | extra (false positives) | recall |",
+          "|---|---|--:|--:|--:|--:|--:|"]
+    has = ported()
+    for lint, e in lints.items():
+        r = "" if e["recall"] is None else f"{e['recall']:.0%}"
+        md.append(f"| `{lint}` | {'yes' if lint in has else 'no'} | {e['fixed']} | {e['caught']} | {e['fixed'] - e['caught']} | {e['extra']} | {r} |")
+    r = f"{t['caught'] / t['fixed']:.0%}" if t["fixed"] else ""
+    md.append(f"| **all** | | **{t['fixed']}** | **{t['caught']}** | **{t['fixed'] - t['caught']}** | **{t['extra']}** | **{r}** |")
+    md.append("")
+    md.append("Unresolved sites: none counted; the syntax tier resolves no names, so it has nothing to leave unresolved.")
+    text = "\n".join(md) + "\n"
+    (out / f"{name}-replay.md").write_text(text)
+    doc = {"repo": name, "until": head, "prs": args.prs, "candidates": len(found), "totals": t, "lints": lints, "fixes": fixes}
+    (out / f"{name}-replay.json").write_text(json.dumps(doc, indent=2) + "\n")
+    print(text)
+    base_file = REPO / f"scoreboard/{name}-replay.json"
+    if args.update:
+        base_file.write_text(json.dumps({k: {x: v[x] for x in ("fixed", "caught", "recall")} for k, v in lints.items()}, indent=2) + "\n")
+    if args.check:
+        want = json.loads(base_file.read_text())
+        bad = [f"{lint}: recall {e['recall']:.0%} at the baseline, now {lints.get(lint, {}).get('recall') or 0:.0%}"
+               for lint, e in want.items()
+               if e["recall"] is not None and (lints.get(lint, {}).get("recall") or 0) < e["recall"]]
+        if bad:
+            sys.exit("replay recall fell:\n  " + "\n  ".join(bad))
+        print("no lint's replay recall fell")
+
+
 p = argparse.ArgumentParser()
 sub = p.add_subparsers(dest="cmd", required=True)
 f = sub.add_parser("fixtures"); f.add_argument("--check", action="store_true"); f.add_argument("--update", action="store_true")
 s = sub.add_parser("simee"); s.add_argument("checkout"); s.add_argument("--jobs", type=int, default=3)
-for x in (f, s):
+r = sub.add_parser("replay"); r.add_argument("repo"); r.add_argument("--prs", action="store_true")
+r.add_argument("--main", default="origin/main"); r.add_argument("--since"); r.add_argument("--until")
+r.add_argument("--grep", default="clippy"); r.add_argument("--every", action="store_true")
+r.add_argument("--limit", type=int, default=0); r.add_argument("--jobs", type=int, default=3)
+r.add_argument("--check", action="store_true"); r.add_argument("--update", action="store_true")
+for x in (f, s, r):
     x.add_argument("--out", default=str(REPO / "target/scoreboard"))
 a = p.parse_args()
-{"fixtures": fixtures, "simee": simee}[a.cmd](a)
+{"fixtures": fixtures, "simee": simee, "replay": replay}[a.cmd](a)

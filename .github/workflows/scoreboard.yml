@@ -30,3 +30,20 @@ jobs:
       - name: Scoreboard
         run: |
           python3 -I scripts/scoreboard.py simee "$RUNNER_TEMP/simee" --jobs 3 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Recall on the findings that had to be fixed (#16): simee's commits, on main and on pull requests, up to the
+  # pin, whose parent clippy flagged and which removed the finding. Fails when a lint's recall falls below
+  # scoreboard/simee-replay.json.
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
+        id: setup
+      - name: Clone simee without blobs, with its pull requests
+        run: git clone --quiet --filter=blob:none --no-checkout https://github.com/auto-mobile-oss/simee "$RUNNER_TEMP/simee-replay"
+      - name: Replay
+        run: |
+          cargo build --locked --release --bin nagz
+          NAGZ=target/release/nagz python3 -I scripts/scoreboard.py replay "$RUNNER_TEMP/simee-replay" --prs --jobs 4 --check \
+            | tee -a "$GITHUB_STEP_SUMMARY"
