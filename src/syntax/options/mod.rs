@@ -12,14 +12,21 @@ mod uses;
 
 use super::{Place, Sink};
 use crate::{Config, Lint};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::ast::AstNode;
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, ast};
 
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if node.kind() == SyntaxKind::METHOD_CALL_EXPR {
-        map_unwrap_or::check(node, config, outside, sink);
-        open_options::check(node, outside, sink);
-        permissions::check(node, outside, sink);
+    if node.kind() != SyntaxKind::METHOD_CALL_EXPR {
+        return;
+    }
+    // The name of the method decides which of them has to look at the call: most calls are of none.
+    let Some(name) = node.children().find_map(ast::NameRef::cast) else { return };
+    match name.text() {
+        "unwrap_or" | "unwrap_or_else" => map_unwrap_or::check(node, config, outside, sink),
+        "open" => open_options::check(node, outside, sink),
+        "set_readonly" => permissions::check(node, outside, sink),
+        _ => {}
     }
 }
 

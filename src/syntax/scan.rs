@@ -16,12 +16,21 @@ pub(crate) struct Names {
 thread_local! {
     /// The names of the file that is being linted on this thread; all of them, where none is.
     static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true }) };
+    /// How many times a file was entered on this thread.
+    static ENTERED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Which file of this thread's walk is being linted: it changes when [`enter`] is called, so a lint can drop what it kept of
+/// the file before.
+pub(crate) fn file_number() -> u64 {
+    ENTERED.with(Cell::get)
 }
 
 /// Read the names of the file `root` once, for the nodes in it that ask [`names`]: a lint that needs them looks at many nodes,
 /// and walking up the tree to the file for each would cost more than the lint does.
 pub(crate) fn enter(root: &SyntaxNode) {
     CURRENT.with(|c| c.set(read(root)));
+    ENTERED.with(|n| n.set(n.get() + 1));
 }
 
 /// The names of the file that is being linted.

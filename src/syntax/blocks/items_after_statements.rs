@@ -10,6 +10,10 @@ use std::collections::HashSet;
 
 /// Run the lint on `node`, the statements of a block.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
+    // Only an item among the statements can be found, and most blocks have none.
+    if !node.children().any(|c| ast::Item::can_cast(c.kind())) {
+        return;
+    }
     let Some(list) = ast::StmtList::cast(node.clone()) else { return };
     // Whether an attribute macro rewrites the function is asked only of a block that has something to report.
     let rewritten = std::cell::OnceCell::new();

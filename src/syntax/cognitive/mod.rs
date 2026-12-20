@@ -6,7 +6,13 @@ mod lines;
 
 use super::{Place, Sink};
 use crate::{Config, Lint};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextRange};
+use std::cell::Cell;
+
+thread_local! {
+    /// The largest function of the file just seen that can't be over the threshold, which its closures can't be either.
+    static SPARED: Cell<Option<(u64, u64, TextRange)>> = const { Cell::new(None) };
+}
 
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
@@ -22,9 +28,21 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             }
             if bound.score > config.cognitive_complexity_threshold || crate::syntax::scan::names().cognitive_complexity {
                 complexity::check_fn(node, config, sink);
+            } else {
+                // Nested ones are met after it: the first stays while it is the one around.
+                let (file, threshold) = (crate::syntax::scan::file_number(), config.cognitive_complexity_threshold);
+                SPARED.with(|s| {
+                    if s.get().is_none_or(|(f, t, r)| (f, t) != (file, threshold) || !r.contains_range(node.text_range())) {
+                        s.set(Some((file, threshold, node.text_range())));
+                    }
+                });
             }
         }
         SyntaxKind::CLOSURE_EXPR => {
+            let (file, threshold) = (crate::syntax::scan::file_number(), config.cognitive_complexity_threshold);
+            if SPARED.with(Cell::get).is_some_and(|(f, t, r)| (f, t) == (file, threshold) && r.contains_range(node.text_range())) {
+                return;
+            }
             if bound::of(node).score > config.cognitive_complexity_threshold || crate::syntax::scan::names().cognitive_complexity {
                 complexity::check_closure(node, config, sink);
             }
