@@ -2,6 +2,7 @@
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
 use crate::cfg;
+use crate::modtree::squeeze;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
@@ -9,7 +10,7 @@ use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNod
 use serde::{Deserialize, Serialize};
 
 /// A line and a column, 1-based.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct At {
     pub line: u32,
     pub column: u32,
@@ -195,10 +196,6 @@ fn flatten(meta: ast::Meta, when: Option<&str>, out: &mut Vec<Meta>) {
         }
         other => out.push(Meta::Attr(when.map(str::to_string), other)),
     }
-}
-
-fn squeeze(node: &SyntaxNode) -> String {
-    node.text().to_string().chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// The attributes and doc comments of the item `node`, outer then inner, in source order.

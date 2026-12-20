@@ -1,0 +1,28 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::builtin_type_shadow)]
+
+fn f<u32>(a: u32) {} //~ clippy::builtin_type_shadow
+fn two<T, str>(a: T, b: str) {} //~ clippy::builtin_type_shadow
+
+struct S<
+    bool, //~ clippy::builtin_type_shadow
+>(bool);
+
+impl<char> S<char> { //~ clippy::builtin_type_shadow
+    fn m<f64: Copy>(a: f64) {} //~ clippy::builtin_type_shadow
+}
+
+trait T<usize> { //~ clippy::builtin_type_shadow
+    type A<i8>; //~ clippy::builtin_type_shadow
+}
+
+type Alias<u128> = Vec<u128>; //~ clippy::builtin_type_shadow
+enum E<isize> { //~ clippy::builtin_type_shadow
+    A(isize),
+}
+
+fn others<String, Vec, T: From<u8>, const u8: usize>(a: String, b: Vec, c: T) {}
+
+#[allow(clippy::builtin_type_shadow)]
+fn allowed<u32>(a: u32) {}

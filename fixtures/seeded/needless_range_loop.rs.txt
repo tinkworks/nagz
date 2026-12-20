@@ -1,7 +1,7 @@
 // Seeded from a lint real clippy reports on simee (scoreboard/simee.pin). A line ending in a tilde
 // mark (two slashes, a tilde, the lint's name) is where that lint fires; no other line may have a
 // finding from clippy. The scoreboard counts what nagz does about it.
-#![allow(dead_code, unused)]
+#![allow(dead_code, unused, clippy::bool_assert_comparison, clippy::format_in_format_args)]
 
 pub fn indexed(m: &[[f32; 2]], out: &mut Vec<f32>) {
     for k in 0..2 { //~ clippy::needless_range_loop
@@ -23,4 +23,71 @@ pub fn iterated(v: &[u8]) -> u8 {
         sum += x;
     }
     sum
+}
+
+// clippy sees what a macro makes of its arguments.
+pub fn indexed_in_a_macro(a: &[bool], n: usize) {
+    for i in 0..3 { //~ clippy::needless_range_loop
+        assert!(a[i]);
+    }
+    for i in 0..3 { //~ clippy::needless_range_loop
+        assert_eq!(a[i], true, "at {i}");
+    }
+    for i in 0..3 { //~ clippy::needless_range_loop
+        println!("{}", format!("{:?}", vec![a[i]; 2]));
+    }
+    for i in 0..3 { //~ clippy::needless_range_loop
+        if a[i] {
+            println!("{{a}} {a}", a = n);
+        }
+    }
+    for i in 0..3 { //~ clippy::needless_range_loop
+        let _ = matches!(a[i], x if x);
+    }
+}
+
+pub fn used_in_a_macro(a: &[bool], b: &[u8]) {
+    for i in 0..3 {
+        if a[i] {
+            assert_eq!(b[i], 1);
+        }
+    }
+    for i in 0..3 {
+        if a[i] {
+            println!("{}", a.len());
+        }
+    }
+    for i in 0..3 {
+        if a[i] {
+            println!("{a:?}");
+        }
+    }
+    for i in 0..3 {
+        if a[i] {
+            println!("{}", a[i + 1]);
+        }
+    }
+    for i in 0..3 {
+        assert!(a[i], "{}", format!("{a:?}"));
+    }
+    for i in 0..3 {
+        let _ = a[dbg!(i)]; //~ clippy::dbg_macro
+    }
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+pub fn used_in_another_macro(a: &[bool], b: &[u8]) {
+    for i in 0..3 {
+        if a[i] {
+            same! { let _ = b[i]; }
+        }
+    }
+    for i in 0..3 {
+        if a[i] {
+            same! { println!("{a:?}") }
+        }
+    }
 }

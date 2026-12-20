@@ -1,0 +1,86 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::double_parens)]
+
+struct S;
+
+impl S {
+    fn m(&self, a: u8) -> u8 {
+        a
+    }
+    fn two(&self, a: u8, b: u8) {}
+}
+
+fn f(a: u8) -> u8 {
+    a
+}
+
+fn pair(a: (u8, u8)) {}
+
+fn parens(a: u8, s: S) -> u8 {
+    let b = ((a)); //~ clippy::double_parens
+    let b = ((a + 1)) * 2; //~ clippy::double_parens
+    let b = (((a))); //~ clippy::double_parens
+    let b = ((a, a)); //~ clippy::double_parens
+    let b = (()); //~ clippy::double_parens
+    let b = ( (a) ); //~ clippy::double_parens
+    let b = (
+        (a)
+    ); //~^^ clippy::double_parens
+    let b = (
+        (a) // A comment.
+    );
+    if ((a > 1)) {} //~ clippy::double_parens
+    ((a)) //~ clippy::double_parens
+}
+
+fn arguments(a: u8, s: S) {
+    f((a)); //~ clippy::double_parens
+    s.m((a)); //~ clippy::double_parens
+    Some((a)); //~ clippy::double_parens
+    f((a + 1)); //~ clippy::double_parens
+    f(((a))); //~ clippy::double_parens
+    pair(((a, a))); //~ clippy::double_parens
+    f(
+        (a),
+    );
+    f((a)).clone(); //~ clippy::double_parens
+}
+
+fn needed(a: u8, s: S) {
+    pair((a, a));
+    s.two((a), a);
+    f((a) + (a));
+    f(/* why */ (a));
+    f((a) /* why */);
+    f((a),);
+    let b = (a);
+    let b = ((a), a);
+    let b = ((a) + 1);
+    let b = [(a)];
+    let b: ((u8, u8)) = (a, a);
+    let ((b, c)) = (a, a);
+}
+
+#[allow(clippy::double_parens)]
+fn allowed(a: u8) {
+    f((a));
+}
+
+macro_rules! id {
+    ($a:expr) => {
+        f($a)
+    };
+}
+
+fn in_macros(a: u8, s: S) {
+    assert!((a > 1));
+    assert!(((a > 1))); //~ clippy::double_parens
+    assert_eq!(f((a)), 1); //~ clippy::double_parens
+    println!("{}", (a));
+    println!("{} {}", ((a)), format!("{}", s.m((a)))); //~ clippy::double_parens
+    vec![(a)];
+    vec![((a)); 2]; //~ clippy::double_parens
+    assert!(matches!(f((a)), 1)); //~ clippy::double_parens
+    id!((a));
+}

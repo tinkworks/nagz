@@ -1,0 +1,174 @@
+//! The lints of clippy's early passes: they need a node and what is written around it, no names and no types.
+//!
+//! [`lint`] is called on each node of a file, so the tree is walked once for all of them. Each family is in its own
+//! file and is ported from the file of the same lint in clippy's source (1.100.1). clippy's early passes see code after
+//! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
+
+pub(crate) mod arguments;
+mod empty_lines;
+mod expressions;
+mod formatting;
+mod items;
+mod literals;
+mod macro_calls;
+mod patterns;
+pub(crate) mod single_imports;
+mod underscores;
+
+use crate::tokens::Scope;
+use crate::{Config, Lint, source};
+use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use std::borrow::Cow;
+use std::rc::Rc;
+
+/// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
+type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;
+
+/// The macro call that a tree of arguments is from, and where that call is.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    call: &'a SyntaxNode,
+    /// The call around that one, when it is in arguments too.
+    outside: Option<&'a Place<'a>>,
+    /// Which argument of the call is a format string.
+    format: Option<usize>,
+    /// How many calls are around that one.
+    depth: usize,
+}
+
+/// Run every lint of this module on `node` itself, and on what is in it when it is a call of one of std's macros.
+pub(crate) fn lint(
+    node: &SyntaxNode,
+    config: &Config,
+    own: &arguments::OwnMacros<'_>,
+    report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &Scope),
+) {
+    let mut sink =
+        |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
+    if node.kind() != SyntaxKind::MACRO_CALL {
+        check(node, config, None, &mut sink);
+    } else if let Some((name, tree)) = arguments::name_and_tree(node) {
+        macro_calls::braces(node, &name, &tree, config, &mut sink);
+        arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
+            let test = attrs.iter().any(|a| source::is_test_attr(a));
+            let mut scope = Scope::default();
+            scope.attrs = Rc::new(attrs);
+            scope.test = test;
+            report(lint, node, start, message.into_owned(), &scope);
+        });
+    }
+}
+
+/// Run the lints on `node` itself. `outside` is the macro call whose arguments `node` is in.
+fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    use SyntaxKind as K;
+    match node.kind() {
+        K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
+        K::LITERAL => literals::check(node, config, outside, sink),
+        K::DOC_COMMENT => items::tabs(node, sink),
+        K::CALL_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR => expressions::check(node, outside, sink),
+        K::ARRAY_EXPR => formatting::check(node, outside, sink),
+        K::BIN_EXPR | K::IF_EXPR => {
+            expressions::check(node, outside, sink);
+            formatting::check(node, outside, sink);
+        }
+        K::RANGE_EXPR | K::RANGE_PAT => patterns::almost_complete_range(node, sink),
+        K::IDENT_PAT | K::SLICE_PAT | K::TUPLE_PAT | K::TUPLE_STRUCT_PAT | K::RECORD_PAT => patterns::check(node, sink),
+        K::LET_STMT => {
+            items::underscore_type(node, sink);
+            underscores::check(node, outside, sink);
+        }
+        K::MATCH_ARM | K::PARAM => underscores::check(node, outside, sink),
+        K::TYPE_PARAM => items::builtin_type_shadow(node, sink),
+        K::SELF_PARAM => items::arbitrary_self_type(node, sink),
+        K::MACRO_RULES | K::MACRO_DEF => {
+            macro_calls::definition(node, config, sink);
+            item(node, sink);
+        }
+        K::FN => {
+            items::bound_locations(node, sink);
+            item(node, sink);
+        }
+        K::CONST | K::STATIC => {
+            items::static_lifetimes(node, config, sink);
+            item(node, sink);
+        }
+        K::USE => {
+            items::unsafe_removed(node, sink);
+            item(node, sink);
+        }
+        K::ENUM | K::EXTERN_BLOCK | K::EXTERN_CRATE | K::IMPL | K::MODULE | K::STRUCT | K::TRAIT | K::TYPE_ALIAS | K::UNION => {
+            item(node, sink);
+        }
+        _ => {}
+    }
+}
+
+/// The lints on any item.
+fn item(node: &SyntaxNode, sink: &mut Sink<'_>) {
+    items::pub_self(node, sink);
+    empty_lines::check(node, sink);
+}
+
+/// The first token before `node` that is no whitespace.
+fn before(node: &SyntaxNode) -> Option<SyntaxToken> {
+    std::iter::successors(node.first_token()?.prev_token(), SyntaxToken::prev_token).find(|t| t.kind() != SyntaxKind::WHITESPACE)
+}
+
+/// The first token after `node` that is no whitespace.
+fn after(node: &SyntaxNode) -> Option<SyntaxToken> {
+    std::iter::successors(node.last_token()?.next_token(), SyntaxToken::next_token).find(|t| t.kind() != SyntaxKind::WHITESPACE)
+}
+
+/// What is written between two children of one node.
+fn between(first: &SyntaxNode, second: &SyntaxNode) -> String {
+    let next = std::iter::successors(first.next_sibling_or_token(), SyntaxElement::next_sibling_or_token);
+    let mut out = String::new();
+    for element in next.take_while(|e| e.as_node() != Some(second)) {
+        match element {
+            NodeOrToken::Node(node) => out.push_str(&node.text().to_string()),
+            NodeOrToken::Token(token) => out.push_str(token.text()),
+        }
+    }
+    out
+}
+
+/// `r#type` is the name `type`.
+fn bare(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// The lints of this module in the tests of its files.
+#[cfg(test)]
+mod tests {
+    use crate::{Config, Level, Lint, lint_source};
+
+    /// Where (line and column, from 1) and what `lint` finds in `text`.
+    pub(super) fn found(lint: Lint, text: &str) -> Vec<(u32, u32, String)> {
+        let mut config = Config::default();
+        for &other in Lint::ALL {
+            config.set(other, Level::Allow);
+        }
+        config.set(lint, Level::Warn);
+        lint_source(text, &config).into_iter().map(|f| (f.line, f.column, f.message)).collect()
+    }
+
+    /// The places alone.
+    pub(super) fn places(lint: Lint, text: &str) -> Vec<(u32, u32)> {
+        found(lint, text).into_iter().map(|(line, column, _)| (line, column)).collect()
+    }
+
+    #[test]
+    fn no_cut_of_a_file_makes_it_panic() {
+        let src = "/// a\tb\n\n#[inline]\npub(self) fn f<u8: A>(self: &Self, _1: &'static u8) where u8: B { if ((a)) {} else {} if b {} g((1_23_456, 0xaB)); a =- 1 &- 2; [1\n- 2]; let (a @ _, _, ..): _ = \"\\033\"; 'a'..'z'; vec!((a), b << 1 + 1); m!(); use a::unsafe_b as c; macro_rules! m { () => { crate::a; vec!() } } }\n";
+        let mut config = Config::default();
+        for &lint in Lint::ALL {
+            config.set(lint, Level::Warn);
+        }
+        assert!(lint_source(src, &config).len() > 15);
+        for (end, _) in src.char_indices() {
+            let _ = lint_source(&src[..end], &config);
+            let _ = lint_source(&src[end..], &config);
+        }
+    }
+}

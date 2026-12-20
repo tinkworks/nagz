@@ -1,0 +1,41 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::octal_escapes)]
+
+fn strings() {
+    let a = "\033[0m"; //~ clippy::octal_escapes
+    let a = "a\\\01"; //~ clippy::octal_escapes
+    let a = b"\07"; //~ clippy::octal_escapes
+    let a = c"\x01\\012";
+    let a = "\
+        \012"; //~ clippy::octal_escapes
+    match a {
+        "\01" => {} //~ clippy::octal_escapes
+        _ => {}
+    }
+}
+
+fn others() {
+    let a = "\0";
+    let a = "\08";
+    let a = "\0a1";
+    let a = "\\012";
+    let a = r"\012";
+    let a = "\x001";
+    let a = '\0';
+}
+
+#[allow(clippy::octal_escapes)]
+fn allowed() -> &'static str {
+    "\033[0m"
+}
+
+fn in_macros(a: &str) {
+    println!("\033[0m");
+    println!("{}", "\033[0m"); //~ clippy::octal_escapes
+    print!("{}\033[0m", a);
+    assert_eq!(a, "\033[0m"); //~ clippy::octal_escapes
+    assert!(a == "\033", "\033[0m"); //~ clippy::octal_escapes
+    let v = vec!["\033"]; //~ clippy::octal_escapes
+    let v = concat!("\033", "a");
+}

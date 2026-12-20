@@ -1,0 +1,33 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::suspicious_assignment_formatting)]
+
+fn assignments(mut a: i32, b: &i32, mut c: bool) {
+    a =- 1; //~ clippy::suspicious_assignment_formatting
+    a =-1; //~ clippy::suspicious_assignment_formatting
+    a =* b; //~ clippy::suspicious_assignment_formatting
+    c =! c; //~ clippy::suspicious_assignment_formatting
+    a
+        =-1; //~^ clippy::suspicious_assignment_formatting
+}
+
+fn usual(mut a: i32, b: &i32, mut c: bool) {
+    a = -1;
+    a = - 1;
+    a=1;
+    a -= 1;
+    a = *b;
+    c = !c;
+    a =/* why */-1;
+    let d =-1;
+}
+
+#[allow(clippy::suspicious_assignment_formatting)]
+fn allowed(mut a: i32) {
+    a =- 1;
+}
+
+fn in_macros(mut a: i32) {
+    println!("{b}", b =-1);
+    assert_eq!((), a =-1); //~ clippy::suspicious_assignment_formatting
+}

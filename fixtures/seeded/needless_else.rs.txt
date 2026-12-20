@@ -1,0 +1,83 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::needless_else)]
+
+fn one_line(a: bool) {
+    if a {
+        one_line(false);
+    } else {} //~ clippy::needless_else
+    if a { one_line(false) } else { } //~ clippy::needless_else
+}
+
+fn several_lines(a: bool, b: Option<u8>) {
+    if a {
+        one_line(false);
+    }
+    else
+    {
+
+    } //~^^^ clippy::needless_else
+    if let Some(1) = b {
+        one_line(false);
+    } else if a {
+        one_line(true);
+    } else {
+    } //~^ clippy::needless_else
+}
+
+fn a_value(a: bool) -> u8 {
+    let unit = if a { one_line(a) } else {}; //~ clippy::needless_else
+    let c = || if a { one_line(a) } else {}; //~ clippy::needless_else
+    1
+}
+
+fn not_empty(a: bool) {
+    if a {
+        one_line(false);
+    } else {
+        // Nothing to do.
+    }
+    if a {
+        one_line(false);
+    } /* why */ else {}
+    if a {
+        one_line(false);
+    } else {
+        #[cfg(windows)]
+        one_line(false);
+    }
+    if a {
+        one_line(false);
+    } else {
+        ()
+    }
+    if a {
+        one_line(false);
+    } else {
+        ;
+    }
+    let Some(1) = Some(1) else { return };
+}
+
+#[allow(clippy::needless_else)]
+fn allowed(a: bool) {
+    if a {
+        one_line(false);
+    } else {
+    }
+}
+
+macro_rules! empty_else {
+    ($a:expr) => {
+        if $a {
+            one_line(false);
+        } else {
+        }
+    };
+}
+
+fn in_macros(a: bool) {
+    empty_else!(a);
+    let v = vec![if a { one_line(a) } else {}]; //~ clippy::needless_else
+    println!("{:?}", if a { one_line(a) } else {}); //~ clippy::needless_else
+}

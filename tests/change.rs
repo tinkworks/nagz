@@ -37,10 +37,20 @@ const BODIES: &[&str] = &[
     "pub unsafe fn u() {}\n",
     "unsafe trait U {}\npub struct V;\nimpl V {\n    pub unsafe fn m() {}\n}\n",
     "#[cfg(test)]\nmod tests {\n    fn t(o: Option<u8>) -> u8 { o.unwrap() }\n}\n",
+    "use serde;\n",
+    "macro_rules! dbg { ($e:expr) => { $e } }\n",
 ];
 
-const HEADS: &[&str] =
-    &["", "", "#![allow(clippy::unwrap_used)]\n", "#![warn(clippy::todo)]\n", "#![deny(clippy::dbg_macro)]\n", "#![cfg(test)]\n"];
+const HEADS: &[&str] = &[
+    "",
+    "",
+    "#![allow(clippy::unwrap_used)]\n",
+    "#![warn(clippy::todo)]\n",
+    "#![deny(clippy::dbg_macro)]\n",
+    "#![cfg(test)]\n",
+    "#![cfg_attr(test, allow(clippy::unwrap_used))]\n",
+    "#![cfg(feature = \"on\")]\n",
+];
 
 const MODS: &[&str] = &[
     "",
@@ -51,6 +61,13 @@ const MODS: &[&str] = &[
     "pub mod x;\n",
     "mod x;\npub use x::*;\n",
     "mod x;\n#[path = \"x.rs\"]\nmod again;\n",
+    "mod common;\n",
+    "#[path = \"../../src/y/x.rs\"]\nmod up;\n",
+    "#[path = \"../src/p.rs\"]\nmod p;\n",
+    "#[cfg(unix)]\nmod x;\n",
+    "#[cfg(any(test, feature = \"on\"))]\npub mod x;\n",
+    "#[cfg(all(not(test), feature = \"off\"))]\n#[path = \"p.rs\"]\nmod p;\n",
+    "#[cfg(any(test, feature = \"off\"))]\n#[path = \"p.rs\"]\nmod p;\n",
 ];
 
 const ROOTS: &[&str] = &[
@@ -63,6 +80,9 @@ const PACKAGES: &[&str] = &[
     "[package]\nname = \"p\"\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\n[lints.clippy]\nunwrap_used = \"allow\"\ntodo = \"warn\"\n",
     "[package]\nname = \"p\"\n",
+    "[package]\nname = \"p\"\n[features]\ndefault = [\"on\"]\non = []\noff = []\n[lints]\nworkspace = true\n",
+    "[package]\nname = \"p\"\n[features]\non = []\noff = []\n[lints]\nworkspace = true\n[[test]]\nname = \"it\"\nrequired-features = [\"on\"]\n",
+    "[package]\nname = \"q\"\n[dev-dependencies]\np = { path = \"../a\", features = [\"off\", \"on\"] }\n",
 ];
 
 const CLIPPY: &[&str] = &["allow-unwrap-in-tests = true\n", "too-many-arguments-threshold = 10\n"];
@@ -78,6 +98,8 @@ const RS: &[&str] = &[
     "a/src/p.rs",
     "a/src/q/x.rs",
     "a/tests/it.rs",
+    "a/tests/other.rs",
+    "a/tests/common/mod.rs",
     "a/src/bin/tool.rs",
     "b/src/main.rs",
     "b/src/x.rs",
@@ -105,6 +127,12 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
         if rng.chance(70) {
             files.insert(PathBuf::from(path), rust(rng));
         }
+    }
+    if rng.chance(30) {
+        // A file that a test loads through a second one, which leads out of the test's directory.
+        files.insert(PathBuf::from("a/tests/it.rs"), "#![allow(clippy::unwrap_used)]\nmod common;\n".to_string());
+        files.insert(PathBuf::from("a/tests/common/mod.rs"), "#[path = \"../../src/y/x.rs\"]\nmod up;\n".to_string());
+        files.insert(PathBuf::from("a/src/y/x.rs"), format!("{}{}", rng.pick(MODS), BODIES[0]));
     }
     files
 }
@@ -140,6 +168,10 @@ fn edit(rng: &mut Rng, base: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, St
                         text.insert_str(0, mods);
                     }
                 }
+            }
+            9 => {
+                // Only what a test hands down changes.
+                head.insert(PathBuf::from("a/tests/it.rs"), format!("{}mod common;\n", rng.pick(HEADS)));
             }
             4 | 5 => {
                 // A line added above what's there: every finding below moves, none is new.

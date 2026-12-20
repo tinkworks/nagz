@@ -30,6 +30,10 @@ pub trait Files: Sync {
     fn paths(&self) -> &[PathBuf];
     /// Whether `path` is one of [`Files::paths`].
     fn has(&self, path: &Path) -> bool;
+    /// The directories that couldn't be listed: what is in them isn't in [`Files::paths`].
+    fn unlisted(&self) -> &[PathBuf] {
+        &[]
+    }
     /// The bytes of `path`; `None` when it can't be read.
     fn read(&self, path: &Path) -> Option<Vec<u8>>;
     /// The bytes of `path` as text; `None` when it can't be read or isn't UTF-8.
@@ -43,22 +47,26 @@ pub struct Dir {
     root: PathBuf,
     paths: Vec<PathBuf>,
     set: HashSet<PathBuf>,
+    unlisted: Vec<PathBuf>,
 }
 
 impl Dir {
     /// List the files under `root`.
     #[must_use]
     pub fn new(root: &Path) -> Dir {
-        let mut paths = Vec::new();
-        walk(root, root, &mut paths);
+        let (mut paths, mut unlisted) = (Vec::new(), Vec::new());
+        walk(root, root, &mut paths, &mut unlisted);
         paths.sort();
         let set = paths.iter().cloned().collect();
-        Dir { root: root.to_path_buf(), paths, set }
+        Dir { root: root.to_path_buf(), paths, set, unlisted }
     }
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, unlisted: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        unlisted.push(dir.to_path_buf());
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
@@ -66,7 +74,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         let name = name.to_string_lossy();
         if kind.is_dir() {
             if !name.starts_with('.') && !SKIPPED.contains(&&*name) {
-                walk(root, &path, out);
+                walk(root, &path, out, unlisted);
             }
         } else if kind.is_file() && wanted(path.strip_prefix(root).unwrap_or(&path)) {
             out.push(path);
@@ -83,6 +91,9 @@ impl Files for Dir {
     }
     fn has(&self, path: &Path) -> bool {
         self.set.contains(path)
+    }
+    fn unlisted(&self) -> &[PathBuf] {
+        &self.unlisted
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         std::fs::read(path).ok()

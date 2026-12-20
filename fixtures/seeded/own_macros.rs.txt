@@ -1,0 +1,40 @@
+// Seeded from a lint real clippy reports on simee (scoreboard/simee.pin). A line ending in a tilde
+// mark (two slashes, a tilde, the lint's name) is where that lint fires; no other line may have a
+// finding from clippy. The scoreboard counts what nagz does about it.
+#![allow(dead_code, unused, clippy::bool_assert_comparison, clippy::format_in_format_args)]
+#![warn(clippy::todo, clippy::dbg_macro)]
+
+macro_rules! println {
+    ($($t:tt)*) => {};
+}
+
+macro_rules! todo {
+    ($($t:tt)*) => {
+        0
+    };
+}
+
+mod other {
+    macro_rules! dbg {
+        ($($t:tt)*) => {};
+    }
+    pub(crate) use dbg;
+}
+use other::dbg;
+
+fn not_std_s(a: &[u8]) -> u8 {
+    for i in 0..3 {
+        println!("{}", a[i]);
+    }
+    dbg!(a);
+    todo!()
+}
+
+fn std_s(a: &[u8]) {
+    for i in 0..3 { //~ clippy::needless_range_loop
+        std::println!("{}", a[i]);
+    }
+    for i in 0..3 { //~ clippy::needless_range_loop
+        print!("{}", a[i]);
+    }
+}
