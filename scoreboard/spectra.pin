@@ -1,0 +1,3 @@
+3d1fbca7eedde272da9ef65376b384bb37d0f136 tinkworks/spectra main on 2026-12-20
+.: --locked --all-targets --all-features --profile ci
+desktop: --locked --all-targets --profile ci

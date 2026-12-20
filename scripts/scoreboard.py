@@ -2,7 +2,8 @@
 """The parity scoreboard: nagz against real clippy, per lint, over a corpus (docs: README, scoreboard/).
 
     scripts/scoreboard.py fixtures [--check] [--update] [--out DIR]
-    scripts/scoreboard.py simee CHECKOUT [--force-warn LINT,LINT] [--out DIR]
+    scripts/scoreboard.py corpus NAME.. | --all [--check] [--update] [--checkouts DIR] [--jobs N] [--out DIR]
+    scripts/scoreboard.py corpora
     scripts/scoreboard.py replay REPO [--prs] [--since DATE] [--until REV] [--grep RE | --every] [--limit N] [--check] [--update]
 
 NAGZ=path uses that nagz binary and builds nothing.
@@ -16,11 +17,22 @@ target/scoreboard).
 `fixtures` builds one crate of every fixtures/**/*.rs.txt, with every lint a fixture marks (`//~ lint`)
 at warn, checks that clippy fires exactly where the marks are. Findings of clippy's that no mark names are listed and counted too (so the fixtures are true), and with
 --check compares with scoreboard/fixtures.json: a lint that was at parity (and fired) and no longer is fails the run.
---update writes that file. `simee` runs on a checkout at the commit in scoreboard/simee.pin, with
-simee's own lint levels, and never fails: it is read by hand. With --force-warn both tools report those
-lints alone, at every place they fire, one an attribute allows too (rustc's --force-warn): simee allows most
-of its sites, so this is what counts a lint's misses there. Only files clippy compiled count then, since
-nagz also reads the code of the targets and features this build leaves out.
+--update writes that file.
+
+`corpus` runs on real repositories. Each is a file scoreboard/NAME.pin: its first line is the commit and the GitHub
+repository, and each line after it is one clippy run as `DIR: ARGS`, the workspace's directory and the arguments that
+the repository's own CI gives (`.: --all-targets --profile ci` when there is none). It fetches the commit into
+DIR/NAME (default target/scoreboard/checkouts), runs clippy as each line says and nagz in each directory, and joins
+the runs, since nagz reads every file whatever the features. It does that twice:
+- levels: at the repository's own lint levels.
+- force-warn: every ported lint at every place it fires, one an attribute or Cargo.toml allows too (rustc's
+  --force-warn). Only files clippy compiled count here, since nagz also reads the code of the targets and features
+  that no run builds. Repositories allow most of their sites, so this is what shows a miss among them.
+scoreboard/NAME.json is the recorded result, every disagreeing site by name, for each kind of host it was recorded
+on: what a `cfg` turns off differs between them. --check fails when a lint has a disagreeing site that the record
+doesn't, when fewer findings agree than it says, or when it has none for this host. A lint ported since the record
+was made is named and not checked: --update, which writes this host's record, adds it.
+One corpus that can't be fetched or built fails the run, after the others ran. `corpora` prints the names as JSON.
 
 `replay` measures recall on the findings that had to be fixed (#16). In REPO, a git clone, it finds fix commits: a
 commit C whose parent P has clippy findings that C removed. Findings are counted by file, lint and line text, so a
@@ -38,7 +50,7 @@ patch no earlier candidate had. A commit where a build or nagz fails is skipped 
 DIR/<repo>-replay.{json,md}. --check fails when a lint's recall fell below scoreboard/<repo>-replay.json's (and when
 that file is missing); --update writes it.
 """
-import argparse, json, os, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
+import argparse, json, os, pathlib, posixpath, re, shutil, subprocess, sys, tempfile, tomllib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 TOOLCHAIN = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
@@ -55,25 +67,42 @@ def env():
     return e
 
 
-def clippy(root, extra):
-    """The set of (file, line, lint) clippy reports in `root`."""
-    r = subprocess.run(["cargo", "clippy", "--all-targets", "--message-format=json", "--quiet", *extra],
+class Failed(Exception):
+    """One corpus has no result; the others may."""
+
+
+def run_clippy_in(root, args):
+    """cargo clippy's JSON messages in `root`, and the (file, line, lint) set in them."""
+    r = subprocess.run(["cargo", "clippy", "--message-format=json", "--quiet", *args],
                        cwd=root, env=env(), capture_output=True, text=True)
     found = parse_clippy(r.stdout, root)
     if found is None:
-        sys.exit("clippy did not finish:\n" + r.stderr[-3000:])
-    return found
+        rendered = [m["message"]["rendered"] for m in messages(r.stdout) if m.get("reason") == "compiler-message" and m["message"]["level"] == "error"]
+        raise Failed(f"clippy did not finish in {root}:\n" + "\n".join(rendered)[:3000] + r.stderr[-3000:])
+    return r.stdout, found
+
+
+def clippy(root, extra):
+    """The set of (file, line, lint) clippy reports in `root`."""
+    return run_clippy_in(root, ["--all-targets", *extra])[1]
+
+
+def messages(stdout):
+    """cargo's JSON messages."""
+    for line in stdout.splitlines():
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(m, dict):
+            yield m
 
 
 def parse_clippy(stdout, root):
     """The (file, line, lint) set in clippy's JSON messages; None when the build didn't finish."""
     found, rootp = set(), str(root.resolve()) + "/"
     ok = False
-    for line in stdout.splitlines():
-        try:
-            m = json.loads(line)
-        except ValueError:
-            continue
+    for m in messages(stdout):
         if m.get("reason") == "build-finished":
             # A compile error ends the build with success false: what it reported is not the whole answer.
             ok = m.get("success") is not False
@@ -86,23 +115,36 @@ def parse_clippy(stdout, root):
         if not spans:
             continue
         f = spans[0]["file_name"]
-        f = f[len(rootp):] if f.startswith(rootp) else f
-        if f.startswith("/") or f.startswith("target/"):
+        # A `#[path = "../x.rs"]` module keeps its `..` in rustc's name for it.
+        f = posixpath.normpath(f[len(rootp):] if f.startswith(rootp) else f)
+        if f.startswith(("/", "../", "target/")):
             continue
         found.add((f, spans[0]["line_start"], code))
     return found if ok else None
 
 
-def compiled(root):
-    """The files of `root` that clippy's run compiled, from cargo's dep-info."""
-    found, rootp = set(), str(root) + "/"
-    for d in (root / "target").rglob("*.d"):
-        for path in re.findall(r"(?:^|\s)(\S+\.rs)\b", d.read_text()):
-            path = path.removeprefix(rootp)
-            if not path.startswith(("/", "target/")):
-                found.add(path)
+def compiled(root, stdout):
+    """The files of `root` that a clippy run compiled: the dep-info beside each artifact in its JSON messages, so
+    nothing that another run left in the target directory counts."""
+    found, rootp = set(), str(root.resolve()) + "/"
+    for m in messages(stdout):
+        if m.get("reason") != "compiler-artifact" or not m["target"]["src_path"].startswith(rootp):
+            continue
+        for name in m["filenames"]:
+            f = pathlib.Path(name)
+            if f.suffix == ".rmeta":
+                infos = [f.with_name(f.stem.removeprefix("lib") + ".d")]
+            elif "custom-build" in m["target"]["kind"]:
+                infos = sorted(f.parent.glob("*.d"))
+            else:
+                continue
+            for d in infos:
+                for path in re.findall(r"(?:^|\s)(\S+\.rs)\b", d.read_text()):
+                    path = posixpath.normpath(path.removeprefix(rootp))
+                    if not path.startswith(("/", "../", "target/")):
+                        found.add(path)
     if not found:
-        sys.exit(f"no dep-info under {root}/target: can't tell which files clippy compiled")
+        raise Failed(f"no dep-info for {root}: can't tell which files clippy compiled")
     return found
 
 
@@ -121,7 +163,7 @@ def nagz(root, binary, extra=(), soft=False):
         if soft:
             print(f"  nagz failed ({r.returncode}): {r.stderr.strip()[-400:]}", file=sys.stderr)
             return None
-        sys.exit(f"nagz failed ({r.returncode}):\n{r.stderr[-2000:]}")
+        raise Failed(f"nagz failed ({r.returncode}):\n{r.stderr[-2000:]}")
     return found
 
 
@@ -235,22 +277,127 @@ def fixtures(args):
         print("no lint at parity regressed")
 
 
-def simee(args):
-    root = pathlib.Path(args.checkout).resolve()
-    pin = (REPO / "scoreboard/simee.pin").read_text().split()[0]
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
-    if head != pin:
-        sys.exit(f"{root} is at {head or 'no commit'}, the pin is {pin}: git -C {root} checkout {pin}")
-    force = [l for l in args.force_warn.split(",") if l]
-    flags = ["--", *(x for l in force for x in ("--force-warn", l))] if force else []
-    clip = clippy(root, ["--profile", "ci", "-j", str(args.jobs), *flags])
-    ngz = nagz(root, nagz_binary(), [x for l in force for x in ("--force-warn", l)])
-    name, corpus = "simee", f"auto-mobile-oss/simee at {pin[:12]}"
-    if force:
-        files = compiled(root)
-        clip, ngz = ({x for x in found if x[2] in force and x[0] in files} for found in (clip, ngz))
-        name, corpus = "simee-force-warn", f"{corpus}, --force-warn, the {len(files)} files clippy compiled"
-    write(pathlib.Path(args.out), name, name, corpus, table(clip, ngz))
+def corpora():
+    """Every corpus, by name: the files scoreboard/*.pin."""
+    return sorted(p.stem for p in (REPO / "scoreboard").glob("*.pin"))
+
+
+def read_pin(name):
+    """(commit, repository, [(directory, clippy arguments)]) of a corpus."""
+    path = REPO / f"scoreboard/{name}.pin"
+    if not path.is_file():
+        sys.exit(f"no corpus {name}: scoreboard/ has {', '.join(corpora())}")
+    first, *rest = path.read_text().splitlines()
+    commit, repository = first.split()[:2]
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        sys.exit(f"{path.name}: {commit} is not a full commit id")
+    runs = []
+    for line in filter(str.strip, rest):
+        where, colon, flags = line.partition(":")
+        if not colon or not flags.strip():
+            sys.exit(f"{path.name}: `{line}` is not `DIR: CLIPPY ARGUMENTS`")
+        runs.append((where.strip(), flags.split()))
+    return commit, repository, runs or [(".", ["--all-targets", "--profile", "ci"])]
+
+
+def checkout(root, commit, repository):
+    """`root` at `commit` of a public GitHub repository, fetched when it isn't there."""
+    def run(*args):
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Failed(f"git {' '.join(args)} in {root}: {r.stderr.strip()}")
+        return r.stdout.strip()
+    if not (root / ".git").exists():
+        root.mkdir(parents=True, exist_ok=True)
+        run("init", "--quiet")
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if head != commit:
+        run("fetch", "--quiet", "--depth", "1", f"https://github.com/{repository}", commit)
+        run("checkout", "--quiet", "--detach", commit)
+    if run("status", "--porcelain", "--untracked-files=no"):
+        raise Failed(f"{root} has local changes: it isn't {repository} at {commit[:12]}")
+
+
+def host():
+    return re.search(r"^host: (\S+)", version(["rustc", "-vV"]), re.M)[1]
+
+
+def worse(want, got):
+    """What got worse between two results of one corpus, by level set and lint. A lint ported since the record was made
+    has nothing to be worse than."""
+    none, bad = {"both": 0, "nagz_only": [], "clippy_only": []}, []
+    for kind in ("levels", "force-warn"):
+        for lint in want["lints"]:
+            w, g = want[kind].get(lint, none), got[kind].get(lint, none)
+            if g["both"] < w["both"]:
+                bad.append(f"{kind} {lint}: {w['both']} findings agreed, now {g['both']}")
+            for side in ("nagz_only", "clippy_only"):
+                new = sorted(set(g[side]) - set(w[side]))
+                if new:
+                    bad.append(f"{kind} {lint}: {len(new)} new {side.replace('_', ' ')}: {', '.join(new[:20])}")
+    return bad
+
+
+def compare(name, args, binary):
+    """Runs both tools on one corpus and returns its result: {levels | force-warn: {lint: table entry}}."""
+    commit, repository, runs = read_pin(name)
+    root = (pathlib.Path(args.checkouts) / name).resolve()
+    checkout(root, commit, repository)
+    lints, result = sorted(ported()), {}
+    for kind, force in (("levels", []), ("force-warn", [x for l in lints for x in ("--force-warn", l)])):
+        clip, ngz, files = set(), set(), set()
+        for where in dict.fromkeys(d for d, _ in runs):
+            def at_root(path):
+                return path if where == "." else f"{where}/{path}"
+            for flags in (f for d, f in runs if d == where):
+                out, found = run_clippy_in(root / where, [*flags, "-j", str(args.jobs), *(["--", *force] if force else [])])
+                clip |= {(at_root(f), l, lint) for f, l, lint in found if lint in lints}
+                files |= {at_root(f) for f in compiled(root / where, out)} if force else set()
+            ngz |= {(at_root(f), l, lint) for f, l, lint in nagz(root / where, binary, force)}
+        corpus = f"{repository} at {commit[:12]}, {host()}"
+        if force:
+            clip, ngz = ({x for x in found if x[0] in files} for found in (clip, ngz))
+            corpus += f", --force-warn, the {len(files)} files clippy compiled"
+        result[kind] = write(pathlib.Path(args.out), f"{name}-{kind}", f"{name}, {kind}", corpus, table(clip, ngz))["lints"]
+    return result
+
+
+def corpus(args):
+    names = corpora() if args.all else args.names
+    if not names:
+        sys.exit(f"name a corpus, or --all: {', '.join(corpora())}")
+    for name in names:
+        read_pin(name)
+    binary, bad = nagz_binary(), []
+    for name in names:
+        print(f"{name}..", file=sys.stderr, flush=True)
+        try:
+            result = compare(name, args, binary)
+        except Failed as e:
+            bad.append(f"{name}: no result: {e}")
+            continue
+        got = {kind: {lint: {"both": e["both"], "nagz_only": e["nagz_only_at"], "clippy_only": e["clippy_only_at"]} for lint, e in lints.items()}
+               for kind, lints in result.items()}
+        path = REPO / f"scoreboard/{name}.json"
+        record = json.loads(path.read_text()) if path.is_file() else {}
+        commit = read_pin(name)[0]
+        if args.update:
+            # A record of another commit says nothing about this one, on any host.
+            record = record if record.get("commit") == commit else {"commit": commit, "hosts": {}}
+            record["hosts"][host()] = {"lints": sorted(ported()), **got}
+            path.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+        if args.check:
+            if record.get("commit") != commit or host() not in record.get("hosts", {}):
+                bad.append(f"{name}: scoreboard/{name}.json has no result for {commit[:12]} on {host()}: run with --update there and commit it")
+            else:
+                want = record["hosts"][host()]
+                bad += [f"{name}: {x}" for x in worse(want, got)]
+                if new := sorted(ported() - set(want["lints"])):
+                    print(f"{name}: ported since the record, so not checked: {', '.join(new)} (--update records them)")
+    if bad:
+        sys.exit("failed:\n  " + "\n  ".join(bad))
+    if args.check:
+        print(f"no lint got worse on {', '.join(names)}")
 
 
 def ported():
@@ -507,13 +654,19 @@ def replay(args):
 p = argparse.ArgumentParser()
 sub = p.add_subparsers(dest="cmd", required=True)
 f = sub.add_parser("fixtures"); f.add_argument("--check", action="store_true"); f.add_argument("--update", action="store_true")
-s = sub.add_parser("simee"); s.add_argument("checkout"); s.add_argument("--jobs", type=int, default=3); s.add_argument("--force-warn", default="")
+s = sub.add_parser("corpus"); s.add_argument("names", nargs="*"); s.add_argument("--all", action="store_true")
+s.add_argument("--jobs", type=int, default=3); s.add_argument("--checkouts", default=str(REPO / "target/scoreboard/checkouts"))
+s.add_argument("--check", action="store_true"); s.add_argument("--update", action="store_true")
+l = sub.add_parser("corpora")
 r = sub.add_parser("replay"); r.add_argument("repo"); r.add_argument("--prs", action="store_true")
 r.add_argument("--main", default="origin/main"); r.add_argument("--since"); r.add_argument("--until")
 r.add_argument("--grep", default="clippy"); r.add_argument("--every", action="store_true")
 r.add_argument("--limit", type=int, default=0); r.add_argument("--jobs", type=int, default=3)
 r.add_argument("--check", action="store_true"); r.add_argument("--update", action="store_true")
-for x in (f, s, r):
+for x in (f, s, l, r):
     x.add_argument("--out", default=str(REPO / "target/scoreboard"))
 a = p.parse_args()
-{"fixtures": fixtures, "simee": simee, "replay": replay}[a.cmd](a)
+try:
+    {"fixtures": fixtures, "corpus": corpus, "corpora": lambda _: print(json.dumps(corpora())), "replay": replay}[a.cmd](a)
+except Failed as e:
+    sys.exit(str(e))
