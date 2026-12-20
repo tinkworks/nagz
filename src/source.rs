@@ -5,6 +5,7 @@ use crate::{Config, Level, Lint};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 
 /// One thing a lint found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +40,11 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let file = parse.tree();
     let lines = LineIndex::new(text);
     let mut out = Vec::new();
+    // Where the next finding is, when it isn't its node's head: a call inside a macro's arguments, which the parse
+    // keeps as tokens, is reported at the macro call's levels but at its own place.
+    let place: Cell<Option<TextSize>> = Cell::new(None);
     let mut at = |lint: Lint, node: &SyntaxNode, message: String| {
+        let start = place.take().unwrap_or_else(|| head_start(node));
         let test = in_test_file || in_test_code(node);
         let own: Vec<String> = attrs_outermost_first(node);
         let level = config.level_at(lint, test, above.attrs.iter().chain(own.iter()).map(String::as_str));
@@ -51,7 +56,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         if level == Level::Allow || (test && in_tests_allowed) {
             return;
         }
-        let (line, column) = lines.position(text, head_start(node));
+        let (line, column) = lines.position(text, start);
         out.push(Finding { lint, level, line, column, message });
     };
     for node in file.syntax().descendants() {
@@ -59,6 +64,10 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
                     macro_lints(&call, &mut at);
+                    for offset in macro_unwraps(&call) {
+                        place.set(Some(offset));
+                        at(Lint::UnwrapUsed, &node, "used `unwrap()` on an `Option` or a `Result` value".into());
+                    }
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR => {
@@ -122,6 +131,68 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
 }
 
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
+
+/// std's macros whose arguments are expressions (after a format string, a writer or a condition), so clippy sees
+/// a call in them expanded. Another macro's tokens may be anything, so they stay unread.
+const EXPR_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "format_args",
+    "panic",
+    "print",
+    "println",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
+/// What wraps a macro's arguments so they parse as a call's: `fn f() { f(<args>); }`.
+const WRAP: &str = "fn __nagz() { __nagz(";
+
+/// Where each `.unwrap()` inside the arguments of `call`, one of [`EXPR_MACROS`], starts: its receiver, as for one
+/// outside a macro. The arguments are parsed as a call's, and so are those of such a macro among them.
+fn macro_unwraps(call: &ast::MacroCall) -> Vec<TextSize> {
+    let Some(tree) = call.token_tree() else { return Vec::new() };
+    let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map(|n| n.text().to_string());
+    let std_path =
+        call.path().and_then(|p| p.qualifier()).is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"));
+    if !std_path || !name.is_some_and(|n| EXPR_MACROS.contains(&n.as_str())) {
+        return Vec::new();
+    }
+    let text = tree.syntax().text().to_string();
+    // The delimiters: `(`, `[` or `{` and their closers, one byte each.
+    let Some(inner) = text.get(1..text.len().saturating_sub(1)) else { return Vec::new() };
+    let start = u32::from(tree.syntax().text_range().start()) + 1;
+    unwraps_in(inner, start)
+}
+
+/// [`macro_unwraps`] on `inner`, a macro's arguments that start at `start` in the file.
+fn unwraps_in(inner: &str, start: u32) -> Vec<TextSize> {
+    let wrapped = format!("{WRAP}{inner}); }}");
+    let parsed = SourceFile::parse(&wrapped, Edition::Edition2024).tree();
+    let shift = |at: TextSize| u32::from(at).checked_sub(WRAP.len() as u32).map(|o| TextSize::from(start + o));
+    let mut found = Vec::new();
+    for node in parsed.syntax().descendants() {
+        if let Some(m) = ast::MethodCallExpr::cast(node.clone()) {
+            let unwrap = m.name_ref().is_some_and(|n| n.text() == "unwrap");
+            if unwrap && m.arg_list().is_some_and(|a| a.args().next().is_none()) {
+                found.extend(shift(head_start(&node)));
+            }
+        } else if let Some(nested) = ast::MacroCall::cast(node) {
+            found.extend(macro_unwraps(&nested).into_iter().filter_map(|at| shift(at)));
+        }
+    }
+    found
+}
 
 fn macro_lints(call: &ast::MacroCall, at: &mut Sink<'_>) {
     let Some(path) = call.path() else { return };

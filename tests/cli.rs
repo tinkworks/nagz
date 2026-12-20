@@ -115,3 +115,14 @@ fn a_symlinked_file_is_skipped_on_both_sides() {
     assert_eq!(out.status.code(), Some(0), "{stdout}");
     assert!(!stdout.contains("src/gen.rs"), "{stdout}");
 }
+
+#[test]
+fn a_tree_named_dot_hands_a_parent_s_allow_down() {
+    let d = Dir::new();
+    d.write("Cargo.toml", MANIFEST);
+    d.write("src/lib.rs", "pub mod a;\n");
+    d.write("src/a.rs", "#![allow(clippy::unwrap_used)]\nmod b;\n");
+    d.write("src/a/b.rs", "pub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(".").current_dir(&d.0).output().expect("nagz runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+}

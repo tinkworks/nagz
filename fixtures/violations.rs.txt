@@ -125,3 +125,14 @@ pub fn enumerated(v: &[u32]) -> u32 {
     }
     s
 }
+
+// A call in std's expression macros' arguments is linted: clippy sees them expanded. Another macro's tokens aren't.
+pub fn unwraps_in_macros(o: Option<u8>, w: &mut String) -> Vec<u8> {
+    use std::fmt::Write as _;
+    assert_eq!(o.unwrap(), 1); //~ clippy::unwrap_used
+    let _ = writeln!(w, "{}", o.unwrap()); //~ clippy::unwrap_used
+    assert_eq!(format!("{}", o.unwrap()), "1"); //~ clippy::unwrap_used
+    assert!(o.is_some() && o
+        .unwrap() > 0, "{}", 1); //~^ clippy::unwrap_used
+    vec![o.unwrap(); 2] //~ clippy::unwrap_used
+}

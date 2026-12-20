@@ -45,9 +45,9 @@ Run on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), release build, on si
 
 | command | wall time |
 |---|--:|
-| `nagz .` (every file, no cache) | 0.91 to 0.99 s |
-| `nagz . --base HEAD`, function added to `crates/emu-vmm/src/vfio_user.rs` (132 `.rs` in its package) | 0.35 to 0.48 s |
-| `nagz . --base HEAD`, function added to `crates/sim-api/src/methods.rs` (241 `.rs` in its package) | 0.48 to 0.55 s |
+| `nagz .` (every file, no cache) | 1.34 to 1.39 s |
+| `nagz . --base HEAD`, function added to `crates/emu-vmm/src/vfio_user.rs` (132 `.rs` in its package) | 0.40 to 0.49 s |
+| `nagz . --base HEAD`, function added to `crates/sim-api/src/methods.rs` (241 `.rs` in its package) | 0.51 to 0.55 s |
 
 Each printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
 git listing the two trees and the untracked files, and reading the package for its module tree.
@@ -104,9 +104,9 @@ Run on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, c
 | `clippy::todo` | 1 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 2 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 2 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 7 | 0 | 0 | parity |
 | `unsafe_code` | 4 | 0 | 0 | parity |
-| **all** | **29** | **0** | **2** | |
+| **all** | **34** | **0** | **2** | |
 
 ### Last simee run
 
@@ -146,8 +146,7 @@ the pin, 8 of them fix commits (all on pull requests; none on main), 3 skipped b
 | `clippy::manual_is_multiple_of` | no | 2 | 0 | 2 | 0% | 0 | 0 |
 | `clippy::suspicious_open_options` | no | 1 | 0 | 1 | 0% | 0 | 0 |
 | `clippy::too_many_arguments` | yes | 1 | 1 | 0 | 100% | 0 | 0 |
-| `clippy::unwrap_used` | yes | 3 | 0 | 3 | 0% | 0 | 0 |
-| **all** | | **12** | **1** | **11** | **8%** | **0** | **0** |
+| `clippy::unwrap_used` | yes | 3 | 3 | 0 | 100% | 0 | 0 |
+| **all** | | **12** | **4** | **8** | **33%** | **0** | **0** |
 
-The three `unwrap_used` misses are calls inside `assert_eq!(..)`'s arguments: the syntax tier doesn't parse a macro
-call's tokens, and clippy sees them expanded.
+Every finding of a ported lint that a fix removed, nagz reported as added; the misses are lints it doesn't port yet.
