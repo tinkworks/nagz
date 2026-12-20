@@ -116,3 +116,27 @@ fn an_edit_of_a_file_the_workspace_does_not_have_is_an_error_not_a_panic() {
     assert!(stderr.contains("--edit src/nothing.rs"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+/// What the process holds after edits that differ in their types: `--random` prints it every 25 edits.
+fn live_after(edits: usize, seed: &str) -> Vec<(usize, usize)> {
+    let lib: String = (0..6).map(|n| format!("pub fn f{n}(x: Option<u8>) -> u8 {{ x.unwrap_or(0) }}\n")).collect();
+    let dir = krate("live", &lib);
+    let (code, _, stderr) = run(&dir, &["--random", &edits.to_string(), "--seed", seed]);
+    assert_eq!(code, 0, "{stderr}");
+    let live = |l: &str| {
+        let (_, rest) = l.split_once("random edit ")?;
+        let (n, rest) = rest.split_once(':')?;
+        let (_, rest) = rest.split_once("live ")?;
+        Some((n.parse().ok()?, rest.split_once(" MB")?.0.parse().ok()?))
+    };
+    stderr.lines().filter_map(live).collect()
+}
+
+/// A database that is kept grows with what the edits make that it can't free: rust-analyzer's types, constants and generic
+/// arguments are interned for the process. The bound is generous; what it guards is growth that follows the number of edits.
+#[test]
+fn live_bytes_stay_bounded_over_edits_that_differ_in_their_types() {
+    let live = live_after(400, "3");
+    let at = |n: usize| live.iter().find(|(edit, _)| *edit == n).map(|(_, mb)| *mb).expect("a measure");
+    assert!(at(400) <= at(100) + 10, "{live:?}");
+}

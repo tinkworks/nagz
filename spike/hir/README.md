@@ -108,15 +108,16 @@ pull request (the numbers of the machine that ran them are in the second column)
 | command | with the patched crates | with the published crates (control) |
 |---|---|---|
 | `cargo test --release` (21 tests) | 21 passed in 51 s | 16 passed, 5 failed: `a_recheck_gives_what_a_full_pass_gives`, `each_edit_gives_what_a_new_database_gives`, `an_associated_type_reaches_every_body_that_normalizes_it`, `an_associated_type_reaches_a_body_that_infers_another_first`, `a_file_another_crate_reads_can_hide_another_type_there` |
-| `NAGZ_HIR_RUNS=50000 cargo test --release a_recheck -- --nocapture` | PROPRESULT | not run: it fails within 100 runs |
+| `NAGZ_HIR_RUNS=50000 cargo test --release a_recheck -- --nocapture`, as four processes of 12,500 | 243,111 edits, 118,509 of them changed the findings, no difference (each process 5,240 to 5,290 s) | not run: it fails within 100 runs |
 
 The control is a copy of this directory without `patched/` and without `[patch.crates-io]` (`cargo test --release`
 then builds the published `salsa` and `ra_ap_hir_ty`). The first failure it shrinks to is one edit, `opaque = "1u8"`,
 where the engine misses an `unwrap` that a new database finds.
 
-The 50,000 runs are four processes of 12,500 started together (`NAGZ_HIR_RUNS=12500 <test binary> a_recheck --nocapture`),
-for 4 cores and one wall-clock afternoon; tear picks each process's seed itself. One process of 50,000 runs would take
-about six hours here.
+The 50,000 runs are four processes of 12,500 started together (`NAGZ_HIR_RUNS=12500 <test binary> a_recheck --nocapture`,
+the test binary of 0773e6b, before the checks for files that weren't read, which add messages and no finding), on the 4 cores; tear picks each process's seed itself. One process of 50,000 runs
+would take about six hours here. A review of e938eff ran 25,000 runs on an M3 Max: 122,124 edits, 59,268 of them changed
+the findings, no difference, 1,577 s.
 
 **The two patched crates' own tests**, as far as their `.crate` files contain them, each run in a copy outside this
 tree (`cargo test`, features as published) on 2026-12-20:
@@ -130,18 +131,46 @@ The patched `ra_ap_hir_ty` needs the patched `salsa` (`ZalsaLocal::execution`), 
 added. salsa's `rust-toolchain.toml` pins 1.100, which rustup installed for its run. rust-analyzer's tests for the solver
 are not in the `.crate` and were not run. The patch is covered by this crate's tests above and by simee, not by theirs.
 
-**Memory over 300 random edits** in one process, on nagz's own workspace (6 crates, 1,271 bodies; `nagz-hir-spike . --threads
-2 --random 300 --seed 7`; each edit puts a statement in the first function of a random file, adds an `unwrap`, adds a
-function, or puts the file back; all checked, none failed to lint):
+**Memory over edits that differ in their types.** `nagz-hir-spike <root> --random N --seed S` makes N edits in one process:
+each replaces what the last one put in a random file with another type (arrays of another length, a tuple of
+`Option`, `Result` and `Box<dyn Fn>` over them, a new generic struct with an impl and a function over it), adds an
+`unwrap`, or puts the file back; it prints the bytes the allocator holds (`stats_alloc` wraps the system allocator, so
+`src/` has no `unsafe`) and the RSS every 25 edits. On nagz's own workspace (6 crates, 1,271 bodies, 4 threads, 1,000 edits,
+seed 11, 2026-12-20, this machine):
 
-| after | 0 (first pass) | 25 | 100 | 200 | 300 |
+| | live after the first pass + 100 edits | 500 | 1,000 | RSS at 1,000 | slowest edit |
 |---|--:|--:|--:|--:|--:|
-| RSS | 0.85 GB | 0.87 GB | 0.88 GB | 0.88 GB | 0.88 GB |
+| nothing done (what this branch does) | 330 MB | 332 MB | 333 MB | 0.89 GB | 1.2 s |
+| `collect_ty_garbage` every 250 edits (`unsafe`, not in this branch) | 330 MB | 330 MB | 332 MB | 0.91 GB | 2.3 s |
+| a new database every 250 edits, built from the old one's inputs | 330 MB | 347 MB | 377 MB | 1.66 GB | 13.4 s |
 
-It does not keep growing: 0.03 GB over 300 edits, and flat from edit 75 on. 57 s for the 300 edits, the slowest 4.2 s (an
-edit that adds a function), the first pass 27.6 s with the load at 8 s on 2 threads. That is a small workspace and one run
-on a machine that was running other jobs; simee's growth (7.8 GB after 16 edits in the table above) was not measured
-again, as the machine has no room for it. The first version, which made a new database per edit, left 0.2 to 0.9 GB each.
+The findings were the same at every checkpoint of the three runs (counts at every 25th edit). So on this workspace the
+growth is 3 MB over 900 edits, about 3 KB an edit, and the answer is the same; **it does grow**, and not only with
+repeated edits: rust-analyzer's interned types, constants and generic arguments are freed only by
+`hir_ty::next_solver::collect_ty_garbage`, which is `unsafe` and which nothing under `src/` calls. A review measured
+more on a 5,534-line repository with edits that differ (276 MB after 50 edits, 300 after 500, 305 after 1,000; one prune at
+the end freed 67 MB, and pruning every 25 edits between a change and a check took 0.033 to 0.048 s and held 261 to 266 MB
+with the same findings, types and resolved methods). Here a prune freed 22 MB, at 0.15 to 0.19 s, and the next edits made
+most of it again.
+
+What the options cost, then (nothing is chosen in this pull request: `collect_ty_garbage` is the owner's call):
+
+- **Nothing.** Free, and growth of KB to tens of KB per different edit. Fine for a session of hundreds of edits; a process
+  that lives for days needs one of the next two.
+- **A new database in the same process: does not work.** The interned tables are the process's, not the database's, so a new
+  database frees none of them and the old one's garbage stays: live went from 330 to 377 MB and RSS to 1.66 GB (the old
+  database's memory isn't returned), and the edit after it took 13.4 s (a whole first pass).
+- **A new process, started in the background while the old one answers,** then the old one exits. Not built here. What
+  it costs is what a cold start costs: load 1.0 s and first pass 12 s on this workspace (4 threads; 20 to 27 s on
+  simee's seeded copy on 6), peak memory the two processes together (about 1.7 GB here, twice simee's 8 to 11 GB), and
+  it settles at the first pass's level, 0.85 GB. It needs the edits made so far handed over (a file) and a limit to start it by.
+- **`collect_ty_garbage`**, called between a change and a check with the only handle on the database (its documented
+  precondition), 0.15 to 0.19 s here, no second process, steady level. It needs one `unsafe` call, in nagz or in a wrapper added to
+  the patched `ra_ap_hir_ty`; both are against the repository's rule against `unsafe`, so that is for the owner to allow or not.
+
+A limit by live bytes (not a count of edits) and a test that pruned and unpruned runs give the same findings go with the
+option that is chosen. `tests/cli.rs`'s `live_bytes_stay_bounded_over_edits_that_differ_in_their_types` guards what exists
+now: live bytes after 400 edits on a small crate are within 10 MB of those after 100.
 
 **A file two crates have**, as a module or by `include!`, is linted in each (`a_file_two_crates_include_is_linted_in_both`:
 the same call is an `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer
@@ -165,6 +194,11 @@ which kept answers per crate, they failed; here the answer is salsa's, so nothin
 - An `allow` inside a macro call's arguments isn't seen.
 - A procedural macro that reads a source file itself isn't known to depend on it.
 
+**What wasn't checked is named, never "0 findings".** A `mod name;` whose file is missing, can't be read or isn't UTF-8, a
+workspace file that isn't UTF-8 and a build script that failed (its output is missing) are each printed as `nagz-hir: not
+linted: ..` on stderr, and the exit code is 3 (`tests/cli.rs`, one test for each). A folder without a crate, a manifest
+without targets and an `--edit` of a file the workspace doesn't have are a message and exit code 2, not a panic.
+
 **A panic in rust-analyzer** costs the bodies it is in, not the run. Functions whose hidden types need each other, which
 rustc rejects, do it. Each such body is named on stderr and the exit code is 3. Whether rust-analyzer panics on that code
 depends on which function it meets first, so after an edit that kept the database it can lint what a new process can't. A
@@ -175,7 +209,7 @@ stack overflow still ends the process.
 resolution 2%. Loading is 0.6 to 1.3 s with build scripts already run. Nearly all of it is computing types once, so it
 shrinks with threads and not with a better lint, and another lint on the same types should add only its own walk (not measured).
 
-- A process kept warm pays it once, and again for an edit outside a body. It holds 8 to 11 GB meanwhile.
+- A process kept warm pays it once, and for an edit outside a body what that edit reaches. It holds 8 to 11 GB meanwhile, on simee.
 - A saved state of the database isn't available: salsa can persist queries, but rust-analyzer's types don't implement
   it. Saved findings per crate, keyed by the files of the crate and its dependencies, would skip unchanged crates in a
   cold run; an edit in `sim-core` would still lint nearly everything.
