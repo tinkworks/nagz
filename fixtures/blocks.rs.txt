@@ -354,6 +354,28 @@ fn only_a_let() {
     enum E {} //~ clippy::items_after_statements
 }
 
+fn items_after_derive() {
+    g();
+    #[derive(Debug)]
+    struct D; //~ clippy::items_after_statements
+    impl D {}
+    fn after() {}
+}
+
+fn items_after_derive_cfg_attr() {
+    g();
+    #[cfg_attr(all(), derive(Debug))]
+    struct D; //~ clippy::items_after_statements
+    fn after() {}
+}
+
+fn items_after_empty_derive() {
+    g();
+    #[derive()]
+    struct D; //~ clippy::items_after_statements
+    fn after() {} //~ clippy::items_after_statements
+}
+
 fn items_after_expr() {
     1;
     trait T {} //~ clippy::items_after_statements

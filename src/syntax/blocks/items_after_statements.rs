@@ -26,6 +26,18 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
             (What::Item | What::Macro | What::Statement, _) => {}
             // clippy stops at an item that a macro writes, and this doesn't know whether one does.
             (What::Unknown, _) => return,
+            // The item is found, and the impls that its `derive` writes are what clippy stops at.
+            (What::Derives, _) => {
+                if let ast::Stmt::Item(item) = &stmt {
+                    sink(
+                        Lint::ItemsAfterStatements,
+                        item.syntax(),
+                        head_start(item.syntax()),
+                        "adding items after statements is confusing, since items exist from the start of the scope".into(),
+                    );
+                }
+                return;
+            }
         }
     }
 }
@@ -38,8 +50,10 @@ enum What {
     Macro,
     /// A statement, or a call of a macro of std's that writes expressions.
     Statement,
-    /// A call of a macro that may write items.
+    /// A call of a macro that may write items, or an item that an attribute macro may replace.
     Unknown,
+    /// An item that is in the source and has a `derive`, which writes an item after it.
+    Derives,
 }
 
 fn what_it_is(stmt: &ast::Stmt) -> What {
@@ -51,8 +65,72 @@ fn what_it_is(stmt: &ast::Stmt) -> What {
         },
         ast::Stmt::Item(ast::Item::MacroRules(_) | ast::Item::MacroDef(_)) => What::Macro,
         ast::Stmt::Item(ast::Item::MacroCall(call)) => of_call(call),
-        ast::Stmt::Item(_) => What::Item,
+        ast::Stmt::Item(item) => of_attributes(item),
     }
+}
+
+/// What the attributes of `item` do to it: an attribute that isn't one of rustc's own may be a macro that writes other items
+/// or none, and `derive` writes the impls.
+fn of_attributes(item: &ast::Item) -> What {
+    use ast::HasAttrs;
+    let mut out = What::Item;
+    for attr in item.attrs() {
+        let text = attr.syntax().text().to_string();
+        let name: String = text
+            .trim_start_matches('#')
+            .trim_start_matches('[')
+            .chars()
+            .take_while(|c| !matches!(c, '(' | '=' | ']'))
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        match name.as_str() {
+            "derive" | "cfg_attr" if attr.syntax().text().to_string().contains("derive") => {
+                if attr.syntax().text().to_string().split_whitespace().collect::<String>() == "#[derive()]" {
+                    continue;
+                }
+                out = What::Derives;
+            }
+            "allow"
+            | "warn"
+            | "deny"
+            | "forbid"
+            | "expect"
+            | "cfg"
+            | "cfg_attr"
+            | "doc"
+            | "inline"
+            | "must_use"
+            | "deprecated"
+            | "repr"
+            | "non_exhaustive"
+            | "track_caller"
+            | "cold"
+            | "no_mangle"
+            | "link"
+            | "link_name"
+            | "export_name"
+            | "used"
+            | "automatically_derived"
+            | "rustfmt::skip"
+            | "clippy::all"
+            | "macro_use"
+            | "path"
+            | "unsafe"
+            | "target_feature"
+            | "no_std"
+            | "global_allocator"
+            | "ignore"
+            | "should_panic"
+            | "recursion_limit"
+            | "type_length_limit"
+            | "instruction_set"
+            | "naked" => {}
+            // `#[serde(..)]` and the like are helpers of a `derive`, and nothing else is known here.
+            _ if matches!(out, What::Derives) => {}
+            _ => return What::Unknown,
+        }
+    }
+    out
 }
 
 fn of_call(call: &ast::MacroCall) -> What {
@@ -107,6 +185,21 @@ mod tests {
 
     fn found(body: &str) -> Vec<(u32, u32)> {
         places(Lint::ItemsAfterStatements, &format!("fn f() {{\n{body}\n}}\n"))
+    }
+
+    #[test]
+    fn what_a_derive_writes_ends_the_lint_after_its_item() {
+        // clippy stops at the first item that a macro wrote: the impl after the item that has the `derive`.
+        assert_eq!(found("g();\n#[derive(Debug)]\nstruct S;\nimpl S {}\nfn h() {}"), [(4, 1)]);
+        assert_eq!(found("g();\nfn h() {}\n#[derive(Clone, Debug)]\nenum E {}\nconst C: u8 = 1;"), [(3, 1), (5, 1)]);
+        assert_eq!(found("g();\n#[derive(Debug)]\n#[allow(unused)]\nstruct S;\nfn h() {}"), [(5, 1)]);
+        assert_eq!(found("g();\n#[cfg_attr(test, derive(Debug))]\nstruct S;\nfn h() {}"), [(4, 1)]);
+        // Nothing is written by an empty `derive`, or one that is before the first statement.
+        assert_eq!(found("g();\n#[derive()]\nstruct S;\nfn h() {}"), [(4, 1), (5, 1)]);
+        assert_eq!(found("#[derive(Debug)]\nstruct S;\ng();\nfn h() {}"), [(5, 1)]);
+        // An attribute that isn't rustc's may be a macro that replaces the item.
+        assert_eq!(found("g();\n#[tokio::main]\nfn h() {}\nfn i() {}"), []);
+        assert_eq!(found("g();\n#[my_attribute]\nfn h() {}\nfn i() {}"), []);
     }
 
     #[test]
