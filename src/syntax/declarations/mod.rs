@@ -39,14 +39,14 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              whatever the modules that reach the file; an item that a macro writes, and in the arguments of a macro that isn't std's"
         }
         Lint::OptionOption => {
-            "an `Option` behind a `type` alias, or one that a glob of another crate gives; whether an item is exported (with \
+            "an `Option` behind a `type` alias, or one that a glob of a module that the file does not hold (`use self::m::*`, `use crate::m::*`) may give, which is the whole file left alone; whether an item is exported (with \
              `avoid-breaking-exported-api`) is only known as far as the file says: a `pub` item of a `pub` module of the file, or of a module that \
              a `pub use` may re-export, is taken to be, whatever the modules that reach the file; inside `Box<..>`, `Rc<..>`, `Arc<..>`, \
              `Vec<..>` or `Cow<..>` of a smart pointer, a collection or a reference, which another lint of clippy may report and so stop at, a \
              type is not looked into; an item that a macro writes, and in the arguments of a macro that isn't std's"
         }
         Lint::RefOptionRef => {
-            "an `Option` behind a `type` alias, or one that a glob of another crate gives; a type in an item that a macro writes, and in the \
+            "an `Option` behind a `type` alias, or one that a glob of a module that the file does not hold (`use self::m::*`, `use crate::m::*`) may give, which is the whole file left alone; a type in an item that a macro writes, and in the \
              arguments of a macro that isn't std's"
         }
         _ => {
