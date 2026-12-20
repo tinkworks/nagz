@@ -521,9 +521,10 @@ def code_span(text):
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def replay_markdown(name, meta, lints, missed, has, candidates, skipped):
+def replay_markdown(name, meta, lints, missed, has, candidates, skipped, measured):
     """The replay's report: a row per lint (fixed, caught, missed, recall) and, under it, examples of what was missed.
-    "Nothing was missed" is said only of a replay that checked something and skipped nothing."""
+    "Nothing was missed" is said only when nagz ran on at least one commit that fixed a finding and nothing was skipped;
+    `measured` counts those commits."""
     t = {k: sum(e[k] for e in lints.values()) for k in ("fixed", "at_base", "caught", "extra")}
     md = [f"## {name} replay", "", meta, "",
           "Fixed: clippy's findings at a fix's parent that the fix removed and its change added (not at its base); "
@@ -536,8 +537,8 @@ def replay_markdown(name, meta, lints, missed, has, candidates, skipped):
     r = f"{t['caught'] / t['fixed']:.0%}" if t["fixed"] else ""
     md.append(f"| **all** | | **{t['fixed']}** | **{t['caught']}** | **{t['fixed'] - t['caught']}** | **{r}** | **{t['extra']}** | **{t['at_base']}** |")
     md += ["", "### Missed", ""]
-    if candidates - len(skipped) < 1:
-        md.append(f"Nothing was measured: {candidates} candidate commits, {len(skipped)} skipped.")
+    if measured < 1:
+        md.append(f"Nothing was measured: {candidates} candidate commits, none fixed a finding that nagz was run on, {len(skipped)} skipped.")
     elif skipped:
         md.append(f"{len(skipped)} of {candidates} candidate commits weren't checked, so what follows may be incomplete.")
     elif not missed:
@@ -682,14 +683,14 @@ def replay(args):
     head = git(repo, "rev-parse", args.until).strip()
     meta = (f"{name}: {len(fixes)} fix commits of {len(found)} candidates ({len(skipped)} skipped) up to {head[:12]}"
             f"{' (pull requests too)' if args.prs else ''}; {version(['cargo', 'clippy', '--version'])}; toolchain {TOOLCHAIN}.")
-    text = replay_markdown(name, meta, lints, examples, ported(), len(found), skipped)
+    text = replay_markdown(name, meta, lints, examples, ported(), len(found), skipped, len(fixes))
     (out / f"{name}-replay.md").write_text(text)
     doc = {"repo": name, "until": head, "prs": args.prs, "candidates": len(found), "totals": t, "lints": lints, "missed": examples, "fixes": fixes,
            "skipped": skipped}
     (out / f"{name}-replay.json").write_text(json.dumps(doc, indent=2) + "\n")
     print(text)
-    if len(found) - len(skipped) < 1:
-        sys.exit(f"nothing was measured: {len(found)} candidate commits, {len(skipped)} skipped")
+    if not fixes:
+        sys.exit(f"nothing was measured: {len(found)} candidate commits, none fixed a finding that nagz was run on, {len(skipped)} skipped")
     base_file = REPO / f"scoreboard/{name}-replay.json"
     if args.update:
         base_file.write_text(json.dumps({k: {x: v[x] for x in ("fixed", "caught", "recall")} for k, v in lints.items()}, indent=2) + "\n")
@@ -702,7 +703,8 @@ def replay(args):
                if e["recall"] is not None and (lints.get(lint, {}).get("recall") or 0) < e["recall"]]
         if bad:
             sys.exit("replay recall fell:\n  " + "\n  ".join(bad))
-        print("no lint's replay recall fell")
+        print("no lint's replay recall fell" + (f", but {len(skipped)} of {len(found)} candidate commits weren't checked: "
+              + ", ".join(x["commit"][:12] for x in skipped) if skipped else ""))
 
 
 def main():

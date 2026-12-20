@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of scoreboard.py's own logic: no clippy, no build, no network. Run: python3 -I scripts/test_scoreboard.py"""
-import importlib.util, json, os, pathlib, unittest
+import argparse, contextlib, importlib.util, io, json, os, pathlib, subprocess, tempfile, unittest
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -50,7 +50,7 @@ class ReplayReport(unittest.TestCase):
         return [{"commit": "a" * 40, "file": f"src/m{i}.rs", "line": i + 1, "text": f"let x = y * 1; // {i}"} for i in range(n)]
 
     def test_lists_each_missed_lint_with_examples(self):
-        text = sb.replay_markdown("simee", "meta", self.LINTS, {"clippy::identity_op": self.missed(5)}, {"clippy::unwrap_used"}, 1, [])
+        text = sb.replay_markdown("simee", "meta", self.LINTS, {"clippy::identity_op": self.missed(5)}, {"clippy::unwrap_used"}, 1, [], 1)
         self.assertIn("- `clippy::identity_op`: 5 missed, not ported", text)
         self.assertIn("  - `src/m0.rs:1` at aaaaaaaaaaaa: `let x = y * 1; // 0`", text)
         self.assertIn("  - `src/m2.rs:3`", text)
@@ -58,8 +58,8 @@ class ReplayReport(unittest.TestCase):
         self.assertIn("and 2 more, in the JSON", text)
         self.assertNotIn("`clippy::unwrap_used`: ", text.split("### Missed")[1])
 
-    def report(self, missed, candidates, skipped):
-        return sb.replay_markdown("simee", "meta", self.LINTS, missed, set(), candidates, skipped)
+    def report(self, missed, candidates, skipped, measured=1):
+        return sb.replay_markdown("simee", "meta", self.LINTS, missed, set(), candidates, skipped, measured)
 
     def test_nothing_missed_only_when_all_linted(self):
         text = self.report({}, 4, [])
@@ -68,9 +68,9 @@ class ReplayReport(unittest.TestCase):
 
     def test_everything_skipped_is_not_nothing_missed(self):
         skipped = [{"commit": "b" * 40, "why": "nagz failed"}, {"commit": "c" * 40, "why": "no base for P's change"}]
-        text = self.report({}, 2, skipped)
+        text = self.report({}, 2, skipped, measured=0)
         self.assertNotIn("Nothing was missed", text)
-        self.assertIn("Nothing was measured: 2 candidate commits, 2 skipped.", text)
+        self.assertIn("Nothing was measured: 2 candidate commits, none fixed a finding that nagz was run on, 2 skipped.", text)
         self.assertIn("- bbbbbbbbbbbb: nagz failed", text)
         self.assertIn("- cccccccccccc: no base for P's change", text)
 
@@ -80,8 +80,14 @@ class ReplayReport(unittest.TestCase):
         self.assertIn("1 of 3 candidate commits weren't checked", text)
         self.assertIn("- bbbbbbbbbbbb: nagz failed", text)
 
+    def test_candidates_without_a_fix_is_not_nothing_missed(self):
+        # No candidate removed a finding, so nagz never ran: 4 candidates, 0 skipped, 0 measured.
+        text = self.report({}, 4, [], measured=0)
+        self.assertNotIn("Nothing was missed", text)
+        self.assertIn("Nothing was measured: 4 candidate commits", text)
+
     def test_no_candidate_is_not_nothing_missed(self):
-        text = self.report({}, 0, [])
+        text = self.report({}, 0, [], measured=0)
         self.assertNotIn("Nothing was missed", text)
         self.assertIn("Nothing was measured: 0 candidate commits", text)
 
@@ -91,8 +97,57 @@ class ReplayReport(unittest.TestCase):
         self.assertEqual(sb.code_span("`a"), "`` `a ``")
 
     def test_most_missed_first(self):
-        text = sb.replay_markdown("simee", "meta", self.LINTS, {"clippy::a": self.missed(1), "clippy::b": self.missed(2)}, set(), 1, [])
+        text = sb.replay_markdown("simee", "meta", self.LINTS, {"clippy::a": self.missed(1), "clippy::b": self.missed(2)}, set(), 1, [], 1)
         self.assertLess(text.index("`clippy::b`: 2"), text.index("`clippy::a`: 1"))
+
+
+class ReplayRuns(unittest.TestCase):
+    """`replay` on a one-crate repository, with a nagz that always fails: whatever happens, it never reports success."""
+
+    def repo(self, tmp, fix):
+        r = tmp / "tiny"
+        (r / "src").mkdir(parents=True)
+        (r / "Cargo.toml").write_text('[package]\nname = "tiny"\nversion = "0.0.0"\nedition = "2021"\n')
+
+        def commit(body, msg):
+            (r / "src/lib.rs").write_text(body)
+            for c in (["add", "-A"], ["commit", "-q", "-m", msg]):
+                subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@t", *c], check=True)
+
+        subprocess.run(["git", "init", "-q", "-b", "main", str(r)], check=True)
+        commit("pub fn f(y: u32) -> u32 {\n    y * 1\n}\n", "start")
+        commit("pub fn f(y: u32) -> u32 {\n    y * 1\n}\n// a\n", "other")
+        commit("pub fn f(y: u32) -> u32 {\n    y\n}\n" if fix else "pub fn f(y: u32) -> u32 {\n    y * 1\n}\n// a\n// x\n", "clippy: next")
+        return r
+
+    def run_replay(self, fix):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("CARGO_TARGET_TMPDIR")) as t:
+            tmp = pathlib.Path(t)
+            nagz = tmp / "nagz"
+            nagz.write_text("#!/bin/sh\nexit 2\n")
+            nagz.chmod(0o755)
+            args = argparse.Namespace(repo=str(self.repo(tmp, fix)), prs=False, main="main", since=None, until="HEAD", grep="clippy",
+                                      every=False, limit=0, jobs=1, check=False, update=False, out=str(tmp / "out"))
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"NAGZ": str(nagz)}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    sb.replay(args)
+                    code = None
+                except SystemExit as e:
+                    code = e.code
+            return code, out.getvalue(), (tmp / "out/tiny-replay.md").read_text()
+
+    def test_candidate_that_fixed_nothing_measures_nothing(self):
+        code, out, md = self.run_replay(fix=False)
+        self.assertIn("nothing was measured", str(code))
+        self.assertNotIn("Nothing was missed", out + md)
+        self.assertIn("Nothing was measured", md)
+
+    def test_failing_nagz_measures_nothing(self):
+        code, out, md = self.run_replay(fix=True)
+        self.assertIn("nothing was measured", str(code))
+        self.assertNotIn("Nothing was missed", out + md)
+        self.assertIn("nagz failed", md)
 
 
 if __name__ == "__main__":
