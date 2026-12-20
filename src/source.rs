@@ -5,6 +5,7 @@ use crate::{Config, Level, Lint, tokens};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 
 /// One thing a lint found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,10 +40,11 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let file = parse.tree();
     let lines = LineIndex::new(text);
     let mut out = Vec::new();
-    let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String| {
-        let test = in_test_file || in_test_code(node);
+    let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
+        let test = in_test_file || inner.test || in_test_code(node);
         let own: Vec<String> = attrs_outermost_first(node);
-        let level = config.level_at(lint, test, above.attrs.iter().chain(own.iter()).map(String::as_str));
+        let attrs = above.attrs.iter().chain(own.iter()).chain(inner.attrs.iter());
+        let level = config.level_at(lint, test, attrs.map(String::as_str));
         let in_tests_allowed = match lint {
             Lint::UnwrapUsed => config.allow_unwrap_in_tests,
             Lint::DbgMacro => config.allow_dbg_in_tests,
@@ -54,20 +56,25 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         let (line, column) = lines.position(text, start);
         out.push(Finding { lint, level, line, column, message });
     };
+    let outside = tokens::Scope::default();
     for node in file.syntax().descendants() {
-        let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message);
+        let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    macro_lints(&call, &mut at);
-                    for (lint, start, message) in tokens::macro_arguments(&call) {
-                        report(lint, &node, start, message.into());
+                    if let Some((lint, message)) = std_macro(&call) {
+                        at(lint, &node, message.into());
+                    }
+                    for found in tokens::macro_arguments(&call) {
+                        report(found.lint, &node, found.start, found.message.into(), &found.scope);
                     }
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e)) {
-                    report(lint, &node, tokens::expr_start(&node), message.into());
+                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e))
+                    && !(lint == Lint::UnwrapUsed && tokens::in_const_context(&node))
+                {
+                    report(lint, &node, tokens::expr_start(&node), message.into(), &outside);
                 }
             }
             SyntaxKind::CLOSURE_EXPR => {
@@ -127,7 +134,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
 }
 
 /// What `unwrap_used` or `byte_char_slices` says of `e` itself.
-fn expression(e: &ast::Expr) -> Option<(Lint, &'static str)> {
+pub(crate) fn expression(e: &ast::Expr) -> Option<(Lint, &'static str)> {
     match e {
         ast::Expr::MethodCallExpr(call) => {
             let no_args = call.arg_list().is_some_and(|a| a.args().next().is_none());
@@ -141,19 +148,15 @@ fn expression(e: &ast::Expr) -> Option<(Lint, &'static str)> {
 
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
 
-fn macro_lints(call: &ast::MacroCall, at: &mut Sink<'_>) {
-    let Some(path) = call.path() else { return };
-    let node = call.syntax();
+/// What `dbg_macro` or `todo` says of `call` itself.
+pub(crate) fn std_macro(call: &ast::MacroCall) -> Option<(Lint, &'static str)> {
+    let path = call.path()?;
     // `dbg!` and `std::dbg!` are std's; `my::dbg!` isn't.
     let std_path = path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"));
-    let name = path.segment().and_then(|s| s.name_ref()).map(|n| n.text().to_string());
-    if !std_path {
-        return;
-    }
-    match name.as_deref() {
-        Some("dbg") => at(Lint::DbgMacro, node, tokens::DBG.into()),
-        Some("todo") => at(Lint::Todo, node, tokens::TODO.into()),
-        _ => {}
+    match path.segment()?.name_ref()?.text() {
+        "dbg" if std_path => Some((Lint::DbgMacro, tokens::DBG)),
+        "todo" if std_path => Some((Lint::Todo, tokens::TODO)),
+        _ => None,
     }
 }
 
@@ -300,8 +303,19 @@ fn in_extern_block(node: &SyntaxNode) -> bool {
 
 /// Is `node` in code that only a test build compiles: under `#[cfg(test)]` or `#[test]`?
 fn in_test_code(node: &SyntaxNode) -> bool {
-    node.ancestors()
-        .any(|n| ast::AnyHasAttrs::cast(n).is_some_and(|item| item.attrs().any(|a| matches!(attr_text(&a).as_str(), "test" | "cfg(test)"))))
+    node.ancestors().any(|n| own_attrs(&n).any(|a| is_test_attr(&a)))
+}
+
+pub(crate) fn is_test_attr(attr: &str) -> bool {
+    matches!(attr, "test" | "cfg(test)")
+}
+
+/// The attributes of `node` itself, as [`attr_text`] gives them. With its doc comments they lead its children, so a long
+/// list isn't read.
+pub(crate) fn own_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
+    let children = ast::AnyHasAttrs::can_cast(node.kind()).then(|| node.children());
+    let leading = children.into_iter().flatten().take_while(|n| matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
+    leading.filter_map(ast::Attr::cast).map(|a| attr_text(&a))
 }
 
 /// The lints an `allow` or `expect` names: `(a, b)` gives `a` and `b`, and the reason is dropped.
@@ -357,23 +371,21 @@ fn split_top(text: &str) -> Vec<&str> {
 fn attrs_outermost_first(node: &SyntaxNode) -> Vec<String> {
     let mut chain: Vec<SyntaxNode> = node.ancestors().collect();
     chain.reverse();
-    chain
-        .iter()
-        .filter_map(|n| ast::AnyHasAttrs::cast(n.clone()))
-        .flat_map(|item| item.attrs().map(|a| attr_text(&a)).collect::<Vec<_>>())
-        .collect()
+    chain.iter().flat_map(own_attrs).collect()
 }
 
 /// Where a node's own text starts: after the attributes and comments that lead it, which is
 /// where clippy points.
 pub(crate) fn head_start(node: &SyntaxNode) -> TextSize {
     node.children_with_tokens()
-        .find(|c| !matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::COMMENT | SyntaxKind::WHITESPACE))
+        .find(|c| !matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT | SyntaxKind::COMMENT | SyntaxKind::WHITESPACE))
         .map_or_else(|| node.text_range().start(), |c| c.text_range().start())
 }
 
 struct LineIndex {
     starts: Vec<u32>,
+    /// The last place asked for and its column: many findings on one long line don't each count from its start.
+    last: Cell<(u32, usize)>,
 }
 
 impl LineIndex {
@@ -384,14 +396,16 @@ impl LineIndex {
                 starts.push(u32::try_from(i + 1).unwrap_or(u32::MAX));
             }
         }
-        LineIndex { starts }
+        LineIndex { starts, last: Cell::default() }
     }
 
     fn position(&self, text: &str, at: TextSize) -> (u32, u32) {
         let offset = u32::from(at);
         let line = self.starts.partition_point(|&s| s <= offset) - 1;
-        let start = self.starts[line] as usize;
-        let column = text.get(start..offset as usize).map_or(0, |s| s.chars().count());
+        let (from, before) =
+            Some(self.last.get()).filter(|(last, _)| (self.starts[line]..=offset).contains(last)).unwrap_or((self.starts[line], 0));
+        let column = before + text.get(from as usize..offset as usize).map_or(0, |s| s.chars().count());
+        self.last.set((offset, column));
         (u32::try_from(line + 1).unwrap_or(u32::MAX), u32::try_from(column + 1).unwrap_or(u32::MAX))
     }
 }

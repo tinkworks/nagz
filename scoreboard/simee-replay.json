@@ -36,7 +36,7 @@
   },
   "clippy::unwrap_used": {
     "fixed": 3,
-    "caught": 0,
-    "recall": 0.0
+    "caught": 3,
+    "recall": 1.0
   }
 }

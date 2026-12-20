@@ -2,7 +2,8 @@
 // name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
 // line may have a finding from clippy.
 #![allow(dead_code, unused, unexpected_cfgs)]
-#![allow(clippy::useless_vec, clippy::op_ref)]
+#![allow(clippy::useless_vec, clippy::op_ref, clippy::match_single_binding, clippy::no_effect, clippy::single_match)]
+#![allow(clippy::useless_borrows_in_formatting)]
 
 macro_rules! same {
     ($e:expr) => {
@@ -50,6 +51,55 @@ fn in_macros(s: &[u8]) {
     println!("{:?}", [b'a', b'b'].len()); //~ clippy::byte_char_slices
     assert!(s == [b'a', b'b']); //~ clippy::byte_char_slices
     assert!(matches!(s, &[b'a', b'b']));
+}
+
+macro_rules! tokens {
+    ($($t:tt)*) => {
+        $($t)*
+    };
+}
+
+macro_rules! arms {
+    ($e:expr, $($p:pat => $v:expr),*) => {
+        match $e {
+            $($p => $v),*
+        }
+    };
+}
+
+struct Header {
+    magic: [u8; 2],
+}
+
+fn anywhere_in_macros(s: &[u8]) {
+    let a = vec![Header { magic: [b'R', b'I'] }]; //~ clippy::byte_char_slices
+    tokens!(for x in [b'a', b'b'] {}); //~ clippy::byte_char_slices
+    let b = same!(match [b'a', b'b'] { _ => 1 }); //~ clippy::byte_char_slices
+    let c = same!(|x: u8| [b'a', b'b']); //~ clippy::byte_char_slices
+    tokens!(let d = 1; [b'a', b'b']); //~ clippy::byte_char_slices
+    let e = vec![[b'a', b'b']; 2]; //~ clippy::byte_char_slices
+    println!("{a:?}", a = &[b'a', b'b']); //~ clippy::byte_char_slices
+    assert!(matches!(&[b'a', b'b'], [1, _])); //~ clippy::byte_char_slices
+    assert!(matches!(s, &[b'a', b'b'] if s == [b'a', b'b'])); //~ clippy::byte_char_slices
+    // The macro takes the reference.
+    println!("{a:?}", a = [b'a', b'b']);
+    println!("{:?}", ([b'a', b'b']));
+}
+
+fn patterns_in_macros(s: &[u8], o: Option<&[u8]>) {
+    tokens!(match s { [b'a', b'b'] if true => {}, _ => {} });
+    tokens!(match o { Some(&[b'a', b'b']) => {}, _ => {} });
+    tokens!(match (s, 1) { (&[b'a', b'b'], 1) => {}, _ => {} });
+    tokens!(if let [b'a', b'b'] = s {});
+    arms!(s, [b'a', b'b'] => 1, _ => 2);
+    arms!(o, Some(&[b'a', b'b']) => 1, _ => 2);
+}
+
+tokens! {
+    #[allow(clippy::byte_char_slices)]
+    fn allowed_in_a_macro() {
+        let a = [b'h', b'i'];
+    }
 }
 
 #[allow(clippy::style)]

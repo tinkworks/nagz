@@ -109,7 +109,8 @@ fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
-            std::path::Component::CurDir => {}
+            // A leading `.` stays: a tree listed from `.` names its files `./src/..`.
+            std::path::Component::CurDir if !out.as_os_str().is_empty() => {}
             std::path::Component::ParentDir => {
                 if !out.pop() {
                     out.push("..");
@@ -263,6 +264,12 @@ mod tests {
         assert!(!declares_file_module("mod tests {\n}\n"));
         assert!(!declares_file_module("fn summod a;"));
         assert!(!declares_file_module("let x = 1;"));
+    }
+
+    #[test]
+    fn normalizing_keeps_a_leading_dot() {
+        assert_eq!(normalize(Path::new("./src/a/../b.rs")), Path::new("./src/b.rs"));
+        assert_eq!(normalize(Path::new("src/a/../b.rs")), Path::new("src/b.rs"));
     }
 
     #[test]

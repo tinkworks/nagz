@@ -95,6 +95,11 @@ pub struct Field {
 
 pub unsafe fn dangerous() {} //~ unsafe_code
 
+/// The finding is at the function, below this.
+/// # Safety
+/// None needed.
+pub unsafe fn dangerous_and_documented() {} //~ unsafe_code
+
 pub fn blocks() {
     unsafe {} //~ unsafe_code
 }
@@ -128,4 +133,15 @@ pub fn enumerated(v: &[u32]) -> u32 {
         s += v[i] * u32::try_from(i).unwrap_or(0);
     }
     s
+}
+
+// A call in std's expression macros' arguments is linted: clippy sees them expanded.
+pub fn unwraps_in_macros(o: Option<u8>, w: &mut String) -> Vec<u8> {
+    use std::fmt::Write as _;
+    assert_eq!(o.unwrap(), 1); //~ clippy::unwrap_used
+    let _ = writeln!(w, "{}", o.unwrap()); //~ clippy::unwrap_used
+    assert_eq!(format!("{}", o.unwrap()), "1"); //~ clippy::unwrap_used
+    assert!(o.is_some() && o
+        .unwrap() > 0, "{}", 1); //~^ clippy::unwrap_used
+    vec![o.unwrap(); 2] //~ clippy::unwrap_used
 }
