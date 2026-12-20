@@ -67,6 +67,14 @@ pub mod iter {
         fn next(&mut self) -> crate::option::Option<Self::Item>;
     }
 }
+pub mod future {
+    #[lang = "future_trait"]
+    #[must_use]
+    pub trait Future {
+        #[lang = "future_output"]
+        type Output;
+    }
+}
 pub mod prelude {
     pub mod v1 {
         pub use crate::{

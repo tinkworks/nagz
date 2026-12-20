@@ -9,15 +9,16 @@
 //! - [`crate_bodies`] names the bodies of a crate. A file that two crates include has bodies in both.
 //!
 //! [`Engine::check`] walks every body of every workspace crate on N threads, a clone of the database on each. After an
-//! edit the same call is the re-check.
+//! edit the same call is the re-check. [`Engine::change`] decides what an edit can reach (`reach.rs`): inside one
+//! function's body, only that body; anything else, the edited crate and those that use it, on a new database.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hir_def::attrs::AttrFlags;
-use hir_def::expr_store::{Body, path::Path as HirPath};
-use hir_def::hir::{BinaryOp, Expr, ExprId, Statement, UnaryOp};
+use hir_def::expr_store::{Body, ExpressionStore, StoreVisitor, path::Path as HirPath};
+use hir_def::hir::{BinaryOp, Expr, ExprId, PatId, Statement, UnaryOp};
 use hir_def::nameres::{DefMap, crate_def_map};
 use hir_def::resolver::{ResolveValueResult, ValueNs, resolver_for_scope};
 use hir_def::{AdtId, AssocItemId, DefWithBodyId, EnumId, FunctionId, HasModule, ItemContainerId, Lookup, ModuleDefId, TraitId};
@@ -25,7 +26,7 @@ use hir_ty::InferenceResult;
 use hir_ty::db::HirDatabase;
 use hir_ty::next_solver::{ClauseKind, Ty, TyKind};
 use ide_db::RootDatabase;
-use ide_db::base_db::{Crate, all_crates};
+use ide_db::base_db::{Crate, SourceDatabase, all_crates};
 use ra_ap_hir_def as hir_def;
 use ra_ap_hir_expand as hir_expand;
 use ra_ap_hir_ty as hir_ty;
@@ -37,6 +38,7 @@ use ra_ap_vfs::FileId;
 
 #[cfg(test)]
 mod props;
+mod reach;
 
 /// A finding as nagz prints it: path, line, column, lint, message.
 pub type Finding = (String, u32, u32, &'static str, String);
@@ -54,6 +56,14 @@ impl Lint {
         match self {
             Lint::UnwrapUsed => "clippy::unwrap_used",
             Lint::UnusedMustUse => "unused_must_use",
+        }
+    }
+
+    /// The lint group an attribute can name instead.
+    fn group(self) -> &'static str {
+        match self {
+            Lint::UnwrapUsed => "clippy::restriction",
+            Lint::UnusedMustUse => "unused",
         }
     }
 }
@@ -127,7 +137,46 @@ pub fn candidates(db: &dyn HirDatabase, def: DefWithBodyId) -> BodyLint {
             _ => {}
         }
     }
+    if out.candidates.iter().any(|c| c.lint == Lint::UnwrapUsed) {
+        let runs = outside_constants(def, body);
+        out.candidates.retain(|c| c.lint != Lint::UnwrapUsed || runs.contains(&c.expr));
+    }
     out
+}
+
+/// The expressions clippy's `unwrap_used` looks at: by default (`allow-unwrap-in-consts`) not those that only run at
+/// compile time, in a constant, a static, a discriminant, `const { .. }`, an array's length or a const argument. A
+/// closure in one of those runs later, so it counts; so does a `const fn`.
+fn outside_constants(def: DefWithBodyId, body: &Body) -> HashSet<ExprId> {
+    struct Children<'a> {
+        store: &'a ExpressionStore,
+        constant: bool,
+        found: Vec<(ExprId, bool)>,
+    }
+    impl StoreVisitor for Children<'_> {
+        fn on_expr(&mut self, expr: ExprId) {
+            self.found.push((expr, self.constant));
+        }
+        fn on_anon_const_expr(&mut self, expr: ExprId) {
+            self.found.push((expr, true));
+        }
+        fn on_pat(&mut self, pat: PatId) {
+            self.store.visit_pat_children(pat, self);
+        }
+    }
+    let mut runs = HashSet::new();
+    // What the walk doesn't reach is in a type: an array's length or a const argument.
+    let mut todo = vec![(body.root_expr(), !matches!(def, DefWithBodyId::FunctionId(_)))];
+    while let Some((expr, constant)) = todo.pop() {
+        if !constant {
+            runs.insert(expr);
+        }
+        let constant = constant && !matches!(body[expr], Expr::Closure { .. });
+        let mut children = Children { store: body, constant, found: Vec::new() };
+        body.visit_expr_children(expr, &mut children);
+        todo.append(&mut children.found);
+    }
+    runs
 }
 
 struct Cx<'db> {
@@ -348,7 +397,8 @@ impl Levels {
                 if !allow && !["warn(", "deny(", "forbid("].iter().any(|l| body.starts_with(l)) {
                     continue;
                 }
-                let named = Lint::ALL.into_iter().filter(|l| t.contains(l.name()));
+                let names: Vec<&str> = t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').collect();
+                let named = Lint::ALL.into_iter().filter(|l| names.contains(&l.name()) || names.contains(&l.group()));
                 self.said.extend(named.map(|lint| Said { lint, allow, test_only }));
             }
         }
@@ -438,26 +488,88 @@ fn in_derive(db: &dyn HirDatabase, mut file: hir_expand::HirFileId) -> bool {
 /// Type inference can recurse deeply; the main thread of a Linux or macOS process gets 8 MiB, others 2.
 const STACK: usize = 64 << 20;
 
+/// One crate's findings, and the files its modules are in.
+struct Answer {
+    files: Vec<FileId>,
+    found: Vec<Placed>,
+}
+
 pub struct Engine {
     db: RootDatabase,
     /// The workspace's files by the name findings use. A finding in any other file (a dependency's, a generated one's)
     /// is dropped.
-    names: std::collections::HashMap<FileId, String>,
+    names: HashMap<FileId, String>,
     threads: usize,
+    /// The crates whose findings no edit since can have changed.
+    answers: HashMap<Crate, Answer>,
 }
 
 impl Engine {
-    pub fn new(db: RootDatabase, names: impl IntoIterator<Item = (FileId, String)>, threads: usize) -> Engine {
-        Engine { db, names: names.into_iter().collect(), threads: threads.max(1) }
+    pub fn new(mut db: RootDatabase, names: impl IntoIterator<Item = (FileId, String)>, threads: usize) -> Engine {
+        // As `load_workspace_at` does; `reach::fresh` can't read the setting back.
+        db.enable_proc_attr_macros();
+        Engine { db, names: names.into_iter().collect(), threads: threads.max(1), answers: HashMap::new() }
     }
 
     /// New contents for files the workspace already has. A new or deleted file, or a changed `Cargo.toml`, needs a load.
-    pub fn change(&mut self, files: impl IntoIterator<Item = (FileId, String)>) {
+    /// Returns whether the database was kept: whether the edit is one that `reach.rs` is sure about.
+    pub fn change(&mut self, files: impl IntoIterator<Item = (FileId, String)>) -> bool {
+        let mut files: Vec<_> = files.into_iter().collect();
+        files.retain(|(file, text)| **self.db.file_text(*file).text(&self.db) != **text);
+        // Each edited file in each crate that has it, and where the text differs.
+        let (mut edits, mut edited) = (Vec::new(), Some(HashSet::new()));
+        for (file, text) in &files {
+            let (old, new) = reach::difference(self.db.file_text(*file).text(&self.db), text);
+            let crates = self.crates_with(*file);
+            edits.extend(crates.iter().map(|&krate| (krate, *file, old, new)));
+            // In no crate that we lint, or read by a macro: who depends on it isn't known.
+            match &mut edited {
+                Some(edited) if !crates.is_empty() && !reach::is_included(&self.db, *file) => edited.extend(crates),
+                _ => edited = None,
+            }
+        }
+        let around = |db: &RootDatabase, new: bool| {
+            let of = |&(krate, file, was, is)| reach::Around::of(db, krate, file, if new { is } else { was });
+            edits.iter().map(of).collect::<Option<Vec<_>>>()
+        };
+        let before = edited.is_some().then(|| self.on_a_thread(|db| around(db, false))).flatten();
         let mut change = ra_ap_hir::ChangeWithProcMacros::default();
         for (file, text) in files {
             change.change_file(file, Some(text));
         }
         self.db.apply_change(change);
+        let kept = before.is_some_and(|before| {
+            self.on_a_thread(|db| {
+                around(db, true).is_some_and(|after| before.iter().zip(&after).all(|(before, after)| before.is_as_before(db, after)))
+            })
+        });
+        match (kept, edited) {
+            (true, Some(edited)) => self.answers.retain(|krate, _| !edited.contains(krate)),
+            (_, edited) => self.start_over(edited),
+        }
+        kept
+    }
+
+    /// A new database. A crate that doesn't use an edited one, directly or not, keeps its findings; `None` is "any may".
+    fn start_over(&mut self, edited: Option<HashSet<Crate>>) {
+        match edited {
+            Some(edited) => {
+                let reached: HashSet<Crate> = edited.iter().flat_map(|k| k.transitive_rev_deps(&self.db)).collect();
+                self.answers.retain(|krate, _| !reached.contains(krate));
+            }
+            None => self.answers.clear(),
+        }
+        let (db, ids) = reach::fresh(&self.db);
+        self.db = db;
+        self.answers = self.answers.drain().map(|(krate, answer)| (ids[&krate], answer)).collect();
+    }
+
+    fn crates_with(&self, file: FileId) -> Vec<Crate> {
+        let has = |krate: &Crate| match self.answers.get(krate) {
+            Some(answer) => answer.files.contains(&file),
+            None => crate_def_map(&self.db, *krate).modules_for_file(&self.db, file).next().is_some(),
+        };
+        self.crates().into_iter().filter(has).collect()
     }
 
     pub fn crates(&self) -> Vec<Crate> {
@@ -466,13 +578,34 @@ impl Engine {
     }
 
     /// Every finding of the workspace. The first call computes everything; after [`Engine::change`], what it can reach.
-    pub fn check(&self) -> BTreeSet<Finding> {
-        let crates = self.crates();
-        let bodies: Vec<DefWithBodyId> = self.each(&crates, |db, krate, out| out.extend(crate_bodies(db, krate)));
-        let placed = self.each(&bodies, lint_body);
-        let named =
-            placed.into_iter().filter_map(|p: Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message)));
-        named.collect()
+    pub fn check(&mut self) -> BTreeSet<Finding> {
+        let crates: Vec<Crate> = self.crates().into_iter().filter(|k| !self.answers.contains_key(k)).collect();
+        let bodies = self.each(&crates, |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
+        let placed = self.each(&bodies, |db, (krate, def), out| {
+            let mut found = Vec::new();
+            lint_body(db, def, &mut found);
+            out.extend(found.into_iter().map(|p| (krate, p)));
+        });
+        for krate in crates {
+            let modules = crate_def_map(&self.db, krate).modules();
+            let files = modules.filter_map(|(_, m)| Some(m.origin.file_id()?.file_id(&self.db))).collect();
+            self.answers.insert(krate, Answer { files, found: Vec::new() });
+        }
+        for (krate, p) in placed {
+            self.answers.get_mut(&krate).expect("a crate just linted").found.push(p);
+        }
+        let name = |p: &Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message.clone()));
+        self.answers.values().flat_map(|a| &a.found).filter_map(name).collect()
+    }
+
+    /// Runs `f` on a thread with the stack that inference can need.
+    fn on_a_thread<R: Send>(&self, f: impl FnOnce(&RootDatabase) -> R + Send) -> R {
+        let db = self.db.clone();
+        std::thread::scope(|s| {
+            let thread = std::thread::Builder::new().stack_size(STACK);
+            let thread = thread.spawn_scoped(s, move || hir_ty::attach_db(&db, || f(&db))).expect("a thread");
+            thread.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        })
     }
 
     /// Runs `f` on every item, on `threads` threads that each have their own handle on the database.
@@ -508,9 +641,8 @@ impl Engine {
 }
 
 fn lint_body(db: &RootDatabase, def: DefWithBodyId, out: &mut Vec<Placed>) {
-    // rust-analyzer's trait solver answers from a cache per thread and revision, and an answer from there isn't
-    // recorded as something the asking query depends on (`DepNodeIndex` is empty in `next_solver/interner.rs`). With
-    // an empty cache, a body's inference records all it read.
+    // The trait solver's cache also holds answers from inside a cycle of bodies that infer each other, which depend on
+    // where the cycle was entered. With an empty cache they reach no other body, whichever thread came here first.
     hir_ty::next_solver::clear_tls_solver_cache();
     out.extend(findings(db, def).iter().cloned());
     for &def in &candidates(db, def).nested {

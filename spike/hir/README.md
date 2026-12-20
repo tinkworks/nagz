@@ -4,7 +4,9 @@ Two lints that need types, written on rust-analyzer's `ra_ap_hir` 0.0.372 and ru
 
 - `clippy::unwrap_used`: `.unwrap()` on an `Option` or a `Result` and `.unwrap_err()` on a `Result`, method or path
   call, as clippy 1.100.1's `unwrap_expect_used.rs` (inherent methods only; not when the `Result`'s other side is
-  uninhabited; not in what a macro's own definition produces, but inside a macro call's arguments, `assert!(x.unwrap())`).
+  uninhabited; not in what a macro's own definition produces, but inside a macro call's arguments, `assert!(x.unwrap())`;
+  not in what only runs at compile time, as clippy's default `allow-unwrap-in-consts` says: a constant, a static, a
+  discriminant, `const { .. }`, an array's length, a const argument, but yes in a closure there and in a `const fn`).
 - `unused_must_use` (rustc's, which simee denies): an expression statement whose value is `#[must_use]` by its type
   (ADTs, `Box`, tuples, arrays, `impl Trait` and `dyn Trait` of a must-use trait), by the function or trait method
   called, or because it is a comparison, arithmetic, logical or unary operation or a borrow. A must-use value a local
@@ -34,21 +36,27 @@ reported at the call.
 ## The warm engine (#19)
 
 `src/engine.rs` runs the two lints as salsa queries over HIR bodies, not over syntax with `Semantics`, the first
-version. Owner's Mac (M3 Max, 16 cores, 128 GB), 2026-12-20, rust 1.100.1, the seeded simee (170 crates, 64,459
-bodies), one run each, the 1-minute load below 16 at the start but not quiet. Findings were byte for byte the first
-version's in every run, and equal to clippy's on that Mac: 5,943 places (3,953 `unwrap_used`, 1,990 `unused_must_use`;
-more than the 5,798 below because macOS compiles other files), none on one side only. The Linux run was not repeated.
+version. An edit inside one function's body keeps the database when nothing else can see it; any other edit makes a new
+one and lints the edited crate and those that use it again (`src/engine/reach.rs`). Owner's Mac (M3 Max, 16 cores, 128
+GB), 2026-12-20, rust 1.100.1, the seeded simee (170 crates, 64,459 bodies), one run each, the 1-minute load below 16 at
+the start but not quiet. Its findings and clippy's on that Mac are on the same 5,943 (file, line, lint), none on one
+side only: 3,953 `unwrap_used`, 1,990 `unused_must_use`, more than the 5,798 below because macOS compiles other files.
+The engine prints 6,244 findings; a second one on a line, columns and messages are not compared with clippy. The Linux
+run was not repeated.
 
-| | first version | engine, 1 thread | 2 | 4 | 6 |
+| | first version | stale engine, 1 thread | engine, 1 thread | stale engine, 6 threads | engine, 6 threads |
 |---|--:|--:|--:|--:|--:|
-| first pass, after loading | 55 to 62 s | 82 s | 44 s | 27 s | 20 to 22 s |
-| a statement added in a body of `sim-core/src/backoff.rs`, the whole answer again | 16 to 18 s | 0.6 to 0.9 s | 0.3 to 0.5 s | 0.2 to 0.3 s | 0.1 to 0.4 s |
-| a function added there, the whole answer again | 26 to 27 s | 17 to 26 s | 9 to 17 s | 5.7 to 5.8 s | 3.7 to 3.8 s |
-| peak RSS | 7.9 GB | 7.7 GB | 7.7 GB | 7.8 GB | 7.8 GB |
+| first pass, after loading | 55 to 62 s | 82 to 88 s | 74 s | 20 to 22 s | 20 to 27 s |
+| a statement added in a body of `sim-core/src/backoff.rs`, the whole answer again | 16 to 18 s | 0.6 to 0.9 s | 0.3 s | 0.1 to 0.4 s | 0.04 to 0.2 s |
+| a function added there, the whole answer again | 26 to 27 s | 17 to 26 s | 70 s | 3.7 to 3.8 s | 21 to 31 s |
+| peak RSS | 7.9 GB | 7.7 GB | 8.6 GB | 7.8 GB | 10.3 GB after 3 new databases |
+
+"Stale engine" is the one before the fix below (00c75b4). It kept its database after every edit, and could be wrong.
+The fix leaves the first pass's work as it was; what differs there is the host.
 
 Reproduce, with `RUSTUP_TOOLCHAIN=1.100.1` and `F=crates/sim-core/src/backoff.rs`:
-`/usr/bin/time -l target/release/nagz-hir-spike <seeded simee> --threads 6 --edit $F --body --edit $F`. The first version
-is `main.rs` at d783a5c.
+`/usr/bin/time -l target/release/nagz-hir-spike <seeded simee> --threads 6 --edit $F --body --edit $F`; on one thread with
+`--times 1`. The first version is `main.rs` at d783a5c.
 
 **Why an edit cost a whole pass.** `sample` on the pass after a one-body edit: salsa's verification took 3% of it and
 inference 2.5%; 69% lowered bodies again and expanded their macros again. rust-analyzer keeps only the last 512 bodies'
@@ -57,23 +65,45 @@ source maps, 1,024 macro expansions and 128 parsed files when a change comes in 
 reads only the lowered body and its types, so salsa checks all 64,459 in well under a second and runs one. Only a body
 with a candidate reads its source map.
 
-**What an edit lints again.** A body: that body. A changed signature or macro: the bodies that use it (5 and 2 in the
-hand edits below). An added function, a removed `use`, or a method whose signature changed and got an attribute: 4,900 to 6,000
-bodies, 4 to 5 s on 6 threads. The likely reason is that bodies read their crate's whole definition map; not profiled.
-
-**It misses nothing that we found.** `src/engine/props.rs` (tear) edits a workspace of two crates at random (bodies,
-signatures, impls, associated types, imports, macros, attributes, constants, broken code) and compares with a new
-database after every edit. `cargo test --release` makes about 500 edits, at least 50 of which must change the findings;
-one run of 8,000 cases made 39,072, of which 16,541 changed them, with no difference. On simee, six edits in a row
-(a body, a signature, a `use`, a macro, a method's return type and `#[must_use]`, a crate-wide `allow`) each gave what a
-new process gives on the same files.
-
 **rust-analyzer loses a dependency.** Its trait solver keeps a cache per thread, and an answer from the cache isn't
 recorded as something the asking query read (`DepNodeIndex` is an empty struct in `ra_ap_hir_ty`'s
-`next_solver/interner.rs`). When `type Item` of an impl changed, bodies that had got it from the cache kept the old type:
-wrong findings, which the property test found at once. So the engine empties that cache before each body, which is why
-one thread takes 82 s and not 62 s. Queries that one body's inference starts still share it: that hole is smaller, the
-39,072 edits didn't hit it, and only a fix in rust-analyzer closes it.
+`next_solver/interner.rs`). When `type Item` of an impl changed, bodies that had got it from the cache kept the old
+type. Emptying the cache before each body doesn't close that: `spawn(work())` infers `work` inside the caller's
+inference, to see whether its future is `Send`, and the two share the cache. The public API has no way to empty it at
+the moment the inner inference returns, so only a fix in rust-analyzer closes the hole itself.
+
+**So the engine doesn't rely on those dependencies.** A lost one does no harm while what it was on keeps its value. The
+database is kept only for an edit between the braces of one function that changes nothing the solver can read: the rest
+of the file parses to the same tree with the same item ids, the body declares no item, the function isn't `const`, no
+procedural or `macro_rules` macro is around it, no file includes it as text, and what its `impl Trait` or its future
+stands for is the same type. `src/engine/reach.rs` checks each of these before and after the edit and is the place to
+read the argument. Everything else gets a new database, with the old one's files, crates and procedural macros. A crate
+that doesn't use the edited one, directly or not, keeps its findings.
+
+**What that costs.** A new signature, item, import, attribute or comment outside a body costs a pass, where the stale
+engine took 0.2 to 5 s: 22 to 43 s in `sim-core`, which nearly all of simee uses, and 16 s for a crate that 14,920
+bodies use (6 threads, the hand edits below). In simee 121 of some 50,000 functions are `const fn`, none is async, and
+108 of 1,833 files have a name that some file includes (`main.rs` and `mod.rs` among them), so most edits in a body are
+fast there. In async code a body under `#[tokio::test]`, `#[tokio::main]`, `#[instrument]` or `#[async_trait]` is not.
+
+**Memory grows.** Each new database left 0.2 to 0.9 GB behind (9 to 10.7 GB after 5), most likely rust-analyzer's table
+of types, which is per process; the call that cleans it up is `unsafe`. A process that stays needs a limit and a
+restart.
+
+**What is tested.** `src/engine/props.rs` (tear) edits a workspace of two crates at random (bodies, signatures, impls,
+associated types, imports, macros, attributes, constants, futures and `impl Trait` checked for `Send`, broken code) and
+compares with a new database after every edit. With a caller above its callee and a `Send` bound, the stale engine
+failed it within the usual 100 cases. On 2026-12-20, same Mac, `NAGZ_HIR_RUNS=4000 cargo test --release -- --nocapture
+a_recheck` made 38,957 edits in two runs, of which 16,076 changed the findings, 3,309 of them on a kept database, with
+no difference. Twenty pairs of texts, there and back, check which edits keep the database. On simee, six edits in a row
+(a body, a signature, a `use`, a macro, a method's return type and `#[must_use]`, a crate-wide `allow`) each gave what a
+new process gives.
+
+**What isn't proven.** That nothing else of a body reaches the solver is read from rust-analyzer's source at 0.0.372,
+not proven by a machine: its `coroutine_hidden_types` is empty, and when a version fills it in, what a future holds
+across an `await` counts too. Read that again with every bump. Known and not handled: a constant that calls a function
+that isn't `const` (doesn't compile, or needs nightly's const traits). Proc macro libraries and build scripts' output
+are as they were at the load.
 
 **A file two crates include** is linted in each (`a_file_two_crates_include_is_linted_in_both`: the same call is an
 `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer only.
@@ -83,18 +113,21 @@ one thread takes 82 s and not 62 s. Queries that one body's inference starts sti
 resolution 2%. Loading is 0.6 to 1.3 s with build scripts already run. Nearly all of it is computing types once, so it
 shrinks with threads and not with a better lint, and another lint on the same types should add only its own walk (not measured).
 
-- A process kept warm pays it once and then answers as in the table. It holds about 7.7 GB meanwhile.
+- A process kept warm pays it once, and again for an edit outside a body. It holds 8 to 11 GB meanwhile.
 - A saved state of the database isn't available: salsa can persist queries, but rust-analyzer's types don't implement
   it. Saved findings per crate, keyed by the files of the crate and its dependencies, would skip unchanged crates in a
   cold run; an edit in `sim-core` would still lint nearly everything.
 
 **To ship in nagz**, beyond this:
 
-- A process that stays alive, with a limit on memory. A cold run on 6 threads takes 20 to 22 s, not under a second.
+- A process that stays alive, with a limit on memory. A cold run on 6 threads takes 20 to 27 s, not under a second.
 - New and deleted files, `Cargo.toml`, features and build script output. `Engine::change` only takes new text for files
   it knows; the rest needs a load, and only reloading the whole workspace exists.
-- The solver cache fixed in rust-analyzer, or a full pass now and then that compares.
-- Lint levels from `Cargo.toml` and the command line, and real parsing of attributes (now text matching, two lints).
+- The solver cache fixed in rust-analyzer, so that an edit outside a body costs what the edit reaches and not a pass.
+- Lint levels from `Cargo.toml` and the command line, and real parsing of attributes: now text matching for the two lints
+  and their groups, and `#[cfg_attr(all(), allow(..))]`, `#[allow(warnings)]` and clippy's `allow-unwrap-in-consts = false`
+  are not honored.
+- `tear-pbt` is a git dependency without a version, which the root `deny.toml` refuses; CI doesn't check the spike.
 - Positions for lints that aren't about an expression (items, patterns, types), and constants inside signatures (array
   lengths, const arguments), which have no body of their own here. Code that only another target or feature compiles
   needs another load.
@@ -188,7 +221,7 @@ Not modeled yet, and silent on this corpus. Each would need a seeded case first:
 
 Continue on `ra_ap_hir`, as a warm process, not a per-run CLI: in nagz behind a feature (`--types`) for the lints that
 need types, with the scoreboard's fixtures for each, and in mek on a warm slot or the local daemon, which keep the
-database between runs. The speed is there ("The warm engine"); what is missing to ship is listed there.
+database between runs. The speed is there for an edit inside a body ("The warm engine"); what is missing to ship is listed there.
 Leaving these lints to real clippy (tinkworks/mek#341) stays the fallback while a lint is not at parity.
 
 ## Pin and bump
