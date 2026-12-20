@@ -87,8 +87,12 @@ impl<'f> Packages<'f> {
                 return None;
             }
             let inherits = doc.get("lints").and_then(|l| l.get("workspace")).and_then(toml::Value::as_bool) == Some(true);
-            let mut config = if inherits || dir == self.root { self.workspace.clone() } else { Config::default() };
-            if !inherits && dir != self.root {
+            // Cargo gives a package the workspace's lints only when it says `[lints] workspace = true`; a root
+            // package that doesn't has its own `[lints]`. A virtual manifest's directory holds no package: what is
+            // under it alone gets the workspace's.
+            let package = doc.contains_key("package");
+            let mut config = if inherits || (dir == self.root && !package) { self.workspace.clone() } else { Config::default() };
+            if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
             if let Some(clippy) = self.clippy_toml(dir) {
