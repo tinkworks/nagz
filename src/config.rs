@@ -57,6 +57,44 @@ impl Set {
     }
 }
 
+/// An entry of clippy.toml's `disallowed-methods`: a path, and what clippy says about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisallowedPath {
+    /// The fully qualified path, as written.
+    pub path: String,
+    pub reason: Option<String>,
+    pub replacement: Option<String>,
+    /// `allow-invalid`: no error when the path names nothing.
+    pub allow_invalid: bool,
+}
+
+impl DisallowedPath {
+    /// The entries of a list of strings and tables (`{ path, reason, replacement, allow-invalid }`).
+    fn list(key: &str, value: &toml::Value) -> Result<Vec<DisallowedPath>, String> {
+        let bad = || format!("clippy.toml: {key} is a list of paths, or of tables with a `path`");
+        let text = |t: &toml::Table, name: &str| -> Result<Option<String>, String> {
+            t.get(name).map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).transpose()
+        };
+        value
+            .as_array()
+            .ok_or_else(bad)?
+            .iter()
+            .map(|entry| match entry {
+                toml::Value::String(path) => {
+                    Ok(DisallowedPath { path: path.clone(), reason: None, replacement: None, allow_invalid: false })
+                }
+                toml::Value::Table(t) => Ok(DisallowedPath {
+                    path: text(t, "path")?.ok_or_else(bad)?,
+                    reason: text(t, "reason")?,
+                    replacement: text(t, "replacement")?,
+                    allow_invalid: t.get("allow-invalid").map(|v| v.as_bool().ok_or_else(bad)).transpose()?.unwrap_or(false),
+                }),
+                _ => Err(bad()),
+            })
+            .collect()
+    }
+}
+
 /// Which lints run, at what level, and the `clippy.toml` options the ported lints read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -92,6 +130,26 @@ pub struct Config {
     pub macro_braces: Vec<(String, char)>,
     /// `msrv` in clippy.toml is before Rust 1.17, the first that elides the `'static` of a constant.
     pub elides_no_static: bool,
+    /// `cognitive-complexity-threshold` in clippy.toml.
+    pub cognitive_complexity_threshold: u64,
+    /// `too-many-lines-threshold` in clippy.toml.
+    pub too_many_lines_threshold: u64,
+    /// `max-struct-bools` in clippy.toml.
+    pub max_struct_bools: u64,
+    /// `max-fn-params-bools` in clippy.toml.
+    pub max_fn_params_bools: u64,
+    /// `struct-field-name-threshold` in clippy.toml.
+    pub struct_field_name_threshold: u64,
+    /// `avoid-breaking-exported-api` in clippy.toml: a lint that would change what a crate exports is silent on it.
+    pub avoid_breaking_exported_api: bool,
+    /// `accept-comment-above-attributes` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the attributes.
+    pub accept_comment_above_attributes: bool,
+    /// `accept-comment-above-statement` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the statement.
+    pub accept_comment_above_statement: bool,
+    /// `lint-commented-code` in clippy.toml: `collapsible_else_if` also fires on a block that has a comment.
+    pub lint_commented_code: bool,
+    /// `disallowed-methods` in clippy.toml.
+    pub disallowed_methods: Vec<DisallowedPath>,
     /// The crate root's level attributes (`warn(..)`, `cfg_attr(test,allow(..))`), in order, for every file of the
     /// crate.
     crate_levels: Vec<String>,
@@ -124,6 +182,16 @@ impl Default for Config {
             check_private_items: false,
             macro_braces: Vec::new(),
             elides_no_static: false,
+            cognitive_complexity_threshold: 25,
+            too_many_lines_threshold: 100,
+            max_struct_bools: 3,
+            max_fn_params_bools: 3,
+            struct_field_name_threshold: 3,
+            avoid_breaking_exported_api: true,
+            accept_comment_above_attributes: true,
+            accept_comment_above_statement: true,
+            lint_commented_code: false,
+            disallowed_methods: Vec::new(),
             crate_levels: Vec::new(),
             features: Features::new(),
             force_warn: Vec::new(),
@@ -252,6 +320,30 @@ impl Config {
         }
         if let Some(b) = flag("allow-print-in-tests")? {
             self.allow_print_in_tests = b;
+        }
+        for (key, field) in [
+            ("cognitive-complexity-threshold", &mut self.cognitive_complexity_threshold),
+            ("too-many-lines-threshold", &mut self.too_many_lines_threshold),
+            ("max-struct-bools", &mut self.max_struct_bools),
+            ("max-fn-params-bools", &mut self.max_fn_params_bools),
+            ("struct-field-name-threshold", &mut self.struct_field_name_threshold),
+        ] {
+            if let Some(n) = int(key)? {
+                *field = n;
+            }
+        }
+        for (key, field) in [
+            ("avoid-breaking-exported-api", &mut self.avoid_breaking_exported_api),
+            ("accept-comment-above-attributes", &mut self.accept_comment_above_attributes),
+            ("accept-comment-above-statement", &mut self.accept_comment_above_statement),
+            ("lint-commented-code", &mut self.lint_commented_code),
+        ] {
+            if let Some(b) = flag(key)? {
+                *field = b;
+            }
+        }
+        if let Some(list) = doc.get("disallowed-methods") {
+            self.disallowed_methods = DisallowedPath::list("disallowed-methods", list)?;
         }
         if let Some(b) = flag("unreadable-literal-lint-fractions")? {
             self.lint_fractions = b;

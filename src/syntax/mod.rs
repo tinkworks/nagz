@@ -5,6 +5,9 @@
 //! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
 
 pub(crate) mod arguments;
+pub(crate) mod blocks;
+pub(crate) mod cognitive;
+pub(crate) mod declarations;
 mod empty_lines;
 mod expressions;
 mod formatting;
@@ -12,9 +15,11 @@ mod idioms;
 mod items;
 mod literals;
 mod macro_calls;
+pub(crate) mod options;
 mod patterns;
 pub(crate) mod single_imports;
 mod underscores;
+pub(crate) mod uses;
 
 use crate::tokens::Scope;
 use crate::{Config, Lint, source};
@@ -67,6 +72,11 @@ pub(crate) fn lint(
 fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     idioms::check(node, config, outside, sink);
+    options::check(node, config, outside, sink);
+    cognitive::check(node, config, outside, sink);
+    uses::check(node, config, outside, sink);
+    declarations::check(node, config, outside, sink);
+    blocks::check(node, config, outside, sink);
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
         K::LITERAL => literals::check(node, config, outside, sink),
