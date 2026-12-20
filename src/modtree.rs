@@ -160,7 +160,7 @@ pub fn summarize(text: &str) -> Summary {
         collect(source.items(), &mut Vec::new(), &Inherited::default(), [false; 2], &mut summary.mods);
     }
     if macros {
-        summary.macros = arguments::std_names(source.syntax());
+        summary.macros = arguments::std_names(text, source.syntax());
     }
     summary
 }
