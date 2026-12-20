@@ -13,7 +13,7 @@ use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericPa
 use ra_ap_syntax::{
     AstNode, Direction, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent,
 };
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -605,18 +605,21 @@ impl Arguments {
         let edition = if self.gen_name { Edition::Edition2021 } else { Edition::Edition2024 };
         let parse = |text: String| {
             let parse = SourceFile::parse(&text, edition);
-            let out = (parse.syntax_node(), parse.errors().iter().map(|e| e.range().start()).collect::<Vec<_>>());
+            let mut errors: Vec<TextSize> = parse.errors().iter().map(|e| e.range().start()).collect();
+            errors.sort_unstable();
+            let out = (parse.syntax_node(), errors);
             depth::done_with(parse);
             out
         };
         if !self.statements && !takes_a_pattern(&self.name) {
             let (root, errors) = parse(format!("{AS_CALL}{}\n); }}", self.text));
             if errors.is_empty() {
-                return Tree { root, shift: AS_CALL.len(), parsed: Parsed::Call, errors };
+                return Tree { root, shift: AS_CALL.len(), parsed: Parsed::Call, errors, known: OnceCell::new() };
             }
         }
         let (root, errors) = parse(format!("{AS_BODY}{}\n}}", self.text));
-        Tree { root, shift: AS_BODY.len(), parsed: if errors.is_empty() { Parsed::Body } else { Parsed::WithErrors }, errors }
+        let parsed = if errors.is_empty() { Parsed::Body } else { Parsed::WithErrors };
+        Tree { root, shift: AS_BODY.len(), parsed, errors, known: OnceCell::new() }
     }
 
     /// The scope at `at` in the text, where the tree has the nodes `scopes` with scopes of their own around it: the
@@ -637,7 +640,7 @@ impl Arguments {
         // Where the tokens leave it open and the tree doesn't, the tree is right that it isn't above.
         missed.retain(|(start, _)| {
             let i = self.attrs.partition_point(|a| a.start < *start);
-            at < self.attrs[i].doubt || !tree.knows(*start)
+            at < self.attrs[i].doubt || !tree.knows(&self.attrs, i)
         });
         if !missed.is_empty() {
             attrs.append(&mut missed);
@@ -735,15 +738,21 @@ struct Tree {
     /// How long the text before them is.
     shift: usize,
     parsed: Parsed,
-    /// Where the parser's errors are.
+    /// Where the parser's errors are, in order.
     errors: Vec<TextSize>,
+    /// What [`Tree::knows`] says of each attribute, once it is asked.
+    known: OnceCell<Vec<bool>>,
 }
 
 impl Tree {
-    /// Whether the tree says what the attribute at `start` in the arguments is on: the `{ .. }` it is in, with statements,
+    /// Whether the tree says what the attribute `i` of the arguments' `attrs` is on: the `{ .. }` it is in, with statements,
     /// arms or items, has no error. Other errors may be the macro's own syntax around it, as in `cfg_if!`'s `if #[cfg(a)]`.
-    fn knows(&self, start: usize) -> bool {
-        let at = TextSize::try_from(start + self.shift).ok().and_then(|at| self.root.token_at_offset(at).right_biased());
+    fn knows(&self, attrs: &[Attribute], i: usize) -> bool {
+        self.known.get_or_init(|| self.known(attrs))[i]
+    }
+
+    /// That for each of `attrs`, in one walk.
+    fn known(&self, attrs: &[Attribute]) -> Vec<bool> {
         let braced = |n: &SyntaxNode| {
             matches!(
                 n.kind(),
@@ -754,10 +763,31 @@ impl Tree {
                     | SyntaxKind::STMT_LIST
             )
         };
-        let Some(list) = at.and_then(|t| t.parent_ancestors().find(braced)) else { return false };
-        // A call's arguments aren't in braces, but the function's that is put around them.
-        let own = usize::from(list.text_range().start()) >= self.shift;
-        (own || self.parsed != Parsed::Call) && !self.errors.iter().any(|&e| list.text_range().contains(e))
+        let sound = |list: &SyntaxNode| {
+            let range = list.text_range();
+            // A call's arguments aren't in braces, but the function's that is put around them.
+            let own = usize::from(range.start()) >= self.shift;
+            let error = self.errors.get(self.errors.partition_point(|e| *e < range.start()));
+            (own || self.parsed != Parsed::Call) && error.is_none_or(|e| *e >= range.end())
+        };
+        // For each list around the token, the innermost last.
+        let (mut lists, mut out) = (Vec::new(), Vec::new());
+        for event in self.root.preorder_with_tokens() {
+            #[cfg(test)]
+            tests::STEPS.set(tests::STEPS.get() + 1);
+            match event {
+                WalkEvent::Enter(NodeOrToken::Node(n)) if braced(&n) => lists.push(sound(&n)),
+                WalkEvent::Leave(NodeOrToken::Node(n)) if braced(&n) => _ = lists.pop(),
+                WalkEvent::Enter(NodeOrToken::Token(t)) => {
+                    while attrs.get(out.len()).is_some_and(|a| a.start + self.shift < usize::from(t.text_range().end())) {
+                        out.push(lists.last() == Some(&true));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.resize(attrs.len(), false);
+        out
     }
 }
 
@@ -969,6 +999,12 @@ pub(crate) fn expr_start(node: &SyntaxNode) -> TextSize {
 #[cfg(test)]
 mod tests {
     use crate::{Config, Level, Lint, lint_source};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The steps of [`super::Tree::known`]'s walks on this thread.
+        pub(super) static STEPS: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// Line and column (from 1) of what `lint` finds in a function of the statements `body`, which starts on line 2.
     fn found(lint: Lint, body: &str) -> Vec<(u32, u32)> {
@@ -976,6 +1012,22 @@ mod tests {
         config.set(lint, Level::Warn);
         let found = lint_source(&format!("fn f() {{\n{body}\n}}\n"), &config);
         found.iter().filter(|f| f.lint == lint).map(|f| (f.line, f.column)).collect()
+    }
+
+    #[test]
+    fn attributes_in_one_call_take_steps_by_their_number() {
+        for (start, each, end) in [
+            ("t! { k;", "#[allow(clippy::unwrap_used)] 0 => { 1 } -1 => { c.unwrap() }\n", "}"),
+            ("t! { fn f() {", "#[allow(clippy::unwrap_used)] if k { } *b = c.unwrap();\n", "} }"),
+        ] {
+            let steps = |n: usize| {
+                let before = STEPS.get();
+                let _ = found(Lint::UnwrapUsed, &format!("{start}{}{end}", each.repeat(n)));
+                STEPS.get() - before
+            };
+            let (some, more) = (steps(20), steps(200));
+            assert!(0 < some && more <= some * 11, "{each}: {some} for 20, {more} for 200");
+        }
     }
 
     // The places are clippy 0.1.100's (2026-12-19).
