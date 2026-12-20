@@ -1,13 +1,14 @@
-//! `nagz <root> [--cache FILE] [--threads N] [--base REV]`
+//! `nagz <root> [--cache FILE] [--threads N] [--base REV] [--force-warn LINT]..`
 //!
 //! Lints every Rust file under `root` at the levels of its root `Cargo.toml` and prints what it
 //! finds in clippy's shape, then one line of timings on stderr. With `--base REV`, `root` is in a git
 //! checkout: it lints only what the working tree's change since the merge base of `REV` and `HEAD`
-//! reaches, on both sides, and prints only the findings the change adds.
+//! reaches, on both sides, and prints only the findings the change adds. `--force-warn`
+//! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer.
 
-use nagz::{Cache, Config, git, lint_change, lint_tree};
+use nagz::{Cache, Config, Lint, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -15,11 +16,20 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let root = PathBuf::from(args.next().unwrap_or_else(|| ".".into()));
     let (mut cache_file, mut threads) = (None, std::thread::available_parallelism().map_or(1, usize::from));
+    let mut config = Config::default();
     let mut base = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--cache" => cache_file = args.next().map(PathBuf::from),
             "--threads" => threads = args.next().and_then(|n| n.parse().ok()).unwrap_or(threads),
+            "--force-warn" => {
+                let name = args.next().unwrap_or_default();
+                let Some(lint) = Lint::from_name(&name) else {
+                    eprintln!("--force-warn {name}: not a lint nagz ports");
+                    std::process::exit(2);
+                };
+                config.force_warn.push(lint);
+            }
             "--base" => {
                 let Some(rev) = args.next() else {
                     eprintln!("--base needs a revision");
@@ -33,7 +43,6 @@ fn main() {
             }
         }
     }
-    let config = Config::default();
     let started = Instant::now();
     let mut cache = cache_file.as_ref().and_then(|p| std::fs::read(p).ok()).map_or_default(|b| Cache::from_bytes(&b));
     let loaded = started.elapsed();

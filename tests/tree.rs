@@ -245,6 +245,18 @@ fn clippy_toml_thresholds_apply_to_the_package_below_it() {
 }
 
 #[test]
+fn force_warn_reports_what_a_manifest_or_an_attribute_allows_in_every_package() {
+    let d = workspace();
+    d.write("a/src/lib.rs", "#![allow(clippy::unwrap_used)]\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
+    d.write("b/src/lib.rs", UNWRAP);
+    let mut config = Config::default();
+    config.force_warn.push(Lint::UnwrapUsed);
+    let report = lint_tree(d.path(), &config, &mut Cache::default(), 2);
+    let files: Vec<&str> = report.findings.iter().filter(|(_, f)| f.lint == Lint::UnwrapUsed).map(|(p, _)| p.as_str()).collect();
+    assert_eq!(files, ["a/src/lib.rs", "a/src/t.rs", "a/tests/it.rs", "b/src/lib.rs"]);
+}
+
+#[test]
 fn a_root_package_has_its_own_lints_and_the_workspace_s_only_when_it_asks() {
     let own = Dir::new();
     own.write(

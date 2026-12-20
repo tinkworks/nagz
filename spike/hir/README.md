@@ -60,6 +60,54 @@ format, phases on stderr).
 - A file two crates include (`#[path]`) is analyzed in one crate's context (Semantics picks the first). It made no
   difference here; a real tier 3 walks each crate's bodies instead.
 
+## Doc links (#12, experiment 1)
+
+`--doc-links [--private-items]` checks `rustdoc::broken_intra_doc_links` and `rustdoc::private_intra_doc_links`, the
+rustdoc lints that failed 37 of simee's PR jobs in a month (#12), on the same `ra_ap_hir` database: rustdoc 1.99.1's
+`collect_intra_doc_links.rs` rules for which links are intra-doc links (`preprocess_link`, disambiguators, generics,
+the shortcut-link leniency), resolution with `hir::resolve_doc_path_on` in every namespace (two kinds of item is
+rustdoc's ambiguity error, except a trait and its derive), and rustdoc's choice of items: without `--private-items`
+only items reachable from outside the crate (re-exports included), binaries always with private items (cargo
+documents them so), no crate whose root `#![cfg]` is false, and no code behind a feature only a dev-dependency turns
+on (`cargo tree -e normal,build` against `cargo metadata`: rust-analyzer unifies dev-dependencies' features, a doc
+build doesn't). Docs on a `pub use` are read too, and a link in an outline module's docs from both files is reported
+at its `mod` line, as rustdoc does.
+
+`scripts/seed_doclinks.py` seeds a copy of simee at the pin: every 4th intra-doc link written in backticks gets a suffix
+that names nothing (2,148), and every 4th top-level public item in a file with a private function gets a doc line
+linking that function (2,163). rustdoc ran with `cargo doc --workspace --no-deps [--document-private-items]
+--message-format=json` (what CI and `scripts/check.sh` run), and `scripts/doclinks_compare.py` compares (file, line,
+lint):
+
+| pass | lint | both | spike only (false positives) | rustdoc only (false negatives) |
+|---|---|--:|--:|--:|
+| `cargo doc` (CI's) | `broken_intra_doc_links` | 1,239 | 0 | 0 |
+| | `private_intra_doc_links` | 1,582 | 0 | 0 |
+| `--document-private-items` | `broken_intra_doc_links` | 1,658 | 0 | 0 |
+| | `private_intra_doc_links` | 1,582 | 0 | 0 |
+
+The pin itself: none from rustdoc and none from the spike, in both passes. The first run disagreed on 101 in the `cargo doc` pass, all fixed since:
+cargo documents binaries with private items; Windows-only crates (`#![cfg(windows)]`) aren't documented on a Mac;
+`testing` modules behind a feature that only dev-dependencies enable; a link to std counted as private; `[`line`]` is
+both simee's function and std's `line!` (ambiguous, so broken); `pointer::…` taken for the primitive; a `pub use`'s
+docs; and the outline module's report line.
+
+Owner's Mac (M3 Max, 16 cores, 128 GB), 2026-12-20, rust 1.99.1, one run each on a host that wasn't quiet (CI runners
+on it), so not a benchmark:
+
+| | spike `--doc-links` | rustdoc |
+|---|--:|--:|
+| seeded copy, `cargo doc` pass | 11.9 s | 35 s (dependencies already checked) |
+| seeded copy, private items | 12.4 s | 51 s |
+| peak RSS | 2.8 GB | |
+
+The spike's time is the whole run: loading the workspace, every file, both lints. A warm process re-checks only what
+an edit touched, as for the other two lints.
+
+Not modeled yet, and silent on this corpus: `#[doc(hidden)]`, a disambiguator that names the wrong kind of item, links
+in docs a macro writes, `#[doc = include_str!(..)]` mapping, and a re-export inlining its target's docs. Each would
+need a seeded case first.
+
 ## Recommendation
 
 Continue on `ra_ap_hir`, as a warm process, not a per-run CLI: in nagz behind a feature (`--types`) for the lints that

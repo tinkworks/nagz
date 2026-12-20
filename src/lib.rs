@@ -7,6 +7,7 @@
 
 mod cache;
 mod change;
+mod complexity;
 mod config;
 mod files;
 pub mod git;
@@ -14,6 +15,7 @@ mod lints;
 mod modtree;
 mod needless;
 mod source;
+mod tokens;
 mod tree;
 
 pub use cache::Cache;

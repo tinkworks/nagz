@@ -1,6 +1,11 @@
 {
+  "clippy::byte_char_slices": {
+    "both": 24,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
   "clippy::dbg_macro": {
-    "both": 1,
+    "both": 5,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -30,7 +35,7 @@
     "clippy_only": 0
   },
   "clippy::todo": {
-    "both": 1,
+    "both": 2,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -40,17 +45,17 @@
     "clippy_only": 0
   },
   "clippy::type_complexity": {
-    "both": 2,
+    "both": 14,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::unwrap_used": {
-    "both": 7,
+    "both": 39,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "unsafe_code": {
-    "both": 4,
+    "both": 5,
     "nagz_only": 0,
     "clippy_only": 0
   }

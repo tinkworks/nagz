@@ -25,6 +25,10 @@ pub fn unwraps(o: Option<u8>, r: Result<u8, ()>) -> u8 {
     a + b + o.unwrap_or(0) + o.unwrap_or_default()
 }
 
+pub fn bytes() -> &'static [u8] {
+    &[b'h', b'i'] //~ clippy::byte_char_slices
+}
+
 #[allow(clippy::unwrap_used)]
 pub fn unwrap_allowed(o: Option<u8>) -> u8 {
     o.unwrap()
@@ -91,6 +95,11 @@ pub struct Field {
 
 pub unsafe fn dangerous() {} //~ unsafe_code
 
+/// The finding is at the function, below this.
+/// # Safety
+/// None needed.
+pub unsafe fn dangerous_and_documented() {} //~ unsafe_code
+
 pub fn blocks() {
     unsafe {} //~ unsafe_code
 }
@@ -126,7 +135,7 @@ pub fn enumerated(v: &[u32]) -> u32 {
     s
 }
 
-// A call in std's expression macros' arguments is linted: clippy sees them expanded. Another macro's tokens aren't.
+// A call in std's expression macros' arguments is linted: clippy sees them expanded.
 pub fn unwraps_in_macros(o: Option<u8>, w: &mut String) -> Vec<u8> {
     use std::fmt::Write as _;
     assert_eq!(o.unwrap(), 1); //~ clippy::unwrap_used

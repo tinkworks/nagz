@@ -40,7 +40,7 @@ template, so a bump is made there and copied out, never here.
 
 ## Map
 
-- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `tree.rs` (a tree of files, on every core, in two
+- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `config.rs`
   (levels from `Cargo.toml`), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
@@ -49,7 +49,8 @@ template, so a bump is made there and copied out, never here.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
 - `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
   and the recommendation in its README.
-- `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README).
+- `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README). `census.json` there says what each of
+  clippy's lints needs and how often it fires on simee; `scripts/census.py` reads the first part from clippy's source.
 - `.github/workflows/release.yml`: releases main's newest green commit when dispatched; `green.yml` keeps the
   `green` branch on it.
 - The design, tiers and measurements: [tinkworks/mek `docs/nagz.md`](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).

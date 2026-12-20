@@ -1,0 +1,240 @@
+// `unwrap` and `unwrap_err`, where clippy points and inside macro calls. A line ending in a tilde mark (two slashes, a tilde, the lint's
+// name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
+// line may have a finding from clippy.
+#![allow(dead_code, unused)]
+#![allow(clippy::useless_vec, clippy::unnecessary_literal_unwrap, clippy::match_single_binding)]
+
+macro_rules! same {
+    ($e:expr) => {
+        $e
+    };
+}
+
+macro_rules! written_here {
+    ($x:ident) => {
+        $x.unwrap()
+    };
+}
+
+fn methods(x: Option<u8>, r: Result<u8, u8>) {
+    r.unwrap_err(); //~ clippy::unwrap_used
+    Option::unwrap(x); //~ clippy::unwrap_used
+    Result::<u8, u8>::unwrap_err(r); //~ clippy::unwrap_used
+    let by_name = Option::<u8>::unwrap;
+    x.unwrap_or(0);
+    r.unwrap_or_default();
+    written_here!(x);
+}
+
+fn a_chain_is_reported_on_its_first_line(x: Option<u8>) {
+    let a = x //~ clippy::unwrap_used
+        .map(|v| v + 1)
+        .unwrap();
+    if !( //~ clippy::unwrap_used
+        x.map(|v| v > 1).unwrap()
+    ) {
+        methods(x, Ok(1));
+    }
+}
+
+fn in_macros(x: Option<u8>, v: Vec<Option<u8>>, r: Result<u8, u8>) {
+    assert_eq!(x.unwrap(), 1); //~ clippy::unwrap_used
+    assert_eq!(
+        1,
+        "12" //~ clippy::unwrap_used
+            .chars()
+            .rev()
+            .collect::<String>()
+            .parse::<u8>()
+            .unwrap()
+    );
+    println!("{}", if true { v[0].unwrap() } else { 1 }); //~ clippy::unwrap_used
+    let w = vec![1, r.unwrap_err()]; //~ clippy::unwrap_used
+    same!(same!(x.unwrap())); //~ clippy::unwrap_used
+    let text = stringify!(x.unwrap());
+}
+
+#[allow(clippy::unwrap_used)]
+fn allowed(x: Option<u8>) {
+    assert_eq!(x.unwrap(), 1);
+}
+
+macro_rules! tokens {
+    ($($t:tt)*) => {
+        $($t)*
+    };
+}
+
+macro_rules! pairs {
+    ($($k:ident: $v:expr),*) => {
+        ($($v),*)
+    };
+}
+
+// The shape of the cfg_if crate's macro, of proptest's and of lazy_static's.
+macro_rules! cfg_if {
+    (if #[$a:meta] { $($t:tt)* } else { $($f:tt)* }) => {
+        #[$a]
+        tokens! { $($t)* }
+        #[cfg(not(all()))]
+        tokens! { $($f)* }
+    };
+}
+
+macro_rules! property {
+    ($(#[$a:meta])* fn $f:ident($($p:ident in $e:expr),*) $body:block) => {
+        $(#[$a])*
+        fn $f() {
+            $(let $p = $e;)*
+            $body
+        }
+    };
+}
+
+macro_rules! lazy {
+    ($(#[$a:meta])* static ref $n:ident: $t:ty = $e:expr;) => {
+        $(#[$a])*
+        fn $n() -> $t {
+            $e
+        }
+    };
+}
+
+fn by_path(x: Option<u8>, r: Result<u8, u8>) {
+    <Option<u8>>::unwrap(x); //~ clippy::unwrap_used
+    (Option::unwrap)(x); //~ clippy::unwrap_used
+    assert_eq!(Option::unwrap(x), 1); //~ clippy::unwrap_used
+    println!("{}", Result::unwrap_err(r)); //~ clippy::unwrap_used
+    let v = vec![<Option<u8>>::unwrap(x)]; //~ clippy::unwrap_used
+}
+
+tokens! {
+    #[allow(clippy::unwrap_used)]
+    mod attributes {
+        pub fn allowed(x: Option<u8>) -> u8 {
+            x.unwrap()
+        }
+    }
+
+    /// Documented.
+    #[allow(clippy::unwrap_used)]
+    fn allowed_in_arguments(x: Option<u8>) {
+        assert_eq!(x.unwrap(), 1);
+    }
+
+    fn not_allowed_after_one_that_is(x: Option<u8>) {
+        #[allow(clippy::unwrap_used)]
+        let a = x.unwrap();
+        assert_eq!(x.unwrap(), a); //~ clippy::unwrap_used
+    }
+}
+
+cfg_if! {
+    if #[cfg(all())] {
+        #[allow(clippy::unwrap_used)]
+        fn allowed_in_a_branch(x: Option<u8>) -> u8 {
+            x.unwrap()
+        }
+
+        fn in_a_branch(x: Option<u8>) -> u8 {
+            x.unwrap() //~ clippy::unwrap_used
+        }
+    } else {
+        fn in_a_branch() {}
+    }
+}
+
+thread_local! {
+    #[allow(clippy::unwrap_used)]
+    static ALLOWED: String = std::env::var("A").unwrap();
+    static LOCAL: String = std::env::var("B").unwrap(); //~ clippy::unwrap_used
+}
+
+property! {
+    #[allow(clippy::unwrap_used)]
+    fn allowed_property(a in Some(1u8).unwrap(), b in Some(a)) {
+        b.unwrap();
+    }
+}
+
+property! {
+    fn property(a in Some(1u8).unwrap(), b in Some(a)) { //~ clippy::unwrap_used
+        b.unwrap(); //~ clippy::unwrap_used
+    }
+}
+
+lazy! {
+    #[allow(clippy::unwrap_used)]
+    static ref allowed_lazy: u8 = Some(1u8).unwrap();
+}
+
+lazy! {
+    static ref a_lazy: u8 = Some(1u8).unwrap(); //~ clippy::unwrap_used
+}
+
+fn a_macro_in_a_macro() {
+    tokens! {
+        macro_rules! unused {
+            ($x:expr) => {
+                $x.unwrap()
+            };
+        }
+    }
+}
+
+fn no_call_s_arguments(x: Option<u8>) {
+    let p = pairs!(a: x.unwrap(), b: 1); //~ clippy::unwrap_used
+    assert!(matches!(
+        x.unwrap(), //~ clippy::unwrap_used
+        1 | 2 if x.unwrap() > 1 //~ clippy::unwrap_used
+    ));
+    println!("{}", x.unwrap() // a comment at the end //~ clippy::unwrap_used
+    );
+}
+
+fn a_receiver_that_is_a_block(x: Option<u8>) {
+    same!(match 1 { //~ clippy::unwrap_used
+        _ => x,
+    }
+    .unwrap());
+    same!(if true { //~ clippy::unwrap_used
+        x
+    } else {
+        None
+    }
+    .unwrap());
+    let v = vec![
+        match 1 { //~ clippy::unwrap_used
+            _ => x,
+        }
+        .unwrap();
+        2
+    ];
+}
+
+const ONE: Option<usize> = Some(1);
+
+// clippy accepts an `unwrap` that fails the build and not the program.
+const CONSTANT: usize = ONE.unwrap();
+static STATIC: usize = ONE.unwrap();
+const _: () = assert!(ONE.unwrap() == 1);
+tokens! {
+    const IN_A_MACRO: usize = ONE.unwrap();
+}
+
+enum Discriminant {
+    One = ONE.unwrap() as isize,
+}
+
+const fn constant_function(x: Option<u8>) -> u8 {
+    x.unwrap() //~ clippy::unwrap_used
+}
+
+fn constants() {
+    let a = const { ONE.unwrap() };
+    let b: [u8; ONE.unwrap()] = [0; ONE.unwrap()];
+    let c = [ONE.unwrap(); 2]; //~ clippy::unwrap_used
+    let d = vec![const { ONE.unwrap() }; 2];
+    let e = vec![0; ONE.unwrap()]; //~ clippy::unwrap_used
+    const CLOSURE: fn() -> usize = || ONE.unwrap(); //~ clippy::unwrap_used
+}
