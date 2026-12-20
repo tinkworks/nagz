@@ -174,7 +174,16 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   caught, those it missed and what it added that clippy didn't. Clippy runs only on the packages the commit changed,
   and its answers are kept by tree in `target/scoreboard/replay-cache.json`. The weekly run fails when a lint's recall
   falls below `scoreboard/simee-replay.json`. simee's main is squash-merged behind its own clippy check, so its fixes
-  are almost all on pull requests (#12).
+  are almost all on pull requests (#12). The report (`<target directory>/scoreboard/simee-replay.md`) lists, per lint,
+  how many real findings the replay saw, how many nagz found, and under "Missed" the lints missed most often, each with
+  up to three examples (file, line, the line's text, the fix commit): the list to choose the next lints to port from.
+  Commits it couldn't check (clippy or nagz failed, no base, no package) are named with their reason under "Skipped", and
+  "Nothing was missed" is said only when none was skipped; a replay that checked nothing exits non-zero.
+  The replay is a manual command and the weekly job, never a pull request's check: cold it builds simee's dependencies.
+  Its candidates are fixed by `scoreboard/simee.pin`'s commit date, so a rerun sees the same commits.
+
+The scripts write under cargo's target directory (`CARGO_TARGET_DIR`, a cargo config's `build.target-dir`, or `target/`),
+where they also look for `debug/nagz`. `python3 -I scripts/test_scoreboard.py` tests the script's own logic; CI runs it.
 
 Known limits of the numbers: clippy sees one `cfg` set, and nagz sees every file and evaluates no `cfg`.
 
