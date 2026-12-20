@@ -85,8 +85,16 @@ resolves to. 2026-12-20, `NAGZ_HIR_RUNS=6000 cargo test --release -- props`: 29,
 findings, no difference. On the published crates four of these tests fail, the random one among them. On simee eight edits in a
 row and back again (the table's) each gave what a new process gives.
 
-**A file two crates include** is linted in each (`a_file_two_crates_include_is_linted_in_both`: the same call is an
-`Option` in one crate and a `Result` in the other). The first version gave the first crate's answer only.
+**A file two crates have**, as a module or by `include!`, is linted in each (`a_file_two_crates_include_is_linted_in_both`:
+the same call is an `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer
+only. Two packages can share one too: rust-analyzer gives each package a source root and follows no path out of it, so
+the engine puts the workspace's packages into one (`a_file_of_another_package_is_linted_in_both`). A file outside every
+package of the workspace still isn't found, and what is in it is not linted.
+
+**A panic in rust-analyzer** costs the bodies it is in, not the run. Functions whose hidden types need each other, which
+rustc rejects, do it. Each such body is named on stderr and the exit code is 3. Whether rust-analyzer panics on that code
+depends on which function it meets first, so after an edit that kept the database it can lint what a new process can't. A
+stack overflow still ends the process.
 
 **What is left of the first pass**, by the innermost part of each sample on one thread: inference 36%, macro expansion
 21%, the trait solver 21%, impl tables, signatures and attributes 6%, lowering bodies 6%, salsa 4%, parsing 4%, name
@@ -104,9 +112,12 @@ shrinks with threads and not with a better lint, and another lint on the same ty
 - New and deleted files, `Cargo.toml`, features and build script output. `Engine::change` only takes new text for files
   it knows; the rest needs a load, and only reloading the whole workspace exists.
 - The solver cache fixed in rust-analyzer, or the patch carried: a crate on crates.io can't have `[patch]`.
-- Lint levels from `Cargo.toml` and the command line, and real parsing of attributes: now text matching for the two lints
-  and their groups, and `#[cfg_attr(all(), allow(..))]`, `#[allow(warnings)]` and clippy's `allow-unwrap-in-consts = false`
-  are not honored.
+- Lint levels from `Cargo.toml` and the command line. Attributes are parsed, for the two lints and their groups, but
+  `cfg_attr` only with `test` as its whole condition; `#[allow(warnings)]` and clippy's `allow-unwrap-in-consts = false` are
+  not honored.
+- An `impl` inside a function's body counts everywhere in rustc, and in rust-analyzer only inside that body: what uses it
+  elsewhere has no type, and no finding.
+- A count of the code that rust-analyzer has no type for. Now it gives no finding and says nothing.
 - `tear-pbt` is a git dependency without a version, which the root `deny.toml` refuses; CI doesn't check the spike.
 - Positions for lints that aren't about an expression (items, patterns, types), and constants inside signatures (array
   lengths, const arguments), which have no body of their own here. Code that only another target or feature compiles

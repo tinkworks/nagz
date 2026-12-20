@@ -11,9 +11,12 @@
 //! [`Engine::check`] walks every body of every workspace crate on N threads, a clone of the database on each. After an
 //! edit the same call is the re-check: salsa finds what the edit reaches. That is only right with the two patched crates
 //! of `patches/`: as published, rust-analyzer's trait solver hands one query's answers to another without salsa seeing it.
+//!
+//! A body that rust-analyzer panics on is named ([`Engine::failures`]) and doesn't end the run.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hir_def::attrs::AttrFlags;
@@ -26,7 +29,7 @@ use hir_ty::InferenceResult;
 use hir_ty::db::HirDatabase;
 use hir_ty::next_solver::{ClauseKind, Ty, TyKind};
 use ide_db::RootDatabase;
-use ide_db::base_db::{Crate, all_crates};
+use ide_db::base_db::{Crate, FileChange, LibraryRoots, LocalRoots, SourceDatabase, SourceRoot, SourceRootId, all_crates};
 use ra_ap_hir_def as hir_def;
 use ra_ap_hir_expand as hir_expand;
 use ra_ap_hir_ty as hir_ty;
@@ -35,6 +38,7 @@ use ra_ap_rustc_type_ir::inherent::IntoKind;
 use ra_ap_syntax::ast::{self, HasAttrs};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextRange};
 use ra_ap_vfs::FileId;
+use ra_ap_vfs::file_set::FileSet;
 
 #[cfg(test)]
 mod props;
@@ -382,25 +386,48 @@ struct Said {
 }
 
 impl Levels {
+    /// Reads the attributes of each node in `chain`, innermost first. Of those on one node the last counts, as in rustc.
     fn read(&mut self, chain: impl Iterator<Item = SyntaxNode>) {
         for owner in chain.filter_map(ast::AnyHasAttrs::cast) {
-            for at in owner.attrs() {
-                let t: String = at.syntax().text().to_string().split_whitespace().collect();
-                self.in_test |= t.contains("cfg(test)") || t == "#[test]" || t.ends_with("::test]");
-                let body = t.trim_start_matches("#!").trim_start_matches('#').trim_start_matches('[');
-                let (body, test_only) = match body.strip_prefix("cfg_attr(test,") {
-                    Some(rest) => (rest, true),
-                    None => (body, false),
-                };
-                let allow = body.starts_with("allow(") || body.starts_with("expect(");
-                if !allow && !["warn(", "deny(", "forbid("].iter().any(|l| body.starts_with(l)) {
-                    continue;
-                }
-                let names: Vec<&str> = t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').collect();
-                let named = Lint::ALL.into_iter().filter(|l| names.contains(&l.name()) || names.contains(&l.group()));
-                self.said.extend(named.map(|lint| Said { lint, allow, test_only }));
+            let before = self.said.len();
+            for meta in owner.attrs().filter_map(|at| at.meta()) {
+                self.read_meta(&meta, false);
+            }
+            self.said[before..].reverse();
+        }
+    }
+
+    fn read_meta(&mut self, meta: &ast::Meta, test_only: bool) {
+        let squeezed = |node: &SyntaxNode| node.text().to_string().split_whitespace().collect::<String>();
+        let (path, list) = match meta {
+            ast::Meta::CfgAttrMeta(cfg) if cfg.cfg_predicate().is_some_and(|p| squeezed(p.syntax()) == "test") => {
+                return cfg.metas().for_each(|meta| self.read_meta(&meta, true));
+            }
+            ast::Meta::CfgMeta(cfg) => {
+                self.in_test |= squeezed(cfg.syntax()).contains("cfg(test)");
+                return;
+            }
+            ast::Meta::PathMeta(meta) => (meta.path(), None),
+            ast::Meta::TokenTreeMeta(meta) => (meta.path(), meta.token_tree()),
+            _ => return,
+        };
+        let Some(path) = path.map(|p| squeezed(p.syntax())) else { return };
+        self.in_test |= path == "test" || path.ends_with("::test");
+        let allow = matches!(&*path, "allow" | "expect");
+        if !allow && !matches!(&*path, "warn" | "deny" | "forbid") {
+            return;
+        }
+        // The names between the commas. `reason = ".."` is one of the parts too, and equal to no name.
+        let mut parts = vec![String::new()];
+        for token in list.iter().flat_map(|l| l.syntax().children_with_tokens()).filter_map(|e| e.into_token()) {
+            match token.kind() {
+                SyntaxKind::COMMA => parts.push(String::new()),
+                SyntaxKind::WHITESPACE | SyntaxKind::COMMENT | SyntaxKind::L_PAREN | SyntaxKind::R_PAREN => {}
+                _ => parts.last_mut().expect("never empty").push_str(token.text()),
             }
         }
+        let named = Lint::ALL.into_iter().filter(|l| parts.iter().any(|p| p == l.name() || p == l.group()));
+        self.said.extend(named.map(|lint| Said { lint, allow, test_only }));
     }
 }
 
@@ -493,13 +520,17 @@ pub struct Engine {
     /// is dropped.
     names: HashMap<FileId, String>,
     threads: usize,
+    /// What the last check couldn't lint: see [`Engine::failures`].
+    failed: Vec<String>,
 }
 
 impl Engine {
     pub fn new(mut db: RootDatabase, names: impl IntoIterator<Item = (FileId, String)>, threads: usize) -> Engine {
         // As `load_workspace_at` does.
         db.enable_proc_attr_macros();
-        Engine { db, names: names.into_iter().collect(), threads: threads.max(1) }
+        let names: HashMap<_, _> = names.into_iter().collect();
+        one_source_root(&mut db, |file| names.contains_key(&file));
+        Engine { db, names, threads: threads.max(1), failed: Vec::new() }
     }
 
     /// New contents for files the workspace already has. A new or deleted file, or a changed `Cargo.toml`, needs a load.
@@ -516,21 +547,54 @@ impl Engine {
         all_crates(&self.db).iter().copied().filter(ours).collect()
     }
 
-    /// Every finding of the workspace. The first call computes everything; after [`Engine::change`], what it can reach.
-    pub fn check(&self) -> BTreeSet<Finding> {
-        let bodies: Vec<DefWithBodyId> = self.each(&self.crates(), |db, krate, out| out.extend(crate_bodies(db, krate)));
-        let placed = self.each(&bodies, lint_body);
+    /// Every finding of the workspace, but for what [`Engine::failures`] names. The first call computes everything; after
+    /// [`Engine::change`], what salsa finds the edit reaches.
+    pub fn check(&mut self) -> BTreeSet<Finding> {
+        let (bodies, no_map) = self.each(&self.crates(), |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
+        let (placed, no_lint) = self.each(&bodies, |db, (_, def), out| lint_body(db, def, out));
+        let mut failed = Vec::new();
+        for (krate, why) in no_map {
+            let root = krate.data(&self.db).root_file_id;
+            let root = self.names.get(&root).cloned().unwrap_or_default();
+            failed.push(format!("the crate at {root}: {why}"));
+        }
+        for ((_, def), why) in no_lint {
+            let place = self.on_a_thread(|db| written(db, def)).ok().flatten();
+            let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
+            failed.push(format!("the body at {}: {why}", place.unwrap_or_else(|| format!("{def:?}"))));
+        }
+        self.failed = failed;
         let name = |p: Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message));
         placed.into_iter().filter_map(name).collect()
     }
 
-    /// Runs `f` on every item, on `threads` threads that each have their own handle on the database.
-    fn each<T: Copy + Sync, R: Send>(&self, items: &[T], f: impl Fn(&RootDatabase, T, &mut Vec<R>) + Sync) -> Vec<R> {
+    /// What the last [`Engine::check`] couldn't lint, because rust-analyzer panicked on it. Its findings aren't known.
+    pub fn failures(&self) -> BTreeSet<&str> {
+        self.failed.iter().map(String::as_str).collect()
+    }
+
+    /// Runs `f` on a thread with the stack that inference can need. The error is a panic's.
+    fn on_a_thread<R: Send>(&self, f: impl FnOnce(&RootDatabase) -> R + Send) -> std::thread::Result<R> {
+        let db = self.db.clone();
+        std::thread::scope(|s| {
+            let thread = std::thread::Builder::new().stack_size(STACK);
+            let thread = thread.spawn_scoped(s, move || hir_ty::attach_db(&db, || f(&db))).expect("a thread");
+            thread.join()
+        })
+    }
+
+    /// Runs `f` on every item, on `threads` threads that each have their own handle on the database. The second list is
+    /// the items that `f` panicked on, and why.
+    fn each<T: Copy + Send + Sync, R: Send>(
+        &self,
+        items: &[T],
+        f: impl Fn(&RootDatabase, T, &mut Vec<R>) + Sync,
+    ) -> (Vec<R>, Vec<(T, String)>) {
         let next = AtomicUsize::new(0);
         // A run of neighbors at a time: they share their file's parse.
         const RUN: usize = 8;
         let work = |db: &RootDatabase| {
-            let mut out = Vec::new();
+            let (mut out, mut failed) = (Vec::new(), Vec::new());
             hir_ty::attach_db(db, || {
                 loop {
                     let start = next.fetch_add(RUN, Ordering::Relaxed);
@@ -538,11 +602,18 @@ impl Engine {
                     if run.is_empty() {
                         break;
                     }
-                    items[run].iter().for_each(|&item| f(db, item, &mut out));
+                    for &item in &items[run] {
+                        let before = out.len();
+                        if let Err(why) = catch_unwind(AssertUnwindSafe(|| f(db, item, &mut out))) {
+                            out.truncate(before);
+                            failed.push((item, said(&*why)));
+                        }
+                    }
                 }
             });
-            out
+            (out, failed)
         };
+        let (mut out, mut failed) = (Vec::new(), Vec::new());
         std::thread::scope(|s| {
             let spawn = |_| {
                 let db = self.db.clone();
@@ -550,10 +621,51 @@ impl Engine {
                 thread.spawn_scoped(s, || work(&{ db })).expect("a thread")
             };
             let threads: Vec<_> = (0..self.threads).map(spawn).collect();
-            let join = |t: std::thread::ScopedJoinHandle<'_, Vec<R>>| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-            threads.into_iter().flat_map(join).collect()
-        })
+            for thread in threads {
+                let (found, why) = thread.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                out.extend(found);
+                failed.extend(why);
+            }
+        });
+        (out, failed)
     }
+}
+
+/// The first line of a panic's message. A query that waited for one that panicked has none.
+fn said(why: &(dyn std::any::Any + Send)) -> String {
+    let text = why.downcast_ref::<String>().map(String::as_str).or_else(|| why.downcast_ref::<&str>().copied());
+    text.and_then(|t| t.lines().next()).unwrap_or("rust-analyzer panicked").to_owned()
+}
+
+/// The file and line a body's item is written at.
+fn written(db: &RootDatabase, def: DefWithBodyId) -> Option<(FileId, u32)> {
+    let (file, range) = match def {
+        DefWithBodyId::FunctionId(f) => (f.lookup(db).id.file_id, f.lookup(db).id.to_range(db)),
+        DefWithBodyId::ConstId(c) => (c.lookup(db).id.file_id, c.lookup(db).id.to_range(db)),
+        DefWithBodyId::StaticId(s) => (s.lookup(db).id.file_id, s.lookup(db).id.to_range(db)),
+        DefWithBodyId::VariantId(v) => (v.lookup(db).id.file_id, v.lookup(db).id.to_range(db)),
+    };
+    let at = hir_expand::InFile::new(file, range).original_node_file_range_rooted(db);
+    let file = at.file_id.file_id(db);
+    Some((file, ide_db::line_index(db, file).line_col(at.range.start()).line + 1))
+}
+
+/// Puts the packages whose files are `ours` into one source root. rust-analyzer makes one for each package and doesn't
+/// follow a path out of it, so a `#[path]` or an `include!` of another package's file would be no file.
+fn one_source_root(db: &mut RootDatabase, ours: impl Fn(FileId) -> bool) {
+    let roots = LocalRoots::get(db).roots(db).len() + LibraryRoots::get(db).roots(db).len();
+    let roots = (0..roots).map(|i| SourceRoot::clone(&db.source_root(SourceRootId(i.try_into().expect("a root's id"))).source_root(db)));
+    let (ours, mut roots): (Vec<_>, Vec<_>) = roots.partition(|r| !r.is_library && r.iter().any(&ours));
+    let mut files = FileSet::default();
+    for root in &ours {
+        for file in root.iter() {
+            files.insert(file, root.path_for_file(&file).expect("a file of the root").clone());
+        }
+    }
+    roots.push(SourceRoot::new_local(files));
+    let mut change = FileChange::default();
+    change.set_roots(roots);
+    change.apply(db);
 }
 
 fn lint_body(db: &RootDatabase, def: DefWithBodyId, out: &mut Vec<Placed>) {

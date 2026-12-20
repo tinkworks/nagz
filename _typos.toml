@@ -4,3 +4,7 @@ locale = "en-us"
 [default.extend-words]
 # tinkworks/mek, the CI service that runs nagz.
 mek = "mek"
+
+[files]
+# Other projects' code, as published (spike/hir/patched/README.md): not ours to spell.
+extend-exclude = ["spike/hir/patched/"]

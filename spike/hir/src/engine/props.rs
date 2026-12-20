@@ -24,7 +24,7 @@ use super::{Engine, Finding, candidates, crate_bodies};
 const CORE: &str = include_str!("core.rs.txt");
 
 /// Path, the crate it is the root of, and the text.
-const FILES: [(&str, &str, &str); 6] = [
+const FILES: [(&str, &str, &str); 7] = [
     (
         "/base/lib.rs",
         "crate:base cfg:test",
@@ -33,6 +33,7 @@ const FILES: [(&str, &str, &str); 6] = [
 @mod_allow@
 pub mod a;
 pub mod b;
+mod lost;
 #[path = \"../shared/common.rs\"]
 pub mod common;
 pub struct Local;
@@ -89,6 +90,35 @@ pub fn second() { make(); It.shown(); Other.loud(); It.loud().unwrap(); many(); 
 pub fn loops() { loop { It.next().unwrap(); Other.shown(); } }
 ",
     ),
+    // What a body can let others see: a hidden type, a constant's value, an impl. Each `seen_` function gets an answer from
+    // the solver's cache that computing the length of its array left there, so rust-analyzer doesn't know that it depends
+    // on the body that the slot is in. Only `reach.rs` can.
+    (
+        "/base/lost.rs",
+        "",
+        "struct NoSend;
+impl !Send for NoSend {}
+trait Leak { fn leak(&self) -> Option<u8> { None } }
+impl<T: Send> Leak for T {}
+fn opaque() -> impl Sized { @opaque@ }
+fn seen_hidden() { let _a: [u8; HIDDEN] = [1u8]; opaque().leak().unwrap(); }
+const HIDDEN: usize = { let _c = || { opaque().leak(); }; 1 };
+trait Len { type Out; fn of(&self) -> Self::Out; }
+impl Len for [u8; 1] { type Out = Option<u8>; fn of(&self) -> Option<u8> { None } }
+impl Len for [u8; 2] { type Out = Result<u8, u8>; fn of(&self) -> Result<u8, u8> { Ok(1) } }
+const fn length() -> usize { @length@ }
+const LENGTH: usize = length();
+fn sized() -> [u8; LENGTH] { [1; LENGTH] }
+fn seen_value() { let _a: [u8; VALUE] = [1u8]; sized().of(); }
+const VALUE: usize = { sized().of(); 1 };
+fn scope() {
+    struct In;
+    @impl@
+    fn seen_impl() { let _a: [u8; IMPL] = [1u8]; In.of(); }
+    const IMPL: usize = { In.of(); 1 };
+}
+",
+    ),
     (
         "/app/main.rs",
         "crate:app deps:base cfg:test",
@@ -113,7 +143,17 @@ pub fn shared() { Local.get(); Local.get().unwrap(); @common_body@ }
     ),
 ];
 
-const SLOTS: [(&str, &[&str]); 27] = [
+const SLOTS: [(&str, &[&str]); 30] = [
+    ("opaque", &["1u8", "NoSend", "Some(1u8).unwrap(); 1u8"]),
+    ("length", &["1", "2", "1 + 1"]),
+    (
+        "impl",
+        &[
+            "impl Len for In { type Out = Option<u8>; fn of(&self) -> Option<u8> { None } }",
+            "impl Len for In { type Out = Result<u8, u8>; fn of(&self) -> Result<u8, u8> { Ok(1) } }",
+            "",
+        ],
+    ),
     ("helper", &["1", "0", "2 - 2", "let x: Option<usize> = None; x.unwrap()"]),
     ("later", &["loop {}", "It.next(); 1", "let x = It.next(); x.unwrap(); loop {}"]),
     ("crate_allow", &["", "#![allow(clippy::unwrap_used)]", "#![cfg_attr(test, allow(unused_must_use))]"]),
@@ -201,11 +241,14 @@ fn load(workspace: &[(&str, &str, &str)], threads: usize) -> Engine {
     let parsed = ChangeFixture::parse_with_proc_macros(&fixture, CORE, Vec::new());
     let mut db = RootDatabase::default();
     parsed.change.apply(&mut db);
+    // The fixture reader trims what it reads.
+    let mut whole = ra_ap_hir::ChangeWithProcMacros::default();
+    for (file, (.., text)) in (0..).map(FileId::from_raw).zip(workspace) {
+        whole.change_file(file, Some((*text).to_owned()));
+    }
+    db.apply_change(whole);
     let names = workspace.iter().zip(&parsed.files).map(|((path, ..), id)| (id.file_id(), (*path).to_owned()));
-    let mut engine = Engine::new(db, names, threads);
-    // The fixture reader trims what it reads; an edit gives whole texts.
-    engine.change((0..).map(FileId::from_raw).zip(workspace.iter().map(|(.., text)| (*text).to_owned())));
-    engine
+    Engine::new(db, names, threads)
 }
 
 /// The type of every expression in every body and what each method call resolves to, as text. It tells more than the
@@ -218,11 +261,11 @@ fn types(engine: &Engine) -> Vec<String> {
         candidates(db, def).nested.iter().for_each(|&def| of(db, def, out));
     }
     // Sorted per crate root: two databases can have the crates, and the items of a module, in another order.
-    let bodies = engine.each(&engine.crates(), |db, krate, out| {
+    let (bodies, _) = engine.each(&engine.crates(), |db, krate, out| {
         let root = krate.data(db).root_file_id;
         out.extend(crate_bodies(db, krate).iter().map(|&def| (root, def)));
     });
-    let mut all = engine.each(&bodies, |db, (root, def), out| {
+    let (mut all, _) = engine.each(&bodies, |db, (root, def), out| {
         let mut types = Vec::new();
         of(db, def, &mut types);
         out.push((root, types.join(" | ")));
@@ -304,7 +347,7 @@ fn incremental_is_full(start: &Choices, edits: &[(usize, usize)], threads: usize
         let edited = files(&new).into_iter().zip(&texts).filter(|((_, new), old)| new != *old).map(|(f, _)| f);
         warm.change(edited.collect::<Vec<_>>());
         texts = new;
-        let fresh = engine(&texts, 1);
+        let mut fresh = engine(&texts, 1);
         let (incremental, full) = (warm.check(), fresh.check());
         if incremental != full {
             let missed: Vec<_> = lines(&full.difference(&incremental).cloned().collect());
@@ -419,7 +462,223 @@ trait Show { type Out; fn show() -> Self::Out; }
     }
 }
 
-/// A file that another reads as text.
+/// The ways a crate can have a file that its module tree doesn't name, in `/two.rs`.
+const ELSEWHERE: [&str; 10] = [
+    "include!(\"part.rs\");",
+    "include!(concat!(\"pa\", \"rt.rs\"));",
+    "macro_rules! load { ($f:literal) => { include!(concat!($f, \".rs\")); } } load!(\"part\");",
+    "macro_rules! load { ($f:ident) => { include!(concat!(stringify!($f), \".rs\")); } } load!(part);",
+    "macro_rules! load { ($f:literal) => { include!($f); } }
+// This comment stands between the macro and its call, so that no search of the text near the file's name finds the
+// word that says what the name is for. A person can write as much here as they like, and so can a formatter, and rustc
+// doesn't care.
+load!(\"part.rs\");",
+    "fn g() { #[path = \"part.rs\"] mod part; part::f(); }",
+    "fn g() { #[ path = \"part.rs\"] mod part; part::f(); }",
+    "fn g() { #[cfg_attr(all(), path = \"part.rs\")] mod part; part::f(); }",
+    "fn g() { fn h() { #[path = \"part.rs\"] mod part; } }",
+    "fn g() { include!(\"part.rs\"); }",
+];
+
+/// `/part.rs` is a module of `/one.rs`, and `/two.rs` has it in one of the ways above.
+fn shared(one: &str, two: &str, part: &str) -> Engine {
+    load(&[("/one.rs", "crate:one", one), ("/two.rs", "crate:two", two), ("/part.rs", "", part)], 1)
+}
+
+/// The file's call means another thing in each crate, so an edit to it must be checked in both. `super::` in a module of
+/// a body is that body's items, so the crate's own name is used.
+#[test]
+fn a_file_another_crate_reads_is_linted_there_again() {
+    let one = "mod part; pub struct Local; impl Local { pub fn get(&self) -> u8 { 1 } }";
+    let part = |body: &str| format!("pub fn f() {{ {body} }}\n");
+    let mut wrong = Vec::new();
+    for elsewhere in ELSEWHERE {
+        let two = format!("{elsewhere}\npub struct Local; impl Local {{ pub fn get(&self) -> Result<u8, u8> {{ Ok(1) }} }}");
+        let (old, new) = (part(""), part("crate::Local.get();"));
+        let mut warm = shared(one, &two, &old);
+        assert_eq!(warm.check().len(), 0, "{elsewhere}");
+        for (text, findings) in [(&new, 1), (&old, 0), (&new, 1)] {
+            warm.change([(FileId::from_raw(2), text.clone())]);
+            let (found, full) = (lines(&warm.check()), lines(&shared(one, &two, text).check()));
+            assert_eq!(full.len(), findings, "{elsewhere}: {full:?}");
+            if found != full {
+                wrong.push(format!("{elsewhere}: found {found:?}, a new engine {full:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Why asking every crate again isn't enough: the edit leaves the hidden type in one crate and changes it in the other,
+/// where `outer` got "it is `Send`" from the solver's cache while `K` was being computed (`LEAK`).
+#[test]
+fn a_file_another_crate_reads_can_hide_another_type_there() {
+    let one = format!("mod part; use part::opaque; type Made = u8;{LEAK}");
+    let part = |of: &str| format!("pub fn opaque() -> impl Sized {{ crate::{of}() }}\n");
+    for elsewhere in &ELSEWHERE[..5] {
+        let two = format!("{elsewhere}\ntype Made = NoSend;{LEAK}");
+        let mut warm = shared(&one, &two, &part("a"));
+        let before = warm.check();
+        warm.change([(FileId::from_raw(2), part("b"))]);
+        let full = shared(&one, &two, &part("b")).check();
+        assert_ne!(before, full, "{elsewhere}");
+        assert_eq!(lines(&warm.check()), lines(&full), "{elsewhere}");
+    }
+}
+
+/// `outer` has a finding only while what `opaque` returns is `Send`.
+const LEAK: &str = "
+pub struct NoSend;
+impl !Send for NoSend {}
+pub fn a() -> u8 { 1 }
+pub fn b() -> Made { loop {} }
+trait Leak { fn leak(&self) -> Option<u8> { None } }
+impl<T: Send> Leak for T {}
+fn outer() { let _a: [u8; K] = [1u8]; opaque().leak().unwrap(); }
+const K: usize = { let _c = || { opaque().leak(); }; 1 };
+";
+
+/// rust-analyzer finds a path only inside one source root, and gives each package its own.
+#[test]
+fn a_file_of_another_package_is_linted_in_both() {
+    let local = |of: &str| format!("pub struct Local; impl Local {{ pub fn get(&self) -> {of} {{ loop {{}} }} }}");
+    let one = format!("mod part; {}", local("u8"));
+    for elsewhere in
+        ["#[path = \"../one/part.rs\"] mod part;", "include!(\"../one/part.rs\");", "fn g() { #[path = \"../one/part.rs\"] mod part; }"]
+    {
+        let two = format!("{elsewhere} {}", local("Result<u8, u8>"));
+        let run = |part: &str| {
+            let root = |name| format!("crate:{name} new_source_root:local");
+            let files = [("/one/lib.rs", &*root("one"), &*one), ("/one/part.rs", "", part), ("/two/lib.rs", &*root("two"), &*two)];
+            load(&files, 1)
+        };
+        let new = "pub fn f() { crate::Local.get(); }\n";
+        let mut warm = run("pub fn f() { }\n");
+        assert_eq!(warm.check().len(), 0);
+        warm.change([(FileId::from_raw(1), new.to_owned())]);
+        let expected = ["/one/part.rs:1:14 unused_must_use unused `Result` that must be used"];
+        assert_eq!(lines(&warm.check()), expected, "{elsewhere}");
+        assert_eq!(lines(&run(new).check()), expected, "{elsewhere}");
+    }
+}
+
+/// Two crates have `part.rs`, one by `#[path] mod` and one by `include!`; `side.rs` is a module of the first only and
+/// gives what `Local::get` returns there. Edits in a row, each checked against a new engine: one to `side.rs` (the shared
+/// file's call gets a finding or loses it, in the first crate only), one to the shared file outside a body (an attribute
+/// on `f`, which then loses it or has it back), and the same in the other order. In one package, and in two, where
+/// rust-analyzer would not follow the path out of a package's source root.
+#[test]
+fn an_edit_of_another_file_and_one_outside_a_body_of_a_shared_file_give_what_a_new_process_gives() {
+    let part = |allow: &str| format!("{allow} pub fn f() {{ crate::Local.get(); }}\n");
+    let side = |out: &str| format!("pub type Out = {out};\n");
+    let local = |out: &str| format!("pub struct Local; impl Local {{ pub fn get(&self) -> {out} {{ loop {{}} }} }}");
+    let allow = "#[allow(unused_must_use)]";
+    let layouts: [(&str, [&str; 2]); 4] = [
+        ("one package, #[path] and include!", ["#[path = \"part.rs\"] mod part; mod side;", "include!(\"part.rs\");"]),
+        ("one package, include! and #[path]", ["include!(\"part.rs\"); mod side;", "#[path = \"part.rs\"] mod part;"]),
+        ("two packages, #[path] and include!", ["#[path = \"part.rs\"] mod part; mod side;", "include!(\"../one/part.rs\");"]),
+        ("two packages, include! and #[path]", ["include!(\"part.rs\"); mod side;", "#[path = \"../one/part.rs\"] mod part;"]),
+    ];
+    for (layout, [first, second]) in layouts {
+        let two_packages = layout.starts_with("two");
+        let (dir, other) = if two_packages { ("/one", "/two") } else { ("", "") };
+        let run = |side_text: &str, part_text: &str, threads| {
+            let (root_one, root_two) = if two_packages { (" new_source_root:local", " new_source_root:local") } else { ("", "") };
+            let one = format!("{first} {}", local("side::Out"));
+            let two = format!("{second} {}", local("u8"));
+            let files = [
+                (format!("{dir}/{}", if two_packages { "lib.rs" } else { "one.rs" }), format!("crate:one{root_one}"), one),
+                (format!("{dir}/part.rs"), String::new(), part_text.to_owned()),
+                (format!("{dir}/side.rs"), String::new(), side_text.to_owned()),
+                (format!("{other}/{}", if two_packages { "lib.rs" } else { "two.rs" }), format!("crate:two{root_two}"), two),
+            ];
+            let files: Vec<_> = files.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())).collect();
+            load(&files, threads)
+        };
+        let (mut side_text, mut part_text) = (side("u8"), part(""));
+        let mut warm = run(&side_text, &part_text, 1);
+        assert!(warm.check().is_empty(), "{layout}");
+        // The file that changes, its new text and how many findings follow: the first crate's `get` is `Out` there.
+        let steps: [(u32, String, usize); 7] = [
+            (2, side("Result<u8, u8>"), 1),
+            (1, part(allow), 0),
+            (2, side("u8"), 0),
+            (1, part(""), 0),
+            (2, side("Result<u8, u8>"), 1),
+            (1, part(allow), 0),
+            (1, part(""), 1),
+        ];
+        for (n, (file, text, findings)) in steps.into_iter().enumerate() {
+            if file == 2 { side_text = text.clone() } else { part_text = text.clone() }
+            warm.change([(FileId::from_raw(file), text)]);
+            let (found, full) = (lines(&warm.check()), lines(&run(&side_text, &part_text, 1).check()));
+            assert_eq!(full.len(), findings, "{layout}, edit {n}: {full:?}");
+            assert_eq!(found, full, "{layout}, edit {n}");
+        }
+    }
+}
+
+/// Functions that need each other's hidden types, which rustc rejects, make rust-analyzer panic. The rest is linted, the
+/// engine names what wasn't, and the edit that repairs it is checked as any other.
+#[test]
+fn a_panic_costs_the_bodies_it_is_in_and_is_named() {
+    let text = |g: &str, comment: &str| {
+        format!(
+            "trait Loud {{ fn loud(&self) {{}} }} impl<T: Send> Loud for T {{}}
+fn h() {{ f().loud(); }}
+fn f() -> impl Sized {{ g().loud(); g() }}
+fn g() -> impl Sized {{ {g} 1u8 }}
+fn other() {{ Some(1u8).unwrap(); }} {comment}
+"
+        )
+    };
+    let run = |text: &str, threads| load(&[("/main.rs", "crate:main", text)], threads);
+    for threads in [1, 3] {
+        let mut warm = run(&text("", ""), threads);
+        let before = warm.check();
+        assert_eq!((before.len(), warm.failures().len()), (1, 0));
+        for new in ["// new", "// newer"] {
+            warm.change([(FileId::from_raw(0), text("f().loud();", new))]);
+            assert_eq!(warm.check(), before, "the finding in `other`");
+            let failures: Vec<_> = warm.failures().into_iter().collect();
+            assert_eq!(failures.len(), 3, "{failures:?}");
+            for (line, what) in (2..).zip(&failures) {
+                assert!(what.starts_with(&format!("the body at /main.rs:{line}: ")), "{failures:?}");
+            }
+            warm.change([(FileId::from_raw(0), text("", new))]);
+            assert_eq!((warm.check(), warm.failures().len()), (before.clone(), 0));
+        }
+        warm.change([(FileId::from_raw(0), text("f().loud();", "// newer"))]);
+        assert_eq!(warm.check(), before, "after the same edit again");
+    }
+}
+
+/// clippy 1.100.1 on the same lines: a reason names no lint, and the last of an item's attributes counts.
+#[test]
+fn the_last_attribute_that_names_a_lint_counts() {
+    let text = "
+#[allow(dead_code, reason = \"unused\")] fn a() { Ok::<u8, u8>(1); } // reported
+#[allow(dead_code, reason = \"unused, for now\")] fn b() { Ok::<u8, u8>(1); } // reported
+#[allow(dead_code, reason = \"unused (see #12)\")] fn c() { Ok::<u8, u8>(1); } // reported
+#[allow(unused_must_use, reason = \"a, b\")] fn d() { Ok::<u8, u8>(1); }
+#[allow(unused_must_use)] #[warn(unused_must_use)] fn e() { Ok::<u8, u8>(1); } // reported
+#[warn(unused_must_use)] #[allow(unused_must_use)] fn f() { Ok::<u8, u8>(1); }
+#[allow(unused)] #[warn(unused_must_use)] fn g() { Ok::<u8, u8>(1); } // reported
+#[warn(unused_must_use)] #[allow(unused)] fn h() { Ok::<u8, u8>(1); }
+#[warn(unused_must_use)] fn i() { #![allow(unused_must_use)] Ok::<u8, u8>(1); }
+#[allow(unused_must_use)] fn j() { #![warn(unused_must_use)] Ok::<u8, u8>(1); } // reported
+#[allow(unused_must_use)] mod k { #![warn(unused_must_use)] fn k() { Ok::<u8, u8>(1); } } // reported
+#[allow( /* why */ clippy :: unwrap_used , )] fn l() { Some(1u8).unwrap(); }
+#[cfg_attr(test, allow(dead_code), allow(unused_must_use))] #[cfg(test)] fn m() { Ok::<u8, u8>(1); }
+#[allow(dead_code, reason = \"cfg(test)\")] #[cfg_attr(test, allow(unused_must_use))] fn n() { Ok::<u8, u8>(1); } // reported
+";
+    let found = load(&[("/main.rs", "crate:main cfg:test", text)], 1).check();
+    let found: Vec<u32> = found.iter().map(|(_, line, ..)| *line).collect();
+    let marked: Vec<u32> = (1..).zip(text.lines()).filter(|(_, l)| l.ends_with("// reported")).map(|(n, _)| n).collect();
+    assert_eq!(found, marked);
+}
+
+/// A file that another reads as text can change more than its own items.
 #[test]
 fn an_included_file_is_linted_again() {
     let main = "mod part; mod again { include!(\"part.rs\"); }";

@@ -5,7 +5,7 @@
 //! the workspace, lints it and prints the findings, with the time of each phase on stderr. Each `--edit` then changes
 //! a file in memory and checks again: to the text of another file, or N times by a statement in its first function
 //! (`--body`) or by a new function. After an edit `--with` a text the findings are printed again, after a line `== `
-//! and the file.
+//! and the file. What rust-analyzer panics on is named on stderr, and the exit code is then 3.
 //!
 //! `--doc-links [--private-items]` and `--index` are the other two experiments, in `doclinks.rs` and `index.rs`.
 
@@ -147,10 +147,14 @@ fn main() {
         });
         return;
     }
-    lint(&args, db, &vfs, &files);
+    if !lint(&args, db, &vfs, &files) {
+        eprintln!("nagz-hir: not everything was linted");
+        std::process::exit(3);
+    }
 }
 
-fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) {
+/// Returns whether everything could be linted, each time.
+fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) -> bool {
     let name = |&f: &FileId| {
         let path = vfs.file_path(f).to_string();
         (f, Path::new(&path).strip_prefix(&args.root).expect("under the root").display().to_string())
@@ -162,6 +166,7 @@ fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) {
     eprintln!("nagz-hir: first pass {secs:.2} s, {} threads, {crates} crates, {bodies} bodies", args.threads);
     eprintln!("nagz-hir: peak RSS {}", peak());
     print(&found);
+    let mut whole = all_linted(&engine);
     for edit in &args.edits {
         let path = std::fs::canonicalize(args.root.join(&edit.file)).expect("the file to edit");
         let vpath = VfsPath::from(ra_ap_paths::AbsPathBuf::assert_utf8(path.clone()));
@@ -186,8 +191,17 @@ fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) {
                 println!("== {}", edit.file.display());
                 print(&found);
             }
+            whole &= all_linted(&engine);
         }
     }
+    whole
+}
+
+/// Names what rust-analyzer panicked on.
+fn all_linted(engine: &Engine) -> bool {
+    let failures = engine.failures();
+    failures.iter().for_each(|what| eprintln!("nagz-hir: not linted: {what}"));
+    failures.is_empty()
 }
 
 fn peak() -> String {
