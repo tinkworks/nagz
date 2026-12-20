@@ -7,7 +7,7 @@ use super::super::Place;
 use super::super::idioms::around;
 use super::ty::{Cx, Ty};
 use ra_ap_syntax::ast::{self, AstNode};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextRange};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 /// A use of a name that may be a local.
 pub(super) struct Mention {
@@ -57,8 +57,8 @@ fn mentions_where(root: &SyntaxNode, wanted: &dyn Fn(TextRange) -> bool) -> Vec<
                     .map(|s| s.syntax().text().to_string());
                 match token.kind() {
                     SyntaxKind::IDENT => {
-                        let before = std::iter::successors(token.prev_token(), |t| t.prev_token()).find(|t| !t.kind().is_trivia());
-                        let after = std::iter::successors(token.next_token(), |t| t.next_token()).find(|t| !t.kind().is_trivia());
+                        let before = std::iter::successors(token.prev_token(), SyntaxToken::prev_token).find(|t| !t.kind().is_trivia());
+                        let after = std::iter::successors(token.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
                         let path_part = before.is_some_and(|b| matches!(b.kind(), SyntaxKind::DOT | SyntaxKind::COLON2))
                             || after.is_some_and(|a| a.kind() == SyntaxKind::COLON2);
                         if !path_part {
@@ -96,7 +96,9 @@ fn push(out: &mut Vec<Mention>, name: &str, node: SyntaxNode, macro_name: Option
 fn is_body(node: &SyntaxNode) -> bool {
     match node.kind() {
         SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR | SyntaxKind::CONST | SyntaxKind::STATIC | SyntaxKind::CONST_ARG => true,
-        SyntaxKind::BLOCK_EXPR => ast::BlockExpr::cast(node.clone()).is_some_and(|b| b.async_token().is_some() || b.const_token().is_some()),
+        SyntaxKind::BLOCK_EXPR => {
+            ast::BlockExpr::cast(node.clone()).is_some_and(|b| b.async_token().is_some() || b.const_token().is_some())
+        }
         _ => false,
     }
 }
@@ -108,7 +110,8 @@ pub(super) fn mentioned_before(names: &[String], node: &SyntaxNode, outside: Opt
     let body = around(node, outside).into_iter().find(is_body);
     let body_root = body.as_ref().and_then(|b| b.ancestors().last());
     let (mut at, mut place) = (node.clone(), outside);
-    let mut before: Box<dyn Fn(TextRange) -> bool> = Box::new(move |r| r.start() < arg.start() || (r.start() == arg.start() && r.end() < arg.end()));
+    let mut before: Box<dyn Fn(TextRange) -> bool> =
+        Box::new(move |r| r.start() < arg.start() || (r.start() == arg.start() && r.end() < arg.end()));
     loop {
         let root = at.ancestors().last().unwrap_or_else(|| at.clone());
         let in_body = body_root.as_ref() == Some(&root);
@@ -289,7 +292,7 @@ pub(super) fn mutates(cx: &Cx<'_>, mention: &Mention) -> bool {
                     return found.iter().any(takes_mut_self);
                 }
             }
-            !(READS.contains(&name.as_str()) && !cx.facts.mut_methods.contains(&name))
+            !READS.contains(&name.as_str()) || cx.facts.mut_methods.contains(&name)
         }
         SyntaxKind::REF_EXPR => ast::RefExpr::cast(parent).is_none_or(|r| r.mut_token().is_some()),
         SyntaxKind::BIN_EXPR => {
@@ -298,7 +301,9 @@ pub(super) fn mutates(cx: &Cx<'_>, mention: &Mention) -> bool {
             assigns && bin.lhs().is_some_and(|l| *l.syntax() == place)
         }
         SyntaxKind::PREFIX_EXPR => false,
-        SyntaxKind::MATCH_EXPR | SyntaxKind::LET_EXPR | SyntaxKind::LET_STMT => parent.text().to_string().contains("ref mut") || value_use(),
+        SyntaxKind::MATCH_EXPR | SyntaxKind::LET_EXPR | SyntaxKind::LET_STMT => {
+            parent.text().to_string().contains("ref mut") || value_use()
+        }
         _ => value_use(),
     }
 }

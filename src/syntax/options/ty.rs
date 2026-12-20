@@ -79,7 +79,12 @@ impl<'a> Cx<'a> {
     fn about(&self, at: &SyntaxNode) -> Cx<'a> {
         // The nodes of the file's own tree are looked up as they are; those of a macro's arguments from where they are.
         let same_tree = at.ancestors().last() == self.at.ancestors().last();
-        Cx { facts: Rc::clone(&self.facts), outside: if same_tree { self.outside } else { None }, at: at.clone(), fuel: Rc::clone(&self.fuel) }
+        Cx {
+            facts: Rc::clone(&self.facts),
+            outside: if same_tree { self.outside } else { None },
+            at: at.clone(),
+            fuel: Rc::clone(&self.fuel),
+        }
     }
 
     fn spend(&self) -> bool {
@@ -113,13 +118,14 @@ impl<'a> Cx<'a> {
                 _ => Ty::Unknown,
             },
             ast::Expr::Literal(l) => match l.kind() {
-                ast::LiteralKind::IntNumber(_) | ast::LiteralKind::FloatNumber(_) | ast::LiteralKind::Bool(_) | ast::LiteralKind::Char(_) => {
-                    Ty::Prim
-                }
+                ast::LiteralKind::IntNumber(_)
+                | ast::LiteralKind::FloatNumber(_)
+                | ast::LiteralKind::Bool(_)
+                | ast::LiteralKind::Char(_)
+                | ast::LiteralKind::Byte(_) => Ty::Prim,
                 ast::LiteralKind::String(_) | ast::LiteralKind::ByteString(_) | ast::LiteralKind::CString(_) => {
                     Ty::Ref(Box::new(Ty::Unknown), false)
                 }
-                ast::LiteralKind::Byte(_) => Ty::Prim,
             },
             ast::Expr::BinExpr(b) => self.binary(b),
             ast::Expr::CastExpr(c) => match c.ty() {
@@ -200,12 +206,12 @@ impl<'a> Cx<'a> {
         let Some(names) = names else { return Ty::Unknown };
         match names.as_slice() {
             [one] => match one.as_str() {
-                "Some" if self.is_prelude("Some") => Ty::Option(Box::new(
-                    c.arg_list().and_then(|l| l.args().next()).map_or(Ty::Unknown, |a| self.expr(&a)),
-                )),
-                "Ok" if self.is_prelude("Ok") => Ty::Result(Box::new(
-                    c.arg_list().and_then(|l| l.args().next()).map_or(Ty::Unknown, |a| self.expr(&a)),
-                )),
+                "Some" if self.is_prelude("Some") => {
+                    Ty::Option(Box::new(c.arg_list().and_then(|l| l.args().next()).map_or(Ty::Unknown, |a| self.expr(&a))))
+                }
+                "Ok" if self.is_prelude("Ok") => {
+                    Ty::Result(Box::new(c.arg_list().and_then(|l| l.args().next()).map_or(Ty::Unknown, |a| self.expr(&a))))
+                }
                 "Err" if self.is_prelude("Err") => Ty::Result(Box::new(Ty::Unknown)),
                 name if name.starts_with(|ch: char| ch.is_uppercase()) => {
                     if self.facts.adt(name).is_some_and(|d| d.kind() == SyntaxKind::STRUCT) {
@@ -228,7 +234,8 @@ impl<'a> Cx<'a> {
         }
         for scope in around(at, self.outside) {
             if matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
-                let found: Vec<ast::Fn> = scope.children().filter_map(ast::Fn::cast).filter(|f| f.name().is_some_and(|n| bare(n.text()) == name)).collect();
+                let found: Vec<ast::Fn> =
+                    scope.children().filter_map(ast::Fn::cast).filter(|f| f.name().is_some_and(|n| bare(n.text()) == name)).collect();
                 if !found.is_empty() {
                     return self.agree(&found);
                 }
@@ -268,17 +275,15 @@ impl<'a> Cx<'a> {
 
     fn associated_function(&self, path: &ast::Path, names: &[String], at: &SyntaxNode) -> Ty {
         let Some(last) = names.last() else { return Ty::Unknown };
-        if let Some(qualifier) = path.qualifier() {
-            if names.len() == 2 {
-                // `Self::f`, `Foo::f`.
-                if let Some(Ty::Adt(adt)) = self.type_of_path(&qualifier, at) {
-                    let found = self.methods_of(&adt, last);
-                    return if found.is_empty() { Ty::Unknown } else { self.agree(&found) };
-                }
-                // `u32::from_str_radix(..)`.
-                if is_prim_name(&names[0]) && !self.facts.declares(&names[0]) {
-                    return if last == "from_str_radix" { Ty::Result(Box::new(Ty::Prim)) } else { Ty::Unknown };
-                }
+        if let (Some(qualifier), 2) = (path.qualifier(), names.len()) {
+            // `Self::f`, `Foo::f`.
+            if let Some(Ty::Adt(adt)) = self.type_of_path(&qualifier, at) {
+                let found = self.methods_of(&adt, last);
+                return if found.is_empty() { Ty::Unknown } else { self.agree(&found) };
+            }
+            // `u32::from_str_radix(..)`.
+            if is_prim_name(&names[0]) && !self.facts.declares(&names[0]) {
+                return if last == "from_str_radix" { Ty::Result(Box::new(Ty::Prim)) } else { Ty::Unknown };
             }
         }
         let wanted = |p: &[String]| std_function(p).is_some();
@@ -493,14 +498,16 @@ impl<'a> Cx<'a> {
                 }
                 SyntaxKind::IF_EXPR | SyntaxKind::WHILE_EXPR => {
                     // A `let` in the condition binds in what follows it; the `else` of an `if` doesn't see it.
-                    let in_else = ast::IfExpr::cast(node.clone())
-                        .and_then(|i| i.else_branch())
-                        .is_some_and(|e| child.is_some_and(|c| match e {
+                    let in_else = ast::IfExpr::cast(node.clone()).and_then(|i| i.else_branch()).is_some_and(|e| {
+                        child.is_some_and(|c| match e {
                             ast::ElseBranch::Block(b) => b.syntax() == c,
                             ast::ElseBranch::IfExpr(i) => i.syntax() == c,
-                        }));
+                        })
+                    });
                     let condition = node.children().find(|c| ast::Expr::can_cast(c.kind()));
-                    if !in_else && condition.is_some_and(|c| c.descendants().filter(|d| d.kind() == SyntaxKind::LET_EXPR).any(|l| binds(&l, name))) {
+                    if !in_else
+                        && condition.is_some_and(|c| c.descendants().filter(|d| d.kind() == SyntaxKind::LET_EXPR).any(|l| binds(&l, name)))
+                    {
                         return Local::Is(Ty::Unknown);
                     }
                 }
@@ -512,7 +519,12 @@ impl<'a> Cx<'a> {
                         return Local::Is(Ty::Unknown);
                     }
                 }
-                SyntaxKind::MODULE | SyntaxKind::IMPL | SyntaxKind::TRAIT | SyntaxKind::CONST | SyntaxKind::STATIC | SyntaxKind::SOURCE_FILE => {
+                SyntaxKind::MODULE
+                | SyntaxKind::IMPL
+                | SyntaxKind::TRAIT
+                | SyntaxKind::CONST
+                | SyntaxKind::STATIC
+                | SyntaxKind::SOURCE_FILE => {
                     return Local::Not;
                 }
                 _ => {}
@@ -615,8 +627,12 @@ fn std_function(path: &[String]) -> Option<Ty> {
         ["std", "fs", "metadata" | "symlink_metadata"] => result(Ty::Metadata),
         ["std", "fs", "File", "open" | "create" | "create_new"] => result(Ty::File),
         ["std", "fs", "File", "options"] | ["std", "fs", "OpenOptions", "new"] => Some(Ty::OpenOptions),
-        ["std", "fs", "read_to_string" | "read" | "read_dir" | "read_link" | "canonicalize" | "copy" | "remove_file" | "remove_dir"
-        | "remove_dir_all" | "create_dir" | "create_dir_all" | "rename" | "write" | "set_permissions"]
+        [
+            "std",
+            "fs",
+            "read_to_string" | "read" | "read_dir" | "read_link" | "canonicalize" | "copy" | "remove_file" | "remove_dir"
+            | "remove_dir_all" | "create_dir" | "create_dir_all" | "rename" | "write" | "set_permissions",
+        ]
         | ["std", "env", "var" | "current_dir" | "current_exe"]
         | ["std", "str", "from_utf8"]
         | ["std", "string", "String", "from_utf8" | "from_utf16"] => result(Ty::Unknown),
@@ -638,7 +654,11 @@ fn option_method(name: &str, inner: &Ty) -> Ty {
             })
         }
         "as_deref" | "as_deref_mut" | "map" | "and_then" | "and" | "zip" | "flatten" | "transpose" => {
-            if name == "transpose" { Ty::Result(Box::new(Ty::Unknown)) } else { option(Ty::Unknown) }
+            if name == "transpose" {
+                Ty::Result(Box::new(Ty::Unknown))
+            } else {
+                option(Ty::Unknown)
+            }
         }
         "ok_or" | "ok_or_else" => Ty::Result(Box::new(inner.clone())),
         "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" => inner.clone(),
@@ -654,9 +674,8 @@ fn result_method(name: &str, inner: &Ty) -> Ty {
         "cloned" | "copied" => result(inner.clone().peeled()),
         "clone" | "or" | "or_else" | "map_err" | "inspect" | "inspect_err" => result(inner.clone()),
         "as_deref" | "as_deref_mut" | "map" | "and_then" | "and" | "flatten" => result(Ty::Unknown),
-        "transpose" => Ty::Option(Box::new(Ty::Unknown)),
         "ok" => Ty::Option(Box::new(inner.clone())),
-        "err" => Ty::Option(Box::new(Ty::Unknown)),
+        "transpose" | "err" => Ty::Option(Box::new(Ty::Unknown)),
         "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" => inner.clone(),
         _ => Ty::Unknown,
     }

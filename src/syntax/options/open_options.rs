@@ -1,12 +1,12 @@
 //! `nonsensical_open_options`, `suspicious_open_options` and `ineffective_open_options`: the calls on `OpenOptions` that
 //! `.open(..)` ends. Ported from `clippy_lints/src/methods/open_options.rs` and `ineffective_open_options.rs`.
 
-use super::super::idioms::resolve::{Ns, std_path};
 use super::super::idioms::peel_parens;
+use super::super::idioms::resolve::{Ns, std_path};
 use super::super::{Place, Sink};
 use super::ty::{Cx, Ty};
-use crate::tokens::expr_start;
 use crate::Lint;
+use crate::tokens::expr_start;
 use ra_ap_syntax::ast::{self, AstNode, HasArgList};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
 use std::collections::HashMap;

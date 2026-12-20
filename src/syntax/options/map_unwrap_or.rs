@@ -7,8 +7,8 @@ use super::ty::{Cx, Ty};
 use super::uses::{mentioned_before, mentions, mutates};
 use crate::tokens::expr_start;
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, AstNode, HasArgList};
 use ra_ap_syntax::SyntaxNode;
+use ra_ap_syntax::ast::{self, AstNode, HasArgList};
 
 /// The Rust that has `Result::map_or` and `Result::map_or_else`.
 const RESULT_MAP_OR: u32 = 41;
@@ -108,6 +108,9 @@ fn unconflicted_move(cx: &Cx<'_>, node: &SyntaxNode, outside: Option<&Place<'_>>
 fn no_conflict(cx: &Cx<'_>, source: &ast::Expr, arg: &ast::Expr) -> bool {
     let in_source = mentions(source.syntax());
     let in_arg = mentions(arg.syntax());
-    let both = |name: &str| in_source.iter().filter(|m| m.name == name).any(|m| mutates(cx, m)) && in_arg.iter().filter(|m| m.name == name).any(|m| mutates(cx, m));
+    let both = |name: &str| {
+        in_source.iter().filter(|m| m.name == name).any(|m| mutates(cx, m))
+            && in_arg.iter().filter(|m| m.name == name).any(|m| mutates(cx, m))
+    };
     !in_source.iter().any(|m| both(&m.name))
 }

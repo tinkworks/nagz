@@ -57,7 +57,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{found, places};
+    use super::super::tests::places;
     use crate::Lint;
 
     #[test]
@@ -66,9 +66,106 @@ mod tests {
         assert_eq!(places(Lint::MapUnwrapOr, src), [(2, 13)]);
     }
 
+    use crate::{Config, lint_source};
+
+    fn count(lint: Lint, src: &str) -> usize {
+        places(lint, src).len()
+    }
+
+    #[test]
+    fn map_unwrap_or_is_silent_where_the_receiver_is_not_settled() {
+        for src in [
+            "fn f(v: Vec<u32>) { v.iter().map(|x| x + 1).unwrap_or(0); }",
+            "fn f(v: Vec<u32>) { v.last().map(|x| x + 1).unwrap_or(0); }",
+            "fn f() { g().map(|x| x + 1).unwrap_or(0); }",
+            "fn f(x: u32) { x.map(|x| x + 1).unwrap_or(0); }",
+            "fn f(x: Foo) { x.map(|x| x + 1).unwrap_or(0); }",
+            "fn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or(0, 1); }",
+            "fn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or_default(); }",
+            "fn f(x: Option<u32>) { x.map(|x| x + 1, 2).unwrap_or(0); }",
+            "fn f(x: Option<u32>) { x.and_then(|x| Some(x + 1)).unwrap_or(0); }",
+            "struct Option<T>(T);\nfn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or(0); }",
+            "macro_rules! m { () => { Some(1) } }\nfn f() { m!().map(|x| x + 1).unwrap_or(0); }",
+        ] {
+            assert_eq!(count(Lint::MapUnwrapOr, src), 0, "{src}");
+        }
+    }
+
+    #[test]
+    fn map_unwrap_or_is_found_where_the_receiver_is_written() {
+        for src in [
+            "fn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or(0); }",
+            "fn f(x: &Option<u32>) { x.as_ref().map(|x| x + 1).unwrap_or(0); }",
+            "fn f() { let x: Option<u32> = g(); x.map(|x| x + 1).unwrap_or_else(|| 0); }",
+            "fn f() { Some(1).filter(|x| *x > 0).map(|x| x + 1).unwrap_or(0); }",
+            "fn g() -> Option<u8> { None }\nfn f() { g().map(|x| x + 1).unwrap_or(0); }",
+            "fn f() { Ok::<u8, ()>(1).map(|x| x + 1).unwrap_or(0); }",
+            "struct S { v: Option<u8> }\nfn f(s: S) { s.v.map(|x| x + 1).unwrap_or(0); }",
+        ] {
+            assert_eq!(count(Lint::MapUnwrapOr, src), 1, "{src}");
+        }
+    }
+
+    #[test]
+    fn map_unwrap_or_on_a_result_is_found() {
+        let src = "fn f(x: Result<u8, ()>) { x.map(|x| x + 1).unwrap_or(0); }";
+        assert_eq!(count(Lint::MapUnwrapOr, src), 1);
+    }
+
+    #[test]
+    fn map_unwrap_or_follows_the_allow_of_its_place() {
+        let src = "#[allow(clippy::map_unwrap_or)]\nfn f(x: Option<u8>) { x.map(|x| x + 1).unwrap_or(0); }";
+        assert_eq!(count(Lint::MapUnwrapOr, src), 0);
+    }
+
     #[test]
     fn open_options_are_found() {
         let src = "use std::fs::OpenOptions;\nfn f() {\n    OpenOptions::new().read(true).read(true).open(\"a\");\n}\n";
         assert_eq!(places(Lint::NonsensicalOpenOptions, src), [(3, 35)]);
+    }
+
+    #[test]
+    fn open_options_of_another_type_are_silent() {
+        let src = "use tokio::fs::OpenOptions;\nfn f() {\n    OpenOptions::new().read(true).read(true).open(\"a\");\n}\n";
+        assert_eq!(count(Lint::NonsensicalOpenOptions, src), 0);
+        let own = "struct OpenOptions;\nimpl OpenOptions { fn new() -> Self { Self } fn read(self, _: bool) -> Self { self } fn open(self, _: &str) {} }\nfn f() { OpenOptions::new().read(true).read(true).open(\"a\"); }";
+        assert_eq!(count(Lint::NonsensicalOpenOptions, own), 0);
+    }
+
+    #[test]
+    fn a_permission_set_to_writable_is_found_and_a_foreign_one_is_not() {
+        let src = "use std::fs::Permissions;\nfn f(mut p: Permissions) { p.set_readonly(false); }";
+        assert_eq!(count(Lint::PermissionsSetReadonlyFalse, src), 1);
+        let by_reference = "use std::fs::Permissions;\nfn f(p: &mut Permissions) { p.set_readonly(false); }";
+        assert_eq!(count(Lint::PermissionsSetReadonlyFalse, by_reference), 0);
+        let other = "fn f(p: &mut Mine) { p.set_readonly(false); }";
+        assert_eq!(count(Lint::PermissionsSetReadonlyFalse, other), 0);
+        let readonly = "use std::fs::Permissions;\nfn f(mut p: Permissions) { p.set_readonly(true); }";
+        assert_eq!(count(Lint::PermissionsSetReadonlyFalse, readonly), 0);
+    }
+
+    /// Each input has one thing `n` times. With four times as many, the steps grow by about four.
+    #[test]
+    fn the_steps_grow_with_the_size() {
+        type Input = fn(usize) -> String;
+        let inputs: [(&str, Input); 4] = [
+            ("calls in one function", |n| format!("fn f(o: Option<u8>) {{ {} }}\n", "o.map(|x| x + 1).unwrap_or(0); ".repeat(n))),
+            ("functions that look a binding up", |n| "fn f(o: Option<u8>, a: String) { o.map(|x| x + 1).unwrap_or(0); }\n".repeat(n)),
+            ("lets that name the one before", |n| {
+                let lets: String = (1..n).map(|i| format!("let a{i} = a{}; ", i - 1)).collect();
+                format!("fn f(a0: Option<u8>) {{ {lets} a{}.map(|x| x + 1).unwrap_or(0); }}\n", n - 1)
+            }),
+            ("items beside a name", |n| {
+                format!("{}fn f(o: Option<u8>) {{ o.map(|x| x).unwrap_or(0); }}\n", "struct S;\nfn g() -> Option<u8> { None }\n".repeat(n))
+            }),
+        ];
+        for (name, input) in inputs {
+            let [small, large] = [100, 400].map(|n| {
+                let text = input(n);
+                crate::work::steps(|| drop(lint_source(&text, &Config::default())))
+            });
+            assert!(small > 0, "{name}: nothing is counted");
+            assert!(large < small * 6, "{name}: {small} steps, then {large}");
+        }
     }
 }
