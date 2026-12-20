@@ -99,6 +99,13 @@ jobs:
           # rustc's own warnings fail here, so that this doesn't hang on clippy.
           CARGO_BUILD_WARNINGS: deny
           TEST: ${{ inputs.test }}
+      # What each lint costs, counted and not timed (README, "Speed"). The step above failed already if one costs too
+      # much: this shows the numbers, for a pull request to copy.
+      - if: ${{ !inputs.test }}
+        run: |
+          set -o pipefail
+          cargo nextest run --locked --cargo-profile ci --profile ci --no-capture -E 'test(=speed::tests::no_meter_counts_more_than_its_record)' |
+            grep -E '^(\||All: )' | sed 's/^All: /\n&/' >> "$GITHUB_STEP_SUMMARY"
       # The doc-link check, which the default build doesn't have, against real rustdoc (tests/doclinks.rs). rust-analyzer
       # reads the standard library's source, and does it several times faster with `opt-level = 1`, which costs less in
       # building than it saves; debug assertions and overflow checks stay on.
@@ -168,6 +175,12 @@ jobs:
         run: |
           bin=$(scripts/pinned-binary.sh tinkworks/lock-rules)
           "$bin" --base HEAD^1 --warn duplicate --warn source
+      # A number of the speed record goes up only with a reason beside it.
+      - name: speed record
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 -I scripts/test_speed.py
+          python3 -I scripts/speed.py record --base HEAD^1
       - run: cargo shear
       - run: actionlint
       - run: zizmor --offline --quiet --min-severity medium .github/workflows
