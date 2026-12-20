@@ -1,0 +1,128 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::borrowed_box)]
+use std::any::Any;
+use std::rc::Rc;
+
+pub fn plain(x: &Box<u8>) {} //~ clippy::borrowed_box
+pub fn lifetime<'a>(x: &'a Box<u8>) {} //~ clippy::borrowed_box
+pub fn mutable(x: &mut Box<u8>) {}
+pub fn by_value(x: Box<u8>) {}
+pub fn returned() -> &'static Box<u8> { loop {} } //~ clippy::borrowed_box
+pub fn two(x: &&Box<u8>) {} //~ clippy::borrowed_box
+pub fn inside_a_box(x: &Box<Box<u8>>) {} //~ clippy::borrowed_box
+pub fn generic<T>(x: &Box<T>) {} //~ clippy::borrowed_box
+pub fn slice(x: &Box<[u8]>) {} //~ clippy::borrowed_box
+pub fn unsized_str(x: &Box<str>) {} //~ clippy::borrowed_box
+pub fn parenthesized(x: &(Box<u8>)) {} //~ clippy::borrowed_box
+pub fn dynamic(x: &Box<dyn Fn()>) {} //~ clippy::borrowed_box
+pub fn dynamic_sync(x: &Box<dyn Fn() + Send + Sync>) {} //~ clippy::borrowed_box
+pub fn dynamic_static(x: &Box<dyn Fn() + 'static>) {} //~ clippy::borrowed_box
+pub fn opaque(x: &Box<impl Sized>) {} //~ clippy::borrowed_box
+pub fn allocator(x: &Box<u8, std::alloc::Global>) {} //~ clippy::borrowed_box
+
+pub fn any(x: &Box<dyn Any>) {}
+pub fn any_send(x: &Box<dyn Any + Send>) {}
+pub fn any_path(x: &Box<dyn std::any::Any>) {}
+pub fn path(x: &std::boxed::Box<u8>) {}
+
+pub fn in_a_path(x: Vec<&Box<u8>>, y: Option<&Box<u8>>, z: Rc<&Box<u8>>) {} //~ clippy::borrowed_box
+pub fn in_a_tuple(x: (&Box<u8>, u8)) {} //~ clippy::borrowed_box
+pub fn in_an_array(x: [&Box<u8>; 1]) {} //~ clippy::borrowed_box
+pub fn in_a_slice(x: &[&Box<u8>]) {} //~ clippy::borrowed_box
+pub fn in_a_pointer(x: *const &Box<u8>) {} //~ clippy::borrowed_box
+pub fn qualified(x: <Vec<&Box<u8>> as IntoIterator>::Item) {} //~ clippy::borrowed_box
+
+pub fn bounds(x: impl Fn(&Box<u8>), y: fn(&Box<u8>), z: Box<dyn Fn(&Box<u8>)>) {}
+pub fn where_clause<T>(x: T) where T: Fn(&Box<u8>) {}
+
+pub async fn asynchronous(x: &Box<u8>) -> &'static Box<u8> { loop {} } //~ clippy::borrowed_box
+
+pub struct Fields {
+    a: &'static Box<u8>, //~ clippy::borrowed_box
+    pub b: &'static Box<u8>, //~ clippy::borrowed_box
+    c: Option<&'static Box<u8>>, //~ clippy::borrowed_box
+    d: Box<u8>,
+}
+pub struct Tuple(&'static Box<u8>); //~ clippy::borrowed_box
+pub enum Variants {
+    A { a: &'static Box<u8> }, //~ clippy::borrowed_box
+    B(&'static Box<u8>), //~ clippy::borrowed_box
+}
+pub union Joined {
+    a: &'static Box<u8>, //~ clippy::borrowed_box
+}
+
+pub const C: Option<&Box<u8>> = None; //~ clippy::borrowed_box
+pub static S: Option<&Box<u8>> = None; //~ clippy::borrowed_box
+
+pub trait Tr {
+    fn required(&self, x: &Box<u8>); //~ clippy::borrowed_box
+    fn provided(&self, x: &Box<u8>) {} //~ clippy::borrowed_box
+    const C: &'static Box<u8>; //~ clippy::borrowed_box
+    fn on_self(self: &Box<Self>) where Self: Sized {} //~ clippy::borrowed_box
+}
+
+pub struct Imp;
+impl Imp {
+    pub fn method(&self, x: &Box<u8>) {} //~ clippy::borrowed_box
+    const C: Option<&'static Box<u8>> = None; //~ clippy::borrowed_box
+}
+
+impl Tr for Imp {
+    fn required(&self, x: &Box<u8>) {}
+    fn provided(&self, x: &Box<u8>) {}
+    const C: &'static Box<u8> = loop {};
+}
+
+pub fn locals() {
+    let a: &Box<u8> = &Box::new(1); //~ clippy::borrowed_box
+    let b: (&Box<u8>, u8) = (&Box::new(1), 1); //~ clippy::borrowed_box
+    let c: Vec<&Box<u8>> = Vec::new();
+    let d = |x: &Box<u8>| 1; //~ clippy::borrowed_box
+    let e = |x: &'static Box<u8>| -> &'static Box<u8> { x }; //~ clippy::borrowed_box
+    let f = |x: Vec<&Box<u8>>| 1;
+    let g = &Box::new(1u8) as &Box<u8>;
+}
+
+pub fn in_a_trait_impl_method() {
+    struct L;
+    impl Tr for L {
+        fn required(&self, x: &Box<u8>) {
+            let a = |x: &Box<u8>| 1; //~ clippy::borrowed_box
+        }
+        const C: &'static Box<u8> = loop {};
+    }
+}
+
+type Alias = &'static Box<u8>;
+pub fn through_an_alias(x: Alias) {}
+
+pub mod shadowed {
+    pub struct Box<T>(pub T);
+    pub fn own(x: &Box<u8>) {}
+}
+
+pub fn with_a_generic_named_box<Box>(x: &Box) {}
+
+#[allow(clippy::borrowed_box)]
+pub fn allowed(x: &Box<u8>) {}
+
+pub struct Allowed {
+    #[allow(clippy::borrowed_box)]
+    a: &'static Box<u8>,
+    b: &'static Box<u8>, //~ clippy::borrowed_box
+}
+
+pub fn allowed_local() {
+    #[allow(clippy::borrowed_box)]
+    let a: &Box<u8> = &Box::new(1);
+    let b: &Box<u8> = &Box::new(1); //~ clippy::borrowed_box
+}
+
+pub fn not_in_the_signature(x: u8) {
+    #[allow(clippy::borrowed_box)]
+    fn inner(x: &Box<u8>) {}
+}
+
+pub fn nested<'a>(x: &'a Box<Vec<&'a Box<u8>>>) {} //~ clippy::borrowed_box
