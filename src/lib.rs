@@ -26,6 +26,8 @@ mod needless;
 mod outline;
 mod safety_doc;
 mod source;
+#[cfg(test)]
+mod speed;
 mod syntax;
 mod targets;
 mod tokens;

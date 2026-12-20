@@ -13,6 +13,7 @@ mod lists;
 pub(super) mod meta;
 
 use super::{Sink, docs};
+use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
@@ -38,12 +39,12 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
             let mut found: Vec<(Lint, TextSize, Cow<'static, str>)> = Vec::new();
             let mut collect = |lint: Lint, _: &SyntaxNode, at: TextSize, message: Cow<'static, str>| found.push((lint, at, message));
             if is_item {
-                docs::four_slashes(node, &list, &mut collect);
+                metered("docs", || docs::four_slashes(node, &list, &mut collect));
             }
             if !list.entries.is_empty() {
                 lint_attrs::check(&list, node, &mut collect);
                 lists::duplicated(&list, node, &mut collect);
-                docs::check(&list, node, &mut collect);
+                metered("docs", || docs::check(&list, node, &mut collect));
                 if is_item {
                     lists::mixed(&list, node, &mut collect);
                 }

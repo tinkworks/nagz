@@ -1,0 +1,25 @@
+// What the files beside this one lack, so that every lint is called: a `macro_rules!`, generics, `self` types.
+
+macro_rules! square {
+    ($x:expr) => {
+        $x * $x
+    };
+}
+
+pub struct Pair<T> {
+    a: T,
+    b: T,
+}
+
+impl<T: Copy + PartialOrd> Pair<T> {
+    pub fn larger(self: Self) -> T {
+        if self.a > self.b { self.a } else { self.b }
+    }
+}
+
+pub fn area<U>(side: U) -> U
+where
+    U: Copy + std::ops::Mul<Output = U>,
+{
+    square!(side)
+}

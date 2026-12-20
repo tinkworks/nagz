@@ -6,6 +6,7 @@
 //! So the root's `[lints]` and `[workspace.lints]` are read, and no other manifest.
 
 use crate::files::Files;
+use crate::work::metered;
 use crate::{Config as Levels, Finding, Lint};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -138,7 +139,7 @@ pub(crate) fn add(source: &dyn Files, findings: &mut Vec<(String, Finding)>, lev
 /// The findings in the root manifest `text` for crates with these `levels`: one for each level that is not allow in one
 /// of them, as clippy prints it once for each crate it compiles.
 fn of_manifest(text: &str, levels: impl FnOnce() -> Vec<Levels>) -> Vec<Finding> {
-    let found = groups_priority(text);
+    let found = metered("lint_groups_priority", || groups_priority(text));
     if found.is_empty() {
         return Vec::new();
     }
