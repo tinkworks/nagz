@@ -97,6 +97,55 @@ pub(crate) fn lint_packages(
     out
 }
 
+/// Which of `candidates` are loaded by a crate of edition 2018 or later without a `pub mod` on the way: those where
+/// clippy looks for `single_component_path_imports`.
+pub(crate) fn not_in_pub_modules(
+    candidates: &[&Path],
+    packages: &[Package<'_>],
+    sources: &[Source<'_>],
+    made: &HashMap<&str, Outline>,
+    files: &dyn Files,
+    cache: &mut Cache,
+    threads: usize,
+) -> HashSet<PathBuf> {
+    let dirs: HashSet<&Path> = packages.iter().map(|(dir, _)| *dir).collect();
+    let of: BTreeSet<&Path> = candidates.iter().filter_map(|f| f.ancestors().skip(1).find(|d| dirs.contains(d))).collect();
+    let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
+    let roots: Vec<Target> = of.into_iter().flat_map(|dir| targets(dir, files)).filter(|t| !t.edition_2015).collect();
+    let mut outlines = HashMap::new();
+    loop {
+        let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &start(t), &outlines, files)).collect();
+        let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
+        if missing.is_empty() {
+            return crates.iter().flat_map(private_files).collect();
+        }
+        load(missing.into_iter().collect(), &by_path, made, files, cache, threads, &mut outlines);
+    }
+}
+
+/// The files of `krate` that are a module with neither a `pub` nor a function around it.
+fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
+    let mut private = vec![false; krate.modules.len()];
+    let mut out = HashSet::new();
+    for (i, module) in krate.modules.iter().enumerate() {
+        private[i] |= i == 0;
+        if !private[i] {
+            continue;
+        }
+        if i == 0 || krate.loads.iter().any(|l| l.module == i) {
+            out.insert(module.file.to_path_buf());
+        }
+        for (item, children) in &module.children {
+            if matches!(&module.items[*item], Item::Mod(m) if m.vis != Vis::Public) {
+                for &child in children {
+                    private[child] = true;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The findings of a file that is a whole crate.
 pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
     if !may_need_safety_docs(text) {

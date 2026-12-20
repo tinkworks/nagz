@@ -4,7 +4,7 @@ use crate::files::{Dir, Files};
 use crate::modtree::{Inherited, ModTree, Summary, summarize};
 use crate::outline::{Outline, outline_of};
 use crate::source::lint_syntax;
-use crate::{Cache, Config, Finding, crate_lints};
+use crate::{Cache, Config, Finding, Lint, crate_lints};
 use ra_ap_syntax::{Edition, SourceFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -255,6 +255,9 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             Some(crate_lints::Source { path, bytes, key, mods: &summary.mods })
         })
         .collect();
+    let answers = files.iter().zip(&done).filter(|(_, a)| a.as_ref().and_then(Option::as_ref).is_some_and(has_single));
+    let singles: Vec<&Path> = answers.map(|((path, _), _)| path.as_path()).collect();
+    let private = crate_lints::not_in_pub_modules(&singles, &package_levels, &sources, &outlines, source, cache, threads);
     let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
     let mut crate_wide: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
@@ -277,7 +280,9 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         };
         report.hits += usize::from(hit);
         let path = shown(&files[i].0);
-        report.findings.extend(found.iter().cloned().map(|f| (path.clone(), f)));
+        // The cache has what the file says by itself; whether a `pub mod` loads it is for other files to say.
+        let stays = |f: &&Finding| f.lint != Lint::SingleComponentPathImports || private.contains(&files[i].0);
+        report.findings.extend(found.iter().filter(stays).cloned().map(|f| (path.clone(), f)));
         if !hit {
             cache.insert(key, found);
         }
@@ -287,6 +292,11 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         report.findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
     report
+}
+
+/// Whether a file has a `single_component_path_imports`, if a module of its path isn't `pub`.
+fn has_single(answer: &Answer) -> bool {
+    answer.found.iter().any(|f| f.lint == Lint::SingleComponentPathImports)
 }
 
 /// One file's findings, from the cache when it knows them; `None` when it couldn't be read as UTF-8.

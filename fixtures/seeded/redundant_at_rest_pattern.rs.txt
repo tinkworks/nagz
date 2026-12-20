@@ -1,0 +1,29 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::redundant_at_rest_pattern)]
+
+fn slices(a: &[u8], b: [u8; 2]) {
+    if let [c @ ..] = a {} //~ clippy::redundant_at_rest_pattern
+    let [c @ ..] = b; //~ clippy::redundant_at_rest_pattern
+    let [ref c @ ..] = b; //~ clippy::redundant_at_rest_pattern
+    let [
+        mut c @ .., //~^ clippy::redundant_at_rest_pattern
+    ] = b;
+}
+
+fn others(a: &[u8], b: [u8; 2]) {
+    if let [first, rest @ ..] = a {}
+    if let [..] = a {}
+    let [c @ _, _] = b;
+    let c = b;
+    if let [one @ 1] = a {}
+}
+
+#[allow(clippy::redundant_at_rest_pattern)]
+fn allowed(b: [u8; 2]) {
+    let [c @ ..] = b;
+}
+
+fn in_macros(a: &[u8]) {
+    assert!(matches!(a, [c @ ..] if c.len() > 1)); //~ clippy::redundant_at_rest_pattern
+}

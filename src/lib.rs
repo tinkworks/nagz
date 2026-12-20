@@ -22,6 +22,7 @@ mod needless;
 mod outline;
 mod safety_doc;
 mod source;
+mod syntax;
 mod targets;
 mod tokens;
 mod tree;

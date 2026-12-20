@@ -51,6 +51,10 @@ pub struct Config {
     pub allow_dbg_in_tests: bool,
     /// `check-private-items` in clippy.toml: `missing_safety_doc` looks at what the crate doesn't export too.
     pub check_private_items: bool,
+    /// `standard-macro-braces` in clippy.toml: macros and their opening delimiter, for `nonstandard_macro_braces`.
+    pub macro_braces: Vec<(String, char)>,
+    /// `msrv` in clippy.toml is before Rust 1.17, the first that elides the `'static` of a constant.
+    pub elides_no_static: bool,
     /// The crate root's level attributes (`#![warn(..)]`, `#![cfg_attr(test, allow(..))]`), in order, for every file
     /// of the crate: a lint, its level, and whether it holds only in test code.
     crate_levels: Vec<(Lint, Level, bool)>,
@@ -70,10 +74,18 @@ impl Default for Config {
             allow_unwrap_in_tests: false,
             allow_dbg_in_tests: false,
             check_private_items: false,
+            macro_braces: Vec::new(),
+            elides_no_static: false,
             crate_levels: Vec::new(),
             force_warn: Vec::new(),
         }
     }
+}
+
+/// Whether the Rust `version` ("1.16" or "1.16.0") is before 1.`minor`.
+pub(crate) fn is_before(version: &str, minor: u32) -> bool {
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    parts.next() == Some(Ok(1)) && parts.next().is_some_and(|m| m.is_ok_and(|m| m < minor))
 }
 
 impl Config {
@@ -156,6 +168,15 @@ impl Config {
         }
         if let Some(b) = flag("check-private-items")? {
             self.check_private_items = b;
+        }
+        for entry in doc.get("standard-macro-braces").and_then(toml::Value::as_array).into_iter().flatten() {
+            let text = |key: &str| entry.get(key).and_then(toml::Value::as_str);
+            if let (Some(name), Some(brace)) = (text("name"), text("brace").and_then(|b| b.chars().next())) {
+                self.macro_braces.push((name.to_string(), brace));
+            }
+        }
+        if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
+            self.elides_no_static = is_before(version, 17);
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 13 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 48 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -38,8 +38,9 @@ count under that key rose. A renamed file is a deleted one and a new one. `lint_
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
 equals a full run on the head minus a full run on the base, over random workspaces and edits.
 
-Two of this tier's lints read their file's whole crate: `missing_safety_doc` (does the crate export the function?) and
-`duplicate_mod` (is the file loaded twice?). On a change they run on every file of the packages it reaches, and a
+Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
+`duplicate_mod` (is the file loaded twice?) and `single_component_path_imports`, which clippy doesn't look for in a
+`pub` module. On a change the first two run on every file of the packages it reaches, and a
 finding it adds in an unchanged file is printed too. A changed file that isn't Rust, such as one a
 `#[doc = include_str!(..)]` names, reaches nothing. The other lints read only their own file; the type tiers will add
 the files that use a changed item.
@@ -95,7 +96,8 @@ Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lin
 `restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
 (the module tree, `src/modtree.rs`), the file's own and each item's. The innermost `allow`, `expect`, `warn`,
 `deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers `forbid`. The nearest
-`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests` and `check-private-items`.
+`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`, `check-private-items`, `standard-macro-braces` and an `msrv`
+before 1.17.
 
 ### Last fixtures run
 
@@ -103,20 +105,60 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
+| `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
+| `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
+| `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 5 | 0 | 0 | parity |
+| `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
+| `clippy::empty_line_after_doc_comments` | 19 | 0 | 0 | parity |
+| `clippy::empty_line_after_outer_attr` | 18 | 0 | 0 | parity |
+| `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
+| `clippy::int_plus_one` | 16 | 0 | 0 | parity |
+| `clippy::just_underscores_and_digits` | 19 | 0 | 0 | parity |
+| `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
+| `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
+| `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
+| `clippy::multi_assignments` | 5 | 0 | 0 | parity |
+| `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
+| `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
+| `clippy::needless_else` | 9 | 0 | 0 | parity |
+| `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
 | `clippy::needless_return` | 7 | 0 | 0 | parity |
+| `clippy::nonstandard_macro_braces` | 13 | 0 | 0 | parity |
+| `clippy::octal_escapes` | 10 | 0 | 0 | parity |
+| `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
+| `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
+| `clippy::possible_missing_else` | 8 | 0 | 0 | parity |
+| `clippy::precedence` | 16 | 0 | 0 | parity |
+| `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
+| `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
+| `clippy::redundant_static_lifetimes` | 14 | 0 | 0 | parity |
+| `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
+| `clippy::suspicious_assignment_formatting` | 7 | 0 | 0 | parity |
+| `clippy::suspicious_else_formatting` | 7 | 0 | 0 | parity |
+| `clippy::suspicious_unary_op_formatting` | 9 | 0 | 0 | parity |
+| `clippy::tabs_in_doc_comments` | 10 | 0 | 0 | parity |
 | `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
+| `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
+| `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
+| `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 39 | 0 | 0 | parity |
+| `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `unsafe_code` | 5 | 0 | 0 | parity |
-| **all** | **148** | **0** | **0** | |
+| **all** | **523** | **0** | **0** | |
+
+The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
+a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its
+`#[cfg]`s made true. clippy gave 4,153 of nagz's 4,163 findings, with the same line, column and message, and none that
+nagz missed; the other 10 are code under a `cfg` that is off.
 
 ### Last simee run
 
@@ -153,6 +195,9 @@ than the runs differ by. The same command with `--threads 4` on 2026-12-20, Appl
 each: 0.74 to 0.84 s with no cache and 0.12 to 0.15 s cached, where the version without them (cfb8672) takes 0.76 to
 0.79 s and 0.18 to 0.19 s. They cost more on a crate of many small modules: `nagz web-sys-0.3.107 --threads 4` (1,727
 files, from crates.io) takes 0.16 s with no cache, and 0.11 to 0.12 s without them.
+
+The 35 lints of `src/syntax/` have no finding on simee. On 2026-12-20, Apple M3 Max, under other load (load average 15),
+three runs each with no cache, `--threads 4` takes 0.82 to 0.84 s, where the version without them (d783a5c) takes 0.72 s.
 
 ## License
 

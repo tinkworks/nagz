@@ -1,0 +1,52 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::zero_prefixed_literal)]
+
+const A: u32 = 0123; //~ clippy::zero_prefixed_literal
+const ARRAY: [u8; 02] = [00, 09]; //~ clippy::zero_prefixed_literal
+
+#[repr(u8)]
+enum E {
+    A = 01, //~ clippy::zero_prefixed_literal
+}
+
+fn literals(a: i64, t: (u8, u8)) {
+    let b = 01_i64; //~ clippy::zero_prefixed_literal
+    let b = 0_1u8; //~ clippy::zero_prefixed_literal
+    let b = -007; //~ clippy::zero_prefixed_literal
+    let b = 0000_0800; //~ clippy::zero_prefixed_literal
+    match a {
+        08 => {} //~ clippy::zero_prefixed_literal
+        -09 => {} //~ clippy::zero_prefixed_literal
+        02..=03 => {} //~ clippy::zero_prefixed_literal
+        _ => {}
+    }
+}
+
+fn others(a: u8, t: (u8, u8)) {
+    let b = 0;
+    let b = 00;
+    let b = 0_0u8;
+    let b = 10;
+    let b = 0x01;
+    let b = 0b01;
+    let b = 0o17;
+    let b = 01.5;
+    let b = 01e2;
+    let b = 01f32;
+    let b = t.0;
+    let b = "0123";
+}
+
+#[allow(clippy::zero_prefixed_literal)]
+fn allowed() -> u8 {
+    01
+}
+
+fn in_macros(a: u32) {
+    assert_eq!(a, 0777); //~ clippy::zero_prefixed_literal
+    assert!(matches!(a, 01 | 2)); //~ clippy::zero_prefixed_literal
+    println!("{:02}", 07); //~ clippy::zero_prefixed_literal
+    let v = vec![01, 2]; //~ clippy::zero_prefixed_literal
+    let v = stringify!(01);
+}

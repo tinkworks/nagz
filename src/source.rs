@@ -140,7 +140,10 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
             }
             _ => {}
         }
+        crate::syntax::lint(&node, config, &mut report);
     }
+    // One node can have a finding after those of the nodes in it.
+    out.sort_by_key(|f| (f.line, f.column));
     out
 }
 

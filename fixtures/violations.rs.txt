@@ -6,6 +6,7 @@
 #![warn(clippy::dbg_macro, clippy::todo, clippy::unwrap_used, clippy::needless_return)]
 #![warn(clippy::redundant_field_names, clippy::too_many_arguments, clippy::type_complexity)]
 #![warn(unsafe_code)]
+#![warn(clippy::mistyped_literal_suffixes, clippy::option_env_unwrap, clippy::possible_missing_comma)]
 
 pub struct P {
     pub x: u8,
@@ -146,4 +147,96 @@ pub fn unwraps_in_macros(o: Option<u8>, w: &mut String) -> Vec<u8> {
     assert!(o.is_some() && o
         .unwrap() > 0, "{}", 1); //~^ clippy::unwrap_used
     vec![o.unwrap(); 2] //~ clippy::unwrap_used
+}
+
+// The lints of src/syntax/, whose exceptions are in fixtures/seeded/.
+const STATIC: &'static str = "a"; //~ clippy::redundant_static_lifetimes
+
+use core; //~ clippy::single_component_path_imports
+use std::cell::UnsafeCell as Plain; //~ clippy::unsafe_removed_from_name
+
+pub(self) fn in_itself() {} //~ clippy::needless_pub_self
+
+/// A	tab.
+//~^ clippy::tabs_in_doc_comments
+pub fn tabbed() {}
+
+/// A gap.
+//~^ clippy::empty_line_after_doc_comments
+
+pub fn after_docs() {}
+
+#[inline]
+//~^ clippy::empty_line_after_outer_attr
+
+pub fn after_an_attribute() {}
+
+#[macro_export]
+macro_rules! of_the_caller {
+    () => {
+        crate::after_docs() //~ clippy::crate_in_macro_def
+    };
+}
+
+pub fn shadows<u8>(a: u8) {} //~ clippy::builtin_type_shadow
+
+pub fn bounded<A: Copy>(a: A) //~ clippy::multiple_bound_locations
+where
+    A: Send,
+{
+}
+
+impl P {
+    pub fn itself(self: &Self) {} //~ clippy::needless_arbitrary_self_type
+}
+
+pub fn numbers() -> u64 {
+    let a: u64 = 1_23_456; //~ clippy::inconsistent_digit_grouping
+    let b: u64 = 0xab_cdef_12; //~ clippy::unusual_byte_groupings
+    let c: u64 = 0xaB; //~ clippy::mixed_case_hex_literals
+    let d: u64 = 012; //~ clippy::zero_prefixed_literal
+    let e: u64 = 1_32; //~ clippy::mistyped_literal_suffixes
+    a + b + c + d + e
+}
+
+pub fn patterns(t: (u8, u8, u8), s: &[u8]) {
+    let (a, _, ..) = t; //~ clippy::unneeded_wildcard_pattern
+    let b @ _ = t; //~ clippy::redundant_pattern
+    let [c @ ..] = s; //~ clippy::redundant_at_rest_pattern
+    let _1 = t; //~ clippy::just_underscores_and_digits
+    let d: _ = t; //~ clippy::let_with_type_underscore
+}
+
+pub fn expressions(mut a: i32, b: i32, mut unit: ()) -> bool {
+    let c = ((a)); //~ clippy::double_parens
+    let d = 1 << 2 + a; //~ clippy::precedence
+    let e = "\033[0m"; //~ clippy::octal_escapes
+    let f = ('a'..'z').count(); //~ clippy::almost_complete_range
+    let g: Vec<u8> = vec!(1, 2); //~ clippy::nonstandard_macro_braces
+    unit = (a = 2); //~ clippy::multi_assignments
+    a =- 1; //~ clippy::suspicious_assignment_formatting
+    let h = option_env!("A").expect("set"); //~ clippy::option_env_unwrap
+    let i = [
+        1, 2 //~ clippy::possible_missing_comma
+        - 3, 4,
+    ];
+    a >= b + 1 //~ clippy::int_plus_one
+}
+
+pub fn spaces(a: bool, b: bool) {
+    let c = a &&! b; //~ clippy::suspicious_unary_op_formatting
+    if a {
+        tabbed();
+    } else {} //~ clippy::needless_else
+    if a {
+        tabbed();
+    } if b { //~ clippy::possible_missing_else
+        in_itself();
+    }
+    if a {
+        tabbed();
+    } else
+    if b {
+        //~^^ clippy::suspicious_else_formatting
+    }
 }
