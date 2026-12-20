@@ -37,11 +37,13 @@ not as clippy would have: stderr names it and says why. That is one of:
 - a module or a target outside of the root, also by a symbolic link, and a member or a directory of targets (`tests/`,
   `examples/`, `src/bin/` and the like) that is a link out of the root or to nothing: run nagz on the directory that holds
   both;
-- a `mod` with no file, by its name, a `#[path]` or a `cfg_attr(.., path = ..)`, in a crate or a build script, which rustc
-  refuses (E0583), in a build of every target: with no `cfg`, under `cfg(test)` or under a feature, which
-  `--all-features` turns on. One that only some targets lack, such as `#[cfg(windows)] mod w;` or a `mod sys;` with a
-  `cfg_attr` path for `unix` and one for `windows`, is a warning: a crate may refuse those targets with `compile_error!`.
-  One that no build lacks, or that no build has, such as `cfg(any())`, is none;
+- a `mod` with no file, by its name, a `#[path]` or a `cfg_attr(.., path = ..)`, in any file a crate or a build script
+  can reach, which rustc refuses (E0583). Which targets lack it is read from a table of what `rustc --print cfg` 1.100.1
+  says of each of its 332 targets ([`src/cfg-of-targets.txt`](src/cfg-of-targets.txt), made by
+  `scripts/target-cfgs.sh`), with `debug_assertions` and `overflow_checks` on, as in the profile `cargo clippy` builds,
+  and features, `test` and names the table doesn't know free. When every target lacks it, it is this error. When only
+  some do, such as `#[cfg(windows)] mod w;`, it is a warning that names how many and one of them: a crate may refuse those
+  targets with `compile_error!`. When none does, such as `cfg(any())` or `cfg(not(debug_assertions))`, it is nothing;
 - a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
 - a file that nests too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax tree in each
   other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, or text

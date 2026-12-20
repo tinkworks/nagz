@@ -7,6 +7,7 @@
 //! it. Only attributes that change an answer are kept: the lint levels, `cfg_attr` and `cfg(test)`.
 
 use crate::builds::{Features, NEVER, may_have, may_lack};
+use crate::cfg::Targets;
 use crate::config::sets_a_level;
 use crate::files::Files;
 use crate::needed::any_in;
@@ -478,9 +479,22 @@ impl ModTree {
             for (path, cfg) in &decl.cfg_paths {
                 let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
                 let (place, found) = (places(file, mod_rs, &one), loads(file, mod_rs, &one, files));
+                let with: Vec<String> = has.iter().chain([cfg]).cloned().collect();
                 if found.is_none() && built {
-                    let with: Vec<String> = has.iter().chain([cfg]).cloned().collect();
                     self.lost(file, &one, &place, &with, files);
+                }
+                // Walked as the file of its name is, in the builds where the `cfg_attr` holds.
+                if let Some(child) = &found {
+                    let mut inherited = here.clone();
+                    inherited.attrs.extend(decl.above.attrs.iter().cloned());
+                    let kept = format!("cfg({cfg})");
+                    if may_lack(cfg) && !inherited.attrs.contains(&kept) {
+                        inherited.attrs.push(kept);
+                    }
+                    inherited.test |= decl.above.test;
+                    let view = View { above: inherited, builds, of_root, private: private && !decl.public, mod_rs: true };
+                    let built = built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test);
+                    self.file(child, (package, view), (built, on, &with), (summaries, files), around);
                 }
                 self.perhaps.extend(found);
                 self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)));
@@ -511,17 +525,25 @@ impl ModTree {
     /// the tree is [`ModTree::outside`]'s. Where only some targets lack it, it is a warning: a crate may refuse the others
     /// with a `compile_error!`.
     fn lost(&mut self, file: &Path, decl: &ModDecl, places: &[PathBuf], cfgs: &[String], files: &dyn Files) {
-        if places.iter().any(|p| !inside(files.root(), p)) || !crate::cfg::together(cfgs.iter().map(String::as_str)) {
+        if places.iter().any(|p| !inside(files.root(), p)) {
             return;
         }
         let names: Vec<String> = places.iter().map(|p| format!("`{}`", p.strip_prefix(files.root()).unwrap_or(p).display())).collect();
         let names = names.join(" or ");
-        if crate::cfg::on_every_target(cfgs.iter().map(String::as_str)) == Some(false) {
-            let why = format!("on some targets rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
-            self.lacking.insert((file.to_path_buf(), why));
-        } else {
-            let why = format!("rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
-            self.missing.insert((file.to_path_buf(), why));
+        match crate::cfg::targets_with(cfgs.iter().map(String::as_str)) {
+            Targets::None => {}
+            Targets::Some(count, first) => {
+                let of = crate::cfg::target_count();
+                let why = format!(
+                    "on {count} of {of} targets, such as {first}, rustc refuses its crate: there is no file for `mod {}`, {names}",
+                    decl.name
+                );
+                self.lacking.insert((file.to_path_buf(), why));
+            }
+            Targets::All => {
+                let why = format!("rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
+                self.missing.insert((file.to_path_buf(), why));
+            }
         }
     }
 }

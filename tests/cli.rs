@@ -377,6 +377,20 @@ fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
         ("src/lib.rs", "#[cfg(all(test, not(test)))]\nmod off;\n", "", 0),
         ("src/lib.rs", "#[cfg_attr(any(), path = \"u.rs\")]\nmod m;\n", "src/m.rs", 0),
         ("src/lib.rs", "#[cfg(any())]\nmod m {\n    mod n;\n}\n", "", 0),
+        // The profile that `cargo clippy` builds has these on every target, and every target has one of these values.
+        ("src/lib.rs", "#[cfg(debug_assertions)]\nmod m;\n", "", ERROR),
+        ("src/lib.rs", "#[cfg_attr(not(debug_assertions), path = \"r.rs\")]\nmod m;\n", "src/r.rs", ERROR),
+        ("src/lib.rs", "#[cfg(debug_assertions)]\nmod m {\n    mod n;\n}\n", "", ERROR),
+        ("src/lib.rs", "#[cfg(not(debug_assertions))]\nmod m;\n", "", 0),
+        ("src/lib.rs", "#[cfg(any(target_endian = \"little\", target_endian = \"big\"))]\nmod m;\n", "", ERROR),
+        (
+            "src/lib.rs",
+            "#[cfg(any(target_pointer_width = \"16\", target_pointer_width = \"32\", target_pointer_width = \"64\"))]\nmod m;\n",
+            "",
+            ERROR,
+        ),
+        // A name that no table knows may be on anywhere.
+        ("src/lib.rs", "#[cfg(target_foo = \"x\")]\nmod m;\n", "", ERROR),
     ] {
         let d = Dir::new();
         d.write("Cargo.toml", &feature);
@@ -388,10 +402,30 @@ fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
         let out = d.nagz(&[]);
         let stderr = String::from_utf8_lossy(&out.stderr);
         let error = format!("error: {path} wasn't checked: rustc refuses its crate: there is no file for `mod");
-        let warning = format!("warning: {path}: on some targets rustc refuses its crate: there is no file for `mod");
-        let said = [stderr.contains(&error), stderr.contains(&warning)];
+        let warning = |l: &str| {
+            l.starts_with(&format!("warning: {path}: on "))
+                && l.contains(" of 332 targets, such as ")
+                && l.contains("there is no file for `mod")
+        };
+        let said = [stderr.contains(&error), stderr.lines().any(warning)];
         let code = if want == ERROR { 4 } else { 0 };
         assert_eq!((out.status.code(), said), (Some(code), [want == ERROR, want == WARNING]), "{text} {stderr}");
+    }
+    // One in a file that a `cfg_attr` path gives, as in the file of the module's name.
+    for (attr, more, want) in [("all()", "", 4), ("unix", "src/m.rs", 0), ("unix", "", 0)] {
+        let lib = format!("#[cfg_attr({attr}, path = \"u.rs\")]\nmod m;\n");
+        let mut files = vec![("Cargo.toml", PACKAGE), ("src/lib.rs", lib.as_str()), ("src/u.rs", "mod k;\n")];
+        if !more.is_empty() {
+            files.push((more, ""));
+        }
+        let d = Dir::new();
+        for (path, text) in &files {
+            d.write(path, text);
+        }
+        let out = d.nagz(&[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(want), "{attr} {more}: {stderr}");
+        assert!(stderr.contains("src/u.rs") && stderr.contains("there is no file for `mod k`"), "{attr} {more}: {stderr}");
     }
     // A change that adds one.
     let d = repo();
