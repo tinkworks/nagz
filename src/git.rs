@@ -99,6 +99,8 @@ impl Drop for Batch {
 pub struct Commit {
     paths: Vec<PathBuf>,
     blobs: HashMap<PathBuf, String>,
+    /// The symlinks, whose blobs are the paths they hold.
+    links: HashMap<PathBuf, String>,
     batch: Mutex<Option<Batch>>,
     failed: AtomicUsize,
 }
@@ -112,16 +114,18 @@ impl Commit {
         let listing = git(dir, &["ls-tree", "-r", "-z", commit])?;
         let mut blobs = HashMap::new();
         let mut paths = Vec::new();
+        let mut links = HashMap::new();
         for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
             let entry = String::from_utf8_lossy(entry);
             let Some((meta, path)) = entry.split_once('\t') else { continue };
             let mut meta = meta.split_whitespace();
-            // A symlink's blob is its target's path, not Rust: skipped, as `Dir` and `Worktree` skip it.
             let (Some(mode), Some("blob"), Some(oid)) = (meta.next(), meta.next(), meta.next()) else { continue };
+            let path = PathBuf::from(path);
+            // A symlink's blob is its target's path, not Rust: no file, as `Dir` and `Worktree` have it.
             if mode == "120000" {
+                links.insert(path, oid.to_string());
                 continue;
             }
-            let path = PathBuf::from(path);
             if wanted(&path) {
                 paths.push(path.clone());
             }
@@ -139,7 +143,7 @@ impl Commit {
             .spawn()
             .map_err(|e| GitError(format!("git cat-file: {e}")))?;
         let batch = Batch::from_child(child);
-        Ok(Commit { paths, blobs, batch: Mutex::new(batch), failed: AtomicUsize::new(0) })
+        Ok(Commit { paths, blobs, links, batch: Mutex::new(batch), failed: AtomicUsize::new(0) })
     }
 }
 
@@ -148,6 +152,17 @@ impl Commit {
     #[must_use]
     pub fn failed(&self) -> usize {
         self.failed.load(Ordering::Relaxed)
+    }
+
+    fn blob(&self, oid: &str) -> Option<Vec<u8>> {
+        let mut batch = self.batch.lock().ok()?;
+        let bytes = batch.as_mut().and_then(|b| b.read(oid));
+        if bytes.is_none() {
+            // Out of step with git's stream or gone: no later answer can be trusted.
+            *batch = None;
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        bytes
     }
 }
 
@@ -170,15 +185,10 @@ impl Files for Commit {
         wanted(path) && self.blobs.contains_key(path)
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        let oid = self.blobs.get(path)?;
-        let mut batch = self.batch.lock().ok()?;
-        let bytes = batch.as_mut().and_then(|b| b.read(oid));
-        if bytes.is_none() {
-            // Out of step with git's stream or gone: no later answer can be trusted.
-            *batch = None;
-            self.failed.fetch_add(1, Ordering::Relaxed);
-        }
-        bytes
+        self.blob(self.blobs.get(path)?)
+    }
+    fn link(&self, path: &Path) -> Option<PathBuf> {
+        String::from_utf8(self.blob(self.links.get(path)?)?).ok().map(PathBuf::from)
     }
 }
 
@@ -219,5 +229,8 @@ impl Files for Worktree {
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         std::fs::read(self.dir.join(path)).ok()
+    }
+    fn link(&self, path: &Path) -> Option<PathBuf> {
+        std::fs::read_link(self.dir.join(path)).ok()
     }
 }

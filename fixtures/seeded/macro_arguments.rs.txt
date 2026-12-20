@@ -55,3 +55,20 @@ tokens! {
         dbg!(1); //~ clippy::dbg_macro
     }
 }
+
+macro_rules! arrows {
+    ($($(#[$a:meta])* $n:ident($($p:ident: $t:ty),*) => $b:block)*) => {
+        $($(#[$a])* fn $n($($p: $t),*) $b)*
+    };
+}
+
+arrows! {
+    #[allow(clippy::dbg_macro)]
+    allowed_arrow(a: u8, b: Result<u8, u8>) => {
+        dbg!(a);
+        println!("{}", dbg!(1));
+    }
+    an_arrow(a: u8) => {
+        dbg!(a); //~ clippy::dbg_macro
+    }
+}

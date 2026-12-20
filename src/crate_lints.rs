@@ -3,9 +3,9 @@
 //! They run on whole packages, after the lints that read one file, and only on packages where a scan of the text
 //! finds something to look at. A file that no target of its package loads isn't compiled, so it has no finding here.
 
-use crate::files::{Files, Memory};
+use crate::files::{Files, Memory, normalize};
 use crate::krate::Crate;
-use crate::modtree::{Inherited, ModDecl, normalize};
+use crate::modtree::{Inherited, ModDecl};
 use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
 use crate::targets::{Target, targets};
 use crate::tree::on_threads;
@@ -30,7 +30,7 @@ pub(crate) struct Source<'a> {
 
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
 /// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
-/// the cache gets the ones that are used.
+/// the cache gets the ones that are used. With them, the files that these lints needed and that nest too deep.
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
@@ -38,7 +38,7 @@ pub(crate) fn lint_packages(
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
-) -> Vec<(PathBuf, Finding)> {
+) -> (Vec<(PathBuf, Finding)>, Vec<PathBuf>) {
     let scans = on_threads(sources, threads, |s| {
         std::str::from_utf8(s.bytes).map_or((false, false), |text| (may_need_safety_docs(text), may_have_path(text)))
     });
@@ -51,7 +51,7 @@ pub(crate) fn lint_packages(
         load(paths, &by_path, &made, files, cache, threads, outlines);
     };
     load(looked_at.collect(), &mut outlines);
-    let mut chosen = may_load_twice(sources, &outlines, &package_of);
+    let mut chosen = may_load_twice(sources, &outlines, files, &package_of);
     for s in sources {
         if let Some(package) = package_of(s.path)
             && outlines.get(s.path).is_some_and(|o| any_undocumented(&o.items, packages[package].1.check_private_items))
@@ -94,7 +94,7 @@ pub(crate) fn lint_packages(
             out.push((path, f));
         }
     }
-    out
+    (out, outlines.into_iter().filter(|(_, o)| o.too_deep).map(|(path, _)| path).collect())
 }
 
 /// The findings of a file that is a whole crate.
@@ -112,7 +112,7 @@ pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<
 
 fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> Vec<(PathBuf, Finding)> {
     let mut out = Vec::new();
-    safety_doc::check(krate, config, &|path| files.text(path), &mut out);
+    safety_doc::check(krate, config, &|path| files.text(&normalize(path, files)), &mut out);
     duplicate_mod::check(krate, config, files.root(), &mut out);
     out
 }
@@ -120,20 +120,20 @@ fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> Vec<(Pat
 /// The files that the `#[path]`s among `items` may name, for each `mod` by itself. A module's `mod`s are beside its
 /// file or in the directory of its name, which only the walk knows, so `dirs` has both. False when an inline module
 /// has a `#[path]`.
-fn path_targets(items: &[Item], dirs: &[PathBuf], top: bool, out: &mut Vec<BTreeSet<PathBuf>>) -> bool {
+fn path_targets(items: &[Item], dirs: &[PathBuf], top: bool, files: &dyn Files, out: &mut Vec<BTreeSet<PathBuf>>) -> bool {
     let mut known = true;
     for item in items {
         match item {
-            Item::Block { items, .. } => known &= path_targets(items, dirs, top, out),
+            Item::Block { items, .. } => known &= path_targets(items, dirs, top, files, out),
             Item::Mod(Mod { items: Some(_), paths, .. }) if !paths.is_empty() => known = false,
             Item::Mod(Mod { items: Some(items), name, .. }) => {
                 let dirs: Vec<PathBuf> = dirs.iter().map(|d| d.join(name)).collect();
-                known &= path_targets(items, &dirs, false, out);
+                known &= path_targets(items, &dirs, false, files, out);
             }
             Item::Mod(m) => {
                 // At a file's top level a `#[path]` starts from the file's own directory.
                 let from = if top { &dirs[..1] } else { dirs };
-                out.push(m.paths.iter().flat_map(|(_, path)| from.iter().map(move |d| normalize(&d.join(path)))).collect());
+                out.push(m.paths.iter().flat_map(|(_, path)| from.iter().map(move |d| normalize(&d.join(path), files))).collect());
             }
             _ => {}
         }
@@ -147,6 +147,7 @@ fn path_targets(items: &[Item], dirs: &[PathBuf], top: bool, out: &mut Vec<BTree
 fn may_load_twice(
     sources: &[Source<'_>],
     outlines: &HashMap<PathBuf, Outline>,
+    files: &dyn Files,
     package_of: &dyn Fn(&Path) -> Option<usize>,
 ) -> BTreeSet<usize> {
     let mut chosen = BTreeSet::new();
@@ -160,7 +161,7 @@ fn may_load_twice(
         let (Some(package), Some(outline)) = (package_of(s.path), outlines.get(s.path)) else { continue };
         // By `mod`: the two places that one may name aren't two loads.
         let mut targets = Vec::new();
-        let mut twice = !path_targets(&outline.items, &dirs_of(s.path), true, &mut targets);
+        let mut twice = !path_targets(&outline.items, &dirs_of(s.path), true, files, &mut targets);
         for target in targets.into_iter().flatten() {
             // A file of another package brings its own `mod`s, which that package's walk may not reach.
             twice |= package_of(&target) != Some(package);
@@ -180,7 +181,7 @@ fn may_load_twice(
             for dir in dirs_of(s.path) {
                 let dir = decl.inline.iter().fold(dir, |d, m| d.join(m));
                 for file in [dir.join(format!("{name}.rs")), dir.join(name).join("mod.rs")] {
-                    if let Some(&other) = loaded.get(&normalize(&file)) {
+                    if let Some(&other) = loaded.get(&normalize(&file, files)) {
                         chosen.insert(other);
                         chosen.extend(package_of(s.path));
                     }

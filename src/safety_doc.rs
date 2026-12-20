@@ -48,7 +48,7 @@ impl Docs {
             .iter()
             .map(|p| match p {
                 Piece::Text(kind, text) => Some((*kind, text.clone())),
-                Piece::Include(path) => Some((Kind::Raw, read(&crate::modtree::normalize(&dir.join(path)))?)),
+                Piece::Include(path) => Some((Kind::Raw, read(&dir.join(path))?)),
             })
             .collect();
         pieces.is_some_and(|p| !has_safety_heading(&markdown(p)))

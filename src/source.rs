@@ -1,11 +1,12 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
 use crate::modtree::{Inherited, attr_text};
-use crate::{Config, Level, Lint, tokens};
+use crate::{Config, Level, Lint, cfg, depth, tokens};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::cell::{Cell, LazyCell};
+use std::collections::HashMap;
 
 /// One thing a lint found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,15 +29,17 @@ pub fn lint_source(text: &str, config: &Config) -> Vec<Finding> {
 /// [`lint_source`], where `in_test_file` says the whole file is compiled only for tests.
 #[must_use]
 pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Finding> {
-    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: in_test_file })
+    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: in_test_file, test_code: in_test_file })
 }
 
 /// [`lint_source`] for a file that inherits `above` from the modules that declare it: their
 /// `allow`s apply, and a `#[cfg(test)]` among them makes the whole file test code. The lints that need the file's
-/// crate see a crate with this one file.
+/// crate see a crate with this one file. A text whose code nests too deep to be checked has none:
+/// [`Report::unchecked`](crate::Report::unchecked) is where a run says so.
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
-    let mut out = lint_syntax(text, &SourceFile::parse(text, Edition::Edition2024).tree(), config, above);
+    let work = || lint_syntax(text, &depth::tree(text), config, above);
+    let mut out = depth::within(text, work).unwrap_or_default();
     let crate_wide = crate::crate_lints::lint_alone(text, config, above);
     if !crate_wide.is_empty() {
         out.extend(crate_wide);
@@ -48,20 +51,26 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
 /// The lints that read one file and nothing else: [`lint_source_with`] without those that need its crate. `file` is
 /// `text`, parsed.
 pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
-    let in_test_file = above.test;
     let lines = LineIndex::new(text);
     let mut out = Vec::new();
+    let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
-        let test = in_test_file || inner.test || in_test_code(node);
         let own: Vec<String> = attrs_outermost_first(node);
-        let attrs = above.attrs.iter().chain(own.iter()).chain(inner.attrs.iter());
-        let level = config.level_at(lint, test, attrs.map(String::as_str));
+        let inside = || own.iter().chain(inner.attrs.iter()).map(String::as_str);
+        let test = above.test || inside().any(needs_test);
+        let level = config.level_at(lint, test, above.attrs.iter().map(String::as_str).chain(inside()));
+        if level == Level::Allow {
+            return;
+        }
         let in_tests_allowed = match lint {
             Lint::UnwrapUsed => config.allow_unwrap_in_tests,
             Lint::DbgMacro => config.allow_dbg_in_tests,
             _ => false,
         };
-        if level == Level::Allow || (test && in_tests_allowed) {
+        if in_tests_allowed && (above.test_code || inside().any(is_test_attr) || may_be_made_a_test(node, inside(), above.test, &macros)) {
+            return;
+        }
+        if lint == Lint::UnwrapUsed && config.allow_unwrap_in_consts && inner.constant {
             return;
         }
         let (line, column) = lines.position(text, start);
@@ -82,10 +91,9 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e))
-                    && !(lint == Lint::UnwrapUsed && tokens::in_const_context(&node))
-                {
-                    report(lint, &node, tokens::expr_start(&node), message.into(), &outside);
+                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e, None)) {
+                    let scope = if lint == Lint::UnwrapUsed { &tokens::Scope::outside(&node) } else { &outside };
+                    report(lint, &node, tokens::expr_start(&node), message.into(), scope);
                 }
             }
             SyntaxKind::CLOSURE_EXPR => {
@@ -144,15 +152,16 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
     out
 }
 
-/// What `unwrap_used` or `byte_char_slices` says of `e` itself.
-pub(crate) fn expression(e: &ast::Expr) -> Option<(Lint, &'static str)> {
+/// What `unwrap_used` or `byte_char_slices` says of `e` itself. `call` is the macro call that `e` is an argument of,
+/// when it is in a tree of its own.
+pub(crate) fn expression(e: &ast::Expr, call: Option<&SyntaxNode>) -> Option<(Lint, &'static str)> {
     match e {
         ast::Expr::MethodCallExpr(call) => {
             let no_args = call.arg_list().is_some_and(|a| a.args().next().is_none());
             let message = tokens::unwrap_message(call.name_ref()?.text())?;
             no_args.then_some((Lint::UnwrapUsed, message))
         }
-        ast::Expr::CallExpr(call) => tokens::unwrap_by_path(call).map(|message| (Lint::UnwrapUsed, message)),
+        ast::Expr::CallExpr(function_call) => tokens::unwrap_by_path(function_call, call).map(|message| (Lint::UnwrapUsed, message)),
         _ => tokens::is_byte_char_slice(e).then_some((Lint::ByteCharSlices, tokens::BYTE_CHARS)),
     }
 }
@@ -312,21 +321,119 @@ fn in_extern_block(node: &SyntaxNode) -> bool {
     node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
 }
 
-/// Is `node` in code that only a test build compiles: under `#[cfg(test)]` or `#[test]`?
-fn in_test_code(node: &SyntaxNode) -> bool {
-    node.ancestors().any(|n| own_attrs(&n).any(|a| is_test_attr(&a)))
+/// May a macro make a `#[test]` of what `node`, under the attributes `attrs`, is in? One of the file's shows what it
+/// does, and `test`, which says that only a test build has the file, decides for the others.
+fn may_be_made_a_test<'a>(node: &SyntaxNode, mut attrs: impl Iterator<Item = &'a str>, test: bool, macros: &HashMap<String, bool>) -> bool {
+    (test && attrs.any(|a| !is_builtin(a))) || item_macro(node).is_some_and(|name| macros.get(&name).copied().unwrap_or(test))
 }
 
+/// The name of the macro that `node` is a call of, when it stands where items do, so that it may make functions.
+fn item_macro(node: &SyntaxNode) -> Option<String> {
+    let items = [SyntaxKind::SOURCE_FILE, SyntaxKind::ITEM_LIST, SyntaxKind::MACRO_ITEMS];
+    let call = ast::MacroCall::cast(node.clone()).filter(|_| node.parent().is_some_and(|p| items.contains(&p.kind())))?;
+    Some(call.path()?.segment()?.name_ref()?.text().to_string())
+}
+
+/// The macros that a file defines, each with whether it makes a `#[test]` of what it is given. Not those that call
+/// another macro, which may.
+fn macros_making_tests(file: &SyntaxNode) -> HashMap<String, bool> {
+    let mut out = HashMap::new();
+    for rules in file.descendants().filter_map(ast::MacroRules::cast) {
+        let (Some(name), Some(body)) = (rules.name(), rules.token_tree()) else { continue };
+        let tokens = || body.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
+        // In `#[test]`, `#[tokio::test]` or `#[cfg(test)]`, and not a word of the macro's own.
+        let in_attribute = |t: &SyntaxToken| {
+            let mut before = t.parent_ancestors().filter_map(|n| n.prev_sibling_or_token());
+            before.any(|e| e.kind() == SyntaxKind::POUND)
+        };
+        let test = tokens().any(|t| t.text().contains("test") && in_attribute(&t));
+        if test || !tokens().any(|t| t.kind() == SyntaxKind::BANG) {
+            *out.entry(name.text().to_string()).or_default() |= test;
+        }
+    }
+    out
+}
+
+/// An attribute's name, without its path, from its text as [`attr_text`] gives it.
+fn attr_name(attr: &str) -> &str {
+    let path = attr.split(['(', '=', '[', '{']).next().unwrap_or(attr);
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// Does the attribute make what it is on clippy's test code: `#[cfg(test)]` and nothing more in the `cfg`, `#[test]`, or
+/// one named after it (`#[tokio::test]`, `#[rstest]`), which is taken to make a `#[test]`?
 pub(crate) fn is_test_attr(attr: &str) -> bool {
-    matches!(attr, "test" | "cfg(test)")
+    match attr.strip_prefix("cfg_attr(").and_then(|rest| rest.strip_suffix(')')) {
+        Some(rest) => cfg::split(rest).into_iter().skip(1).any(is_test_attr),
+        None => attr == "cfg(test)" || attr_name(attr).contains("test"),
+    }
+}
+
+/// Does the attribute keep what it is on out of every build but a test's?
+pub(crate) fn needs_test(attr: &str) -> bool {
+    let cfg = attr.strip_prefix("cfg(").and_then(|rest| rest.strip_suffix(')'));
+    match cfg {
+        Some(of) => of == "test" || (of.contains("test") && cfg::together([of]) && !cfg::together([of, "not(test)"])),
+        None => !attr.starts_with("cfg_attr(") && is_test_attr(attr),
+    }
+}
+
+/// The compiler's own attributes that code outside the standard library has, and its tools': any other is a macro's.
+const BUILTIN: &[&str] = &[
+    "allow",
+    "automatically_derived",
+    "cfg",
+    "cfg_attr",
+    "cold",
+    "deny",
+    "deprecated",
+    "derive",
+    "doc",
+    "expect",
+    "export_name",
+    "feature",
+    "forbid",
+    "global_allocator",
+    "ignore",
+    "inline",
+    "instruction_set",
+    "link",
+    "link_name",
+    "link_section",
+    "macro_export",
+    "macro_use",
+    "must_use",
+    "no_mangle",
+    "no_std",
+    "non_exhaustive",
+    "panic_handler",
+    "path",
+    "recursion_limit",
+    "repr",
+    "should_panic",
+    "target_feature",
+    "track_caller",
+    "type_length_limit",
+    "unsafe",
+    "used",
+    "warn",
+];
+
+fn is_builtin(attr: &str) -> bool {
+    BUILTIN.contains(&attr_name(attr)) || attr.starts_with("clippy::") || attr.starts_with("rustfmt::")
 }
 
 /// The attributes of `node` itself, as [`attr_text`] gives them. With its doc comments they lead its children, so a long
 /// list isn't read.
 pub(crate) fn own_attrs(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
+    own_attr_nodes(node).map(|a| attr_text(&a))
+}
+
+/// [`own_attrs`], as nodes.
+pub(crate) fn own_attr_nodes(node: &SyntaxNode) -> impl Iterator<Item = ast::Attr> + use<> {
     let children = ast::AnyHasAttrs::can_cast(node.kind()).then(|| node.children());
     let leading = children.into_iter().flatten().take_while(|n| matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
-    leading.filter_map(ast::Attr::cast).map(|a| attr_text(&a))
+    leading.filter_map(ast::Attr::cast)
 }
 
 /// The lints an `allow` or `expect` names: `(a, b)` gives `a` and `b`, and the reason is dropped.
@@ -424,7 +531,11 @@ impl LineIndex {
 /// The levels a crate root's inner attributes set for its whole crate, in order: the lint, the level, and whether
 /// it holds in test code only.
 pub(crate) fn crate_levels(text: &str) -> Vec<(Lint, Level, bool)> {
-    let file = SourceFile::parse(text, Edition::Edition2024).tree();
+    depth::within(text, || inner_levels(text)).unwrap_or_default()
+}
+
+fn inner_levels(text: &str) -> Vec<(Lint, Level, bool)> {
+    let file = depth::tree(text);
     let mut out = Vec::new();
     for attr in file.attrs() {
         let text = attr_text(&attr);

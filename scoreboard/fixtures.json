@@ -1,11 +1,11 @@
 {
   "clippy::byte_char_slices": {
-    "both": 24,
+    "both": 26,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::dbg_macro": {
-    "both": 5,
+    "both": 6,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -55,7 +55,7 @@
     "clippy_only": 0
   },
   "clippy::unwrap_used": {
-    "both": 39,
+    "both": 53,
     "nagz_only": 0,
     "clippy_only": 0
   },

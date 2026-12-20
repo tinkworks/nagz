@@ -47,6 +47,8 @@ pub struct Config {
     pub type_complexity_threshold: u64,
     /// `allow-unwrap-in-tests` in clippy.toml: `unwrap_used` is silent in test code.
     pub allow_unwrap_in_tests: bool,
+    /// `allow-unwrap-in-consts` in clippy.toml: `unwrap_used` is silent where a constant is computed. On by default.
+    pub allow_unwrap_in_consts: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
     /// `check-private-items` in clippy.toml: `missing_safety_doc` looks at what the crate doesn't export too.
@@ -68,6 +70,7 @@ impl Default for Config {
             too_many_arguments_threshold: 7,
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
+            allow_unwrap_in_consts: true,
             allow_dbg_in_tests: false,
             check_private_items: false,
             crate_levels: Vec::new(),
@@ -127,8 +130,8 @@ impl Config {
         level
     }
 
-    /// Apply a `clippy.toml`: the thresholds and `allow-*-in-tests` options the ported lints read. Other keys are
-    /// clippy's business and ignored.
+    /// Apply a `clippy.toml`: the options that the ported lints read, which are the fields of [`Config`] named after
+    /// one. Other keys are clippy's business and ignored.
     ///
     /// # Errors
     /// The file isn't TOML, or a key this reads has the wrong type.
@@ -150,6 +153,9 @@ impl Config {
         }
         if let Some(b) = flag("allow-unwrap-in-tests")? {
             self.allow_unwrap_in_tests = b;
+        }
+        if let Some(b) = flag("allow-unwrap-in-consts")? {
+            self.allow_unwrap_in_consts = b;
         }
         if let Some(b) = flag("allow-dbg-in-tests")? {
             self.allow_dbg_in_tests = b;

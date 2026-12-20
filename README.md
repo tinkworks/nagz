@@ -24,7 +24,9 @@ nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed
 ```
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
-unknown revision).
+unknown revision), 4 nothing at deny, but a file wasn't checked. That is one whose code may nest deeper than 64,000
+tokens, or whose modules and function bodies nest more than 32 deep: an error on stderr names it, and the other files
+are checked.
 
 ### A change against its base
 
@@ -95,7 +97,8 @@ Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lin
 `restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
 (the module tree, `src/modtree.rs`), the file's own and each item's. The innermost `allow`, `expect`, `warn`,
 `deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers `forbid`. The nearest
-`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests` and `check-private-items`.
+`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests` and
+`check-private-items`.
 
 ### Last fixtures run
 
@@ -103,8 +106,8 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 5 | 0 | 0 | parity |
+| `clippy::byte_char_slices` | 26 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 6 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
@@ -114,9 +117,9 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 39 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 53 | 0 | 0 | parity |
 | `unsafe_code` | 5 | 0 | 0 | parity |
-| **all** | **148** | **0** | **0** | |
+| **all** | **165** | **0** | **0** | |
 
 ### Last simee run
 
@@ -163,7 +166,8 @@ Licensed under the [Functional Source License, Version 1.1, ALv2 Future License]
 Run by hand on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, on a blobless clone of simee
 with its pull requests, `python3 -I scripts/scoreboard.py replay <clone> --prs --jobs 4`: 90 candidate commits up to
 the pin, 8 of them fix commits (all on pull requests; none on main), 3 skipped because a side didn't compile. About
-2 hours cold, 1.5 minutes again with the clippy answers cached.
+2 hours cold, 1.5 minutes again with the clippy answers cached. The run predates the merge with main in #24, so its
+counts aren't those of the nagz on main.
 
 | lint | ported | fixed | caught | missed | recall | extra (false positives) | fixed at the base |
 |---|---|--:|--:|--:|--:|--:|--:|

@@ -6,7 +6,8 @@
 //! reaches, on both sides, and prints only the findings the change adds. `--force-warn`
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name.
 //!
-//! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer.
+//! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer, 4 nothing at deny, but a
+//! file whose code nests too deep wasn't checked.
 
 use nagz::{Cache, Config, Lint, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
@@ -46,7 +47,7 @@ fn main() {
     let started = Instant::now();
     let mut cache = cache_file.as_ref().and_then(|p| std::fs::read(p).ok()).map_or_default(|b| Cache::from_bytes(&b));
     let loaded = started.elapsed();
-    let failed = if let Some(rev) = base {
+    let code = if let Some(rev) = base {
         change(&root, &rev, &config, &mut cache, threads).unwrap_or_else(|e| {
             eprintln!("nagz --base: {e}");
             std::process::exit(3);
@@ -64,16 +65,24 @@ fn main() {
             loaded.as_millis(),
             started.elapsed().as_millis()
         );
-        report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny)
+        exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &report.unchecked)
     };
     if let Some(Err(e)) = cache_file.as_ref().map(|path| std::fs::write(path, cache.to_bytes())) {
         eprintln!("cache not written: {e}");
     }
-    std::process::exit(i32::from(failed));
+    std::process::exit(code);
 }
 
-/// `--base`: print what the change adds; whether any of it is at deny.
-fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: usize) -> Result<bool, git::GitError> {
+/// The code to exit with, after naming the files that weren't checked.
+fn exit_code(denied: bool, unchecked: &[String]) -> i32 {
+    for path in unchecked {
+        eprintln!("error: {path} wasn't checked: its code nests too deep");
+    }
+    if denied { 1 } else { 4 * i32::from(!unchecked.is_empty()) }
+}
+
+/// `--base`: print what the change adds; the code to exit with.
+fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: usize) -> Result<i32, git::GitError> {
     let started = Instant::now();
     let base_commit = git::merge_base(root, rev)?;
     let changed = git::changed_since(root, &base_commit)?;
@@ -106,5 +115,5 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         found.added.len(),
         started.elapsed().as_millis()
     );
-    Ok(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny))
+    Ok(exit_code(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny), &found.unchecked))
 }

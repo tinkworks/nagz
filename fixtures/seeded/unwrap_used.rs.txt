@@ -238,3 +238,153 @@ fn constants() {
     let e = vec![0; ONE.unwrap()]; //~ clippy::unwrap_used
     const CLOSURE: fn() -> usize = || ONE.unwrap(); //~ clippy::unwrap_used
 }
+
+fn runtime() -> Option<u8> {
+    Some(1)
+}
+
+// Macros with a syntax of their own that looks like a constant's.
+macro_rules! config {
+    (struct $n:ident { $($f:ident: $t:ty = $e:expr),* $(,)? }) => {
+        struct $n {
+            $($f: $t),*
+        }
+        impl Default for $n {
+            fn default() -> Self {
+                $n { $($f: $e),* }
+            }
+        }
+    };
+}
+
+macro_rules! functions {
+    (enum { $($v:ident = $e:expr),* }) => {
+        $(fn $v() -> u8 { $e })*
+    };
+    ($(static $n:ident: $t:ty = $e:expr;)*) => {
+        $(fn $n() -> $t { $e })*
+    };
+    ($(const $n:ident: $t:ty = $e:expr;)*) => {
+        $(fn $n() -> $t { $e })*
+    };
+}
+
+config! {
+    struct Configured {
+        first: u8 = runtime().unwrap(), //~ clippy::unwrap_used
+        second: usize = ONE.unwrap(), //~ clippy::unwrap_used
+    }
+}
+
+functions! {
+    enum {
+        of_an_enum = runtime().map(|v| v + 1).unwrap() //~ clippy::unwrap_used
+    }
+}
+
+functions! {
+    static of_a_static: u8 = runtime().unwrap(); //~ clippy::unwrap_used
+    static of_a_call_of_std: String = std::env::var("A").unwrap(); //~ clippy::unwrap_used
+    static of_a_parse: u8 = "1".parse().unwrap(); //~ clippy::unwrap_used
+}
+
+functions! {
+    const of_a_const: u8 = runtime().unwrap(); //~ clippy::unwrap_used
+}
+
+const fn at_build_time() -> Option<u8> {
+    Some(1)
+}
+
+tokens! {
+    const A_CONSTANT: u8 = at_build_time().unwrap();
+    static A_STATIC: u8 = at_build_time().unwrap();
+}
+
+// Attributes on what is no item.
+macro_rules! arrows {
+    ($($(#[$a:meta])* $n:ident => $b:block)*) => {
+        $($(#[$a])* fn $n() $b)*
+    };
+}
+
+macro_rules! entries {
+    ($($(#[$a:meta])* $n:ident: $e:expr),*) => {
+        $($(#[$a])* fn $n() { let _ = $e; })*
+    };
+}
+
+arrows! {
+    #[allow(clippy::unwrap_used)]
+    allowed_arrow => {
+        runtime().unwrap();
+        assert_eq!(runtime().unwrap(), 1);
+    }
+    an_arrow => {
+        runtime().unwrap(); //~ clippy::unwrap_used
+    }
+}
+
+entries! {
+    #[allow(clippy::unwrap_used)]
+    allowed_entry: (1, runtime().unwrap()),
+    an_entry: runtime().unwrap(), //~ clippy::unwrap_used
+    #[allow(clippy::unwrap_used)]
+    allowed_last: vec![1, runtime().unwrap()]
+}
+
+// Aliases of the file.
+type Maybe = Option<u8>;
+type Again = Maybe;
+type Outcome<T> = Result<T, u8>;
+type Never = Result<u8, std::convert::Infallible>;
+type NotOne = Own;
+
+struct Own;
+
+impl Own {
+    fn unwrap(_: u8) {}
+}
+
+fn by_alias(x: Maybe, r: Outcome<u8>, n: Never) {
+    Maybe::unwrap(x); //~ clippy::unwrap_used
+    <Again>::unwrap(x); //~ clippy::unwrap_used
+    Outcome::<u8>::unwrap_err(r); //~ clippy::unwrap_used
+    assert_eq!(Maybe::unwrap(x), 1); //~ clippy::unwrap_used
+    Never::unwrap(n);
+    NotOne::unwrap(1);
+    {
+        type Maybe = Own;
+        Maybe::unwrap(1);
+        println!("{:?}", Maybe::unwrap(1));
+    }
+}
+
+trait Unwraps {
+    fn unwrap(_: u8);
+}
+
+fn by_a_parameter<Maybe: Unwraps>() {
+    Maybe::unwrap(1);
+    tokens! { Maybe::unwrap(1); }
+}
+
+mod elsewhere {
+    struct Maybe;
+
+    impl Maybe {
+        fn unwrap(_: u8) {}
+    }
+
+    fn by_a_name_of_its_own() {
+        Maybe::unwrap(1);
+    }
+}
+
+mod below {
+    use super::*;
+
+    fn through_a_glob(x: Option<u8>) {
+        Maybe::unwrap(x); //~ clippy::unwrap_used
+    }
+}

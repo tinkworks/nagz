@@ -8,10 +8,11 @@
 //!
 //! What can't be seen hides: an import that leads out of the crate, or nowhere, takes its name in both spaces.
 
+use crate::cfg;
 use crate::krate::Crate;
-use crate::outline::{Item, Mod, Use, Vis};
+use crate::outline::{Item, Mod, Undocumented, Use, Vis};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +53,8 @@ impl Import {
 struct Globs {
     /// The modules they name, each with the widest of their visibilities.
     targets: BTreeMap<usize, Vis>,
+    /// The `cfg`s of the glob that names each module, for those that one glob alone does.
+    cfgs: HashMap<usize, Vec<String>>,
     /// Those of them with globs that this module can see through.
     deeper: Vec<(usize, Vis)>,
     /// How many name no module of the crate, and how many of those aren't private.
@@ -163,6 +166,13 @@ impl<'c, 'a> Names<'c, 'a> {
                         globs.foreign -= 1;
                         globs.foreign_shared -= usize::from(u.vis > Vis::Private);
                     }
+                    let known = globs.targets.contains_key(&target);
+                    if known || !u.cfg.is_empty() {
+                        let cfg = globs.cfgs.entry(target).or_insert_with(|| if known { Vec::new() } else { u.cfg.clone() });
+                        if *cfg != u.cfg {
+                            cfg.clear();
+                        }
+                    }
                     if globs.targets.get(&target).is_some_and(|vis| *vis >= u.vis) {
                         continue;
                     }
@@ -176,6 +186,8 @@ impl<'c, 'a> Names<'c, 'a> {
             if !more {
                 break;
             }
+            // When each glob is found through the next one, every round in the same order finds one.
+            globs.reverse();
         }
         self.imports.get_mut().clear();
     }
@@ -248,6 +260,43 @@ impl<'c, 'a> Names<'c, 'a> {
             }
         }
         out
+    }
+
+    /// Whether a glob of `m` gives `name` as something else than `place` too, in one build. Rustc refuses a use of such a
+    /// name, and takes only one of them for exported: which, its order of resolution says.
+    fn contested(&self, m: usize, name: &str, space: Space, place: Place) -> bool {
+        let defined = self.defined.get(name).map_or(&[][..], Vec::as_slice);
+        let globs = &self.globs[m];
+        if defined.len() < 2 || globs.targets.len() < 2 {
+            return false;
+        }
+        let own = defined.iter().copied().filter(|d| globs.targets.contains_key(d));
+        let from: BTreeSet<usize> = own.chain(globs.deeper.iter().map(|&(target, _)| target)).collect();
+        let cfgs = |target: usize, (at, i): Place| {
+            let item = match &self.krate.modules[at].items[i] {
+                Item::Mod(m) => &m.attrs.cfg[..],
+                Item::Trait { attrs, .. } | Item::Fn { undocumented: Some(Undocumented { attrs, .. }), .. } => &attrs.cfg[..],
+                _ => &[],
+            };
+            globs.cfgs.get(&target).into_iter().flatten().chain(&self.krate.modules[at].attrs.cfg).chain(item).map(String::as_str)
+        };
+        let (mut ours, mut others) = (Vec::new(), Vec::new());
+        for target in from {
+            self.count();
+            let found = self.lookup(target, name, space, m);
+            // An import of another crate's.
+            if found.places.is_empty() && self.takes(target, name, space) {
+                return true;
+            }
+            for other in found.places {
+                if other == place { &mut ours } else { &mut others }.push((target, other));
+            }
+        }
+        others.iter().any(|&(to, other)| {
+            let together = |&(target, place): &(usize, Place)| cfg::together(cfgs(target, place).chain(cfgs(to, other)));
+            // Two of one name in one module are for two builds, or rustc refuses them.
+            other.0 != place.0 && !self.krate.alternatives(other.0, place.0) && ours.iter().any(together)
+        })
     }
 
     /// What `u`, the item `i` of the module `m`, brings in.
@@ -372,6 +421,8 @@ impl<'c, 'a> Names<'c, 'a> {
             Gives(usize, (&'a str, Space, Place)),
         }
         let modules = &self.krate.modules;
+        let hands_on =
+            |m: usize, (name, space, place): (&str, Space, Place)| !self.takes(m, name, space) && !self.contested(m, name, space, place);
         let (mut exported, mut wanted) = (vec![false; modules.len()], vec![false; modules.len()]);
         // By module: the modules with a `pub` glob of it, and what it gives them.
         let (mut globs_of, mut gives) = (vec![Vec::new(); modules.len()], vec![HashSet::new(); modules.len()]);
@@ -390,7 +441,7 @@ impl<'c, 'a> Names<'c, 'a> {
                     for (&target, _) in self.globs[m].targets.iter().filter(|(_, vis)| **vis == Vis::Public) {
                         globs_of[target].push(m);
                         todo.push(Step::Want(target));
-                        let known = gives[target].iter().filter(|(name, space, _)| !self.takes(m, name, *space));
+                        let known = gives[target].iter().filter(|give| hands_on(m, **give));
                         todo.extend(known.map(|give| Step::Gives(m, *give)));
                     }
                     // Last, so first: what is exported already isn't handed from module to module.
@@ -408,12 +459,12 @@ impl<'c, 'a> Names<'c, 'a> {
                     }
                 }
                 Step::Gives(m, give) if !out.contains(&give.2) => {
-                    let (name, space, place) = give;
+                    let place = give.2;
                     if exported[m] {
                         out.insert(place);
                         todo.extend(self.children(&[place]).into_iter().map(Step::Export));
                     } else if gives[m].insert(give) {
-                        let globs = globs_of[m].iter().filter(|&&g| !self.takes(g, name, space));
+                        let globs = globs_of[m].iter().filter(|&&g| hands_on(g, give));
                         todo.extend(globs.map(|&g| Step::Gives(g, give)));
                     }
                 }
@@ -502,6 +553,40 @@ mod tests {
             let module = |i| format!("pub mod m{i} {{ pub use super::m{}::*; pub use dep{i}::*; }}", (i + 1) % n);
             format!("{}pub unsafe fn f() {{}}\n", each(n, module))
         });
+    }
+
+    #[test]
+    fn globs_found_through_each_other_take_work_by_their_number_squared() {
+        let text = |n: usize| {
+            let modules = each(n, |i| format!("pub mod c{i} {{ pub mod d{} {{ pub use super::super::c{}::*; }} }}", i + 1, i + 1));
+            let globs = each(n, |i| format!("use d{}::*;", n - i));
+            format!("mod q {{\n{modules}}}\n{globs}use q::c0::*;\npub unsafe fn f() {{}}\n")
+        };
+        // Each takes a look through all the globs. A round for each would make it ten times as much again.
+        let (some, more) = (work(&text(10)), work(&text(100)));
+        assert!(more <= some * 110, "{some} for 10, {more} for 100");
+    }
+
+    #[test]
+    fn a_name_that_two_globs_give_is_neither_s() {
+        let two = |one: &str, other: &str| {
+            let f = "pub unsafe fn f() {}";
+            lines(&format!("{one} mod a {{ {f} }}\n{other} mod b {{ {f} }}\n{one} pub use a::*;\n{other} pub use b::*;\n"))
+        };
+        // Clippy reports one of them, by rustc's order of resolution.
+        assert_eq!(two("", ""), [0; 0]);
+        assert_eq!(two("#[cfg(unix)]", "#[cfg(windows)]"), [1, 2]);
+        assert_eq!(two("#[cfg(feature = \"a\")]", "#[cfg(not(feature = \"a\"))]"), [1, 2]);
+        assert_eq!(two("#[cfg(unix)]", "#[cfg(feature = \"a\")]"), [0; 0]);
+        // One item by two ways is one, and so is a name in each space.
+        assert_eq!(lines("mod a { pub unsafe fn f() {} }\nmod b { pub use super::a::f; }\npub use a::*;\npub use b::*;\n"), [1]);
+        assert_eq!(lines("mod a { pub unsafe fn f() {} }\nmod b { pub struct f {} }\npub use a::*;\npub use b::*;\n"), [1]);
+        // Only the name is lost, and a way past the globs still counts.
+        assert_eq!(
+            lines("mod a { pub unsafe fn f() {} pub unsafe fn g() {} }\nmod b { pub fn f() {} }\npub use a::*;\npub use b::*;\n"),
+            [1]
+        );
+        assert_eq!(lines("pub mod a {\npub unsafe fn f() {} }\nmod b { pub fn f() {} }\npub use a::*;\npub use b::*;\n"), [2]);
     }
 
     #[test]

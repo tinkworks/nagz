@@ -2,10 +2,11 @@
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
 use crate::cfg;
+use crate::depth;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 
 /// A line and a column, 1-based.
@@ -122,6 +123,8 @@ pub(crate) struct Use {
     pub path: Vec<String>,
     /// The name it has here; `None` for a glob, empty for `_`.
     pub name: Option<String>,
+    /// The predicates of its `#[cfg(..)]`s, for a glob.
+    pub cfg: Vec<String>,
 }
 
 /// A file's items and what its inner attributes hand down.
@@ -129,6 +132,21 @@ pub(crate) struct Use {
 pub(crate) struct Outline {
     pub attrs: Attrs,
     pub items: Vec<Item>,
+    /// The file nests too deep to be read, so this says nothing of it.
+    pub too_deep: bool,
+}
+
+/// How many modules and bodies may hold each other in an [`Outline`]: the cache's parser allows 128 levels of JSON, of
+/// which each takes three.
+const MOST_NESTED: usize = 32;
+
+/// How many levels of modules and bodies there are in `items`.
+fn levels(items: &[Item]) -> usize {
+    let inside = items.iter().map(|item| match item {
+        Item::Block { items, .. } | Item::Mod(Mod { items: Some(items), .. }) => 1 + levels(items),
+        _ => 0,
+    });
+    inside.max().unwrap_or(0)
 }
 
 /// Can `text` hold something `missing_safety_doc` looks at? A scan, not a parse: it may say yes for nothing.
@@ -153,10 +171,11 @@ pub(crate) fn may_have_path(text: &str) -> bool {
 /// The [`Outline`] of a file's text.
 #[must_use]
 pub(crate) fn outline(text: &str) -> Outline {
-    outline_of(text, &SourceFile::parse(text, Edition::Edition2024).tree())
+    let outline = depth::within(text, || outline_of(text, &depth::tree(text)));
+    outline.unwrap_or(Outline { too_deep: true, ..Outline::default() })
 }
 
-/// [`outline`] of a text that is parsed already.
+/// [`outline`] of a text that is parsed already, inside a [`depth::within`].
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
@@ -165,7 +184,10 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     for item in file.items() {
         reader.item(&item, &mut items);
     }
-    Outline { attrs, items }
+    if levels(&items) > MOST_NESTED {
+        return Outline { too_deep: true, ..Outline::default() };
+    }
+    Outline { attrs, items, too_deep: false }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't
@@ -320,7 +342,7 @@ fn type_path(ty: Option<ast::Type>) -> Vec<String> {
     path.as_ref().and_then(segments).unwrap_or_default()
 }
 
-fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, out: &mut Vec<Item>) {
+fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, cfg: &[String], out: &mut Vec<Item>) {
     let mut path = above.to_vec();
     if let Some(p) = tree.path() {
         let Some(more) = segments(&p) else { return };
@@ -328,12 +350,12 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, out: &mut Vec<Item>) {
     }
     if let Some(list) = tree.use_tree_list() {
         for tree in list.use_trees() {
-            uses(&tree, &path, vis, out);
+            uses(&tree, &path, vis, cfg, out);
         }
         return;
     }
     if tree.star_token().is_some() {
-        out.push(Item::Use(Use { vis, path, name: None }));
+        out.push(Item::Use(Use { vis, path, name: None, cfg: cfg.to_vec() }));
         return;
     }
     // `a::{self}` is `a`.
@@ -344,7 +366,7 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, out: &mut Vec<Item>) {
         Some(r) => name(&r),
         None => path.last().cloned().unwrap_or_default(),
     };
-    out.push(Item::Use(Use { vis, path, name: Some(name) }));
+    out.push(Item::Use(Use { vis, path, name: Some(name), cfg: Vec::new() }));
 }
 
 struct Reader<'a> {
@@ -437,7 +459,7 @@ impl Reader<'_> {
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
-                    uses(&tree, &[], vis(u), out);
+                    uses(&tree, &[], vis(u), &attrs.cfg, out);
                 }
             }
             ast::Item::Fn(f) => {
@@ -471,7 +493,7 @@ impl Reader<'_> {
             ast::Item::ExternCrate(c) => {
                 let Some(of) = c.name_ref().map(|n| bare(n.text())) else { return };
                 let name = c.rename().map_or_else(|| of.clone(), |r| name(&r));
-                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name) }));
+                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name), cfg: Vec::new() }));
             }
             ast::Item::ExternBlock(b) => {
                 for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {

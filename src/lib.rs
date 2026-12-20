@@ -11,6 +11,7 @@ mod change;
 mod complexity;
 mod config;
 mod crate_lints;
+mod depth;
 mod duplicate_mod;
 mod files;
 pub mod git;

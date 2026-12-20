@@ -6,10 +6,12 @@
 //! `mod x;` to `x.rs`, `x/mod.rs` or a `#[path]`, and each file reached gets the attributes above
 //! it. Only attributes that change an answer are kept: the lint levels, `cfg_attr` and `cfg(test)`.
 
-use crate::files::Files;
+use crate::depth;
+use crate::files::{Files, normalize};
+use crate::source::{is_test_attr, needs_test};
 use crate::targets::targets;
+use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,15 +22,19 @@ pub struct Inherited {
     /// The attributes above the file, outermost first, as `allow(clippy::x)` (no `#`, brackets or
     /// spaces). The file's own inner attributes aren't here: the file has those.
     pub attrs: Vec<String>,
-    /// A `#[cfg(test)]` on a module above it: the file is compiled only for tests.
+    /// The file is compiled only for tests, where a `cfg_attr(test, ..)` applies: it is an integration test's, or a
+    /// module above it has a `#[cfg(..)]` that needs `test`.
     pub test: bool,
+    /// The file is what clippy calls test code, which `allow-unwrap-in-tests` and the like are about: a module above it
+    /// has a `#[cfg(test)]` and nothing more in that `cfg`, or its crate is in the workspace's own `tests` directory.
+    pub test_code: bool,
 }
 
 impl Inherited {
     /// Whether nothing is inherited.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.attrs.is_empty() && !self.test
+        self.attrs.is_empty() && !self.test && !self.test_code
     }
 }
 
@@ -43,9 +49,9 @@ pub(crate) fn attr_text(attr: &ast::Attr) -> String {
 fn kept(attrs: impl Iterator<Item = ast::Attr>, out: &mut Inherited) {
     for attr in attrs {
         let text = attr_text(&attr);
-        if text == "cfg(test)" {
-            out.test = true;
-        } else if ["allow(", "expect(", "warn(", "deny(", "forbid(", "cfg_attr("].iter().any(|k| text.starts_with(k)) {
+        out.test |= needs_test(&text);
+        out.test_code |= is_test_attr(&text);
+        if ["allow(", "expect(", "warn(", "deny(", "forbid(", "cfg_attr("].iter().any(|k| text.starts_with(k)) {
             out.attrs.push(text);
         }
     }
@@ -80,24 +86,6 @@ fn path_attr(module: &ast::Module) -> Option<String> {
     })
 }
 
-/// `a/b/../c` as `a/c`: a `#[path]` may climb, and a tree's paths don't.
-pub(crate) fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            // A leading `.` stays: a tree listed from `.` names its files `./src/..`.
-            std::path::Component::CurDir if !out.as_os_str().is_empty() => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 /// One `mod name;` in a file: where it is and what it hands down.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModDecl {
@@ -123,7 +111,11 @@ pub fn summarize(text: &str) -> Summary {
     if !declares_file_module(text) {
         return Summary::default();
     }
-    let source = SourceFile::parse(text, Edition::Edition2024).tree();
+    depth::within(text, || declared(text)).unwrap_or_default()
+}
+
+fn declared(text: &str) -> Summary {
+    let source = depth::tree(text);
     let mut summary = Summary::default();
     kept(source.attrs(), &mut summary.inner);
     collect(source.items(), &mut Vec::new(), &Inherited::default(), &mut summary.mods);
@@ -164,14 +156,17 @@ impl ModTree {
         let mut tree = ModTree::default();
         for package in packages {
             for target in targets(package, files) {
-                let start = Inherited { attrs: Vec::new(), test: target.test };
+                // Clippy looks at the path that cargo gives rustc, which starts at the workspace's root.
+                let test_code = target.root.strip_prefix(files.root()).is_ok_and(|p| p.starts_with("tests"));
+                let start = Inherited { attrs: Vec::new(), test: target.test, test_code };
+                tree.files.entry(target.root.clone()).or_insert_with(|| start.clone());
                 tree.file(&target.root, true, &start, summaries, files, 0);
             }
         }
         tree
     }
 
-    /// What `file` inherits; nothing for a crate root or a file no `mod` reaches.
+    /// What `file` inherits; `None` for a file that no target of the packages reaches.
     #[must_use]
     pub fn get(&self, file: &Path) -> Option<&Inherited> {
         self.files.get(file)
@@ -188,6 +183,7 @@ impl ModTree {
         let mut here = above.clone();
         here.attrs.extend(summary.inner.attrs.iter().cloned());
         here.test |= summary.inner.test;
+        here.test_code |= summary.inner.test_code;
         let dir = file.parent().unwrap_or(Path::new(""));
         let mod_rs = root || file.file_name().is_some_and(|n| n == "mod.rs");
         // Where `mod x;` looks for x at this file's top level.
@@ -201,13 +197,14 @@ impl ModTree {
                 Some(path) => vec![nested.join(path)],
                 None => vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")],
             };
-            let Some(child) = candidates.into_iter().map(|c| normalize(&c)).find(|c| files.has(c)) else { continue };
+            let Some(child) = candidates.into_iter().map(|c| normalize(&c, files)).find(|c| files.has(c)) else { continue };
             if self.files.contains_key(&child) {
                 continue;
             }
             let mut inherited = here.clone();
             inherited.attrs.extend(decl.above.attrs.iter().cloned());
             inherited.test |= decl.above.test;
+            inherited.test_code |= decl.above.test_code;
             self.files.insert(child.clone(), inherited.clone());
             self.file(&child, decl.path.is_some(), &inherited, summaries, files, depth + 1);
         }
@@ -219,7 +216,7 @@ mod tests {
     use super::*;
 
     fn attrs_of(text: &str) -> Inherited {
-        let source = SourceFile::parse(text, Edition::Edition2024).tree();
+        let source = depth::tree(text);
         let mut out = Inherited::default();
         kept(source.attrs(), &mut out);
         out
@@ -240,12 +237,6 @@ mod tests {
         assert!(!declares_file_module("mod tests {\n}\n"));
         assert!(!declares_file_module("fn summod a;"));
         assert!(!declares_file_module("let x = 1;"));
-    }
-
-    #[test]
-    fn normalizing_keeps_a_leading_dot() {
-        assert_eq!(normalize(Path::new("./src/a/../b.rs")), Path::new("./src/b.rs"));
-        assert_eq!(normalize(Path::new("src/a/../b.rs")), Path::new("src/b.rs"));
     }
 
     #[test]

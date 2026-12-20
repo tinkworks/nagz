@@ -21,12 +21,13 @@
 //! with the change and the packages it touches, not with the repository. A `#[path]` that leaves its
 //! package is followed, but the files it reaches there hand down nothing.
 
+use crate::depth;
 use crate::files::Files;
 use crate::modtree::summarize;
 use crate::tree::{Scope, lint_scoped};
 use crate::{Cache, Config, Finding};
 use ra_ap_syntax::ast::{self, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile, TextSize};
+use ra_ap_syntax::{AstNode, TextSize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -59,6 +60,8 @@ pub struct Change {
     pub hits: usize,
     /// Files on either side that couldn't be read as UTF-8 text.
     pub unreadable: usize,
+    /// The files on either side whose code nests too deep to be checked: what is added may lack theirs.
+    pub unchecked: Vec<String>,
     /// Every head finding under a key whose count rose, in path then source order.
     pub added: Vec<Added>,
 }
@@ -156,9 +159,14 @@ pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> 
 }
 
 /// The item path of each `(line, column)` in `text` (1-based, column in characters).
+/// Empty ones for a text that nests too deep to be parsed, which has no findings either.
 #[must_use]
 pub fn items_at(text: &str, at: &[(u32, u32)]) -> Vec<String> {
-    let file = SourceFile::parse(text, Edition::Edition2024).tree();
+    depth::within(text, || paths_at(text, at)).unwrap_or_else(|| vec![String::new(); at.len()])
+}
+
+fn paths_at(text: &str, at: &[(u32, u32)]) -> Vec<String> {
+    let file = depth::tree(text);
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     at.iter()
         .map(|&(line, column)| {
@@ -253,6 +261,7 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         head_files: after.files,
         hits: before.hits + after.hits,
         unreadable: before.unreadable + after.unreadable,
+        unchecked: before.unchecked.into_iter().chain(after.unchecked).collect::<BTreeSet<_>>().into_iter().collect(),
         added: Vec::new(),
     };
     change.added = subtract(&locate(base, before.findings), &locate(head, after.findings));
