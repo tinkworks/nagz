@@ -25,6 +25,10 @@ pub fn unwraps(o: Option<u8>, r: Result<u8, ()>) -> u8 {
     a + b + o.unwrap_or(0) + o.unwrap_or_default()
 }
 
+pub fn bytes() -> &'static [u8] {
+    &[b'h', b'i'] //~ clippy::byte_char_slices
+}
+
 #[allow(clippy::unwrap_used)]
 pub fn unwrap_allowed(o: Option<u8>) -> u8 {
     o.unwrap()

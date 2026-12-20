@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 10 of clippy's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 11 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -20,6 +20,7 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 ```bash
 nagz <root> [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
 nagz <root> --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
+nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
 ```
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
@@ -57,6 +58,7 @@ git listing the two trees and the untracked files, and reading the package for i
 ```bash
 python3 -I scripts/scoreboard.py fixtures --check            # the fixtures: what CI runs on every pull request
 python3 -I scripts/scoreboard.py simee /path/to/simee        # simee at the pin, by hand or weekly (scoreboard.yml)
+python3 -I scripts/scoreboard.py simee /path/to/simee --force-warn clippy::unwrap_used,clippy::type_complexity
 python3 -I scripts/scoreboard.py replay /path/to/clone --prs  # recall on the findings commits had to fix, weekly
 ```
 
@@ -72,6 +74,8 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
 - **simee** (`scoreboard/simee.pin`): [auto-mobile-oss/simee](https://github.com/auto-mobile-oss/simee) at a pinned
   commit, `cargo clippy --all-targets --profile ci` at simee's own levels. The lints clippy reports there have a
   seeded fixture each (`fixtures/seeded/`), so false negatives can be counted on a tree that has no other defect.
+  `--force-warn LINT,LINT` runs both tools with those lints at warn everywhere, allowed or not, and counts the files
+  clippy compiled: simee allows thousands of sites, and this is where a miss among them shows.
 
 - **Replay** (`replay`): the findings that mattered. It finds the commits that removed a clippy finding their
   parent had (on main, and with `--prs` on every pull request's commits, up to the pin's date), runs
@@ -91,22 +95,23 @@ Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lin
 
 ### Last fixtures run
 
-Run on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, command above:
+Run on 2026-12-19, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command above:
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::dbg_macro` | 1 | 0 | 0 | parity |
+| `clippy::byte_char_slices` | 15 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 3 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 0 | 0 | 2 |  |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
 | `clippy::needless_return` | 7 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
-| `clippy::todo` | 1 | 0 | 0 | parity |
+| `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
-| `clippy::type_complexity` | 2 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 2 | 0 | 0 | parity |
+| `clippy::type_complexity` | 14 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 12 | 0 | 0 | parity |
 | `unsafe_code` | 4 | 0 | 0 | parity |
-| **all** | **29** | **0** | **2** | |
+| **all** | **69** | **0** | **2** | |
 
 ### Last simee run
 
@@ -121,7 +126,19 @@ Run by hand on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), toolchain 
 
 At the pin, nagz and clippy give the same findings on simee's code, at simee's lint levels: the two real findings
 (`crates/sim-api/src/physical.rs`, `crates/sim-body/src/body/tests.rs`) and nothing else. That is one corpus at one
-commit, not parity with clippy in general: nagz ports 10 lints, and simee's levels turn on only some of clippy's.
+commit, not parity with clippy in general: nagz ports 11 lints, and simee's levels turn on only some of clippy's.
+
+Every site of the lints below, allowed or not, at the same pin (2026-12-19, Apple M3 Max, toolchain 1.100.1,
+`scoreboard.py simee <checkout> --force-warn clippy::byte_char_slices,clippy::dbg_macro,clippy::todo,clippy::too_many_arguments,clippy::type_complexity,clippy::unwrap_used`):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) | |
+|---|--:|--:|--:|---|
+| `clippy::too_many_arguments` | 38 | 0 | 0 | parity |
+| `clippy::type_complexity` | 2 | 1 | 0 |  |
+| `clippy::unwrap_used` | 3982 | 34 | 0 |  |
+| **all** | **4022** | **35** | **0** | |
+
+The 35 are code under a `cfg` that is off on a Mac (`target_os = "linux"` and the like), which clippy didn't compile.
 
 `nagz <simee at the pin> [--cache FILE]` on the same VM, 1632 files, 4 threads, three runs each: 0.84 to 0.89 s with
 no cache, 0.13 to 0.15 s with every file in the cache.

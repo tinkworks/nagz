@@ -1,0 +1,68 @@
+// Types just over and just under the threshold of 250, by clippy's score of them. A line ending in a tilde mark (two slashes, a tilde, the lint's
+// name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
+// line may have a finding from clippy.
+#![allow(dead_code, unused)]
+
+// 10 + 20 + 30 for the paths, 40 for the tuple and four times 50 inside it.
+struct Named {
+    a: Vec<Vec<Box<(u32, u32, u32, u32)>>>, //~ clippy::type_complexity
+    b: Vec<Vec<u32>>,
+}
+
+struct Tuple(Vec<Vec<Box<(u32, u32, u32, u32)>>>); //~ clippy::type_complexity
+
+enum Variants {
+    A(Vec<Vec<Box<(u32, u32, u32, u32)>>>), //~ clippy::type_complexity
+}
+
+static S: Option<Vec<Vec<Box<(u32, u32, u32, u32)>>>> = None; //~ clippy::type_complexity
+
+type Alias = Vec<Vec<Box<(u32, u32, u32, u32)>>>;
+
+struct ByAlias(Alias);
+
+// `Fn(A)` holds the tuple `(A,)` and the `()` it returns: 270, and 190 without them.
+struct Sugar(Box<dyn Fn(Vec<Vec<Vec<u8>>>)>); //~ clippy::type_complexity
+
+// A bound that takes a reference binds its lifetime, written or not: 50 for each level, not 20.
+struct Binds(Box<dyn Fn(&[u8], &u8) -> Vec<u8>>); //~ clippy::type_complexity
+struct BindsNot<'a>(Box<dyn Fn(&'a [u8], &'a u8) -> Vec<u8>>);
+
+// The length of an array is no type.
+struct Length([Vec<Vec<u8>>; std::mem::size_of::<Vec<Vec<Box<(u32, u32, u32, u32)>>>>()]);
+
+// In a parameter, `impl Trait` is the type parameter it stands for. Returned, its arguments count.
+fn parameter(f: (impl Fn(Vec<Vec<u8>>), impl Fn(Vec<Vec<u8>>), impl Fn(Vec<u8>))) {}
+
+fn returned() -> (impl Fn(Vec<Vec<u8>>), impl Fn(Vec<Vec<u8>>), impl Fn(Vec<u8>)) { //~ clippy::type_complexity
+    (|_| {}, |_| {}, |_| {})
+}
+
+trait Trait {
+    type Item;
+    const C: Option<Vec<Vec<Box<(u32, u32, u32, u32)>>>>; //~ clippy::type_complexity
+    fn f(&self, a: Vec<Vec<Box<(u32, u32, u32, u32)>>>); //~ clippy::type_complexity
+}
+
+// The trait forces these.
+impl Trait for u8 {
+    type Item = u8;
+    const C: Option<Vec<Vec<Box<(u32, u32, u32, u32)>>>> = None;
+    fn f(&self, a: Vec<Vec<Box<(u32, u32, u32, u32)>>>) {
+        let closure = |b: Vec<Vec<Box<(u32, u32, u32, u32)>>>| 1; //~ clippy::type_complexity
+        let local: Vec<Vec<Box<(u32, u32, u32, u32)>>> = a; //~ clippy::type_complexity
+    }
+}
+
+// `T::Item` is a path with the type `T` in it: 10 + 20 + 30 + 40 and three times 50 + 60. A constant is no type.
+struct Assoc<T: Trait>(Vec<Vec<Box<(T::Item, T::Item, T::Item)>>>); //~ clippy::type_complexity
+struct Array<T, const N: usize>([T; N]);
+struct Constant<const N: usize>(Vec<Box<(Array<u8, N>, Array<u8, N>)>>);
+
+// The compiler writes an `async fn`'s type.
+async fn future() -> Vec<Vec<Box<(u32, u32, u32, u32)>>> {
+    vec![]
+}
+
+#[allow(clippy::complexity)]
+fn allowed(a: Vec<Vec<Box<(u32, u32, u32, u32)>>>) {}

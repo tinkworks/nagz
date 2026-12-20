@@ -92,6 +92,7 @@ impl<'f> Packages<'f> {
             // under it alone gets the workspace's.
             let package = doc.contains_key("package");
             let mut config = if inherits || (dir == self.root && !package) { self.workspace.clone() } else { Config::default() };
+            config.force_warn.clone_from(&self.workspace.force_warn);
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }

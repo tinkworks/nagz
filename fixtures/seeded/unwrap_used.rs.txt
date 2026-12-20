@@ -1,0 +1,60 @@
+// `unwrap` and `unwrap_err`, where clippy points and inside macro calls. A line ending in a tilde mark (two slashes, a tilde, the lint's
+// name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
+// line may have a finding from clippy.
+#![allow(dead_code, unused)]
+#![allow(clippy::useless_vec, clippy::unnecessary_literal_unwrap)]
+
+macro_rules! same {
+    ($e:expr) => {
+        $e
+    };
+}
+
+macro_rules! written_here {
+    ($x:ident) => {
+        $x.unwrap()
+    };
+}
+
+fn methods(x: Option<u8>, r: Result<u8, u8>) {
+    r.unwrap_err(); //~ clippy::unwrap_used
+    Option::unwrap(x); //~ clippy::unwrap_used
+    Result::<u8, u8>::unwrap_err(r); //~ clippy::unwrap_used
+    let by_name = Option::<u8>::unwrap;
+    x.unwrap_or(0);
+    r.unwrap_or_default();
+    written_here!(x);
+}
+
+fn a_chain_is_reported_on_its_first_line(x: Option<u8>) {
+    let a = x //~ clippy::unwrap_used
+        .map(|v| v + 1)
+        .unwrap();
+    if !( //~ clippy::unwrap_used
+        x.map(|v| v > 1).unwrap()
+    ) {
+        methods(x, Ok(1));
+    }
+}
+
+fn in_macros(x: Option<u8>, v: Vec<Option<u8>>, r: Result<u8, u8>) {
+    assert_eq!(x.unwrap(), 1); //~ clippy::unwrap_used
+    assert_eq!(
+        1,
+        "12" //~ clippy::unwrap_used
+            .chars()
+            .rev()
+            .collect::<String>()
+            .parse::<u8>()
+            .unwrap()
+    );
+    println!("{}", if true { v[0].unwrap() } else { 1 }); //~ clippy::unwrap_used
+    let w = vec![1, r.unwrap_err()]; //~ clippy::unwrap_used
+    same!(same!(x.unwrap())); //~ clippy::unwrap_used
+    let text = stringify!(x.unwrap());
+}
+
+#[allow(clippy::unwrap_used)]
+fn allowed(x: Option<u8>) {
+    assert_eq!(x.unwrap(), 1);
+}
