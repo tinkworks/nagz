@@ -494,7 +494,8 @@ fn limit_at(node: &SyntaxNode) -> Option<u64> {
 
 /// Does an attribute on `node` or what is around it write the function: is it a macro that this can't see into?
 pub(super) fn has_attribute_macro(node: &SyntaxNode) -> bool {
-    counted(node.ancestors()).any(|n| own_attrs(&n).any(|a| is_attribute_macro(&a)))
+    // What a file starts with (`#![..]`) is the crate's or the module's own, and no macro rewrites a function by it.
+    counted(node.ancestors()).filter(|n| n.kind() != SyntaxKind::SOURCE_FILE).any(|n| own_attrs(&n).any(|a| is_attribute_macro(&a)))
 }
 
 /// Is the attribute `text`, as [`crate::modtree::attr_text`] gives it, one that rustc or clippy reads, and leaves the code as it is?
@@ -506,7 +507,7 @@ fn is_attribute_macro(text: &str) -> bool {
         return is_attribute_macro(inner);
     }
     let path = text.split(['(', '=']).next().unwrap_or_default();
-    if path.starts_with("clippy::") || path.starts_with("rustfmt::") || path.starts_with("diagnostic::") {
+    if path.starts_with("clippy::") || path.starts_with("rustfmt::") || path.starts_with("diagnostic::") || path.starts_with("rustc_") {
         return false;
     }
     !matches!(
@@ -518,6 +519,7 @@ fn is_attribute_macro(text: &str) -> bool {
             | "crate_name"
             | "crate_type"
             | "deny"
+            | "debugger_visualizer"
             | "deprecated"
             | "derive"
             | "doc"
@@ -525,23 +527,34 @@ fn is_attribute_macro(text: &str) -> bool {
             | "export_name"
             | "feature"
             | "forbid"
+            | "global_allocator"
             | "ignore"
             | "inline"
             | "link_name"
             | "link_section"
             | "macro_export"
             | "macro_use"
+            | "naked"
+            | "no_builtins"
+            | "no_core"
+            | "no_implicit_prelude"
             | "must_use"
             | "no_main"
             | "no_mangle"
             | "no_std"
             | "non_exhaustive"
+            | "panic_handler"
             | "path"
+            | "proc_macro"
+            | "proc_macro_attribute"
+            | "proc_macro_derive"
             | "recursion_limit"
             | "repr"
             | "should_panic"
             | "target_feature"
             | "test"
+            | "used"
+            | "windows_subsystem"
             | "track_caller"
             | "type_length_limit"
             | "warn"

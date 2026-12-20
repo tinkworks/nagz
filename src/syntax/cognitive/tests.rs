@@ -617,6 +617,10 @@ fn an_attribute_macro_leaves_the_body_to_its_expansion_for_too_many_lines() {
     assert_eq!(long(0, &f("#[rstest]")), []);
     assert_eq!(long(0, &format!("#[async_trait]\nimpl T for S {{ {} }}", f(""))), []);
     assert_eq!(long(0, &f("#[inline]")).len(), 1);
+    // What the crate's own attributes say is not a macro's.
+    assert_eq!(long(0, &format!("#![cfg_attr(feature = \"x\", debugger_visualizer(natvis_file = \"a\"))]\n{}", f(""))).len(), 1);
+    assert_eq!(long(0, &format!("#![no_std]\n#![warn(missing_docs)]\n{}", f(""))).len(), 1);
+    assert_eq!(long(0, &f("#[proc_macro_attribute]")).len(), 1);
     assert_eq!(long(0, &f("#[test]")).len(), 1);
     assert_eq!(long(0, &f("#[cfg_attr(test, tokio::test)]")), []);
 }
