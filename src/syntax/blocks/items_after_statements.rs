@@ -83,7 +83,7 @@ fn of_call(call: &ast::MacroCall) -> What {
     // A name that nothing says is of them may be a macro of the package that writes nothing (clap's `debug!`).
     let logging = call.path().is_some_and(|p| match p.qualifier() {
         Some(q) => matches!(q.to_string().as_str(), "log" | "tracing" | "::log" | "::tracing"),
-        None => p.segment().and_then(|s| s.name_ref()).is_some_and(|n| imports_logging(call.syntax(), &n.text())),
+        None => p.segment().and_then(|s| s.name_ref()).is_some_and(|n| imports_logging(call.syntax(), n.text())),
     }) && call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| LOGGING.contains(&n.text()));
     if known || logging { What::Statement } else { What::Unknown }
 }
