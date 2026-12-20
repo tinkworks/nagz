@@ -104,7 +104,7 @@ on it), so not a benchmark:
 The spike's time is the whole run: loading the workspace, every file, both lints. A warm process re-checks only what
 an edit touched, as for the other two lints.
 
-Not modelled yet, and silent on this corpus: `#[doc(hidden)]`, a disambiguator that names the wrong kind of item, links
+Not modeled yet, and silent on this corpus: `#[doc(hidden)]`, a disambiguator that names the wrong kind of item, links
 in docs a macro writes, `#[doc = include_str!(..)]` mapping, and a re-export inlining its target's docs. Each would
 need a seeded case first.
 
