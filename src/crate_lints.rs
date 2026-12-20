@@ -3,6 +3,7 @@
 //! They run on whole packages, after the lints that read one file, and only on packages where a scan of the text
 //! finds something to look at. A file that no target of its package loads isn't compiled, so it has no finding here.
 
+use crate::builds::NEVER;
 use crate::files::{Files, Memory};
 use crate::krate::Crate;
 use crate::modtree::{Inherited, ModDecl, normalize};
@@ -75,7 +76,7 @@ pub(crate) fn lint_packages(
     loop {
         let missing: BTreeSet<PathBuf> = roots
             .iter()
-            .flat_map(|(target, _)| Crate::walk(&target.root, &start(target), &outlines, files).missing)
+            .flat_map(|(target, config)| Crate::walk(&target.root, &start(target, config), &outlines, files).missing)
             .filter(|p| !outlines.contains_key(p))
             .collect();
         if missing.is_empty() {
@@ -84,7 +85,7 @@ pub(crate) fn lint_packages(
         load(missing.into_iter().collect(), &mut outlines);
     }
     let found = on_threads(&roots, threads, |(target, config)| {
-        let mut krate = Crate::walk(&target.root, &start(target), &outlines, files);
+        let mut krate = Crate::walk(&target.root, &start(target, config), &outlines, files);
         krate.edition_2015 = target.edition_2015;
         krate.builds = target.builds;
         let (sites, found) = lint_crate(&krate, config, files);
@@ -124,7 +125,7 @@ pub(crate) fn not_in_pub_modules(
     let roots: Vec<Target> = of.into_iter().flat_map(|dir| targets(dir, files)).filter(|t| !t.edition_2015).collect();
     let mut outlines = HashMap::new();
     loop {
-        let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &start(t), &outlines, files)).collect();
+        let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &Attrs::default(), &outlines, files)).collect();
         let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
         if missing.is_empty() {
             return crates.iter().flat_map(private_files).collect();
@@ -254,9 +255,10 @@ fn may_load_twice(
     chosen
 }
 
-/// What a target's root inherits: nothing, and an integration test is test code.
-fn start(target: &Target) -> Attrs {
-    Attrs { test: target.test, ..Attrs::default() }
+/// What a target's root inherits: an integration test is test code, and a target that cargo leaves out is in no build.
+fn start(target: &Target, config: &Config) -> Attrs {
+    let cfg = if target.is_built(&config.features) { Vec::new() } else { vec![NEVER.to_string()] };
+    Attrs { test: target.test, cfg, ..Attrs::default() }
 }
 
 /// Can one of `items` be a `missing_safety_doc`, if the crate exports it?

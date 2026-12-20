@@ -90,33 +90,17 @@ pub(crate) fn holds(text: &str, test: bool) -> Option<bool> {
     eval(&parse(text), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
 }
 
-/// Whether a build with or without `cfg(test)` leaves out what is under this predicate, as far as anything says: one that a
-/// feature or a target decides does when the other build surely has it.
-pub(crate) fn leaves_out(text: &str, test: bool) -> bool {
-    holds(text, test).map_or_else(|| holds(text, !test) == Some(true), |holds| !holds)
-}
-
-/// Whether a crate's build has some code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Has {
-    /// A `cfg` leaves it out.
-    No,
-    /// A feature or a target decides whether the crate loads the file.
-    Perhaps,
-    Yes,
-}
-
-/// Whether a build with or without `cfg(test)` has the code under the predicates `above`, which are on the `mod`s that load
-/// its file, and `own`, which are in the file. When several crates have a file, what a feature or a target decides in it
-/// is the same for all of them, so only `above` makes a `Perhaps`.
-pub(crate) fn has<'a>(mut above: impl Iterator<Item = &'a str> + Clone, mut own: impl Iterator<Item = &'a str>, test: bool) -> Has {
-    if own.any(|cfg| leaves_out(cfg, test)) || above.clone().any(|cfg| leaves_out(cfg, test)) {
-        Has::No
-    } else if above.all(|cfg| holds(cfg, test) == Some(true)) {
-        Has::Yes
-    } else {
-        Has::Perhaps
-    }
+/// [`holds`] when the features `on` are the ones that are on, and no tool or build script sets a name of its own. What a
+/// target decides is still `None`.
+pub(crate) fn holds_with(text: &str, test: bool, on: &BTreeSet<String>) -> Option<bool> {
+    let value = |atom: &str| match atom.split_once('=') {
+        Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
+        Some(_) => None,
+        None if atom == "test" => Some(test),
+        None if matches!(atom, "unix" | "windows" | "debug_assertions") => None,
+        None => Some(settled(atom) == Some(true)),
+    };
+    eval(&parse(text), &value)
 }
 
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.

@@ -5,6 +5,7 @@
 //! lint, at the crate root's level. An `allow` on a `mod`, around it or in the file takes that load out, and one load
 //! left is no finding. Targets are crates of their own: a file that two of them load is no duplicate.
 
+use crate::builds::may_have;
 use crate::krate::{Crate, Load};
 use crate::outline::At;
 use crate::{Config, Finding, Level, Lint, cfg};
@@ -31,8 +32,8 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
         return;
     }
     let mut files: BTreeMap<&Path, Vec<&Load>> = BTreeMap::new();
-    let is_off = |cfg: &String| cfg::leaves_out(cfg, test);
-    for load in krate.loads.iter().filter(|l| (test || !l.attrs.test) && !l.attrs.cfg.iter().any(is_off)) {
+    let has = |cfg: &String| may_have(cfg, test, &config.features);
+    for load in krate.loads.iter().filter(|l| (test || !l.attrs.test) && l.attrs.cfg.iter().all(has)) {
         let levels = load.attrs.levels.iter().map(String::as_str);
         if config.level_at(Lint::DuplicateMod, test, levels) != Level::Allow {
             files.entry(&load.file).or_default().push(load);

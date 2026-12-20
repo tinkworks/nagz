@@ -1,6 +1,6 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
-use crate::cfg::{self, Has};
+use crate::builds::Having;
 use crate::config::{Set, sets_a_level};
 use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
@@ -393,9 +393,8 @@ fn in_extern_block(node: &SyntaxNode) -> bool {
     node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
 }
 
-/// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates`. A build that
-/// leaves the code out has none, and neither has one that may, when another surely has it. Code that no build of any of
-/// the `crates` has is reported all the same. `inner` is what is around it within a macro's arguments.
+/// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates` that count
+/// ([`crate::builds`]). `inner` is what is around it within a macro's arguments.
 fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, crates: &[Crates<'_>], at: usize) -> BTreeSet<Level> {
     let Above { attrs: own, of_file, test } = around;
     let config = crates[at].config;
@@ -410,29 +409,23 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     };
     let only_tests = |view: &View| view.above.test || inner.test || *test;
     let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();
-    let has = |view: &View, test: bool| {
-        if !test && only_tests(view) {
-            return Has::No;
-        }
-        cfg::has(view.above.attrs.iter().filter_map(|a| predicate(a)), cfgs.iter().copied(), test)
+    let having = |of: &Crates<'_>, view: &View| {
+        let above = view.above.attrs.iter().filter_map(|a| predicate(a));
+        Having::of(view.builds, only_tests(view), above.chain(cfgs.iter().copied()), &of.config.features)
     };
-    let all = crates.iter().flat_map(|c| &c.views).flat_map(|v| v.builds.all().iter().map(move |&test| has(v, test)));
-    let best = all.max().unwrap_or(Has::No);
+    let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     let mut levels = BTreeSet::new();
-    for view in crates[at].views.iter().filter(|v| v.builds != Builds::Never) {
+    for view in &crates[at].views {
         if (only_tests(view) && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
             continue;
         }
-        let builds: Vec<bool> = match best {
-            Has::No if only_tests(view) => vec![true],
-            Has::No => view.builds.all().to_vec(),
-            best => view.builds.all().iter().copied().filter(|&test| has(view, test) == best).collect(),
-        };
+        let having = having(&crates[at], view);
+        let builds = having.count(some_crate);
         let above = &view.above.attrs;
         let of_crate = view.of_root.unwrap_or(above.len() + of_file);
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
-        levels.extend(config.levels_at(lint, &builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
+        levels.extend(config.levels_at(lint, builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
     }
     levels
 }

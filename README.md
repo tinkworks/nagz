@@ -48,8 +48,9 @@ And what to know of nagz itself before it gates anything:
 - A finding at `warn` exits 0 without `-D warnings`, which the steps below pass.
 - It reports code under a `cfg` that is off, which clippy skips.
 - It doesn't expand macros. One with the name of one of std's is taken for std's when another crate gives it, by
-  `#[macro_use]`. When a file of the package defines one that others may call, nagz takes no call of that name in
-  the package for std's, unless it is written `std::`: it can miss a finding there, and gives no false one.
+  `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
+  the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
+  it can miss a finding there, and gives no false one.
 - A `cfg_attr` that depends on a feature or a target sets no level.
 - Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`).
 
@@ -152,10 +153,15 @@ Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lin
 `deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers a `forbid` of the lint by its name.
 A file that several crates share (a library and a binary, tests with a `common`, a `#[path]`) is linted as each has it,
 and so is a library or a binary without `cfg(test)` and with it, for a `cfg_attr(not(test), ..)`: a finding is printed
-once for each level that differs, as `cargo clippy --all-targets` does, and fails the run if one is deny. A crate that a
-`cfg` leaves the code out of gives it no level when another has it, and a crate of another package of the workspace judges by its
+once for each level that differs, as `cargo clippy --all-targets` does, and fails the run if one is deny. A crate that
+`cfg(test)`, `cfg(miri)` and the like leave the code out of gives it no level when another crate has it. One that a feature
+or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
+that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
+outside tests only when a manifest of the workspace turns `x` on, and a target with `required-features` only when they all
+are: with `--all-features`, clippy can find more there. A crate of another package of the workspace judges by its
 own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file that one package has in more than 64
-ways that differ, or below more than 64 others, is an error (exit 4).
+ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8. One that no crate loads, such
+as a test's data, is only named on stderr.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.

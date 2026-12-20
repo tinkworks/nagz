@@ -254,6 +254,108 @@ fn a_crate_that_leaves_code_out_gives_it_no_level() {
     same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", call)], &[], &[], false);
 }
 
+const FEATURES: &str = "[features]\ndefault = [\"on\"]\non = []\noff = []\n";
+const LOAD: &str = "#[path = \"../src/m.rs\"]\nmod m;\n";
+
+/// Every cell of the table in `src/builds.rs`: a library that denies a lint and a test that allows it load one file, each
+/// under a `cfg` of its own. Clippy's answers are those of a Unix machine.
+#[test]
+fn a_file_has_the_level_of_each_crate_that_has_it_or_may() {
+    let manifest = format!("{PACKAGE}{FEATURES}");
+    let unsafe_fn = format!("{UNWRAP}pub unsafe fn g() {{}}\n");
+    // Whether the library has the file, without `cfg(test)` and with it, is all that counts: the test gives no finding.
+    let (yes, perhaps, no) =
+        (["not(miri)", "not(test)", "test"], ["unix", "feature = \"on\"", "any(test, feature = \"on\")"], ["miri", "any()"]);
+    for of_test in yes.iter().chain(&perhaps).chain(&no) {
+        for of_lib in yes.iter().chain(&perhaps).chain(&no) {
+            let lib = format!("#![deny(clippy::unwrap_used, clippy::missing_safety_doc)]\n#[cfg({of_lib})]\npub mod m;\n");
+            let test = format!("#![allow(clippy::unwrap_used, clippy::all)]\n#[cfg({of_test})]\n{LOAD}");
+            let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib), ("tests/t.rs", &test), ("src/m.rs", &unsafe_fn)];
+            // No build has the file: clippy has nothing, and nagz what it has of any code under a `cfg` that is off.
+            let nobody = no.contains(of_lib) && (no.contains(of_test) || *of_test == "not(test)");
+            let unwrap = "error unwrap_used src/m.rs:1";
+            if nobody {
+                assert!(run(&files, &[]).0.contains(&unwrap.to_string()), "{files:#?}");
+            } else if no.contains(of_lib) {
+                same_as_clippy(&files, &[], &[], false);
+            } else {
+                same_as_clippy(&files, &[], &["error missing_safety_doc src/m.rs:2", unwrap], true);
+            }
+        }
+    }
+}
+
+/// What the third review found: a `cfg` on a feature or a target took a crate's level away when another crate had the file
+/// without one.
+#[test]
+fn a_crate_that_loads_a_file_under_a_target_or_a_feature_keeps_its_level() {
+    let deny = format!("{DENY_UNWRAP}{FEATURES}");
+    let allow = "#![allow(clippy::unwrap_used)]\n";
+    let test = format!("{allow}{LOAD}");
+    let script = format!("{allow}#[path = \"src/m.rs\"]\nmod m;\nfn main() {{}}\n");
+    let unwrap = &["error unwrap_used src/m.rs:1"][..];
+    for cfg in ["unix", "feature = \"on\""] {
+        let lib = format!("#[cfg({cfg})]\npub mod m;\n");
+        for other in [("tests/t.rs", test.as_str()), ("build.rs", script.as_str())] {
+            same_as_clippy(&[("Cargo.toml", &deny), ("src/lib.rs", &lib), other, ("src/m.rs", UNWRAP)], &[], unwrap, true);
+        }
+        let lib = format!("#![deny(clippy::unwrap_used)]\n{lib}");
+        let main = ("src/main.rs", "mod m;\nfn main() {}\n");
+        let manifest = format!("{PACKAGE}{FEATURES}");
+        same_as_clippy(&[("Cargo.toml", &manifest), ("src/lib.rs", &lib), main, ("src/m.rs", UNWRAP)], &[], unwrap, true);
+        // Only the library exports the function.
+        let lib = format!("#[cfg({cfg})]\npub mod m;\n");
+        let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib), main, ("src/m.rs", "pub unsafe fn f() {}\n")];
+        same_as_clippy(&files, &[], &["warning missing_safety_doc src/m.rs:1"], false);
+        same_as_clippy(&files, &["-D", "warnings"], &["error missing_safety_doc src/m.rs:1"], true);
+    }
+}
+
+#[test]
+fn code_for_tests_or_a_feature_has_the_other_build_s_level_when_the_feature_is_on() {
+    let lib = |cfg: &str| format!("#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, {cfg}))]\npub mod m;\n");
+    let unwrap = &["error unwrap_used src/m.rs:1"][..];
+    let deny = format!("{DENY_UNWRAP}{FEATURES}");
+    for (cfg, want) in [("feature = \"on\"", unwrap), ("unix", unwrap), ("feature = \"off\"", &[]), ("miri", &[])] {
+        let files = [("Cargo.toml", deny.as_str()), ("src/lib.rs", &lib(cfg)), ("src/m.rs", UNWRAP)];
+        same_as_clippy(&files, &[], want, !want.is_empty());
+    }
+    // A package that asks for its own feature in its tests, as many do.
+    let asks = format!("{deny}[dev-dependencies]\na = {{ path = \".\", features = [\"off\"] }}\n");
+    let files = [("Cargo.toml", asks.as_str()), ("src/lib.rs", &lib("feature = \"off\"")), ("src/m.rs", UNWRAP)];
+    same_as_clippy(&files, &[], unwrap, true);
+}
+
+#[test]
+fn base_sees_a_feature_that_another_package_turns_on() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"3\"\n");
+    d.write("a/Cargo.toml", &format!("{DENY_UNWRAP}{FEATURES}"));
+    d.write("a/src/lib.rs", "#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, feature = \"off\"))]\npub mod m;\n");
+    d.write("a/src/m.rs", UNWRAP);
+    let b = "[package]\nname = \"b\"\nedition = \"2024\"\n[dependencies]\n";
+    d.write("b/Cargo.toml", &format!("{b}a = {{ path = \"../a\" }}\n"));
+    d.write("b/src/lib.rs", "");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+    d.write("b/Cargo.toml", &format!("{b}a = {{ path = \"../a\", features = [\"off\"] }}\n"));
+    for args in [&[][..], &["--base", "main"]] {
+        assert_eq!(d.nagz(args).status.code(), Some(1), "{args:?}");
+    }
+}
+
+#[test]
+fn a_target_whose_required_features_are_off_gives_no_level() {
+    let test = format!("#![deny(clippy::unwrap_used)]\n{LOAD}");
+    for (feature, want) in [("on", &["error unwrap_used src/m.rs:1"][..]), ("off", &[])] {
+        let manifest = format!("{PACKAGE}{FEATURES}[[test]]\nname = \"t\"\nrequired-features = [\"{feature}\"]\n");
+        let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "pub mod m;\n"), ("tests/t.rs", &test), ("src/m.rs", UNWRAP)];
+        same_as_clippy(&files, &[], want, !want.is_empty());
+    }
+}
+
 #[test]
 fn only_attributes_that_set_a_level_make_a_way_of_their_own() {
     let mut files = vec![("Cargo.toml".to_string(), PACKAGE.to_string()), ("tests/common/mod.rs".to_string(), UNWRAP.to_string())];
@@ -364,6 +466,26 @@ fn a_macro_with_a_name_of_std_s_silences_that_name_in_its_package() {
 }
 
 #[test]
+fn a_crate_s_macro_silences_that_name_in_no_other_crate_unless_the_library_exports_it() {
+    let manifest = format!("{PACKAGE}[lints.clippy]\ndbg_macro = \"deny\"\n");
+    let own = "macro_rules! dbg { ($($e:tt)*) => { () } }\n";
+    let call = "pub fn f() { dbg!(1); }\n";
+    let example = format!("#[macro_export]\n{own}fn main() {{ dbg!(2); }}\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", call), ("examples/e.rs", &example)];
+    same_as_clippy(&files, &[], &["error dbg_macro src/lib.rs:1"], true);
+    // A file that both have: in the library the call is of std's.
+    let example = format!("{own}#[path = \"../src/m.rs\"]\nmod m;\nfn main() {{}}\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "pub mod m;\n"), ("examples/e.rs", &example), ("src/m.rs", call)];
+    same_as_clippy(&files, &[], &["error dbg_macro src/m.rs:1"], true);
+    let test = "#[macro_use]\nextern crate a;\n#[test]\nfn t() { dbg!(1); }\n";
+    let lib = format!("#[macro_export]\n{own}");
+    same_as_clippy(&[("Cargo.toml", &manifest), ("src/lib.rs", &lib), ("tests/t.rs", test)], &[], &[], false);
+    let lib = format!("{own}mod m;\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib), ("src/m.rs", call), ("tests/t.rs", call)];
+    same_as_clippy(&files, &[], &["error dbg_macro tests/t.rs:1"], true);
+}
+
+#[test]
 fn a_file_loaded_by_its_name_and_by_a_path_has_the_files_of_both() {
     let files = [
         ("Cargo.toml", PACKAGE),
@@ -421,5 +543,49 @@ fn a_file_that_is_not_utf_8_is_an_error() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(4), "{args:?} {stderr}");
         assert!(stderr.contains("error: src/new.rs wasn't checked: it can't be read as UTF-8 text"), "{args:?} {stderr}");
+    }
+}
+
+/// Clippy doesn't read it either.
+#[test]
+fn a_file_that_is_not_utf_8_and_that_no_crate_loads_is_only_named() {
+    let d = repo();
+    d.write("tests/data/latin.rs", "");
+    std::fs::write(d.0.join("tests/data/latin.rs"), b"// \xe9\n").expect("a file");
+    for args in [&[][..], &["--base", "main"]] {
+        let out = d.nagz(args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?} {stderr}");
+        assert!(stderr.contains("note: tests/data/latin.rs wasn't checked"), "{args:?} {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_listed_is_an_error_only_where_a_crate_may_have_files() {
+    use std::os::unix::fs::PermissionsExt;
+    for (dir, lib, code) in [
+        ("data/db", "", 0),
+        ("src/gone", "", 0),
+        ("src/gone", "#[path = \"gone/x.rs\"]\nmod x;\n", 4),
+        ("tests", "", 4),
+        ("crates/c", "", 4),
+    ] {
+        let d = Dir::new();
+        d.write("Cargo.toml", &format!("{PACKAGE}[workspace]\nmembers = [\"crates/*\"]\n"));
+        d.write("src/lib.rs", lib);
+        d.write(&format!("{dir}/x.rs"), "");
+        let path = d.0.join(dir);
+        let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("a directory of ours");
+        mode(0o000);
+        let listed = std::fs::read_dir(&path).is_ok();
+        let out = d.nagz(&[]);
+        mode(0o755);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        // Root lists every directory.
+        if !listed {
+            assert_eq!(out.status.code(), Some(code), "{dir} {lib} {stderr}");
+            assert!(stderr.contains(&format!("{dir} wasn't checked")), "{dir} {stderr}");
+        }
     }
 }

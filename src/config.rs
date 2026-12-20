@@ -1,6 +1,7 @@
 //! Lint levels, read from the `[workspace.lints]` and `[lints]` tables of a `Cargo.toml`.
 
 use crate::Lint;
+use crate::builds::Features;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,6 +83,8 @@ pub struct Config {
     /// The crate root's level attributes (`warn(..)`, `cfg_attr(test,allow(..))`), in order, for every file of the
     /// crate.
     crate_levels: Vec<String>,
+    /// The features of the package that are on.
+    pub(crate) features: Features,
     /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
@@ -105,6 +108,7 @@ impl Default for Config {
             macro_braces: Vec::new(),
             elides_no_static: false,
             crate_levels: Vec::new(),
+            features: Features::new(),
             force_warn: Vec::new(),
             deny_warnings: false,
         }

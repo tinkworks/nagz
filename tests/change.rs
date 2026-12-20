@@ -41,8 +41,16 @@ const BODIES: &[&str] = &[
     "macro_rules! dbg { ($e:expr) => { $e } }\n",
 ];
 
-const HEADS: &[&str] =
-    &["", "", "#![allow(clippy::unwrap_used)]\n", "#![warn(clippy::todo)]\n", "#![deny(clippy::dbg_macro)]\n", "#![cfg(test)]\n"];
+const HEADS: &[&str] = &[
+    "",
+    "",
+    "#![allow(clippy::unwrap_used)]\n",
+    "#![warn(clippy::todo)]\n",
+    "#![deny(clippy::dbg_macro)]\n",
+    "#![cfg(test)]\n",
+    "#![cfg_attr(test, allow(clippy::unwrap_used))]\n",
+    "#![cfg(feature = \"on\")]\n",
+];
 
 const MODS: &[&str] = &[
     "",
@@ -56,6 +64,10 @@ const MODS: &[&str] = &[
     "mod common;\n",
     "#[path = \"../../src/y/x.rs\"]\nmod up;\n",
     "#[path = \"../src/p.rs\"]\nmod p;\n",
+    "#[cfg(unix)]\nmod x;\n",
+    "#[cfg(any(test, feature = \"on\"))]\npub mod x;\n",
+    "#[cfg(all(not(test), feature = \"off\"))]\n#[path = \"p.rs\"]\nmod p;\n",
+    "#[cfg(any(test, feature = \"off\"))]\n#[path = \"p.rs\"]\nmod p;\n",
 ];
 
 const ROOTS: &[&str] = &[
@@ -68,6 +80,9 @@ const PACKAGES: &[&str] = &[
     "[package]\nname = \"p\"\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\n[lints.clippy]\nunwrap_used = \"allow\"\ntodo = \"warn\"\n",
     "[package]\nname = \"p\"\n",
+    "[package]\nname = \"p\"\n[features]\ndefault = [\"on\"]\non = []\noff = []\n[lints]\nworkspace = true\n",
+    "[package]\nname = \"p\"\n[features]\non = []\noff = []\n[lints]\nworkspace = true\n[[test]]\nname = \"it\"\nrequired-features = [\"on\"]\n",
+    "[package]\nname = \"q\"\n[dev-dependencies]\np = { path = \"../a\", features = [\"off\", \"on\"] }\n",
 ];
 
 const CLIPPY: &[&str] = &["allow-unwrap-in-tests = true\n", "too-many-arguments-threshold = 10\n"];

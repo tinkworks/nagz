@@ -122,6 +122,8 @@ pub struct StdNames {
     pub open: BTreeSet<String>,
     /// A `#[macro_use]` on a `mod` that loads the macro's file.
     pub by_attribute: BTreeSet<String>,
+    /// The file has a `#[macro_export]`, so another crate may call them.
+    pub exported: bool,
 }
 
 impl StdNames {
@@ -132,6 +134,7 @@ impl StdNames {
     pub(crate) fn extend(&mut self, more: &StdNames) {
         self.open.extend(more.open.iter().cloned());
         self.by_attribute.extend(more.by_attribute.iter().cloned());
+        self.exported |= more.exported;
     }
 }
 
@@ -140,19 +143,23 @@ pub(crate) fn std_names(file: &SyntaxNode) -> StdNames {
     let names: BTreeSet<String> = Found::of(file).rules.into_iter().filter(|n| is_std_name(n)).collect();
     // Something hands every macro here on: an attribute, a file below, another macro that has the definition.
     let mut open = false;
+    let mut exported = false;
     let mut defines = false;
     for element in file.descendants_with_tokens() {
         match element {
             NodeOrToken::Node(node) => open |= ast::Module::cast(node).is_some_and(|m| m.item_list().is_none()),
             NodeOrToken::Token(token) if token.kind().is_trivia() => {}
             NodeOrToken::Token(token) => {
+                exported |= token.text() == "macro_export";
                 open |= matches!(token.text(), "macro_export" | "macro_use" | "include");
                 open |= defines && token.parent().is_some_and(|p| p.kind() == SyntaxKind::TOKEN_TREE);
                 defines = token.text() == "macro_rules";
             }
         }
     }
-    if open { StdNames { open: names, ..StdNames::default() } } else { StdNames { by_attribute: names, ..StdNames::default() } }
+    let exported = exported && !names.is_empty();
+    let (open, by_attribute) = if open { (names, BTreeSet::new()) } else { (BTreeSet::new(), names) };
+    StdNames { open, by_attribute, exported }
 }
 
 /// The names that a file gives to macros of its own or of another crate, by a definition or an import by name. Looked

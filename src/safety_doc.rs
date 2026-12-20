@@ -5,7 +5,8 @@
 //! one only when the crate exports it ([`crate::names`]) and no item around it is `#[doc(hidden)]`, unless
 //! `check-private-items` is on. Clippy also looks at unsafe fields, which the pinned compiler doesn't accept.
 
-use crate::cfg::{self, Has};
+use crate::builds::Having;
+use crate::cfg;
 use crate::krate::Crate;
 use crate::modtree::squeeze;
 use crate::names::Names;
@@ -16,7 +17,7 @@ use ra_ap_syntax::ast::{self, AttrKind};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken};
 use serde::{Deserialize, Serialize};
 use std::cell::LazyCell;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// How a piece of documentation is written.
@@ -276,22 +277,17 @@ const FUNCTION: &str = "unsafe function's docs are missing a `# Safety` section"
 pub(crate) struct Site {
     file: PathBuf,
     at: At,
-    /// What the crate's builds have of it, at most.
-    has: Has,
+    /// Whether a build of the crate has it or may.
+    has: bool,
     /// One for each level that the crate gives it.
     findings: Vec<Finding>,
 }
 
 /// The findings among the `sites` of every crate, with their files. A crate that leaves out what another has says nothing
-/// of it.
+/// of it ([`crate::builds`]).
 pub(crate) fn settle(sites: Vec<Site>) -> Vec<(PathBuf, Finding)> {
-    let mut best: HashMap<(PathBuf, At), Has> = HashMap::new();
-    for site in &sites {
-        let known = best.entry((site.file.clone(), site.at)).or_insert(site.has);
-        *known = site.has.max(*known);
-    }
-    let stays = |site: &Site| best.get(&(site.file.clone(), site.at)) == Some(&site.has);
-    let sites = sites.into_iter().filter(stays);
+    let some_crate: HashSet<(PathBuf, At)> = sites.iter().filter(|s| s.has).map(|s| (s.file.clone(), s.at)).collect();
+    let sites = sites.into_iter().filter(|s| s.has || !some_crate.contains(&(s.file.clone(), s.at)));
     sites.flat_map(|s| s.findings.into_iter().map(move |f| (s.file.clone(), f))).collect()
 }
 
@@ -306,25 +302,15 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
         let mut site = |u: &Undocumented, between: &Attrs, message: &str, looked_at: &dyn Fn() -> bool| {
             let attrs = between.then(&u.attrs);
             let only_tests = module.attrs.test || attrs.test;
-            let (above, own) = module.attrs.cfg.split_at(module.outside);
-            let has = |test: bool| {
-                let own = own.iter().chain(&attrs.cfg).map(String::as_str);
-                if only_tests && !test { Has::No } else { cfg::has(above.iter().map(String::as_str), own, test) }
-            };
-            let all = krate.builds.all();
-            let best = all.iter().map(|&test| has(test)).max().unwrap_or(Has::No);
-            let builds: Vec<bool> = match best {
-                Has::No if only_tests && !all.is_empty() => vec![true],
-                Has::No => all.to_vec(),
-                best => all.iter().copied().filter(|&test| has(test) == best).collect(),
-            };
+            let cfgs = module.attrs.cfg.iter().chain(&attrs.cfg).map(String::as_str);
+            let having = Having::of(krate.builds, only_tests, cfgs, &config.features);
             let levels: Vec<&str> = module.attrs.levels.iter().chain(&attrs.levels).map(String::as_str).collect();
-            let levels = config.levels_at(Lint::MissingSafetyDoc, &builds, &levels);
+            let levels = config.levels_at(Lint::MissingSafetyDoc, having.count(having.any()), &levels);
             let found = !levels.is_empty() && looked_at() && u.docs.missing(module.file, read);
             let At { line, column } = u.at;
             let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into() };
             let findings = levels.into_iter().filter(|_| found).map(finding).collect();
-            out.push(Site { file: module.file.to_path_buf(), at: u.at, has: best, findings });
+            out.push(Site { file: module.file.to_path_buf(), at: u.at, has: having.any(), findings });
         };
         let private = config.check_private_items;
         for (i, item) in module.items.iter().enumerate() {

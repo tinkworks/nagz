@@ -1,11 +1,12 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
+use crate::builds::{Features, enabled};
 use crate::files::{Dir, Files};
-use crate::modtree::{Inherited, ModTree, Summary, View, summarize};
+use crate::modtree::{Inherited, ModTree, Summary, View, files_below, summarize};
 use crate::outline::{Outline, outline_of};
 use crate::source::{Crates, lint_syntax};
 use crate::syntax::arguments::StdNames;
-use crate::targets::Builds;
+use crate::targets::{Builds, may_hold_members, may_hold_targets, targets};
 use crate::{Cache, Config, Finding, Lint, crate_lints};
 use ra_ap_syntax::{Edition, SourceFile};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -19,10 +20,15 @@ pub struct Report {
     pub files: usize,
     /// Files answered from the cache.
     pub hits: usize,
-    /// The files that couldn't be read as UTF-8 text, relative to the root. A run with one, or with one of
-    /// [`Report::cut`], has no whole answer: what such a file says to others, such as an `allow` for its modules,
-    /// is missing too. A directory that couldn't be listed is one of them.
+    /// The files of a crate that couldn't be read as UTF-8 text, relative to the root. A run with one, or with one of
+    /// [`Report::cut`] or [`Report::unlisted`], has no whole answer: what such a file says to others, such as an `allow` for
+    /// its modules, is missing too.
     pub unreadable: Vec<String>,
+    /// The directories that couldn't be listed and may hold a crate's files, relative to the root.
+    pub unlisted: Vec<String>,
+    /// The files that couldn't be read as UTF-8 text and the directories that couldn't be listed that no crate uses, such as
+    /// a test's data: clippy doesn't read them either.
+    pub skipped: Vec<String>,
     /// The files that a crate has in more ways than nagz follows, or below more modules, relative to the root: they and the
     /// files that they load may lack findings.
     pub cut: Vec<String>,
@@ -40,6 +46,8 @@ struct Packages<'f> {
     excluded: Vec<PathBuf>,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
+    /// The features that are on, by package directory.
+    features: BTreeMap<PathBuf, Features>,
     /// Every package directory found, for the module tree.
     dirs: Vec<PathBuf>,
 }
@@ -56,7 +64,16 @@ impl<'f> Packages<'f> {
             let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
             excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
         }
-        Packages { files, root: root.to_path_buf(), workspace, excluded, configs: Vec::new(), by_dir: HashMap::new(), dirs: Vec::new() }
+        Packages {
+            files,
+            root: root.to_path_buf(),
+            workspace,
+            excluded,
+            configs: Vec::new(),
+            by_dir: HashMap::new(),
+            features: enabled(files),
+            dirs: Vec::new(),
+        }
     }
 
     fn of(&mut self, dir: &Path) -> Option<usize> {
@@ -66,6 +83,13 @@ impl<'f> Packages<'f> {
         let found = self.resolve(dir);
         self.by_dir.insert(dir.to_path_buf(), found);
         found
+    }
+
+    /// What the files of every package found inherit.
+    fn module_tree(&self, summaries: &HashMap<PathBuf, Summary>) -> ModTree {
+        let none = Features::new();
+        let packages = self.dirs.iter().map(|dir| (dir.as_path(), self.features.get(dir).unwrap_or(&none)));
+        ModTree::walk(packages, summaries, self.files)
     }
 
     /// The `clippy.toml` (or `.clippy.toml`) clippy reads for the package in `dir`: the nearest one from `dir` up
@@ -117,6 +141,7 @@ impl<'f> Packages<'f> {
                     config.allow_from_crate_root(&source);
                 }
             }
+            config.features = self.features.get(dir).cloned().unwrap_or_default();
             self.dirs.push(dir.to_path_buf());
             let at = self.configs.iter().position(|c| *c == config).unwrap_or_else(|| {
                 self.configs.push(config);
@@ -238,8 +263,8 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             r.as_ref().filter(|(_, _, s, _)| *s != Summary::default()).map(|(_, _, s, _)| (path.clone(), s.clone()))
         })
         .collect();
-    let tree = ModTree::walk(packages.dirs.iter().map(PathBuf::as_path), &summaries, source);
     let configs = &packages.configs;
+    let tree = packages.module_tree(&summaries);
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
     let names = std_names(&files, &summaries, &packages, &tree);
@@ -291,10 +316,10 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
     for (path, f) in found {
         crate_wide.entry(shown(&path)).or_default().push(f);
     }
-    let mut report = Report::default();
     let cut: BTreeSet<String> = cut.iter().chain(tree.cut()).map(|p| shown(p)).collect();
-    report.cut = cut.into_iter().collect();
-    report.unreadable = source.unlisted().iter().map(|p| shown(p)).collect();
+    let (unlisted, skipped): (Vec<_>, Vec<_>) = source.unlisted().iter().partition(|dir| may_hold_a_crate_s(dir, &packages, &tree));
+    let [unlisted, skipped] = [unlisted, skipped].map(|dirs| dirs.into_iter().map(|p| shown(p)).collect());
+    let mut report = Report { cut: cut.into_iter().collect(), unlisted, skipped, ..Report::default() };
     for r in &read {
         // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
         if let Some((_, key, summary, true)) = r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty() || !s.macros.is_empty()) {
@@ -306,7 +331,9 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         report.files += 1;
         let path = shown(&files[i].0);
         let Some(Answer { key, found, hit, .. }) = answer else {
-            report.unreadable.push(path);
+            // Without any crate, every file is linted by itself.
+            let used = in_crates[i] || tree.is_empty();
+            if used { &mut report.unreadable } else { &mut report.skipped }.push(path);
             continue;
         };
         report.hits += usize::from(hit);
@@ -338,35 +365,78 @@ fn crates_of<'a>(views: &[(usize, View)], packages: &Packages<'_>, configs: &'a 
     crates
 }
 
-/// For each of `files`, the names of std's macros that may be those of a macro in a file of its package. Its
-/// packages are the one it is in and those whose crates have it.
-fn std_names(files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, packages: &Packages<'_>, tree: &ModTree) -> Vec<StdNames> {
-    let owns: HashMap<&Path, usize> = packages.dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
-    let having = |path: &Path| -> BTreeSet<usize> {
-        let own = path.ancestors().skip(1).find_map(|d| owns.get(d).copied());
-        tree.views(path).iter().map(|(package, _)| *package).chain(own).collect()
-    };
-    let mut names: HashMap<usize, StdNames> = HashMap::new();
-    for (path, summary) in summaries.iter().filter(|(_, s)| !s.macros.is_empty()) {
-        for package in having(path) {
-            names.entry(package).or_default().extend(&summary.macros);
-        }
+/// The names of std's macros that `files` give to their own and that a call in another of them may mean. `uses` says
+/// whether a `#[macro_use]` may hand one on.
+fn names_in<'a>(files: impl Iterator<Item = &'a Summary>, uses: bool) -> BTreeSet<String> {
+    let mut names = StdNames::default();
+    files.for_each(|s| names.extend(&s.macros));
+    if uses {
+        names.open.extend(names.by_attribute);
     }
-    if names.is_empty() {
+    names.open
+}
+
+/// For each of `files`, the names of std's macros that a call in it may not mean, in any crate that has it: those of a
+/// macro of the crate, or of one that its package's library exports. Where no crate is seen to
+/// have the file, or the macro's file, those are the package's.
+fn std_names(files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, packages: &Packages<'_>, tree: &ModTree) -> Vec<StdNames> {
+    let named: Vec<&PathBuf> = summaries.iter().filter(|(_, s)| !s.macros.is_empty()).map(|(path, _)| path).collect();
+    if named.is_empty() {
         return vec![StdNames::default(); files.len()];
     }
-    let uses = summaries.iter().filter(|(_, s)| s.mods.iter().any(|m| m.macro_use));
-    let uses: BTreeSet<usize> = uses.flat_map(|(path, _)| having(path)).collect();
-    for (package, names) in &mut names {
-        let more = std::mem::take(&mut names.by_attribute);
-        names.open.extend(more.into_iter().filter(|_| uses.contains(package)));
+    let owns: HashMap<&Path, usize> = packages.dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
+    let own = |path: &Path| path.ancestors().skip(1).find_map(|d| owns.get(d).copied());
+    let having = |path: &Path| tree.views(path).iter().map(|(package, _)| *package).chain(own(path)).collect::<BTreeSet<usize>>();
+    let hands_on = |s: &Summary| s.mods.iter().any(|m| m.macro_use);
+    // The packages with such a macro: the names that all of each package has, and its crates with theirs.
+    let mut known: HashMap<usize, (BTreeSet<String>, Vec<CrateNames>)> = HashMap::new();
+    for package in named.iter().flat_map(|path| having(path)).collect::<BTreeSet<usize>>() {
+        let ours = || summaries.iter().filter(|(path, _)| own(path) == Some(package));
+        let unseen = ours().filter(|(path, _)| tree.views(path).is_empty()).map(|(_, s)| s);
+        let mut shared = names_in(unseen, ours().any(|(_, s)| hands_on(s)));
+        let mut crates = Vec::new();
+        for target in targets(&packages.dirs[package], packages.files) {
+            let files = files_below(&target.root, summaries, packages.files);
+            let of = || files.iter().filter_map(|f| summaries.get(f));
+            let names = names_in(of(), of().any(hands_on));
+            if target.lib {
+                shared.extend(names_in(of().filter(|s| s.macros.exported), false));
+            }
+            crates.push(CrateNames { files, names });
+        }
+        known.insert(package, (shared, crates));
     }
-    let of = |path: &Path| {
-        let mut all = StdNames::default();
-        having(path).iter().filter_map(|p| names.get(p)).for_each(|n| all.extend(n));
-        all
+    let of = |path: &Path| -> BTreeSet<String> {
+        if tree.views(path).is_empty() {
+            let Some((shared, crates)) = own(path).and_then(|p| known.get(&p)) else { return BTreeSet::new() };
+            return crates.iter().flat_map(|c| &c.names).chain(shared).cloned().collect();
+        }
+        let packages: BTreeSet<usize> = tree.views(path).iter().map(|(package, _)| *package).collect();
+        let mut each = Vec::new();
+        for package in packages {
+            let Some((shared, crates)) = known.get(&package) else { return BTreeSet::new() };
+            each.extend(crates.iter().filter(|c| c.files.contains(path)).map(|c| &c.names | shared));
+        }
+        each.into_iter().reduce(|a, b| &a & &b).unwrap_or_default()
     };
-    files.iter().map(|(path, _)| of(path)).collect()
+    files.iter().map(|(path, _)| StdNames { open: of(path), ..StdNames::default() }).collect()
+}
+
+/// The files of a crate and the names of std's macros that it gives to its own.
+struct CrateNames {
+    files: HashSet<PathBuf>,
+    names: BTreeSet<String>,
+}
+
+/// Whether `dir`, a directory that couldn't be listed, may hold a file of a crate: one that a `mod` looks for there, a
+/// target, or a package of the workspace.
+fn may_hold_a_crate_s(dir: &Path, packages: &Packages<'_>, tree: &ModTree) -> bool {
+    let members = || packages.files.text(&packages.root.join("Cargo.toml")).unwrap_or_default();
+    let from_root = dir.strip_prefix(&packages.root).unwrap_or(dir);
+    tree.is_empty()
+        || tree.lacks(dir)
+        || packages.dirs.iter().any(|package| may_hold_targets(package, dir, packages.files))
+        || may_hold_members(&members(), from_root)
 }
 
 /// Whether a file has a `single_component_path_imports`, if a module of its path isn't `pub`.

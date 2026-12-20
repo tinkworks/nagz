@@ -1,9 +1,10 @@
 //! A package's targets, as cargo finds them: what `Cargo.toml` names, and the files in the usual places unless
 //! `autobins = false` and the like turn those off.
 
+use crate::builds::Features;
 use crate::files::Files;
 use crate::modtree::normalize;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use toml::{Table, Value};
 
 /// The builds of a crate that `cargo clippy --all-targets` lints.
@@ -41,6 +42,17 @@ pub(crate) struct Target {
     pub(crate) test: bool,
     /// Edition 2015, where the path of a `use` starts at the crate's root.
     pub(crate) edition_2015: bool,
+    /// The library: the package's other crates may call a macro that it exports.
+    pub(crate) lib: bool,
+    /// Its `required-features`.
+    pub(crate) needs: Vec<String>,
+}
+
+impl Target {
+    /// Whether cargo builds it when the features `on` are on.
+    pub(crate) fn is_built(&self, on: &Features) -> bool {
+        self.needs.iter().all(|f| on.contains(f))
+    }
 }
 
 /// The targets of the package in `package`: none when its `Cargo.toml` has no package. A target that needs a feature
@@ -72,7 +84,9 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
                 (true, true) => Builds::Test,
             };
             let edition_2015 = if edition.is_some() { old(edition) } else { reader.edition_2015 };
-            let target = Target { root, builds, test, edition_2015 };
+            let needs = table.and_then(|t| t.get("required-features")).and_then(Value::as_array).into_iter().flatten();
+            let needs = needs.filter_map(Value::as_str).map(String::from).collect();
+            let target = Target { root, builds, test, edition_2015, lib: false, needs };
             if files.has(&target.root) && !out.contains(&target) {
                 out.push(target);
             }
@@ -80,9 +94,10 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
     };
 
     let lib = manifest.get("lib").and_then(Value::as_table);
-    if lib.is_some() || auto("autolib") != Some(false) {
-        let path = lib.and_then(|t| t.get("path")).and_then(Value::as_str).unwrap_or("src/lib.rs");
-        add(vec![(reader.at(path), lib)], false, Builds::Both);
+    let lib_path = reader.at(lib.and_then(|t| t.get("path")).and_then(Value::as_str).unwrap_or("src/lib.rs"));
+    let has_lib = (lib.is_some() || auto("autolib") != Some(false)) && files.has(&lib_path);
+    if has_lib {
+        add(vec![(lib_path, lib)], false, Builds::Both);
     }
     let name = about("name").and_then(Value::as_str).unwrap_or_default();
     let main = Some(package.join("src/main.rs")).filter(|p| files.has(p)).map(|p| (name.to_string(), p));
@@ -98,7 +113,35 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
     add(reader.of_kind("test", reader.inferred("tests"), auto("autotests")), true, Builds::Test);
     add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches")), false, Builds::Test);
     add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples")), false, Builds::Plain);
+    if let Some(first) = out.first_mut() {
+        first.lib = has_lib;
+    }
     out
+}
+
+/// Whether `dir`, which can't be listed, may hold what cargo looks for in the package in `package`: the directories where it
+/// finds targets, and the paths that the manifest names.
+pub(crate) fn may_hold_targets(package: &Path, dir: &Path, files: &dyn Files) -> bool {
+    let usual = ["", "src", "src/bin", "tests", "benches", "examples"];
+    if usual.iter().any(|d| normalize(&package.join(d)) == normalize(dir)) {
+        return true;
+    }
+    let manifest: Table = files.text(&package.join("Cargo.toml")).and_then(|t| t.parse().ok()).unwrap_or_default();
+    let tables = ["bin", "test", "bench", "example"].into_iter().filter_map(|kind| manifest.get(kind)?.as_array()).flatten();
+    let paths = tables.chain(manifest.get("lib")).filter_map(|t| t.get("path")?.as_str());
+    let script = manifest.get("package").and_then(|p| p.get("build")).and_then(Value::as_str);
+    paths.chain(script).any(|p| normalize(&package.join(p)).starts_with(normalize(dir)))
+}
+
+/// Whether `dir`, from the workspace's root, may be a member by the `[workspace]` table in `manifest`, or hold one.
+pub(crate) fn may_hold_members(manifest: &str, dir: &Path) -> bool {
+    let manifest: Table = manifest.parse().unwrap_or_default();
+    let members = manifest.get("workspace").and_then(|w| w.get("members")).and_then(Value::as_array);
+    members.into_iter().flatten().filter_map(Value::as_str).any(|member| {
+        let member = normalize(Path::new(member));
+        let same = |(a, b): (Component<'_>, Component<'_>)| a == b || a.as_os_str().to_string_lossy().contains(['*', '?', '[']);
+        dir.components().count() <= member.components().count() && member.components().zip(dir.components()).all(same)
+    })
 }
 
 struct Reader<'a> {

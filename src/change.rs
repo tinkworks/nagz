@@ -24,6 +24,7 @@
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
 //! isn't seen, though it may load one by a `#[path]`.
 
+use crate::builds::enabled;
 use crate::files::Files;
 use crate::modtree::{Summary, loads, summarize};
 use crate::tree::{Scope, lint_scoped};
@@ -60,8 +61,10 @@ pub struct Change {
     pub head_files: usize,
     /// Files answered from the cache, both sides.
     pub hits: usize,
-    /// The files that couldn't be read as UTF-8 text, as they are at the head: what is added may lack theirs.
+    /// The files of a crate that couldn't be read as UTF-8 text, as they are at the head: what is added may lack theirs.
     pub unreadable: Vec<String>,
+    /// The others that couldn't be read at the head, which no crate uses: see [`Report::skipped`](crate::Report::skipped).
+    pub skipped: Vec<String>,
     /// The files that a crate has in more ways than nagz follows, at the head: see [`Report::cut`](crate::Report::cut).
     pub cut: Vec<String>,
     /// The others that couldn't be read at the base: what is added may have what they had already.
@@ -162,6 +165,14 @@ pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> 
                 under.push(package_of(path, &sides));
                 all_from.push(package_of(path, &sides));
             }
+        }
+    }
+    if changed.iter().any(|p| is_config(p)) {
+        // A manifest may turn on a feature of another package.
+        let [was, now] = sides.map(enabled);
+        for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir)) {
+            under.push(dir.clone());
+            all_from.push(dir.clone());
         }
     }
     for side in sides {
@@ -293,6 +304,7 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         unreadable_base: others(before.unreadable, &after.unreadable),
         cut_base: others(before.cut, &after.cut),
         unreadable: after.unreadable,
+        skipped: after.skipped,
         cut: after.cut,
         added: Vec::new(),
     };

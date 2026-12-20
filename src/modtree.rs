@@ -6,7 +6,7 @@
 //! `mod x;` to `x.rs`, `x/mod.rs` or a `#[path]`, and each file reached gets the attributes above
 //! it. Only attributes that change an answer are kept: the lint levels, `cfg_attr` and `cfg(test)`.
 
-use crate::cfg::{self, Has};
+use crate::builds::{Features, NEVER, may_lack};
 use crate::config::sets_a_level;
 use crate::files::Files;
 use crate::syntax::arguments::{self, StdNames};
@@ -14,7 +14,7 @@ use crate::targets::{Builds, targets};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// What a file inherits from the modules above it.
@@ -56,21 +56,16 @@ pub(crate) fn attr_text(attr: &ast::Attr) -> String {
     body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body).to_string()
 }
 
-/// What is handed down for a `cfg` that a feature or a target decides, whichever it is: no build is known to have what is
-/// under it. Every other spelling would be one more way to have a file.
-const UNSETTLED: &str = "cfg(?)";
-
 /// The attributes worth handing down, and whether one of them is `cfg(test)`. They are those that set the level of a
-/// lint that nagz knows, and the `cfg`s that may leave the file out of a build.
+/// lint that nagz knows, and the `cfg`s that may leave the file out of a build ([`crate::builds`]): any other would only be
+/// one more way to have a file.
 fn kept(attrs: impl Iterator<Item = ast::Attr>, out: &mut Inherited) {
     for attr in attrs {
         let text = attr_text(&attr);
         if text == "cfg(test)" {
             out.test = true;
         } else if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
-            let says = [false, true].map(|test| cfg::has([predicate].into_iter(), [].into_iter(), test));
-            let text = if says == [Has::Perhaps; 2] { UNSETTLED.to_string() } else { text };
-            if says != [Has::Yes; 2] && !out.attrs.contains(&text) {
+            if may_lack(predicate) && !out.attrs.contains(&text) {
                 out.attrs.push(text);
             }
         } else if sets_a_level(&text) {
@@ -190,9 +185,14 @@ fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, abo
     }
 }
 
-/// The file that `decl` loads, a `mod name;` in `file`. `mod_rs` says whether the modules of `file` live beside it, as
-/// those of a crate root do, or in the directory of its name.
+/// The file that `decl` loads, a `mod name;` in `file`: the first of its [`places`] that there is.
 pub(crate) fn loads(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Option<PathBuf> {
+    places(file, mod_rs, decl).into_iter().find(|c| files.has(c))
+}
+
+/// Where the file that `decl` loads may be. `mod_rs` says whether the modules of `file` live beside it, as those of a crate
+/// root do, or in the directory of its name.
+fn places(file: &Path, mod_rs: bool, decl: &ModDecl) -> Vec<PathBuf> {
     let dir = file.parent().unwrap_or(Path::new(""));
     // Where `mod x;` looks for x at this file's top level.
     let children = if mod_rs { dir.to_path_buf() } else { dir.join(file.file_stem().unwrap_or_default()) };
@@ -203,7 +203,29 @@ pub(crate) fn loads(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files
         Some(path) => vec![nested.join(path)],
         None => vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")],
     };
-    candidates.into_iter().map(|c| normalize(&c)).find(|c| files.has(c))
+    candidates.into_iter().map(|c| normalize(&c)).collect()
+}
+
+/// The files of the crate whose root is `root`, which is one of them.
+pub(crate) fn files_below(root: &Path, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> HashSet<PathBuf> {
+    let mut seen = HashSet::from([(root.to_path_buf(), true)]);
+    let mut todo = vec![(root.to_path_buf(), true)];
+    while let Some((file, mod_rs)) = todo.pop() {
+        for decl in summaries.get(&file).into_iter().flat_map(|s| &s.mods) {
+            if let Some(child) = loads(&file, mod_rs, decl, files) {
+                let below = modules_beside(decl, &child);
+                if seen.insert((child.clone(), below)) {
+                    todo.push((child, below));
+                }
+            }
+        }
+    }
+    seen.into_iter().map(|(file, _)| file).collect()
+}
+
+/// Whether the modules of `child`, which `decl` loads, live beside it.
+fn modules_beside(decl: &ModDecl, child: &Path) -> bool {
+    decl.path.is_some() || child.file_name().is_some_and(|n| n == "mod.rs")
 }
 
 /// A file as one `mod`, or one target whose root it is, has it: clippy lints it once for each.
@@ -229,23 +251,30 @@ const DEEPEST: usize = 64;
 
 /// For each file that a target's crate has, what it inherits, once for each way that differs.
 #[derive(Debug, Default)]
-pub struct ModTree {
+pub(crate) struct ModTree {
     /// Each way with the package that has it, by its place among those walked.
     files: HashMap<PathBuf, Vec<(usize, View)>>,
     /// The files that a crate has in a way that isn't here: past [`MOST_VIEWS`] or [`DEEPEST`].
     cut: BTreeSet<PathBuf>,
+    /// Where a `mod` looks for a file and there is none.
+    absent: BTreeSet<PathBuf>,
 }
 
 impl ModTree {
-    /// Walk every package in `packages` (directories with a `Cargo.toml`) from its targets'
-    /// roots, reading each file's [`Summary`] from `summaries`. No file is read: a file with no
+    /// Walk every package in `packages` (directories with a `Cargo.toml`, each with the features that are on) from its
+    /// targets' roots, reading each file's [`Summary`] from `summaries`. No file is read: a file with no
     /// summary declares nothing.
     #[must_use]
-    pub fn walk<'a>(packages: impl IntoIterator<Item = &'a Path>, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> ModTree {
+    pub(crate) fn walk<'a>(
+        packages: impl IntoIterator<Item = (&'a Path, &'a Features)>,
+        summaries: &HashMap<PathBuf, Summary>,
+        files: &dyn Files,
+    ) -> ModTree {
         let mut tree = ModTree::default();
-        for (at, package) in packages.into_iter().enumerate() {
+        for (at, (package, on)) in packages.into_iter().enumerate() {
             for target in targets(package, files) {
-                let start = Inherited { attrs: Vec::new(), test: target.test };
+                let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
+                let start = Inherited { attrs, test: target.test };
                 let view = View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, mod_rs: true };
                 tree.file(&target.root, (at, view), summaries, files, &mut Vec::new());
             }
@@ -257,6 +286,16 @@ impl ModTree {
     /// when no target's crate has it.
     pub(crate) fn views(&self, file: &Path) -> &[(usize, View)] {
         self.files.get(file).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether no target's crate has any file.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Whether a `mod` looks for a file in `dir` or below it and finds none.
+    pub(crate) fn lacks(&self, dir: &Path) -> bool {
+        self.absent.iter().any(|p| p.starts_with(dir))
     }
 
     /// The files whose answer, or that of the files below them, lacks a crate's.
@@ -294,11 +333,14 @@ impl ModTree {
         here.test |= summary.inner.test;
         around.push(file.to_path_buf());
         for decl in &summary.mods {
-            let Some(child) = loads(file, mod_rs, decl, files) else { continue };
+            let Some(child) = loads(file, mod_rs, decl, files) else {
+                self.absent.extend(places(file, mod_rs, decl));
+                continue;
+            };
             let mut inherited = here.clone();
             inherited.attrs.extend(decl.above.attrs.iter().cloned());
             inherited.test |= decl.above.test;
-            let mod_rs = decl.path.is_some() || child.file_name().is_some_and(|n| n == "mod.rs");
+            let mod_rs = modules_beside(decl, &child);
             let view = View { above: inherited, builds, of_root, private: private && !decl.public, mod_rs };
             self.file(&child, (package, view), summaries, files, around);
         }
@@ -348,7 +390,7 @@ mod tests {
             named.chain([(PathBuf::from("Cargo.toml"), "[package]\nname = \"a\"\n".to_string())]).collect();
         let files = crate::Memory::new(texts.iter().map(|(p, t)| (p.clone(), t.as_bytes().to_vec())));
         let summaries = texts.iter().map(|(p, t)| (p.clone(), summarize(t))).collect();
-        let tree = ModTree::walk([Path::new("")], &summaries, &files);
+        let tree = ModTree::walk([(Path::new(""), &Features::new())], &summaries, &files);
         let count = |file: &str| tree.views(Path::new(file)).len();
         assert_eq!((count("src/lib.rs"), count("src/1.rs"), count("src/4.rs")), (1, 2, 16));
         assert_eq!(count("src/59.rs"), MOST_VIEWS);
@@ -361,9 +403,9 @@ mod tests {
         let got =
             attrs_of("#![allow(dead_code)]\n#![cfg_attr(docsrs, feature(a))]\n#![cfg_attr(test, warn(unused))]\n#![cfg(not(miri))]\n");
         assert!(got.is_empty(), "{got:?}");
-        // What a feature or a target decides is one thing, and what no build has another.
+        // What a feature or a target decides leaves no build out.
         let got = attrs_of("#![cfg(unix)]\n#![cfg(feature = \"a\")]\n#![cfg(miri)]\n#![cfg(all(test, unix))]\n#![deny(warnings)]\n");
-        assert_eq!(got.attrs, ["cfg(?)", "cfg(miri)", "cfg(all(test,unix))", "deny(warnings)"]);
+        assert_eq!(got.attrs, ["cfg(miri)", "cfg(all(test,unix))", "deny(warnings)"]);
     }
 
     #[test]
