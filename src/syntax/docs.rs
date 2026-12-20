@@ -579,13 +579,13 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::DocMarkdown => {
             "the docs of an item that has any that isn't a doc comment (a `#[doc = ..]`, `include_str!`, a `cfg_attr` of `doc` that a \
-             build can change), or that is under an attribute macro; docs that a macro writes, or that are in the arguments of a macro; \
+             build can change), or that is under an attribute macro that nagz doesn't know keeps docs (`#[instrument]`, a test macro, a derive's helper like `#[serde(..)]` are known); docs that a macro writes, or that are in the arguments of a macro; \
              a module's `///` where it is declared and its `//!` in its own file, which clippy reads as one; a bare URL whose host needs more than a look (an address, a name in Unicode or `xn--`, a `%`, brackets); markdown is \
              parsed by pulldown-cmark 0.11, which is older than rustdoc's"
         }
         _ => {
             "the docs of an item that has any that isn't a doc comment (a `#[doc = ..]`, `include_str!`, a `cfg_attr` of `doc` that a \
-             build can change), or that is under an attribute macro; docs that a macro writes, or that are in the arguments of a macro; \
+             build can change), or that is under an attribute macro that nagz doesn't know keeps docs (`#[instrument]`, a test macro, a derive's helper like `#[serde(..)]` are known); docs that a macro writes, or that are in the arguments of a macro; \
              a module's `///` where it is declared and its `//!` in its own file, which clippy reads as one; markdown is parsed by pulldown-cmark 0.11, which is older than rustdoc's"
         }
     }
