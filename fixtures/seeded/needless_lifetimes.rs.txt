@@ -1,5 +1,5 @@
 // A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
-#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code, clippy::elidable_lifetime_names)]
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used, unsafe_code, clippy::elidable_lifetime_names)]
 #![warn(clippy::needless_lifetimes)]
 
 use std::cell::Ref;
@@ -245,3 +245,19 @@ pub fn multiline_params<'a>( //~ clippy::needless_lifetimes
     x: &'a u8,
     y: u8,
 ) -> &'a u8 { x }
+
+// Names are looked up where they are in scope.
+pub mod types {
+    pub struct Inner<'a>(pub &'a u8);
+    pub struct Flat(pub u8);
+    pub fn inside<'a>(x: &'a u8, y: Flat) -> &'a u8 { x } //~ clippy::needless_lifetimes
+    pub fn inside_hidden<'a>(x: &'a u8, y: Inner) -> &'a u8 { x }
+}
+use types::{Flat as Renamed, Inner};
+pub fn imported<'a>(x: &'a u8, y: Renamed) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn imported_hidden<'a>(x: &'a u8, y: Inner) -> &'a u8 { x }
+pub fn by_path<'a>(x: &'a u8, y: types::Flat) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn by_path_hidden<'a>(x: &'a u8, y: crate::types::Inner) -> &'a u8 { x }
+pub fn std_by_module<'a>(x: &'a u8, y: std::collections::HashMap<u8, u8>) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn std_hidden<'a>(x: &'a u8, y: std::str::Chars) -> &'a u8 { x }
+pub fn std_path<'a>(x: &'a u8, y: &dyn std::fmt::Display) {} //~ clippy::needless_lifetimes

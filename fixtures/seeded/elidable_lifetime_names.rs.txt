@@ -1,5 +1,5 @@
 // A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
-#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used, unsafe_code)]
 #![warn(clippy::elidable_lifetime_names)]
 
 use std::borrow::Cow;
@@ -191,3 +191,6 @@ impl<'a> Plain { //~ clippy::elidable_lifetime_names
     constant!(ONE);
     pub fn f(&self) { let x: Holder<'a> = todo!(); }
 }
+
+// The place is the first declared of the lifetimes, not the first used.
+pub fn declared_order<'a, 'b>(x: &Plain, y: Holder<'b>, z: [&'a u8; 2]) {} //~ clippy::elidable_lifetime_names
