@@ -9,6 +9,7 @@ use crate::outline::{Outline, outline_of};
 use crate::source::{Crates, lint_syntax};
 use crate::syntax::arguments::StdNames;
 use crate::targets::{Builds, look, places, targets};
+use crate::work::metered;
 use crate::{Cache, Config, Finding, Lint, crate_lints, nesting};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -302,19 +303,28 @@ fn test_file(path: &Path) -> bool {
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.
 pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
+    let counting = crate::work::counting();
     let one = || {
-        let mut mine = Vec::new();
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = items.get(i) else { break };
-            mine.push((i, work(item)));
-        }
-        mine
+        crate::work::carry(counting, || {
+            let mut mine = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                mine.push((i, work(item)));
+            }
+            mine
+        })
     };
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads.max(1)).map(|_| nesting::worker(scope, one)).collect();
         // A worker that panicked took its answers with it: without them the run would look clean.
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        let joined = workers.into_iter().map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        joined
+            .flat_map(|(mine, counted)| {
+                crate::work::carried(counted);
+                mine
+            })
+            .collect()
     });
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, r)| r).collect()
@@ -499,7 +509,8 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
     // Those of the first pass, of a file that isn't linted, and of one that is only read for the lints of its crate.
     let mut too_deep: BTreeSet<PathBuf> = deep.into_iter().collect();
     too_deep.extend(files.iter().zip(&read).filter(|(_, r)| r.as_ref().is_some_and(|r| r.too_deep)).map(|((path, _), _)| path.clone()));
-    let (found, cut) = crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep);
+    let (found, cut) =
+        metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep));
     for (path, f) in found {
         crate_wide.entry(shown(&path)).or_default().push(f);
     }
@@ -677,7 +688,7 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree(text)?;
         // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
-        let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
+        let outline = known.outline(bytes_key).is_none().then(|| metered("crate_lints", || outline_of(text, &file)));
         Some((lint_syntax(text, &file, &work.crates, &work.macros), outline))
     });
     let (found, outline) = found.filter(|_| !too_deep).ok_or(Unchecked::TooDeep)?;

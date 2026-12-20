@@ -447,6 +447,24 @@ fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
     assert!(out.status.code() == Some(4) && stderr.contains("there is no file for `mod gone`"), "{stderr}");
 }
 
+/// Rustc 1.100.1 with `cargo clippy --all-targets` fails on each (E0583), and reads `#[path]` as written (2026-12-20):
+/// a value says what rustc reads in it wherever nagz compares one.
+#[test]
+fn a_value_says_what_rustc_reads_in_it_everywhere() {
+    let manifest = format!("{DENY_UNWRAP}[features]\ndefault = [\"x\"]\nx = []\n");
+    for value in ["\"x\"", "r\"x\"", "r#\"x\"#", "\"\\x78\""] {
+        let lib = format!("#[cfg(test)]\nmod t {{\n    #[cfg(any(not(test), feature = {value}))]\n    mod m;\n}}\n");
+        let (_, code, errors) = run(&[("Cargo.toml", &manifest), ("src/lib.rs", &lib)], &[]);
+        assert_eq!(code, Some(4), "{value} {errors:?}");
+    }
+    for value in ["\"u.rs\"", "r\"u.rs\"", "\"\\u{75}.rs\""] {
+        for lib in [format!("#[path = {value}]\nmod m;\n"), format!("#[cfg_attr(all(), path = {value})]\nmod n;\n")] {
+            let found = run(&[("Cargo.toml", DENY_UNWRAP), ("src/lib.rs", &lib), ("src/u.rs", UNWRAP)], &[]);
+            assert_eq!(found, (vec!["error unwrap_used src/u.rs:1".to_string()], Some(1), vec![]), "{lib}");
+        }
+    }
+}
+
 /// Rustc 1.100.1 fails on the first on every target, on the others on unix (2026-12-20): a `mod` in a file that a
 /// `cfg_attr` path gives is looked for as in the file of the module's name.
 #[test]

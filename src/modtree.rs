@@ -62,9 +62,16 @@ pub(crate) fn attr_text(attr: &ast::Attr) -> String {
 /// The attributes worth handing down, and whether one of them is `cfg(test)`. They are those that set the level of a
 /// lint that nagz knows, and the `cfg`s that may leave the file out of a build ([`crate::builds`]): any other would only be
 /// one more way to have a file.
+#[cfg(test)]
 fn kept(attrs: impl Iterator<Item = ast::Attr>, out: &mut Inherited) {
-    for attr in attrs {
-        let text = attr_text(&attr);
+    let texts: Vec<String> = attrs.map(|a| attr_text(&a)).collect();
+    kept_texts(&texts, out);
+}
+
+/// [`kept`], of attributes as [`attr_text`] writes them.
+fn kept_texts(texts: &[String], out: &mut Inherited) {
+    for text in texts {
+        let text = text.clone();
         if text == "cfg(test)" {
             out.test = true;
         } else if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
@@ -97,13 +104,9 @@ fn declares_file_module(text: &str) -> bool {
     false
 }
 
-/// The value of a `#[path = "..."]` attribute.
-fn path_attr(module: &ast::Module) -> Option<String> {
-    module.attrs().find_map(|a| {
-        let text = attr_text(&a);
-        let value = text.strip_prefix("path=")?;
-        Some(value.trim_matches('"').to_string())
-    })
+/// The value of a `#[path = "..."]` among attributes as [`attr_text`] writes them.
+fn path_attr(texts: &[String]) -> Option<String> {
+    texts.iter().find_map(|text| crate::cfg::string(text.strip_prefix("path=")?))
 }
 
 /// The name of `module`, which is that of its file: `type` for `mod r#type;`. A keyword of edition 2024, such as `gen`, is a
@@ -114,16 +117,16 @@ pub(crate) fn module_name(module: &ast::Module) -> Option<String> {
     Some(name.strip_prefix("r#").unwrap_or(&name).to_string())
 }
 
-/// The paths that the `cfg_attr`s of `module` may give it, each with the predicate that gives it.
-fn cfg_paths(module: &ast::Module) -> Vec<(String, String)> {
-    let of = |text: String| {
+/// The paths that the `cfg_attr`s among `texts` may give a module, each with the predicate that gives it.
+fn cfg_paths(texts: &[String]) -> Vec<(String, String)> {
+    let of = |text: &String| {
         let rest = text.strip_prefix("cfg_attr(")?.strip_suffix(')')?;
         let parts = crate::cfg::split(rest);
         let (predicate, given) = parts.split_first()?;
-        let found = given.iter().filter_map(|p| Some(p.strip_prefix("path=")?.trim_matches('"').to_string()));
+        let found = given.iter().filter_map(|p| crate::cfg::string(p.strip_prefix("path=")?));
         Some(found.map(|path| (path, predicate.to_string())).collect::<Vec<_>>())
     };
-    module.attrs().filter_map(|a| of(attr_text(&a))).flatten().collect()
+    texts.iter().filter_map(of).flatten().collect()
 }
 
 /// `a/b/../c` as `a/c`: a `#[path]` may climb, and a tree's paths don't. What climbs out of where the path starts keeps its
@@ -193,19 +196,20 @@ pub fn summarize(text: &str) -> Summary {
     let Some(source) = nesting::tree(text) else { return Summary::default() };
     let mut summary = Summary::default();
     if modules {
-        kept(source.attrs(), &mut summary.inner);
-        summary.cfgs = cfgs_of(source.attrs());
+        let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
+        kept_texts(&texts, &mut summary.inner);
+        summary.cfgs = cfgs_of(&texts);
         collect(source.items(), &mut Vec::new(), (&Inherited::default(), &[]), [false; 2], &mut summary.mods);
     }
     if macros {
-        summary.macros = arguments::std_names(source.syntax());
+        summary.macros = arguments::std_names(text, source.syntax());
     }
     summary
 }
 
-/// The predicates of the `cfg(..)`s among `attrs`.
-fn cfgs_of(attrs: impl Iterator<Item = ast::Attr>) -> Vec<String> {
-    attrs.filter_map(|a| Some(attr_text(&a).strip_prefix("cfg(")?.strip_suffix(')')?.to_string())).collect()
+/// The predicates of the `cfg(..)`s among attributes as [`attr_text`] writes them.
+fn cfgs_of(texts: &[String]) -> Vec<String> {
+    texts.iter().filter_map(|t| Some(t.strip_prefix("cfg(")?.strip_suffix(')')?.to_string())).collect()
 }
 
 fn collect(
@@ -219,18 +223,20 @@ fn collect(
         let ast::Item::Module(module) = item else { continue };
         let Some(name) = module_name(&module) else { continue };
         let public = around[0] || matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
-        let macro_use = around[1] || module.attrs().any(|a| attr_text(&a).contains("macro_use"));
+        let texts: Vec<String> = module.attrs().map(|a| attr_text(&a)).collect();
+        let macro_use = around[1] || texts.iter().any(|t| t.contains("macro_use"));
         let mut here = above.clone();
-        kept(module.attrs(), &mut here);
+        kept_texts(&texts, &mut here);
         let mut on = cfgs.to_vec();
-        on.extend(cfgs_of(module.attrs()));
+        on.extend(cfgs_of(&texts));
         if let Some(list) = module.item_list() {
             // An inline module's own `#![..]` sit in its item list.
-            kept(list.attrs(), &mut here);
-            on.extend(cfgs_of(list.attrs()));
+            let inner: Vec<String> = list.attrs().map(|a| attr_text(&a)).collect();
+            kept_texts(&inner, &mut here);
+            on.extend(cfgs_of(&inner));
             // Its modules live in the directory of its name, or in the one its `#[path]` names.
             // A `cfg_attr(.., path = ..)` names another directory in the builds where it holds.
-            let given = if path_attr(&module).is_some() { Vec::new() } else { cfg_paths(&module) };
+            let given = if path_attr(&texts).is_some() { Vec::new() } else { cfg_paths(&texts) };
             for (path, cfg) in &given {
                 let mut with = on.clone();
                 with.push(cfg.clone());
@@ -239,7 +245,7 @@ fn collect(
                 inline.pop();
             }
             on.extend(given.iter().map(|(_, cfg)| format!("not({cfg})")));
-            inline.push((name, path_attr(&module)));
+            inline.push((name, path_attr(&texts)));
             collect(list.items(), inline, (&here, &on), [public, macro_use], out);
             inline.pop();
         } else {
@@ -251,8 +257,8 @@ fn collect(
                     Vec::new()
                 },
                 name,
-                path: path_attr(&module),
-                cfg_paths: cfg_paths(&module),
+                path: path_attr(&texts),
+                cfg_paths: cfg_paths(&texts),
                 above: here,
                 public,
                 macro_use,

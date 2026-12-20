@@ -21,6 +21,10 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
   the pull request. A lint at parity with clippy stays there; `--update` rewrites `scoreboard/fixtures.json`
   only when a number improves. A lint that is ported gets a fixture under `fixtures/` with `//~` marks that
   real clippy agrees with; a lint clippy reports on the simee corpus gets a seeded one, ported or not.
+- A lint pull request shows what its lints cost: the work table that CI prints in the run's summary (the test `speed`), and
+  the table of `scripts/speed.py table` with main's release build as `--before`. A lint is called through
+  `work::metered`, has its line in `tests/speed/record.toml` and stays in the budget there, or says `why` (README, "Speed").
+  A lint looks at the node it is called on before anything else; it never walks the file.
 - The simee corpus is pinned (`scoreboard/simee.pin`); moving the pin is its own pull request, with the
   new table.
 - Unit tests live in the module. `tests/cli.rs` runs the built binary. Tests write only under
@@ -59,6 +63,8 @@ template, so a bump is made there and copied out, never here.
   properties that need no clippy (README, "Property tests"). `NAGZ_PROPS=weekly` runs many cases at a random seed.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee or nagz ports since; a directory beside one holds the files it loads.
+- `src/speed.rs`, `tests/speed/` — the speed guard: the work of each lint on a fixed corpus, and its record.
+- `scripts/speed.py` — times of two builds side by side, for a pull request; and the check that the record only rises with a reason.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
 - `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
   and the recommendation in its README.

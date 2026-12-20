@@ -1,7 +1,8 @@
 //! `cfg` predicates, as [`crate::modtree::attr_text`] writes them (no spaces): what a clippy run settles whatever
 //! the target, and whether several can hold in one build.
 
-use std::collections::{BTreeSet, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// Predicates with more names than this are too many to try: 2^12 cases.
@@ -88,7 +89,7 @@ fn eval(cfg: &Cfg<'_>, value: &dyn Fn(&str) -> Option<bool>) -> Option<bool> {
 /// Whether the predicate holds in a build with or without `cfg(test)`, when that is the same for every target and
 /// feature.
 pub(crate) fn holds(text: &str, test: bool) -> Option<bool> {
-    eval(&parse(text), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
+    eval(&parse(&read(text)), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
 }
 
 /// [`holds`] when the features `on` are the ones that are on, and no tool or build script sets a name of its own. What a
@@ -101,12 +102,12 @@ pub(crate) fn holds_with(text: &str, test: bool, on: &BTreeSet<String>) -> Optio
         None if matches!(atom, "unix" | "windows" | "debug_assertions") => None,
         None => Some(settled(atom) == Some(true)),
     };
-    eval(&parse(text), &value)
+    eval(&parse(&read(text)), &value)
 }
 
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.
 pub(crate) fn known(text: &str) -> Option<bool> {
-    eval(&parse(text), &settled)
+    eval(&parse(&read(text)), &settled)
 }
 
 fn atoms<'a>(cfg: &Cfg<'a>, out: &mut BTreeSet<&'a str>) {
@@ -183,7 +184,8 @@ fn possible(atoms: &[&str], on: impl Fn(usize) -> bool) -> bool {
 
 /// Can one build of clippy's have every predicate in `texts`? No when there are too many names to try.
 pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
-    let all = Cfg::All(texts.into_iter().map(parse).collect());
+    let read: Vec<Cow<'_, str>> = texts.into_iter().map(read).collect();
+    let all = Cfg::All(read.iter().map(|t| parse(t)).collect());
     let mut names = BTreeSet::new();
     atoms(&all, &mut names);
     let names: Vec<&str> = names.into_iter().collect();
@@ -252,13 +254,31 @@ pub(crate) fn targets_with<'a>(texts: impl IntoIterator<Item = &'a str>) -> Targ
     if free.len() > MAX_ATOMS {
         return Targets::All;
     }
-    let mut having = table.targets.iter().filter(|(_, on)| {
-        (0u32..1 << free.len()).any(|case| {
+    // Targets that agree on every name of the table here agree on the answer: each such kind is judged once.
+    let named: Vec<&str> = names_in(&all).into_iter().filter(|n| table.keys.contains(key(n)) && of_the_profile(n).is_none()).collect();
+    if named.is_empty() {
+        // Every target is of one kind.
+        let any = (0u32..1 << free.len()).any(|case| {
             let value = |atom: &str| {
                 let chosen = free.iter().position(|n| *n == atom).map(|i| case >> i & 1 == 1);
-                settled(atom).or_else(|| of_the_profile(atom)).or(chosen).or_else(|| Some(on.contains(atom)))
+                // No name of the table is here.
+                settled(atom).or_else(|| of_the_profile(atom)).or(chosen).or(Some(false))
             };
             eval(&all, &value) == Some(true)
+        });
+        return if any { Targets::All } else { Targets::None };
+    }
+    let mut judged: HashMap<Vec<bool>, bool> = HashMap::new();
+    let mut having = table.targets.iter().filter(|(_, on)| {
+        let kind: Vec<bool> = named.iter().map(|n| on.contains(n)).collect();
+        *judged.entry(kind).or_insert_with(|| {
+            (0u32..1 << free.len()).any(|case| {
+                let value = |atom: &str| {
+                    let chosen = free.iter().position(|n| *n == atom).map(|i| case >> i & 1 == 1);
+                    settled(atom).or_else(|| of_the_profile(atom)).or(chosen).or_else(|| Some(on.contains(atom)))
+                };
+                eval(&all, &value) == Some(true)
+            })
         })
     });
     let Some((first, _)) = having.next() else { return Targets::None };
@@ -266,6 +286,24 @@ pub(crate) fn targets_with<'a>(texts: impl IntoIterator<Item = &'a str>) -> Targ
         n if n == table.targets.len() => Targets::All,
         n => Targets::Some(n, first),
     }
+}
+
+/// The names that are not settled in `cfg`.
+fn names_in<'a>(cfg: &Cfg<'a>) -> BTreeSet<&'a str> {
+    let mut names = BTreeSet::new();
+    atoms(cfg, &mut names);
+    names
+}
+
+/// `text` as [`plain`] writes it, without a copy when every string in it is plain already: no escape, no raw string.
+fn read(text: &str) -> Cow<'_, str> {
+    let simple = !text.contains('\\') && !["=r", "=b", "=c"].iter().any(|p| text.contains(p));
+    if simple { Cow::Borrowed(text) } else { Cow::Owned(plain(text)) }
+}
+
+/// The value of `text`, a whole string literal, as rustc reads it: `x.rs` of `r"x.rs"`.
+pub(crate) fn string(text: &str) -> Option<String> {
+    literal(text).filter(|(_, used)| *used == text.len()).map(|(value, _)| value)
 }
 
 /// `text` with each string literal written as `"value"`, as rustc reads it: a raw string, or one with escapes, says the
@@ -349,6 +387,20 @@ pub(crate) fn target_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_reading_of_a_predicate_reads_its_strings_as_rustc_does() {
+        let on = BTreeSet::from(["x".to_string()]);
+        for value in [r#""x""#, r#"r"x""#, r##"r#"x"#"##, r#""\x78""#] {
+            let text = format!("feature={value}");
+            assert_eq!(holds_with(&text, false, &on), Some(true), "{text}");
+            assert_eq!(holds_with(&format!("any(not(test),{text})"), true, &on), Some(true), "{text}");
+            assert!(together([text.as_str(), r#"feature="x""#]), "{text}");
+        }
+        assert_eq!(known(r#"not(any(docsrs,feature=r"x"))"#), None);
+        assert_eq!(string(r#"r"u.rs""#).as_deref(), Some("u.rs"));
+        assert_eq!(string(r#""u.rs"x"#), None);
+    }
 
     #[test]
     fn a_string_says_what_rustc_reads_in_it() {

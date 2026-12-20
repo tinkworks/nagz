@@ -28,7 +28,7 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     match node.kind() {
-        K::SOURCE_FILE if outside.is_none() => nesting::check(node, config, sink),
+        K::SOURCE_FILE if outside.is_none() => crate::work::metered("excessive_nesting", || nesting::check(node, config, sink)),
         K::REF_PAT => patterns::needless_borrowed_reference(node, sink),
         K::OR_PAT => patterns::manual_range_patterns(node, sink),
         K::LET_STMT => patterns::infallible_destructuring_match(node, sink),

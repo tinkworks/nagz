@@ -1,0 +1,46 @@
+# What the speed test counts on tests/speed/corpus, by meter (src/speed.rs, README "Speed"). `budget`: the allocations
+# that a lint may have and need no `why`, near the median lint's when it was set.
+budget = 1000
+
+[meters]
+almost_complete_range = { allocations = 54, calls = 5, lints = 1 }
+approx_constant = { allocations = 416, calls = 416, lints = 1 }
+builtin_type_shadow = { allocations = 4, calls = 3, lints = 1 }
+casts_and_ranges = { allocations = 50, calls = 24503, lints = 2 }
+comparisons = { allocations = 1326, calls = 187, lints = 4 }
+crate_lints = { allocations = 25993, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate" }
+empty_lines = { allocations = 2233, calls = 231, lints = 2, why = "over the budget when it was set (2026-12-20): looks at the tokens before each item for blank lines and comments" }
+excessive_nesting = { allocations = 0, calls = 7, lints = 1 }
+explicit_write = { allocations = 2700, calls = 900, lints = 1, why = "over the budget when it was set (2026-12-20): builds the text of each method call on a writer to compare it with `write!`" }
+expressions = { allocations = 5158, calls = 1554, lints = 6 }
+flow = { allocations = 40224, calls = 24503, lints = 19, why = "over the budget when it was set (2026-12-20): 19 lints of #54 in one meter, 2,100 each; to be split by lint" }
+formatting = { allocations = 1201, calls = 319, lints = 5 }
+functions = { allocations = 3712, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
+let_with_type_underscore = { allocations = 610, calls = 275, lints = 1 }
+literals = { allocations = 417, calls = 416, lints = 6 }
+macro_arguments = { allocations = 2127, calls = 90, lints = 0 }
+macro_definitions = { allocations = 38, calls = 1, lints = 1 }
+multiple_bound_locations = { allocations = 1232, calls = 130, lints = 1, why = "over the budget when it was set (2026-12-20): reads the generics and the where clause of each function" }
+needless_arbitrary_self_type = { allocations = 88, calls = 45, lints = 1 }
+needless_bool = { allocations = 4178, calls = 458, lints = 1, why = "over the budget when it was set (2026-12-20): looks at both branches of each `if` and each guard" }
+needless_pub_self = { allocations = 694, calls = 231, lints = 1 }
+needless_range_loop = { allocations = 330, calls = 38, lints = 1 }
+needless_return = { allocations = 1703, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): looks into the last statement of each function, through its blocks and branches" }
+nonstandard_macro_braces = { allocations = 92, calls = 90, lints = 1 }
+own_macros = { allocations = 2179, calls = 5, lints = 0 }
+patterns = { allocations = 2352, calls = 1020, lints = 3 }
+print = { allocations = 34, calls = 2, lints = 6 }
+redundant_field_names = { allocations = 365, calls = 105, lints = 1 }
+redundant_static_lifetimes = { allocations = 30, calls = 5, lints = 1 }
+rest = { allocations = 56895, calls = 1, lints = 0 }
+single_imports = { allocations = 1706, calls = 7, lints = 1, why = "over the budget when it was set (2026-12-20): reads each `use` of the file against the names it uses" }
+std_calls = { allocations = 13456, calls = 1270, lints = 2, why = "over the budget when it was set (2026-12-20): resolves the path of each call against the file's imports and bindings" }
+std_macro_arguments = { allocations = 6936, calls = 24150, lints = 0 }
+std_macros = { allocations = 450, calls = 90, lints = 2 }
+tabs_in_doc_comments = { allocations = 493, calls = 166, lints = 1 }
+type_complexity = { allocations = 11331, calls = 382, lints = 1, why = "over the budget when it was set (2026-12-20): scores every type in a signature, field, `let` and closure" }
+underscores = { allocations = 2374, calls = 684, lints = 1, why = "over the budget when it was set (2026-12-20): collects the names in each pattern" }
+unsafe_code = { allocations = 1734, calls = 24150, lints = 1, why = "over the budget when it was set (2026-12-20): looks at the attributes of each item" }
+unsafe_removed_from_name = { allocations = 755, calls = 39, lints = 1 }
+unwrap_and_bytes = { allocations = 10153, calls = 1430, lints = 2, why = "over the budget when it was set (2026-12-20): reads the receiver and the arguments of each method call" }
+useless_concat = { allocations = 0, calls = 91, lints = 1 }

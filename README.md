@@ -488,6 +488,42 @@ files, from crates.io) takes 0.16 s with no cache, and 0.11 to 0.12 s without th
 The 35 lints of `src/syntax/` have no finding on simee. On 2026-12-20, Apple M3 Max, under other load (load average 15),
 three runs each with no cache, `--threads 4` takes 0.82 to 0.84 s, where the version without them (d783a5c) takes 0.72 s.
 
+## Speed
+
+What a lint costs is counted, not timed, so that a busy machine can't change the answer: the test `speed` (`src/speed.rs`)
+runs nagz on one thread over five of its own files as they were at 05c0866 (`tests/speed/corpus/`, which no change edits)
+and counts the calls of each lint and the allocations in them. The parser's tree allocates every node and token that a walk
+visits, so a lint that looks at more counts more. Work that allocates nothing, such as a search in a string, isn't seen.
+
+Lints are called through `work::metered`, which is nothing outside the tests. `tests/speed/record.toml` has a line for each
+meter: its count, how many lints are in it and, where needed, `why`. `cargo t` fails when
+
+- a meter counts over 2% more than its line,
+- a meter has no line, or the lines don't have every lint,
+- a line has more than the `budget` for each of its lints and no `why`.
+
+`NAGZ_SPEED_UPDATE=1 cargo t no_meter_counts` writes the counts; the number of lints and the `why` are written by hand. On a
+pull request CI compares the lines with the base's (`scripts/speed.py record --base REV`): one goes up only with a new
+`why`, or by the budget of the lints it got. CI prints the table in the run's summary. `NAGZ_SPEED_ON=DIR cargo t
+no_meter_counts --no-capture` prints it for a workspace of yours, and judges nothing.
+
+Times are for people to read. A pull request that ports lints or changes the engine shows this table:
+
+```bash
+scripts/speed.py table --before <main's target/release/nagz> --after target/release/nagz --large <checkout> --small <checkout>
+```
+
+Measured on 2026-12-20, Apple M3 Max, 16 cores, load 11 to 17, 85 lints, release builds, `scripts/speed.py table` (10 runs of
+each build in turn; medians; instructions from `/usr/bin/time -l`), main at 58646e2 before and this change after:
+
+| workspace | no cache, 4 threads | no cache, 1 thread | cached | one file changed (`--base HEAD`) | peak memory, no cache |
+|---|--:|--:|--:|--:|--:|
+| large (1,859 files) | 1.23 to 1.12 s; 69.1 to 59.6 G instructions | 4.17 to 3.69 s | 0.20 s | 0.69 to 0.68 s | 121 to 126 MB |
+| small (11 files) | 31 to 31 ms; 594 to 506 M instructions | 57 to 45 ms | 14 ms | 168 to 152 ms | 10 MB |
+
+Without a cache the lints are 55% of the instructions on the large workspace, 0.39 G each on average (each meter turned
+off in turn, three runs). The counts are the same in every run on one machine; instructions vary by up to 0.6%.
+
 ## License
 
 Licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE-FSL.md) (FSL-1.1-ALv2).

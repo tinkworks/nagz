@@ -28,8 +28,28 @@
 use crate::Level;
 use toml::{Table, Value};
 
-/// The TOML in `text`, or why it is none.
+/// The TOML in `text`, or why it is none. A run reads each manifest in several places: the last ones read on this thread
+/// are kept, so that each is parsed once.
 pub(crate) fn toml(text: &str) -> Result<Table, String> {
+    thread_local! {
+        static READ: std::cell::RefCell<std::collections::HashMap<String, Result<Table, String>>> = std::cell::RefCell::default();
+    }
+    if let Some(known) = READ.with(|read| read.borrow().get(text).cloned()) {
+        return known;
+    }
+    let found = parse(text);
+    READ.with(|read| {
+        let mut read = read.borrow_mut();
+        // Few: a tree has few manifests, and a long run reads many trees.
+        if read.len() >= 64 {
+            read.clear();
+        }
+        read.insert(text.to_string(), found.clone());
+    });
+    found
+}
+
+fn parse(text: &str) -> Result<Table, String> {
     // A byte order mark is none of the file's, to cargo too.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     text.parse().map_err(|e: toml::de::Error| {
