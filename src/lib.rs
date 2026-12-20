@@ -6,8 +6,10 @@
 //! them. Findings print in clippy's shape (`warning: ... --> file:line:col`) with the lint's name.
 
 mod cache;
+mod change;
 mod config;
 mod files;
+pub mod git;
 mod lints;
 mod modtree;
 mod needless;
@@ -15,6 +17,7 @@ mod source;
 mod tree;
 
 pub use cache::Cache;
+pub use change::{Added, Change, Located, items_at, lint_change, lint_located, subtract};
 pub use config::{Config, Level};
 pub use files::{Dir, Files, Memory};
 pub use lints::Lint;

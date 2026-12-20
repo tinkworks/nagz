@@ -1,0 +1,303 @@
+//! A change against its base: lint, on both sides, only the files the change can reach, and report only the
+//! findings it adds (#15).
+//!
+//! Findings are counted by lint, file and item path (`impl Foo::bar`), not by line: an edit above a finding
+//! moves its line, not the finding. A finding is the change's when its count under that key rose.
+//!
+//! What a file's answer depends on, in this tier, is its own text, the levels of its package (its
+//! `Cargo.toml`, the root's, the nearest `clippy.toml`, the crate root's inner attributes) and what the
+//! module tree hands down to it. So a change reaches:
+//!
+//! - every `.rs` file it changed;
+//! - every `.rs` file under a changed `Cargo.toml` or `clippy.toml`, and in the package of a changed crate
+//!   root (`src/lib.rs`, `src/main.rs`);
+//! - every `.rs` file in and below the directory of a changed file whose module summary changed (its `mod x;`s
+//!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]`.
+//!
+//! The module tree of each side is walked over the packages of the reached files only, so the work grows
+//! with the change and the packages it touches, not with the repository. A `#[path]` that leaves its
+//! package is followed, but the files it reaches there hand down nothing.
+
+use crate::files::Files;
+use crate::modtree::summarize;
+use crate::tree::{Scope, lint_scoped};
+use crate::{Cache, Config, Finding};
+use ra_ap_syntax::ast::{self, HasName};
+use ra_ap_syntax::{AstNode, Edition, SourceFile, TextSize};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+
+/// A finding with its file and the item it's in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Located {
+    /// Relative to the tree's root.
+    pub path: String,
+    /// The items around the finding, outermost first, joined by `::`; empty at a file's top level.
+    pub item: String,
+    pub finding: Finding,
+}
+
+/// A finding the change added: one of the head's findings under a key whose count rose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub at: Located,
+    /// How many findings the key has on each side.
+    pub base: usize,
+    pub head: usize,
+}
+
+/// What a change adds, and how much work that took.
+#[derive(Debug, Default)]
+pub struct Change {
+    /// Files linted on the base side and on the head side.
+    pub base_files: usize,
+    pub head_files: usize,
+    /// Files answered from the cache, both sides.
+    pub hits: usize,
+    /// Files on either side that couldn't be read as UTF-8 text.
+    pub unreadable: usize,
+    /// Every head finding under a key whose count rose, in path then source order.
+    pub added: Vec<Added>,
+}
+
+/// The file a finding's key names, its item and its lint.
+type Key = (String, String, crate::Lint);
+
+/// The findings of `head` under keys whose count is higher than in `base`.
+#[must_use]
+pub fn subtract(base: &[Located], head: &[Located]) -> Vec<Added> {
+    let count = |side: &[Located]| {
+        let mut n: BTreeMap<Key, usize> = BTreeMap::new();
+        for l in side {
+            *n.entry((l.path.clone(), l.item.clone(), l.finding.lint)).or_default() += 1;
+        }
+        n
+    };
+    let (before, after) = (count(base), count(head));
+    head.iter()
+        .filter_map(|l| {
+            let key = (l.path.clone(), l.item.clone(), l.finding.lint);
+            let (b, h) = (before.get(&key).copied().unwrap_or(0), after[&key]);
+            (h > b).then(|| Added { at: l.clone(), base: b, head: h })
+        })
+        .collect()
+}
+
+/// The `Cargo.toml` and `clippy.toml` names that change a package's levels.
+fn is_config(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "Cargo.toml" || n == "clippy.toml" || n == ".clippy.toml")
+}
+
+/// `src/lib.rs` or `src/main.rs`: its inner attributes are part of its package's levels.
+fn is_crate_root(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "lib.rs" || n == "main.rs") && path.parent().and_then(Path::file_name).is_some_and(|d| d == "src")
+}
+
+/// Where the files a `mod x;` in `path` names can be: beside it (a crate root, a `mod.rs` or a file reached
+/// through a `#[path]`, which only the walk knows) or in the directory of its stem. Its directory holds both.
+fn children(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(Path::new("")).to_path_buf()
+}
+
+/// The directory of the nearest `Cargo.toml` above `path` on either side, or the root.
+fn package_of(path: &Path, sides: &[&dyn Files]) -> PathBuf {
+    let root = sides[0].root();
+    let mut at = path.parent();
+    while let Some(dir) = at {
+        let manifest = dir.join("Cargo.toml");
+        if sides.iter().any(|s| s.has(&manifest)) {
+            return dir.to_path_buf();
+        }
+        if dir == root {
+            break;
+        }
+        at = dir.parent();
+    }
+    root.to_path_buf()
+}
+
+/// What `changed` (paths as both sides name them) reaches: the files to lint on both sides and the
+/// packages to read for their module trees.
+pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> Scope {
+    let sides = [base, head];
+    let mut lint = HashSet::new();
+    let mut under: Vec<PathBuf> = Vec::new();
+    for path in changed {
+        if is_config(path) {
+            under.push(path.parent().unwrap_or(Path::new("")).to_path_buf());
+            continue;
+        }
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        lint.insert(path.clone());
+        if is_crate_root(path) {
+            under.push(package_of(path, &sides));
+        }
+        let summary = |side: &dyn Files| side.text(path).map_or_default(|t| summarize(&t));
+        let (was, now) = (summary(base), summary(head));
+        if was != now {
+            let moved = was.mods.iter().chain(&now.mods).any(|m| m.path.is_some());
+            under.push(if moved { package_of(path, &sides) } else { children(path) });
+        }
+    }
+    for side in sides {
+        for path in side.paths() {
+            if path.extension().is_some_and(|e| e == "rs") && under.iter().any(|d| path.starts_with(d)) {
+                lint.insert(path.clone());
+            }
+        }
+    }
+    let read: BTreeSet<PathBuf> = lint.iter().map(|p| package_of(p, &sides)).collect();
+    Scope { read: read.into_iter().collect(), lint }
+}
+
+/// The item path of each `(line, column)` in `text` (1-based, column in characters).
+#[must_use]
+pub fn items_at(text: &str, at: &[(u32, u32)]) -> Vec<String> {
+    let file = SourceFile::parse(text, Edition::Edition2024).tree();
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    at.iter()
+        .map(|&(line, column)| {
+            let start = starts.get((line as usize).saturating_sub(1)).copied().unwrap_or(text.len());
+            let rest = &text[start..];
+            let skip = rest.char_indices().nth((column as usize).saturating_sub(1)).map_or(rest.len(), |(i, _)| i);
+            let offset = TextSize::try_from(start + skip).unwrap_or_default();
+            let Some(token) = file.syntax().token_at_offset(offset).right_biased() else { return String::new() };
+            let mut names: Vec<String> = token.parent_ancestors().filter_map(|n| item_name(&n)).collect();
+            names.reverse();
+            names.join("::")
+        })
+        .collect()
+}
+
+/// The name an item adds to a path: `f`, `mod m`, `impl Trait for T`.
+fn item_name(node: &ra_ap_syntax::SyntaxNode) -> Option<String> {
+    let squash = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(i) = ast::Impl::cast(node.clone()) {
+        let ty = i.self_ty().map_or_default(|t| squash(t.to_string()));
+        return Some(match i.trait_() {
+            Some(t) => format!("impl {} for {ty}", squash(t.to_string())),
+            None => format!("impl {ty}"),
+        });
+    }
+    let named: Option<ast::Name> = match_ast_name(node);
+    named.map(|n| n.text().to_string())
+}
+
+fn match_ast_name(node: &ra_ap_syntax::SyntaxNode) -> Option<ast::Name> {
+    if let Some(i) = ast::Fn::cast(node.clone()) {
+        return i.name();
+    }
+    if let Some(i) = ast::Module::cast(node.clone()) {
+        return i.name();
+    }
+    if let Some(i) = ast::Struct::cast(node.clone()) {
+        return i.name();
+    }
+    if let Some(i) = ast::Enum::cast(node.clone()) {
+        return i.name();
+    }
+    if let Some(i) = ast::Union::cast(node.clone()) {
+        return i.name();
+    }
+    if let Some(i) = ast::Trait::cast(node.clone()) {
+        return i.name();
+    }
+    if let Some(i) = ast::Const::cast(node.clone()) {
+        return i.name();
+    }
+    if let Some(i) = ast::Static::cast(node.clone()) {
+        return i.name();
+    }
+    if let Some(i) = ast::TypeAlias::cast(node.clone()) {
+        return i.name();
+    }
+    None
+}
+
+/// A report's findings with their item paths, reading each file with findings from `source` once.
+fn locate(source: &dyn Files, findings: Vec<(String, Finding)>) -> Vec<Located> {
+    let mut by_file: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for (path, f) in findings {
+        by_file.entry(path).or_default().push(f);
+    }
+    let mut out = Vec::new();
+    for (path, found) in by_file {
+        let text = source.text(&source.root().join(&path)).unwrap_or_default();
+        let items = items_at(&text, &found.iter().map(|f| (f.line, f.column)).collect::<Vec<_>>());
+        out.extend(found.into_iter().zip(items).map(|(finding, item)| Located { path: path.clone(), item, finding }));
+    }
+    out
+}
+
+/// Every finding of a full run on `source`, with its item path: what [`lint_change`] is checked against.
+#[must_use]
+pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Vec<Located> {
+    let report = lint_scoped(source, base, cache, threads, None);
+    locate(source, report.findings)
+}
+
+/// Lint the change from `base` to `head` and keep what it adds. `changed` names every path that differs
+/// between the two, as both name it (a deleted or added file included); the two sides share a root.
+#[must_use]
+pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
+    let scope = reach(base, head, changed);
+    let before = lint_scoped(base, config, cache, threads, Some(&scope));
+    let after = lint_scoped(head, config, cache, threads, Some(&scope));
+    let mut change = Change {
+        base_files: before.files,
+        head_files: after.files,
+        hits: before.hits + after.hits,
+        unreadable: before.unreadable + after.unreadable,
+        added: Vec::new(),
+    };
+    change.added = subtract(&locate(base, before.findings), &locate(head, after.findings));
+    change
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::Memory;
+    use crate::{Level, Lint};
+
+    #[test]
+    fn items_name_the_path_down_to_the_finding() {
+        let text = "mod m {\n    impl  Foo {\n        fn bar() { x.unwrap(); }\n    }\n}\nfn top() {}\n";
+        assert_eq!(items_at(text, &[(3, 20), (6, 1), (1, 1)]), ["m::impl Foo::bar", "top", "m"]);
+    }
+
+    #[test]
+    fn a_moved_finding_is_not_added_and_a_second_one_in_the_item_is() {
+        let f = |line| Finding { lint: Lint::UnwrapUsed, level: Level::Warn, line, column: 1, message: String::new() };
+        let at = |line, item: &str| Located { path: "a.rs".into(), item: item.into(), finding: f(line) };
+        assert_eq!(subtract(&[at(3, "f")], &[at(9, "f")]), []);
+        let added = subtract(&[at(3, "f")], &[at(9, "f"), at(10, "f"), at(11, "g")]);
+        assert_eq!(added.iter().map(|a| (a.at.finding.line, a.base, a.head)).collect::<Vec<_>>(), [(9, 1, 2), (10, 1, 2), (11, 0, 1)]);
+    }
+
+    #[test]
+    fn a_changed_summary_reaches_the_files_below_and_nothing_else() {
+        let files = |lib: &str| {
+            Memory::new([
+                (PathBuf::from("Cargo.toml"), b"[package]\nname = \"a\"\n".to_vec()),
+                (PathBuf::from("src/lib.rs"), lib.as_bytes().to_vec()),
+                (PathBuf::from("src/a.rs"), b"mod b;\n".to_vec()),
+                (PathBuf::from("src/a/b.rs"), Vec::new()),
+                (PathBuf::from("src/c.rs"), Vec::new()),
+                (PathBuf::from("src/c/d.rs"), Vec::new()),
+            ])
+        };
+        let (base, head) = (files("mod a;\nmod c;\n"), files("mod a;\nmod c;\n"));
+        let one = |changed: &str| {
+            let mut got: Vec<PathBuf> = reach(&base, &head, &[PathBuf::from(changed)]).lint.into_iter().collect();
+            got.sort();
+            got
+        };
+        assert_eq!(one("src/c/d.rs"), [PathBuf::from("src/c/d.rs")]);
+        let head = files("#![allow(clippy::todo)]\nmod a;\nmod c;\n");
+        let all = reach(&base, &head, &[PathBuf::from("src/lib.rs")]).lint;
+        assert_eq!(all.len(), 5, "a crate root reaches its package");
+    }
+}
