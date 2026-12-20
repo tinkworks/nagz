@@ -185,26 +185,35 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
+| `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
+| `clippy::chars_last_cmp` | 27 | 0 | 0 | parity |
+| `clippy::chars_next_cmp` | 22 | 0 | 0 | parity |
+| `clippy::cmp_null` | 33 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
+| `clippy::default_instead_of_iter_empty` | 22 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
+| `clippy::explicit_write` | 30 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
+| `clippy::manual_c_str_literals` | 61 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
 | `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
+| `clippy::modulo_one` | 26 | 0 | 0 | parity |
 | `clippy::multi_assignments` | 5 | 0 | 0 | parity |
 | `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
 | `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
+| `clippy::needless_parens_on_range_literals` | 30 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
@@ -214,6 +223,9 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
 | `clippy::possible_missing_else` | 8 | 0 | 0 | parity |
 | `clippy::precedence` | 16 | 0 | 0 | parity |
+| `clippy::print_literal` | 76 | 0 | 0 | parity |
+| `clippy::print_with_newline` | 29 | 0 | 0 | parity |
+| `clippy::println_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
@@ -229,10 +241,17 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 39 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 42 | 0 | 0 | parity |
+| `clippy::useless_concat` | 30 | 0 | 0 | parity |
+| `clippy::write_literal` | 78 | 0 | 0 | parity |
+| `clippy::write_with_newline` | 29 | 0 | 0 | parity |
+| `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
+| `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
 | **all** | **554** | **0** | **0** | |
+
+The 17 rows of `approx_constant` to `zero_ptr` (literals, printing and comparisons) were run on 2026-12-20 on a 4 vCPU, 15 GB Linux VM, toolchain 1.100.1, same command; the `all` row is the earlier run's.
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its
