@@ -5,13 +5,20 @@
 //! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
 
 pub(crate) mod arguments;
+pub(crate) mod branches;
+pub(crate) mod docs;
 mod empty_lines;
 mod expressions;
 mod formatting;
 mod idioms;
+pub(crate) mod imports;
+pub(crate) mod item_lints;
 mod items;
+pub(crate) mod lifetimes;
 mod literals;
 mod macro_calls;
+pub(crate) mod non_expressive_names;
+pub(crate) mod numbers;
 mod patterns;
 pub(crate) mod single_imports;
 mod underscores;
@@ -67,6 +74,13 @@ pub(crate) fn lint(
 fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     idioms::check(node, config, outside, sink);
+    branches::check(node, config, outside, sink);
+    docs::check(node, config, outside, sink);
+    imports::check(node, config, outside, sink);
+    item_lints::check(node, config, outside, sink);
+    lifetimes::check(node, config, outside, sink);
+    non_expressive_names::check(node, config, outside, sink);
+    numbers::check(node, config, outside, sink);
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
         K::LITERAL => literals::check(node, config, outside, sink),

@@ -97,6 +97,11 @@ pub struct Config {
     crate_levels: Vec<String>,
     /// The features of the package that are on.
     pub(crate) features: Features,
+    /// The options of the doc lints, of `wildcard_imports`, of the name lints and of the item lints.
+    pub(crate) docs: crate::syntax::docs::Options,
+    pub(crate) imports: crate::syntax::imports::Options,
+    pub(crate) names: crate::syntax::non_expressive_names::Options,
+    pub(crate) items: crate::syntax::item_lints::Options,
     /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
@@ -126,6 +131,10 @@ impl Default for Config {
             elides_no_static: false,
             crate_levels: Vec::new(),
             features: Features::new(),
+            docs: Default::default(),
+            imports: Default::default(),
+            names: Default::default(),
+            items: Default::default(),
             force_warn: Vec::new(),
             deny_warnings: false,
         }
@@ -265,6 +274,10 @@ impl Config {
                 self.macro_braces.push((name.to_string(), brace));
             }
         }
+        self.docs.apply(&doc)?;
+        self.imports.apply(&doc)?;
+        self.names.apply(&doc)?;
+        self.items.apply(&doc)?;
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
             self.msrv = minor_of(version);
