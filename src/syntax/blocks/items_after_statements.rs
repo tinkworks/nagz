@@ -9,7 +9,7 @@ use ra_ap_syntax::ast::{self, AstNode};
 /// Run the lint on `node`, the statements of a block.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(list) = ast::StmtList::cast(node.clone()) else { return };
-    let mut statements = statements(&list);
+    let mut statements = crate::work::counted(statements(&list));
     // Those before the first statement are skipped: what may be an item or a statement, and is no more known than that,
     // isn't one.
     if !statements.by_ref().any(|stmt| what_it_is(&stmt) == What::Statement) {
@@ -58,7 +58,7 @@ fn what_it_is(stmt: &ast::Stmt) -> What {
 fn of_call(call: &ast::MacroCall) -> What {
     let known = call.path().is_some_and(|p| {
         let std = p.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"));
-        std && p.segment().and_then(|s| s.name_ref()).is_some_and(|n| EXPRESSIONS.contains(&&*n.text()))
+        std && p.segment().and_then(|s| s.name_ref()).is_some_and(|n| EXPRESSIONS.contains(&n.text()))
     });
     if known { What::Statement } else { What::Unknown }
 }
@@ -113,7 +113,9 @@ mod tests {
     fn an_item_after_a_statement_is_found_where_it_starts() {
         assert_eq!(found("let a = 1;\nfn g() {}"), [(3, 1)]);
         assert_eq!(
-            found("g();\nstruct S;\nenum E {}\nuse std::io;\nconst C: u8 = 1;\nstatic D: u8 = 1;\nimpl S {}\nmod m {}\ntrait T {}\ntype A = u8;"),
+            found(
+                "g();\nstruct S;\nenum E {}\nuse std::io;\nconst C: u8 = 1;\nstatic D: u8 = 1;\nimpl S {}\nmod m {}\ntrait T {}\ntype A = u8;"
+            ),
             [(3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1), (9, 1), (10, 1), (11, 1)]
         );
         assert_eq!(found("let a = 1;\n#[inline]\npub fn g() {}"), [(4, 1)]);

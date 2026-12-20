@@ -1,8 +1,8 @@
 //! `if_not_else`: `if !x { a } else { b }` and `if x != y { a } else { b }`.
 
 use super::{Sink, peel_parens};
-use crate::tokens::expr_start;
 use crate::Lint;
+use crate::tokens::expr_start;
 use ra_ap_syntax::ast::{self, ArithOp, AstNode, BinaryOp, CmpOp, ElseBranch, HasName, UnaryOp};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
@@ -26,7 +26,11 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
         _ => return,
     };
     // `else if !a { .. } else { .. }` just shuffles the condition around.
-    if node.parent().and_then(ast::IfExpr::cast).is_some_and(|p| matches!(p.else_branch(), Some(ElseBranch::IfExpr(e)) if e.syntax() == node)) {
+    if node
+        .parent()
+        .and_then(ast::IfExpr::cast)
+        .is_some_and(|p| matches!(p.else_branch(), Some(ElseBranch::IfExpr(e)) if e.syntax() == node))
+    {
         return;
     }
     sink(Lint::IfNotElse, node, expr_start(node), message.into());
@@ -137,8 +141,7 @@ fn path_value(path: &ast::Path, at: &SyntaxNode, depth: usize) -> Value {
         let is_int = ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"].contains(&first.as_str());
         return match (is_int, name.as_str()) {
             (true, "MIN") if !signed => Value::Is(0),
-            (true, "MIN" | "MAX") => Value::Is(1),
-            (true, "BITS") => Value::Is(1),
+            (true, "MIN" | "MAX" | "BITS") => Value::Is(1),
             _ if is_constant => Value::Unknown,
             _ => Value::Not,
         };
@@ -203,7 +206,9 @@ mod tests {
 
     #[test]
     fn a_comparison_with_zero_is_a_bit_test() {
-        for rhs in ["0", "0u8", "0_u8", "0x0", "0b0", "0o0", "(0)", "((0))", "1 - 1", "0 * 5", "-0", "0 as u8", "2 - 1 - 1", "u8::MIN", "ZERO"] {
+        for rhs in
+            ["0", "0u8", "0_u8", "0x0", "0b0", "0o0", "(0)", "((0))", "1 - 1", "0 * 5", "-0", "0 as u8", "2 - 1 - 1", "u8::MIN", "ZERO"]
+        {
             assert_eq!(found(&format!("if b != {rhs} {{ 1 }} else {{ 2 }};")), [], "{rhs}");
         }
         for rhs in ["1", "0.0", "'a'", "u8::MAX", "i8::MIN", "-1", "c", "c.min(0)", "0 + 1", "1u8", "0x10", "None", "Foo::Bar", "(1)"] {

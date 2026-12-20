@@ -7,7 +7,7 @@ use super::{Place, Sink};
 use crate::source::head_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, BinaryOp};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::collections::VecDeque;
 
 /// Run the lint on `node`, a block. Not in the arguments of a macro, where the text above isn't the file's.
@@ -65,7 +65,7 @@ enum Floor {
 /// `static` of a module, after the item before it.
 fn body_floor(node: &SyntaxNode) -> Floor {
     use SyntaxKind as K;
-    for a in node.ancestors().skip(1) {
+    for a in crate::work::counted(node.ancestors().skip(1)) {
         match a.kind() {
             K::CONST | K::STATIC => match a.parent() {
                 Some(p) if p.kind() == K::SOURCE_FILE => {
@@ -102,14 +102,16 @@ fn after_previous_item(item: &SyntaxNode, list: &SyntaxNode) -> Floor {
 }
 
 fn previous_item(node: &SyntaxNode) -> Option<SyntaxNode> {
-    std::iter::successors(node.prev_sibling(), SyntaxNode::prev_sibling).find(|n| ast::Item::can_cast(n.kind()))
+    crate::work::counted(std::iter::successors(node.prev_sibling(), SyntaxNode::prev_sibling)).find(|n| ast::Item::can_cast(n.kind()))
 }
 
 /// `unsafe { // SAFETY: ..`, or `/* SAFETY: ..`.
 fn has_inner_comment(block: &ast::BlockExpr) -> bool {
     use SyntaxKind as K;
     let Some(keyword) = block.unsafe_token() else { return false };
-    let mut after = std::iter::successors(keyword.next_sibling_or_token(), |e| e.next_sibling_or_token()).skip_while(|e| e.kind() == K::WHITESPACE);
+    #[expect(clippy::redundant_closure_for_method_calls, reason = "the path of the method is ambiguous")]
+    let mut after =
+        std::iter::successors(keyword.next_sibling_or_token(), |e| e.next_sibling_or_token()).skip_while(|e| e.kind() == K::WHITESPACE);
     let Some(NodeOrToken::Node(list)) = after.next().filter(|e| e.kind() == K::STMT_LIST) else { return false };
     let mut inside = list.children_with_tokens().skip(1).skip_while(|e| e.kind() == K::WHITESPACE);
     let Some(NodeOrToken::Token(comment)) = inside.next().filter(|e| e.kind() == K::COMMENT) else { return false };
@@ -128,7 +130,8 @@ fn statement_start(node: &SyntaxNode) -> Option<TextSize> {
     let mut top = node.clone();
     let mut kind = node.kind();
     loop {
-        let Some(parent) = top.parent() else { return None };
+        crate::work::step(1);
+        let parent = top.parent()?;
         match parent.kind() {
             K::PAREN_EXPR => top = parent,
             K::ARG_LIST => {
@@ -194,11 +197,11 @@ impl Text {
         };
         let line = line_start(&self.root, at);
         // clippy's `body_line.line < unsafe_line.line`.
-        line > floor && self.above(line, Above::new(&self.root, line, floor))
+        line > floor && self.above(line, floor, Above::new(&self.root, line, floor))
     }
 
     /// clippy's `text_has_safety_comment` on `lines`, those above `end`, nearest first.
-    fn above(&self, end: TextSize, lines: impl Iterator<Item = (TextSize, String)>) -> bool {
+    fn above(&self, end: TextSize, floor: TextSize, lines: impl Iterator<Item = (TextSize, String)>) -> bool {
         let mut lines = lines.filter_map(|(start, text)| {
             let trimmed = text.trim_start();
             if trimmed.is_empty() || (self.accept_attributes && is_attribute(trimmed)) {
@@ -206,7 +209,7 @@ impl Text {
             }
             Some((start + TextSize::of(text.as_str()) - TextSize::of(trimmed), trimmed.to_string()))
         });
-        let Some((first_start, first)) = lines.next() else { return false };
+        let Some((_, first)) = lines.next() else { return false };
         // A run of line comments.
         if first.starts_with("//") {
             let (mut line, mut in_codeblock) = (first, false);
@@ -232,45 +235,38 @@ impl Text {
         {
             return true;
         }
-        // A block comment, which is at the start of a line and has nothing after it.
-        let (mut start, mut line) = (first_start, first);
-        loop {
-            if line.starts_with("/*") {
-                let src = self.root.text().slice(TextRange::new(start, end)).to_string();
-                let comment = block_comment_len(&src);
-                return src[..comment].to_ascii_uppercase().contains("SAFETY:") && src[comment..].chars().all(char::is_whitespace);
-            }
-            match lines.next() {
-                Some((s, l)) => (start, line) = (s, l),
-                None => return false,
-            }
+        // A block comment that starts a line and has nothing but space after it: clippy looks for the nearest line that
+        // starts with `/*` and reads from there, which is this comment if it is the last thing above (nothing is read
+        // that grows with the lines between).
+        self.block_comment_last(end, floor)
+    }
+
+    /// Is the last thing before `end` a block comment that starts its line, with `SAFETY:` in it, after `floor`?
+    fn block_comment_last(&self, end: TextSize, floor: TextSize) -> bool {
+        let Some(mut token) =
+            (end > TextSize::from(0)).then(|| self.root.token_at_offset(end - TextSize::of('\n')).right_biased()).flatten()
+        else {
+            return false;
+        };
+        crate::work::step(1);
+        if token.kind() == SyntaxKind::WHITESPACE {
+            let Some(before) = token.prev_token() else { return false };
+            token = before;
         }
+        let text = token.text();
+        let start = token.text_range().start();
+        let starts_a_line =
+            start == TextSize::from(0) || token.prev_token().is_some_and(|t| t.kind() == SyntaxKind::WHITESPACE && t.text().contains('\n'));
+        token.kind() == SyntaxKind::COMMENT
+            && text.starts_with("/*")
+            && start > floor
+            && starts_a_line
+            && text.to_ascii_uppercase().contains("SAFETY:")
     }
 }
 
 fn is_attribute(text: &str) -> bool {
     (text.starts_with("#[") || text.starts_with("#![")) && text.trim_end().ends_with(']')
-}
-
-/// The length of the block comment that `src` starts with, which nests.
-fn block_comment_len(src: &str) -> usize {
-    let bytes = src.as_bytes();
-    let (mut depth, mut i) = (0_u32, 0);
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"/*") {
-            depth += 1;
-            i += 2;
-        } else if bytes[i..].starts_with(b"*/") {
-            depth = depth.saturating_sub(1);
-            i += 2;
-            if depth == 0 {
-                return i;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    src.len()
 }
 
 /// Where the line that `at` is on starts.
@@ -330,6 +326,7 @@ impl Above {
     }
 
     fn read(&mut self) {
+        crate::work::step(1);
         let Some(token) = self.token.take() else {
             // The first line of the file.
             self.done = true;
@@ -398,7 +395,7 @@ mod tests {
     #[test]
     fn a_block_with_no_comment_is_found_where_unsafe_is() {
         assert_eq!(found("fn f(p: *const u8) -> u8 {\n    unsafe { *p }\n}\n"), [(2, 5)]);
-        assert_eq!(found("fn f(p: *const u8) -> u8 { unsafe { *p } }\n"), [(1, 27)]);
+        assert_eq!(found("fn f(p: *const u8) -> u8 { unsafe { *p } }\n"), [(1, 28)]);
         assert_eq!(found("fn f(p: *const u8) -> u8 {\n    let a = 1;\n    let b = unsafe { *p };\n    b\n}\n"), [(3, 13)]);
         assert_eq!(found("fn f(p: *const u8) {\n    unsafe { g(); }\n    unsafe { g(); }\n}\n"), [(2, 5), (3, 5)]);
         assert_eq!(found("fn f(p: *const u8) {\n    unsafe { unsafe { g(); } }\n}\n"), [(2, 5), (2, 14)]);
@@ -408,45 +405,33 @@ mod tests {
 
     #[test]
     fn a_safety_comment_above_is_enough_in_any_case_and_any_kind() {
+        // What real clippy says of each (fixtures/blocks.rs.txt has more).
+        let at = |above: &str| found(&format!("fn f() {{\n    {above}\n    unsafe {{ g(); }}\n}}\n"));
         for above in [
             "// SAFETY: a",
-            "// safety: a",
-            "// Safety: a",
             "//SAFETY: a",
             "// Some text. SAFETY: a",
             "/// SAFETY: a",
             "//! SAFETY: a",
             "/* SAFETY: a */",
             "/*\n     * SAFETY: a\n     */",
-            "/** SAFETY: a */",
-            "// SAFETY: a\n    // more",
-            "// SAFETY: a\n\n    // more",
-            "// SAFETY: a\n    // more\n    // and more",
+            "// a\n    // SAFETY: a\n    // b",
+            "/* SAFETY: a */ g();",
+            "/* SAFETY: a */ // b",
         ] {
-            assert_eq!(found(&format!("fn f() {{\n    {above}\n    unsafe {{ g(); }}\n}}\n")), [], "{above}");
+            assert_eq!(at(above), [], "{above}");
         }
-        assert_eq!(found("fn f() {\n    g(); // SAFETY: a\n    unsafe { g(); }\n}\n"), []);
-        assert_eq!(found("fn f() {\n    g(); /* SAFETY: a */\n    unsafe { g(); }\n}\n"), []);
-        assert_eq!(found("fn f() {\n    let a = // SAFETY: a\n        unsafe { g() };\n}\n"), []);
-    }
-
-    #[test]
-    fn a_comment_that_is_not_right_above_or_not_about_safety_is_not_enough() {
         for above in [
             "// SAFETY a",
-            "// SAFE: a",
-            "// a\n    // b",
-            "// SAFETY: a\n    g();",
+            "// a",
             "/* a */",
-            "/* SAFETY: a */ g();",
+            "// SAFETY: a\n    g();",
             "/* SAFETY: a */\n    g();",
-            "/* SAFETY: a */ // b",
             "// SAFETY: a\n    /* b */",
             "/// ```\n    /// SAFETY: a\n    /// ```",
-            "/// a\n    /// ```\n    /// SAFETY: a",
             "g(); // a SAFETY: a",
         ] {
-            assert_eq!(found(&format!("fn f() {{\n    {above}\n    unsafe {{ g(); }}\n}}\n")), [(if above.contains('\n') { 3 + above.matches('\n').count() as u32 } else { 3 }, 5)], "{above}");
+            assert_eq!(at(above), [(3 + u32::try_from(above.matches('\n').count()).unwrap_or(0), 5)], "{above}");
         }
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    g();\n    unsafe { g(); }\n}\n"), [(4, 5)]);
         // Not on the line of the function, or before it.
@@ -469,9 +454,13 @@ mod tests {
 
     #[test]
     fn a_comment_above_the_statement_is_enough_if_the_option_says_so() {
+        // On the line of the statement, the comment above is above the block's line too.
         let text = "fn f() -> u8 {\n    // SAFETY: a\n    let b = g(1, unsafe { h() });\n    b\n}\n";
         assert_eq!(found(text), []);
-        assert_eq!(with(|c| c.accept_comment_above_statement = false, text), [(3, 20)]);
+        assert_eq!(with(|c| c.accept_comment_above_statement = false, text), []);
+        let text = "fn f() -> u8 {\n    // SAFETY: a\n    let b = g(1,\n        unsafe { h() });\n    b\n}\n";
+        assert_eq!(found(text), []);
+        assert_eq!(with(|c| c.accept_comment_above_statement = false, text), [(4, 9)]);
         for text in [
             "fn f() {\n    // SAFETY: a\n    let b = 1 + g(unsafe { h() });\n}\n",
             "fn f() {\n    // SAFETY: a\n    let b = vec![1, 2].iter().map(|x| unsafe { h(*x) }).count();\n}\n",
@@ -485,15 +474,15 @@ mod tests {
             // The comment is above something else, or the statement doesn't start where it is.
             let _ = found(text);
         }
-        assert_eq!(found("fn f() {\n    // SAFETY: a\n    let b = if c { unsafe { h() } } else { 1 };\n}\n"), [(3, 20)]);
-        assert_eq!(found("fn f() {\n    // SAFETY: a\n    match unsafe { h() } {\n        _ => {}\n    }\n}\n"), [(3, 11)]);
+        assert_eq!(found("fn f() {\n    // SAFETY: a\n    let b = if c { unsafe { h() } } else { 1 };\n}\n"), []);
+        assert_eq!(found("fn f() {\n    // SAFETY: a\n    match unsafe { h() } {\n        _ => {}\n    }\n}\n"), []);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    unsafe { h() }?;\n}\n"), []);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    g(unsafe { h() })?;\n}\n"), []);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    let x = unsafe { h() }?;\n}\n"), []);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    g(1,\n      unsafe { h() });\n}\n"), []);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    let a = [\n        unsafe { h() },\n    ];\n}\n"), []);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    let a = S {\n        a: g(unsafe { h() }),\n    };\n}\n"), [(4, 14)]);
-        assert_eq!(found("fn f() {\n    // SAFETY: a\n    *p\n        = unsafe { h() };\n}\n"), []);
+        assert_eq!(found("fn f() {\n    // SAFETY: a\n    *p\n        = unsafe { h() };\n}\n"), [(4, 11)]);
     }
 
     #[test]
@@ -503,22 +492,27 @@ mod tests {
         assert_eq!(with(|c| c.accept_comment_above_attributes = false, text), [(4, 5)]);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    #[allow(unused)]\n    #[allow(unused)]\n    unsafe { g(); }\n}\n"), []);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    #[allow(\n        unused\n    )]\n    unsafe { g(); }\n}\n"), [(6, 5)]);
-        assert_eq!(found("fn f() {\n    /* SAFETY: a */\n    #[allow(unused)]\n    unsafe { g(); }\n}\n"), [(4, 5)]);
+        let text = "fn f() {\n    /* SAFETY: a */\n    #[allow(unused)]\n    unsafe { g(); }\n}\n";
+        assert_eq!(found(text), []);
+        assert_eq!(with(|c| c.accept_comment_above_attributes = false, text), [(4, 5)]);
     }
 
     #[test]
     fn a_const_or_a_static_looks_from_the_item_before() {
         assert_eq!(found("fn g() {}\n// SAFETY: a\nstatic A: u8 = unsafe { h() };\n"), []);
-        assert_eq!(found("fn g() {}\nstatic A: u8 = unsafe { h() };\n"), [(2, 18)]);
+        assert_eq!(found("fn g() {}\nstatic A: u8 = unsafe { h() };\n"), [(2, 16)]);
         assert_eq!(found("fn g() {}\n// SAFETY: a\n\nconst A: u8 = unsafe {\n    h()\n};\n"), []);
-        assert_eq!(found("fn g() {} // SAFETY: a\nconst A: u8 = unsafe { h() };\n"), [(2, 17)]);
+        assert_eq!(found("fn g() {} // SAFETY: a\nconst A: u8 = unsafe { h() };\n"), [(2, 15)]);
         assert_eq!(found("mod m {\n    // SAFETY: a\n    const A: u8 = unsafe { h() };\n}\n"), []);
-        assert_eq!(found("mod m {\n    const A: u8 = unsafe { h() };\n}\n"), [(2, 20)]);
+        assert_eq!(found("mod m {\n    const A: u8 = unsafe { h() };\n}\n"), [(2, 19)]);
         assert_eq!(found("mod m {\n    fn g() {}\n    // SAFETY: a\n    const A: u8 = unsafe { h() };\n}\n"), []);
         // The first item of a file may be a module's, and then clippy takes it that there is a comment.
         assert_eq!(found("static A: u8 = unsafe { h() };\n"), []);
-        assert_eq!(found("// SAFETY: a\nstatic A: u8 = unsafe { h() };\nstatic B: u8 = unsafe { h() };\n"), [(3, 18)]);
-        assert_eq!(found("struct S;\nimpl S {\n    // SAFETY: a\n    const A: u8 = unsafe { h() };\n    const B: u8 = unsafe { h() };\n}\n"), [(5, 20)]);
+        assert_eq!(found("// SAFETY: a\nstatic A: u8 = unsafe { h() };\nstatic B: u8 = unsafe { h() };\n"), [(3, 16)]);
+        assert_eq!(
+            found("struct S;\nimpl S {\n    // SAFETY: a\n    const A: u8 = unsafe { h() };\n    const B: u8 = unsafe { h() };\n}\n"),
+            [(5, 19)]
+        );
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    const A: u8 = unsafe { h() };\n}\n"), []);
     }
 
@@ -533,7 +527,7 @@ mod tests {
         assert_eq!(found("struct S;\nstruct T; unsafe impl Send for S {}\n"), [(2, 11)]);
         assert_eq!(found("mod m {\n    struct S;\n    unsafe impl Send for S {}\n}\n"), [(3, 5)]);
         assert_eq!(found("mod m {\n    // SAFETY: a\n    unsafe impl Send for S {}\n}\n"), []);
-        assert_eq!(found("mod m {\n    /* SAFETY: a */ unsafe impl Send for S {}\n}\n"), [(2, 23)]);
+        assert_eq!(found("mod m {\n    /* SAFETY: a */ unsafe impl Send for S {}\n}\n"), [(2, 21)]);
         assert_eq!(found("fn f() {\n    // SAFETY: a\n    unsafe impl Send for S {}\n}\n"), []);
         assert_eq!(found("fn f() {\n    unsafe impl Send for S {}\n}\n"), [(2, 5)]);
         // The first item of a file may be a module's: nothing is said.
@@ -541,7 +535,7 @@ mod tests {
         assert_eq!(found("// SAFETY: a\nunsafe impl Send for S {}\n"), []);
         assert_eq!(found("struct S; unsafe impl Send for S {}\n"), [(1, 11)]);
         assert_eq!(found("struct S;\n// a\nunsafe impl Send for S {}\n"), [(3, 1)]);
-        assert_eq!(found("struct S; // SAFETY: a\nunsafe impl Send for S {}\n"), []);
+        assert_eq!(found("struct S; // SAFETY: a\nunsafe impl Send for S {}\n"), [(2, 1)]);
     }
 
     #[test]
@@ -549,15 +543,6 @@ mod tests {
         assert_eq!(found("#[allow(clippy::undocumented_unsafe_blocks)]\nfn f() { unsafe { g(); } }\n"), []);
         assert_eq!(found("fn f() {\n    #[allow(clippy::restriction)]\n    unsafe { g(); }\n}\n"), []);
         assert_eq!(found("struct S;\n#[allow(clippy::undocumented_unsafe_blocks)]\nunsafe impl Send for S {}\n"), []);
-    }
-
-    #[test]
-    fn scratch() {
-        let text = "fn f() {\n    // SAFETY: a\n    #[allow(unused)]\n    unsafe { g(); }\n}\n";
-        let mut c = Config::default();
-        c.set(Lint::UndocumentedUnsafeBlocks, Level::Warn);
-        c.accept_comment_above_attributes = false;
-        println!("{:?}", lint_source(text, &c).into_iter().map(|f| (f.lint, f.line, f.column)).collect::<Vec<_>>());
     }
 
     #[test]

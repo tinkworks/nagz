@@ -39,7 +39,7 @@ fn statements(list: &ast::StmtList) -> impl Iterator<Item = ast::Stmt> + use<> {
     list.statements().filter(|s| !matches!(s, ast::Stmt::ExprStmt(e) if e.expr().is_none()))
 }
 
-/// What a block is, for `expr_block` in clippy_lints/src/collapsible_if.rs: the one expression that it is, as a tail or
+/// What a block is, for `expr_block` in `clippy_lints/src/collapsible_if.rs`: the one expression that it is, as a tail or
 /// as a statement with a `;`, and no other statement. A lone `;` is nothing to HIR, and a `;` beside the tail is a
 /// statement that HIR has.
 fn expr_block(block: &ast::BlockExpr) -> Option<ast::Expr> {
@@ -55,7 +55,9 @@ fn expr_block(block: &ast::BlockExpr) -> Option<ast::Expr> {
 /// What the lints of this module get wrong, which [`Lint::gap`] says.
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
-        Lint::CollapsibleElseIf => "code that a macro writes, such as the body of a `macro_rules!`, and in the arguments of a macro that isn't std's",
+        Lint::CollapsibleElseIf => {
+            "code that a macro writes, such as the body of a `macro_rules!`, and in the arguments of a macro that isn't std's"
+        }
         Lint::IfNotElse => {
             "a constant that is 0 and isn't a literal (`1 - 1`, a named constant of another file, a path with `::`), which clippy evaluates with its \
              type: a name in capitals that this can't read the value of is left alone; code that a macro writes or in the arguments of a macro that \
@@ -77,5 +79,45 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              clippy looks; a macro call before an `unsafe impl` that writes no item"
         }
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::work::steps;
+    use crate::{Config, Level, Lint, lint_source};
+
+    /// Each input has one thing `n` times. With four times as many, the steps grow by about four: by sixteen if each
+    /// looks at all the others.
+    #[test]
+    fn the_steps_grow_with_the_size() {
+        type Input = fn(usize) -> String;
+        let inputs: [(&str, Input); 9] = [
+            ("unsafe blocks with nothing above", |n| format!("fn f() {{\n{}}}\n", "    g();\n    unsafe { g(); }\n".repeat(n))),
+            ("unsafe blocks after a block comment", |n| {
+                format!("fn f() {{\n    /* a */\n{}}}\n", "    g();\n    unsafe { g(); }\n".repeat(n))
+            }),
+            ("unsafe blocks under attributes", |n| format!("fn f() {{\n{}}}\n", "    #[allow(unused)]\n    unsafe { g(); }\n".repeat(n))),
+            ("unsafe blocks under comments", |n| format!("fn f() {{\n{}}}\n", "    // a\n    // b\n    unsafe { g(); }\n".repeat(n))),
+            ("unsafe blocks in lets", |n| format!("fn f() {{\n{}}}\n", "    let a = (g(), (unsafe { g() }));\n".repeat(n))),
+            ("unsafe impls", |n| "struct S;\nunsafe impl Send for S {}\n".repeat(n)),
+            ("ifs with a panic", |n| format!("fn f(a: bool) {{\n{}}}\n", "    if a { panic!(\"a\"); }\n".repeat(n))),
+            ("else with an if", |n| format!("fn f(a: bool) {{\n{}}}\n", "    if a { g(); } else { if a { g(); } }\n".repeat(n))),
+            ("items after statements", |n| format!("fn f() {{\n    g();\n{}}}\n", "    fn g() {}\n".repeat(n))),
+        ];
+        let mut config = Config::default();
+        for lint in
+            [Lint::UndocumentedUnsafeBlocks, Lint::ManualAssert, Lint::CollapsibleElseIf, Lint::ItemsAfterStatements, Lint::IfNotElse]
+        {
+            config.set(lint, Level::Warn);
+        }
+        for (name, input) in inputs {
+            let [small, large] = [100, 400].map(|n| {
+                let text = input(n);
+                steps(|| drop(lint_source(&text, &config)))
+            });
+            assert!(small > 0, "{name}: nothing is counted");
+            assert!(large < small * 6, "{name}: {small} steps, then {large}");
+        }
     }
 }

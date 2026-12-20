@@ -19,7 +19,12 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     if !is_collapsible(&else_block, &inner_if, &outer, config) {
         return;
     }
-    sink(Lint::CollapsibleElseIf, inner_if.syntax(), head_start(else_block.syntax()), "this `else { if .. }` block can be collapsed".into());
+    sink(
+        Lint::CollapsibleElseIf,
+        inner_if.syntax(),
+        head_start(else_block.syntax()),
+        "this `else { if .. }` block can be collapsed".into(),
+    );
 }
 
 /// The `if` that `expr` is, and the outermost parentheses around it.
@@ -60,10 +65,9 @@ fn is_collapsible(block: &ast::BlockExpr, inner: &ast::IfExpr, outer: &SyntaxNod
                 ra_ap_syntax::NodeOrToken::Node(n) if n.kind() == SyntaxKind::ATTR => events.skip_subtree(),
                 ra_ap_syntax::NodeOrToken::Node(_) => {}
                 ra_ap_syntax::NodeOrToken::Token(t) => match t.kind() {
-                    SyntaxKind::WHITESPACE => {}
                     // Doc comments are attributes.
                     SyntaxKind::COMMENT if !config.lint_commented_code => significant = true,
-                    SyntaxKind::COMMENT => {}
+                    SyntaxKind::WHITESPACE | SyntaxKind::COMMENT => {}
                     _ => significant = true,
                 },
             },

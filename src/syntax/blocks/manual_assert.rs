@@ -6,6 +6,7 @@ use crate::syntax::arguments::{self, OwnMacros, StdNames};
 use crate::tokens::expr_start;
 use ra_ap_syntax::ast::{self, AstNode, BinaryOp, ElseBranch};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use std::cell::RefCell;
 
 /// Run the lint on `node`, an `if`. Not in the arguments of a macro: whether `panic!` is std's there isn't known.
 pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
@@ -30,15 +31,42 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
         return;
     }
     // `else if x { panic!(..) }` isn't changed into `else { assert!(x, ..) }`, which only shuffles the condition around.
-    if node.parent().and_then(ast::IfExpr::cast).is_some_and(|p| matches!(p.else_branch(), Some(ElseBranch::IfExpr(e)) if e.syntax() == node)) {
+    if node
+        .parent()
+        .and_then(ast::IfExpr::cast)
+        .is_some_and(|p| matches!(p.else_branch(), Some(ElseBranch::IfExpr(e)) if e.syntax() == node))
+    {
         return;
     }
-    let Some(root) = node.ancestors().last() else { return };
-    let macros = StdNames::default();
-    if !arguments::is_std(&call, &OwnMacros::new(&root, &macros)) {
+    let Some(root) = crate::work::counted(node.ancestors()).last() else { return };
+    let Some(path) = call.path() else { return };
+    let std = match path.qualifier() {
+        Some(q) => matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"),
+        None => !file_names_panic(&root),
+    };
+    if !std {
         return;
     }
     sink(Lint::ManualAssert, node, expr_start(node), "only a `panic!` in `if`-then statement".into());
+}
+
+thread_local! {
+    /// The last file asked about, and whether it gives the name `panic` to a macro of its own. One scan of a file, not one for
+    /// each `if` in it.
+    static LAST: RefCell<Option<(SyntaxNode, bool)>> = const { RefCell::new(None) };
+}
+
+/// Does the file at `root` define or import a macro named `panic`?
+fn file_names_panic(root: &SyntaxNode) -> bool {
+    LAST.with_borrow_mut(|last| match last {
+        Some((cached, answer)) if cached == root => *answer,
+        _ => {
+            let macros = StdNames::default();
+            let answer = OwnMacros::new(root, &macros).has("panic");
+            *last = Some((root.clone(), answer));
+            answer
+        }
+    })
 }
 
 /// Is there a `let` in the condition, as one of the operands of its operators?
@@ -58,7 +86,11 @@ fn has_let(cond: &ast::Expr) -> bool {
 fn peel_blocks(block: ast::BlockExpr) -> Option<ast::MacroCall> {
     let mut block = block;
     loop {
-        if block.unsafe_token().is_some() || block.async_token().is_some() || block.const_token().is_some() || block.try_block_modifier().is_some() {
+        if block.unsafe_token().is_some()
+            || block.async_token().is_some()
+            || block.const_token().is_some()
+            || block.try_block_modifier().is_some()
+        {
             return None;
         }
         let list = block.stmt_list()?;
