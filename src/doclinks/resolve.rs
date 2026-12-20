@@ -109,11 +109,15 @@ pub(super) fn module_at(db: &RootDatabase, module: hir::Module, path: &str) -> O
     if path.is_empty() {
         return Some(module);
     }
-    let (kind, names) = segments(path)?;
-    match in_items(db, module, kind, &names).types?.def {
+    match named_at(db, module, path).types?.def {
         ModuleDefId::ModuleId(m) => Some(m.into()),
         _ => None,
     }
+}
+
+/// What `path`, of a `use` in `module`, names.
+pub(super) fn named_at(db: &RootDatabase, module: hir::Module, path: &str) -> PerNs {
+    segments(path).map_or_else(PerNs::none, |(kind, names)| in_items(db, module, kind, &names))
 }
 
 /// The primitive a name is, in the type namespace.

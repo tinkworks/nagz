@@ -108,7 +108,7 @@ fn findings_are_rustdocs() {
     dir.write("links/src/lib.rs", &format!("\u{feff}{root}"));
     dir.write("links/src/written.rs", &written.replace('\n', "\r\n"));
     dir.write("OUTSIDE.md", &format!("\u{feff}{}", outside.replace('\n', "\r\n")));
-    for (args, at_least) in [(&[][..], 328), (&["--document-private-items"][..], 351)] {
+    for (args, at_least) in [(&[][..], 422), (&["--document-private-items"][..], 467)] {
         let out = dir.nagz(args);
         let (ours, theirs) = (nagz(&out), rustdoc(&dir, args));
         let only = |a: &Findings, b: &Findings| a.difference(b).cloned().collect::<Vec<_>>().join("\n  ");
@@ -283,10 +283,15 @@ fn debug_assertions_are_rustdocs() {
         assert!(found.iter().any(|f| f.contains(&format!("unresolved link to `{link}` at src/lib.rs"))), "{link}: {found:?}");
     }
     assert_eq!((found.len(), out.status.code()), (3, Some(0)), "{}", stderr(&out));
-    // A member is there twice for cargo, with other items each time.
-    let out = of("assertions-off-member", true, off).nagz(&[]);
+    // A member is there twice for cargo, with other items each time, here in an included file.
+    let dir = of("assertions-off-member", true, off);
+    dir.write("dep/src/lib.rs", "include!(\"items.rs\");\n").write("dep/src/items.rs", docs);
+    let out = dir.nagz(&[]);
     assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
     assert!(stderr(&out).contains("dep: the profile builds it without `debug_assertions`"), "{}", stderr(&out));
+    // No other crate's links, so none that can be wrong.
+    let out = dir.nagz(&["--package", "dep"]);
+    assert_eq!((nagz(&out).len(), out.status.code()), (1, Some(0)), "{}", stderr(&out));
 }
 
 /// Links that crash rustdoc, which then documents nothing.

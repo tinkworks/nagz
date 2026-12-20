@@ -6,7 +6,8 @@
 //! - `profile`: which crates have `debug_assertions`;
 //! - `items`: which items' docs rustdoc reads;
 //! - `bodies`: the impls written inside bodies, which are among them;
-//! - `uses`: what a `use` is in the docs;
+//! - `tree`: where in the docs each item is, in the place of a `use` too, and which have a page;
+//! - `uses`: what a `use` names, and the `use`s it goes through;
 //! - `docs`: an item's docs, and where each part is in the source;
 //! - `links`: which Markdown links are intra-doc links;
 //! - `resolve`: what a link names;
@@ -27,6 +28,7 @@ mod load;
 mod profile;
 mod resolve;
 mod textual;
+mod tree;
 mod uses;
 
 use crate::Level;
@@ -46,7 +48,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use textual::Textual;
-use uses::Leaf;
+use tree::Place;
 
 /// One of the two lints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -180,27 +182,67 @@ struct Page<'a> {
     texts: Vec<(&'a Written, String)>,
 }
 
-impl Page<'_> {
-    /// The pages `written` has: one, or, for a `use`, one for each thing it names.
-    fn of<'a>(db: &RootDatabase, written: &'a Written, all: &'a HashMap<Item, Written>) -> Vec<Page<'a>> {
-        let line = |name: String| {
+impl<'a> Page<'a> {
+    /// The pages `written` has: one, but for an item of a module one for each place it is in.
+    fn of(workspace: &load::Workspace, seen: &Seen, written: &'a Written, all: &'a HashMap<Item, Written>) -> Vec<Page<'a>> {
+        let db = &workspace.db;
+        let own = |name: String| {
             let texts = written.texts().map(|t| (written, t.to_owned())).collect();
             Page { name, item: written, docs: Cow::Borrowed(&written.docs), texts }
         };
-        let Item::Use(u, module) = written.item else { return vec![line(written.item.name(db))] };
-        let page = |leaf: Leaf| {
-            let Leaf::Inlined(leaf) = leaf else { return line(items::UNNAMED.to_owned()) };
-            let Some(item) = all.get(&leaf.item) else { return line(leaf.name) };
-            let mut parts = vec![written];
-            parts.extend(leaf.through.iter().filter_map(|u| all.get(u)));
-            parts.push(item);
-            let docs: Vec<(&Docs, bool)> = parts.iter().enumerate().map(|(i, p)| (&p.docs, leaf.twice && i == 0)).collect();
-            let (docs, texts) = Docs::joined(&docs);
-            let mut texts: Vec<(&Written, String)> = parts.iter().copied().zip(texts).collect();
-            texts.extend(parts.iter().flat_map(|p| p.docs.notes.iter().map(|n| (*p, n.clone()))));
-            Page { name: leaf.name, item, docs: Cow::Owned(docs), texts }
+        let places = seen.places(written.item);
+        if places.is_empty() {
+            return vec![own(written.item.name(db))];
+        }
+        let pages = places.iter().map(|place| {
+            let name = place.renamed.clone().unwrap_or_else(|| written.item.name(db));
+            let through = Page::through(db, written, place, all);
+            if through.is_empty() { own(name) } else { Page::joined(workspace, name, written, &through) }
+        });
+        pages.collect()
+    }
+
+    /// The `use`s whose docs `written` has at `place`, each with whether rustdoc has them twice there.
+    fn through(db: &RootDatabase, written: &Written, place: &Place, all: &'a HashMap<Item, Written>) -> Vec<(&'a Written, bool)> {
+        let def = match written.item {
+            Item::Module(m) => hir::ModuleDef::Module(m),
+            Item::Def(d) => d,
+            _ => return Vec::new(),
         };
-        uses::leaves(db, u, module).into_iter().filter(|l| !matches!(l, Leaf::Foreign)).map(page).collect()
+        let mut out = Vec::new();
+        for import in &place.imports {
+            let twice = import.nested && !matches!(written.item, Item::Module(_)) && items::extern_block(db, def).is_none();
+            for (i, (u, module)) in import.chain(db, def).into_iter().enumerate() {
+                // The docs of a hidden `use` stay where they are.
+                if i == 0 || !items::hidden_attr(db, u.into()) {
+                    out.extend(all.get(&Item::Use(u, module)).map(|w| (w, twice && i == 0)));
+                }
+            }
+        }
+        out.retain(|(w, _): &(&Written, bool)| w.docs.written() || !w.docs.notes.is_empty() || !w.docs.gaps.is_empty());
+        out
+    }
+
+    /// `item` with the docs of the `use`s in `through` before its own, and those of its `extern` block before all.
+    fn joined(workspace: &load::Workspace, name: String, item: &'a Written, through: &[(&'a Written, bool)]) -> Page<'a> {
+        let in_block = matches!(item.item, Item::Def(d) if items::extern_block(&workspace.db, d).is_some());
+        let of_node = |n| Docs::read(&workspace.db, &workspace.vfs, item.module, std::slice::from_ref(n), None);
+        let (block, own) = match item.nodes.as_slice() {
+            [block, own] if in_block => (Some(of_node(block)), Cow::Owned(of_node(own))),
+            _ => (None, Cow::Borrowed(&item.docs)),
+        };
+        let mut parts: Vec<(&Docs, bool)> = block.iter().map(|b| (b, false)).collect();
+        parts.extend(through.iter().map(|(w, twice)| (&w.docs, *twice)));
+        parts.push((&own, false));
+        let (docs, mut texts) = Docs::joined(&parts);
+        // rustdoc reads the block's and the item's as one text.
+        let last = texts.pop().unwrap_or_default();
+        let before = if block.is_some() { texts.remove(0) } else { String::new() };
+        let mut texts: Vec<(&Written, String)> = through.iter().map(|(w, _)| *w).zip(texts).collect();
+        texts.push((item, before + &last));
+        let all = through.iter().map(|(w, _)| *w).chain([item]);
+        texts.extend(all.flat_map(|w| w.docs.notes.iter().map(move |n| (w, n.clone()))));
+        Page { name, item, docs: Cow::Owned(docs), texts }
     }
 }
 
@@ -236,22 +278,26 @@ fn check(workspace: &load::Workspace, private_items: bool) -> Result<Report, Err
         let pointers = root.nodes(db).iter().any(|n| has_feature(&n.value, "intra_doc_pointers"));
         let mut reporter = Reporter { workspace, krate, findings: &mut findings, gaps: &mut gaps, pointers };
         let known = Known::of(workspace, &seen, &written);
+        let mut read = HashSet::new();
+        for w in written.values().filter(|w| seen.checked(db, w.item)) {
+            for page in Page::of(workspace, &seen, w, &written) {
+                for (part, links) in check_page(&resolver, &seen, &page, &macros, &mut reporter) {
+                    // Counted once, however many pages have them.
+                    if read.insert(part) {
+                        report.links += links;
+                    }
+                }
+            }
+        }
         for w in written.values() {
-            let checked = seen.checked(db, w.item);
-            for gap in w.docs.gaps.iter().filter(|g| g.fatal || checked) {
+            report.items += usize::from(w.docs.written() && read.contains(&w.item));
+            for gap in w.docs.gaps.iter().filter(|g| g.fatal || read.contains(&w.item)) {
                 reporter.gaps.insert(format!("{}: {}", workspace.name_of(gap.file), gap.why));
             }
-            if checked {
-                let pages = if w.docs.written() || !w.docs.notes.is_empty() { Page::of(db, w, &written) } else { Vec::new() };
-                for path in known.lacks(db, w) {
-                    let file = w.nodes.first().map_or_default(|n| workspace.name_of(n.file_id));
-                    let why = "rustdoc 1.100.1 crashes on this link in the docs of an `extern` block or the deprecation note of a glob";
-                    reporter.gaps.insert(format!("{file}: [{path}]: {why}"));
-                }
-                // Counted once, however many pages have them.
-                let links: Vec<usize> = pages.iter().map(|p| check_page(&resolver, &seen, p, &macros, &mut reporter)).collect();
-                report.items += usize::from(w.docs.written());
-                report.links += links.into_iter().min().unwrap_or_default();
+            for path in known.lacks(db, &seen, w) {
+                let file = w.nodes.first().map_or_default(|n| workspace.name_of(n.file_id));
+                let why = "rustdoc 1.100.1 crashes on this link in the docs of an `extern` block or the deprecation note of a glob";
+                reporter.gaps.insert(format!("{file}: [{path}]: {why}"));
             }
         }
         report.gaps.extend(gaps);
@@ -298,17 +344,18 @@ impl Known {
     }
 
     /// The paths in `written`'s docs that rustdoc asks for and doesn't have.
-    fn lacks(&self, db: &RootDatabase, written: &Written) -> Vec<String> {
+    fn lacks(&self, db: &RootDatabase, seen: &Seen, written: &Written) -> Vec<String> {
         let paths = |text: &String| -> Vec<String> {
             let found = links::links(text).into_iter().filter_map(|l| links::preprocess(&l)).filter_map(Result::ok).map(|p| p.path);
             found.collect()
         };
         match written.item {
-            Item::Use(u, module) if !written.docs.notes.is_empty() => {
-                let foreign = uses::leaves(db, u, module).iter().any(|l| matches!(l, Leaf::Foreign));
+            Item::Use(u, module) if !written.docs.notes.is_empty() && seen.read(db, written.item) => {
+                let mut globs = uses::imports(db, u, module).into_iter();
+                let foreign = globs.any(|i| i.targets(db).into_iter().any(|t| tree::foreign_glob(db, &i, t)));
                 if foreign { written.docs.notes.iter().flat_map(paths).collect() } else { Vec::new() }
             }
-            Item::Def(d) if items::extern_block(db, d).is_some() => {
+            Item::Def(d) if items::extern_block(db, d).is_some() && seen.checked(db, written.item) => {
                 let Some(known) = self.0.get(&written.module) else { return Vec::new() };
                 let texts = std::iter::once(&written.docs.text).chain(&written.docs.notes);
                 texts.flat_map(paths).filter(|p| !known.contains(p)).collect()
@@ -478,16 +525,27 @@ impl Problem {
     }
 }
 
-/// Checks the links in one item's docs; how many intra-doc links they have.
-fn check_page(resolver: &Resolver<'_>, seen: &Seen, page: &Page<'_>, macros: &Textual, reporter: &mut Reporter<'_>) -> usize {
+/// Checks the links in one item's docs: the items whose texts they are, each with how many intra-doc links it has.
+fn check_page(
+    resolver: &Resolver<'_>,
+    seen: &Seen,
+    page: &Page<'_>,
+    macros: &Textual,
+    reporter: &mut Reporter<'_>,
+) -> HashMap<Item, usize> {
     let db = &reporter.workspace.db;
     let mut failed = HashSet::new();
-    let mut count = 0;
-    for (written, text) in page.texts.iter().filter(|(_, t)| t.contains('[')) {
+    let mut counts = HashMap::new();
+    // rustdoc leaves out what is written on a `use` that isn't exported.
+    for (written, text) in page.texts.iter().filter(|(w, _)| seen.read(db, w.item)) {
+        let count = counts.entry(written.item).or_default();
+        if !text.contains('[') {
+            continue;
+        }
         let at = At { item: written.item, module: written.module, macros };
         for link in links::links(text) {
             let Some(path) = links::preprocess(&link) else { continue };
-            count += 1;
+            *count += 1;
             let problem = match path {
                 Err(message) => Some(Problem::broken(message, false)),
                 Ok(path) => {
@@ -521,7 +579,7 @@ fn check_page(resolver: &Resolver<'_>, seen: &Seen, page: &Page<'_>, macros: &Te
             }
         }
     }
-    count
+    counts
 }
 
 /// Whether `path` names the same in `body` as in the module around it.
@@ -638,7 +696,7 @@ fn linkable(db: &RootDatabase, seen: &Seen, found: &Found) -> bool {
         (_, Some(hir::AssocItemContainer::Impl(i))) => return i.module(db).krate(db) != seen.krate(),
         _ => def,
     };
-    if seen.local_def_exported(db, page).is_some() { seen.has_page(db, page) } else { resolve::foreign_public(db, page) }
+    if seen.local_def_exported(db, page).is_some() { seen.has_page(page) } else { resolve::foreign_public(db, page) }
 }
 
 /// rustdoc's `verify_disambiguator`: whether the item is of the kind the link says.

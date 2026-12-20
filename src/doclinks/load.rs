@@ -203,7 +203,8 @@ pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Re
         }
     }
     // As a dependency it has other items than in its own docs, and there is one of it here.
-    for package in without.into_iter().filter(|p| metadata.is_dependency_of_member(p)) {
+    let others = |p: &Package| packages.is_empty() || packages.iter().any(|n| *n != p.name);
+    for package in without.into_iter().filter(|p| metadata.is_dependency_of_member(p) && others(p)) {
         let libs = package.targets.iter().filter(|t| t.is_lib()).flat_map(|t| crates_of(&db, &vfs, t));
         if libs.into_iter().any(|k| hir::attach_db(&db, || has_cfg(&db, k.into(), "debug_assertions"))) {
             let why = "the profile builds it without `debug_assertions` for the crates that use it, and rustdoc documents it with";
@@ -227,7 +228,9 @@ impl Metadata {
 
 /// Whether the source of `krate` has a `#[cfg]` with `name` in it; not only a `cfg!`, which no item depends on.
 fn has_cfg(db: &RootDatabase, krate: hir::Crate, name: &str) -> bool {
-    let files: BTreeSet<_> = krate.modules(db).iter().map(|m| m.definition_source(db).file_id.original_file(db).file_id(db)).collect();
+    let modules = krate.modules(db).into_iter().map(|m| m.definition_source(db).file_id.original_file(db));
+    let included = super::macro_calls(db, krate).into_iter().filter_map(|call| call.loc(db).include_file_id(db, call));
+    let files: BTreeSet<_> = modules.chain(included).map(|f| f.file_id(db)).collect();
     files.into_iter().any(|file| {
         let text = db.file_text(file).text(db);
         text.match_indices(name).any(|(at, _)| text[..at].rfind("cfg").is_some_and(|cfg| !text[cfg..].starts_with("cfg!")))

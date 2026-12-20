@@ -21,6 +21,7 @@ pub mod outlined;
 /// Only outer docs: [`Plain`], [`Inside`], [`broken_outer_only`].
 pub mod outer_only;
 pub mod shapes;
+pub mod shown;
 mod private;
 pub mod imports;
 pub mod textual;

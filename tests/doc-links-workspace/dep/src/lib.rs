@@ -4,6 +4,8 @@ mod private_mod {
     /// Re-exported from a private module: [`Unexported`].
     pub struct Shown;
 
+    pub fn shown_fn() {}
+
     /// Stays in: [`broken_unseen`].
     pub struct Unexported;
 }
@@ -72,3 +74,20 @@ pub struct Debug;
 /// Without: [`broken_in_release_dep`].
 #[cfg(not(debug_assertions))]
 pub struct Release;
+
+/// For another crate to show, which doesn't read this: [`broken_hidden_here`].
+#[doc(hidden)]
+pub struct HiddenHere;
+
+#[doc(hidden)]
+pub use private_mod::shown_fn as by_hidden_use;
+
+/// Shown by a `use` in this crate: [`broken_hidden_shown_here`].
+#[doc(hidden)]
+pub fn hidden_here() {}
+
+/// Shows one.
+pub mod shows {
+    #[doc(inline)]
+    pub use super::hidden_here;
+}

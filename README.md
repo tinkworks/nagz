@@ -133,25 +133,34 @@ Exit codes: 0, 1 and 2 as above (2 too for a build without the feature), and
   - an example, test or benchmark with `doc = true`, which `cargo doc` documents and nagz doesn't;
   - a link that rustdoc 1.100.1 crashes on: in the docs of an `extern` block, which it gives to each item in the block, when
     private items aren't documented and no other docs in the module have the link, or in the `#[deprecated]` note of a glob
-    `pub use` of another crate's module;
+    `pub use` of another crate's module (rustdoc gets through it when that crate is in the workspace; nagz says this too);
   - in an impl inside a body, a link that names something else there than in the module around it, or docs with a link when
     the impl is in a module there or rust-analyzer doesn't know it (in an array length);
-  - a workspace crate with a `#[cfg]` on `debug_assertions` that others depend on, when the `dev` profile or `RUSTFLAGS`
-    turn that off: rustdoc has it on for the crate's own docs, whatever the profile says, and off in what links to it.
+  - a workspace crate with a `#[cfg]` on `debug_assertions` that others depend on, when more than that crate is checked
+    and the `dev` profile or `RUSTFLAGS` turn that off: rustdoc has it on for the crate's own docs, whatever the profile
+    says, and off in what links to it.
 
 `tests/doclinks.rs` compares it with rustdoc in both passes on the shapes of links and docs in `tests/doc-links-workspace`:
-the 328 findings of the public pass and the 351 with private items are the same (2026-12-20, rustdoc 1.100.1). A shape that
-isn't there can differ. What it doesn't do:
+the 422 findings of the public pass and the 467 with private items are the same (2026-12-20, rustdoc 1.100.1). Among them
+is each kind of item that is hidden or private where it is written and shown by a `use`, or not shown. A shape that isn't
+there can differ. What it doesn't do:
 
 - tell of an import or macro that rust-analyzer can't resolve in a dependency: a link to what it brings in is reported as
   broken;
 - check the code: a type error is `cargo check`'s to find, and so is, inside a body or a type, an unknown macro, a wrong
   `use`, a missing file or `compile_error!`: `cargo doc` fails on these, nagz doesn't;
 - tell of an `#[allow]` of a lint that is at `forbid`, nor of `--force-warn warnings`, both of which rustdoc refuses;
-- read the docs of an impl that a macro writes inside a body (rustdoc has no docs for other items there);
+- know an impl inside the body of a function, a named constant or a static outside that body: a link to a method in it is
+  reported as broken;
+- know a derive macro by its name in a submodule of its own proc macro crate: with private items a link to it through
+  `use super::*` is reported as broken, and `use crate::the_derive;` is a gap;
+- read the docs of an impl that a macro writes inside a body, or that an attribute macro is on there (rustdoc
+  has no docs for other items there);
 - tell that a link names a `#[cfg(doc)]` item of another workspace crate, which rustdoc doesn't see there: it takes the link
   for a good one;
-- give `stringify!` in a `#[doc = ..]` the exact spaces rustc does;
+- tell that an optional dependency is off when a feature that is on has it as `dependency?/feature`: cargo's metadata lists it,
+  and a link to it is taken for a good one;
+- give `stringify!` in a `#[doc = ..]` the exact spaces rustc does: a link to a path from it isn't seen;
 - take `--features`, `--target` or `--base`, or follow `build.target` of cargo's configuration: it checks the default
   features on the host;
 - follow the rules of each rustdoc version: they are 1.100.1's.
