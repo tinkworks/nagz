@@ -5,7 +5,7 @@
 //! of `b` test code. So each package's targets are walked from their roots (`src/lib.rs`,
 //! `src/main.rs`, `src/bin/*`, `tests/*`, `benches/*`, `examples/*`, `build.rs`), following
 //! `mod x;` to `x.rs`, `x/mod.rs` or a `#[path]`, and each file reached gets the attributes above
-//! it. Only attributes that change an answer are kept: `allow`, `expect`, `cfg_attr` and `cfg(test)`.
+//! it. Only attributes that change an answer are kept: the lint levels, `cfg_attr` and `cfg(test)`.
 
 use crate::files::Files;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
@@ -45,7 +45,7 @@ fn kept(attrs: impl Iterator<Item = ast::Attr>, out: &mut Inherited) {
         let text = attr_text(&attr);
         if text == "cfg(test)" {
             out.test = true;
-        } else if ["allow(", "expect(", "cfg_attr("].iter().any(|k| text.starts_with(k)) {
+        } else if ["allow(", "expect(", "warn(", "deny(", "forbid(", "cfg_attr("].iter().any(|k| text.starts_with(k)) {
             out.attrs.push(text);
         }
     }

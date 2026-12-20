@@ -57,6 +57,24 @@ impl<'f> Packages<'f> {
         found
     }
 
+    /// The `clippy.toml` (or `.clippy.toml`) clippy reads for the package in `dir`: the nearest one from `dir` up
+    /// to the root.
+    fn clippy_toml(&self, dir: &Path) -> Option<String> {
+        let mut at = Some(dir);
+        while let Some(d) = at {
+            for name in ["clippy.toml", ".clippy.toml"] {
+                if let Some(text) = self.files.text(&d.join(name)) {
+                    return Some(text);
+                }
+            }
+            if d == self.root {
+                break;
+            }
+            at = d.parent();
+        }
+        None
+    }
+
     fn resolve(&mut self, dir: &Path) -> Option<usize> {
         if self.excluded.iter().any(|e| dir.starts_with(e)) {
             return None;
@@ -72,6 +90,10 @@ impl<'f> Packages<'f> {
             let mut config = if inherits || dir == self.root { self.workspace.clone() } else { Config::default() };
             if !inherits && dir != self.root {
                 let _ = config.apply_manifest(&text, false);
+            }
+            if let Some(clippy) = self.clippy_toml(dir) {
+                // One that doesn't parse leaves the defaults; clippy would refuse it first.
+                let _ = config.apply_clippy_toml(&clippy);
             }
             for root_file in ["src/lib.rs", "src/main.rs"] {
                 if let Some(source) = self.files.text(&dir.join(root_file)) {

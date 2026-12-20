@@ -45,7 +45,9 @@ fn every_lint_is_in_the_fixture() {
 fn a_lint_that_is_allowed_finds_nothing() {
     let mut c = all_warn();
     c.set(Lint::UnwrapUsed, Level::Allow);
-    assert!(lint_source(FIXTURE, &c).iter().all(|f| f.lint != Lint::UnwrapUsed));
+    // Without the fixture's own `#![warn(..)]`, which raises it again, as rustc would.
+    let quiet: String = FIXTURE.lines().filter(|l| !l.starts_with("#![warn(")).map(|l| format!("{l}\n")).collect();
+    assert!(lint_source(&quiet, &c).iter().all(|f| f.lint != Lint::UnwrapUsed));
 }
 
 #[test]

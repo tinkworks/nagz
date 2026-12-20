@@ -41,14 +41,17 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   commit, `cargo clippy --all-targets --profile ci` at simee's own levels. The lints clippy reports there have a
   seeded fixture each (`fixtures/seeded/`), so false negatives can be counted on a tree that has no other defect.
 
-Known limits of the numbers: clippy sees one `cfg` set (nagz sees every file and evaluates no `cfg`), and nagz
-raises lint levels from `Cargo.toml` only, not from `#![warn(..)]` or `#![deny(..)]` in a file, which is why a
-fixture crate sets them in a manifest. An `allow` or `expect` lowers a level wherever it is: on an item, at the
-top of a file, or on a `mod` above the file (the module tree, `src/modtree.rs`).
+Known limits of the numbers: clippy sees one `cfg` set, and nagz sees every file and evaluates no `cfg`.
+
+Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lints]` (group names such as
+`restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
+(the module tree, `src/modtree.rs`), the file's own and each item's. The innermost `allow`, `expect`, `warn`,
+`deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers `forbid`. The nearest
+`clippy.toml` gives the thresholds and `allow-unwrap-in-tests` and `allow-dbg-in-tests`.
 
 ### Last fixtures run
 
-Run on 2026-12-19, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, command above:
+Run on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, command above:
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
@@ -56,14 +59,14 @@ Run on 2026-12-19, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, c
 | `clippy::missing_safety_doc` | 0 | 0 | 2 |  |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
-| `clippy::needless_return` | 4 | 0 | 0 | parity |
+| `clippy::needless_return` | 7 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::todo` | 1 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 2 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 2 | 0 | 0 | parity |
 | `unsafe_code` | 4 | 0 | 0 | parity |
-| **all** | **26** | **0** | **2** | |
+| **all** | **29** | **0** | **2** | |
 
 ### Last simee run
 
