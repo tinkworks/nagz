@@ -113,6 +113,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
             when: When::Always,
             via: Via::Entry(names.clone()),
             traits: Vec::new(),
+            hides: Vec::new(),
             unbuilt: None,
             spare: false,
         });
@@ -168,8 +169,8 @@ mod tests {
         assert_eq!(of(&[("src/main.rs", main)]), ["src/main.rs:2"]);
         assert_eq!(of(&[("src/lib.rs", main)]), [""; 0]);
         assert_eq!(of(&[("src/bin/x.rs", main)]), ["src/bin/x.rs:2"]);
-        // `cargo clippy --all-targets` builds an example as a test, which has the harness's `main`.
-        assert_eq!(of(&[("examples/x.rs", main)]), [""; 0]);
+        // An example is a program, and clippy reports in it.
+        assert_eq!(of(&[("examples/x.rs", main)]), ["examples/x.rs:2"]);
         assert_eq!(of(&[("build.rs", main)]), ["build.rs:2"]);
         assert_eq!(of(&[("tests/x.rs", main)]), [""; 0]);
     }

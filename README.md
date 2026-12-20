@@ -197,7 +197,7 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
 | `clippy::enum_variant_names` | 41 | 0 | 0 | parity |
-| `clippy::extra_unused_type_parameters` | 38 | 0 | 0 | parity |
+| `clippy::extra_unused_type_parameters` | 41 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
 | `clippy::items_after_test_module` | 6 | 0 | 0 | parity |
@@ -249,7 +249,7 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::upper_case_acronyms` | 22 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **864** | **0** | **0** | |
+| **all** | **867** | **0** | **0** | |
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its
@@ -263,14 +263,22 @@ The 17 lints of the second batch of #43 (`box_collection`, `disallowed_names`, `
 which trait an `impl` is of, or the crate's modules. Those that spare an exported item (`avoid-breaking-exported-api`) make
 their findings as a file is read and keep them in its outline (`src/gated.rs`); the crate's pass says which are
 exported. `src/syntax/scope.rs` says which of std's traits and types a path names, from the `use`s around it, and says
-`Unknown` where a glob or a path into the crate may hide it, which no lint takes for a finding. `macro_metavars_in_unsafe`
+`Unknown` where a glob or a path into the crate may hide it, which no lint takes for a finding: a file with a glob of the
+crate (`use super::*`, `use crate::prelude::*`) has no `box_collection`, `partialeq_ne_impl`, `to_string_trait_impl` or
+`serde_api_misuse` finding, a gap that the four lints' `gap` says too. Whether a crate exports an item is answered in three
+ways (`src/names.rs`'s `Reach`): exported, not exported, or unknown, when a macro that is called in the place of an item has
+the item's name or its module's among its words (it may write the `pub use`), or when the type of an `impl` isn't found;
+what is unknown has no finding. `macro_metavars_in_unsafe`
 isn't ported: it needs the expansion of the crate's own macros (which arm an invocation matches, which fragments are
 expressions); it stays for a tier that expands macros.
 
-These were compared with clippy on crates.io (2026-12-20, 4 vCPU Intel Xeon @ 2.20GHz, toolchain 1.100.1,
-a script that downloads each crate and runs both tools): the 297 of the 400 most downloaded crates that
-`cargo clippy --all-targets --all-features` (or, failing that, the default features) could build, each with every lint of
-the batch at `--force-warn`. 108 findings agree on line, column and message (52 `toplevel_ref_arg`, 17
+These were compared with clippy on crates.io (2026-12-20, 4 vCPU Intel Xeon @ 2.20GHz, toolchain 1.100.1, at fbc4831,
+before the review's fixes). The script that downloaded the crates isn't in the repository, so no one command reproduces
+the numbers; what it did, for each of the 400 most downloaded crates, unpacked from
+`https://crates.io/api/v1/crates/<name>/<version>/download`: run
+`cargo clippy --all-targets --all-features --message-format=json -- --force-warn clippy::<lint> ..` (each lint of the batch;
+failing that, the default features) and `nagz <crate directory> --threads 4`, and match the findings on file, line, column
+and message. 297 of them built with clippy, each with every lint of the batch at `--force-warn`. 108 findings agree on line, column and message (52 `toplevel_ref_arg`, 17
 `upper_case_acronyms`, 13 `mut_from_ref`, 7 each `enum_variant_names`, `manual_non_exhaustive` and `module_inception`, 4
 `suspicious_arithmetic_impl`, 1 `partialeq_ne_impl`). nagz gave 95 that clippy didn't, and clippy 8 that nagz didn't. All 95 are code under a `cfg` that is off here (Windows and
 TeeOS files, a feature that isn't on). The 8 are each one of: a lint in the

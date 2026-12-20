@@ -223,10 +223,9 @@ fn extra_unused_type_parameters(f: &ast::Fn, via: Via, out: &mut Vec<Candidate>)
         return;
     }
     let used = mentions(f, &type_params);
-    let mut traits = Vec::new();
-    let mut with_where_bound = false;
-    // The extra parameters, by their place in the list.
-    let mut extra: Vec<usize> = Vec::new();
+    // The extra parameters: their place in the list, the traits that may be the crate's that bound them, and whether a
+    // where-clause bounds them.
+    let mut extra: Vec<(usize, Vec<Vec<String>>, bool)> = Vec::new();
     for (i, param) in params.iter().enumerate() {
         let ast::GenericParam::TypeParam(p) = param else { continue };
         let Some(name) = p.name().map(|n| n.text().to_string()) else { continue };
@@ -234,25 +233,64 @@ fn extra_unused_type_parameters(f: &ast::Fn, via: Via, out: &mut Vec<Candidate>)
             continue;
         }
         let (bounds, in_where) = bound_traits(f, &name, &type_params);
-        traits.extend(bounds);
-        with_where_bound |= in_where;
-        extra.push(i);
+        extra.push((i, bounds, in_where));
     }
     if extra.is_empty() {
         return;
     }
     let spans: Vec<Option<Span>> = params.iter().map(span_of).collect();
+    // Clippy leaves out a parameter that a private trait bounds, and reports the others. Which are private only the crate
+    // knows, so each way that the parameters with traits may split is a candidate (a few ways; past them, all or none).
+    let with_traits: Vec<usize> = (0..extra.len()).filter(|&k| !extra[k].1.is_empty()).collect();
+    let splits: Vec<usize> = if with_traits.len() <= MOST_WITH_TRAITS { (0..1 << with_traits.len()).collect() } else { vec![0] };
+    for split in splits {
+        let hidden = |k: usize| with_traits.iter().position(|&w| w == k).is_some_and(|bit| split >> bit & 1 == 1);
+        let (left, kept): (Vec<usize>, Vec<usize>) = (0..extra.len()).partition(|&k| hidden(k));
+        if kept.is_empty() {
+            continue;
+        }
+        let reported: Vec<usize> = kept.iter().map(|&k| extra[k].0).collect();
+        let traits = kept.iter().flat_map(|&k| extra[k].1.iter().cloned()).collect();
+        let hides = left.iter().map(|&k| extra[k].1.clone()).collect();
+        let with_where_bound = kept.iter().any(|&k| extra[k].2);
+        let Some(start) = report_start(&list, &params, &spans, &reported, with_where_bound) else { continue };
+        let names: Vec<String> = reported
+            .iter()
+            .filter_map(|&i| if let ast::GenericParam::TypeParam(p) = &params[i] { p.name().map(|n| n.text().to_string()) } else { None })
+            .collect();
+        let message = if let [name] = names.as_slice() {
+            format!("type parameter `{name}` goes unused in function definition")
+        } else {
+            format!("type parameters go unused in function definition: {}", names.join(", "))
+        };
+        out.push(Candidate {
+            lint: Lint::ExtraUnusedTypeParameters,
+            node: f.syntax().clone(),
+            start,
+            message,
+            when: When::Always,
+            via: via.clone(),
+            traits,
+            hides,
+            unbuilt: None,
+            spare: true,
+        });
+    }
+}
+
+/// How many of a function's extra parameters with traits are split between reported and left out, each way a candidate.
+const MOST_WITH_TRAITS: usize = 4;
+
+/// Where clippy points for the extra parameters `extra`, by their place in the list `params`.
+fn report_start(
+    list: &ast::GenericParamList,
+    params: &[ast::GenericParam],
+    spans: &[Option<Span>],
+    extra: &[usize],
+    with_where_bound: bool,
+) -> Option<TextSize> {
     let span = |i: usize| spans[i].as_ref();
-    let names: Vec<String> = extra
-        .iter()
-        .filter_map(|&i| if let ast::GenericParam::TypeParam(p) = &params[i] { p.name().map(|n| n.text().to_string()) } else { None })
-        .collect();
-    let message = if let [name] = names.as_slice() {
-        format!("type parameter `{name}` goes unused in function definition")
-    } else {
-        format!("type parameters go unused in function definition: {}", names.join(", "))
-    };
-    let start = if with_where_bound {
+    if with_where_bound {
         span(extra[0]).map(|s| s.lo)
     } else if params.len() == extra.len() {
         Some(list.syntax().text_range().start())
@@ -270,19 +308,7 @@ fn extra_unused_type_parameters(f: &ast::Fn, via: Via, out: &mut Vec<Candidate>)
             }
         }
         starts.into_iter().min()
-    };
-    let Some(start) = start else { return };
-    out.push(Candidate {
-        lint: Lint::ExtraUnusedTypeParameters,
-        node: f.syntax().clone(),
-        start,
-        message,
-        when: When::Always,
-        via,
-        traits,
-        unbuilt: None,
-        spare: true,
-    });
+    }
 }
 
 // --- box_collection ---
@@ -441,6 +467,7 @@ fn position(ty: Option<ast::Type>, parameter: bool, node: &SyntaxNode, via: &Via
             when,
             via: via.clone(),
             traits: Vec::new(),
+            hides: Vec::new(),
             unbuilt: None,
             spare: true,
         });

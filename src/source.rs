@@ -34,7 +34,7 @@ pub fn lint_source(text: &str, config: &Config) -> Vec<Finding> {
 /// [`lint_source`], where `in_test_file` says the whole file is compiled only for tests.
 #[must_use]
 pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Finding> {
-    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: in_test_file })
+    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: false, harness: in_test_file })
 }
 
 /// [`lint_source`] for a file that inherits `above` from the modules that declare it: their
@@ -405,11 +405,12 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
-        // Never in tests, whatever the options say.
+        // Never in tests, whatever the options say: those of clippy's `is_in_test`, which an integration test's helper isn't.
         Lint::DisallowedNames => true,
         _ => false,
     };
-    let only_tests = |view: &View| view.above.test || inner.test || *test;
+    let in_test = |view: &View| view.above.test || inner.test || *test;
+    let only_tests = |view: &View| in_test(view) || view.above.harness;
     let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();
     let having = |of: &Crates<'_>, view: &View| {
         let above = view.above.attrs.iter().filter_map(|a| predicate(a));
@@ -418,7 +419,8 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     let mut levels = BTreeSet::new();
     for view in &crates[at].views {
-        if (only_tests(view) && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
+        let tests_skipped = if lint == Lint::DisallowedNames { in_test(view) } else { only_tests(view) };
+        if (tests_skipped && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
             continue;
         }
         let having = having(&crates[at], view);

@@ -8,9 +8,7 @@ use crate::source::{head_start, own_attrs};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, TextSize};
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::collections::HashMap;
 
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() {
@@ -64,27 +62,20 @@ fn as_printed(text: &str) -> &str {
     }
 }
 
-/// The names that a file gives to a constant, a static or a struct, which an identifier pattern may mean instead of a
-/// new binding. By file: the memo is the last file's, kept with its root so that no other file can be taken for it.
-fn constant_names(node: &SyntaxNode) -> Rc<HashSet<String>> {
-    thread_local! {
-        static LAST: RefCell<Option<(SyntaxNode, Rc<HashSet<String>>)>> = const { RefCell::new(None) };
-    }
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    LAST.with(|last| {
-        let mut last = last.borrow_mut();
-        if let Some((_, names)) = last.as_ref().filter(|(known, _)| *known == root) {
-            return Rc::clone(names);
-        }
-        let names: Rc<HashSet<String>> = Rc::new(
-            root.descendants()
-                .filter(|n| matches!(n.kind(), SyntaxKind::CONST | SyntaxKind::STATIC | SyntaxKind::STRUCT))
-                .filter_map(|n| ast::AnyHasName::cast(n)?.name())
-                .map(|n| bare(n.text()).to_string())
-                .collect(),
-        );
-        *last = Some((root, Rc::clone(&names)));
-        names
+/// Does a scope around `node` have a constant, a static or a unit or tuple struct called `name`, which an identifier pattern
+/// means instead of a new binding? Only the scopes that the node is in see them: a block, a module or the file.
+fn names_a_constant(node: &SyntaxNode, name: &str) -> bool {
+    node.ancestors().filter(|a| matches!(a.kind(), SyntaxKind::STMT_LIST | SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST)).any(|scope| {
+        scope.children().any(|child| {
+            let value = match child.kind() {
+                SyntaxKind::CONST | SyntaxKind::STATIC => true,
+                SyntaxKind::STRUCT => {
+                    ast::Struct::cast(child.clone()).is_some_and(|s| !matches!(s.field_list(), Some(ast::FieldList::RecordFieldList(_))))
+                }
+                _ => false,
+            };
+            value && ast::AnyHasName::cast(child).and_then(|n| n.name()).is_some_and(|n| bare(n.text()) == name)
+        })
     })
 }
 
@@ -104,7 +95,7 @@ fn disallowed_names(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
         return;
     }
     // Another name for what an identifier pattern may be: a constant or a unit struct.
-    if constant_names(node).contains(text) {
+    if names_a_constant(node, text) {
         return;
     }
     sink(Lint::DisallowedNames, node, name.syntax().text_range().start(), format!("use of a disallowed/placeholder name `{text}`").into());
@@ -192,6 +183,10 @@ mod tests {
         assert_eq!(places(Lint::DisallowedNames, "fn f(foo: u8) {}\n"), [(1, 6)]);
         assert_eq!(places(Lint::DisallowedNames, "const foo: u8 = 1;\nfn f(foo: u8) {}\n"), []);
         assert_eq!(places(Lint::DisallowedNames, "struct baz;\nfn f() { let baz = 1; let foo = 2; }\n"), [(2, 27)]);
+        // Only where it is in scope: another function's, another module's, and not a record struct.
+        let text = "fn a() { const foo: u8 = 1; }\nfn b(foo: u8) {}\nmod m { static quux: u8 = 1; }\nfn c(quux: u8) {}\nstruct baz {}\nfn d(baz: u8) {}\n";
+        assert_eq!(places(Lint::DisallowedNames, text), [(2, 6), (4, 6), (6, 6)]);
+        assert_eq!(places(Lint::DisallowedNames, "fn a() { const foo: u8 = 1; let foo = 2; }\n"), []);
     }
 
     #[test]
@@ -204,6 +199,16 @@ mod tests {
     fn tests_are_skipped() {
         assert_eq!(places(Lint::DisallowedNames, "#[test]\nfn t(foo: u8) {}\n#[cfg(test)]\nmod m { fn f() { let foo = 1; } }\n"), []);
         assert_eq!(places(Lint::DisallowedNames, "#[cfg(not(test))]\nfn t(foo: u8) {}\n"), [(2, 6)]);
+    }
+
+    #[test]
+    fn an_integration_test_s_helper_is_not_in_a_test() {
+        let found = |text: &str| {
+            let findings = crate::lint_source_in(text, &crate::Config::default(), true);
+            findings.iter().filter(|f| f.lint == Lint::DisallowedNames).map(|f| f.line).collect::<Vec<_>>()
+        };
+        // Clippy's `is_in_test` is a `#[test]` or a `cfg(test)`, not the file.
+        assert_eq!(found("fn helper(foo: u8) {}\n#[test]\nfn t(foo: u8) {}\n#[cfg(test)]\nmod m { fn f(foo: u8) {} }\n"), [1]);
     }
 
     #[test]

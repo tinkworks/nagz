@@ -193,3 +193,19 @@ pub mod public {
         PrivateGamma, //~ clippy::enum_variant_names
     }
 }
+
+// A macro writes the `pub use` that exports it.
+macro_rules! reexport {
+    ($path:path) => {
+        pub use $path;
+    };
+}
+
+mod hidden_by_a_macro {
+    pub enum Event {
+        EventOne,
+        EventTwo,
+    }
+}
+
+reexport!(hidden_by_a_macro::Event);

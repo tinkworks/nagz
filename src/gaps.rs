@@ -8,11 +8,12 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         Lint::BoxCollection => {
             "a `Box` in a type that another lint of clippy's pass over types stops at (`Vec<Box<T>>` when the size of `T` is small, \
              `Rc<Box<T>>` when it is sized), which this takes for none, or leaves out when it can't tell; an alias, or a name that a \
-             path into the crate leads to; a `pub` item in a file that no `mod` reaches has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported"
+             path into the crate leads to; a file with a glob of the crate (`use super::*`) has none, since the glob may give the \
+             name of the type, which this doesn't look for; a `pub` item in a file that no `mod` reaches has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported"
         }
         Lint::DisallowedNames => {
-            "a name in a macro's arguments or that a macro writes; an identifier pattern that is a constant or a unit struct of \
-             another file, or that a glob brings in, which clippy takes for no binding"
+            "a name in a macro's arguments or that a macro writes; an identifier pattern that is a constant or a unit or tuple struct of \
+             another file or module, or that a glob or an import brings in, which clippy takes for no binding"
         }
         Lint::DuplicateUnderscoreArgument => {
             "a function that a macro writes, and that in a `macro_rules!`, which clippy reports where it is written"
@@ -51,10 +52,12 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         }
         Lint::PartialeqNeImpl | Lint::ToStringTraitImpl => {
             "an `impl` that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a trait that a glob \
-             of the crate or a path into the crate (`use crate::prelude::ToString`) leads to, which this takes for another"
+             of the crate (`use super::*`) or a path into the crate (`use crate::prelude::ToString`) leads to, which this takes for \
+             another: a file with a glob of the crate has no finding, since the glob may give the name"
         }
         Lint::SerdeApiMisuse => {
-            "an `impl` that a macro writes; `Visitor` by a path into the crate, or a dependency that renames serde; clippy needs serde \
+            "an `impl` that a macro writes; `Visitor` by a path into the crate, or a dependency that renames serde; a file with a glob of the crate (`use super::*`) \
+             has no finding, since the glob may give the name; clippy needs serde \
              among the crate's dependencies, and this doesn't read them"
         }
         Lint::SuspiciousArithmeticImpl | Lint::SuspiciousOpAssignImpl => {

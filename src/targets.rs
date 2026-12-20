@@ -114,8 +114,7 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
     add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false, Builds::Plain, true);
     add(reader.of_kind("test", reader.inferred("tests"), auto("autotests")), true, Builds::Test, false);
     add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches")), false, Builds::Test, false);
-    // `cargo clippy --all-targets` builds an example for tests, where its `main` isn't the one that starts it.
-    add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples")), false, Builds::Plain, false);
+    add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples")), false, Builds::Plain, true);
     if let Some(first) = out.first_mut() {
         first.lib = has_lib;
     }

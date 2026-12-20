@@ -65,7 +65,7 @@
     "clippy_only": 0
   },
   "clippy::extra_unused_type_parameters": {
-    "both": 38,
+    "both": 41,
     "nagz_only": 0,
     "clippy_only": 0
   },

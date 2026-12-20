@@ -101,6 +101,10 @@ pub(crate) enum Item {
         attrs: Attrs,
         items: Vec<Item>,
     },
+    /// A macro called in the place of an item: what it may write is only known by its words.
+    Macro {
+        idents: Vec<String>,
+    },
     /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
     /// the crate exports.
     Gated(Pending),
@@ -446,7 +450,7 @@ impl Reader<'_> {
                 Via::Method(of) if gated::exportable_method(&c.node) => Gate::Type(of.clone()),
                 Via::Entry(path) => Gate::Entry(path.clone()),
                 // What nothing exports waits for its traits, if it has any.
-                _ if !c.traits.is_empty() => Gate::Never,
+                _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,
                 _ => continue,
             };
             // The attributes of what is between the item and the node that the lint is at.
@@ -465,6 +469,7 @@ impl Reader<'_> {
                 when: c.when,
                 gate,
                 traits: c.traits,
+                hides: c.hides,
                 unbuilt: c.unbuilt,
                 spare: c.spare,
             }));
@@ -550,6 +555,18 @@ impl Reader<'_> {
             ast::Item::Static(s) => {
                 out.push(Item::Value { name: name(s), vis: vis(s) });
                 self.block(node, &attrs, out);
+            }
+            ast::Item::MacroCall(call) => {
+                let mut idents: Vec<String> = call
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                    .filter(|t| t.kind() == SyntaxKind::IDENT)
+                    .map(|t| bare(t.text()))
+                    .collect();
+                idents.sort_unstable();
+                idents.dedup();
+                out.push(Item::Macro { idents });
             }
             _ => {}
         }

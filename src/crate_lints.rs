@@ -167,7 +167,7 @@ pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<
     let files = Memory::new([(root.clone(), text.as_bytes().to_vec())]);
     let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
-    let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
+    let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test || above.harness, hidden: false };
     let krate = Crate::walk(&root, &above, &outlines, &files);
     let (sites, duplicates) = lint_crate(&krate, config, &files);
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()

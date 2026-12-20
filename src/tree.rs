@@ -277,7 +277,7 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             let in_crates = !crates.is_empty();
             if !in_crates {
                 // One that no target reaches is linted by itself.
-                let above = Inherited { attrs: Vec::new(), test: test_file(path.strip_prefix(root).unwrap_or(path)) };
+                let above = Inherited { attrs: Vec::new(), test: false, harness: test_file(path.strip_prefix(root).unwrap_or(path)) };
                 let view = View { above, builds: Builds::Plain, of_root: None, private: true, mod_rs: true };
                 crates.push(Crates { config: &configs[*at], views: vec![view] });
             }

@@ -137,6 +137,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
                 when,
                 via: Via::Item,
                 traits: Vec::new(),
+                hides: Vec::new(),
                 unbuilt: None,
                 spare: true,
             });
@@ -151,6 +152,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
                 when,
                 via: Via::Item,
                 traits: Vec::new(),
+                hides: Vec::new(),
                 unbuilt: None,
                 spare: true,
             });
@@ -165,6 +167,7 @@ fn enum_variant_names(e: &ast::Enum, out: &mut Vec<Candidate>) {
             when,
             via: Via::Item,
             traits: Vec::new(),
+            hides: Vec::new(),
             unbuilt: None,
             spare: true,
         });
@@ -247,6 +250,7 @@ fn upper_case_name(node: &SyntaxNode, name: &ast::Name, out: &mut Vec<Candidate>
         when,
         via: Via::Item,
         traits: Vec::new(),
+        hides: Vec::new(),
         unbuilt: None,
         spare: true,
     });
@@ -268,8 +272,7 @@ fn upper_case_acronyms_of_enum(e: &ast::Enum, out: &mut Vec<Candidate>) {
 // --- manual_non_exhaustive ---
 
 /// `pub struct S { pub a: u8, _private: () }`: of its fields, one is not `pub` and has the type `()`. Only an exported
-/// struct is a finding. The enum form (`#[doc(hidden)] __Nonexhaustive` that no code makes) needs the uses of the variant
-/// in the whole crate, and isn't looked for.
+/// struct is a finding. The enum form is [`manual_non_exhaustive_enum`].
 fn manual_non_exhaustive(s: &ast::Struct, out: &mut Vec<Candidate>) {
     let (count, private): (usize, Vec<Option<ast::Type>>) = match s.field_list() {
         Some(ast::FieldList::RecordFieldList(l)) => {
@@ -293,6 +296,7 @@ fn manual_non_exhaustive(s: &ast::Struct, out: &mut Vec<Candidate>) {
             when: When::NonExhaustive,
             via: Via::Item,
             traits: Vec::new(),
+            hides: Vec::new(),
             unbuilt: None,
             spare: false,
         });
@@ -320,11 +324,13 @@ fn derives_build_variants(e: &ast::Enum) -> bool {
 /// in all but name. Only an exported enum is a finding.
 fn manual_non_exhaustive_enum(e: &ast::Enum, out: &mut Vec<Candidate>) {
     let variants: Vec<ast::Variant> = e.variant_list().into_iter().flat_map(|l| l.variants()).collect();
-    if variants.len() < 2 || own_attrs(e.syntax()).any(|a| a == "non_exhaustive") || derives_build_variants(e) {
+    // A `cfg_attr` that may give it `non_exhaustive` leaves it unsettled, like one that gives or takes `doc(hidden)`.
+    let may_gain = |a: &str| a.starts_with("cfg_attr(") && a.contains("non_exhaustive");
+    if variants.len() < 2 || own_attrs(e.syntax()).any(|a| a == "non_exhaustive" || may_gain(&a)) || derives_build_variants(e) {
         return;
     }
     let hidden: Vec<&ast::Variant> =
-        variants.iter().filter(|v| v.field_list().is_none() && own_attrs(v.syntax()).any(|a| a == "doc(hidden)")).collect();
+        variants.iter().filter(|v| v.field_list().is_none() && own_attrs(v.syntax()).any(|a| is_doc_hidden(&a))).collect();
     let [variant] = hidden.as_slice() else { return };
     let (Some(name), Some(variant_name)) = (e.name(), variant.name()) else { return };
     // An attribute that may give or take `doc(hidden)` or `non_exhaustive` under a `cfg` leaves it unsettled.
@@ -339,9 +345,15 @@ fn manual_non_exhaustive_enum(e: &ast::Enum, out: &mut Vec<Candidate>) {
         when: When::NonExhaustive,
         via: Via::Item,
         traits: Vec::new(),
+        hides: Vec::new(),
         unbuilt: Some((bare(name.text()).to_string(), bare(variant_name.text()).to_string())),
         spare: false,
     });
+}
+
+/// `doc(hidden)`, alone or with other words in the list: `doc(hidden,alias="q")`.
+fn is_doc_hidden(attr: &str) -> bool {
+    attr.strip_prefix("doc(").and_then(|a| a.strip_suffix(')')).is_some_and(|list| crate::cfg::split(list).contains(&"hidden"))
 }
 
 /// Does some code of the crate build the variant `variant` of `enumeration`: a path of an expression that ends in it and
@@ -501,6 +513,15 @@ mod tests {
         assert_eq!(lines(Lint::ManualNonExhaustive, &format!("{head}fn f() -> E {{ E::__Hidden }}\n"), &Config::default()), [0; 0]);
         let test = format!("{head}#[cfg(test)]\nmod tests {{ fn f() -> super::E {{ super::E::__Hidden }} }}\n");
         assert_eq!(lines(Lint::ManualNonExhaustive, &test, &Config::default()), [1]);
+    }
+
+    #[test]
+    fn a_hidden_variant_may_have_other_words_and_the_enum_may_gain_the_attribute() {
+        let of = |attrs: &str, variant: &str| format!("{attrs}pub enum E {{\n    A,\n    {variant}\n    __Hidden,\n}}\n");
+        let found = |text: &str| lines(Lint::ManualNonExhaustive, text, &Config::default());
+        assert_eq!(found(&of("", "#[doc(hidden, alias = \"q\")]")), [1]);
+        assert_eq!(found(&of("", "#[doc(alias = \"q\")]")), [0; 0]);
+        assert_eq!(found(&of("#[cfg_attr(docsrs, non_exhaustive)]\n", "#[doc(hidden)]")), [0; 0]);
     }
 
     #[test]

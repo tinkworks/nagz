@@ -8,7 +8,7 @@
 //! reports its candidates at once, like any lint of one file; a `pub` one waits for the crate's pass ([`check`]).
 
 use crate::krate::Crate;
-use crate::names::Names;
+use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item};
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
@@ -80,6 +80,9 @@ pub(crate) struct Pending {
     pub gate: Gate,
     /// Traits of the crate (by path, from the module of the item) that, when one isn't exported, keep it from being a finding.
     pub traits: Vec<Vec<String>>,
+    /// Parameters that the finding leaves out because a trait that bounds them isn't exported, each with its traits: for each,
+    /// one of them has to be one of the crate's that isn't exported.
+    pub hides: Vec<Vec<Vec<String>>>,
     /// An enum and one of its variants, which no code of the crate builds, if the finding is to be one.
     pub unbuilt: Option<(String, String)>,
     /// Reported when the item isn't exported (or `avoid-breaking-exported-api` is off); else when it is.
@@ -98,6 +101,8 @@ pub(crate) struct Candidate {
     /// Traits that may be the crate's, by path, whose exports it waits for. A candidate that has some is never reported by
     /// the file alone.
     pub traits: Vec<Vec<String>>,
+    /// As in [`Pending`].
+    pub hides: Vec<Vec<Vec<String>>>,
     /// An enum and one of its variants, which no code of the crate builds, if the finding is to be one.
     pub unbuilt: Option<(String, String)>,
     pub spare: bool,
@@ -148,7 +153,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
             Via::Method(_) => exportable_method(&c.node),
             Via::Never | Via::Entry(_) => false,
         };
-        if !waits && c.traits.is_empty() && c.spare && !matches!(c.via, Via::Entry(_)) && c.when.holds(config) {
+        if !waits && c.traits.is_empty() && c.hides.is_empty() && c.spare && !matches!(c.via, Via::Entry(_)) && c.when.holds(config) {
             sink(c.lint, &c.node, c.start, c.message);
         }
     }
@@ -179,27 +184,33 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
             {
                 continue;
             }
-            let exported = match &p.gate {
-                Gate::Item { back } => names().exported(m, i - back),
-                Gate::Type(of) => names().types(m, of).iter().any(|&(m, i)| names().exported(m, i)),
-                Gate::Never | Gate::Entry(_) => false,
+            let reach = match &p.gate {
+                Gate::Item { back } => names().reach(m, i - back),
+                Gate::Type(of) => names().reach_of(&names().types(m, of)),
+                Gate::Never | Gate::Entry(_) => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
                 && crate::item_names::is_built(krate, enumeration, variant, read)
             {
                 continue;
             }
-            // A bound by a trait of the crate that it doesn't export keeps clippy from calling the parameter unused.
-            let hidden = p.traits.iter().any(|t| names().types(m, t).iter().any(|&(m, i)| !names().exported(m, i)));
-            if hidden {
+            // A bound by a trait of the crate that it doesn't export keeps clippy from calling the parameter unused; one that
+            // may be, or not, can't be told.
+            let reach_of = |t: &Vec<String>| {
+                let places = names().types(m, t);
+                if places.is_empty() { Reach::Exported } else { names().reach_of(&places) }
+            };
+            if p.traits.iter().any(|t| reach_of(t) != Reach::Exported) {
                 continue;
             }
-            let skip = if matches!(p.gate, Gate::Entry(_)) {
-                false
-            } else if p.spare {
-                exported && config.items.avoid_breaking_exported_api
-            } else {
-                !exported
+            if !p.hides.iter().all(|traits| traits.iter().any(|t| reach_of(t) == Reach::Private)) {
+                continue;
+            }
+            let skip = match (&p.gate, reach) {
+                (Gate::Entry(_), _) => false,
+                (_, Reach::Unknown) => true,
+                (_, Reach::Exported) => p.spare && config.items.avoid_breaking_exported_api,
+                (_, Reach::Private) => !p.spare,
             };
             if skip {
                 continue;
