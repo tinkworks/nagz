@@ -1,0 +1,26 @@
+[package]
+name = "nagz-errors-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+default-run = "nagz-errors-spike"
+license = "FSL-1.1-ALv2"
+
+# Not part of nagz: the compile errors spike, its own workspace so nagz's dependencies don't change.
+[workspace]
+
+[profile.release]
+debug = false
+
+# The versions `spike/hir` pins; bump them together.
+[dependencies]
+ra_ap_hir = "=0.0.372"
+ra_ap_hir_def = "=0.0.372"
+ra_ap_hir_ty = "=0.0.372"
+ra_ap_ide_db = "=0.0.372"
+ra_ap_load-cargo = "=0.0.372"
+ra_ap_paths = "=0.0.372"
+ra_ap_project_model = "=0.0.372"
+ra_ap_syntax = "=0.0.372"
+ra_ap_vfs = "=0.0.372"
+serde_json = { version = "1", default-features = false, features = ["std"] }
