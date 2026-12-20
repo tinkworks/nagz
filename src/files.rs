@@ -13,7 +13,8 @@ const SKIPPED: &[&str] = &["target", "node_modules", "vendor"];
 /// Is `path` (relative to the tree's root) a file this tool reads?
 fn wanted(path: &Path) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy());
-    let kind = path.extension().is_some_and(|e| e == "rs") || name.as_deref() == Some("Cargo.toml");
+    let kind =
+        path.extension().is_some_and(|e| e == "rs") || matches!(name.as_deref(), Some("Cargo.toml" | "clippy.toml" | ".clippy.toml"));
     let skipped = path.parent().into_iter().flat_map(Path::components).any(|c| {
         let c = c.as_os_str().to_string_lossy();
         c.starts_with('.') || SKIPPED.contains(&&*c)
@@ -25,7 +26,7 @@ fn wanted(path: &Path) -> bool {
 pub trait Files: Sync {
     /// The root that every path starts with.
     fn root(&self) -> &Path;
-    /// Every `.rs` file and `Cargo.toml` in the tree, sorted.
+    /// Every `.rs` file, `Cargo.toml` and `clippy.toml` in the tree, sorted.
     fn paths(&self) -> &[PathBuf];
     /// Whether `path` is one of [`Files::paths`].
     fn has(&self, path: &Path) -> bool;
@@ -96,7 +97,7 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// The tree of `files`; a path this tool doesn't read (not `.rs` or `Cargo.toml`, or under
+    /// The tree of `files`; a path this tool doesn't read (not `.rs`, `Cargo.toml` or `clippy.toml`, or under
     /// `target/` or a hidden directory) is dropped.
     #[must_use]
     pub fn new(files: impl IntoIterator<Item = (PathBuf, Vec<u8>)>) -> Memory {

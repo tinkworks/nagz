@@ -194,3 +194,52 @@ fn a_path_attribute_that_climbs_finds_its_file() {
     d.write("a/src/shared.rs", UNWRAP);
     assert_eq!(found(&d), []);
 }
+
+#[test]
+fn an_inner_warn_raises_a_lint_an_outer_allow_lowered() {
+    let d = one_package("unwrap_used = \"warn\"\n");
+    d.write("a/src/lib.rs", "#![allow(clippy::unwrap_used)]\nmod quiet;\nmod loud;\n");
+    d.write("a/src/quiet.rs", UNWRAP);
+    d.write("a/src/loud.rs", &format!("#![warn(clippy::unwrap_used)]\n{UNWRAP}"));
+    assert_eq!(found(&d), [("a/src/loud.rs".to_string(), Lint::UnwrapUsed)]);
+}
+
+#[test]
+fn a_crate_root_s_forbid_beats_an_allow_on_an_item() {
+    let d = one_package("unwrap_used = \"allow\"\n");
+    d.write("a/src/lib.rs", &format!("#![forbid(clippy::unwrap_used)]\nmod x;\n#[allow(clippy::unwrap_used)]\n{UNWRAP}"));
+    d.write("a/src/x.rs", &format!("#[allow(clippy::unwrap_used)]\n{UNWRAP}"));
+    assert_eq!(found(&d), [("a/src/lib.rs".to_string(), Lint::UnwrapUsed), ("a/src/x.rs".to_string(), Lint::UnwrapUsed)]);
+}
+
+#[test]
+fn a_group_in_the_manifest_sets_its_lints_in_priority_order() {
+    // clippy::restriction holds unwrap_used: the group turns it on, and the lint's own entry, later by priority, off.
+    let d = one_package("restriction = { level = \"warn\", priority = -1 }\n");
+    d.write("a/src/lib.rs", UNWRAP);
+    assert_eq!(found(&d), [("a/src/lib.rs".to_string(), Lint::UnwrapUsed)]);
+    let d = one_package("restriction = { level = \"warn\", priority = -1 }\nunwrap_used = \"allow\"\n");
+    d.write("a/src/lib.rs", UNWRAP);
+    assert_eq!(found(&d), []);
+}
+
+#[test]
+fn allow_unwrap_in_tests_in_clippy_toml_spares_test_code_only() {
+    let d = one_package("unwrap_used = \"warn\"\n");
+    d.write("clippy.toml", "allow-unwrap-in-tests = true\n");
+    d.write(
+        "a/src/lib.rs",
+        "#[test]\nfn t() { Some(1u8).unwrap(); }\nfn helper() { Some(1u8).unwrap(); }\n#[cfg(test)]\nmod tests { fn h() { Some(1u8).unwrap(); } }\n",
+    );
+    let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    let lines: Vec<u32> = report.findings.iter().map(|(_, f)| f.line).collect();
+    assert_eq!(lines, [3], "the helper beside the test, not the test or the cfg(test) module");
+}
+
+#[test]
+fn clippy_toml_thresholds_apply_to_the_package_below_it() {
+    let d = one_package("");
+    d.write("a/clippy.toml", "too-many-arguments-threshold = 2\n");
+    d.write("a/src/lib.rs", "pub fn f(a: u8, b: u8, c: u8) -> u8 { a + b + c }\n");
+    assert_eq!(found(&d), [("a/src/lib.rs".to_string(), Lint::TooManyArguments)]);
+}

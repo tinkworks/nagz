@@ -1,0 +1,31 @@
+// Lint levels as rustc stacks them: the innermost attribute naming a lint or one of its groups
+// decides. The manifest warns needless_return; this module allows it, and items raise it again.
+#![allow(dead_code, unused)]
+#![allow(clippy::needless_return)]
+
+fn quiet() -> u8 {
+    return 1;
+}
+
+#[warn(clippy::needless_return)]
+fn loud() -> u8 {
+    return 2; //~ clippy::needless_return
+}
+
+#[warn(clippy::style)]
+mod by_group {
+    fn loud() -> u8 {
+        return 3; //~ clippy::needless_return
+    }
+
+    #[allow(clippy::all)]
+    fn quiet_again() -> u8 {
+        return 4;
+    }
+
+    #[allow(clippy::needless_return)]
+    #[warn(clippy::needless_return)]
+    fn last_one_wins() -> u8 {
+        return 5; //~ clippy::needless_return
+    }
+}

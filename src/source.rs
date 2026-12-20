@@ -40,12 +40,15 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let lines = LineIndex::new(text);
     let mut out = Vec::new();
     let mut at = |lint: Lint, node: &SyntaxNode, message: String| {
-        let level = config.level(lint);
         let test = in_test_file || in_test_code(node);
-        let allowed = config.allowed_by_crate(lint, test)
-            || allowed_by_attr(node, lint, in_test_file)
-            || above.attrs.iter().any(|a| text_allows(a, lint, test));
-        if level == Level::Allow || (level != Level::Forbid && allowed) {
+        let own: Vec<String> = attrs_outermost_first(node);
+        let level = config.level_at(lint, test, above.attrs.iter().chain(own.iter()).map(String::as_str));
+        let in_tests_allowed = match lint {
+            Lint::UnwrapUsed => config.allow_unwrap_in_tests,
+            Lint::DbgMacro => config.allow_dbg_in_tests,
+            _ => false,
+        };
+        if level == Level::Allow || (test && in_tests_allowed) {
             return;
         }
         let (line, column) = lines.position(text, head_start(node));
@@ -307,27 +310,59 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
     args.trim_start_matches('(').trim_end_matches(')').split(',').filter(|w| !w.is_empty() && !w.starts_with("reason"))
 }
 
-/// Does this attribute allow `lint`, by its name or by a group's? A `cfg_attr(test, allow(..))`
-/// counts in test code, where it applies.
-fn attr_allows(attr: &ast::Attr, lint: Lint, test: bool) -> bool {
-    text_allows(&attr_text(attr), lint, test)
-}
-
-/// [`attr_allows`] for an attribute's text, as [`attr_text`] gives it.
-fn text_allows(text: &str, lint: Lint, test: bool) -> bool {
-    let hit = |list: &str| named_lints(list).any(|w| w == lint.name() || lint.groups().contains(&w));
-    let allow = |t: &str| ["allow", "expect"].iter().any(|k| t.strip_prefix(k).is_some_and(|args| args.starts_with('(') && hit(args)));
-    if let Some(rest) = text.strip_prefix("cfg_attr(test,") {
-        return test && allow(rest);
+/// The level an attribute's text, as [`attr_text`] gives it, sets for `lint`, by its name or by a group's:
+/// `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr(test, ..)` counts in test code,
+/// where it applies; the last of several levels in it wins.
+pub(crate) fn text_level(text: &str, lint: Lint, test: bool) -> Option<Level> {
+    let text = match text.strip_prefix("cfg_attr(test,") {
+        Some(rest) if test => rest.strip_suffix(')').unwrap_or(rest),
+        Some(_) => return None,
+        None => text,
+    };
+    let mut found = None;
+    for part in split_top(text) {
+        for (word, level) in
+            [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)]
+        {
+            if let Some(args) = part.strip_prefix(word)
+                && args.starts_with('(')
+                && named_lints(args).any(|w| w == lint.name() || lint.groups().contains(&w))
+            {
+                found = Some(level);
+            }
+        }
     }
-    allow(text)
+    found
 }
 
-/// Does an attribute on `node` or an ancestor allow `lint`? `in_test_file` says the whole file is
-/// test code; a `#[cfg(test)] mod x;` in another file isn't seen (a gap).
-fn allowed_by_attr(node: &SyntaxNode, lint: Lint, in_test_file: bool) -> bool {
-    let test = in_test_file || in_test_code(node);
-    node.ancestors().any(|n| ast::AnyHasAttrs::cast(n).is_some_and(|item| item.attrs().any(|a| attr_allows(&a, lint, test))))
+/// `a(x),b(y)` as `a(x)` and `b(y)`: the commas outside parentheses.
+fn split_top(text: &str) -> Vec<&str> {
+    let (mut depth, mut start, mut out) = (0usize, 0, Vec::new());
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
+/// The attributes on `node` and its ancestors, outermost first and in source order within an item, as
+/// [`attr_text`] gives them.
+fn attrs_outermost_first(node: &SyntaxNode) -> Vec<String> {
+    let mut chain: Vec<SyntaxNode> = node.ancestors().collect();
+    chain.reverse();
+    chain
+        .iter()
+        .filter_map(|n| ast::AnyHasAttrs::cast(n.clone()))
+        .flat_map(|item| item.attrs().map(|a| attr_text(&a)).collect::<Vec<_>>())
+        .collect()
 }
 
 /// Where a node's own text starts: after the attributes and comments that lead it, which is
@@ -362,19 +397,22 @@ impl LineIndex {
     }
 }
 
-/// The lints a crate root allows for its whole crate, and whether that is in test code only.
-pub(crate) fn crate_allows(text: &str) -> Vec<(Lint, bool)> {
+/// The levels a crate root's inner attributes set for its whole crate, in order: the lint, the level, and whether
+/// it holds in test code only.
+pub(crate) fn crate_levels(text: &str) -> Vec<(Lint, Level, bool)> {
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
-    Lint::ALL
-        .iter()
-        .filter_map(|&lint| {
-            if file.attrs().any(|a| attr_allows(&a, lint, false)) {
-                Some((lint, false))
-            } else {
-                file.attrs().any(|a| attr_allows(&a, lint, true)).then_some((lint, true))
+    let mut out = Vec::new();
+    for attr in file.attrs() {
+        let text = attr_text(&attr);
+        for &lint in Lint::ALL {
+            if let Some(level) = text_level(&text, lint, false) {
+                out.push((lint, level, false));
+            } else if let Some(level) = text_level(&text, lint, true) {
+                out.push((lint, level, true));
             }
-        })
-        .collect()
+        }
+    }
+    out
 }
 
 #[cfg(test)]
