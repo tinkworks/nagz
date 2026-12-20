@@ -214,6 +214,27 @@ pub(in crate::syntax) fn std_path(
     outside: Option<&Place<'_>>,
     wanted: &dyn Fn(&[String]) -> bool,
 ) -> Option<Vec<String>> {
+    lookup(path, single, node, outside, wanted, false)
+}
+
+/// [`std_path`] for a type, where `Option` alone is the prelude's when nothing in scope gives the name.
+pub(crate) fn std_type(
+    path: &ast::Path,
+    node: &SyntaxNode,
+    outside: Option<&Place<'_>>,
+    wanted: &dyn Fn(&[String]) -> bool,
+) -> Option<Vec<String>> {
+    lookup(path, Ns::Type, node, outside, wanted, true)
+}
+
+fn lookup(
+    path: &ast::Path,
+    single: Ns,
+    node: &SyntaxNode,
+    outside: Option<&Place<'_>>,
+    wanted: &dyn Fn(&[String]) -> bool,
+    prelude: bool,
+) -> Option<Vec<String>> {
     let mut segments = Vec::new();
     for part in std::iter::successors(Some(path.clone()), ast::Path::qualifier).collect::<Vec<_>>().into_iter().rev() {
         let segment = part.segment()?;
@@ -270,6 +291,9 @@ pub(in crate::syntax) fn std_path(
         }
         if names.len() == 1 && bound_in_function(node, outside, first) {
             return None;
+        }
+        if prelude && names == ["Option"] {
+            return Some(["std", "option", "Option"].map(String::from).to_vec());
         }
     }
     canonical(&names)
