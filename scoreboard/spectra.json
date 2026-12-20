@@ -1,0 +1,72 @@
+{
+ "commit": "3d1fbca7eedde272da9ef65376b384bb37d0f136",
+ "hosts": {
+  "aarch64-apple-darwin": {
+   "force-warn": {
+    "clippy::needless_range_loop": {
+     "both": 0,
+     "clippy_only": [],
+     "nagz_only": [
+      "crates/jvm/src/heap/tests/graph.rs:422"
+     ]
+    },
+    "clippy::too_many_arguments": {
+     "both": 5,
+     "clippy_only": [],
+     "nagz_only": []
+    },
+    "clippy::unwrap_used": {
+     "both": 698,
+     "clippy_only": [],
+     "nagz_only": []
+    },
+    "unsafe_code": {
+     "both": 81,
+     "clippy_only": [
+      "crates/sys/src/darwin/ioreport.rs:128",
+      "crates/sys/src/darwin/mounts.rs:32",
+      "desktop/src/codeview_tools.rs:177"
+     ],
+     "nagz_only": [
+      "crates/sys/src/kernel.rs:292",
+      "crates/sys/src/kernel.rs:297",
+      "crates/sys/src/kernel.rs:300",
+      "crates/sys/src/kernel.rs:303",
+      "crates/sys/src/kernel.rs:320",
+      "crates/sys/src/lib.rs:175",
+      "crates/sys/src/lib.rs:177",
+      "crates/sys/src/lib.rs:182",
+      "crates/sys/src/peercred.rs:27",
+      "crates/sys/src/peercred.rs:31",
+      "crates/sys/src/peercred.rs:50",
+      "crates/sys/src/peercred.rs:54"
+     ]
+    }
+   },
+   "levels": {
+    "clippy::needless_range_loop": {
+     "both": 0,
+     "clippy_only": [],
+     "nagz_only": [
+      "crates/jvm/src/heap/tests/graph.rs:422"
+     ]
+    }
+   },
+   "lints": [
+    "clippy::byte_char_slices",
+    "clippy::dbg_macro",
+    "clippy::duplicate_mod",
+    "clippy::missing_safety_doc",
+    "clippy::needless_bool",
+    "clippy::needless_range_loop",
+    "clippy::needless_return",
+    "clippy::redundant_field_names",
+    "clippy::todo",
+    "clippy::too_many_arguments",
+    "clippy::type_complexity",
+    "clippy::unwrap_used",
+    "unsafe_code"
+   ]
+  }
+ }
+}

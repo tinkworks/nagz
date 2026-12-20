@@ -1,12 +1,15 @@
 name: Scoreboard
 
-# nagz against clippy on auto-mobile-oss/simee at the commit in scoreboard/simee.pin. Too heavy for every
-# pull request (the cold build of simee is about three minutes), so it runs weekly and by hand. The result
-# is the run's summary; the README's "Last simee run" is copied from it.
+# nagz against clippy on public repositories, each at the commit in scoreboard/<name>.pin. Too heavy for every
+# pull request (it builds all of their dependencies), so it runs weekly and by hand. The result is the run's summary.
 on:
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:
+    inputs:
+      corpora:
+        description: "corpora job only: names from scoreboard/*.pin, separated by spaces (empty: all)"
+        type: string
 
 permissions:
   contents: read
@@ -15,21 +18,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  simee:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  # Every ported lint at each repository's own levels and again with --force-warn, so a site that an attribute allows
+  # counts too. Fails when a lint got worse than scoreboard/<name>.json says, or a repository no longer builds. One
+  # job, since they share most dependencies and macOS runners are few.
+  corpora:
+    # The records are for this host: what a `cfg` turns off differs between hosts.
+    runs-on: macos-latest
+    timeout-minutes: 180
     steps:
       - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
         id: setup
-      - name: Check out simee at the pin
-        run: |
-          pin=$(cut -d' ' -f1 scoreboard/simee.pin)
-          git init --quiet "$RUNNER_TEMP/simee"
-          git -C "$RUNNER_TEMP/simee" fetch --quiet --depth 1 https://github.com/auto-mobile-oss/simee "$pin"
-          git -C "$RUNNER_TEMP/simee" checkout --quiet FETCH_HEAD
       - name: Scoreboard
+        env:
+          CORPORA: ${{ inputs.corpora }}
         run: |
-          python3 -I scripts/scoreboard.py simee "$RUNNER_TEMP/simee" --jobs 3 | tee -a "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          read -ra names <<<"$CORPORA"
+          [[ ${#names[@]} -gt 0 ]] || names=(--all)
+          cargo build --locked --release --bin nagz
+          NAGZ=target/release/nagz python3 -I scripts/scoreboard.py corpus "${names[@]}" --checkouts "$RUNNER_TEMP/corpora" --jobs 3 --check \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Recall on the findings that had to be fixed (#16): simee's commits, on main and on pull requests, up to the
   # pin, whose parent clippy flagged and which removed the finding. Fails when a lint's recall falls below
@@ -44,7 +52,9 @@ jobs:
       - name: Clone simee without blobs, with its pull requests
         run: git clone --quiet --filter=blob:none --no-checkout https://github.com/auto-mobile-oss/simee "$RUNNER_TEMP/simee-replay"
       - name: Replay
+        # Without pipefail, tee's success would hide a failed --check.
         run: |
+          set -o pipefail
           cargo build --locked --release --bin nagz
           NAGZ=target/release/nagz python3 -I scripts/scoreboard.py replay "$RUNNER_TEMP/simee-replay" --prs --jobs 4 --check \
             | tee -a "$GITHUB_STEP_SUMMARY"

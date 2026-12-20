@@ -1,0 +1,3 @@
+6783ad5e43e2be74339b5986606c32e94b2b070b tinkworks/pgmig main on 2026-12-20
+.: --locked --workspace --all-targets --profile ci
+.: --locked -p pgmig --no-default-features --all-targets --profile ci
