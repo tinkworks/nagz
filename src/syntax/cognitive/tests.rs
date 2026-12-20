@@ -611,6 +611,17 @@ fn a_level_attribute_sets_the_level_of_a_long_function() {
 }
 
 #[test]
+fn an_attribute_macro_leaves_the_body_to_its_expansion_for_too_many_lines() {
+    let f = |attr: &str| format!("{attr}\nasync fn f() {{\n    let _ = 0;\n}}\n");
+    assert_eq!(long(0, &f("#[tokio::test]")), []);
+    assert_eq!(long(0, &f("#[rstest]")), []);
+    assert_eq!(long(0, &format!("#[async_trait]\nimpl T for S {{ {} }}", f(""))), []);
+    assert_eq!(long(0, &f("#[inline]")).len(), 1);
+    assert_eq!(long(0, &f("#[test]")).len(), 1);
+    assert_eq!(long(0, &f("#[cfg_attr(test, tokio::test)]")), []);
+}
+
+#[test]
 fn a_macro_that_writes_the_function_is_not_seen_by_too_many_lines() {
     assert_eq!(long(0, "macro_rules! m { () => { fn g() {\n let _ = 0;\n } }; }\nm!();"), []);
 }

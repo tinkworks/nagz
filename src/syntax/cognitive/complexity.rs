@@ -493,7 +493,7 @@ fn limit_at(node: &SyntaxNode) -> Option<u64> {
 }
 
 /// Does an attribute on `node` or what is around it write the function: is it a macro that this can't see into?
-fn has_attribute_macro(node: &SyntaxNode) -> bool {
+pub(super) fn has_attribute_macro(node: &SyntaxNode) -> bool {
     counted(node.ancestors()).any(|n| own_attrs(&n).any(|a| is_attribute_macro(&a)))
 }
 

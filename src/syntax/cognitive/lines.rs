@@ -10,6 +10,10 @@ use ra_ap_syntax::ast::{self, AstNode};
 pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     let Some(f) = ast::Fn::cast(node.clone()) else { return };
     let Some(body) = f.body() else { return };
+    // A function that an attribute macro rewrites has a body that clippy takes for the macro's (`#[tokio::test]` and the like).
+    if super::complexity::has_attribute_macro(node) {
+        return;
+    }
     let threshold = config.too_many_lines_threshold;
     // A line of code has a character and a line break, but the last: a body that is shorter than that has no finding, and
     // most have not. The threshold may be too big for the arithmetic.
