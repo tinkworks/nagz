@@ -3,6 +3,7 @@
 
 use nagz::{Cache, Config, Level, Lint, lint_source};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 const FIXTURE: &str = include_str!("../fixtures/violations.rs.txt");
 
@@ -14,9 +15,17 @@ fn all_warn() -> Config {
     c
 }
 
-fn marks() -> BTreeSet<(u32, String)> {
-    FIXTURE
-        .lines()
+/// `all_warn` with the options of `fixtures/clippy.toml`, which the scoreboard gives clippy as well.
+fn fixture_config() -> Config {
+    let mut c = all_warn();
+    c.apply_clippy_toml(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/clippy.toml")).unwrap_or_default())
+        .expect("fixtures/clippy.toml is valid");
+    c
+}
+
+/// The marks of `text`.
+fn marks_of(text: &str) -> BTreeSet<(u32, String)> {
+    text.lines()
         .enumerate()
         .filter_map(|(i, l)| {
             // `//~^^ lint` marks the line two above: a comment inside some lints' spans hides them.
@@ -28,15 +37,36 @@ fn marks() -> BTreeSet<(u32, String)> {
         .collect()
 }
 
+fn marks() -> BTreeSet<(u32, String)> {
+    marks_of(FIXTURE)
+}
+
+/// Every fixture file of `fixtures/` (not those below it, which the scoreboard compares with clippy alone) but
+/// `levels.rs.txt`: its name and its text.
+fn fixtures() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")).expect("fixtures/") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if name.ends_with(".rs.txt") && name != "levels.rs.txt" {
+            out.push((name, std::fs::read_to_string(&path).expect("a fixture")));
+        }
+    }
+    out.sort();
+    out
+}
+
 #[test]
 fn findings_are_the_marks() {
-    let found: BTreeSet<_> = lint_source(FIXTURE, &all_warn()).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
-    assert_eq!(found, marks());
+    for (name, text) in fixtures() {
+        let found: BTreeSet<_> = lint_source(&text, &fixture_config()).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
+        assert_eq!(found, marks_of(&text), "{name}");
+    }
 }
 
 #[test]
 fn every_lint_is_in_the_fixture() {
-    let named: BTreeSet<_> = marks().into_iter().map(|(_, l)| l).collect();
+    let named: BTreeSet<_> = fixtures().iter().flat_map(|(_, text)| marks_of(text)).map(|(_, l)| l).collect();
     // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt.
     let one_file = Lint::ALL.iter().filter(|l| **l != Lint::DuplicateMod);
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();

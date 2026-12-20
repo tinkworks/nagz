@@ -268,6 +268,9 @@ def fixtures(args):
                 to = d / "src" / n / x.relative_to(loaded)
                 to.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(x, to.with_name(to.name.removesuffix(".txt") if to.name.endswith(".rs.txt") else to.name))
+        # The options that a fixture needs (a `disallowed-methods` list) are in one file for all of them.
+        if (REPO / "fixtures/clippy.toml").is_file():
+            shutil.copy(REPO / "fixtures/clippy.toml", d / "clippy.toml")
         (d / "src/lib.rs").write_text("".join(f"mod {n};\npub use {n}::*;\n" if n in PRIVATE else f"pub mod {n};\n" for n in names))
         levels = "".join(f'{l.split("::")[1]} = "warn"\n' for l in lints if l.startswith("clippy::"))
         rustc = "".join(f'{l} = "warn"\n' for l in lints if not l.startswith("clippy::"))
