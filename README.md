@@ -44,16 +44,16 @@ finding it adds in an unchanged file is printed too. A changed file that isn't R
 `#[doc = include_str!(..)]` names, reaches nothing. The other lints read only their own file; the type tiers will add
 the files that use a changed item.
 
-Run on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), release build, on simee at the pin
-(`scoreboard/simee.pin`, 1,632 linted files) with one function added to a file, three runs each:
+Run on 2026-12-19, Apple M3 Max, 16 cores and 128 GB, busy with other builds (load average 14 to 19), release build, on
+simee at the pin (`scoreboard/simee.pin`, 1,632 linted files) with one function added to a file, three runs each:
 
 | command | wall time |
 |---|--:|
-| `nagz .` (every file, no cache) | 0.91 to 0.99 s |
-| `nagz . --base HEAD`, function added to `crates/emu-vmm/src/vfio_user.rs` (132 `.rs` in its package) | 0.35 to 0.48 s |
-| `nagz . --base HEAD`, function added to `crates/sim-api/src/methods.rs` (241 `.rs` in its package) | 0.48 to 0.55 s |
+| `nagz .` (every file, no cache) | 0.44 to 0.52 s |
+| `nagz . --base HEAD`, function added to `crates/emu-vmm/src/vfio_user.rs` (132 `.rs` in its package) | 0.33 to 0.69 s |
+| `nagz . --base HEAD`, function added to `crates/sim-api/src/methods.rs` (241 `.rs` in its package) | 0.29 to 0.55 s |
 
-Each printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
+Each `--base` run printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
 git listing the two trees and the untracked files, and reading the package for its module tree.
 
 ## The parity scoreboard
@@ -103,8 +103,8 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::byte_char_slices` | 15 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 3 | 0 | 0 | parity |
+| `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 5 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
@@ -114,9 +114,9 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 12 | 0 | 0 | parity |
-| `unsafe_code` | 4 | 0 | 0 | parity |
-| **all** | **109** | **0** | **0** | |
+| `clippy::unwrap_used` | 39 | 0 | 0 | parity |
+| `unsafe_code` | 5 | 0 | 0 | parity |
+| **all** | **148** | **0** | **0** | |
 
 ### Last simee run
 
@@ -174,8 +174,8 @@ the pin, 8 of them fix commits (all on pull requests; none on main), 3 skipped b
 | `clippy::manual_is_multiple_of` | no | 2 | 0 | 2 | 0% | 0 | 0 |
 | `clippy::suspicious_open_options` | no | 1 | 0 | 1 | 0% | 0 | 0 |
 | `clippy::too_many_arguments` | yes | 1 | 1 | 0 | 100% | 0 | 0 |
-| `clippy::unwrap_used` | yes | 3 | 0 | 3 | 0% | 0 | 0 |
-| **all** | | **12** | **1** | **11** | **8%** | **0** | **0** |
+| `clippy::unwrap_used` | yes | 3 | 3 | 0 | 100% | 0 | 0 |
+| **all** | | **12** | **4** | **8** | **33%** | **0** | **0** |
 
-The three `unwrap_used` misses are calls inside `assert_eq!(..)`'s arguments: the syntax tier doesn't parse a macro
-call's tokens, and clippy sees them expanded.
+Every finding of a ported lint that a fix removed, nagz reported as added; the misses are lints it didn't port at the
+time of this run. `byte_char_slices` has been ported since.
