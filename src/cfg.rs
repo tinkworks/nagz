@@ -243,7 +243,8 @@ pub(crate) enum Targets {
 /// holds. A name that [`TARGETS`] doesn't know, and that no clippy run or profile settles, may be either on every
 /// target. With more such names than can be tried, every target has one: the answer that fails closed.
 pub(crate) fn targets_with<'a>(texts: impl IntoIterator<Item = &'a str>) -> Targets {
-    let all = Cfg::All(texts.into_iter().map(parse).collect());
+    let plain: Vec<String> = texts.into_iter().map(plain).collect();
+    let all = Cfg::All(plain.iter().map(|t| parse(t)).collect());
     let mut names = BTreeSet::new();
     atoms(&all, &mut names);
     let table = table();
@@ -267,6 +268,79 @@ pub(crate) fn targets_with<'a>(texts: impl IntoIterator<Item = &'a str>) -> Targ
     }
 }
 
+/// `text` with each string literal written as `"value"`, as rustc reads it: a raw string, or one with escapes, says the
+/// same as the plain one. A literal that can't be read so, such as a byte string, becomes a name of its own that no table
+/// knows, which may be on anywhere.
+pub(crate) fn plain(text: &str) -> String {
+    let (mut out, mut rest, mut unreadable) = (String::new(), text, 0);
+    while let Some(at) = rest.find('=') {
+        out.push_str(&rest[..=at]);
+        rest = &rest[at + 1..];
+        let end = rest.find([',', ')']).unwrap_or(rest.len());
+        if let Some((value, used)) = literal(rest) {
+            out.push_str(&format!("{value:?}"));
+            rest = &rest[used..];
+        } else {
+            // The `key=` before it goes too: what is left is a name.
+            out.truncate(out.len() - 1);
+            let start = out.rfind(['(', ',']).map_or(0, |s| s + 1);
+            out.truncate(start);
+            out.push_str(&format!("unreadable#{unreadable}"));
+            unreadable += 1;
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The value of the string literal that `text` starts with, and how many bytes it takes.
+fn literal(text: &str) -> Option<(String, usize)> {
+    if let Some(raw) = text.strip_prefix('r') {
+        let hashes = raw.bytes().take_while(|b| *b == b'#').count();
+        let body = raw[hashes..].strip_prefix('"')?;
+        let close = format!("\"{}", "#".repeat(hashes));
+        let end = body.find(&close)?;
+        return Some((body[..end].to_string(), 1 + hashes + 1 + end + close.len()));
+    }
+    let body = text.strip_prefix('"')?;
+    let (mut value, mut chars) = (String::new(), body.char_indices());
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((value, i + 2)),
+            '\\' => match chars.next()?.1 {
+                'n' => value.push('\n'),
+                't' => value.push('\t'),
+                'r' => value.push('\r'),
+                '0' => value.push('\0'),
+                c @ ('\\' | '"' | '\'') => value.push(c),
+                'x' => {
+                    let hex: String = [chars.next()?.1, chars.next()?.1].iter().collect();
+                    let byte = u8::from_str_radix(&hex, 16).ok().filter(u8::is_ascii)?;
+                    value.push(char::from(byte));
+                }
+                'u' => {
+                    let mut hex = String::new();
+                    if chars.next()?.1 != '{' {
+                        return None;
+                    }
+                    loop {
+                        match chars.next()?.1 {
+                            '}' => break,
+                            '_' => {}
+                            c => hex.push(c),
+                        }
+                    }
+                    value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                _ => return None,
+            },
+            c => value.push(c),
+        }
+    }
+    None
+}
+
 /// How many targets [`TARGETS`] has.
 pub(crate) fn target_count() -> usize {
     table().targets.len()
@@ -275,6 +349,20 @@ pub(crate) fn target_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_string_says_what_rustc_reads_in_it() {
+        for (text, want) in [
+            (r#"target_os="linux""#, r#"target_os="linux""#),
+            (r#"any(target_os=r"linux",unix)"#, r#"any(target_os="linux",unix)"#),
+            (r##"target_os=r#"li"nux"#"##, r#"target_os="li\"nux""#),
+            (r#"all(target_os="\x6cinux",target_arch="\u{61}arch64")"#, r#"all(target_os="linux",target_arch="aarch64")"#),
+            (r#"any(target_os=b"linux",unix)"#, "any(unreadable#0,unix)"),
+            (r#"all(target_os="\q",feature="x")"#, r#"all(unreadable#0,feature="x")"#),
+        ] {
+            assert_eq!(plain(text), want, "{text}");
+        }
+    }
 
     #[test]
     fn the_targets_of_a_build_are_those_of_rustc_s_table() {

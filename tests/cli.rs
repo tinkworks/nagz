@@ -356,7 +356,17 @@ fn a_pattern_in_members_that_matches_a_directory_with_no_manifest_is_an_error() 
 fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
     const ERROR: u8 = 4;
     const WARNING: u8 = 1;
-    let feature = format!("{PACKAGE}[features]\nx = []\n");
+    let needs = ["bin", "example", "bench", "test"].map(|kind| {
+        let name = &kind[..1];
+        let dir = match kind {
+            "bin" => "src/bin",
+            "example" => "examples",
+            "bench" => "benches",
+            _ => "tests",
+        };
+        format!("[[{kind}]]\nname = \"{name}\"\npath = \"{dir}/{name}.rs\"\nrequired-features = [\"x\"]\nharness = false\n")
+    });
+    let feature = format!("{PACKAGE}[features]\nx = []\n{}", needs.concat());
     for (path, text, more, want) in [
         ("src/lib.rs", "mod m;\n", "", ERROR),
         ("src/lib.rs", "#[path = \"nope.rs\"]\nmod m;\n", "", ERROR),
@@ -391,10 +401,28 @@ fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
         ),
         // A name that no table knows may be on anywhere.
         ("src/lib.rs", "#[cfg(target_foo = \"x\")]\nmod m;\n", "", ERROR),
+        // A value says what rustc reads in it, however it is written, and one that can't be read may be anything.
+        (
+            "src/lib.rs",
+            "#[cfg(any(target_pointer_width = r\"16\", target_pointer_width = r#\"32\"#, target_pointer_width = \"\\x364\"))]\nmod m;\n",
+            "",
+            ERROR,
+        ),
+        ("src/lib.rs", "#[cfg(target_os = r\"macos\")]\nmod m;\n", "", WARNING),
+        ("src/lib.rs", "#[cfg(target_os = \"mac\\u{6f}s\")]\nmod m;\n", "", WARNING),
+        ("src/lib.rs", "#[cfg(target_os = b\"macos\")]\nmod m;\n", "", ERROR),
+        // A target that needs a feature is built with it, as `--all-features` does.
+        ("src/bin/b.rs", "mod m;\nfn main() {}\n", "", ERROR),
+        ("examples/e.rs", "mod m;\nfn main() {}\n", "", ERROR),
+        ("benches/b.rs", "mod m;\nfn main() {}\n", "", ERROR),
+        ("tests/t.rs", "mod m;\n", "", ERROR),
     ] {
         let d = Dir::new();
         d.write("Cargo.toml", &feature);
         d.write("src/lib.rs", "");
+        for target in ["src/bin/b.rs", "examples/e.rs", "benches/b.rs", "tests/t.rs"] {
+            d.write(target, "fn main() {}\n");
+        }
         d.write(path, text);
         if !more.is_empty() {
             d.write(more, "");
@@ -411,7 +439,18 @@ fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
         let code = if want == ERROR { 4 } else { 0 };
         assert_eq!((out.status.code(), said), (Some(code), [want == ERROR, want == WARNING]), "{text} {stderr}");
     }
-    // One in a file that a `cfg_attr` path gives, as in the file of the module's name.
+    // A change that adds one.
+    let d = repo();
+    d.write("src/lib.rs", "mod old;\nmod new;\nmod gone;\n");
+    let out = d.nagz(&["--base", "main"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(4) && stderr.contains("there is no file for `mod gone`"), "{stderr}");
+}
+
+/// Rustc 1.100.1 fails on the first on every target, on the others on unix (2026-12-20): a `mod` in a file that a
+/// `cfg_attr` path gives is looked for as in the file of the module's name.
+#[test]
+fn a_module_with_no_file_in_a_file_that_a_cfg_attr_path_gives_is_one_too() {
     for (attr, more, want) in [("all()", "", 4), ("unix", "src/m.rs", 0), ("unix", "", 0)] {
         let lib = format!("#[cfg_attr({attr}, path = \"u.rs\")]\nmod m;\n");
         let mut files = vec![("Cargo.toml", PACKAGE), ("src/lib.rs", lib.as_str()), ("src/u.rs", "mod k;\n")];
@@ -427,12 +466,6 @@ fn a_module_with_no_file_is_an_error_and_one_on_some_targets_a_warning() {
         assert_eq!(out.status.code(), Some(want), "{attr} {more}: {stderr}");
         assert!(stderr.contains("src/u.rs") && stderr.contains("there is no file for `mod k`"), "{attr} {more}: {stderr}");
     }
-    // A change that adds one.
-    let d = repo();
-    d.write("src/lib.rs", "mod old;\nmod new;\nmod gone;\n");
-    let out = d.nagz(&["--base", "main"]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.code() == Some(4) && stderr.contains("there is no file for `mod gone`"), "{stderr}");
 }
 
 /// Cargo 1.100.1 fails for each that isn't there, and clippy lints each that is outside (2026-12-20).

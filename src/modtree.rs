@@ -378,8 +378,12 @@ impl ModTree {
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
                 let start = Inherited { attrs, test: target.test };
                 let view = View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, mod_rs: true };
-                let conds = if target.test { vec!["test".to_string()] } else { Vec::new() };
-                tree.file(&target.root, (at, view), (target.is_built(on), on, &conds), (summaries, files), &mut Vec::new());
+                // A target with `required-features` is built with them: `--all-features` does. Its files are judged so.
+                let mut conds: Vec<String> = target.needs.iter().map(|f| format!("feature={f:?}")).collect();
+                if target.test {
+                    conds.push("test".to_string());
+                }
+                tree.file(&target.root, (at, view), (true, on, &conds), (summaries, files), &mut Vec::new());
             }
         }
         tree

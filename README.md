@@ -41,7 +41,9 @@ not as clippy would have: stderr names it and says why. That is one of:
   can reach, which rustc refuses (E0583). Which targets lack it is read from a table of what `rustc --print cfg` 1.100.1
   says of each of its 332 targets ([`src/cfg-of-targets.txt`](src/cfg-of-targets.txt), made by
   `scripts/target-cfgs.sh`), with `debug_assertions` and `overflow_checks` on, as in the profile `cargo clippy` builds,
-  and features, `test` and names the table doesn't know free. When every target lacks it, it is this error. When only
+  and features, `test` and names the table doesn't know free. A target with `required-features` is judged with them on,
+  as `--all-features` builds it. A value is read as rustc reads it (`r"64"`, `"\x364"`), and one that can't be read,
+  such as `b"64"`, may be anything. When every target lacks it, it is this error. When only
   some do, such as `#[cfg(windows)] mod w;`, it is a warning that names how many and one of them: a crate may refuse those
   targets with `compile_error!`. When none does, such as `cfg(any())` or `cfg(not(debug_assertions))`, it is nothing;
 - a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
