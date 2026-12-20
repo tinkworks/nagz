@@ -125,7 +125,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::DisallowedMethods => {
             "a method call, unless the receiver's type is on the page (a literal, `Type::new()` of std, a binding or parameter of \
              a written type) and the method is the type's own; a path through a type alias or a macro's expansion; paths of the \
-             crate itself; a path in the arguments of a macro that this doesn't read; entries that name nothing are ignored where \
+             crate itself; a path in the arguments of a macro that this doesn't read; a `std::` entry in a package whose lib is `#![no_std]`, silent everywhere in it (clippy finds std only where it is linked: its build script, tests and examples do, the lib may); entries that name nothing are ignored where \
              clippy reports an error (allow-invalid or not)"
         }
         Lint::Exit => {

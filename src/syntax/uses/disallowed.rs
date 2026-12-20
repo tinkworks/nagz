@@ -49,7 +49,15 @@ fn last(entry: &DisallowedPath) -> &str {
 /// several that name one item.
 fn entry<'a>(config: &'a Config, path: &[String]) -> Option<&'a DisallowedPath> {
     let path = canonical(path)?;
-    config.disallowed_methods.iter().rev().find(|d| canonical(&d.path.split("::").collect::<Vec<_>>()).as_ref() == Some(&path))
+    // In a `#![no_std]` crate no path of std's names anything for clippy (it looks it up among the crates that are loaded), so
+    // those entries find nothing there.
+    let gone = |d: &DisallowedPath| config.no_std && d.path.starts_with("std::");
+    config
+        .disallowed_methods
+        .iter()
+        .rev()
+        .filter(|d| !gone(d))
+        .find(|d| canonical(&d.path.split("::").collect::<Vec<_>>()).as_ref() == Some(&path))
 }
 
 /// A path of an expression that names a configured function.
@@ -281,6 +289,18 @@ mod tests {
         config.set(Lint::DisallowedMethods, Level::Warn);
         config.disallowed_methods = entries;
         lint_source(text, &config).into_iter().map(|f| (f.line, f.column, f.message)).collect()
+    }
+
+    #[test]
+    fn a_path_of_std_names_nothing_in_a_no_std_crate() {
+        let mut config = Config::default();
+        config.set(Lint::DisallowedMethods, Level::Warn);
+        config.no_std = true;
+        config.disallowed_methods = vec![entry("std::mem::forget"), entry("core::mem::swap")];
+        let text = "fn f(a: &mut u8, b: &mut u8) { core::mem::forget(1); core::mem::swap(a, b); }\n";
+        assert_eq!(lint_source(text, &config).len(), 1);
+        config.no_std = false;
+        assert_eq!(lint_source(text, &config).len(), 2);
     }
 
     #[test]
