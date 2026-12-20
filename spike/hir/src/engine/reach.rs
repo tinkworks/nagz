@@ -14,12 +14,40 @@
 //! - no macro but a built-in attribute (`#[test]`) sees it: a procedural macro may write anything from a body;
 //! - what its `impl Trait` or its future stands for is the same type, and it can't define an associated type's.
 //!
-//! That holds in each crate whose modules the file is in. The engine refuses a file that a macro reads ([`is_included`]) or
-//! a body has as a module: there the same body can mean, and hide, something else.
+//! That holds in each crate whose modules the file is in. The engine refuses a file that a macro reads or a body has as a module
+//! (see "What a kept answer depends on"): there the same body can mean, and hide, something else.
 //!
 //! The solver reads signatures, items, impls, constants' values and those hidden types, and nothing else of a body:
 //! `coroutine_hidden_types` in `ra_ap_hir_ty` 0.0.372 is empty, so not even what a future holds across an `await`. Check
 //! that again with every bump. For any other edit the engine makes a new database from the old one's inputs ([`fresh`]).
+//!
+//! # What a kept answer depends on
+//!
+//! After an edit that [`Around`] can't vouch for, the engine makes a new database and keeps the answer (`Answer`) of each
+//! crate that doesn't use an edited one. That answer was computed from every file the crate read, so it is true only while
+//! each of them is as it was. The rule, for an edit of the file `F`:
+//!
+//! 1. A crate that has `F` as a module of its tree is linted again, and so is every crate that uses it. These are the
+//!    crates the edit "reaches".
+//! 2. If any crate, reached or not, has `F` any other way (below), the engine can't tell which crates it reaches: it ends
+//!    every answer and lints all again. That file is "hidden".
+//! 3. If no crate has `F` at all, the same: the edit is one the engine knows nothing of.
+//!
+//! The ways to have a file, and where each is remembered. All of them are filled in by `Engine::check` when it has linted a
+//! crate whole, are part of that crate's `Answer`, and so survive `start_over` with it. Nothing is asked of the database
+//! at the time of an edit: after `start_over` it is empty, and a crate whose answer was kept has expanded nothing in it.
+//!
+//! | The crate reads `F` as                                                  | Kept in            | Read from                        |
+//! |-------------------------------------------------------------------------|--------------------|----------------------------------|
+//! | a module of its tree: `mod f;`, `#[path]`, `cfg_attr(.., path)`, in a macro's output | `files`   | the crate's `DefMap`             |
+//! | a module in a function's body (also in a block in a body)               | `in_bodies`        | the body's block `DefMap`s       |
+//! | `include!` at the top level, in a body, or through a macro (its own, or another crate's) | `included` | [`included`], the macro calls |
+//! | `include_str!`, `include_bytes!`, the same ways                          | `included`         | [`included`]                     |
+//! | build output (`include!(concat!(env!("OUT_DIR"), ..))`)                  | `included`         | [`included`]: any file, named or not |
+//! | `env!`, `option_env!`                                                    | nothing            | the crate's env, which only a load sets: `change` takes no `Cargo.toml` |
+//!
+//! Not known, and said so in the README: a file outside every package or one whose name doesn't end in `.rs`, and a
+//! procedural macro that reads a file itself.
 
 use std::collections::HashMap;
 
@@ -230,21 +258,28 @@ fn same_to_the_solver<'db>(db: &'db RootDatabase, a: Ty<'db>, b: Ty<'db>) -> boo
         }
 }
 
-/// Whether a macro may read `file` as code or as text. Not a search of the text: every `include!`, `include_str!` and
-/// `include_bytes!` that rust-analyzer has expanded in any crate, however it was written, is in its table of macro calls
-/// with the path it came to. One that it hasn't expanded has given nothing to anyone yet.
-pub fn is_included(db: &RootDatabase, file: FileId) -> bool {
+/// The files that macros read, by the crate that expanded them: every `include!`, `include_str!` and `include_bytes!` that
+/// rust-analyzer has expanded, however it was written, is in its table of macro calls with the path it came to. Not a
+/// search of the text. A call that it hasn't expanded has read nothing yet, so ask after a crate was linted whole.
+pub fn included(db: &RootDatabase) -> HashMap<Crate, Vec<FileId>> {
     let calls = MacroCallId::entries(db.zalsa()).map(|entry| MacroCallId::from_id(entry.key_index()));
-    calls.filter(|call| call.is_include_like_macro(db)).any(|call| {
-        let kind = &call.loc(db).kind;
+    let mut read: HashMap<Crate, Vec<FileId>> = HashMap::new();
+    for call in calls.filter(|call| call.is_include_like_macro(db)) {
+        let loc = call.loc(db);
         // Without one this is the call's argument on its own, which reads nothing.
-        let MacroCallKind::FnLike { eager: Some(_), .. } = kind else { return false };
-        match include_input_to_file_id(db, call, &call.macro_arg_considering_derives(db, kind).0) {
-            Ok(read) => read.file_id(db) == file,
+        let MacroCallKind::FnLike { eager: Some(_), .. } = &loc.kind else { continue };
+        let file = match include_input_to_file_id(db, call, &call.macro_arg_considering_derives(db, &loc.kind).0) {
+            Ok(read) => read.file_id(db),
             // No such file, or the one the call is in.
-            Err(_) => kind.file_id().original_file_respecting_includes(db).file_id(db) == file,
-        }
-    })
+            Err(_) => loc.kind.file_id().original_file_respecting_includes(db).file_id(db),
+        };
+        read.entry(loc.krate).or_default().push(file);
+    }
+    for files in read.values_mut() {
+        files.sort_unstable();
+        files.dedup();
+    }
+    read
 }
 
 fn source_roots(db: &RootDatabase) -> Vec<SourceRoot> {

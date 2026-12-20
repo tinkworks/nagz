@@ -126,6 +126,21 @@ only. Two packages can share one too: rust-analyzer gives each package a source 
 the engine puts the workspace's packages into one (`a_file_of_another_package_is_linted_in_both`). A file outside every
 package of the workspace still isn't found, and what is in it is not linted.
 
+**What an edit can leave stale** is written at the top of `reach.rs`: which files a kept answer depends on, and where each
+way of reading one is remembered across a new database (`a_kept_answer_still_knows_the_file_it_read`, and the random
+test, whose workspace has a file that one crate reads by `include!` and another has as a module).
+
+**Known gaps:**
+
+- A file outside every package (`shared/part.rs` in a virtual workspace) isn't linted, and an edit to it isn't known to
+  reach the crates that read it.
+- An `include!` of a file whose name doesn't end in `.rs` isn't linted, and an edit to it isn't known to reach the crates
+  that read it.
+- `#[allow(unused_must_use)] #[cfg_attr(test, warn(unused_must_use))]` outside test-only code gives nothing.
+- `#[allow(..)] m! { .. }` on an item macro call silences what is inside, although rustc ignores it there.
+- An `allow` inside a macro call's arguments isn't seen.
+- A procedural macro that reads a source file itself isn't known to depend on it.
+
 **A panic in rust-analyzer** costs the bodies it is in, not the run. Functions whose hidden types need each other, which
 rustc rejects, do it. Each such body is named on stderr and the exit code is 3. Whether rust-analyzer panics on that code
 depends on which function it meets first, so after an edit that kept the database it can lint what a new process can't. A

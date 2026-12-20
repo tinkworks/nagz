@@ -528,6 +528,9 @@ struct Answer {
     files: Vec<FileId>,
     /// Those that only a function's body has, which the crate's module tree doesn't name.
     in_bodies: Vec<FileId>,
+    /// Those that a macro read in the crate, by `include!` or `include_str!`. A new database has expanded none of them for
+    /// a crate whose answer was kept, so it is the answer that remembers.
+    included: Vec<FileId>,
     found: Vec<Placed>,
     /// What rust-analyzer panicked on, so that its findings are missing here: see [`Engine::failures`].
     failed: Vec<String>,
@@ -567,7 +570,7 @@ impl Engine {
             let Some(so_far) = &mut edited else { break };
             let crates: Vec<Crate> = self.answers.iter().filter(|(_, a)| a.files.contains(file)).map(|(&krate, _)| krate).collect();
             // In no crate that we lint, read by a macro or in a body: who depends on it isn't known.
-            let hidden = self.answers.values().any(|a| a.in_bodies.contains(file)) || reach::is_included(&self.db, *file);
+            let hidden = self.answers.values().any(|a| a.in_bodies.contains(file) || a.included.contains(file));
             if crates.is_empty() || hidden {
                 edited = None;
                 break;
@@ -632,6 +635,7 @@ impl Engine {
                 out.push((krate, found, files));
             }
         });
+        let computed = crates.clone();
         self.answers.extend(crates.into_iter().map(|krate| (krate, Answer::default())));
         for (krate, why) in no_map {
             let root = krate.data(&self.db).root_file_id;
@@ -651,6 +655,11 @@ impl Engine {
         }
         for (&krate, answer) in self.answers.iter_mut().filter(|(_, a)| a.files.is_empty() && a.failed.is_empty()) {
             answer.files = files_of(&self.db, crate_def_map(&self.db, krate)).collect();
+        }
+        // After the bodies: those have macro calls too.
+        let mut read = reach::included(&self.db);
+        for &krate in &computed {
+            self.answer(krate).included = read.remove(&krate).unwrap_or_default();
         }
         let name = |p: &Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message.clone()));
         self.answers.values().flat_map(|a| &a.found).filter_map(name).collect()
