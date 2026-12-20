@@ -12,17 +12,99 @@ use tear_pbt::prelude::*;
 /// A finding: file, line, lint.
 type Found = (String, u32, String);
 
-/// Where nagz and clippy are known to differ, by the tag of the construct that causes it: every other difference
-/// fails the test, and so does an entry that no case needs (the smallest crate of each is in `pinned`), so the list can only shrink. Each says where the difference is written down.
-const KNOWN: &[(&str, &str)] = &[
-    ("safety:macro-writes-fn", "Lint::gap: an item (or unsafe code) that a macro writes"),
-    ("return:in-closure", "Lint::gap: a `return` that ends a closure"),
-    ("unwrap:user-type", "Lint::gap: an `unwrap` that isn't Option's or Result's"),
-    ("unwrap:gen-ident", "#42 (2): nagz parses every file as edition 2024, where `gen` is a keyword"),
-    ("same-priority", "#42 (3): a group and a lint at one priority: cargo applies them by name, backwards"),
-    ("cfg-attr-other", "#42 (4): a `cfg_attr` that turns a lint on under a condition about a feature or the platform is not read"),
-    ("member-tests-dir", "#42 (6): `allow-unwrap-in-tests` and `allow-dbg-in-tests` take a workspace member's `tests/` for test code"),
-    ("cfg-off", "#42 (7), the README's known limit: nagz evaluates no `cfg`"),
+/// Which way an excused difference goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// nagz is silent where clippy is not.
+    NagzSilent,
+    /// nagz reports what clippy doesn't.
+    NagzExtra,
+    Either,
+}
+
+/// A known difference: the tag of the construct that causes it, the lints it excuses (none listed: any lint), the
+/// direction it excuses, and where it is written down.
+struct Known {
+    tag: &'static str,
+    lints: &'static [&'static str],
+    way: Way,
+    note: &'static str,
+}
+
+const STYLE: &[&str] = &[
+    "clippy::byte_char_slices",
+    "clippy::missing_safety_doc",
+    "clippy::needless_range_loop",
+    "clippy::needless_return",
+    "clippy::redundant_field_names",
+];
+const COMPLEXITY: &[&str] = &["clippy::needless_bool", "clippy::too_many_arguments", "clippy::type_complexity"];
+const SUSPICIOUS: &[&str] = &["clippy::duplicate_mod"];
+const RESTRICTION: &[&str] = &["clippy::dbg_macro", "clippy::todo", "clippy::unwrap_used"];
+/// `clippy::all` holds these groups (the ported lints of `correctness` and `perf` are none).
+const ALL: &[&str] = &[
+    "clippy::byte_char_slices",
+    "clippy::missing_safety_doc",
+    "clippy::needless_range_loop",
+    "clippy::needless_return",
+    "clippy::redundant_field_names",
+    "clippy::needless_bool",
+    "clippy::too_many_arguments",
+    "clippy::type_complexity",
+    "clippy::duplicate_mod",
+];
+
+/// Where nagz and clippy are known to differ: a difference passes when a tag of its line is an entry that excuses its
+/// lint and its direction, and every other difference fails. The smallest crate of each entry is in `pinned`, and an
+/// entry whose difference is gone fails the test, so the list can only shrink.
+const KNOWN: &[Known] = &[
+    Known {
+        tag: "safety:macro-writes-fn",
+        lints: &["clippy::missing_safety_doc", "unsafe_code"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: an item (or unsafe code) that a macro writes",
+    },
+    Known {
+        tag: "return:in-closure",
+        lints: &["clippy::needless_return"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a `return` that ends a closure",
+    },
+    Known {
+        tag: "unwrap:user-type",
+        lints: &["clippy::unwrap_used"],
+        way: Way::NagzExtra,
+        note: "Lint::gap: an `unwrap` that isn't Option's or Result's",
+    },
+    Known {
+        tag: "unwrap:gen-ident",
+        lints: &[],
+        way: Way::NagzSilent,
+        note: "#42 (2): nagz parses every file as edition 2024, where `gen` is a keyword, and lints nothing in the function",
+    },
+    Known {
+        tag: "same-priority:all",
+        lints: ALL,
+        way: Way::Either,
+        note: "#42 (3): a group and a lint at one priority: cargo applies them by name, backwards",
+    },
+    Known { tag: "same-priority:style", lints: STYLE, way: Way::Either, note: "#42 (3), as above" },
+    Known { tag: "same-priority:complexity", lints: COMPLEXITY, way: Way::Either, note: "#42 (3), as above" },
+    Known { tag: "same-priority:suspicious", lints: SUSPICIOUS, way: Way::Either, note: "#42 (3), as above" },
+    Known { tag: "same-priority:restriction", lints: RESTRICTION, way: Way::Either, note: "#42 (3), as above" },
+    Known {
+        tag: "cfg-attr-other",
+        lints: &[],
+        way: Way::Either,
+        note: "#42 (4): a `cfg_attr` that turns a lint on under a condition about a feature or the platform is not read",
+    },
+    Known {
+        tag: "member-tests-dir",
+        lints: &["clippy::unwrap_used", "clippy::dbg_macro"],
+        way: Way::NagzSilent,
+        note: "#42 (6): `allow-unwrap-in-tests` and `allow-dbg-in-tests` take a workspace member's `tests/` for test code",
+    },
+    Known { tag: "cfg-off", lints: &[], way: Way::Either, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
 ];
 
 /// Writes `files` as a crate, and what clippy and nagz report for it.
@@ -46,6 +128,9 @@ fn clippy(root: &Path) -> Result<BTreeSet<Found>, String> {
         // those targets. Warnings keep every target in the answer; the level isn't compared.
         .env("RUSTFLAGS", "--cap-lints=warn")
         .env_remove("CARGO_TARGET_DIR")
+        // What the caller's environment would add to the crate's own: other flags, and a configuration directory.
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("CLIPPY_CONF_DIR")
         .env("CARGO_INCREMENTAL", "0")
         .env("CARGO_PROFILE_DEV_DEBUG", "0")
         .output()
@@ -112,10 +197,19 @@ fn differences(tree: &Tree, clippy: &BTreeSet<Found>, nagz: &BTreeSet<Found>) ->
 const MANIFEST_2021: &str = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
 
 /// The smallest crate of each difference that #42 holds, by its tag: clippy and nagz must still differ on it, so an entry
-/// whose bug is fixed fails the test and goes. The generated crates seldom have the difference alone on a line, and
-/// the entry of one that they find is `Lint::gap`'s, which the generated crates need.
+/// whose bug is fixed fails the test and goes. The generated crates seldom have a difference alone on a line, so the
+/// property can't tell which entry is still needed.
 fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let unwrap = format!("{MANIFEST_2021}[lints.clippy]\nunwrap_used = \"warn\"\n[workspace]\n");
+    let tie = |tag: &'static str, group: &str, lint: &str, code: &str| {
+        let manifest =
+            format!("{MANIFEST_2021}[lints.clippy]\n{lint} = \"warn\"\n{group} = {{ level = \"allow\", priority = 0 }}\n[workspace]\n");
+        let mut files = vec![("Cargo.toml", manifest), ("src/lib.rs", code.to_string())];
+        if group == "suspicious" {
+            files.push(("src/a.rs", "pub fn f() {}\n".to_string()));
+        }
+        (tag, files)
+    };
     let lib = |text: &str| vec![("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", text.to_string())];
     vec![
         ("safety:macro-writes-fn", lib("macro_rules! m {\n    () => {\n        pub unsafe fn g() {}\n    };\n}\nm!();\n")),
@@ -131,18 +225,11 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             "unwrap:gen-ident",
             vec![("Cargo.toml", unwrap.clone()), ("src/lib.rs", "pub fn f(gen: Option<u8>) -> u8 {\n    gen.unwrap()\n}\n".into())],
         ),
-        (
-            "same-priority",
-            vec![
-                (
-                    "Cargo.toml",
-                    format!(
-                        "{MANIFEST_2021}[lints.clippy]\nneedless_return = \"warn\"\nstyle = {{ level = \"allow\", priority = 0 }}\n[workspace]\n"
-                    ),
-                ),
-                ("src/lib.rs", "pub fn f() -> u8 {\n    return 1;\n}\n".into()),
-            ],
-        ),
+        tie("same-priority:all", "all", "needless_return", "pub fn f() -> u8 {\n    return 1;\n}\n"),
+        tie("same-priority:style", "style", "needless_return", "pub fn f() -> u8 {\n    return 1;\n}\n"),
+        tie("same-priority:complexity", "complexity", "needless_bool", "pub fn f(x: bool) -> bool {\n    if x { true } else { false }\n}\n"),
+        tie("same-priority:suspicious", "suspicious", "duplicate_mod", "mod a;\n#[path = \"a.rs\"]\nmod b;\n"),
+        tie("same-priority:restriction", "restriction", "unwrap_used", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n"),
         (
             "cfg-attr-other",
             vec![
@@ -177,9 +264,10 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     ]
 }
 
-/// The entries of `KNOWN` that a line's tags have.
-fn known(tags: &[&str]) -> Vec<&'static str> {
-    KNOWN.iter().map(|(tag, _)| *tag).filter(|tag| tags.contains(tag)).collect()
+/// Whether an entry of `KNOWN` that a line's tags have excuses this difference (`who` is "nagz only" or "clippy only").
+fn excused(tags: &[&str], lint: &str, who: &str) -> bool {
+    let way = if who == "nagz only" { Way::NagzExtra } else { Way::NagzSilent };
+    KNOWN.iter().any(|k| tags.contains(&k.tag) && (k.lints.is_empty() || k.lints.contains(&lint)) && (k.way == Way::Either || k.way == way))
 }
 
 fn render(tree: &Tree) -> String {
@@ -195,7 +283,8 @@ fn check(case: &model::Case) -> Result<(), String> {
     let tree = case.write();
     let (theirs, ours) =
         compare(&tree.contents()).map_err(|e| format!("GENERATOR ERROR: the crate doesn't compile:\n{e}\n{}", render(&tree)))?;
-    let new: Vec<_> = differences(&tree, &theirs, &ours).into_iter().filter(|(_, _, tags)| known(tags).is_empty()).collect();
+    let new: Vec<_> =
+        differences(&tree, &theirs, &ours).into_iter().filter(|(who, (_, _, lint), tags)| !excused(tags, lint, who)).collect();
     if new.is_empty() {
         return Ok(());
     }
@@ -220,19 +309,44 @@ fn nagz_finds_what_clippy_finds() {
     .check();
 }
 
+/// What clippy and nagz report on each pinned crate, as `(file, line, lint)`.
+type Expected = &'static [(&'static str, u32, &'static str)];
+
+#[rustfmt::skip]
+const EXPECTED: &[(&str, Expected, Expected)] = &[
+    ("safety:macro-writes-fn", &[("src/lib.rs", 3, "clippy::missing_safety_doc")], &[]),
+    ("return:in-closure", &[("src/lib.rs", 3, "clippy::needless_return")], &[]),
+    ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
+    ("unwrap:gen-ident", &[("src/lib.rs", 2, "clippy::unwrap_used")], &[]),
+    ("same-priority:all", &[], &[("src/lib.rs", 2, "clippy::needless_return")]),
+    ("same-priority:style", &[("src/lib.rs", 2, "clippy::needless_return")], &[]),
+    ("same-priority:complexity", &[], &[("src/lib.rs", 2, "clippy::needless_bool")]),
+    ("same-priority:suspicious", &[("src/lib.rs", 1, "clippy::duplicate_mod")], &[]),
+    ("same-priority:restriction", &[], &[("src/lib.rs", 2, "clippy::unwrap_used")]),
+    ("cfg-attr-other", &[("src/lib.rs", 3, "clippy::unwrap_used")], &[]),
+    ("member-tests-dir", &[("p0/tests/it/main.rs", 2, "clippy::unwrap_used")], &[]),
+    ("cfg-off", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[("src/lib.rs", 1, "clippy::duplicate_mod")]),
+];
+
+fn found(of: Expected) -> BTreeSet<Found> {
+    of.iter().map(|(file, line, lint)| (file.to_string(), *line, lint.to_string())).collect()
+}
+
 #[test]
 fn known_differences_still_happen() {
     let pinned = pinned();
-    for (tag, _) in KNOWN {
+    for Known { tag, .. } in KNOWN {
         assert!(pinned.iter().any(|(t, _)| t == tag), "{tag} is in KNOWN and has no crate in `pinned`");
     }
     for (tag, files) in pinned {
-        assert!(KNOWN.iter().any(|(t, _)| *t == tag), "{tag} is pinned and not in KNOWN");
+        let known = KNOWN.iter().find(|k| k.tag == tag).unwrap_or_else(|| panic!("{tag} is pinned and not in KNOWN"));
+        let (_, clippy, nagz) = EXPECTED.iter().find(|(t, ..)| *t == tag).unwrap_or_else(|| panic!("{tag} has no entry in EXPECTED"));
         let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
         let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("the pinned crate of {tag} doesn't compile:\n{e}"));
         assert!(
-            theirs != ours,
-            "nagz and clippy agree on the smallest crate of {tag}: its bug is fixed, so remove it from KNOWN and PINNED"
+            theirs == found(clippy) && ours == found(nagz),
+            "{tag} ({}): the pinned crate should give clippy {clippy:?} and nagz {nagz:?}, and gives clippy {theirs:?} and nagz {ours:?}. If nagz now agrees with clippy, the bug is fixed: remove the entry from KNOWN, `pinned` and EXPECTED",
+            known.note
         );
     }
 }

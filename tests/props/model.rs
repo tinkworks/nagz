@@ -28,6 +28,10 @@ pub(crate) const LINTS: &[&str] = &[
     "clippy::restriction",
 ];
 
+/// The tags of a group tied at one priority with another entry, in the order of the groups in [`LINTS`].
+const TIES: [&str; 5] =
+    ["same-priority:all", "same-priority:style", "same-priority:complexity", "same-priority:suspicious", "same-priority:restriction"];
+
 /// How many of [`LINTS`] are lints, not groups.
 const PORTED: usize = 13;
 
@@ -850,9 +854,7 @@ impl Package {
         let leak: &[&'static str] = if self.lib.inner.is_empty() { &["target:other"] } else { &["target:other", "lib-root-attrs"] };
         let mut root = |path: String, dir: String, r: &Root, main: bool, tags: &[&'static str], builds: (bool, bool)| {
             let mut tags = tags.to_vec();
-            if tie {
-                tags.push("same-priority");
-            }
+            tags.extend(&tie);
             if in_member && allows_in_tests && builds == (false, true) {
                 tags.push("member-tests-dir");
             }
@@ -905,9 +907,9 @@ impl Package {
     }
 }
 
-/// Whether a group and another entry have the same priority and different levels: cargo's order among them (by name, backwards) is
+/// The groups that have the same priority as another entry at a different level: cargo's order among them (by name, backwards) is
 /// not what a reader expects, and clippy's `lint_groups_priority` says as much.
-fn same_priority(lints: &[ManifestLint]) -> bool {
+fn same_priority(lints: &[ManifestLint]) -> Vec<&'static str> {
     let mut by_lint: BTreeMap<u8, &ManifestLint> = BTreeMap::new();
     for l in lints {
         by_lint.insert(l.lint % u8::try_from(LINTS.len()).unwrap_or(1), l);
@@ -917,7 +919,11 @@ fn same_priority(lints: &[ManifestLint]) -> bool {
         .filter(|(_, l)| l.level != Level::Expect)
         .map(|(ix, l)| (usize::from(ix), l.level, if usize::from(ix) >= PORTED { l.priority } else { 0 }))
         .collect();
-    entries.iter().any(|g| g.0 >= PORTED && entries.iter().any(|e| e.0 != g.0 && e.2 == g.2 && e.1 != g.1))
+    entries
+        .iter()
+        .filter(|g| g.0 >= PORTED && entries.iter().any(|e| e.0 != g.0 && e.2 == g.2 && e.1 != g.1))
+        .map(|g| TIES[g.0 - PORTED])
+        .collect()
 }
 
 /// `[<table>.clippy]` and `[<table>.rust]` with these lints; later lines of one lint replace earlier ones.

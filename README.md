@@ -113,14 +113,17 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers each ported lint. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+nearly triggers 13 of the 48 ported lints (`byte_char_slices`, `dbg_macro`, `duplicate_mod`, `missing_safety_doc`, `needless_bool`,
+`needless_range_loop`, `needless_return`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
+and `unwrap_used`); the other 35 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
   in one, so that clippy's start-up is paid once) and must give the same findings by lint, file and line. A crate that doesn't
-  compile fails as a generator error. A difference caused by a known gap passes, and is listed by name in `KNOWN` (the gaps of
-  `Lint::gap` and the differences filed in #42); every other difference fails. A smaller crate of each entry is pinned, and
-  an entry whose difference is gone fails the test, so the list only shrinks.
+  compile fails as a generator error. A difference passes only where an entry of `KNOWN` (the gaps of `Lint::gap` and the
+  differences filed in #42) tags its line, excuses its lint and its direction (nagz silent, or nagz extra); every other
+  difference fails. The smallest crate of each entry is pinned with the findings clippy and nagz give on it, and an entry
+  whose difference is gone fails the test, so the list only shrinks.
 - **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
   off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
@@ -133,9 +136,10 @@ NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly ru
 PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
 ```
 
-Run on 2026-12-20 on a 4 vCPU, 3 GB VM (Intel Xeon @ 2.20GHz), `cargo test --profile ci --test props`: the six properties take
-7 s (8 crates against clippy, 6 to 40 cases of each of the others) and the tear crates and the test build in 7 s more. With
-`NAGZ_PROPS=weekly` (1,000 crates against clippy, 400 to 4,000 cases of each of the others, one test at a time) they took 684 s.
+Run on 2026-12-20 on a 4 vCPU, 3 GB VM (Intel Xeon @ 2.20GHz), `cargo test --profile ci --test props`: the seven tests (six
+properties and the pinned crates) take 5.6 s (8 crates against clippy, 6 to 40 cases of each of the others) and the tear crates
+and the test build 7 s more (the build as of the first commit). With `NAGZ_PROPS=weekly` (1,000 crates against clippy, 400 to
+4,000 cases of each of the others, one test at a time) the six properties took 684 s, at the first commit.
 
 ## The parity scoreboard
 
