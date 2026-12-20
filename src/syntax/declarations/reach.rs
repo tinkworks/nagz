@@ -8,6 +8,8 @@
 use crate::source::own_attrs;
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 /// Does `node` (an item, an item of a trait or an `impl`, or a field) have a plain `pub`?
 pub(super) fn is_pub(node: &SyntaxNode) -> bool {
@@ -54,11 +56,33 @@ fn module_may_be_exported(module: &SyntaxNode) -> bool {
     }
     let Some(name) = ast::Module::cast(module.clone()).and_then(|m| m.name()) else { return true };
     let root = module.ancestors().last().unwrap_or_else(|| module.clone());
-    root.descendants().filter_map(ast::Use::cast).filter(|u| is_pub(u.syntax())).any(|u| {
-        u.syntax()
-            .descendants_with_tokens()
-            .filter_map(ra_ap_syntax::NodeOrToken::into_token)
-            .any(|t| t.kind() == SyntaxKind::IDENT && t.text() == name.text())
+    named_by_a_pub_use(&root, name.text())
+}
+
+thread_local! {
+    /// The identifiers in the `pub use`s of the last file asked about, so that the items of a file don't each read all of it.
+    static PUB_USE_NAMES: RefCell<Option<(SyntaxNode, HashSet<String>)>> = const { RefCell::new(None) };
+}
+
+/// Does an identifier in a `pub use` of the tree `root` read `name`?
+fn named_by_a_pub_use(root: &SyntaxNode, name: &str) -> bool {
+    PUB_USE_NAMES.with_borrow_mut(|cache| {
+        if cache.as_ref().is_none_or(|(known, _)| known != root) {
+            let names = crate::work::counted(root.descendants())
+                .filter_map(ast::Use::cast)
+                .filter(|u| is_pub(u.syntax()))
+                .flat_map(|u| {
+                    u.syntax()
+                        .descendants_with_tokens()
+                        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                        .filter(|t| t.kind() == SyntaxKind::IDENT)
+                        .map(|t| t.text().to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            *cache = Some((root.clone(), names));
+        }
+        cache.as_ref().is_some_and(|(_, names)| names.contains(name))
     })
 }
 

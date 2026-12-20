@@ -81,4 +81,42 @@ mod tests {
         assert_eq!(places(Lint::StructExcessiveBools, "struct S { a: bool, b: bool, c: bool, d: bool }"), [(1, 1)]);
         assert_eq!(places(Lint::StructExcessiveBools, "struct S { a: bool, b: bool, c: bool }"), []);
     }
+
+    /// Each input has one thing `n` times. With four times as many, the steps grow by about four: by sixteen if each
+    /// looks at all the others.
+    #[test]
+    fn the_steps_grow_with_the_size() {
+        use crate::work::steps;
+        type Input = fn(usize) -> String;
+        let inputs: [(&str, Input); 4] = [
+            ("pub items of a private module beside pub uses", |n| {
+                let items: String = (0..n).map(|i| format!("pub struct S{i} {{ pub a: Option<Option<u8>> }}\n")).collect();
+                let uses: String = (0..n).map(|i| format!("pub use self::m::S{i};\n")).collect();
+                format!("mod m {{\n{items}}}\n{uses}")
+            }),
+            ("functions with nested ones", |n| {
+                (0..n).map(|i| format!("fn f{i}(x: &u8) -> &str {{ fn g(y: &u8) -> &str {{ \"a\" }} \"b\" }}\n")).collect()
+            }),
+            ("fields of a struct", |n| {
+                let fields: String = (0..n).map(|i| format!("a_{i}: bool, ")).collect();
+                format!("struct S {{ {fields} }}\n")
+            }),
+            ("bool parameters of a function", |n| {
+                let params: String = (0..n).map(|i| format!("a{i}: bool, ")).collect();
+                format!("fn f({params}) {{}}\n")
+            }),
+        ];
+        for (name, input) in inputs {
+            let [small, large] = [100, 400].map(|n| {
+                let text = input(n);
+                let mut config = Config::default();
+                for &lint in Lint::ALL {
+                    config.set(lint, Level::Warn);
+                }
+                steps(|| drop(lint_source(&text, &config)))
+            });
+            assert!(small > 0, "{name}: nothing is counted");
+            assert!(large < small * 6, "{name}: {small} steps, then {large}");
+        }
+    }
 }

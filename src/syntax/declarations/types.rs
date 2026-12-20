@@ -23,7 +23,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         K::FN => function(node, config, outside, sink),
         K::RECORD_FIELD | K::TUPLE_FIELD => {
             if let Some(ty) = node.children().find_map(ast::Type::cast) {
-                top(node, &ty, false, may_be_exported(node), config, outside, sink);
+                top(node, &ty, false, || may_be_exported(node), config, outside, sink);
             }
         }
         K::CONST | K::STATIC | K::TYPE_ALIAS => assoc_or_item(node, config, outside, sink),
@@ -35,9 +35,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 fn assoc_or_item(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let Some(parent) = node.parent() else { return };
     let owner = (parent.kind() == SyntaxKind::ASSOC_ITEM_LIST).then(|| parent.parent()).flatten();
-    let exported = match owner.as_ref().map(SyntaxNode::kind) {
+    let asks = match owner.as_ref().map(SyntaxNode::kind) {
         // A trait's items are as exported as the trait.
-        Some(SyntaxKind::TRAIT) => may_be_exported(node),
+        Some(SyntaxKind::TRAIT) => true,
         // The consts of an `impl` are never exported, to clippy; a trait's `impl` is left alone; a `type` alias is only
         // looked at in a trait, where its default is a type.
         Some(SyntaxKind::IMPL) | None if node.kind() == SyntaxKind::TYPE_ALIAS => return,
@@ -50,7 +50,7 @@ fn assoc_or_item(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>
         Some(_) => return,
         // An extern block's `static` is a foreign item.
         None if parent.kind() == SyntaxKind::EXTERN_ITEM_LIST => return,
-        None => may_be_exported(node),
+        None => true,
     };
     let ty = match node.kind() {
         SyntaxKind::CONST => ast::Const::cast(node.clone()).and_then(|c| c.ty()),
@@ -58,7 +58,7 @@ fn assoc_or_item(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>
         _ => ast::TypeAlias::cast(node.clone()).and_then(|c| c.ty()),
     };
     if let Some(ty) = ty {
-        top(node, &ty, false, exported, config, outside, sink);
+        top(node, &ty, false, || asks && may_be_exported(node), config, outside, sink);
     }
 }
 
@@ -72,7 +72,7 @@ fn function(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sin
             _ => {}
         }
     }
-    let exported = may_be_exported(node);
+    let exported = || may_be_exported(node);
     if let Some(params) = function.param_list() {
         for ty in params.self_param().and_then(|s| s.ty()).into_iter().chain(params.params().filter_map(|p| p.ty())) {
             top(node, &ty, true, exported, config, outside, sink);
@@ -88,17 +88,17 @@ fn top(
     level: &SyntaxNode,
     ty: &ast::Type,
     parameter: bool,
-    exported: bool,
+    exported: impl FnOnce() -> bool,
     config: &Config,
     outside: Option<&Place<'_>>,
     sink: &mut Sink<'_>,
 ) {
     // What the lints of `types` may not change in what a crate exports, and the type of a whole item either way.
-    if exported && config.avoid_breaking_exported_api {
-        return;
-    }
     // `type_complexity` stops the walk where it reports a type, at the first, un-nested type only.
     if score(ty, parameter) > config.type_complexity_threshold {
+        return;
+    }
+    if config.avoid_breaking_exported_api && exported() {
         return;
     }
     walk(level, ty, outside, sink);
