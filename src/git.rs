@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Git couldn't answer: not a repository, an unknown revision, or git not installed.
 #[derive(Debug)]
@@ -74,7 +75,11 @@ impl Batch {
         self.stdin.flush().ok()?;
         let mut header = String::new();
         self.stdout.read_line(&mut header).ok()?;
-        let size: usize = header.split_whitespace().nth(2)?.parse().ok()?;
+        let mut words = header.split_whitespace();
+        if words.next() != Some(oid) || words.next() != Some("blob") {
+            return None;
+        }
+        let size: usize = words.next()?.parse().ok()?;
         let mut bytes = vec![0; size];
         self.stdout.read_exact(&mut bytes).ok()?;
         let mut newline = [0; 1];
@@ -95,6 +100,7 @@ pub struct Commit {
     paths: Vec<PathBuf>,
     blobs: HashMap<PathBuf, String>,
     batch: Mutex<Option<Batch>>,
+    failed: AtomicUsize,
 }
 
 impl Commit {
@@ -109,7 +115,11 @@ impl Commit {
             let entry = String::from_utf8_lossy(entry);
             let Some((meta, path)) = entry.split_once('\t') else { continue };
             let mut meta = meta.split_whitespace();
-            let (Some(_mode), Some("blob"), Some(oid)) = (meta.next(), meta.next(), meta.next()) else { continue };
+            // A symlink's blob is its target's path, not Rust: skipped, as `Dir` and `Worktree` skip it.
+            let (Some(mode), Some("blob"), Some(oid)) = (meta.next(), meta.next(), meta.next()) else { continue };
+            if mode == "120000" {
+                continue;
+            }
             let path = PathBuf::from(path);
             if wanted(&path) {
                 blobs.insert(path, oid.to_string());
@@ -127,7 +137,15 @@ impl Commit {
             .spawn()
             .map_err(|e| GitError(format!("git cat-file: {e}")))?;
         let batch = Batch::from_child(child);
-        Ok(Commit { paths, blobs, batch: Mutex::new(batch) })
+        Ok(Commit { paths, blobs, batch: Mutex::new(batch), failed: AtomicUsize::new(0) })
+    }
+}
+
+impl Commit {
+    /// How many of its files git couldn't give: a base side with any is no base to subtract.
+    #[must_use]
+    pub fn failed(&self) -> usize {
+        self.failed.load(Ordering::Relaxed)
     }
 }
 
@@ -152,7 +170,13 @@ impl Files for Commit {
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         let oid = self.blobs.get(path)?;
         let mut batch = self.batch.lock().ok()?;
-        batch.as_mut()?.read(oid)
+        let bytes = batch.as_mut().and_then(|b| b.read(oid));
+        if bytes.is_none() {
+            // Out of step with git's stream or gone: no later answer can be trusted.
+            *batch = None;
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        bytes
     }
 }
 
@@ -170,7 +194,10 @@ impl Worktree {
     /// When git can't list it.
     pub fn new(dir: &Path) -> Result<Worktree, GitError> {
         let listed = git(dir, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."])?;
-        let mut paths: Vec<PathBuf> = nul_paths(&listed).into_iter().filter(|p| wanted(p) && dir.join(p).is_file()).collect();
+        let mut paths: Vec<PathBuf> = nul_paths(&listed)
+            .into_iter()
+            .filter(|p| wanted(p) && std::fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.file_type().is_file()))
+            .collect();
         paths.sort();
         paths.dedup();
         let set = paths.iter().cloned().collect();

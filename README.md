@@ -28,8 +28,9 @@ unknown revision).
 ### A change against its base
 
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
-`Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file below a changed file whose
-`mod`s or inner attributes changed (the whole package when a `#[path]` is involved). The base side is read from git's
+`Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
+a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`). Symlinked
+files are skipped on both sides, as in a full run, and a base file git can't give is an error (exit 3). The base side is read from git's
 object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path
 (`impl Foo::bar`), not by line, so a finding that an edit above it moved isn't new; a finding is printed when its
 count under that key rose. A renamed file is a deleted one and a new one. `lint_change` does the same on any two
@@ -44,9 +45,9 @@ Run on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), release build, on si
 
 | command | wall time |
 |---|--:|
-| `nagz .` (every file, no cache) | 0.85 to 0.86 s |
-| `nagz . --base HEAD`, function added to `crates/emu-vmm/src/vfio_user.rs` (132 `.rs` in its package) | 0.37 to 0.52 s |
-| `nagz . --base HEAD`, function added to `crates/sim-api/src/methods.rs` (241 `.rs` in its package) | 0.43 to 0.48 s |
+| `nagz .` (every file, no cache) | 0.91 to 0.99 s |
+| `nagz . --base HEAD`, function added to `crates/emu-vmm/src/vfio_user.rs` (132 `.rs` in its package) | 0.35 to 0.48 s |
+| `nagz . --base HEAD`, function added to `crates/sim-api/src/methods.rs` (241 `.rs` in its package) | 0.48 to 0.55 s |
 
 Each printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
 git listing the two trees and the untracked files, and reading the package for its module tree.

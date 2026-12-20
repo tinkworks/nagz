@@ -99,3 +99,19 @@ fn an_unknown_revision_and_a_missing_one_are_errors_of_their_own() {
     assert_eq!(d.nagz(&["--base", "no-such-rev"]).status.code(), Some(3));
     assert_eq!(d.nagz(&["--base"]).status.code(), Some(2));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_file_is_skipped_on_both_sides() {
+    let d = repo();
+    d.write("shared/gen.rs", "pub fn g(o: Option<u8>) -> u8 { o.unwrap() }\n");
+    std::os::unix::fs::symlink("../shared/gen.rs", d.0.join("src/gen.rs")).expect("a symlink");
+    d.write("src/lib.rs", "mod old;\nmod new;\nmod gen;\n");
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "link"]);
+    d.write("src/lib.rs", "mod old;\nmod new;\nmod gen;\npub fn q() {}\n");
+    let out = d.nagz(&["--base", "main"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(!stdout.contains("src/gen.rs"), "{stdout}");
+}

@@ -11,12 +11,12 @@
 //! - every `.rs` file it changed;
 //! - every `.rs` file under a changed `Cargo.toml` or `clippy.toml`, and in the package of a changed crate
 //!   root (`src/lib.rs`, `src/main.rs`);
-//! - every `.rs` file below a changed file whose module summary changed (its `mod x;`s or its kept inner
-//!   attributes), and the whole package when either side's summary has a `#[path]`.
+//! - every `.rs` file in and below the directory of a changed file whose module summary changed (its `mod x;`s
+//!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]`.
 //!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. A `#[path]` that leaves its
-//! package isn't followed in that walk.
+//! package is followed, but the files it reaches there hand down nothing.
 
 use crate::files::Files;
 use crate::modtree::summarize;
@@ -93,13 +93,10 @@ fn is_crate_root(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "lib.rs" || n == "main.rs") && path.parent().and_then(Path::file_name).is_some_and(|d| d == "src")
 }
 
-/// Where the files a `mod x;` in `path` names can be: beside it for a file that may be a module root, in
-/// the directory of its stem for the rest. A superset: a file that might be a root gets its directory.
+/// Where the files a `mod x;` in `path` names can be: beside it (a crate root, a `mod.rs` or a file reached
+/// through a `#[path]`, which only the walk knows) or in the directory of its stem. Its directory holds both.
 fn children(path: &Path) -> PathBuf {
-    let dir = path.parent().unwrap_or(Path::new(""));
-    let root_name = path.file_name().is_some_and(|n| ["mod.rs", "lib.rs", "main.rs", "build.rs"].iter().any(|r| n == *r));
-    let root_dir = ["bin", "tests", "benches", "examples"].iter().any(|d| dir.file_name().is_some_and(|n| n == *d));
-    if root_name || root_dir { dir.to_path_buf() } else { dir.join(path.file_stem().unwrap_or_default()) }
+    path.parent().unwrap_or(Path::new("")).to_path_buf()
 }
 
 /// The directory of the nearest `Cargo.toml` above `path` on either side, or the root.

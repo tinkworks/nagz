@@ -235,3 +235,20 @@ fn a_changed_path_attribute_reaches_the_whole_package() {
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("src/z.rs", "g")]);
 }
+
+#[test]
+fn a_module_reached_through_a_path_hands_down_to_the_files_beside_it() {
+    let root = "[package]\nname = \"a\"\n[lints]\nworkspace = true\n[workspace.lints.clippy]\ntodo = \"warn\"\n";
+    let base = BTreeMap::from([
+        (PathBuf::from("Cargo.toml"), root.to_string()),
+        (PathBuf::from("src/lib.rs"), "#[path = \"imp/unix.rs\"]\nmod imp;\n".to_string()),
+        (PathBuf::from("src/imp/unix.rs"), "#![allow(clippy::todo)]\nmod helpers;\n".to_string()),
+        (PathBuf::from("src/imp/helpers.rs"), BODIES[1].to_string()),
+    ]);
+    let mut head = base.clone();
+    head.insert(PathBuf::from("src/imp/unix.rs"), "mod helpers;\n".to_string());
+    let change =
+        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/imp/unix.rs")], &Config::default(), &mut Cache::default(), 1);
+    let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
+    assert_eq!(got, [("src/imp/helpers.rs", "g")]);
+}

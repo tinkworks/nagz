@@ -71,6 +71,9 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
     let base = git::Commit::new(root, &base_commit)?;
     let head = git::Worktree::new(root)?;
     let found = lint_change(&base, &head, &changed, config, cache, threads);
+    if base.failed() > 0 {
+        return Err(git::GitError(format!("git cat-file couldn't give {} of the base's files", base.failed())));
+    }
     for a in &found.added {
         let (f, item) = (&a.at.finding, if a.at.item.is_empty() { "the file's top level" } else { &a.at.item });
         println!(
