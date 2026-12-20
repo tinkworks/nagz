@@ -14,7 +14,7 @@ use std::rc::Rc;
 /// Where a single name is looked up: a path of one segment names a value when it is called, a type when it is
 /// followed by `::`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Ns {
+pub(in crate::syntax) enum Ns {
     Type,
     Value,
 }
@@ -207,7 +207,7 @@ fn bound_in_function(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str)
 /// The std path that `path`, written at `node` (in the arguments of the macro call `outside`, if it is), names: `core`
 /// as `std`. `single` says what a path of one segment names. A name that a glob of std's may give is taken for the path
 /// `wanted` accepts, which the code, compiling, has no other glob give.
-pub(super) fn std_path(
+pub(in crate::syntax) fn std_path(
     path: &ast::Path,
     single: Ns,
     node: &SyntaxNode,
