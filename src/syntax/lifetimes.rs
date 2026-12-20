@@ -18,7 +18,7 @@ use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if outside.is_some() {
+    if outside.is_some() || rewritten(node) {
         return;
     }
     match node.kind() {
@@ -27,6 +27,26 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         SyntaxKind::TYPE_BOUND => unused_binder_lifetimes(node, sink),
         _ => {}
     }
+}
+
+/// Does an attribute that isn't rustc's or clippy's, a macro that may rewrite the code, sit on `node`, or on the `impl`, `trait` or
+/// function around it? clippy reads what the macro wrote, and skips what `is_from_proc_macro` says it made.
+fn rewritten(node: &SyntaxNode) -> bool {
+    const BUILTIN: &[&str] = &[
+        "allow", "expect", "warn", "deny", "forbid", "cfg", "inline", "cold", "must_use", "deprecated", "track_caller", "test", "no_mangle",
+        "export_name", "link_name", "target_feature", "automatically_derived", "doc", "unsafe", "stable", "unstable", "rustc_diagnostic_item",
+        "cfg_hide", "rustfmt::skip", "rustfmt::skip::macros", "diagnostic::on_unimplemented", "diagnostic::do_not_recommend",
+    ];
+    fn known(text: &str) -> bool {
+        if let Some((_, attrs)) = crate::source::cfg_attr(text) {
+            return attrs.into_iter().all(known);
+        }
+        let name = text.split(['(', '=']).next().unwrap_or_default();
+        BUILTIN.contains(&name) || name.starts_with("clippy::")
+    }
+    node.ancestors()
+        .filter(|n| matches!(n.kind(), SyntaxKind::FN | SyntaxKind::IMPL | SyntaxKind::TRAIT))
+        .any(|n| own_attrs(&n).any(|a| !known(&a)))
 }
 
 /// `for<'a> Trait`, where `'a` isn't in the trait.
@@ -65,30 +85,326 @@ fn msrv_allows(node: &SyntaxNode, config: &Config, since: u32) -> bool {
 /// What these lints get wrong, which [`Lint::gap`] says.
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
-        _ => "not ported yet",
+        Lint::NeedlessLifetimes | Lint::ElidableLifetimeNames => {
+            "clippy reads resolved lifetimes, nagz the text: a path that may hide a lifetime parameter (`Ref<u8>` is `Ref<'_, u8>`) is known \
+             only from the file's own types and traits, its `use`s and std's well-known names, and where that decides, nagz says nothing; \
+             it says nothing too of an item under a macro attribute that may rewrite it, of a `use<..>` bound, and of code a macro writes \
+             (a `macro_rules!` body or a call's output, where clippy does lint)"
+        }
+        Lint::ExtraUnusedLifetimes => {
+            "clippy reads resolved lifetimes, nagz the text: a lifetime that code a macro writes may use is known for the `macro_rules!` \
+             of the file only, and an impl whose macro is another file's is left alone; nothing is said of an item under a macro attribute \
+             that may rewrite it, and nagz doesn't look into macro expansions (clippy lints a function a `macro_rules!` body writes)"
+        }
+        _ => "",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::Lint;
-    use crate::syntax::tests::{found, places};
+    use crate::syntax::tests::found;
 
-    const ALL: [Lint; 3] = [Lint::NeedlessLifetimes, Lint::ElidableLifetimeNames, Lint::ExtraUnusedLifetimes];
+    /// The columns of what `lint` finds in `text`, which is on one line.
+    fn cols(lint: Lint, text: &str) -> Vec<u32> {
+        found(lint, text).into_iter().map(|(_, column, _)| column).collect()
+    }
 
-    /// Every lint's findings in `text`: where and what.
-    fn all(text: &str) -> Vec<(u32, u32, String)> {
-        let mut out: Vec<_> = ALL.into_iter().flat_map(|lint| found(lint, text)).collect();
-        out.sort();
-        out
+    fn needless(text: &str) -> bool {
+        !cols(Lint::NeedlessLifetimes, text).is_empty()
+    }
+
+    fn elidable(text: &str) -> bool {
+        !cols(Lint::ElidableLifetimeNames, text).is_empty()
+    }
+
+    fn unused(text: &str) -> Vec<u32> {
+        cols(Lint::ExtraUnusedLifetimes, text)
     }
 
     #[test]
-    fn dump() {
-        use ra_ap_syntax::{Edition, SourceFile};
-        let text = std::fs::read_to_string("/workspaces/tmp-lifetimes/dump.rs").unwrap();
-        println!("{:#?}", SourceFile::parse(&text, Edition::Edition2024).tree().syntax());
-        let _ = places(Lint::NeedlessLifetimes, "");
-        let _ = all("");
+    fn a_reference_is_elided_when_it_is_the_only_one_or_not_in_the_output() {
+        assert!(needless("fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        assert!(needless("fn f<'a>(x: &'a u8) {}"));
+        assert!(needless("fn f<'a, 'b>(x: &'a u8, y: &'b u8) -> &'b u8 { y }"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: &'a u8) -> &'a u8 { x }"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: &u8) -> &'a u8 { x }"));
+        assert!(!needless("fn f<'a>() -> &'a u8 { &0 }"));
+        assert!(!needless("fn f<'a>(x: Option<&'a u8>, y: &'a u8) {}"));
+    }
+
+    #[test]
+    fn the_message_names_the_elidable_lifetimes_and_the_place_is_the_first() {
+        let found = found(Lint::NeedlessLifetimes, "fn f<'a, 'b, 'c>(x: &'a u8, y: &'b u8, z: &'c u8) -> &'c u8 { z }");
+        assert_eq!(found, vec![(1, 6, "the following explicit lifetimes could be elided: 'a, 'b".to_string())]);
+    }
+
+    #[test]
+    fn a_lifetime_in_a_path_is_the_other_lint() {
+        assert!(elidable("fn f<'a>(x: Holder<'a>) {}"));
+        assert!(!needless("fn f<'a>(x: Holder<'a>) {}"));
+        assert!(elidable("fn f<'a>(x: &'a u8) -> Holder<'a> { todo!() }"));
+        assert!(elidable("fn f<'a>(x: &'a [u8]) -> impl Iterator<Item = u8> + 'a { todo!() }"));
+        assert!(needless("fn f<'a>(x: &'a Vec<u8>) -> Option<&'a u8> { None }"));
+    }
+
+    #[test]
+    fn a_named_lifetime_in_a_nested_function_type_stops_it() {
+        assert!(!needless("fn f<'a>(x: &'a u8, f: fn(&'a u8)) {}"));
+        assert!(!needless("fn f<'a>(x: &'a u8, f: Box<dyn Fn(&'a u8)>) {}"));
+        assert!(!needless("fn f<'a>(x: &'a u8, f: impl Fn(&'a u8)) {}"));
+        assert!(needless("fn f<'a>(x: &'a u8, f: Box<dyn Fn(&u8)>) {}"));
+        assert!(needless("fn f<'a>(x: &'a u8, f: fn(&u8) -> &u8) {}"));
+        assert!(needless("fn f<'a>(x: &'a u8, f: Box<dyn for<'b> Fn(&'b u8)>) {}"));
+    }
+
+    #[test]
+    fn a_trait_object_with_a_lifetime_of_its_own_stops_it() {
+        assert!(!needless("fn f<'a>(x: &'a u8, y: Box<dyn Tr + 'a>) {}"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: Box<dyn Tr + 'static>) {}"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: Box<dyn Tr + '_>) {}"));
+        assert!(!needless("fn f<'a>(x: &'a u8) -> Box<dyn Iterator<Item = &'a u8> + 'a> { todo!() }"));
+        assert!(needless("fn f<'a>(x: &'a u8, y: Box<dyn std::any::Any>) {}"));
+    }
+
+    #[test]
+    fn impl_trait_in_an_argument_is_a_parameter_with_its_own_bounds() {
+        assert!(needless("fn f<'a>(x: &'a u8, y: impl std::fmt::Display) {}"));
+        assert!(needless("fn f<'a>(x: &'a u8, y: impl Iterator<Item = &'static u8>) {}"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: impl Iterator<Item = &'a u8>) {}"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: impl Iterator<Item = &u8>) {}"));
+        // In a return type it is a type with its lifetimes.
+        assert!(needless("fn f<'a>(x: &'a [u8]) -> impl Iterator<Item = &'a u8> { todo!() }"));
+        assert!(elidable("fn f<'a>(x: &'a [u8]) -> impl Iterator<Item = &'a u8> + 'a { todo!() }"));
+    }
+
+    #[test]
+    fn bounds_and_where_clauses_with_a_lifetime_stop_it() {
+        assert!(!needless("fn f<'a, T: 'a>(x: &'a T) {}"));
+        assert!(!needless("fn f<'a, T>(x: &'a T) where T: 'a {}"));
+        assert!(!needless("fn f<'a, T: Lt<'a>>(x: &'a T) {}"));
+        assert!(!needless("fn f<'a, 'b: 'a>(x: &'a u8, y: &'b u8) {}"));
+        assert!(!needless("fn f<'a, 'b>(x: &'a u8, y: &'b u8) where 'b: 'a {}"));
+        assert!(!needless("fn f<'a, T>(x: &'a T) where &'a T: Debug {}"));
+        assert!(!needless("fn f<'a, T>(x: &'a T) where T: for<'b> Lt<'b> + 'a {}"));
+        // `'static` and a binder's lifetimes are no one's to name.
+        assert!(needless("fn f<'a, T: 'static>(x: &'a T) {}"));
+        assert!(needless("fn f<'a, T>(x: &'a T) where T: 'static {}"));
+        assert!(needless("fn f<'a, T: Lt<'static>>(x: &'a T) {}"));
+        assert!(!needless("fn f<'a, T>(x: &'a T) where T: for<'b> Lt<'b> {}"));
+        assert!(!needless("fn f<'a, T: for<'b> Lt<'b>>(x: &'a T) {}"));
+    }
+
+    #[test]
+    fn a_lifetime_named_in_the_body_stops_it() {
+        assert!(!needless("fn f<'a>(x: &'a u8) { let y: &'a u8 = x; }"));
+        assert!(!needless("fn f<'a>(x: &'a u8) { let g = |y: &'a u8| y; }"));
+        assert!(needless("fn f<'a>(x: &'a u8) { let y: &'static u8 = &0; }"));
+        assert!(needless("fn f<'a>(x: &'a u8) { let y: &'_ u8 = x; }"));
+        assert!(needless("fn f<'a>(x: &'a u8) { 'outer: loop { break 'outer; } }"));
+        assert!(needless("fn f<'a>(x: &'a u8) { fn g<'b>(y: &'b u8) {} }"));
+        assert!(!needless("fn f<'a>(x: &'a u8) { dbg!(Option::<&'a u8>::None); }"));
+    }
+
+    #[test]
+    fn a_lifetime_of_an_outer_item_is_not_the_functions() {
+        assert!(!needless("impl<'o> S<'o> { fn f<'a>(x: &'a u8, y: &'o u8) {} }"));
+        assert!(needless("impl<'o> S<'o> { fn f<'a>(x: &'a u8) -> &'a u8 { x } }"));
+        assert!(!needless("impl<'o> S<'o> { fn f<'a>(x: &'o u8, y: &'a u8) {} }"));
+    }
+
+    #[test]
+    fn self_takes_the_lifetime_of_the_output() {
+        assert!(needless("impl S { fn f<'a>(&'a self) -> &'a u8 { &0 } }"));
+        assert!(!needless("impl S { fn f<'a>(&'a self, x: &u8) -> &'a u8 { &0 } }"));
+        assert!(needless("impl S { fn f<'a>(&self, x: &'a u8) {} }"));
+        assert!(!needless("impl S { fn f<'a>(&self, x: &'a u8) where Self: 'a {} }"));
+    }
+
+    #[test]
+    fn an_explicit_self_type_needs_rust_1_81() {
+        assert!(needless("impl S { fn f<'a>(self: &'a Self) -> &'a u8 { &0 } }"));
+        assert!(!needless("#[clippy::msrv = \"1.80\"] impl S { fn f<'a>(self: &'a Self) -> &'a u8 { &0 } }"));
+        assert!(needless("#[clippy::msrv = \"1.81\"] impl S { fn f<'a>(self: &'a Self) -> &'a u8 { &0 } }"));
+        // `&'a self` is no explicit type.
+        assert!(needless("#[clippy::msrv = \"1.80\"] impl S { fn f<'a>(&'a self) -> &'a u8 { &0 } }"));
+        // A function of a trait without a body looks at its parameters' names as clippy gives them.
+        assert!(!needless("#[clippy::msrv = \"1.80\"] trait T { fn f<'a>(self: &'a Self) -> &'a u8; }"));
+    }
+
+    #[test]
+    fn what_the_signature_hides_decides_where_the_file_says() {
+        let file = "struct H<'a>(&'a u8); struct P(u8); type A<'a> = H<'a>; type B = P; trait L<'a> {} trait N {} ";
+        let case = |text: &str| needless(&format!("{file}{text}"));
+        assert!(!case("fn f<'a>(x: &'a u8, y: H) -> &'a u8 { x }"));
+        assert!(!case("fn f<'a>(x: &'a u8, y: A) -> &'a u8 { x }"));
+        assert!(!case("fn f<'a>(x: &'a u8, y: &dyn L) -> &'a u8 { x }"));
+        assert!(!case("fn f<'a>(x: &'a u8, y: std::cell::Ref<u8>) -> &'a u8 { x }"));
+        assert!(!case("fn f<'a>(x: &'a u8, y: &mut std::fmt::Formatter) -> &'a u8 { x }"));
+        assert!(case("fn f<'a>(x: &'a u8, y: P) -> &'a u8 { x }"));
+        assert!(case("fn f<'a>(x: &'a u8, y: B) -> &'a u8 { x }"));
+        assert!(case("fn f<'a>(x: &'a u8, y: H<'_>) {}"));
+        assert!(case("fn f<'a>(x: &'a u8, y: &dyn N) {}"));
+        assert!(!case("fn f<'a>(x: &'a u8, y: &dyn N) -> &'a u8 { x }"));
+        assert!(case("fn f<'a>(x: &'a u8, y: String, z: Vec<Option<u8>>) -> &'a u8 { x }"));
+        // Hidden but unused by the output, the lifetime of `x` is still the one.
+        assert!(case("fn f<'a>(x: &'a u8, y: H) {}"));
+    }
+
+    #[test]
+    fn what_the_file_does_not_say_is_not_guessed() {
+        // `Foo` may be a type with a lifetime, and then the output's lifetime is `x`'s or `y`'s: clippy says one thing for each.
+        assert!(!needless("fn f<'a>(x: &'a u8, y: Foo) -> &'a u8 { x }"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: m::Foo) -> &'a u8 { x }"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: Box<Foo>) -> &'a u8 { x }"));
+        assert!(!needless("fn f<'a>(x: &'a u8, y: m!()) -> &'a u8 { x }"));
+        assert!(!needless("use m::*; fn f<'a>(x: &'a u8, y: Foo) -> &'a u8 { x }"));
+        // `Self` and the parameters of the generics hide nothing.
+        assert!(needless("impl S { fn f<'a>(x: &'a u8, y: Self) -> &'a u8 { x } }"));
+        assert!(needless("fn f<'a, T>(x: &'a u8, y: T) -> &'a u8 { x }"));
+        assert!(needless("fn f<'a, T: Tr>(x: &'a u8, y: T::Item) -> &'a u8 { x }"));
+        assert!(needless("fn f<'a, T: Iterator>(x: &'a u8, y: <T as Iterator>::Item) -> &'a u8 { x }"));
+    }
+
+    #[test]
+    fn items_under_a_macro_attribute_are_left_alone() {
+        assert!(!needless("#[async_trait] impl T for S { fn f<'a>(x: &'a u8) -> &'a u8 { x } }"));
+        assert!(!needless("#[tracing::instrument] fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        assert!(!needless("#[async_trait] trait T { fn f<'a>(x: &'a u8) -> &'a u8; }"));
+        assert!(!needless("#[cfg_attr(feature = \"x\", wasm_bindgen)] fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        assert!(needless("#[inline] #[must_use] #[cfg_attr(test, allow(dead_code))] fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        assert!(needless("#[doc = \"a\"] #[clippy::msrv = \"1.70\"] fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        assert_eq!(unused("#[wasm_bindgen] fn f<'a>() {}"), Vec::<u32>::new());
+        assert_eq!(unused("#[async_trait] impl<'a> T for S {}"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn async_and_the_other_qualifiers_are_functions_too() {
+        assert!(needless("async fn f<'a>(x: &'a u8) {}"));
+        assert!(needless("const fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        assert!(needless("unsafe fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        assert!(needless("extern \"C\" fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        // The functions of an `extern` block aren't.
+        assert!(!needless("extern \"C\" { fn f<'a>(x: &'a u8) -> &'a u8; }"));
+    }
+
+    #[test]
+    fn trait_items_and_the_methods_of_impls() {
+        assert!(needless("trait T { fn f<'a>(&'a self) -> &'a u8; }"));
+        assert!(needless("trait T { fn f<'a>(&'a self) -> &'a u8 { &0 } }"));
+        assert!(needless("impl T for S { fn f<'a>(&'a self) -> &'a u8 { &0 } }"));
+        assert!(!needless("trait T<'t> { fn f(&self, x: &'t u8) -> &'t u8; }"));
+    }
+
+    #[test]
+    fn levels_are_the_functions_and_the_items_around() {
+        assert!(!needless("#[allow(clippy::needless_lifetimes)] fn f<'a>(x: &'a u8) {}"));
+        assert!(!needless("#[allow(clippy::needless_lifetimes)] mod m { fn f<'a>(x: &'a u8) {} }"));
+        assert!(!needless("#[expect(clippy::needless_lifetimes)] fn f<'a>(x: &'a u8) {}"));
+        assert!(needless("mod m { fn f<'a>(x: &'a u8) {} }"));
+        assert!(needless("fn outer() { fn f<'a>(x: &'a u8) {} }"));
+    }
+
+    #[test]
+    fn the_places_are_the_first_lifetime_declared_and_a_line_a_function() {
+        assert_eq!(cols(Lint::NeedlessLifetimes, "pub fn f<'a>(x: &'a u8) {}"), vec![10]);
+        let multi = "fn f<\n    'a,\n>(x: &'a u8) {}";
+        assert_eq!(found(Lint::NeedlessLifetimes, multi).first().map(|f| (f.0, f.1)), Some((2, 5)));
+    }
+
+    #[test]
+    fn a_lifetime_a_function_does_not_use_is_extra() {
+        assert_eq!(unused("fn f<'a>() {}"), vec![6]);
+        assert_eq!(unused("fn f<'a, 'b>(x: &'b u8) {}"), vec![6]);
+        assert_eq!(unused("fn f<'a>(x: u8) { let y: &'a u8 = &0; }"), vec![6]);
+        assert!(unused("fn f<'a>(x: &'a u8) {}").is_empty());
+        assert!(unused("fn f<'a>() -> &'a u8 { &0 }").is_empty());
+        assert!(unused("fn f<'a, T: 'a>(x: T) {}").is_empty());
+        assert!(unused("fn f<'a, T>(x: T) where T: Lt<'a> {}").is_empty());
+        assert!(unused("fn f<'a, T>(x: T) where Option<&'a u8>: Debug {}").is_empty());
+        assert!(unused("fn f<'a>(x: impl Lt<'a>) {}").is_empty());
+        assert!(unused("fn f<'a>(x: Box<dyn Fn(&'a u8)>) {}").is_empty());
+        let msg = found(Lint::ExtraUnusedLifetimes, "fn f<'a>() {}");
+        assert_eq!(msg[0].2, "this lifetime isn't used in the function definition");
+    }
+
+    #[test]
+    fn a_lifetime_used_only_in_where_predicates_about_itself_is_extra() {
+        // A function with a lifetime in a `where` clause is skipped, whatever it says.
+        assert!(unused("fn f<'a, 'b: 'a>(x: &'b u8) {}").is_empty());
+        assert!(unused("fn f<'a>(x: u8) where u8: 'a {}").is_empty());
+        assert_eq!(unused("impl<'a, 'b: 'a> S<'b> {}"), vec![6]);
+        assert_eq!(unused("impl<'a> S where S: 'a {}"), vec![6]);
+        assert!(unused("impl<'a, T> Tr for T where T: Lt<'a> {}").is_empty());
+    }
+
+    #[test]
+    fn methods_of_a_trait_impl_are_not_checked_for_extra_lifetimes() {
+        assert!(unused("impl T for S { fn f<'a>(&self) {} }").is_empty());
+        assert_eq!(unused("impl S { fn f<'a>(&self) {} }"), vec![15]);
+        assert_eq!(unused("trait T { fn f<'a>(&self); }"), vec![16]);
+        assert_eq!(unused("trait T { fn f<'a>(&self) {} }"), vec![16]);
+    }
+
+    #[test]
+    fn impl_lifetimes_count_what_the_whole_impl_says() {
+        assert_eq!(unused("impl<'a> S {}"), vec![6]);
+        assert_eq!(unused("impl<'a> T for S {}"), vec![6]);
+        assert_eq!(unused("impl<'a, 'b> S {}"), vec![6, 10]);
+        assert!(unused("impl<'a> S<'a> {}").is_empty());
+        assert!(unused("impl<'a> S { fn f(&self, x: &'a u8) {} }").is_empty());
+        assert!(unused("impl<'a> S { fn f(&self) { let x: Option<&'a u8> = None; } }").is_empty());
+        assert!(unused("impl<'a> S { const C: Option<&'a u8> = None; }").is_empty());
+        assert!(unused("impl<'a> S { fn f(&self) { let g = |x: &'a u8| x; } }").is_empty());
+        // A label isn't a lifetime.
+        assert_eq!(unused("impl<'a> S { fn f(&self) { 'a: { break 'a; } } }"), vec![6]);
+        // A function of the impl that declares its own `'a` is another's.
+        assert_eq!(unused("impl<'a> S { fn f() { fn g<'a>(x: &'a u8) {} } }"), vec![6]);
+        let msg = found(Lint::ExtraUnusedLifetimes, "impl<'a> S {}");
+        assert_eq!(msg[0].2, "this lifetime isn't used in the impl");
+    }
+
+    #[test]
+    fn a_macro_may_use_the_impl_s_lifetime() {
+        assert!(unused("impl<'a> S { other!(); }").is_empty());
+        assert!(unused("impl<'a> S { m!(); } macro_rules! m { () => { fn f(&self, x: &'a u8) {} }; }").is_empty());
+        assert_eq!(unused("impl<'a> S { m!(); } macro_rules! m { () => { fn f(&self) {} }; }"), vec![6]);
+        assert!(unused("impl<'a> S { fn f(&self) { m!(&'a u8); } }").is_empty());
+    }
+
+    #[test]
+    fn an_impl_s_lifetime_used_once_is_elidable() {
+        assert!(elidable("impl<'a> Debug for H<'a> {}"));
+        assert!(elidable("impl<'a, 'b> Debug for P<'a, 'b> {}"));
+        assert!(!needless("impl<'a> Debug for H<'a> {}"));
+        assert!(!elidable("impl<'a> Lt<'a> for H<'a> {}"));
+        assert!(!elidable("impl<'a> Debug for H<'a> where H<'a>: Sized {}"));
+        assert!(!elidable("impl<'a> S { fn f(x: Holder<'a>) {} }"));
+        assert!(elidable("impl<'a> S { fn f(&self) { let x: Holder<'a> = todo!(); } }"));
+        let msg = found(Lint::ElidableLifetimeNames, "impl<'a, 'b> Debug for P<'a, 'b> {}");
+        assert_eq!(msg, vec![(1, 6, "the following explicit lifetimes could be elided: 'a, 'b".to_string())]);
+    }
+
+    #[test]
+    fn an_impl_s_reference_is_needless_not_elidable() {
+        assert!(needless("impl<'a> S { const C: &'a u8 = &0; }"));
+        assert!(!elidable("impl<'a> S { const C: &'a u8 = &0; }"));
+    }
+
+    #[test]
+    fn a_binder_that_the_trait_object_does_not_use_is_extra() {
+        assert_eq!(unused("fn f(x: &dyn for<'b> Tr) {}"), vec![18]);
+        assert_eq!(unused("fn f<T: for<'b> Tr>(x: T) {}"), vec![13]);
+        assert_eq!(unused("fn f<T>(x: T) where T: for<'b> Tr {}"), vec![28]);
+        assert!(unused("fn f(x: &dyn for<'b> Lt<'b>) {}").is_empty());
+        assert!(unused("fn f<T>(x: T) where for<'b> &'b T: Debug {}").is_empty());
+        assert_eq!(unused("fn f<T>(x: T) where for<'b> T: Tr {}"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn code_a_macro_writes_is_not_seen() {
+        assert!(!needless("macro_rules! m { () => { fn f<'a>(x: &'a u8) {} }; }"));
+        assert!(unused("macro_rules! m { () => { fn f<'a>() {} }; }").is_empty());
+        assert!(!needless("m!(fn f<'a>(x: &'a u8) {});"));
     }
 }
