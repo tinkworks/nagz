@@ -171,7 +171,7 @@ mod tests {
         let count = |text: &str| lint_source(text, &config).len();
         assert_eq!(count("fn f() { quote!(a); }"), 1);
         assert_eq!(count("fn f() { vec![a]; }"), 1);
-        assert_eq!(count("fn f() { quote! { a }; vec!(a); println!(\"\"); }"), 0);
+        assert_eq!(count("fn f() { quote! { a }; vec!(a); println!(\"a\"); }"), 0);
     }
 
     #[test]

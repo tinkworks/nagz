@@ -1,0 +1,81 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::useless_concat)]
+
+pub fn concats() {
+    let a = concat!("a"); //~ clippy::useless_concat
+    let b = concat!("a", "b");
+    let c = concat!(); //~ clippy::useless_concat
+    let d = concat!("a",); //~ clippy::useless_concat
+    let e = concat!(1); //~ clippy::useless_concat
+    let f = concat!(true); //~ clippy::useless_concat
+    let g = concat!('c'); //~ clippy::useless_concat
+    let h = concat!(1.5); //~ clippy::useless_concat
+    let i = concat!(-1); //~ clippy::useless_concat
+    let j = concat!(false); //~ clippy::useless_concat
+    let k = concat!("a", 1);
+    let l = concat!(1, 2);
+    let m = concat!("a", true); //~ clippy::useless_concat
+    let n = concat!(true, "a");
+    let o = concat!(concat!("a"));
+    let p = concat!(concat!("a"), "b");
+    let q = concat!("a", concat!("b"));
+    let r = concat!(stringify!(x));
+    let s = concat!(line!());
+    let t = std::concat!("a");
+    let u = core::concat!("a");
+    let v = concat! ("a"); //~ clippy::useless_concat
+    let w = concat !("a"); //~ clippy::useless_concat
+    let x = concat!["a"];
+    let y = concat!{"a"};
+    let z = concat!( /* c */ "a" /* d */ ); //~ clippy::useless_concat
+    let aa = concat!( //~ clippy::useless_concat
+        "a"
+    );
+    let bb = concat!(r"a"); //~ clippy::useless_concat
+    let dd = concat!(0x1); //~ clippy::useless_concat
+    let ee = concat!("a", "b", "c");
+}
+
+macro_rules! mine { ($e:expr) => { $e }; }
+pub fn nested() {
+    let b = format!(concat!("a")); //~ clippy::useless_concat
+    let c = format!("{}", concat!("a")); //~ clippy::useless_concat
+    let d = println!(concat!("a")); //~ clippy::useless_concat
+    let e = vec![concat!("a")]; //~ clippy::useless_concat
+    assert_eq!(concat!("a"), "a"); //~ clippy::useless_concat
+    let f = dbg!(concat!("a")); //~ clippy::useless_concat
+    let g = [concat!("a"); 2]; //~ clippy::useless_concat
+    let h = Some(concat!("a")); //~ clippy::useless_concat
+    let i = (concat!("a"), 1); //~ clippy::useless_concat
+}
+
+pub const S: &str = concat!("a"); //~ clippy::useless_concat
+pub static T: &str = concat!("a", "b");
+pub const fn f() -> &'static str { concat!("a") } //~ clippy::useless_concat
+
+#[doc = concat!("a")]
+pub fn documented() {}
+
+#[doc = concat!("a", "b")]
+pub fn documented2() {}
+
+pub fn pattern(x: &str) {
+    match x {
+        concat!("a") => {}
+        _ => {}
+    }
+}
+
+pub fn types() {
+    let x: [u8; concat!("a").len()] = [0; 1]; //~ clippy::useless_concat
+}
+
+#[allow(clippy::useless_concat)]
+pub fn allowed() { let a = concat!("a"); }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { let a = concat!("a"); } //~ clippy::useless_concat
+}
