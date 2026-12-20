@@ -1,5 +1,5 @@
 // A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
-#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
 #![warn(clippy::disallowed_methods, clippy::exit, clippy::unused_async, clippy::unused_async_trait_impl, clippy::unused_self)]
 
 use std::collections::HashMap as Map;
