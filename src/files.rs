@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const SKIPPED: &[&str] = &["target", "node_modules", "vendor"];
 
 /// Is `path` (relative to the tree's root) a file this tool reads?
-fn wanted(path: &Path) -> bool {
+pub(crate) fn wanted(path: &Path) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy());
     let kind =
         path.extension().is_some_and(|e| e == "rs") || matches!(name.as_deref(), Some("Cargo.toml" | "clippy.toml" | ".clippy.toml"));

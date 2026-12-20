@@ -42,7 +42,8 @@ template, so a bump is made there and copied out, never here.
 
 - `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `config.rs`
-  (levels from `Cargo.toml`), `cache.rs`; `main.rs` is the CLI.
+  (levels from `Cargo.toml`), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
+  `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.

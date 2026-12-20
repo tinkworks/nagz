@@ -255,3 +255,26 @@ fn force_warn_reports_what_a_manifest_or_an_attribute_allows_in_every_package() 
     let files: Vec<&str> = report.findings.iter().filter(|(_, f)| f.lint == Lint::UnwrapUsed).map(|(p, _)| p.as_str()).collect();
     assert_eq!(files, ["a/src/lib.rs", "a/src/t.rs", "a/tests/it.rs", "b/src/lib.rs"]);
 }
+
+#[test]
+fn a_root_package_has_its_own_lints_and_the_workspace_s_only_when_it_asks() {
+    let own = Dir::new();
+    own.write(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\n[lints.clippy]\nunwrap_used = \"warn\"\n[workspace]\n[workspace.lints.clippy]\ntodo = \"warn\"\n",
+    );
+    own.write("src/lib.rs", &format!("{UNWRAP}pub fn t() {{ todo!() }}\n"));
+    let found = lint_tree(own.path(), &Config::default(), &mut Cache::default(), 1);
+    let lints: Vec<Lint> = found.findings.iter().map(|(_, f)| f.lint).collect();
+    assert_eq!(lints, [Lint::UnwrapUsed]);
+
+    let inherits = Dir::new();
+    inherits.write(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.clippy]\ntodo = \"warn\"\n",
+    );
+    inherits.write("src/lib.rs", &format!("{UNWRAP}pub fn t() {{ todo!() }}\n"));
+    let found = lint_tree(inherits.path(), &Config::default(), &mut Cache::default(), 1);
+    let lints: Vec<Lint> = found.findings.iter().map(|(_, f)| f.lint).collect();
+    assert_eq!(lints, [Lint::Todo]);
+}

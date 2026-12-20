@@ -3,7 +3,7 @@
 use crate::files::{Dir, Files};
 use crate::modtree::{Inherited, ModTree, Summary, summarize};
 use crate::{Cache, Config, Finding, lint_source_with};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -87,9 +87,13 @@ impl<'f> Packages<'f> {
                 return None;
             }
             let inherits = doc.get("lints").and_then(|l| l.get("workspace")).and_then(toml::Value::as_bool) == Some(true);
-            let mut config = if inherits || dir == self.root { self.workspace.clone() } else { Config::default() };
+            // Cargo gives a package the workspace's lints only when it says `[lints] workspace = true`; a root
+            // package that doesn't has its own `[lints]`. A virtual manifest's directory holds no package: what is
+            // under it alone gets the workspace's.
+            let package = doc.contains_key("package");
+            let mut config = if inherits || (dir == self.root && !package) { self.workspace.clone() } else { Config::default() };
             config.force_warn.clone_from(&self.workspace.force_warn);
-            if !inherits && dir != self.root {
+            if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
             if let Some(clippy) = self.clippy_toml(dir) {
@@ -163,8 +167,25 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
 /// [`lint_tree`] on any [`Files`]: a directory, or files held in memory ([`crate::Memory`]).
 #[must_use]
 pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Report {
+    lint_scoped(source, base, cache, threads, None)
+}
+
+/// Which files a scoped run reads and which of them it lints.
+pub(crate) struct Scope {
+    /// The directories whose `.rs` files are read for the module tree: the packages of the linted files.
+    pub(crate) read: Vec<PathBuf>,
+    /// The files linted; the others read only give the module tree its summaries.
+    pub(crate) lint: HashSet<PathBuf>,
+}
+
+/// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
+/// and holds only the linted files.
+pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize, scope: Option<&Scope>) -> Report {
     let root = source.root();
-    let found_files: Vec<PathBuf> = source.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs")).cloned().collect();
+    let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
+    let linted = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p));
+    let found_files: Vec<PathBuf> =
+        source.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs") && in_scope(p)).cloned().collect();
     let mut packages = Packages::new(source, base);
     packages.configs.push(packages.workspace.clone());
     let mut files = Vec::new();
@@ -193,29 +214,22 @@ pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads:
         .collect();
     let tree = ModTree::walk(packages.dirs.iter().map(PathBuf::as_path), &summaries, source);
     let configs = &packages.configs;
-    let work: Vec<(usize, &Option<Read>, Inherited)> = files
+    let work: Vec<(usize, &Option<Read>, Inherited, bool)> = files
         .iter()
         .zip(&read)
         .map(|((path, at), r)| {
             let mut above = tree.get(path).cloned().unwrap_or_default();
             above.test |= test_file(path);
-            (*at, r, above)
+            (*at, r, above, linted(path))
         })
         .collect();
-    let done: Vec<Option<Answer>> = on_threads(&work, threads, |(at, r, above)| {
-        let (bytes, bytes_key, _, _) = r.as_ref()?;
-        let config = &configs[*at];
-        let key = Cache::key_from(config, bytes_key);
-        // What a file inherits (its test-ness, the allows above it) is part of the answer, so
-        // of the key.
-        let key = if above.is_empty() { key } else { format!("{key}{above:?}") };
-        if let Some(found) = known.get(&key) {
-            return Some((key, found.to_vec(), true));
+    let done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |(at, r, above, lint)| {
+        if !lint {
+            return None;
         }
-        let text = std::str::from_utf8(bytes).ok()?;
-        Some((key, lint_source_with(text, config, above), false))
+        Some(lint_one(r.as_ref(), &configs[*at], above, known))
     });
-    let mut report = Report { files: files.len(), ..Report::default() };
+    let mut report = Report::default();
     for (r, _) in read.iter().zip(&files) {
         // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
         if let Some((_, key, summary, true)) = r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty()) {
@@ -223,6 +237,8 @@ pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads:
         }
     }
     for (i, answer) in done.into_iter().enumerate() {
+        let Some(answer) = answer else { continue };
+        report.files += 1;
         let Some((key, found, hit)) = answer else {
             report.unreadable += 1;
             continue;
@@ -236,4 +252,18 @@ pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads:
         }
     }
     report
+}
+
+/// One file's findings, from the cache when it knows them; `None` when it couldn't be read as UTF-8.
+fn lint_one(r: Option<&Read>, config: &Config, above: &Inherited, known: &Cache) -> Option<Answer> {
+    let (bytes, bytes_key, _, _) = r?;
+    let key = Cache::key_from(config, bytes_key);
+    // What a file inherits (its test-ness, the allows above it) is part of the answer, so
+    // of the key.
+    let key = if above.is_empty() { key } else { format!("{key}{above:?}") };
+    if let Some(found) = known.get(&key) {
+        return Some((key, found.to_vec(), true));
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    Some((key, lint_source_with(text, config, above), false))
 }
