@@ -179,7 +179,8 @@ fn macro_unwraps(call: &ast::MacroCall) -> Vec<TextSize> {
 fn unwraps_in(inner: &str, start: u32) -> Vec<TextSize> {
     let wrapped = format!("{WRAP}{inner}); }}");
     let parsed = SourceFile::parse(&wrapped, Edition::Edition2024).tree();
-    let shift = |at: TextSize| u32::from(at).checked_sub(WRAP.len() as u32).map(|o| TextSize::from(start + o));
+    let shift =
+        |at: TextSize| u32::from(at).checked_sub(u32::from(TextSize::of(WRAP))).and_then(|o| start.checked_add(o)).map(TextSize::from);
     let mut found = Vec::new();
     for node in parsed.syntax().descendants() {
         if let Some(m) = ast::MethodCallExpr::cast(node.clone()) {
@@ -188,7 +189,7 @@ fn unwraps_in(inner: &str, start: u32) -> Vec<TextSize> {
                 found.extend(shift(head_start(&node)));
             }
         } else if let Some(nested) = ast::MacroCall::cast(node) {
-            found.extend(macro_unwraps(&nested).into_iter().filter_map(|at| shift(at)));
+            found.extend(macro_unwraps(&nested).into_iter().filter_map(&shift));
         }
     }
     found
