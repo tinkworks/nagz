@@ -63,7 +63,7 @@ format, phases on stderr).
 ## Doc links (#12, experiment 1)
 
 `--doc-links [--private-items]` checks `rustdoc::broken_intra_doc_links` and `rustdoc::private_intra_doc_links`, the
-rustdoc lints that failed 37 of simee's PR jobs in a month (#12), on the same `ra_ap_hir` database: rustdoc 1.99.1's
+rustdoc lints that failed 34 of simee's PR jobs in a month (#12), on the same `ra_ap_hir` database: rustdoc 1.99.1's
 `collect_intra_doc_links.rs` rules for which links are intra-doc links (`preprocess_link`, disambiguators, generics,
 the shortcut-link leniency), resolution with `hir::resolve_doc_path_on` in every namespace (two kinds of item is
 rustdoc's ambiguity error, except a trait and its derive), and rustdoc's choice of items: without `--private-items`
@@ -86,7 +86,8 @@ lint):
 | `--document-private-items` | `broken_intra_doc_links` | 1,658 | 0 | 0 |
 | | `private_intra_doc_links` | 1,582 | 0 | 0 |
 
-The pin itself: none from rustdoc and none from the spike, in both passes. The first run disagreed on 101 in the `cargo doc` pass, all fixed since:
+The pin itself: none from rustdoc and none from the spike, in both passes. `doclinks_compare.py` prints the same zeros for
+empty or failed input, so that line alone doesn't show that both sides ran; the seeded table does. The first run disagreed on 101 in the `cargo doc` pass, all fixed since:
 cargo documents binaries with private items; Windows-only crates (`#![cfg(windows)]`) aren't documented on a Mac;
 `testing` modules behind a feature that only dev-dependencies enable; a link to std counted as private; `[`line`]` is
 both simee's function and std's `line!` (ambiguous, so broken); `pointer::…` taken for the primitive; a `pub use`'s
@@ -104,9 +105,18 @@ on it), so not a benchmark:
 The spike's time is the whole run: loading the workspace, every file, both lints. A warm process re-checks only what
 an edit touched, as for the other two lints.
 
-Not modeled yet, and silent on this corpus: `#[doc(hidden)]`, a disambiguator that names the wrong kind of item, links
-in docs a macro writes, `#[doc = include_str!(..)]` mapping, and a re-export inlining its target's docs. Each would
-need a seeded case first.
+The seeds have two shapes, a backticked path that names nothing and a private function in the same file, so the table
+doesn't show that other broken links are found: `[text](path)`, disambiguators, generics, ambiguity, primitives, private types, modules, methods and
+fields, or items in another module.
+
+Not modeled yet, and silent on this corpus. Each would need a seeded case first:
+
+- Missed: a link to an item that is `#[doc(hidden)]`, a disambiguator that names the wrong kind of item, links in docs a macro writes,
+  `#[doc = include_str!(..)]` mapping, a re-export inlining its target's docs, and code behind `cfg(doc)`.
+- Counted as resolved, though rustdoc warns: an unresolved path that starts with a primitive's name (`[str::nonexistent]`,
+  `prim@x`), and a link to an item behind a feature that only a dev-dependency turns on.
+- Reported, though rustdoc doesn't: a lint turned off with `#[allow(rustdoc::..)]`, and docs rustdoc skips (`#[doc(hidden)]` items, impls of private
+  traits without `--private-items`, items inside function bodies, a `main.rs` binary with its library's name).
 
 ## Recommendation
 
