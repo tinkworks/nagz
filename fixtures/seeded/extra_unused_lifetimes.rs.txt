@@ -1,0 +1,142 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::needless_lifetimes, clippy::elidable_lifetime_names, clippy::dbg_macro, clippy::missing_safety_doc, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::extra_unused_lifetimes)]
+
+use std::fmt::Debug;
+
+pub struct Holder<'a>(&'a u8);
+pub struct Plain(u8);
+pub struct Other(u8);
+pub trait Lt<'a> {
+    fn get(&self) -> &'a u8;
+}
+pub trait Tr {
+    fn id(&self) -> u8;
+}
+
+// Functions.
+pub fn unused<'a>() {} //~ clippy::extra_unused_lifetimes
+pub fn unused_with_arg<'a>(x: u8) {} //~ clippy::extra_unused_lifetimes
+pub fn two_unused<'a, 'b>() {} //~ clippy::extra_unused_lifetimes
+pub fn used_ref<'a>(x: &'a u8) {}
+pub fn used_path<'a>(x: Holder<'a>) {}
+pub fn used_output<'a>() -> &'a u8 { &0 }
+pub fn used_in_generic_arg<'a>(x: Option<&'a u8>) {}
+pub fn used_in_body_only<'a>() { let x: &'a u8 = &0; } //~ clippy::extra_unused_lifetimes
+pub fn used_in_bound<'a, T: 'a>(x: T) {}
+pub fn used_in_trait_bound<'a, T: Lt<'a>>(x: T) {}
+pub fn used_in_where<'a, T>(x: T) where T: Lt<'a> {}
+pub fn used_in_where_outlives<'a, T>(x: T) where T: 'a {}
+pub fn only_bounds_itself<'a, 'b: 'a>(x: &'b u8) {}
+pub fn used_as_bound<'a, 'b: 'a>(x: &'a u8, y: &'b u8) {}
+pub fn only_where_region<'a, 'b>(x: &'b u8) where 'a: 'b {}
+pub fn where_bounded_type<'a, T>(x: T) where Option<&'a u8>: Debug {}
+pub fn where_bounded_only<'a>(x: u8) where u8: 'a {}
+pub fn used_in_dyn<'a>(x: &dyn Tr) -> Box<dyn Tr + 'a> { todo!() }
+pub fn used_in_impl_arg<'a>(x: impl Lt<'a>) {}
+pub fn used_in_impl_return<'a>() -> impl Iterator<Item = &'a u8> { std::iter::empty() }
+pub fn used_in_fn_ptr<'a>(f: fn(&'a u8)) {}
+pub fn used_in_fn_trait<'a>(f: &dyn Fn(&'a u8)) {}
+pub fn used_in_array<'a>(x: [&'a u8; 2]) {}
+pub fn used_in_const<'a, const N: usize>(x: [&'a u8; N]) {}
+pub fn static_name(x: &'static u8) {}
+pub async fn async_unused<'a>() {} //~ clippy::extra_unused_lifetimes
+pub async fn async_used<'a>(x: &'a u8) {}
+pub unsafe fn unsafe_unused<'a>() {} //~ clippy::extra_unused_lifetimes
+pub const fn const_unused<'a>() {} //~ clippy::extra_unused_lifetimes
+pub extern "C" fn extern_unused<'a>() {} //~ clippy::extra_unused_lifetimes
+pub fn generics_unused<'a, T>(x: T) {} //~ clippy::extra_unused_lifetimes
+pub fn bound_with_hr<'a, F: for<'b> Fn(&'b u8)>(f: F) {}
+pub fn hr_unused<F: for<'b> Fn(u8)>(f: F) {} //~ clippy::extra_unused_lifetimes
+pub fn multiline<
+    'a, //~ clippy::extra_unused_lifetimes
+    T,
+>(x: T) {}
+
+// Methods and impls.
+impl Plain {
+    pub fn method<'a>(&self) {} //~ clippy::extra_unused_lifetimes
+    pub fn method_used<'a>(&'a self) {}
+    pub fn assoc<'a>() {} //~ clippy::extra_unused_lifetimes
+}
+impl Tr for Plain {
+    // A method of a trait's impl: the trait decides its signature.
+    fn id<'a>(&self) -> u8 { 0 }
+}
+pub trait Methods {
+    fn required<'a>(&self); //~ clippy::extra_unused_lifetimes
+    fn provided<'a>(&self) {} //~ clippy::extra_unused_lifetimes
+    fn used<'a>(&self, x: &'a u8);
+}
+impl<'a> Plain {} //~ clippy::extra_unused_lifetimes
+impl<'a, 'b> Plain {} //~ clippy::extra_unused_lifetimes
+impl<'a> Holder<'a> {}
+impl<'a> Plain {
+    pub fn uses(&self, x: &'a u8) {}
+}
+impl<'a> Plain {
+    pub fn uses_in_body(&self) { let x: Option<&'a u8> = None; }
+}
+impl<'a> Tr for Other { //~ clippy::extra_unused_lifetimes
+    fn id(&self) -> u8 { 0 }
+}
+impl<'a> Plain where Plain: 'a {} //~ clippy::extra_unused_lifetimes
+impl<'a, T> Tr for Option<T> where T: Lt<'a> {
+    fn id(&self) -> u8 { 0 }
+}
+impl<'a, 'b: 'a> Holder<'b> {} //~ clippy::extra_unused_lifetimes
+impl<'a, T: Lt<'a>> Tr for Vec<T> {
+    fn id(&self) -> u8 { 0 }
+}
+impl<'a> Plain {
+    pub const C: Option<&'a u8> = None;
+}
+impl<'a> Plain {
+    pub fn closure(&self) { let f = |x: &'a u8| x; }
+}
+impl<'a> Plain { //~ clippy::extra_unused_lifetimes
+    pub fn label(&self) { 'a: { break 'a; } }
+}
+
+// Trait objects with a binder.
+pub fn binder_used(x: &dyn for<'b> Lt<'b>) {}
+pub fn binder_unused(x: &dyn for<'b> Tr) {} //~ clippy::extra_unused_lifetimes
+pub fn binder_unused_box(x: Box<dyn for<'b> Tr>) {} //~ clippy::extra_unused_lifetimes
+pub fn binder_in_generics<T: for<'b> Tr>(x: T) {} //~ clippy::extra_unused_lifetimes
+pub fn binder_in_where<T>(x: T) where T: for<'b> Tr {} //~ clippy::extra_unused_lifetimes
+pub fn binder_used_in_args<T>(x: T) where T: for<'b> Lt<'b> {}
+pub fn binder_ref<T>(x: T) where for<'b> &'b T: Debug {}
+pub fn binder_ref_unused<T>(x: T) where for<'b> T: Tr {}
+
+// Nested.
+pub fn outer() {
+    fn inner<'a>() {} //~ clippy::extra_unused_lifetimes
+    struct Local;
+    impl<'a> Local {} //~ clippy::extra_unused_lifetimes
+}
+pub struct Generic<'a>(&'a u8);
+impl<'a> Generic<'a> {
+    pub fn other<'b>(&self) {} //~ clippy::extra_unused_lifetimes
+}
+
+// Macros.
+macro_rules! writes {
+    () => {
+        pub fn uses_too(&self, x: &'a u8) {}
+    };
+}
+impl<'a> Plain {
+    writes!();
+}
+pub fn macro_args<'a>() { let x: Option<&'a u8> = None; } //~ clippy::extra_unused_lifetimes
+
+#[allow(clippy::extra_unused_lifetimes)]
+pub fn allowed<'a>() {}
+#[allow(clippy::extra_unused_lifetimes)]
+impl<'a> Plain {}
+#[expect(clippy::extra_unused_lifetimes)]
+pub fn expected<'a>() {}
+#[cfg(test)]
+mod tests {
+    fn f<'a>() {} //~ clippy::extra_unused_lifetimes
+}
