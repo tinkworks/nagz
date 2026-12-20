@@ -64,8 +64,12 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              isn't std's"
         }
         Lint::ItemsAfterStatements => {
-            "a macro that isn't std's and writes items, which clippy sees and stops at: a call of one of those after the first statement ends the \
-             lint here, and one before it is no statement; an item or a statement that `#[cfg]` removes; code that a macro writes"
+            "a macro that isn't std's, `log`'s or `tracing`'s and writes items, which clippy sees and stops at: a call of one of those \
+             after the first statement ends the lint here, and one before it is no statement (clippy counts a call of a `macro_rules!` of \
+             the file that writes statements); the body of a function with an attribute macro that wraps it in a block of its own (`#[tracing::instrument]`) has \
+             nothing that clippy lints, and this leaves alone the body of any function with an attribute that is neither rustc's nor one \
+             of `tokio::main`, `tokio::test` and `async_trait`, which are known to leave it, so a macro that leaves it is a miss; an item or a statement that \
+             `#[cfg]` removes; code that a macro writes"
         }
         Lint::ManualAssert => {
             "a `panic!` that a `#[macro_use]` from another file or `macro_rules!` of another file of the package renames; an `if` in the \

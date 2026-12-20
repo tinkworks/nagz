@@ -5,6 +5,8 @@ use crate::Lint;
 use crate::source::head_start;
 use ra_ap_syntax::SyntaxNode;
 use ra_ap_syntax::ast::{self, AstNode};
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 /// Run the lint on `node`, the statements of a block.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
@@ -77,12 +79,46 @@ fn of_call(call: &ast::MacroCall) -> What {
         let std = p.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"));
         std && p.segment().and_then(|s| s.name_ref()).is_some_and(|n| EXPRESSIONS.contains(&n.text()))
     });
-    // The logging macros of `log` and `tracing` write statements, whatever else a macro by a name may write.
-    let logging = call.path().is_some_and(|p| {
-        p.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "log" | "tracing" | "::log" | "::tracing"))
-            && p.segment().and_then(|s| s.name_ref()).is_some_and(|n| LOGGING.contains(&n.text()))
-    });
+    // The logging macros of `log` and `tracing` write statements: by their path, or by a name that the file imports from them.
+    // A name that nothing says is of them may be a macro of the package that writes nothing (clap's `debug!`).
+    let logging = call.path().is_some_and(|p| match p.qualifier() {
+        Some(q) => matches!(q.to_string().as_str(), "log" | "tracing" | "::log" | "::tracing"),
+        None => p.segment().and_then(|s| s.name_ref()).is_some_and(|n| imports_logging(call.syntax(), &n.text())),
+    }) && call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| LOGGING.contains(&n.text()));
     if known || logging { What::Statement } else { What::Unknown }
+}
+
+thread_local! {
+    /// The last file asked about, and the names that it imports from `log` and `tracing`: one scan of a file.
+    static IMPORTED: RefCell<Option<(SyntaxNode, HashSet<String>)>> = const { RefCell::new(None) };
+}
+
+/// Does the file of `node` import `name` from `log` or `tracing`?
+fn imports_logging(node: &SyntaxNode, name: &str) -> bool {
+    let Some(root) = crate::work::counted(node.ancestors()).last() else { return false };
+    IMPORTED.with_borrow_mut(|last| {
+        if !last.as_ref().is_some_and(|(cached, _)| *cached == root) {
+            let mut names = HashSet::new();
+            for tree in root.descendants().filter_map(ast::Use::cast).filter_map(|u| u.use_tree()) {
+                collect(&tree, false, &mut names);
+            }
+            *last = Some((root.clone(), names));
+        }
+        last.as_ref().is_some_and(|(_, names)| names.contains(name))
+    })
+}
+
+/// The names that `tree` brings in, when it is of `log` or `tracing`, which `from` says of the path so far.
+fn collect(tree: &ast::UseTree, from: bool, names: &mut HashSet<String>) {
+    let first = tree.path().and_then(|p| std::iter::successors(Some(p), ast::Path::qualifier).last());
+    let first_name = first.and_then(|p| p.segment()).and_then(|s| s.name_ref()).map(|n| n.text().to_string());
+    let from = from || first_name.as_deref().is_some_and(|n| matches!(n, "log" | "tracing"));
+    if let Some(list) = tree.use_tree_list() {
+        list.use_trees().for_each(|t| collect(&t, from, names));
+    } else if from {
+        let leaf = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
+        names.extend(leaf.map(|n| n.text().to_string()));
+    }
 }
 
 /// The macros of `log` and `tracing` that write a statement.
@@ -255,8 +291,11 @@ mod tests {
 
     #[test]
     fn a_logging_macro_is_a_statement() {
-        assert_eq!(found("debug!(\"a\");\nfn h() {}"), [(3, 1)]);
+        assert_eq!(found("debug!(\"a\");\nfn h() {}"), []);
         assert_eq!(found("tracing::info!(\"a\");\nfn h() {}"), [(3, 1)]);
+        assert_eq!(places(Lint::ItemsAfterStatements, "use tracing::{debug, info};\nfn f() {\ninfo!(\"a\");\nfn h() {}\n}\n"), [(4, 1)]);
+        assert_eq!(places(Lint::ItemsAfterStatements, "use log::debug;\nfn f() {\ndebug!(\"a\");\nfn h() {}\n}\n"), [(4, 1)]);
+        assert_eq!(places(Lint::ItemsAfterStatements, "use crate::debug;\nfn f() {\ndebug!(\"a\");\nfn h() {}\n}\n"), []);
         assert_eq!(found("my::debug!(\"a\");\nfn h() {}"), []);
         assert_eq!(found("mine!(\"a\");\nfn h() {}"), []);
     }
