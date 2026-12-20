@@ -1,0 +1,4 @@
+pub mod inner_file {}
+pub mod other {
+    pub mod other {}
+}

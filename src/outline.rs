@@ -2,6 +2,7 @@
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
 use crate::cfg;
+use crate::gated::{self, Gate, Pending, Via};
 use crate::modtree::squeeze;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
@@ -100,6 +101,9 @@ pub(crate) enum Item {
         attrs: Attrs,
         items: Vec<Item>,
     },
+    /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
+    /// the crate exports.
+    Gated(Pending),
 }
 
 /// A module.
@@ -110,6 +114,8 @@ pub(crate) struct Mod {
     pub attrs: Attrs,
     /// Where the item starts, its attributes and docs included.
     pub start: At,
+    /// Where clippy points: after them.
+    pub head: At,
     /// Its `#[path]`s in order, each with the predicate of the `cfg_attr` it is in.
     pub paths: Vec<(Option<String>, String)>,
     /// The items of an inline module; `None` for one in another file.
@@ -161,7 +167,8 @@ pub(crate) fn outline(text: &str) -> Outline {
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
-    let reader = Reader { text, lines: LineIndex::new(text), bodies: may_need_safety_docs(text) };
+    let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
+    let reader = Reader { text, lines: LineIndex::new(text), bodies: may_need_safety_docs(text), calls_main };
     let mut items = Vec::new();
     for item in file.items() {
         reader.item(&item, &mut items);
@@ -304,7 +311,7 @@ fn segments(path: &ast::Path) -> Option<Vec<String>> {
 }
 
 /// The path of the type an `impl` is for: `dyn Trait + Send` is its trait. Empty for one with no name.
-fn type_path(ty: Option<ast::Type>) -> Vec<String> {
+pub(crate) fn type_path(ty: Option<ast::Type>) -> Vec<String> {
     let path = match ty {
         Some(ast::Type::PathType(p)) => p.path(),
         Some(ast::Type::ParenType(p)) => return type_path(p.ty()),
@@ -349,6 +356,8 @@ struct Reader<'a> {
     lines: LineIndex,
     /// Whether to look at methods and for items in blocks: something in the file may need safety docs.
     bodies: bool,
+    /// Whether the file may call `main`, or a name that a `use` gives it: it has the text of a call or of a rename.
+    calls_main: bool,
 }
 
 impl Reader<'_> {
@@ -418,6 +427,53 @@ impl Reader<'_> {
     fn item(&self, item: &ast::Item, out: &mut Vec<Item>) {
         let node = item.syntax();
         let Some(attrs) = attrs_of(metas(node)) else { return };
+        let before = out.len();
+        self.item_of(item, &attrs, out);
+        self.gated(node, &attrs, before, out);
+    }
+
+    /// The candidates of `node` that wait for what the crate exports, after the items that it made.
+    fn gated(&self, node: &SyntaxNode, attrs: &Attrs, before: usize, out: &mut Vec<Item>) {
+        let exportable = gated::may_export(node);
+        let mut candidates = gated::candidates(node);
+        if self.calls_main {
+            crate::main_recursion::candidates(node, &mut candidates);
+        }
+        for c in candidates {
+            // What can't be exported has been reported by the file.
+            let gate = match &c.via {
+                Via::Item if exportable && out.len() > before => Gate::Item { back: out.len() - before },
+                Via::Method(of) if gated::exportable_method(&c.node) => Gate::Type(of.clone()),
+                Via::Entry(path) => Gate::Entry(path.clone()),
+                // What nothing exports waits for its traits, if it has any.
+                _ if !c.traits.is_empty() => Gate::Never,
+                _ => continue,
+            };
+            // The attributes of what is between the item and the node that the lint is at.
+            let mut own = Some(attrs.clone());
+            let mut between: Vec<SyntaxNode> = c.node.ancestors().take_while(|a| a != node).collect();
+            between.reverse();
+            for around in between {
+                own = own.and_then(|own| attrs_of(metas(&around)).map(|more| own.then(&more)));
+            }
+            let Some(attrs) = own else { continue };
+            out.push(Item::Gated(Pending {
+                lint: c.lint,
+                at: self.at(c.start),
+                message: c.message,
+                attrs,
+                when: c.when,
+                gate,
+                traits: c.traits,
+                unbuilt: c.unbuilt,
+                spare: c.spare,
+            }));
+        }
+    }
+
+    fn item_of(&self, item: &ast::Item, attrs: &Attrs, out: &mut Vec<Item>) {
+        let node = item.syntax();
+        let attrs = attrs.clone();
         match item {
             ast::Item::Module(m) => {
                 let items = m.item_list().map(|list| {
@@ -430,7 +486,8 @@ impl Reader<'_> {
                 let comment = |k| matches!(k, SyntaxKind::COMMENT | SyntaxKind::WHITESPACE);
                 let first = node.children_with_tokens().find(|c| !comment(c.kind()));
                 let start = self.at(first.map_or(node.text_range().start(), |c| c.text_range().start()));
-                out.push(Item::Mod(Mod { name: name(m), vis: vis(m), attrs, start, paths, items }));
+                let head = self.at(crate::source::head_start(node));
+                out.push(Item::Mod(Mod { name: name(m), vis: vis(m), attrs, start, head, paths, items }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {

@@ -1,0 +1,73 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::duplicate_underscore_argument)]
+
+pub fn twins(
+    a: u8, //~ clippy::duplicate_underscore_argument
+    _a: u8,
+) {
+}
+
+pub fn several(
+    mut b: u8, //~ clippy::duplicate_underscore_argument
+    ref c: u8, //~ clippy::duplicate_underscore_argument
+    _b: u8,
+    _c: u8,
+    __b: u8,
+) {
+}
+
+pub fn closures() {
+    let f = |a: u8, _a: u8| 1; //~ clippy::duplicate_underscore_argument
+    let g = |ref x: u8, _x: u8| 1; //~ clippy::duplicate_underscore_argument
+}
+
+pub struct S;
+
+impl S {
+    pub fn method(
+        &self,
+        d: u8, //~ clippy::duplicate_underscore_argument
+        _d: u8,
+    ) {
+    }
+}
+
+pub trait T {
+    fn declared(
+        e: u8, //~ clippy::duplicate_underscore_argument
+        _e: u8,
+    );
+    fn provided(
+        f: u8, //~ clippy::duplicate_underscore_argument
+        _f: u8,
+    ) {
+    }
+}
+
+unsafe extern "C" {
+    pub fn external(
+        g: u8, //~ clippy::duplicate_underscore_argument
+        _g: u8,
+    );
+}
+
+pub fn after(_h: u8, h: u8) {}
+pub fn unrelated(i: u8, _j: u8, k: u8, _l: u8) {}
+pub fn only_underscores(_m: u8, __m: u8) {}
+pub fn patterns(n: u8, _n @ 0..=255: u8, (o, p): (u8, u8), _o: u8) {}
+pub fn with_subpattern(q @ 0..=255: u8, _q: u8) {}
+pub fn pointer(f: fn(r: u8, _r: u8)) {}
+pub fn raw(
+    r#s: u8, //~ clippy::duplicate_underscore_argument
+    _s: u8,
+) {
+}
+pub fn keyword(r#type: u8, _type: u8) {}
+
+#[allow(clippy::duplicate_underscore_argument)]
+pub fn allowed(t: u8, _t: u8) {}
+
+pub fn nested() {
+    fn inner(u: u8, _u: u8) {} //~ clippy::duplicate_underscore_argument
+}

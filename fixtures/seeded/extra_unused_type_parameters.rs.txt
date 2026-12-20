@@ -1,0 +1,331 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::extra_unused_type_parameters)]
+
+use std::fmt::Debug;
+use std::marker::PhantomData;
+
+fn single<T>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn two<T, U>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn first<T, U>(u: U) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn last<T, U>(t: T) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn middle<A, B, C>(a: A, c: C) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn with_bound<T: Clone>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn with_bounds<T: Clone + Debug, U: Debug>(u: U) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn with_where<T>() where T: Clone { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn mixed<A: Clone, B>(a: A) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn lifetimes<'a, T>(x: &'a u8) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn lifetime_bounds<'a, 'b: 'a, T>(x: &'a u8) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn consts<const N: usize, T>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn only_lifetime<'a>(x: &'a u8) {
+    let _ = 1;
+}
+
+fn used_in_a_parameter<T>(t: T) {
+    let _ = 1;
+}
+
+fn used_in_a_reference<T>(t: &T) {
+    let _ = 1;
+}
+
+fn used_in_the_result<T: Default>() -> T {
+    T::default()
+}
+
+fn used_in_a_slice<T>(t: &[T]) {
+    let _ = 1;
+}
+
+fn used_in_an_argument<T>(t: Vec<T>) {
+    let _ = 1;
+}
+
+fn used_in_the_body<T: Default>() {
+    let _ = T::default();
+}
+
+fn used_in_a_turbofish<T>() {
+    let _ = std::mem::size_of::<T>();
+}
+
+fn used_in_a_let<T>() {
+    let _x: Option<T> = None;
+}
+
+fn used_in_a_cast<T>(p: *const u8) {
+    let _ = p as *const T;
+}
+
+fn used_in_a_closure<T: Default>() {
+    let f = || T::default();
+}
+
+fn used_in_another_bound<T, U: Into<T>>(u: U) {
+    let _ = 1;
+}
+
+fn used_in_its_own_bound<T: PartialEq<T>>() {
+    let _ = 1;
+}
+
+fn used_in_a_where_type<T>() where Vec<T>: Clone {
+    let _ = 1;
+}
+
+fn used_in_a_projection<I: Iterator>(i: I) -> Option<I::Item> {
+    None
+}
+
+fn used_in_a_qualified_path<T: Iterator>() {
+    let _ = <T as Iterator>::next;
+}
+
+fn used_in_phantom<T>() {
+    let _ = PhantomData::<T>;
+}
+
+fn used_in_a_macro<T>() {
+    println!("{}", std::mem::size_of::<T>());
+}
+
+fn empty_body<T>() {}
+
+fn a_trait_bound_of_the_crate<T: Local>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+pub trait Local {}
+
+pub fn exported<T>() {
+    let _ = 1;
+}
+
+pub(crate) fn crate_only<T>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+mod private {
+    pub fn hidden<T>() { //~ clippy::extra_unused_type_parameters
+        let _ = 1;
+    }
+
+    pub fn shown<T>() {
+        let _ = 1;
+    }
+}
+
+pub use private::shown;
+
+pub struct S;
+
+impl S {
+    fn method<T>(&self) { //~ clippy::extra_unused_type_parameters
+        let _ = 1;
+    }
+
+    pub fn exported_method<T>(&self) {
+        let _ = 1;
+    }
+
+    fn used_method<T>(&self, t: T) {
+        let _ = 1;
+    }
+
+    fn empty_method<T>(&self) {}
+}
+
+pub struct Hidden;
+
+mod inner {
+    pub struct Private;
+
+    impl Private {
+        pub fn method<T>(&self) { //~ clippy::extra_unused_type_parameters
+            let _ = 1;
+        }
+    }
+}
+
+struct W<U>(PhantomData<U>);
+
+impl<U> W<U> {
+    fn impl_generic<T>(&self, u: U) { //~ clippy::extra_unused_type_parameters
+        let _ = 1;
+    }
+}
+
+pub trait Tr {
+    fn required<T>(&self);
+    fn provided<T>(&self) {
+        let _ = 1;
+    }
+}
+
+impl Tr for S {
+    fn required<T>(&self) {
+        let _ = 1;
+    }
+
+    fn provided<T>(&self) {
+        let _ = 1;
+    }
+}
+
+pub fn nested() {
+    fn inner<T>() { //~ clippy::extra_unused_type_parameters
+        let _ = 1;
+    }
+
+    let _ = 1;
+}
+
+fn nested_use<T: Default>() {
+    fn inner<T>() { //~ clippy::extra_unused_type_parameters
+        let _ = 1;
+    }
+
+    let _ = T::default();
+}
+
+#[allow(clippy::extra_unused_type_parameters)]
+fn allowed<T>() {
+    let _ = 1;
+}
+
+async fn asynchronous<T>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+const fn constant<T>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+unsafe fn unsafe_function<T>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+extern "C" fn external<T>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+
+trait Private {}
+
+pub(crate) trait CrateOnly {}
+
+fn private_trait_bound<T: Private>() {
+    let _ = 1;
+}
+
+fn crate_trait_bound<T: CrateOnly>() {
+    let _ = 1;
+}
+
+fn private_trait_in_where<T>() where T: Private {
+    let _ = 1;
+}
+
+fn where_two<T, U>() where T: Clone, U: Clone { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn where_one<T: Debug, U>() where U: Clone { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn unsized_bound<T: ?Sized>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn associated_bound<T: Iterator<Item = u8>>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn closure_bound<F: Fn(u8) -> u8>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn two_extra_with_next<A, B, C>(c: C) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn all_but_the_first<A, B, C>(a: A) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn separated<A, B, C, D>(a: A, c: C) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn bound_on_the_one_before<A: Clone + Debug, B>(a: A) { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn serde_bound<T: serde::Serialize>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn const_before<const N: usize, T: Clone>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn a_reference_in_where<T>(x: u8) where for<'a> &'a T: Clone { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+fn used_in_a_nested_bound<T, U: Iterator<Item = T>>(u: U) {
+    let _ = 1;
+}
+
+fn used_in_a_return_bound<T, F: Fn() -> T>(f: F) {
+    let _ = 1;
+}
+
+macro_rules! nothing {
+    () => {};
+}
+
+fn macro_only<T>() {
+    nothing!();
+}
+
+fn std_macro_only<T>() { //~ clippy::extra_unused_type_parameters
+    println!("hello");
+}

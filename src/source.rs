@@ -405,6 +405,8 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
+        // Never in tests, whatever the options say.
+        Lint::DisallowedNames => true,
         _ => false,
     };
     let only_tests = |view: &View| view.above.test || inner.test || *test;

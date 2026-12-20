@@ -12,7 +12,7 @@ use crate::safety_doc::Site;
 use crate::source::predicate;
 use crate::targets::{Target, targets};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, safety_doc};
+use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -55,6 +55,8 @@ pub(crate) fn lint_packages(
     };
     load(looked_at.collect(), &mut outlines);
     let mut chosen = may_load_twice(sources, &outlines, &package_of);
+    // What a crate exports decides some findings of any file, so every package is looked at.
+    chosen.extend(0..packages.len());
     for s in sources {
         if let Some(package) = package_of(s.path)
             && outlines.get(s.path).is_some_and(|o| any_undocumented(&o.items, packages[package].1.check_private_items))
@@ -88,6 +90,7 @@ pub(crate) fn lint_packages(
         let mut krate = Crate::walk(&target.root, &start(target, config), &outlines, files);
         krate.edition_2015 = target.edition_2015;
         krate.builds = target.builds;
+        krate.entry = target.entry;
         let (sites, found) = lint_crate(&krate, config, files);
         (sites, found, krate.cut)
     });
@@ -159,12 +162,9 @@ fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
 
 /// The findings of a file that is a whole crate.
 pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
-    if !may_need_safety_docs(text) {
-        return Vec::new();
-    }
-    let root = PathBuf::new();
+    let root = PathBuf::from("lib.rs");
     let outlines = HashMap::from([(root.clone(), outline(text))]);
-    let files = Memory::default();
+    let files = Memory::new([(root.clone(), text.as_bytes().to_vec())]);
     let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
     let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
@@ -178,6 +178,8 @@ fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> (Vec<Sit
     let (mut sites, mut duplicates) = (Vec::new(), Vec::new());
     safety_doc::check(krate, config, &|path| files.text(path), &mut sites);
     duplicate_mod::check(krate, config, files.root(), &mut duplicates);
+    gated::check(krate, config, &|path| files.text(path), &mut duplicates);
+    item_names::module_inception(krate, config, &mut duplicates);
     (sites, duplicates)
 }
 

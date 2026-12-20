@@ -241,19 +241,22 @@ def fixtures(args):
         d = pathlib.Path(d)
         (d / "src").mkdir()
         names = [f.name.removesuffix(".rs.txt").replace("-", "_") for f in files]
+        # A fixture that starts with `// bin` is a program of its own, which has an entry point: src/bin/NAME.rs.
+        programs = {n for f, n in zip(files, names) if f.read_text().startswith("// bin")}
+        (d / "src/bin").mkdir()
         for f, n in zip(files, names):
-            shutil.copy(f, d / "src" / f"{n}.rs")
+            shutil.copy(f, d / "src" / ("bin" if n in programs else "") / f"{n}.rs")
             loaded = f.with_name(f.name.removesuffix(".rs.txt"))
             for x in sorted(p for p in loaded.rglob("*") if p.is_file()):
                 to = d / "src" / n / x.relative_to(loaded)
                 to.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(x, to.with_name(to.name.removesuffix(".txt") if to.name.endswith(".rs.txt") else to.name))
-        (d / "src/lib.rs").write_text("".join(f"mod {n};\npub use {n}::*;\n" if n in PRIVATE else f"pub mod {n};\n" for n in names))
+        (d / "src/lib.rs").write_text("".join(f"mod {n};\npub use {n}::*;\n" if n in PRIVATE else f"pub mod {n};\n" for n in names if n not in programs))
         levels = "".join(f'{l.split("::")[1]} = "warn"\n' for l in lints if l.startswith("clippy::"))
         rustc = "".join(f'{l} = "warn"\n' for l in lints if not l.startswith("clippy::"))
-        (d / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.rust]\n{rustc}[workspace.lints.clippy]\n{levels}')
+        (d / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.rust]\n{rustc}[workspace.lints.clippy]\n{levels}[dependencies]\n{(REPO / "fixtures/dependencies.toml").read_text()}')
         clip = clippy(d, [])
-        want = {(f"src/{n}.rs", line, lint) for f, n in zip(files, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
+        want = {(f"src/bin/{n}.rs" if n in programs else f"src/{n}.rs", line, lint) for f, n in zip(files, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
         if want - clip:
             for x in sorted(want - clip): print("marked, clippy silent:", x)
             sys.exit("a fixture disagrees with real clippy: fix the fixture (marks are what clippy does)")

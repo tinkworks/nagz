@@ -89,6 +89,8 @@ pub struct Config {
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
     pub deny_warnings: bool,
+    /// The options of the lints that read names.
+    pub(crate) items: crate::item_options::ItemOptions,
 }
 
 impl Default for Config {
@@ -111,6 +113,7 @@ impl Default for Config {
             features: Features::new(),
             force_warn: Vec::new(),
             deny_warnings: false,
+            items: crate::item_options::ItemOptions::default(),
         }
     }
 }
@@ -137,6 +140,11 @@ impl Config {
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
+    }
+
+    /// The crate root's level attributes, in order.
+    pub(crate) fn crate_levels(&self) -> &[String] {
+        &self.crate_levels
     }
 
     /// Set the level of `lint`.
@@ -236,6 +244,7 @@ impl Config {
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
         }
+        self.items.apply(&doc)?;
         Ok(())
     }
 
@@ -274,6 +283,7 @@ impl Config {
             if name == WARNINGS {
                 self.warnings = level;
             }
+            self.items.note_manifest_level(&name, level);
             for &lint in Lint::ALL {
                 if let Some(by_group) = names(lint, &name)
                     && self.level(lint) != Level::Forbid

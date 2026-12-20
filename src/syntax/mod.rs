@@ -5,6 +5,8 @@
 //! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
 
 pub(crate) mod arguments;
+mod bindings;
+mod borrows;
 mod empty_lines;
 mod expressions;
 mod formatting;
@@ -12,7 +14,13 @@ mod items;
 mod literals;
 mod macro_calls;
 mod patterns;
+mod scope;
+pub(crate) use scope::{Name, resolve, segments};
+pub(crate) use std_items::{Std, which};
 pub(crate) mod single_imports;
+mod std_items;
+mod test_module;
+mod trait_impls;
 mod underscores;
 
 use crate::tokens::Scope;
@@ -62,6 +70,13 @@ pub(crate) fn lint(
 /// Run the lints on `node` itself. `outside` is the macro call whose arguments `node` is in.
 fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
+    bindings::check(node, config, outside, sink);
+    borrows::check(node, outside, sink);
+    test_module::check(node, config, outside, sink);
+    trait_impls::check(node, outside, sink);
+    if outside.is_none() {
+        crate::gated::direct(node, config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
+    }
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
         K::LITERAL => literals::check(node, config, outside, sink),

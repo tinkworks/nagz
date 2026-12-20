@@ -37,8 +37,9 @@ fn findings_are_the_marks() {
 #[test]
 fn every_lint_is_in_the_fixture() {
     let named: BTreeSet<_> = marks().into_iter().map(|(_, l)| l).collect();
-    // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt.
-    let one_file = Lint::ALL.iter().filter(|l| **l != Lint::DuplicateMod);
+    // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. A program
+    // is one that has a `main` that starts it, and the fixture is a library: fixtures/seeded/main_recursion.rs.txt.
+    let one_file = Lint::ALL.iter().filter(|l| !matches!(l, Lint::DuplicateMod | Lint::MainRecursion));
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
 }
@@ -100,8 +101,9 @@ fn a_crate_root_allows_for_the_crate() {
     c.set(Lint::UnwrapUsed, Level::Warn);
     let root = "//! doc\n\n#![cfg_attr(test, allow(clippy::unwrap_used))]\n";
     let module = "#[cfg(test)]\nmod t { fn f(o: Option<u8>) { o.unwrap(); } }\nfn g(o: Option<u8>) { o.unwrap(); }\n";
-    assert_eq!(lint_source(module, &c).len(), 2);
+    let unwraps = |c: &Config| lint_source(module, c).into_iter().filter(|f| f.lint == Lint::UnwrapUsed).collect::<Vec<_>>();
+    assert_eq!(unwraps(&c).len(), 2);
     c.allow_from_crate_root(root);
-    let found = lint_source(module, &c);
+    let found = unwraps(&c);
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [3], "{found:?}");
 }

@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 48 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 65 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -32,7 +32,7 @@ in every way that its crates have it: stderr names it.
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 48 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 65 lints,
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -176,23 +176,33 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
+| `clippy::box_collection` | 44 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
+| `clippy::disallowed_names` | 23 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
+| `clippy::duplicate_underscore_argument` | 12 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
+| `clippy::enum_variant_names` | 41 | 0 | 0 | parity |
+| `clippy::extra_unused_type_parameters` | 38 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
+| `clippy::items_after_test_module` | 6 | 0 | 0 | parity |
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
+| `clippy::main_recursion` | 12 | 0 | 0 | parity |
+| `clippy::manual_non_exhaustive` | 18 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
 | `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
+| `clippy::module_inception` | 14 | 0 | 0 | parity |
 | `clippy::multi_assignments` | 5 | 0 | 0 | parity |
 | `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
+| `clippy::mut_from_ref` | 21 | 0 | 0 | parity |
 | `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
@@ -202,6 +212,7 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
 | `clippy::octal_escapes` | 10 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
+| `clippy::partialeq_ne_impl` | 7 | 0 | 0 | parity |
 | `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
 | `clippy::possible_missing_else` | 8 | 0 | 0 | parity |
 | `clippy::precedence` | 16 | 0 | 0 | parity |
@@ -209,26 +220,57 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
 | `clippy::redundant_static_lifetimes` | 14 | 0 | 0 | parity |
+| `clippy::serde_api_misuse` | 5 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
+| `clippy::suspicious_arithmetic_impl` | 15 | 0 | 0 | parity |
 | `clippy::suspicious_assignment_formatting` | 7 | 0 | 0 | parity |
 | `clippy::suspicious_else_formatting` | 7 | 0 | 0 | parity |
+| `clippy::suspicious_op_assign_impl` | 12 | 0 | 0 | parity |
 | `clippy::suspicious_unary_op_formatting` | 9 | 0 | 0 | parity |
 | `clippy::tabs_in_doc_comments` | 10 | 0 | 0 | parity |
+| `clippy::to_string_trait_impl` | 7 | 0 | 0 | parity |
 | `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
+| `clippy::toplevel_ref_arg` | 13 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 39 | 0 | 0 | parity |
+| `clippy::upper_case_acronyms` | 22 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **554** | **0** | **0** | |
+| **all** | **864** | **0** | **0** | |
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its
 `#[cfg]`s made true. clippy gave 4,153 of nagz's 4,163 findings, with the same line, column and message, and none that
 nagz missed; the other 10 are code under a `cfg` that is off.
+
+The 17 lints of the second batch of #43 (`box_collection`, `disallowed_names`, `duplicate_underscore_argument`,
+`enum_variant_names`, `extra_unused_type_parameters`, `items_after_test_module`, `main_recursion`, `manual_non_exhaustive`,
+`module_inception`, `mut_from_ref`, `partialeq_ne_impl`, `serde_api_misuse`, `suspicious_arithmetic_impl`,
+`suspicious_op_assign_impl`, `to_string_trait_impl`, `toplevel_ref_arg`, `upper_case_acronyms`) read what a crate exports,
+which trait an `impl` is of, or the crate's modules. Those that spare an exported item (`avoid-breaking-exported-api`) make
+their findings as a file is read and keep them in its outline (`src/gated.rs`); the crate's pass says which are
+exported. `src/syntax/scope.rs` says which of std's traits and types a path names, from the `use`s around it, and says
+`Unknown` where a glob or a path into the crate may hide it, which no lint takes for a finding. `macro_metavars_in_unsafe`
+isn't ported: it needs the expansion of the crate's own macros (which arm an invocation matches, which fragments are
+expressions); it stays for a tier that expands macros.
+
+These were compared with clippy on crates.io (2026-12-20, 4 vCPU Intel Xeon @ 2.20GHz, toolchain 1.100.1,
+a script that downloads each crate and runs both tools): the 297 of the 400 most downloaded crates that
+`cargo clippy --all-targets --all-features` (or, failing that, the default features) could build, each with every lint of
+the batch at `--force-warn`. 108 findings agree on line, column and message (52 `toplevel_ref_arg`, 17
+`upper_case_acronyms`, 13 `mut_from_ref`, 7 each `enum_variant_names`, `manual_non_exhaustive` and `module_inception`, 4
+`suspicious_arithmetic_impl`, 1 `partialeq_ne_impl`). nagz gave 95 that clippy didn't, and clippy 8 that nagz didn't. All 95 are code under a `cfg` that is off here (Windows and
+TeeOS files, a feature that isn't on). The 8 are each one of: a lint in the
+body of a `macro_rules!` that clippy reports where it is written (`libc`, `allocator-api2`), a `mod` that a macro declares or a
+function's body loads from a file (`tokio-util`, `unicode-ident`), or a file that a build script `include!`s, where its items
+aren't exported (`target-lexicon`). Each is in the lint's `gap`.
+
+`nagz <the 297 crates> --threads 4` (13,326 files, release build, no cache, `time`, 3 runs each, same machine): 16.7 to
+18.8 s before this batch (e7a331a) and 19.7 to 19.9 s after, 3.0 s and 3.5 s with every file in the cache.
 
 ### Last corpora run
 

@@ -1,0 +1,232 @@
+//! The lints whose finding depends on what the crate exports: `enum_variant_names`, `upper_case_acronyms`,
+//! `manual_non_exhaustive` and `module_inception`, and the lints of `signatures` that clippy spares in an exported item
+//! (`avoid-breaking-exported-api`).
+//!
+//! Whether an item is exported is for [`crate::names`] to say, from every file of the crate. So a file's candidates,
+//! the findings it would have if the item were not exported, are made as the file is read and kept in its outline
+//! ([`Pending`], by the hash of the file's bytes). An item that no crate can export (it is not `pub`, or is in a body)
+//! reports its candidates at once, like any lint of one file; a `pub` one waits for the crate's pass ([`check`]).
+
+use crate::krate::Crate;
+use crate::names::Names;
+use crate::outline::{At, Attrs, Item};
+use crate::{Config, Finding, Lint};
+use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// What besides the exports decides whether a finding is there: an option of `clippy.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum When {
+    Always,
+    /// Only with `upper-case-acronyms-aggressive`.
+    Aggressive,
+    /// Only when `enum-variant-name-threshold` is at most this many variants.
+    Variants(usize),
+    /// Unless `msrv` is before the Rust that has what the lint suggests.
+    NonExhaustive,
+    /// Unless the type it is in scores more than `type-complexity-threshold`: clippy reports that and goes no further.
+    ScoreAtMost(u64),
+}
+
+impl When {
+    pub(crate) fn holds(self, config: &Config) -> bool {
+        match self {
+            When::Always => true,
+            When::Aggressive => config.items.upper_case_acronyms_aggressive,
+            When::Variants(n) => u64::try_from(n).is_ok_and(|n| n >= config.items.enum_variant_name_threshold),
+            When::NonExhaustive => !config.items.no_non_exhaustive,
+            When::ScoreAtMost(score) => score <= config.type_complexity_threshold,
+        }
+    }
+}
+
+/// Which item's exports decide.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Gate {
+    /// The item that the candidates follow, `back` items earlier in the list that they are in.
+    Item { back: usize },
+    /// A method of an inherent `impl`: its type, by its path.
+    Type(Vec<String>),
+    /// Nothing exports it: it waits for the traits alone.
+    Never,
+    /// A call, by the path it names (from the module it is in): it waits for the crate's entry point.
+    Entry(Vec<String>),
+}
+
+/// How a candidate is exported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// By the item that it is made from.
+    Item,
+    /// A method of an inherent `impl` is exported when its type is: the path of the type.
+    Method(Vec<String>),
+    /// By nothing: a private field, a constant of an `impl`.
+    Never,
+    /// A call of the crate's entry point, by its path.
+    Entry(Vec<String>),
+}
+
+/// A finding that waits for the exports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Pending {
+    pub lint: Lint,
+    pub at: At,
+    pub message: String,
+    /// The attributes from the module to the node that sets the level.
+    pub attrs: Attrs,
+    pub when: When,
+    pub gate: Gate,
+    /// Traits of the crate (by path, from the module of the item) that, when one isn't exported, keep it from being a finding.
+    pub traits: Vec<Vec<String>>,
+    /// An enum and one of its variants, which no code of the crate builds, if the finding is to be one.
+    pub unbuilt: Option<(String, String)>,
+    /// Reported when the item isn't exported (or `avoid-breaking-exported-api` is off); else when it is.
+    pub spare: bool,
+}
+
+/// A finding that an item may have, before the exports are asked.
+pub(crate) struct Candidate {
+    pub lint: Lint,
+    /// The node whose attributes, and those around it, set the level.
+    pub node: SyntaxNode,
+    pub start: TextSize,
+    pub message: String,
+    pub when: When,
+    pub via: Via,
+    /// Traits that may be the crate's, by path, whose exports it waits for. A candidate that has some is never reported by
+    /// the file alone.
+    pub traits: Vec<Vec<String>>,
+    /// An enum and one of its variants, which no code of the crate builds, if the finding is to be one.
+    pub unbuilt: Option<(String, String)>,
+    pub spare: bool,
+}
+
+/// The candidates of an item, by lint.
+pub(crate) fn candidates(item: &SyntaxNode) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    crate::item_names::candidates(item, &mut out);
+    crate::signatures::candidates(item, &mut out);
+    out
+}
+
+/// Can some crate export the item `node`? It is `pub`, and nothing but modules is around it.
+pub(crate) fn may_export(node: &SyntaxNode) -> bool {
+    let public =
+        ast::AnyHasVisibility::cast(node.clone()).is_some_and(|v| matches!(v.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)));
+    public && in_modules(node)
+}
+
+/// Is `node` in a module, or a file, and no body or `impl` or trait?
+pub(crate) fn in_modules(node: &SyntaxNode) -> bool {
+    node.ancestors().skip(1).all(|a| matches!(a.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MODULE))
+}
+
+/// Report what `item`, which is read by itself, has already, when it can't be exported: the lint of one file.
+pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String)) {
+    crate::item_names::inception_in_a_body(item, config, sink);
+    if !matches!(
+        item.kind(),
+        SyntaxKind::ENUM
+            | SyntaxKind::STRUCT
+            | SyntaxKind::UNION
+            | SyntaxKind::TRAIT
+            | SyntaxKind::TYPE_ALIAS
+            | SyntaxKind::FN
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::IMPL
+    ) {
+        return;
+    }
+    let exportable = may_export(item);
+    for c in candidates(item) {
+        // A method is exported through its `impl`'s type, which only the crate knows, when it is `pub`.
+        let waits = match &c.via {
+            Via::Item => exportable,
+            Via::Method(_) => exportable_method(&c.node),
+            Via::Never | Via::Entry(_) => false,
+        };
+        if !waits && c.traits.is_empty() && c.spare && !matches!(c.via, Via::Entry(_)) && c.when.holds(config) {
+            sink(c.lint, &c.node, c.start, c.message);
+        }
+    }
+}
+
+/// Is a method `pub`, in an `impl` that is in modules alone?
+pub(crate) fn exportable_method(method: &SyntaxNode) -> bool {
+    method.parent().and_then(|list| list.parent()).is_some_and(|imp| imp.kind() == SyntaxKind::IMPL && in_modules(&imp))
+        && may_export_member(method)
+}
+
+fn may_export_member(method: &SyntaxNode) -> bool {
+    ast::AnyHasVisibility::cast(method.clone()).is_some_and(|v| matches!(v.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)))
+}
+
+/// Every finding of the crate that waits for its exports, with its file.
+pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> Option<String>, out: &mut Vec<(PathBuf, Finding)>) {
+    let names = std::cell::OnceCell::new();
+    let names = || names.get_or_init(|| Names::new(krate));
+    for (m, module) in krate.modules.iter().enumerate() {
+        for (i, item) in module.items.iter().enumerate() {
+            let Item::Gated(p) = item else { continue };
+            if !p.when.holds(config) {
+                continue;
+            }
+            if let Gate::Entry(path) = &p.gate
+                && !crate::main_recursion::is_the_entry(krate, names(), m, path, read)
+            {
+                continue;
+            }
+            let exported = match &p.gate {
+                Gate::Item { back } => names().exported(m, i - back),
+                Gate::Type(of) => names().types(m, of).iter().any(|&(m, i)| names().exported(m, i)),
+                Gate::Never | Gate::Entry(_) => false,
+            };
+            if let Some((enumeration, variant)) = &p.unbuilt
+                && crate::item_names::is_built(krate, enumeration, variant, read)
+            {
+                continue;
+            }
+            // A bound by a trait of the crate that it doesn't export keeps clippy from calling the parameter unused.
+            let hidden = p.traits.iter().any(|t| names().types(m, t).iter().any(|&(m, i)| !names().exported(m, i)));
+            if hidden {
+                continue;
+            }
+            let skip = if matches!(p.gate, Gate::Entry(_)) {
+                false
+            } else if p.spare {
+                exported && config.items.avoid_breaking_exported_api
+            } else {
+                !exported
+            };
+            if skip {
+                continue;
+            }
+            let levels = levels_of(krate, config, p.lint, &module.attrs, &p.attrs);
+            let At { line, column } = p.at;
+            out.extend(
+                levels
+                    .into_iter()
+                    .map(|level| (module.file.to_path_buf(), Finding { lint: p.lint, level, line, column, message: p.message.clone() })),
+            );
+        }
+    }
+}
+
+/// The levels a lint is reported at for a node with the attributes `own` in a module with `module`'s, in the builds of the crate
+/// that have it.
+pub(crate) fn levels_of(
+    krate: &Crate<'_>,
+    config: &Config,
+    lint: Lint,
+    module: &Attrs,
+    own: &Attrs,
+) -> std::collections::BTreeSet<crate::Level> {
+    let only_tests = module.test || own.test;
+    let cfgs = module.cfg.iter().chain(&own.cfg).map(String::as_str);
+    let having = crate::builds::Having::of(krate.builds, only_tests, cfgs, &config.features);
+    let levels: Vec<&str> = module.levels.iter().chain(&own.levels).map(String::as_str).collect();
+    config.levels_at(lint, having.count(having.any()), &levels)
+}

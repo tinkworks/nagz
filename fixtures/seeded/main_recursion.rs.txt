@@ -1,0 +1,92 @@
+// bin: a program, which has an entry point
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::main_recursion)]
+
+fn main() {
+    main(); //~ clippy::main_recursion
+    crate::main(); //~ clippy::main_recursion
+    self::main(); //~ clippy::main_recursion
+    inner::calls();
+    helper();
+    let f = || main(); //~ clippy::main_recursion
+    other::main();
+    Counter::start();
+}
+
+fn helper() {
+    main() //~ clippy::main_recursion
+}
+
+mod inner {
+    pub fn calls() {
+        super::main(); //~ clippy::main_recursion
+        crate::main(); //~ clippy::main_recursion
+        main();
+    }
+
+    fn main() {}
+}
+
+mod other {
+    pub fn main() {}
+
+    pub fn go() {
+        main();
+        self::main();
+    }
+}
+
+mod with_use {
+    use crate::main;
+    use crate::main as start;
+
+    pub fn go() {
+        main(); //~ clippy::main_recursion
+        start(); //~ clippy::main_recursion
+    }
+}
+
+struct Counter;
+
+impl Counter {
+    fn start() {
+        crate::main(); //~ clippy::main_recursion
+        Self::main();
+        Counter::main();
+    }
+
+    fn main() {}
+}
+
+trait Run {
+    fn run() {
+        crate::main(); //~ clippy::main_recursion
+    }
+}
+
+fn takes(f: fn()) {}
+
+fn arguments() {
+    takes(main);
+    let pointer = main;
+    pointer();
+}
+
+fn shadowed() {
+    fn main() {}
+    main();
+}
+
+#[allow(clippy::main_recursion)]
+fn allowed() {
+    main();
+}
+
+fn allowed_in_place() {
+    #[allow(clippy::main_recursion)]
+    main();
+    main(); //~ clippy::main_recursion
+}
+
+static ARRAY: [fn(); 1] = [main];
+

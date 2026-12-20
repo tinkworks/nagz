@@ -86,7 +86,7 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Trait { name, vis, .. }
         | Item::Type { name, vis, .. }
         | Item::Value { name, vis } => Some((name, *vis)),
-        Item::Impl { .. } | Item::Block { .. } => None,
+        Item::Impl { .. } | Item::Block { .. } | Item::Gated(_) => None,
     }
 }
 
@@ -339,6 +339,11 @@ impl<'c, 'a> Names<'c, 'a> {
             next += 1;
         }
         found
+    }
+
+    /// The functions and values that `path` names from `m`, in the crate.
+    pub(crate) fn values(&self, m: usize, path: &[String]) -> Vec<Place> {
+        self.resolve(m, path, Space::Value, false).places
     }
 
     /// The types and traits `path` names from `m`, through type aliases.

@@ -1,0 +1,70 @@
+//! What each port of this family gets wrong, for [`Lint::gap`](crate::Lint::gap).
+
+use crate::Lint;
+
+/// The gap of one of the lints that name items, their names or their `impl`s.
+pub(crate) fn of(lint: Lint) -> &'static str {
+    match lint {
+        Lint::BoxCollection => {
+            "a `Box` in a type that another lint of clippy's pass over types stops at (`Vec<Box<T>>` when the size of `T` is small, \
+             `Rc<Box<T>>` when it is sized), which this takes for none, or leaves out when it can't tell; an alias, or a name that a \
+             path into the crate leads to; a `pub` item in a file that no `mod` reaches has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported"
+        }
+        Lint::DisallowedNames => {
+            "a name in a macro's arguments or that a macro writes; an identifier pattern that is a constant or a unit struct of \
+             another file, or that a glob brings in, which clippy takes for no binding"
+        }
+        Lint::DuplicateUnderscoreArgument => {
+            "a function that a macro writes, and that in a `macro_rules!`, which clippy reports where it is written"
+        }
+        Lint::EnumVariantNames | Lint::UpperCaseAcronyms => {
+            "an item that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a `pub` item in a file \
+             that no `mod` reaches (one a macro declares) is taken for one the crate exports, and has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported"
+        }
+        Lint::ExtraUnusedTypeParameters => {
+            "a function that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a body of macros that \
+             may expand to nothing is taken for an empty one; a bound by a trait of the crate that a glob or a re-export of std's leads \
+             to, whose exports this can't settle, keeps the parameter from being reported"
+        }
+        Lint::ItemsAfterTestModule => {
+            "an item that a macro writes after the module, which clippy takes for a reason to say nothing (a macro call there makes this say \
+             nothing too, whatever it writes); an item under a `cfg` that decides by a feature or a target"
+        }
+        Lint::MainRecursion => {
+            "a program whose root says `no_std` or `no_main` under a `cfg_attr` that settles it either way; an alias of `main` that a \
+             `pub use` of another file gives; a call in a macro's arguments other than std's; a block that has a name `main` of its own \
+             anywhere in it is left alone for the whole of it"
+        }
+        Lint::ManualNonExhaustive => {
+            "an enum whose hidden variant is built where this can't see: a macro's tokens, an import of it under another name, an \
+             unqualified use of one of that name (of any enum), or a derive that isn't std's, which are all taken for building it; \
+             `rust-version` in Cargo.toml and `#![clippy::msrv]` before 1.40; a `pub` item in a file that no `mod` reaches (one a macro \
+             declares) has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported"
+        }
+        Lint::ModuleInception => {
+            "a module that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a `mod` in a function's \
+             body that loads a file"
+        }
+        Lint::MutFromRef => {
+            "a lifetime that a path leaves out (`Ref<T>`), which the compiler counts among the parameters' and this doesn't; a macro of the \
+             crate that writes the `unsafe` block, and one in an `async fn`'s or an `impl Trait`'s result"
+        }
+        Lint::PartialeqNeImpl | Lint::ToStringTraitImpl => {
+            "an `impl` that a macro writes, and one in a `macro_rules!`, which clippy reports where it is written; a trait that a glob \
+             of the crate or a path into the crate (`use crate::prelude::ToString`) leads to, which this takes for another"
+        }
+        Lint::SerdeApiMisuse => {
+            "an `impl` that a macro writes; `Visitor` by a path into the crate, or a dependency that renames serde; clippy needs serde \
+             among the crate's dependencies, and this doesn't read them"
+        }
+        Lint::SuspiciousArithmeticImpl | Lint::SuspiciousOpAssignImpl => {
+            "a method that has a macro in it, whose expansion may have more operators (clippy counts what it expands to); an `impl` \
+             that a macro writes; an operator trait that a path into the crate leads to"
+        }
+        Lint::ToplevelRefArg => {
+            "code that a macro writes, and that in a `macro_rules!`, which clippy reports where it is written; a pattern in a macro's \
+             arguments; `ref_patterns` turned on by the attributes of a module above the file or by a command line"
+        }
+        _ => "",
+    }
+}

@@ -7,23 +7,33 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Lint {
     AlmostCompleteRange,
+    BoxCollection,
     BuiltinTypeShadow,
     ByteCharSlices,
     CrateInMacroDef,
     DbgMacro,
+    DisallowedNames,
     DoubleParens,
     DuplicateMod,
+    DuplicateUnderscoreArgument,
     EmptyLineAfterDocComments,
     EmptyLineAfterOuterAttr,
+    EnumVariantNames,
+    ExtraUnusedTypeParameters,
     InconsistentDigitGrouping,
     IntPlusOne,
+    ItemsAfterTestModule,
     JustUnderscoresAndDigits,
     LetWithTypeUnderscore,
+    MainRecursion,
+    ManualNonExhaustive,
     MissingSafetyDoc,
     MistypedLiteralSuffixes,
     MixedCaseHexLiterals,
+    ModuleInception,
     MultiAssignments,
     MultipleBoundLocations,
+    MutFromRef,
     NeedlessArbitrarySelfType,
     NeedlessBool,
     NeedlessElse,
@@ -33,6 +43,7 @@ pub enum Lint {
     NonstandardMacroBraces,
     OctalEscapes,
     OptionEnvUnwrap,
+    PartialeqNeImpl,
     PossibleMissingComma,
     PossibleMissingElse,
     Precedence,
@@ -40,19 +51,25 @@ pub enum Lint {
     RedundantFieldNames,
     RedundantPattern,
     RedundantStaticLifetimes,
+    SerdeApiMisuse,
     SingleComponentPathImports,
+    SuspiciousArithmeticImpl,
     SuspiciousAssignmentFormatting,
     SuspiciousElseFormatting,
+    SuspiciousOpAssignImpl,
     SuspiciousUnaryOpFormatting,
     TabsInDocComments,
+    ToStringTraitImpl,
     Todo,
     TooManyArguments,
+    ToplevelRefArg,
     TypeComplexity,
     UnneededWildcardPattern,
     UnsafeCode,
     UnsafeRemovedFromName,
     UnusualByteGroupings,
     UnwrapUsed,
+    UpperCaseAcronyms,
     ZeroPrefixedLiteral,
 }
 
@@ -60,23 +77,33 @@ impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
         Lint::AlmostCompleteRange,
+        Lint::BoxCollection,
         Lint::BuiltinTypeShadow,
         Lint::ByteCharSlices,
         Lint::CrateInMacroDef,
         Lint::DbgMacro,
+        Lint::DisallowedNames,
         Lint::DoubleParens,
         Lint::DuplicateMod,
+        Lint::DuplicateUnderscoreArgument,
         Lint::EmptyLineAfterDocComments,
         Lint::EmptyLineAfterOuterAttr,
+        Lint::EnumVariantNames,
+        Lint::ExtraUnusedTypeParameters,
         Lint::InconsistentDigitGrouping,
         Lint::IntPlusOne,
+        Lint::ItemsAfterTestModule,
         Lint::JustUnderscoresAndDigits,
         Lint::LetWithTypeUnderscore,
+        Lint::MainRecursion,
+        Lint::ManualNonExhaustive,
         Lint::MissingSafetyDoc,
         Lint::MistypedLiteralSuffixes,
         Lint::MixedCaseHexLiterals,
+        Lint::ModuleInception,
         Lint::MultiAssignments,
         Lint::MultipleBoundLocations,
+        Lint::MutFromRef,
         Lint::NeedlessArbitrarySelfType,
         Lint::NeedlessBool,
         Lint::NeedlessElse,
@@ -86,6 +113,7 @@ impl Lint {
         Lint::NonstandardMacroBraces,
         Lint::OctalEscapes,
         Lint::OptionEnvUnwrap,
+        Lint::PartialeqNeImpl,
         Lint::PossibleMissingComma,
         Lint::PossibleMissingElse,
         Lint::Precedence,
@@ -93,19 +121,25 @@ impl Lint {
         Lint::RedundantFieldNames,
         Lint::RedundantPattern,
         Lint::RedundantStaticLifetimes,
+        Lint::SerdeApiMisuse,
         Lint::SingleComponentPathImports,
+        Lint::SuspiciousArithmeticImpl,
         Lint::SuspiciousAssignmentFormatting,
         Lint::SuspiciousElseFormatting,
+        Lint::SuspiciousOpAssignImpl,
         Lint::SuspiciousUnaryOpFormatting,
         Lint::TabsInDocComments,
+        Lint::ToStringTraitImpl,
         Lint::Todo,
         Lint::TooManyArguments,
+        Lint::ToplevelRefArg,
         Lint::TypeComplexity,
         Lint::UnneededWildcardPattern,
         Lint::UnsafeCode,
         Lint::UnsafeRemovedFromName,
         Lint::UnusualByteGroupings,
         Lint::UnwrapUsed,
+        Lint::UpperCaseAcronyms,
         Lint::ZeroPrefixedLiteral,
     ];
 
@@ -114,23 +148,33 @@ impl Lint {
     pub fn name(self) -> &'static str {
         match self {
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
+            Lint::BoxCollection => "clippy::box_collection",
             Lint::BuiltinTypeShadow => "clippy::builtin_type_shadow",
             Lint::ByteCharSlices => "clippy::byte_char_slices",
             Lint::CrateInMacroDef => "clippy::crate_in_macro_def",
             Lint::DbgMacro => "clippy::dbg_macro",
+            Lint::DisallowedNames => "clippy::disallowed_names",
             Lint::DoubleParens => "clippy::double_parens",
             Lint::DuplicateMod => "clippy::duplicate_mod",
+            Lint::DuplicateUnderscoreArgument => "clippy::duplicate_underscore_argument",
             Lint::EmptyLineAfterDocComments => "clippy::empty_line_after_doc_comments",
             Lint::EmptyLineAfterOuterAttr => "clippy::empty_line_after_outer_attr",
+            Lint::EnumVariantNames => "clippy::enum_variant_names",
+            Lint::ExtraUnusedTypeParameters => "clippy::extra_unused_type_parameters",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
             Lint::IntPlusOne => "clippy::int_plus_one",
+            Lint::ItemsAfterTestModule => "clippy::items_after_test_module",
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
             Lint::LetWithTypeUnderscore => "clippy::let_with_type_underscore",
+            Lint::MainRecursion => "clippy::main_recursion",
+            Lint::ManualNonExhaustive => "clippy::manual_non_exhaustive",
             Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
             Lint::MistypedLiteralSuffixes => "clippy::mistyped_literal_suffixes",
             Lint::MixedCaseHexLiterals => "clippy::mixed_case_hex_literals",
+            Lint::ModuleInception => "clippy::module_inception",
             Lint::MultiAssignments => "clippy::multi_assignments",
             Lint::MultipleBoundLocations => "clippy::multiple_bound_locations",
+            Lint::MutFromRef => "clippy::mut_from_ref",
             Lint::NeedlessArbitrarySelfType => "clippy::needless_arbitrary_self_type",
             Lint::NeedlessBool => "clippy::needless_bool",
             Lint::NeedlessElse => "clippy::needless_else",
@@ -140,6 +184,7 @@ impl Lint {
             Lint::NonstandardMacroBraces => "clippy::nonstandard_macro_braces",
             Lint::OctalEscapes => "clippy::octal_escapes",
             Lint::OptionEnvUnwrap => "clippy::option_env_unwrap",
+            Lint::PartialeqNeImpl => "clippy::partialeq_ne_impl",
             Lint::PossibleMissingComma => "clippy::possible_missing_comma",
             Lint::PossibleMissingElse => "clippy::possible_missing_else",
             Lint::Precedence => "clippy::precedence",
@@ -147,13 +192,18 @@ impl Lint {
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
             Lint::RedundantPattern => "clippy::redundant_pattern",
             Lint::RedundantStaticLifetimes => "clippy::redundant_static_lifetimes",
+            Lint::SerdeApiMisuse => "clippy::serde_api_misuse",
             Lint::SingleComponentPathImports => "clippy::single_component_path_imports",
+            Lint::SuspiciousArithmeticImpl => "clippy::suspicious_arithmetic_impl",
             Lint::SuspiciousAssignmentFormatting => "clippy::suspicious_assignment_formatting",
             Lint::SuspiciousElseFormatting => "clippy::suspicious_else_formatting",
+            Lint::SuspiciousOpAssignImpl => "clippy::suspicious_op_assign_impl",
             Lint::SuspiciousUnaryOpFormatting => "clippy::suspicious_unary_op_formatting",
             Lint::TabsInDocComments => "clippy::tabs_in_doc_comments",
+            Lint::ToStringTraitImpl => "clippy::to_string_trait_impl",
             Lint::Todo => "clippy::todo",
             Lint::TooManyArguments => "clippy::too_many_arguments",
+            Lint::ToplevelRefArg => "clippy::toplevel_ref_arg",
             Lint::TypeComplexity => "clippy::type_complexity",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
@@ -161,6 +211,7 @@ impl Lint {
             Lint::UnsafeRemovedFromName => "clippy::unsafe_removed_from_name",
             Lint::UnusualByteGroupings => "clippy::unusual_byte_groupings",
             Lint::UnwrapUsed => "clippy::unwrap_used",
+            Lint::UpperCaseAcronyms => "clippy::upper_case_acronyms",
             Lint::ZeroPrefixedLiteral => "clippy::zero_prefixed_literal",
         }
     }
@@ -177,21 +228,34 @@ impl Lint {
     pub fn default_level(self) -> Level {
         match self {
             Lint::DbgMacro | Lint::Todo | Lint::UnsafeCode | Lint::UnwrapUsed => Level::Allow,
-            Lint::MistypedLiteralSuffixes | Lint::OptionEnvUnwrap | Lint::PossibleMissingComma => Level::Deny,
+            Lint::MistypedLiteralSuffixes
+            | Lint::MutFromRef
+            | Lint::OptionEnvUnwrap
+            | Lint::PossibleMissingComma
+            | Lint::SerdeApiMisuse => Level::Deny,
             Lint::AlmostCompleteRange
+            | Lint::BoxCollection
             | Lint::BuiltinTypeShadow
             | Lint::ByteCharSlices
             | Lint::CrateInMacroDef
+            | Lint::DisallowedNames
             | Lint::DoubleParens
             | Lint::DuplicateMod
+            | Lint::DuplicateUnderscoreArgument
             | Lint::EmptyLineAfterDocComments
             | Lint::EmptyLineAfterOuterAttr
+            | Lint::EnumVariantNames
+            | Lint::ExtraUnusedTypeParameters
             | Lint::InconsistentDigitGrouping
             | Lint::IntPlusOne
+            | Lint::ItemsAfterTestModule
             | Lint::JustUnderscoresAndDigits
             | Lint::LetWithTypeUnderscore
+            | Lint::MainRecursion
+            | Lint::ManualNonExhaustive
             | Lint::MissingSafetyDoc
             | Lint::MixedCaseHexLiterals
+            | Lint::ModuleInception
             | Lint::MultiAssignments
             | Lint::MultipleBoundLocations
             | Lint::NeedlessArbitrarySelfType
@@ -202,6 +266,7 @@ impl Lint {
             | Lint::NeedlessReturn
             | Lint::NonstandardMacroBraces
             | Lint::OctalEscapes
+            | Lint::PartialeqNeImpl
             | Lint::PossibleMissingElse
             | Lint::Precedence
             | Lint::RedundantAtRestPattern
@@ -209,15 +274,20 @@ impl Lint {
             | Lint::RedundantPattern
             | Lint::RedundantStaticLifetimes
             | Lint::SingleComponentPathImports
+            | Lint::SuspiciousArithmeticImpl
             | Lint::SuspiciousAssignmentFormatting
             | Lint::SuspiciousElseFormatting
+            | Lint::SuspiciousOpAssignImpl
             | Lint::SuspiciousUnaryOpFormatting
             | Lint::TabsInDocComments
+            | Lint::ToStringTraitImpl
             | Lint::TooManyArguments
+            | Lint::ToplevelRefArg
             | Lint::TypeComplexity
             | Lint::UnneededWildcardPattern
             | Lint::UnsafeRemovedFromName
             | Lint::UnusualByteGroupings
+            | Lint::UpperCaseAcronyms
             | Lint::ZeroPrefixedLiteral => Level::Warn,
         }
     }
@@ -226,23 +296,36 @@ impl Lint {
     pub(crate) fn groups(self) -> &'static [&'static str] {
         match self {
             Lint::DoubleParens
+            | Lint::ExtraUnusedTypeParameters
             | Lint::IntPlusOne
             | Lint::LetWithTypeUnderscore
             | Lint::NeedlessArbitrarySelfType
             | Lint::NeedlessBool
+            | Lint::PartialeqNeImpl
             | Lint::Precedence
             | Lint::RedundantAtRestPattern
             | Lint::TooManyArguments
             | Lint::TypeComplexity
             | Lint::UnneededWildcardPattern
             | Lint::ZeroPrefixedLiteral => &["clippy::all", "clippy::complexity"],
-            Lint::MistypedLiteralSuffixes | Lint::OptionEnvUnwrap | Lint::PossibleMissingComma => &["clippy::all", "clippy::correctness"],
+            Lint::MistypedLiteralSuffixes
+            | Lint::MutFromRef
+            | Lint::OptionEnvUnwrap
+            | Lint::PossibleMissingComma
+            | Lint::SerdeApiMisuse => &["clippy::all", "clippy::correctness"],
             Lint::BuiltinTypeShadow
             | Lint::ByteCharSlices
+            | Lint::DisallowedNames
+            | Lint::DuplicateUnderscoreArgument
+            | Lint::EnumVariantNames
             | Lint::InconsistentDigitGrouping
+            | Lint::ItemsAfterTestModule
             | Lint::JustUnderscoresAndDigits
+            | Lint::MainRecursion
+            | Lint::ManualNonExhaustive
             | Lint::MissingSafetyDoc
             | Lint::MixedCaseHexLiterals
+            | Lint::ModuleInception
             | Lint::MultipleBoundLocations
             | Lint::NeedlessElse
             | Lint::NeedlessPubSelf
@@ -254,8 +337,11 @@ impl Lint {
             | Lint::RedundantStaticLifetimes
             | Lint::SingleComponentPathImports
             | Lint::TabsInDocComments
+            | Lint::ToStringTraitImpl
+            | Lint::ToplevelRefArg
             | Lint::UnsafeRemovedFromName
-            | Lint::UnusualByteGroupings => &["clippy::all", "clippy::style"],
+            | Lint::UnusualByteGroupings
+            | Lint::UpperCaseAcronyms => &["clippy::all", "clippy::style"],
             Lint::AlmostCompleteRange
             | Lint::CrateInMacroDef
             | Lint::DuplicateMod
@@ -264,9 +350,12 @@ impl Lint {
             | Lint::MultiAssignments
             | Lint::OctalEscapes
             | Lint::PossibleMissingElse
+            | Lint::SuspiciousArithmeticImpl
             | Lint::SuspiciousAssignmentFormatting
             | Lint::SuspiciousElseFormatting
+            | Lint::SuspiciousOpAssignImpl
             | Lint::SuspiciousUnaryOpFormatting => &["clippy::all", "clippy::suspicious"],
+            Lint::BoxCollection => &["clippy::all", "clippy::perf"],
             Lint::DbgMacro | Lint::Todo | Lint::UnwrapUsed => &["clippy::restriction"],
             Lint::UnsafeCode => &[],
         }
@@ -281,6 +370,7 @@ impl Lint {
     /// 64 others, is an error. Where a file of the package gives one of std's macro names to a macro that others may call, no call of that
     /// name without `std::` is taken for std's, in any of the package's files.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn gap(self) -> &'static str {
         match self {
             Lint::ByteCharSlices => {
@@ -371,6 +461,23 @@ impl Lint {
                  in a `macro_rules!`, which clippy reports where it is written"
             }
             Lint::UnsafeRemovedFromName => "an import that a macro writes",
+            Lint::BoxCollection
+            | Lint::DisallowedNames
+            | Lint::DuplicateUnderscoreArgument
+            | Lint::EnumVariantNames
+            | Lint::ExtraUnusedTypeParameters
+            | Lint::ItemsAfterTestModule
+            | Lint::MainRecursion
+            | Lint::ManualNonExhaustive
+            | Lint::ModuleInception
+            | Lint::MutFromRef
+            | Lint::PartialeqNeImpl
+            | Lint::SerdeApiMisuse
+            | Lint::SuspiciousArithmeticImpl
+            | Lint::SuspiciousOpAssignImpl
+            | Lint::ToStringTraitImpl
+            | Lint::ToplevelRefArg
+            | Lint::UpperCaseAcronyms => crate::gaps::of(self),
         }
     }
 }

@@ -1,0 +1,241 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::suspicious_arithmetic_impl)]
+
+use std::ops::{Add, AddAssign, BitAnd, BitOr, BitXor, Div, Mul, Neg, Rem, Shl, Shr, Sub};
+
+#[derive(Clone, Copy)]
+pub struct N(pub u32);
+
+impl Add for N {
+    type Output = N;
+
+    fn add(self, other: N) -> N {
+        N(self.0 - other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl Sub for N {
+    type Output = N;
+
+    fn sub(self, other: N) -> N {
+        N(self.0 + other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl Mul for N {
+    type Output = N;
+
+    fn mul(self, other: N) -> N {
+        N(self.0 / other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl Div for N {
+    type Output = N;
+
+    fn div(self, other: N) -> N {
+        N(self.0 % other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl Rem for N {
+    type Output = N;
+
+    fn rem(self, other: N) -> N {
+        N(self.0 * other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl BitAnd for N {
+    type Output = N;
+
+    fn bitand(self, other: N) -> N {
+        N(self.0 | other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl BitOr for N {
+    type Output = N;
+
+    fn bitor(self, other: N) -> N {
+        N(self.0 ^ other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl BitXor for N {
+    type Output = N;
+
+    fn bitxor(self, other: N) -> N {
+        N(self.0 & other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl Shl for N {
+    type Output = N;
+
+    fn shl(self, other: N) -> N {
+        N(self.0 >> other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl Shr for N {
+    type Output = N;
+
+    fn shr(self, other: N) -> N {
+        N(self.0 << other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+pub struct M(pub u32);
+
+impl std::ops::Add<u32> for M {
+    type Output = M;
+
+    fn add(mut self, other: u32) -> M {
+        self.0 -= other; //~ clippy::suspicious_arithmetic_impl
+        self
+    }
+}
+
+impl core::ops::Mul<&M> for M {
+    type Output = M;
+
+    fn mul(self, other: &M) -> M {
+        let f = |a: u32| a - 1; //~ clippy::suspicious_arithmetic_impl
+        M(self.0 / other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+pub struct P(pub u32);
+
+impl Add for P {
+    type Output = P;
+
+    fn add(self, other: P) -> P {
+        P(self.0 + other.0)
+    }
+}
+
+impl Sub for P {
+    type Output = P;
+
+    fn sub(self, other: P) -> P {
+        if self.0 > other.0 { P(self.0 - other.0) } else { P(0) }
+    }
+}
+
+impl Mul for P {
+    type Output = P;
+
+    fn mul(self, other: P) -> P {
+        P((-1i32 * other.0 as i32) as u32)
+    }
+}
+
+impl Div for P {
+    type Output = P;
+
+    fn div(self, other: P) -> P {
+        P(!self.0 % other.0)
+    }
+}
+
+impl Rem for P {
+    type Output = P;
+
+    fn rem(self, other: P) -> P {
+        let f = |a: u32| a - 1;
+        P(f(self.0))
+    }
+}
+
+impl BitAnd for P {
+    type Output = P;
+
+    fn bitand(self, other: P) -> P {
+        assert!(true);
+        P(self.0 | other.0)
+    }
+}
+
+impl BitOr for P {
+    type Output = P;
+
+    fn bitor(self, other: P) -> P {
+        P(self.0 | other.0 + 1)
+    }
+}
+
+impl BitXor for P {
+    type Output = P;
+
+    fn bitxor(self, other: P) -> P {
+        fn inner(a: u32) -> u32 {
+            a + 1
+        }
+        P(self.0 & other.0) //~ clippy::suspicious_arithmetic_impl
+    }
+}
+
+impl Neg for P {
+    type Output = P;
+
+    fn neg(self) -> P {
+        P(1 - self.0)
+    }
+}
+
+impl AddAssign for P {
+    fn add_assign(&mut self, other: P) {
+        self.0 += other.0;
+    }
+}
+
+pub trait Shl2 {
+    fn shl2(self, other: u32) -> u32;
+}
+
+impl Shl2 for P {
+    fn shl2(self, other: u32) -> u32 {
+        self.0 - other
+    }
+}
+
+impl P {
+    pub fn add(self, other: P) -> P {
+        P(self.0 - other.0)
+    }
+}
+
+mod shadowed {
+    pub trait Add {
+        fn add(self, other: Self) -> Self;
+    }
+
+    pub struct Q(pub u32);
+
+    impl Add for Q {
+        fn add(self, other: Q) -> Q {
+            Q(self.0 - other.0)
+        }
+    }
+}
+
+#[allow(clippy::suspicious_arithmetic_impl)]
+impl Add<u8> for P {
+    type Output = P;
+
+    fn add(self, other: u8) -> P {
+        P(self.0 - other as u32)
+    }
+}
+
+impl Add<u16> for P {
+    type Output = P;
+
+    #[allow(clippy::suspicious_arithmetic_impl)]
+    fn add(self, other: u16) -> P {
+        P(self.0 - other as u32)
+    }
+}
