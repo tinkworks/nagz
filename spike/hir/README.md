@@ -36,13 +36,14 @@ reported at the call.
 ## The warm engine (#19)
 
 `src/engine.rs` runs the two lints as salsa queries over HIR bodies, not over syntax with `Semantics`, the first
-version. It keeps one database through every edit and salsa finds what the edit reaches. That needs two patched crates:
-run `scripts/patched_crates.sh` once before cargo ("The patch" below). Owner's Mac (M3 Max, 16 cores, 128
+version. It keeps one database through every edit and salsa finds what the edit reaches. That needs two patched crates,
+which are committed in `patched/` ("The patch" below), so `cargo build` and `cargo install --git` need no script first. Owner's Mac (M3 Max, 16 cores, 128
 GB), 2026-12-20, rust 1.100.1, the seeded simee (170 crates, 64,459 bodies), one run each, the 1-minute load below 16 at
 the start but not quiet. Its findings and clippy's on that Mac are on the same 5,943 (file, line, lint), none on one
 side only: 3,953 `unwrap_used`, 1,990 `unused_must_use`, more than the 5,798 below because macOS compiles other files.
-The engine prints 6,244 findings; a second one on a line, columns and messages are not compared with clippy. The Linux
-run was not repeated.
+The engine prints 6,244 findings; a second one on a line, columns and messages are not compared with clippy. The
+simee numbers in this section come from the earlier branches' README, one run each on that busy Mac; the simee corpus was
+not run again for this pull request (the machine here has 3.9 GB), nor was the Linux run.
 
 | 6 threads, the whole answer again after each edit, in a row | a new database per edit (e4957e0) | patched solver cache | bodies linted again |
 |---|--:|--:|--:|
@@ -75,15 +76,23 @@ the moment the inner inference returns, so only a fix in rust-analyzer closes th
 
 **The patch.** One solver cache per execution of a salsa query, so an answer stays in the query that has its
 dependencies. `patches/salsa-0.28.7.patch` gives each execution a number, `patches/ra_ap_hir_ty-0.0.372.patch` keys the
-cache by it. The script downloads both crates, checks their checksums and patches them into `patched/` (not committed),
-which `[patch.crates-io]` uses. The caches are dropped when the query ends.
+cache by it. The rule: an answer in a solver cache is used only by the execution of the query that made it, and what that
+execution read is what salsa recorded for it. A query it calls has an empty cache of its own, and the caller's waits
+beneath it, so another execution, an earlier one of the same query included, never reads an answer it didn't make; the
+cache of an execution that ended, of an older revision or of another database is dropped.
+`patched/` holds both crates as `scripts/patched_crates.sh` makes them (the published `.crate` files, their SHA-256 checked,
+with the patches applied) and is committed, with `patched/README.md` saying what it is and that nobody edits it by hand.
+`scripts/patched_crates.sh --check` makes them again somewhere else and fails on any difference; CI's `policy` job runs
+it. typos skips `patched/` by path, and nagz gives `spike/hir` (a workspace of its own) no lint levels, so it lints
+nothing there. The code of the two crates is not ours and holds `unsafe`; the rule against `unsafe` is about nagz's own
+code and the spike's `src/`, which have none; the patched `ra_ap_hir_ty` keeps the `unsafe` transmute it had.
 
-**What is tested.** `src/engine/props.rs` (tear) edits a workspace of two crates at random (bodies, signatures, impls,
-associated types, imports, macros, attributes, constants, futures and `impl Trait` checked for `Send`, broken code) and
-compares with a new database after every edit: the findings, the type of every expression and what every method call
-resolves to. 2026-12-20, `NAGZ_HIR_RUNS=6000 cargo test --release -- props`: 29,131 edits, 12,071 of them changed the
-findings, no difference. On the published crates four of these tests fail, the random one among them. On simee eight edits in a
-row and back again (the table's) each gave what a new process gives.
+**A bump of `ra_ap_*` costs** one new pair of patches, besides what a bump costs anyway (below): `ra_ap_hir_ty`'s
+`next_solver/interner.rs` (the `tls_cache` module) and salsa's `active_query.rs` and `zalsa_local.rs` can move between versions, so the patches are
+redone by hand against the new `.crate` files, their versions and SHA-256s in `scripts/patched_crates.sh` and the names
+in `Cargo.toml` change, `patched/` is made again, and the tests below run with the new numbers. If the patch stops
+applying, the script fails there. The control (the same tests on the published crates failing) shows the patch still
+matters; if rust-analyzer fixes the cache itself, the control passes and the patch goes.
 
 **A file two crates have**, as a module or by `include!`, is linted in each (`a_file_two_crates_include_is_linted_in_both`:
 the same call is an `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer

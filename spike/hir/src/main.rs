@@ -36,6 +36,9 @@ struct Args {
     private_items: bool,
     index: bool,
     edits: Vec<Edit>,
+    /// `--random N [--seed S]`: N edits to random files of the workspace, one process.
+    random: usize,
+    seed: u64,
 }
 
 struct Edit {
@@ -51,14 +54,16 @@ enum How {
 
 fn args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
-    let root = args.next().ok_or("usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N]")?;
+    let root = args.next().ok_or("usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S]]")?;
     let root = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?;
-    let mut out = Args { root, threads: 1, times: 3, doc_links: false, private_items: false, index: false, edits: Vec::new() };
+    let mut out = Args { root, threads: 1, times: 3, doc_links: false, private_items: false, index: false, edits: Vec::new(), random: 0, seed: 1 };
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         let number = |v: String| v.parse::<usize>().map_err(|e| format!("{arg} {v}: {e}"));
         match arg.as_str() {
             "--threads" => out.threads = number(value()?)?,
+            "--random" => out.random = number(value()?)?,
+            "--seed" => out.seed = number(value()?)? as u64,
             "--times" => out.times = number(value()?)?,
             "--edit" => out.edits.push(Edit { file: value()?.into(), how: How::Function }),
             "--with" | "--body" => {
@@ -194,6 +199,50 @@ fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) -> bool {
             whole &= all_linted(&engine);
         }
     }
+    whole & random_edits(args, &mut engine, vfs, files)
+}
+
+/// `--random N`: N edits to random workspace files in this process, each checked, with the process's memory every 25.
+/// An edit puts a statement in a function's body, adds one with an unwrap (a finding), adds a function, or puts the file
+/// back as it was on disk. Only memory is measured, not that the answer is right: `props.rs` does that.
+fn random_edits(args: &Args, engine: &mut Engine, vfs: &Vfs, files: &[FileId]) -> bool {
+    let mut state = args.seed.max(1);
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let original: Vec<(FileId, String)> = files
+        .iter()
+        .filter_map(|&f| {
+            let path: &Path = vfs.file_path(f).as_path()?.as_ref();
+            Some((f, std::fs::read_to_string(path).ok()?))
+        })
+        .filter(|(_, text)| text.find("fn ").is_some_and(|f| text[f..].contains('{')))
+        .collect();
+    let mut current: Vec<String> = original.iter().map(|(_, text)| text.clone()).collect();
+    let (mut whole, mut slowest, start) = (true, 0.0_f64, Instant::now());
+    for n in 0..args.random {
+        let i = next(original.len());
+        let text = &mut current[i];
+        let body = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1)).expect("a function");
+        match next(4) {
+            0 => text.insert_str(body, &format!(" let _nagz_hir_edit = {n};")),
+            1 => text.insert_str(body, " Some(1u8).unwrap();"),
+            2 => text.push_str(&format!("\nfn __nagz_hir_edit_{n}() {{}}\n")),
+            _ => text.clone_from(&original[i].1),
+        }
+        let t = Instant::now();
+        engine.change([(original[i].0, text.clone())]);
+        let found = engine.check();
+        slowest = slowest.max(t.elapsed().as_secs_f64());
+        whole &= all_linted(engine);
+        if (n + 1) % 25 == 0 {
+            eprintln!("nagz-hir: random edit {}: {} findings, RSS {}, peak {}", n + 1, found.len(), rss(), peak());
+        }
+    }
+    eprintln!("nagz-hir: {} random edits in {:.1} s, the slowest {slowest:.2} s", args.random, start.elapsed().as_secs_f64());
     whole
 }
 
@@ -205,9 +254,18 @@ fn all_linted(engine: &Engine) -> bool {
 }
 
 fn peak() -> String {
+    status("VmHWM")
+}
+
+/// The memory the process holds now.
+fn rss() -> String {
+    status("VmRSS")
+}
+
+fn status(field: &str) -> String {
     std::fs::read_to_string("/proc/self/status")
         .ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_owned()))
+        .and_then(|s| s.lines().find(|l| l.starts_with(field)).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_owned()))
         .map_or_else(|| "?".to_owned(), |kb| format!("{:.2} GB", kb.parse::<f64>().unwrap_or(0.0) / 1_048_576.0))
 }
 
