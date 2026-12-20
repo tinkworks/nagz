@@ -21,6 +21,17 @@ pub(crate) fn counted<I: Iterator>(items: I) -> impl Iterator<Item = I::Item> {
     items.inspect(|_| step(1))
 }
 
+/// Run `check`, one lint's or that of a few that look together, so that the speed guard can say what `name` costs
+/// (`src/speed.rs`). Every call of a lint goes through here.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn metered<R>(_name: &'static str, check: impl FnOnce() -> R) -> R {
+    check()
+}
+
+#[cfg(test)]
+pub(crate) use crate::speed::metered;
+
 /// The steps that `work` takes on this thread.
 #[cfg(test)]
 pub(crate) fn steps(work: impl FnOnce()) -> usize {
