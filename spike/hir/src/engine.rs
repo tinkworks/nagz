@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use hir_def::attrs::AttrFlags;
 use hir_def::expr_store::{Body, ExpressionStore, StoreVisitor, path::Path as HirPath};
 use hir_def::hir::{BinaryOp, Expr, ExprId, PatId, Statement, UnaryOp};
+use hir_def::nameres::diagnostics::DefDiagnosticKind;
 use hir_def::nameres::{DefMap, crate_def_map};
 use hir_def::resolver::{ResolveValueResult, ValueNs, resolver_for_scope};
 use hir_def::{AdtId, AssocItemId, DefWithBodyId, EnumId, FunctionId, HasModule, ItemContainerId, Lookup, ModuleDefId, TraitId};
@@ -35,7 +36,7 @@ use ra_ap_hir_expand as hir_expand;
 use ra_ap_hir_ty as hir_ty;
 use ra_ap_ide_db as ide_db;
 use ra_ap_rustc_type_ir::inherent::IntoKind;
-use ra_ap_syntax::ast::{self, HasAttrs};
+use ra_ap_syntax::ast::{self, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextRange};
 use ra_ap_vfs::FileId;
 use ra_ap_vfs::file_set::FileSet;
@@ -564,6 +565,15 @@ impl Engine {
             let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
             failed.push(format!("the body at {}: {why}", place.unwrap_or_else(|| format!("{def:?}"))));
         }
+        for krate in self.crates() {
+            for (place, module) in self.on_a_thread(|db| unread_modules(db, krate)).unwrap_or_default() {
+                let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
+                let place = place.unwrap_or_else(|| "a module".to_owned());
+                failed.push(format!("the file of `mod {module};` at {place} is missing, can't be read or isn't UTF-8"));
+            }
+        }
+        failed.sort();
+        failed.dedup();
         self.failed = failed;
         let name = |p: Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message));
         placed.into_iter().filter_map(name).collect()
@@ -646,9 +656,29 @@ fn written(db: &RootDatabase, def: DefWithBodyId) -> Option<(FileId, u32)> {
         DefWithBodyId::StaticId(s) => (s.lookup(db).id.file_id, s.lookup(db).id.to_range(db)),
         DefWithBodyId::VariantId(v) => (v.lookup(db).id.file_id, v.lookup(db).id.to_range(db)),
     };
+    line_of(db, file, range)
+}
+
+fn line_of(db: &RootDatabase, file: hir_expand::HirFileId, range: TextRange) -> Option<(FileId, u32)> {
     let at = hir_expand::InFile::new(file, range).original_node_file_range_rooted(db);
     let file = at.file_id.file_id(db);
     Some((file, ide_db::line_index(db, file).line_col(at.range.start()).line + 1))
+}
+
+/// The `mod name;` declarations of a crate that name no file rust-analyzer has: the file is missing, can't be read or
+/// isn't UTF-8, and rust-analyzer goes on without it. What it holds is then not linted.
+fn unread_modules(db: &RootDatabase, krate: Crate) -> Vec<(Option<(FileId, u32)>, String)> {
+    let diagnostics = crate_def_map(db, krate).diagnostics().iter();
+    let unresolved = diagnostics.filter_map(|d| match &d.kind {
+        DefDiagnosticKind::UnresolvedModule { ast, .. } => Some(ast),
+        _ => None,
+    });
+    unresolved
+        .map(|ast| {
+            let name = ast.to_node(db).name().map_or_else(String::new, |n| n.text().to_string());
+            (line_of(db, ast.file_id, ast.to_range(db)), name)
+        })
+        .collect()
 }
 
 /// Puts the packages whose files are `ours` into one source root. rust-analyzer makes one for each package and doesn't

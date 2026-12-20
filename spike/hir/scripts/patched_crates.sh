@@ -27,7 +27,7 @@ while read -r name version sum; do
   curl -sSfL --retry 3 "https://static.crates.io/crates/$name/$name-$version.crate" -o "$new/crate"
   echo "$sum  $new/crate" | sha256 >/dev/null
   tar xzf "$new/crate" -C "$new"
-  patch -s -p2 --fuzz=0 -d "$new/$name-$version" <"$here/patches/$name-$version.patch"
+  patch -s -p2 -F 0 -d "$new/$name-$version" <"$here/patches/$name-$version.patch"
   rm "$new/crate"
 done <<<"$crates"
 
@@ -38,7 +38,7 @@ if [[ $mode == --check ]]; then
   # `-r` looks at every file and at which names exist in only one tree: a file added or deleted by hand shows too.
   for dir in "${dirs[@]}"; do diff -r "$new/$dir" "$here/patched/$dir" >&2 || failed=1; done
   # Nothing but those, the README that says what they are and the license files `ra_ap_hir_ty`'s .crate lacks.
-  [[ $(find "$here/patched" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ') == "$(printf '%s\n' README.md LICENSE-MIT-rust-analyzer LICENSE-APACHE-rust-analyzer "${dirs[@]}" | LC_ALL=C sort | tr '\n' ' ')" ]] || {
+  [[ $(find "$here/patched" -mindepth 1 -maxdepth 1 | sed 's|.*/||' | LC_ALL=C sort | tr '\n' ' ') == "$(printf '%s\n' README.md LICENSE-MIT-rust-analyzer LICENSE-APACHE-rust-analyzer "${dirs[@]}" | LC_ALL=C sort | tr '\n' ' ')" ]] || {
     echo "patched/ holds something other than its README.md, rust-analyzer's two license files and ${dirs[*]}" >&2
     failed=1
   }

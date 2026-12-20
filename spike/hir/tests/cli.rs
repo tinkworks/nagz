@@ -1,0 +1,117 @@
+//! The built binary on small crates: what it can't check is named and the exit code says so, never "0 findings".
+//! Crates are written under `CARGO_TARGET_TMPDIR`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const UNWRAP: &str = "pub fn f() { Some(1u8).unwrap(); }\n";
+
+/// A crate `name` whose `src/lib.rs` is `lib`, in a directory of its own.
+fn krate(name: &str, lib: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).expect("a directory");
+    std::fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n")).expect("a manifest");
+    std::fs::write(dir.join("src/lib.rs"), lib).expect("a file");
+    dir
+}
+
+fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let out: Output = Command::new(env!("CARGO_BIN_EXE_nagz-hir-spike")).arg(dir).args(args).output().expect("the binary runs");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (out.status.code().expect("an exit code"), text(&out.stdout), text(&out.stderr))
+}
+
+#[test]
+fn a_crate_with_a_finding_exits_0() {
+    let (code, stdout, stderr) = run(&krate("clean", UNWRAP), &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("unwrap_used"), "{stdout}");
+}
+
+fn names_the_file(what: &str, expected: &str, prepare: impl FnOnce(&Path)) {
+    let dir = krate(what, "mod a;\n");
+    prepare(&dir.join("src"));
+    let (code, stdout, stderr) = run(&dir, &[]);
+    assert_eq!(code, 3, "{what}: {stderr}");
+    assert!(stderr.contains("not linted: ") && stderr.contains(expected), "{what}: {stderr}");
+    assert!(!stdout.contains("unwrap_used"), "{what}: {stdout}");
+}
+
+#[test]
+fn a_module_file_that_is_missing_is_named() {
+    names_the_file("missing", "the file of `mod a;` at src/lib.rs:1", |_| {});
+}
+
+#[test]
+fn a_module_file_that_is_not_utf8_is_named() {
+    names_the_file("not-utf8", "src/a.rs isn't UTF-8", |src| std::fs::write(src.join("a.rs"), [0xff, 0xfe, b'f']).expect("a file"));
+}
+
+#[test]
+fn a_module_file_that_cannot_be_read_is_named() {
+    // A directory where the file should be can't be read as one, whoever runs this.
+    names_the_file("unreadable", "the file of `mod a;` at src/lib.rs:1", |src| std::fs::create_dir(src.join("a.rs")).expect("a directory"));
+}
+
+#[test]
+fn a_module_file_without_permission_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = krate("mode-000", "mod a;\n");
+    let file = dir.join("src/a.rs");
+    std::fs::write(&file, UNWRAP).expect("a file");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).expect("a mode");
+    let (code, _, stderr) = run(&dir, &[]);
+    // A process that may read anything (root) reads this file, and finds what is in it.
+    let readable = std::fs::read(&file).is_ok();
+    assert_eq!(code, if readable { 0 } else { 3 }, "{stderr}");
+    if !readable {
+        assert!(stderr.contains("not linted: the file of `mod a;`"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_module_file_that_is_there_is_linted() {
+    let dir = krate("present", "mod a;\n");
+    std::fs::write(dir.join("src/a.rs"), UNWRAP).expect("a file");
+    let (code, stdout, stderr) = run(&dir, &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("src/a.rs:1"), "{stdout}");
+}
+
+#[test]
+fn a_build_script_that_panics_is_named() {
+    let dir = krate("build-panic", UNWRAP);
+    std::fs::write(dir.join("build.rs"), "fn main() { panic!(\"no\"); }\n").expect("a build script");
+    let (code, _, stderr) = run(&dir, &[]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("not linted: a build script failed"), "{stderr}");
+}
+
+#[test]
+fn a_folder_without_a_crate_is_an_error_not_a_panic() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-no-crate");
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let (code, _, stderr) = run(&dir, &[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
+fn a_manifest_without_targets_is_an_error_not_a_panic() {
+    let dir = krate("no-targets", "");
+    std::fs::remove_file(dir.join("src/lib.rs")).expect("a file");
+    let (code, _, stderr) = run(&dir, &[]);
+    assert_ne!(code, 101, "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(code == 2 || code == 3, "{code}: {stderr}");
+}
+
+#[test]
+fn an_edit_of_a_file_the_workspace_does_not_have_is_an_error_not_a_panic() {
+    let dir = krate("edit-unknown", UNWRAP);
+    let (code, _, stderr) = run(&dir, &["--edit", "src/nothing.rs", "--body"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--edit src/nothing.rs"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}

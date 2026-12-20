@@ -20,8 +20,8 @@ use ide_db::RootDatabase;
 use ra_ap_hir as hir;
 use ra_ap_hir::Semantics;
 use ra_ap_ide_db as ide_db;
-use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace_at};
-use ra_ap_project_model::{CargoConfig, CargoFeatures, RustLibSource};
+use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
+use ra_ap_project_model::{CargoConfig, CargoFeatures, ProjectManifest, ProjectWorkspace, RustLibSource};
 use ra_ap_vfs::{FileId, Vfs, VfsPath};
 
 mod doclinks;
@@ -82,6 +82,12 @@ fn args() -> Result<Args, String> {
     Ok(out)
 }
 
+/// An error the user can act on: said, and exit code 2.
+fn fail(what: &str) -> ! {
+    eprintln!("nagz-hir: {what}");
+    std::process::exit(2)
+}
+
 fn main() {
     let args = args().unwrap_or_else(|e| {
         eprintln!("nagz-hir: {e}");
@@ -106,10 +112,31 @@ fn main() {
         num_worker_threads: std::thread::available_parallelism().map_or(1, usize::from),
         proc_macro_processes: 1,
     };
-    let (db, vfs, _proc) = load_workspace_at(&root, &cargo, &load, &|_| {}).expect("load");
+    // As `load_workspace_at` does, but a build script that failed is kept: its output is then missing.
+    let found = |what: &dyn std::fmt::Display, e: &dyn std::fmt::Display| -> ! { fail(&format!("{what}: {e}")) };
+    let manifest = ProjectManifest::discover_single(&ra_ap_paths::AbsPathBuf::assert_utf8(root.clone()))
+        .unwrap_or_else(|e| found(&root.display(), &e));
+    let mut workspace = ProjectWorkspace::load(manifest, &cargo, &|_| {}).unwrap_or_else(|e| found(&root.display(), &e));
+    let mut not_linted = Vec::new();
+    let scripts = workspace.run_build_scripts(&cargo, &|_| {}).unwrap_or_else(|e| found(&"build scripts", &e));
+    let failed = scripts.error().map(|e| format!("a build script failed, so what it writes is missing: {}", e.lines().next().unwrap_or("")));
+    not_linted.extend(failed);
+    workspace.set_build_scripts(scripts);
+    let (db, vfs, _proc) = load_workspace(workspace, &cargo.extra_env, &load).unwrap_or_else(|e| found(&root.display(), &e));
     eprintln!("nagz-hir: load {:.2} s, peak RSS {}", start.elapsed().as_secs_f64(), peak());
 
     let files = workspace_files(&vfs, &root);
+    // rust-analyzer reads a file that isn't UTF-8 with its bad bytes replaced, and one it can't read as empty.
+    for &file in &files {
+        let path = vfs.file_path(file).to_string();
+        let problem = match std::fs::read(&path) {
+            Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => continue,
+            Ok(_) => "isn't UTF-8".to_owned(),
+            Err(e) => format!("can't be read: {e}"),
+        };
+        let shown = Path::new(&path).strip_prefix(&root).map_or(path.clone(), |p| p.display().to_string());
+        not_linted.push(format!("{shown} {problem}"));
+    }
     if doc_links {
         hir::attach_db(&db, || {
             let t = Instant::now();
@@ -155,14 +182,14 @@ fn main() {
         });
         return;
     }
-    if !lint(&args, db, &vfs, &files) {
+    if !lint(&args, db, &vfs, &files, &not_linted) {
         eprintln!("nagz-hir: not everything was linted");
         std::process::exit(3);
     }
 }
 
 /// Returns whether everything could be linted, each time.
-fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) -> bool {
+fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId], not_linted: &[String]) -> bool {
     let name = |&f: &FileId| {
         let path = vfs.file_path(f).to_string();
         (f, Path::new(&path).strip_prefix(&args.root).expect("under the root").display().to_string())
@@ -174,19 +201,24 @@ fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) -> bool {
     eprintln!("nagz-hir: first pass {secs:.2} s, {} threads, {crates} crates, {bodies} bodies", args.threads);
     eprintln!("nagz-hir: peak RSS {}", peak());
     print(&found);
-    let mut whole = all_linted(&engine);
+    not_linted.iter().for_each(|what| eprintln!("nagz-hir: not linted: {what}"));
+    let mut whole = all_linted(&engine) && not_linted.is_empty();
     for edit in &args.edits {
-        let path = std::fs::canonicalize(args.root.join(&edit.file)).expect("the file to edit");
+        let shown = edit.file.display();
+        let path = std::fs::canonicalize(args.root.join(&edit.file)).unwrap_or_else(|e| fail(&format!("--edit {shown}: {e}")));
         let vpath = VfsPath::from(ra_ap_paths::AbsPathBuf::assert_utf8(path.clone()));
-        let (file, _) = vfs.file_id(&vpath).expect("a file of the workspace");
-        let mut text = std::fs::read_to_string(&path).expect("the file to edit");
+        let Some((file, _)) = vfs.file_id(&vpath) else { fail(&format!("--edit {shown}: not a file of the workspace")) };
+        let mut text = std::fs::read_to_string(&path).unwrap_or_else(|e| fail(&format!("--edit {shown}: {e}")));
         let times = if matches!(edit.how, How::Text(_)) { 1 } else { args.times };
         for n in 0..times {
             match &edit.how {
-                How::Text(new) => text = std::fs::read_to_string(new).expect("the new text"),
+                How::Text(new) => {
+                    text = std::fs::read_to_string(new).unwrap_or_else(|e| fail(&format!("--with {}: {e}", new.display())));
+                }
                 How::Body => {
                     let body = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1));
-                    text.insert_str(body.expect("a function"), &format!(" let _nagz_hir_edit = {n};"));
+                    let Some(body) = body else { fail(&format!("--body {shown}: no function in it")) };
+                    text.insert_str(body, &format!(" let _nagz_hir_edit = {n};"));
                 }
                 How::Function => text.push_str(&format!("\nfn __nagz_hir_edit_{n}() {{}}\n")),
             }
