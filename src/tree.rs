@@ -88,6 +88,7 @@ impl<'f> Packages<'f> {
             }
             let inherits = doc.get("lints").and_then(|l| l.get("workspace")).and_then(toml::Value::as_bool) == Some(true);
             let mut config = if inherits || dir == self.root { self.workspace.clone() } else { Config::default() };
+            config.force_warn.clone_from(&self.workspace.force_warn);
             if !inherits && dir != self.root {
                 let _ = config.apply_manifest(&text, false);
             }

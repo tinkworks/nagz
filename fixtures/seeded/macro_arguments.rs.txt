@@ -1,0 +1,22 @@
+// `dbg!` and `todo!` inside another macro's arguments. A line ending in a tilde mark (two slashes, a tilde, the lint's
+// name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
+// line may have a finding from clippy.
+#![allow(dead_code, unused, unreachable_code)]
+
+macro_rules! same {
+    ($e:expr) => {
+        $e
+    };
+}
+
+fn debugging(x: u8) {
+    println!("{}", dbg!(x)); //~ clippy::dbg_macro
+    println!("{}", {
+        std::dbg!(x) //~ clippy::dbg_macro
+    });
+    let text = stringify!(dbg!(x));
+}
+
+fn unfinished() -> u8 {
+    same!(todo!()) //~ clippy::todo
+}

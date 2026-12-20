@@ -1,9 +1,9 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
 use crate::modtree::{Inherited, attr_text};
-use crate::{Config, Level, Lint};
+use crate::{Config, Level, Lint, tokens};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 
 /// One thing a lint found.
@@ -39,7 +39,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let file = parse.tree();
     let lines = LineIndex::new(text);
     let mut out = Vec::new();
-    let mut at = |lint: Lint, node: &SyntaxNode, message: String| {
+    let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String| {
         let test = in_test_file || in_test_code(node);
         let own: Vec<String> = attrs_outermost_first(node);
         let level = config.level_at(lint, test, above.attrs.iter().chain(own.iter()).map(String::as_str));
@@ -51,23 +51,28 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         if level == Level::Allow || (test && in_tests_allowed) {
             return;
         }
-        let (line, column) = lines.position(text, head_start(node));
+        let (line, column) = lines.position(text, start);
         out.push(Finding { lint, level, line, column, message });
     };
     for node in file.syntax().descendants() {
+        let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message);
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
                     macro_lints(&call, &mut at);
+                    for (lint, start, message) in tokens::macro_arguments(&call) {
+                        report(lint, &node, start, message.into());
+                    }
                 }
             }
-            SyntaxKind::METHOD_CALL_EXPR => {
-                if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
-                    let unwrap = call.name_ref().is_some_and(|n| n.text() == "unwrap");
-                    let no_args = call.arg_list().is_some_and(|a| a.args().next().is_none());
-                    if unwrap && no_args {
-                        at(Lint::UnwrapUsed, &node, "used `unwrap()` on an `Option` or a `Result` value".into());
-                    }
+            SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
+                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e)) {
+                    report(lint, &node, tokens::expr_start(&node), message.into());
+                }
+            }
+            SyntaxKind::CLOSURE_EXPR => {
+                if let Some(c) = ast::ClosureExpr::cast(node.clone()) {
+                    signature_types(c.param_list(), c.ret_type(), config, &mut at);
                 }
             }
             SyntaxKind::FN => {
@@ -110,15 +115,28 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
                     redundant_field(&f, &node, &mut at);
                 }
             }
-            SyntaxKind::RECORD_FIELD | SyntaxKind::STATIC | SyntaxKind::CONST | SyntaxKind::LET_STMT => {
-                if let Some(ty) = node.children().find_map(ast::Type::cast) {
-                    complexity(&ty, config, &mut at);
+            SyntaxKind::RECORD_FIELD | SyntaxKind::TUPLE_FIELD | SyntaxKind::STATIC | SyntaxKind::CONST | SyntaxKind::LET_STMT => {
+                if let Some(ty) = node.children().find_map(ast::Type::cast).filter(|_| !in_trait_impl(&node) && !in_extern_block(&node)) {
+                    complexity(&ty, false, config, &mut at);
                 }
             }
             _ => {}
         }
     }
     out
+}
+
+/// What `unwrap_used` or `byte_char_slices` says of `e` itself.
+fn expression(e: &ast::Expr) -> Option<(Lint, &'static str)> {
+    match e {
+        ast::Expr::MethodCallExpr(call) => {
+            let no_args = call.arg_list().is_some_and(|a| a.args().next().is_none());
+            let message = tokens::unwrap_message(call.name_ref()?.text())?;
+            no_args.then_some((Lint::UnwrapUsed, message))
+        }
+        ast::Expr::CallExpr(call) => tokens::unwrap_by_path(call).map(|message| (Lint::UnwrapUsed, message)),
+        _ => tokens::is_byte_char_slice(e).then_some((Lint::ByteCharSlices, tokens::BYTE_CHARS)),
+    }
 }
 
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
@@ -133,25 +151,22 @@ fn macro_lints(call: &ast::MacroCall, at: &mut Sink<'_>) {
         return;
     }
     match name.as_deref() {
-        Some("dbg") => at(Lint::DbgMacro, node, "the `dbg!` macro is intended as a debugging tool".into()),
-        Some("todo") => at(Lint::Todo, node, "`todo` should not be present in production code".into()),
+        Some("dbg") => at(Lint::DbgMacro, node, tokens::DBG.into()),
+        Some("todo") => at(Lint::Todo, node, tokens::TODO.into()),
         _ => {}
     }
 }
 
 fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
     let node = f.syntax();
-    if node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST) {
+    if in_extern_block(node) {
         return;
     }
     if f.unsafe_token().is_some() {
         at(Lint::UnsafeCode, node, "declaration of an `unsafe` function".into());
     }
-    let in_trait_impl = node
-        .ancestors()
-        .skip(1)
-        .find_map(ast::Impl::cast)
-        .is_some_and(|i| i.trait_().is_some() && node.parent().and_then(|p| p.parent()).is_some_and(|g| g == *i.syntax()));
+    // The trait's signature forces an impl's: clippy reads neither its length nor its types.
+    let in_trait_impl = in_trait_impl(node);
     if let Some(params) = f.param_list() {
         let count = params.params().count() + usize::from(params.self_param().is_some());
         if count > config.too_many_arguments_threshold && !in_trait_impl && f.abi().is_none() {
@@ -159,14 +174,11 @@ fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
             let anchor = f.name().map_or_else(|| node.clone(), |n| n.syntax().clone());
             at(Lint::TooManyArguments, &anchor, message);
         }
-        for p in params.params() {
-            if let Some(ty) = p.ty() {
-                complexity(&ty, config, at);
-            }
-        }
     }
-    if let Some(ty) = f.ret_type().and_then(|r| r.ty()) {
-        complexity(&ty, config, at);
+    if !in_trait_impl {
+        // An `async fn`'s type is one the compiler wrote (`impl Future<Output = ..>`), which clippy leaves alone.
+        let written = f.ret_type().filter(|_| f.async_token().is_none());
+        signature_types(f.param_list(), written, config, at);
     }
     if let Some(stmts) = f.body().and_then(|b| b.stmt_list()) {
         needless_return_in(&stmts, at);
@@ -257,46 +269,33 @@ fn redundant_field(f: &ast::RecordExprField, node: &SyntaxNode, at: &mut Sink<'_
     }
 }
 
+/// `type_complexity` on the types a function or a closure writes.
+fn signature_types(params: Option<ast::ParamList>, ret: Option<ast::RetType>, config: &Config, at: &mut Sink<'_>) {
+    let receiver = params.as_ref().and_then(ast::ParamList::self_param).and_then(|p| p.ty());
+    for ty in receiver.into_iter().chain(params.iter().flat_map(ast::ParamList::params).filter_map(|p| p.ty())) {
+        complexity(&ty, true, config, at);
+    }
+    if let Some(ty) = ret.and_then(|r| r.ty()) {
+        complexity(&ty, false, config, at);
+    }
+}
+
 /// clippy's `type_complexity`: a score that grows with the type's size and, for each level of
 /// nesting, with the names in it. Types in a signature, a field, a `let`, a `static` or a `const`.
-fn complexity(ty: &ast::Type, config: &Config, at: &mut Sink<'_>) {
-    let score = score(ty.syntax(), 1, false);
-    if score > config.type_complexity_threshold {
+fn complexity(ty: &ast::Type, parameter: bool, config: &Config, at: &mut Sink<'_>) {
+    if crate::complexity::score(ty, parameter) > config.type_complexity_threshold {
         at(Lint::TypeComplexity, ty.syntax(), "very complex type used. Consider factoring parts into `type` definitions".into());
     }
 }
 
-fn score(node: &SyntaxNode, nest: u64, direct_bound: bool) -> u64 {
-    let mut total = 0;
-    let mut next = nest;
-    match node.kind() {
-        SyntaxKind::INFER_TYPE | SyntaxKind::PTR_TYPE | SyntaxKind::REF_TYPE => total += 1,
-        // A trait bound's own path is no type in rustc's tree; its arguments are.
-        SyntaxKind::PATH_TYPE if direct_bound => {}
-        SyntaxKind::PATH_TYPE | SyntaxKind::SLICE_TYPE | SyntaxKind::TUPLE_TYPE | SyntaxKind::ARRAY_TYPE => {
-            total += 10 * nest;
-            next += 1;
-        }
-        SyntaxKind::FN_PTR_TYPE => {
-            let rust_abi = ast::FnPtrType::cast(node.clone())
-                .is_none_or(|f| f.abi().is_none_or(|a| a.abi_string().is_none_or(|s| s.text() == "\"Rust\"")));
-            if rust_abi {
-                total += 50 * nest;
-                next += 1;
-            }
-        }
-        SyntaxKind::DYN_TRAIT_TYPE => {
-            if node.descendants().any(|n| n.kind() == SyntaxKind::FOR_BINDER) {
-                total += 50 * nest;
-                next += 1;
-            } else {
-                total += 20 * nest;
-            }
-        }
-        _ => {}
-    }
-    let is_bound = node.kind() == SyntaxKind::TYPE_BOUND;
-    total + node.children().map(|child| score(&child, next, is_bound)).sum::<u64>()
+/// Is `node` an item of an `impl Trait for T`?
+fn in_trait_impl(node: &SyntaxNode) -> bool {
+    node.parent().and_then(|list| list.parent()).and_then(ast::Impl::cast).is_some_and(|i| i.trait_().is_some())
+}
+
+/// Is `node` an item of an `extern` block, which declares and doesn't define?
+fn in_extern_block(node: &SyntaxNode) -> bool {
+    node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
 }
 
 /// Is `node` in code that only a test build compiles: under `#[cfg(test)]` or `#[test]`?
@@ -367,7 +366,7 @@ fn attrs_outermost_first(node: &SyntaxNode) -> Vec<String> {
 
 /// Where a node's own text starts: after the attributes and comments that lead it, which is
 /// where clippy points.
-fn head_start(node: &SyntaxNode) -> TextSize {
+pub(crate) fn head_start(node: &SyntaxNode) -> TextSize {
     node.children_with_tokens()
         .find(|c| !matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::COMMENT | SyntaxKind::WHITESPACE))
         .map_or_else(|| node.text_range().start(), |c| c.text_range().start())

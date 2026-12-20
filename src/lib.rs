@@ -6,12 +6,14 @@
 //! them. Findings print in clippy's shape (`warning: ... --> file:line:col`) with the lint's name.
 
 mod cache;
+mod complexity;
 mod config;
 mod files;
 mod lints;
 mod modtree;
 mod needless;
 mod source;
+mod tokens;
 mod tree;
 
 pub use cache::Cache;

@@ -2,7 +2,7 @@
 """The parity scoreboard: nagz against real clippy, per lint, over a corpus (docs: README, scoreboard/).
 
     scripts/scoreboard.py fixtures [--check] [--update] [--out DIR]
-    scripts/scoreboard.py simee CHECKOUT [--out DIR]
+    scripts/scoreboard.py simee CHECKOUT [--force-warn LINT,LINT] [--out DIR]
 
 NAGZ=path uses that nagz binary and builds nothing.
 
@@ -16,7 +16,10 @@ target/scoreboard).
 at warn, checks that clippy fires exactly where the marks are. Findings of clippy's that no mark names are listed and counted too (so the fixtures are true), and with
 --check compares with scoreboard/fixtures.json: a lint that was at parity (and fired) and no longer is fails the run.
 --update writes that file. `simee` runs on a checkout at the commit in scoreboard/simee.pin, with
-simee's own lint levels, and never fails: it is read by hand.
+simee's own lint levels, and never fails: it is read by hand. With --force-warn both tools report those
+lints alone, at every place they fire, one an attribute allows too (rustc's --force-warn): simee allows most
+of its sites, so this is what counts a lint's misses there. Only files clippy compiled count then, since
+nagz also reads the code of the targets and features this build leaves out.
 """
 import argparse, json, os, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
 
@@ -63,8 +66,21 @@ def clippy(root, extra, nagz_root=None):
     return found
 
 
-def nagz(root, binary):
-    r = subprocess.run([str(binary), str(root)], capture_output=True, text=True)
+def compiled(root):
+    """The files of `root` that clippy's run compiled, from cargo's dep-info."""
+    found, rootp = set(), str(root) + "/"
+    for d in (root / "target").rglob("*.d"):
+        for path in re.findall(r"(?:^|\s)(\S+\.rs)\b", d.read_text()):
+            path = path.removeprefix(rootp)
+            if not path.startswith(("/", "target/")):
+                found.add(path)
+    if not found:
+        sys.exit(f"no dep-info under {root}/target: can't tell which files clippy compiled")
+    return found
+
+
+def nagz(root, binary, force=()):
+    r = subprocess.run([str(binary), str(root), *(x for l in force for x in ("--force-warn", l))], capture_output=True, text=True)
     found, path = set(), None
     for line in r.stdout.splitlines():
         m = re.match(r"\s+--> (.+):(\d+):(\d+)$", line)
@@ -183,15 +199,22 @@ def simee(args):
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
     if head != pin:
         sys.exit(f"{root} is at {head or 'no commit'}, the pin is {pin}: git -C {root} checkout {pin}")
-    clip = clippy(root, ["--profile", "ci", "-j", str(args.jobs)])
-    ngz = nagz(root, nagz_binary())
-    write(pathlib.Path(args.out), "simee", "simee", f"auto-mobile-oss/simee at {pin[:12]}", table(clip, ngz))
+    force = [l for l in args.force_warn.split(",") if l]
+    flags = ["--", *(x for l in force for x in ("--force-warn", l))] if force else []
+    clip = clippy(root, ["--profile", "ci", "-j", str(args.jobs), *flags])
+    ngz = nagz(root, nagz_binary(), force)
+    name, corpus = "simee", f"auto-mobile-oss/simee at {pin[:12]}"
+    if force:
+        files = compiled(root)
+        clip, ngz = ({x for x in found if x[2] in force and x[0] in files} for found in (clip, ngz))
+        name, corpus = "simee-force-warn", f"{corpus}, --force-warn, the {len(files)} files clippy compiled"
+    write(pathlib.Path(args.out), name, name, corpus, table(clip, ngz))
 
 
 p = argparse.ArgumentParser()
 sub = p.add_subparsers(dest="cmd", required=True)
 f = sub.add_parser("fixtures"); f.add_argument("--check", action="store_true"); f.add_argument("--update", action="store_true")
-s = sub.add_parser("simee"); s.add_argument("checkout"); s.add_argument("--jobs", type=int, default=3)
+s = sub.add_parser("simee"); s.add_argument("checkout"); s.add_argument("--jobs", type=int, default=3); s.add_argument("--force-warn", default="")
 for x in (f, s):
     x.add_argument("--out", default=str(REPO / "target/scoreboard"))
 a = p.parse_args()

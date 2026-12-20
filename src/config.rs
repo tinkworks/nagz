@@ -52,6 +52,8 @@ pub struct Config {
     /// The crate root's level attributes (`#![warn(..)]`, `#![cfg_attr(test, allow(..))]`), in order, for every file
     /// of the crate: a lint, its level, and whether it holds only in test code.
     crate_levels: Vec<(Lint, Level, bool)>,
+    /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
+    pub force_warn: Vec<Lint>,
 }
 
 impl Default for Config {
@@ -66,6 +68,7 @@ impl Default for Config {
             allow_unwrap_in_tests: false,
             allow_dbg_in_tests: false,
             crate_levels: Vec::new(),
+            force_warn: Vec::new(),
         }
     }
 }
@@ -93,6 +96,9 @@ impl Config {
     /// The innermost attribute naming the lint or one of its groups decides, as rustc does, except that nothing
     /// lowers `forbid`. `test` says the place is test code, where `cfg_attr(test, ..)` applies.
     pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
+        if self.force_warn.contains(&lint) {
+            return Level::Warn;
+        }
         let mut level = self.level(lint);
         let mut set = |next: Level| {
             if level != Level::Forbid {
