@@ -34,7 +34,12 @@ is one), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing 
 not as clippy would have: stderr names it and says why. That is one of:
 
 - a file of a crate that isn't UTF-8 text, or a directory that can't be listed and may hold one;
-- a module or a target outside of the root, also by a symbolic link: run nagz on the directory that holds both;
+- a module or a target outside of the root, also by a symbolic link, and a member or a directory of targets (`tests/`,
+  `examples/`, `src/bin/` and the like) that is a link out of the root or to nothing: run nagz on the directory that holds
+  both;
+- a `mod` with no file, by its name, a `#[path]` or a `cfg_attr(.., path = ..)`, in a crate or a build script, which rustc
+  refuses (E0583). One under a `cfg` that is off in every build, such as `cfg(any())`, is none; one under a feature or a
+  target is, as with `cfg(windows)`, which fails only there;
 - a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
 - a file that nests too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax tree in each
   other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, or text
@@ -42,7 +47,8 @@ not as clippy would have: stderr names it and says why. That is one of:
   Apple M3 Max, `nesting::tree` on each);
 - a `Cargo.toml` or `clippy.toml` that cargo or clippy 1.100.1 refuses: no TOML, a level that isn't `allow`, `warn`,
   `deny` or `forbid`, `[lints] workspace = true` without a `[workspace.lints]` in the root, a member or a target's
-  file that isn't there, a key that clippy doesn't have. `src/manifest.rs` has the list. The files are linted at the levels
+  file that isn't there, a directory with no `Cargo.toml` that a pattern in `members` matches (any `crates/**` matches
+  `crates/` itself), a key that clippy doesn't have. `src/manifest.rs` has the list. The files are linted at the levels
   that could be read.
 
 `--doc-links` has its own 4 and 5, below.
@@ -51,8 +57,8 @@ What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, 
 neither has is none: nagz can't tell a typing error from a lint that it doesn't port.
 
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
-root. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is looked at, and a `**` in `members`
-isn't followed into one.
+root, an inline module's `#[path]` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
+looked at, and a `**` in `members` isn't followed into one.
 
 ### Use it in a repository
 

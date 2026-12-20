@@ -36,10 +36,12 @@ pub struct Report {
     /// The files of a crate that nest too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax
     /// tree in each other, or 128 blocks and modules, or text that may be as deep.
     pub too_deep: Vec<String>,
-    /// The files that a crate loads from outside of the tree.
+    /// The files that a crate loads from outside of the tree, and the members and directories of targets that are links out
+    /// of it or to nothing.
     pub outside: Vec<String>,
     /// Each `Cargo.toml` and `clippy.toml` that cargo or clippy refuses, and why. The files under it were checked at the
-    /// levels that could be read: the defaults for a file that doesn't parse.
+    /// levels that could be read: the defaults for a file that doesn't parse. Each file with a `mod` that a build may have
+    /// and that has no file in the tree is here too: rustc refuses its crate.
     pub refused: Vec<(String, String)>,
     /// The others with something that cargo or clippy warns about, and what.
     pub warnings: Vec<(String, String)>,
@@ -503,9 +505,10 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
     let cut: BTreeSet<String> = cut.iter().chain(tree.cut()).map(|p| shown(p)).collect();
     let (unlisted, skipped): (Vec<_>, Vec<_>) = source.unlisted().iter().partition(|dir| may_hold_a_crate_s(dir, &packages, &tree));
     let [unlisted, skipped] = [unlisted, skipped].map(|dirs| dirs.into_iter().map(|p| shown(p)).collect());
-    let outside = tree.outside().union(&packages.outside).map(|p| shown(p)).collect();
-    let [refused, warnings] =
-        [&packages.refused, &packages.warnings].map(|all| all.iter().map(|(p, why)| (shown(p), why.clone())).collect());
+    let outside = tree.outside().iter().chain(&packages.outside).chain(&source.outside).collect::<BTreeSet<_>>();
+    let outside = outside.into_iter().map(|p| shown(p)).collect();
+    let refused = packages.refused.iter().chain(tree.missing()).map(|(p, why)| (shown(p), why.clone())).collect();
+    let warnings = packages.warnings.iter().map(|(p, why)| (shown(p), why.clone())).collect();
     let mut report = Report { cut: cut.into_iter().collect(), unlisted, skipped, outside, refused, warnings, ..Report::default() };
     keep_summaries(&read, cache);
     // Without any crate, every file is linted by itself.
@@ -683,6 +686,40 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
 #[cfg(test)]
 mod tests {
     use super::on_threads;
+    use crate::{Cache, Config, Memory, lint_files};
+    use std::path::PathBuf;
+
+    /// What the binary says of a tree on disk, said of one in memory: a `mod` with no file, a pattern in `members` that
+    /// matches a directory with no manifest, and a member that is a link out of the tree.
+    #[test]
+    fn a_tree_in_memory_has_what_was_not_checked() {
+        let package = "[package]\nname = \"a\"\n";
+        for (files, links, unchecked) in [
+            (vec![("Cargo.toml", package), ("src/lib.rs", "mod m;\n")], vec![], "src/lib.rs"),
+            (
+                vec![
+                    ("Cargo.toml", "[workspace]\nmembers = [\"c/*\"]\n"),
+                    ("c/a/Cargo.toml", package),
+                    ("c/a/src/lib.rs", ""),
+                    ("c/d/x.md", ""),
+                ],
+                vec![],
+                "Cargo.toml",
+            ),
+            (
+                vec![("Cargo.toml", "[workspace]\nmembers = [\"c/*\"]\n"), ("c/a/Cargo.toml", package), ("c/a/src/lib.rs", "")],
+                vec![("c/o", "../../out")],
+                "c/o",
+            ),
+            (vec![("Cargo.toml", package), ("src/lib.rs", "")], vec![("tests", "/out/t")], "tests"),
+        ] {
+            let bytes = files.iter().map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()));
+            let memory = Memory::with_links(bytes, links.iter().map(|(p, to)| (PathBuf::from(p), PathBuf::from(to))));
+            let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+            let paths: Vec<String> = report.unchecked().into_iter().map(|(p, _)| p).collect();
+            assert_eq!(paths, [unchecked], "{files:?} {links:?}");
+        }
+    }
 
     /// The answers of a worker that panicked were dropped, and what was left looked like a clean run.
     #[test]

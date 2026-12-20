@@ -14,7 +14,8 @@
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file is one), 3 git couldn't
 //! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
-//! nests too deep or is outside of the tree, or a `Cargo.toml` or `clippy.toml` that cargo or clippy refuses. What they only
+//! nests too deep or is outside of the tree, a `mod` with no file, or a `Cargo.toml` or `clippy.toml` that cargo or clippy
+//! refuses. What they only
 //! warn about is a warning on stderr. With `--doc-links`: 0, 1, 2 (a build without the feature too), 4 the workspace can't be
 //! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
 //! their level.

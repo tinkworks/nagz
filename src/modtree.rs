@@ -6,7 +6,7 @@
 //! `mod x;` to `x.rs`, `x/mod.rs` or a `#[path]`, and each file reached gets the attributes above
 //! it. Only attributes that change an answer are kept: the lint levels, `cfg_attr` and `cfg(test)`.
 
-use crate::builds::{Features, NEVER, may_lack};
+use crate::builds::{Features, NEVER, may_have, may_lack};
 use crate::config::sets_a_level;
 use crate::files::Files;
 use crate::needed::any_in;
@@ -113,12 +113,14 @@ pub(crate) fn module_name(module: &ast::Module) -> Option<String> {
     Some(name.strip_prefix("r#").unwrap_or(&name).to_string())
 }
 
-/// The paths that the `cfg_attr`s of `module` may give it.
-fn cfg_paths(module: &ast::Module) -> Vec<String> {
+/// The paths that the `cfg_attr`s of `module` may give it, each with the predicate that gives it.
+fn cfg_paths(module: &ast::Module) -> Vec<(String, String)> {
     let of = |text: String| {
-        let rest = text.strip_prefix("cfg_attr(")?;
-        let found = rest.split(",path=\"").skip(1).filter_map(|p| p.split_once('"')).map(|(path, _)| path.to_string());
-        Some(found.collect::<Vec<_>>())
+        let rest = text.strip_prefix("cfg_attr(")?.strip_suffix(')')?;
+        let parts = crate::cfg::split(rest);
+        let (predicate, given) = parts.split_first()?;
+        let found = given.iter().filter_map(|p| Some(p.strip_prefix("path=")?.trim_matches('"').to_string()));
+        Some(found.map(|path| (path, predicate.to_string())).collect::<Vec<_>>())
     };
     module.attrs().filter_map(|a| of(attr_text(&a))).flatten().collect()
 }
@@ -148,17 +150,23 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 pub struct ModDecl {
     /// The inline modules around it, outermost first.
     pub inline: Vec<String>,
+    /// The `#[path]` of each of them that has one, at its place in `inline`: the directory of its modules.
+    #[serde(default)]
+    pub inline_paths: Vec<Option<String>>,
     pub name: String,
     /// `#[path = ".."]`, if it has one.
     pub path: Option<String>,
-    /// The paths that a `cfg_attr` may give it.
-    pub cfg_paths: Vec<String>,
+    /// The paths that a `cfg_attr` may give it, each with the predicate that gives it.
+    pub cfg_paths: Vec<(String, String)>,
     /// The kept attributes of the inline modules around it and of the declaration itself.
     pub above: Inherited,
     /// It is `pub`, or an inline module around it is.
     pub public: bool,
     /// It or an inline module around it has a `#[macro_use]`: the file's macros reach what follows it.
     pub macro_use: bool,
+    /// The predicates of every `cfg` on it and on the inline modules around it, `#![cfg(..)]`s in them included.
+    #[serde(default)]
+    pub cfgs: Vec<String>,
 }
 
 /// What other files need of one file: its kept inner attributes, its `mod name;`s and the names of std's macros that it
@@ -166,6 +174,9 @@ pub struct ModDecl {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Summary {
     pub inner: Inherited,
+    /// The predicates of the file's own `#![cfg(..)]`s.
+    #[serde(default)]
+    pub cfgs: Vec<String>,
     pub mods: Vec<ModDecl>,
     pub macros: StdNames,
 }
@@ -182,7 +193,8 @@ pub fn summarize(text: &str) -> Summary {
     let mut summary = Summary::default();
     if modules {
         kept(source.attrs(), &mut summary.inner);
-        collect(source.items(), &mut Vec::new(), &Inherited::default(), [false; 2], &mut summary.mods);
+        summary.cfgs = cfgs_of(source.attrs());
+        collect(source.items(), &mut Vec::new(), (&Inherited::default(), &[]), [false; 2], &mut summary.mods);
     }
     if macros {
         summary.macros = arguments::std_names(source.syntax());
@@ -190,7 +202,18 @@ pub fn summarize(text: &str) -> Summary {
     summary
 }
 
-fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, above: &Inherited, around: [bool; 2], out: &mut Vec<ModDecl>) {
+/// The predicates of the `cfg(..)`s among `attrs`.
+fn cfgs_of(attrs: impl Iterator<Item = ast::Attr>) -> Vec<String> {
+    attrs.filter_map(|a| Some(attr_text(&a).strip_prefix("cfg(")?.strip_suffix(')')?.to_string())).collect()
+}
+
+fn collect(
+    items: impl Iterator<Item = ast::Item>,
+    inline: &mut Vec<(String, Option<String>)>,
+    (above, cfgs): (&Inherited, &[String]),
+    around: [bool; 2],
+    out: &mut Vec<ModDecl>,
+) {
     for item in items {
         let ast::Item::Module(module) = item else { continue };
         let Some(name) = module_name(&module) else { continue };
@@ -198,21 +221,31 @@ fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, abo
         let macro_use = around[1] || module.attrs().any(|a| attr_text(&a).contains("macro_use"));
         let mut here = above.clone();
         kept(module.attrs(), &mut here);
+        let mut on = cfgs.to_vec();
+        on.extend(cfgs_of(module.attrs()));
         if let Some(list) = module.item_list() {
             // An inline module's own `#![..]` sit in its item list.
             kept(list.attrs(), &mut here);
-            inline.push(name);
-            collect(list.items(), inline, &here, [public, macro_use], out);
+            on.extend(cfgs_of(list.attrs()));
+            // Its modules live in the directory of its name, or in the one its `#[path]` names.
+            inline.push((name, path_attr(&module)));
+            collect(list.items(), inline, (&here, &on), [public, macro_use], out);
             inline.pop();
         } else {
             out.push(ModDecl {
-                inline: inline.clone(),
+                inline: inline.iter().map(|(name, _)| name.clone()).collect(),
+                inline_paths: if inline.iter().any(|(_, path)| path.is_some()) {
+                    inline.iter().map(|(_, p)| p.clone()).collect()
+                } else {
+                    Vec::new()
+                },
                 name,
                 path: path_attr(&module),
                 cfg_paths: cfg_paths(&module),
                 above: here,
                 public,
                 macro_use,
+                cfgs: on,
             });
         }
     }
@@ -227,13 +260,24 @@ pub(crate) fn loads(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files
 /// root do, or in the directory of its name.
 fn places(file: &Path, mod_rs: bool, decl: &ModDecl) -> Vec<PathBuf> {
     let dir = file.parent().unwrap_or(Path::new(""));
-    // Where `mod x;` looks for x at this file's top level.
-    let children = if mod_rs { dir.to_path_buf() } else { dir.join(file.file_stem().unwrap_or_default()) };
-    let nested: PathBuf = decl.inline.iter().fold(children, |p, m| p.join(m));
-    // `#[path]` at the top level is relative to the file's directory; inside inline modules, to their directory.
-    let candidates = match &decl.path {
-        Some(path) => vec![if decl.inline.is_empty() { dir } else { &nested }.join(path)],
-        None => vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")],
+    // As rustc's `mod_dir_path`: the modules of a file that isn't a crate root, a `mod.rs` or a `#[path]` file live in the
+    // directory of its name, but a `#[path]` at its top level, or on an inline module, starts from the file's directory.
+    let mut name_of_file = (!mod_rs).then(|| file.file_stem().unwrap_or_default());
+    let mut nested = dir.to_path_buf();
+    for (at, name) in decl.inline.iter().enumerate() {
+        if let Some(path) = decl.inline_paths.get(at).and_then(Option::as_ref) {
+            nested.push(path);
+            name_of_file = None;
+        } else {
+            nested.extend(name_of_file.take());
+            nested.push(name);
+        }
+    }
+    let candidates = if let Some(path) = &decl.path {
+        vec![nested.join(path)]
+    } else {
+        nested.extend(name_of_file);
+        vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")]
     };
     candidates.into_iter().map(|c| normalize(&c)).collect()
 }
@@ -299,6 +343,10 @@ pub(crate) struct ModTree {
     outside: BTreeSet<PathBuf>,
     /// The files that a `mod` loads if a `cfg_attr` says so. Their crate isn't known to have them.
     perhaps: BTreeSet<PathBuf>,
+    /// Each file with a `mod` that a build may have and that has no file in the tree, and what rustc says of it.
+    missing: BTreeSet<(PathBuf, String)>,
+    /// The files that a build may have, by package, walked as such.
+    built: HashSet<(PathBuf, usize)>,
 }
 
 impl ModTree {
@@ -317,7 +365,8 @@ impl ModTree {
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
                 let start = Inherited { attrs, test: target.test };
                 let view = View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, mod_rs: true };
-                tree.file(&target.root, (at, view), summaries, files, &mut Vec::new());
+                let built = (target.is_built(on), on);
+                tree.file(&target.root, (at, view), built, (summaries, files), &mut Vec::new());
             }
         }
         tree
@@ -344,6 +393,11 @@ impl ModTree {
         &self.outside
     }
 
+    /// Each file with a `mod` that a build may have and whose file isn't in the tree, and why: rustc refuses the crate.
+    pub(crate) fn missing(&self) -> &BTreeSet<(PathBuf, String)> {
+        &self.missing
+    }
+
     /// The files that a crate has, or may have by a `cfg_attr`, with those that these load.
     pub(crate) fn reached(&self, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> HashSet<PathBuf> {
         let perhaps = self.perhaps.iter().filter(|p| !self.files.contains_key(*p)).flat_map(|p| files_below(p, summaries, files));
@@ -356,13 +410,14 @@ impl ModTree {
     }
 
     /// `file`, as `view` has it. `root` says its modules live beside it, as a crate root's, a `mod.rs`'s or a
-    /// `#[path]` file's do. `around` are the files that this one is in.
+    /// `#[path]` file's do. `around` are the files that this one is in. `built` says whether a build of the package, with
+    /// the features that are on, may have it.
     fn file(
         &mut self,
         file: &Path,
         (package, view): (usize, View),
-        summaries: &HashMap<PathBuf, Summary>,
-        files: &dyn Files,
+        (built, on): (bool, &Features),
+        (summaries, files): (&HashMap<PathBuf, Summary>, &dyn Files),
         around: &mut Vec<PathBuf>,
     ) {
         // rustc refuses a file that loads itself.
@@ -370,29 +425,47 @@ impl ModTree {
             return;
         }
         let known = self.files.entry(file.to_path_buf()).or_default();
-        if known.iter().any(|(of, known)| *of == package && *known == view) {
+        let seen = known.iter().any(|(of, known)| *of == package && *known == view);
+        // A way that is known is walked again only when a build may have it and the walks before had it in none.
+        if seen && (!built || self.built.contains(&(file.to_path_buf(), package))) {
             return;
         }
-        if around.len() > DEEPEST || known.iter().filter(|(of, _)| *of == package).count() >= MOST_VIEWS {
+        if !seen && (around.len() > DEEPEST || known.iter().filter(|(of, _)| *of == package).count() >= MOST_VIEWS) {
             self.cut.insert(file.to_path_buf());
             return;
         }
-        known.push((package, view.clone()));
+        if !seen {
+            known.push((package, view.clone()));
+        }
+        if built {
+            self.built.insert((file.to_path_buf(), package));
+        }
         let Some(summary) = summaries.get(file) else { return };
+        let may_build = |cfgs: &[String], test: bool| {
+            let tests: &[bool] = if test { &[true] } else { &[false, true] };
+            tests.iter().any(|&test| summary.cfgs.iter().chain(cfgs).all(|cfg| may_have(cfg, test, on)))
+        };
         let View { above: mut here, builds, of_root, private, mod_rs } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
         let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
         around.push(file.to_path_buf());
         for decl in &summary.mods {
-            for path in &decl.cfg_paths {
+            let built = built && may_build(&decl.cfgs, here.test || decl.above.test);
+            for (path, cfg) in &decl.cfg_paths {
                 let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
                 let (place, found) = (places(file, mod_rs, &one), loads(file, mod_rs, &one, files));
+                if found.is_none() && built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test) {
+                    self.lost(file, &one, &place, files);
+                }
                 self.perhaps.extend(found);
                 self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)));
             }
             let Some(child) = loads(file, mod_rs, decl, files) else {
                 let places = places(file, mod_rs, decl);
+                if built {
+                    self.lost(file, decl, &places, files);
+                }
                 self.outside.extend(places.iter().filter(|p| !inside(files.root(), p)).cloned());
                 self.absent.extend(places);
                 continue;
@@ -402,9 +475,19 @@ impl ModTree {
             inherited.test |= decl.above.test;
             let mod_rs = modules_beside(decl, &child);
             let view = View { above: inherited, builds, of_root, private: private && !decl.public, mod_rs };
-            self.file(&child, (package, view), summaries, files, around);
+            self.file(&child, (package, view), (built, on), (summaries, files), around);
         }
         around.pop();
+    }
+
+    /// Note that `decl` in `file` finds none of `places` in the tree. One outside of the tree is [`ModTree::outside`]'s.
+    fn lost(&mut self, file: &Path, decl: &ModDecl, places: &[PathBuf], files: &dyn Files) {
+        if places.iter().any(|p| !inside(files.root(), p)) {
+            return;
+        }
+        let names: Vec<String> = places.iter().map(|p| format!("`{}`", p.strip_prefix(files.root()).unwrap_or(p).display())).collect();
+        let why = format!("rustc finds no file for `mod {}`: there is no {}", decl.name, names.join(" or "));
+        self.missing.insert((file.to_path_buf(), why));
     }
 }
 

@@ -64,7 +64,8 @@ fn matches(pattern: &[char], text: &[char]) -> bool {
     }
 }
 
-/// The directories with a manifest that `pattern` names. A `**` isn't followed into a directory that a listing leaves out.
+/// The directories that `pattern` names, as cargo's glob finds them. A `**` isn't followed into a directory that a listing
+/// leaves out or a link.
 fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<PathBuf> {
     let chars = |s: &std::ffi::OsStr| s.to_string_lossy().chars().collect::<Vec<char>>();
     let mut dirs = vec![root.to_path_buf()];
@@ -82,12 +83,14 @@ fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<PathBuf> {
             let fits = |d: &PathBuf| d.file_name().is_some_and(|name| matches(&wanted, &chars(name)));
             dirs = dirs.iter().flat_map(|dir| files.dirs_in(dir)).filter(fits).collect();
         } else {
-            for dir in &mut dirs {
-                dir.push(part);
-            }
+            // What isn't there matches nothing.
+            dirs = dirs
+                .iter()
+                .map(|dir| dir.join(part))
+                .filter(|dir| dir.parent().is_some_and(|up| files.dirs_in(up).contains(dir)))
+                .collect();
         }
     }
-    dirs.retain(|dir| files.has(&dir.join("Cargo.toml")));
     dirs
 }
 
@@ -112,6 +115,7 @@ impl Members {
         let mut todo: Vec<(PathBuf, PathBuf)> = Vec::new();
         for pattern in &out.patterns {
             if pattern.components().any(is_pattern) {
+                // Cargo takes every directory that a pattern matches as a member, and fails on one with no manifest.
                 todo.extend(expand(pattern, root, files).into_iter().map(|dir| (dir, root.to_path_buf())));
             } else {
                 todo.push((pattern.clone(), root.to_path_buf()));
@@ -182,6 +186,8 @@ pub(crate) struct Whole<'f> {
     unlisted: Vec<PathBuf>,
     /// Those of `paths` that count only when a crate has them.
     optional: HashSet<PathBuf>,
+    /// The members and the places of targets that are links out of the tree or to nothing: cargo reads them, nagz can't.
+    pub(crate) outside: BTreeSet<PathBuf>,
     pub(crate) members: Members,
 }
 
@@ -193,18 +199,20 @@ impl<'f> Whole<'f> {
             set: source.paths().iter().cloned().collect(),
             unlisted: source.unlisted().to_vec(),
             optional: HashSet::new(),
+            outside: BTreeSet::new(),
             members: Members::find(source),
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
         whole.link(source.links(), &mut links);
         let left_out: Vec<PathBuf> = whole.members.dirs.iter().filter(|d| !whole.lists(&d.join("Cargo.toml"))).cloned().collect();
         for dir in left_out {
-            let Listing { paths, links: more, unlisted } = source.below(&dir);
+            let Listing { paths, links: more, unlisted, outside } = source.below(&dir);
             for path in paths {
                 whole.add(path, false);
             }
             whole.link(&more, &mut links);
             whole.unlisted.extend(unlisted);
+            whole.outside.extend(outside);
         }
         let packages: Vec<PathBuf> =
             whole.paths.iter().filter(|p| p.ends_with("Cargo.toml")).filter_map(|p| p.parent()).map(Path::to_path_buf).collect();
@@ -212,7 +220,15 @@ impl<'f> Whole<'f> {
             for place in ["src/bin", "tests", "benches", "examples"] {
                 let dir = package.join(place);
                 if dir.ancestors().take_while(|d| *d != package).any(|d| links.contains(d)) {
-                    source.below(&dir).paths.into_iter().for_each(|p| whole.add(p, true));
+                    let Listing { paths, outside, .. } = source.below(&dir);
+                    for path in paths {
+                        whole.add(path, true);
+                    }
+                    if !outside.is_empty() {
+                        // Nothing in it can be read.
+                        whole.outside.extend(outside);
+                        continue;
+                    }
                 }
                 for name in SKIPPED {
                     let main = dir.join(name).join("main.rs");

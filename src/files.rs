@@ -47,6 +47,8 @@ pub struct Listing {
     pub links: Vec<PathBuf>,
     /// The directories that couldn't be listed.
     pub unlisted: Vec<PathBuf>,
+    /// The directory asked for, when it is a link that leads out of the tree or to nothing: nothing in it is read.
+    pub outside: Vec<PathBuf>,
 }
 
 /// A tree of files: every path in it, and each one's bytes.
@@ -189,6 +191,8 @@ impl Files for Dir {
         if self.inside(dir).is_some() {
             walk(dir, &mut listing);
             listing.paths.sort();
+        } else if dir.ancestors().take_while(|d| *d != self.root).any(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_symlink())) {
+            listing.outside.push(dir.to_path_buf());
         }
         listing
     }
@@ -233,7 +237,12 @@ impl<T> Store<T> {
     }
 
     fn is_shown(&self, link: &Path) -> bool {
-        named(link) || (link.file_name().is_some_and(|n| !skipped(n)) && self.is_dir(link))
+        named(link) || (link.file_name().is_some_and(|n| !skipped(n)) && self.may_be_dir(link))
+    }
+
+    /// Whether `path` leads to a directory, or out of the tree, where it may.
+    fn may_be_dir(&self, path: &Path) -> bool {
+        self.is_dir(path) || (!named(path) && self.leads(path) == Leads::Nowhere)
     }
 
     pub(crate) fn leads(&self, path: &Path) -> Leads {
@@ -314,7 +323,8 @@ impl<T> Store<T> {
     pub(crate) fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
         let Leads::To(real) = self.leads(dir) else { return Vec::new() };
         let of_files = Store::<T>::inside(&self.files, &real).filter(|p| p.components().count() > 1);
-        let of_links = Store::<T>::inside(&self.links, &real).filter(|p| p.components().count() > 1 || self.is_dir(&real.join(p)));
+        // A link that leads out of the tree may lead to a directory: nothing here says that it doesn't.
+        let of_links = Store::<T>::inside(&self.links, &real).filter(|p| p.components().count() > 1 || self.may_be_dir(&real.join(p)));
         let first = |p: &Path| p.components().next().map(|c| dir.join(c));
         let mut dirs: Vec<PathBuf> = of_files.chain(of_links).filter_map(first).collect();
         dirs.sort();
@@ -323,10 +333,10 @@ impl<T> Store<T> {
     }
 
     pub(crate) fn below(&self, dir: &Path) -> Listing {
-        let Leads::To(real) = self.leads(dir) else { return Listing::default() };
+        let Leads::To(real) = self.leads(dir) else { return Listing { outside: vec![dir.to_path_buf()], ..Listing::default() } };
         let paths = Store::<T>::inside(&self.files, &real).filter(|p| wanted(p)).map(|p| dir.join(p)).collect();
         let links = Store::<T>::inside(&self.links, &real).filter(|p| listed_dir(p) && self.is_shown(&real.join(p)));
-        Listing { paths, links: links.map(|p| dir.join(p)).collect(), unlisted: Vec::new() }
+        Listing { paths, links: links.map(|p| dir.join(p)).collect(), ..Listing::default() }
     }
 }
 
@@ -447,13 +457,16 @@ mod tests {
                 "src/again.rs",
                 "src/gen.rs",
                 "src/gone.rs",
+                "src/lost",
                 "src/out.rs",
                 "src/plat",
                 "src/round.rs",
                 "src/up"
             ]
         );
-        assert_eq!(m.dirs_in(Path::new("src")), [PathBuf::from("src/plat"), PathBuf::from("src/up")]);
+        // A link that leads to nothing in the tree may lead to a directory out of it: one of a member, say.
+        assert_eq!(m.dirs_in(Path::new("src")), [PathBuf::from("src/lost"), PathBuf::from("src/plat"), PathBuf::from("src/up")]);
+        assert_eq!(m.below(Path::new("src/lost")), Listing { outside: vec![PathBuf::from("src/lost")], ..Listing::default() });
         let below = m.below(Path::new("src/plat"));
         assert_eq!(below.paths, [PathBuf::from("src/plat/in/a.rs"), PathBuf::from("src/plat/mod.rs")]);
         assert_eq!(below.links, [PathBuf::from("src/plat/b.rs")]);
