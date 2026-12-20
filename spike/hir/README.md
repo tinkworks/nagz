@@ -105,17 +105,17 @@ on it), so not a benchmark:
 The spike's time is the whole run: loading the workspace, every file, both lints. A warm process re-checks only what
 an edit touched, as for the other two lints.
 
-The seeds have two shapes, a backticked path that names nothing and a private function in the same file, so the table says
-nothing about other links: `[text](path)`, disambiguators, generics, ambiguity, primitives, private types, modules, methods and
+The seeds have two shapes, a backticked path that names nothing and a private function in the same file, so the table
+doesn't show that other broken links are found: `[text](path)`, disambiguators, generics, ambiguity, primitives, private types, modules, methods and
 fields, or items in another module.
 
 Not modeled yet, and silent on this corpus. Each would need a seeded case first:
 
-- Missed: `#[doc(hidden)]`, a disambiguator that names the wrong kind of item, links in docs a macro writes,
+- Missed: a link to an item that is `#[doc(hidden)]`, a disambiguator that names the wrong kind of item, links in docs a macro writes,
   `#[doc = include_str!(..)]` mapping, a re-export inlining its target's docs, and code behind `cfg(doc)`.
 - Counted as resolved, though rustdoc warns: an unresolved path that starts with a primitive's name (`[str::nonexistent]`,
   `prim@x`), and a link to an item behind a feature that only a dev-dependency turns on.
-- Reported, though rustdoc doesn't: a lint turned off with `#[allow(rustdoc::..)]`, and docs rustdoc skips (impls of private
+- Reported, though rustdoc doesn't: a lint turned off with `#[allow(rustdoc::..)]`, and docs rustdoc skips (`#[doc(hidden)]` items, impls of private
   traits without `--private-items`, items inside function bodies, a `main.rs` binary with its library's name).
 
 ## Recommendation
