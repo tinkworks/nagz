@@ -278,7 +278,27 @@ def fixtures(args):
             sys.exit("a fixture disagrees with real clippy: fix the fixture (marks are what clippy does)")
         for x in sorted(clip - want): print("clippy fires, unmarked (counted as clippy-only unless nagz agrees):", x)
         ngz = nagz(d, nagz_binary())
-        result = table(clip, ngz)
+    # `fixtures/**/NAME.toml.txt` is the Cargo.toml of a crate of its own, for the lints that read a manifest, with `#~ lint`
+    # marks beside the lines clippy points at. Its findings are those of `NAME.toml`.
+    for f in sorted((REPO / "fixtures").rglob("*.toml.txt")):
+        name = f.name.removesuffix(".toml.txt") + ".toml"
+        lines = f.read_text().splitlines()
+        with tempfile.TemporaryDirectory() as m:
+            m = pathlib.Path(m)
+            (m / "src").mkdir()
+            (m / "src/lib.rs").write_text("")
+            (m / "Cargo.toml").write_text(f.read_text())
+            there, ours = clippy(m, []), nagz(m, nagz_binary())
+        want_m = {(name, i - len(g[1]), g[2]) for i, l in enumerate(lines, 1) if (g := re.search(r"#~(\^*) (\S+)\s*$", l))}
+        got = {(name, line, lint) for p, line, lint in there if p == "Cargo.toml"}
+        if want_m - got:
+            for x in sorted(want_m - got): print("marked, clippy silent:", x)
+            sys.exit("a fixture disagrees with real clippy: fix the fixture (marks are what clippy does)")
+        for x in sorted(got - want_m): print("clippy fires, unmarked (counted as clippy-only unless nagz agrees):", x)
+        clip |= got
+        ngz |= {(name, line, lint) for p, line, lint in ours if p == "Cargo.toml"}
+        marks[name] = {(line, lint) for _, line, lint in want_m}
+    result = table(clip, ngz)
     doc = write(pathlib.Path(args.out), "fixtures", "Fixtures", f"{len(files)} fixtures, {sum(map(len, marks.values()))} seeded findings", result)
     base = REPO / "scoreboard/fixtures.json"
     if args.update:

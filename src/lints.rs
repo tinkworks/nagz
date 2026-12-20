@@ -7,29 +7,42 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Lint {
     AlmostCompleteRange,
+    BlanketClippyRestrictionLints,
     BuiltinTypeShadow,
     ByteCharSlices,
     CrateInMacroDef,
     DbgMacro,
+    DeprecatedCfgAttr,
+    DeprecatedClippyCfgAttr,
+    DeprecatedSemver,
+    DocSuspiciousFootnotes,
     DoubleParens,
     DuplicateMod,
+    DuplicatedAttributes,
     EmptyLineAfterDocComments,
     EmptyLineAfterOuterAttr,
+    FourForwardSlashes,
     InconsistentDigitGrouping,
+    InlineFnWithoutBody,
     IntPlusOne,
+    InvisibleCharacters,
     JustUnderscoresAndDigits,
     LetWithTypeUnderscore,
+    LintGroupsPriority,
     MissingSafetyDoc,
     MistypedLiteralSuffixes,
+    MixedAttributesStyle,
     MixedCaseHexLiterals,
     MultiAssignments,
     MultipleBoundLocations,
     NeedlessArbitrarySelfType,
     NeedlessBool,
+    NeedlessDoctestMain,
     NeedlessElse,
     NeedlessPubSelf,
     NeedlessRangeLoop,
     NeedlessReturn,
+    NonMinimalCfg,
     NonstandardMacroBraces,
     OctalEscapes,
     OptionEnvUnwrap,
@@ -40,19 +53,24 @@ pub enum Lint {
     RedundantFieldNames,
     RedundantPattern,
     RedundantStaticLifetimes,
+    ReprPackedWithoutAbi,
     SingleComponentPathImports,
     SuspiciousAssignmentFormatting,
+    SuspiciousDocComments,
     SuspiciousElseFormatting,
     SuspiciousUnaryOpFormatting,
     TabsInDocComments,
+    TestAttrInDoctest,
     Todo,
     TooManyArguments,
     TypeComplexity,
+    UnnecessaryClippyCfg,
     UnneededWildcardPattern,
     UnsafeCode,
     UnsafeRemovedFromName,
     UnusualByteGroupings,
     UnwrapUsed,
+    UselessAttribute,
     ZeroPrefixedLiteral,
 }
 
@@ -60,29 +78,42 @@ impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
         Lint::AlmostCompleteRange,
+        Lint::BlanketClippyRestrictionLints,
         Lint::BuiltinTypeShadow,
         Lint::ByteCharSlices,
         Lint::CrateInMacroDef,
         Lint::DbgMacro,
+        Lint::DeprecatedCfgAttr,
+        Lint::DeprecatedClippyCfgAttr,
+        Lint::DeprecatedSemver,
+        Lint::DocSuspiciousFootnotes,
         Lint::DoubleParens,
         Lint::DuplicateMod,
+        Lint::DuplicatedAttributes,
         Lint::EmptyLineAfterDocComments,
         Lint::EmptyLineAfterOuterAttr,
+        Lint::FourForwardSlashes,
         Lint::InconsistentDigitGrouping,
+        Lint::InlineFnWithoutBody,
         Lint::IntPlusOne,
+        Lint::InvisibleCharacters,
         Lint::JustUnderscoresAndDigits,
         Lint::LetWithTypeUnderscore,
+        Lint::LintGroupsPriority,
         Lint::MissingSafetyDoc,
         Lint::MistypedLiteralSuffixes,
+        Lint::MixedAttributesStyle,
         Lint::MixedCaseHexLiterals,
         Lint::MultiAssignments,
         Lint::MultipleBoundLocations,
         Lint::NeedlessArbitrarySelfType,
         Lint::NeedlessBool,
+        Lint::NeedlessDoctestMain,
         Lint::NeedlessElse,
         Lint::NeedlessPubSelf,
         Lint::NeedlessRangeLoop,
         Lint::NeedlessReturn,
+        Lint::NonMinimalCfg,
         Lint::NonstandardMacroBraces,
         Lint::OctalEscapes,
         Lint::OptionEnvUnwrap,
@@ -93,19 +124,24 @@ impl Lint {
         Lint::RedundantFieldNames,
         Lint::RedundantPattern,
         Lint::RedundantStaticLifetimes,
+        Lint::ReprPackedWithoutAbi,
         Lint::SingleComponentPathImports,
         Lint::SuspiciousAssignmentFormatting,
+        Lint::SuspiciousDocComments,
         Lint::SuspiciousElseFormatting,
         Lint::SuspiciousUnaryOpFormatting,
         Lint::TabsInDocComments,
+        Lint::TestAttrInDoctest,
         Lint::Todo,
         Lint::TooManyArguments,
         Lint::TypeComplexity,
+        Lint::UnnecessaryClippyCfg,
         Lint::UnneededWildcardPattern,
         Lint::UnsafeCode,
         Lint::UnsafeRemovedFromName,
         Lint::UnusualByteGroupings,
         Lint::UnwrapUsed,
+        Lint::UselessAttribute,
         Lint::ZeroPrefixedLiteral,
     ];
 
@@ -114,29 +150,42 @@ impl Lint {
     pub fn name(self) -> &'static str {
         match self {
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
+            Lint::BlanketClippyRestrictionLints => "clippy::blanket_clippy_restriction_lints",
             Lint::BuiltinTypeShadow => "clippy::builtin_type_shadow",
             Lint::ByteCharSlices => "clippy::byte_char_slices",
             Lint::CrateInMacroDef => "clippy::crate_in_macro_def",
             Lint::DbgMacro => "clippy::dbg_macro",
+            Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
+            Lint::DeprecatedClippyCfgAttr => "clippy::deprecated_clippy_cfg_attr",
+            Lint::DeprecatedSemver => "clippy::deprecated_semver",
+            Lint::DocSuspiciousFootnotes => "clippy::doc_suspicious_footnotes",
             Lint::DoubleParens => "clippy::double_parens",
             Lint::DuplicateMod => "clippy::duplicate_mod",
+            Lint::DuplicatedAttributes => "clippy::duplicated_attributes",
             Lint::EmptyLineAfterDocComments => "clippy::empty_line_after_doc_comments",
             Lint::EmptyLineAfterOuterAttr => "clippy::empty_line_after_outer_attr",
+            Lint::FourForwardSlashes => "clippy::four_forward_slashes",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
+            Lint::InlineFnWithoutBody => "clippy::inline_fn_without_body",
             Lint::IntPlusOne => "clippy::int_plus_one",
+            Lint::InvisibleCharacters => "clippy::invisible_characters",
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
             Lint::LetWithTypeUnderscore => "clippy::let_with_type_underscore",
+            Lint::LintGroupsPriority => "clippy::lint_groups_priority",
             Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
             Lint::MistypedLiteralSuffixes => "clippy::mistyped_literal_suffixes",
+            Lint::MixedAttributesStyle => "clippy::mixed_attributes_style",
             Lint::MixedCaseHexLiterals => "clippy::mixed_case_hex_literals",
             Lint::MultiAssignments => "clippy::multi_assignments",
             Lint::MultipleBoundLocations => "clippy::multiple_bound_locations",
             Lint::NeedlessArbitrarySelfType => "clippy::needless_arbitrary_self_type",
             Lint::NeedlessBool => "clippy::needless_bool",
+            Lint::NeedlessDoctestMain => "clippy::needless_doctest_main",
             Lint::NeedlessElse => "clippy::needless_else",
             Lint::NeedlessPubSelf => "clippy::needless_pub_self",
             Lint::NeedlessRangeLoop => "clippy::needless_range_loop",
             Lint::NeedlessReturn => "clippy::needless_return",
+            Lint::NonMinimalCfg => "clippy::non_minimal_cfg",
             Lint::NonstandardMacroBraces => "clippy::nonstandard_macro_braces",
             Lint::OctalEscapes => "clippy::octal_escapes",
             Lint::OptionEnvUnwrap => "clippy::option_env_unwrap",
@@ -147,20 +196,25 @@ impl Lint {
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
             Lint::RedundantPattern => "clippy::redundant_pattern",
             Lint::RedundantStaticLifetimes => "clippy::redundant_static_lifetimes",
+            Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::SingleComponentPathImports => "clippy::single_component_path_imports",
             Lint::SuspiciousAssignmentFormatting => "clippy::suspicious_assignment_formatting",
+            Lint::SuspiciousDocComments => "clippy::suspicious_doc_comments",
             Lint::SuspiciousElseFormatting => "clippy::suspicious_else_formatting",
             Lint::SuspiciousUnaryOpFormatting => "clippy::suspicious_unary_op_formatting",
             Lint::TabsInDocComments => "clippy::tabs_in_doc_comments",
+            Lint::TestAttrInDoctest => "clippy::test_attr_in_doctest",
             Lint::Todo => "clippy::todo",
             Lint::TooManyArguments => "clippy::too_many_arguments",
             Lint::TypeComplexity => "clippy::type_complexity",
+            Lint::UnnecessaryClippyCfg => "clippy::unnecessary_clippy_cfg",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
             Lint::UnsafeCode => concat!("unsafe", "_code"),
             Lint::UnsafeRemovedFromName => "clippy::unsafe_removed_from_name",
             Lint::UnusualByteGroupings => "clippy::unusual_byte_groupings",
             Lint::UnwrapUsed => "clippy::unwrap_used",
+            Lint::UselessAttribute => "clippy::useless_attribute",
             Lint::ZeroPrefixedLiteral => "clippy::zero_prefixed_literal",
         }
     }
@@ -177,29 +231,45 @@ impl Lint {
     pub fn default_level(self) -> Level {
         match self {
             Lint::DbgMacro | Lint::Todo | Lint::UnsafeCode | Lint::UnwrapUsed => Level::Allow,
-            Lint::MistypedLiteralSuffixes | Lint::OptionEnvUnwrap | Lint::PossibleMissingComma => Level::Deny,
+            Lint::DeprecatedSemver
+            | Lint::InlineFnWithoutBody
+            | Lint::InvisibleCharacters
+            | Lint::LintGroupsPriority
+            | Lint::MistypedLiteralSuffixes
+            | Lint::OptionEnvUnwrap
+            | Lint::PossibleMissingComma
+            | Lint::UselessAttribute => Level::Deny,
             Lint::AlmostCompleteRange
+            | Lint::BlanketClippyRestrictionLints
             | Lint::BuiltinTypeShadow
             | Lint::ByteCharSlices
             | Lint::CrateInMacroDef
+            | Lint::DeprecatedCfgAttr
+            | Lint::DeprecatedClippyCfgAttr
+            | Lint::DocSuspiciousFootnotes
             | Lint::DoubleParens
             | Lint::DuplicateMod
+            | Lint::DuplicatedAttributes
             | Lint::EmptyLineAfterDocComments
             | Lint::EmptyLineAfterOuterAttr
+            | Lint::FourForwardSlashes
             | Lint::InconsistentDigitGrouping
             | Lint::IntPlusOne
             | Lint::JustUnderscoresAndDigits
             | Lint::LetWithTypeUnderscore
             | Lint::MissingSafetyDoc
+            | Lint::MixedAttributesStyle
             | Lint::MixedCaseHexLiterals
             | Lint::MultiAssignments
             | Lint::MultipleBoundLocations
             | Lint::NeedlessArbitrarySelfType
             | Lint::NeedlessBool
+            | Lint::NeedlessDoctestMain
             | Lint::NeedlessElse
             | Lint::NeedlessPubSelf
             | Lint::NeedlessRangeLoop
             | Lint::NeedlessReturn
+            | Lint::NonMinimalCfg
             | Lint::NonstandardMacroBraces
             | Lint::OctalEscapes
             | Lint::PossibleMissingElse
@@ -208,13 +278,17 @@ impl Lint {
             | Lint::RedundantFieldNames
             | Lint::RedundantPattern
             | Lint::RedundantStaticLifetimes
+            | Lint::ReprPackedWithoutAbi
             | Lint::SingleComponentPathImports
             | Lint::SuspiciousAssignmentFormatting
+            | Lint::SuspiciousDocComments
             | Lint::SuspiciousElseFormatting
             | Lint::SuspiciousUnaryOpFormatting
             | Lint::TabsInDocComments
+            | Lint::TestAttrInDoctest
             | Lint::TooManyArguments
             | Lint::TypeComplexity
+            | Lint::UnnecessaryClippyCfg
             | Lint::UnneededWildcardPattern
             | Lint::UnsafeRemovedFromName
             | Lint::UnusualByteGroupings
@@ -225,7 +299,8 @@ impl Lint {
     /// The groups an `#[allow]` can name instead of the lint.
     pub(crate) fn groups(self) -> &'static [&'static str] {
         match self {
-            Lint::DoubleParens
+            Lint::DeprecatedCfgAttr
+            | Lint::DoubleParens
             | Lint::IntPlusOne
             | Lint::LetWithTypeUnderscore
             | Lint::NeedlessArbitrarySelfType
@@ -236,18 +311,28 @@ impl Lint {
             | Lint::TypeComplexity
             | Lint::UnneededWildcardPattern
             | Lint::ZeroPrefixedLiteral => &["clippy::all", "clippy::complexity"],
-            Lint::MistypedLiteralSuffixes | Lint::OptionEnvUnwrap | Lint::PossibleMissingComma => &["clippy::all", "clippy::correctness"],
+            Lint::DeprecatedSemver
+            | Lint::InlineFnWithoutBody
+            | Lint::InvisibleCharacters
+            | Lint::LintGroupsPriority
+            | Lint::MistypedLiteralSuffixes
+            | Lint::OptionEnvUnwrap
+            | Lint::PossibleMissingComma
+            | Lint::UselessAttribute => &["clippy::all", "clippy::correctness"],
             Lint::BuiltinTypeShadow
             | Lint::ByteCharSlices
             | Lint::InconsistentDigitGrouping
             | Lint::JustUnderscoresAndDigits
             | Lint::MissingSafetyDoc
+            | Lint::MixedAttributesStyle
             | Lint::MixedCaseHexLiterals
             | Lint::MultipleBoundLocations
+            | Lint::NeedlessDoctestMain
             | Lint::NeedlessElse
             | Lint::NeedlessPubSelf
             | Lint::NeedlessRangeLoop
             | Lint::NeedlessReturn
+            | Lint::NonMinimalCfg
             | Lint::NonstandardMacroBraces
             | Lint::RedundantFieldNames
             | Lint::RedundantPattern
@@ -257,16 +342,25 @@ impl Lint {
             | Lint::UnsafeRemovedFromName
             | Lint::UnusualByteGroupings => &["clippy::all", "clippy::style"],
             Lint::AlmostCompleteRange
+            | Lint::BlanketClippyRestrictionLints
             | Lint::CrateInMacroDef
+            | Lint::DeprecatedClippyCfgAttr
+            | Lint::DocSuspiciousFootnotes
             | Lint::DuplicateMod
+            | Lint::DuplicatedAttributes
             | Lint::EmptyLineAfterDocComments
             | Lint::EmptyLineAfterOuterAttr
+            | Lint::FourForwardSlashes
             | Lint::MultiAssignments
             | Lint::OctalEscapes
             | Lint::PossibleMissingElse
+            | Lint::ReprPackedWithoutAbi
             | Lint::SuspiciousAssignmentFormatting
+            | Lint::SuspiciousDocComments
             | Lint::SuspiciousElseFormatting
-            | Lint::SuspiciousUnaryOpFormatting => &["clippy::all", "clippy::suspicious"],
+            | Lint::SuspiciousUnaryOpFormatting
+            | Lint::TestAttrInDoctest
+            | Lint::UnnecessaryClippyCfg => &["clippy::all", "clippy::suspicious"],
             Lint::DbgMacro | Lint::Todo | Lint::UnwrapUsed => &["clippy::restriction"],
             Lint::UnsafeCode => &[],
         }
@@ -281,6 +375,7 @@ impl Lint {
     /// 64 others, is an error. Where a file of the package gives one of std's macro names to a macro that others may call, no call of that
     /// name without `std::` is taken for std's, in any of the package's files.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "a gap for each lint")]
     pub fn gap(self) -> &'static str {
         match self {
             Lint::ByteCharSlices => {
@@ -371,6 +466,51 @@ impl Lint {
                  in a `macro_rules!`, which clippy reports where it is written"
             }
             Lint::UnsafeRemovedFromName => "an import that a macro writes",
+            Lint::BlanketClippyRestrictionLints => {
+                "`restriction` on the command line other than in a manifest's `[lints]`; an attribute that a `macro_rules!` body \
+                 writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature \
+                 or a target"
+            }
+            Lint::DeprecatedCfgAttr => {
+                "an `msrv` before 1.30 that isn't the manifest's or clippy.toml's or an attribute's; an attribute in a module file that a `cfg` leaves \
+                 out, which clippy never loads"
+            }
+            Lint::DeprecatedClippyCfgAttr | Lint::NonMinimalCfg | Lint::UnnecessaryClippyCfg => {
+                "an attribute in a module file that a `cfg` leaves out, which clippy never loads"
+            }
+            Lint::DeprecatedSemver | Lint::UselessAttribute => {
+                "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
+                 `cfg_attr` that depends on a feature or a target"
+            }
+            Lint::DocSuspiciousFootnotes | Lint::NeedlessDoctestMain | Lint::TestAttrInDoctest => {
+                "docs that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` that depends on a feature or \
+                 a target, which are left alone; `#[doc = concat!(..)]`, which is not read; docs on a generic parameter; a module's docs that are in two files; a link to a web page is taken to be a URL \
+                 whatever it says"
+            }
+            Lint::DuplicatedAttributes => {
+                "an item under a `cfg` that depends on a feature or a target and is off for the build, which is reported; an attribute with a name this doesn't know, which may be a macro or the helper of a derive, and a `cfg_attr` that depends \
+                 on a feature or a target, are left out of the comparison; an `#![..]` of a module's file against an attribute on its \
+                 `mod` declaration, in another file"
+            }
+            Lint::FourForwardSlashes => {
+                "an item that a `cfg` that is off for the build takes away, when its predicate depends on a feature or a target"
+            }
+            Lint::InlineFnWithoutBody | Lint::ReprPackedWithoutAbi => {
+                "an item that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
+                 `cfg_attr` that depends on a feature or a target"
+            }
+            Lint::InvisibleCharacters => {
+                "a literal in a `macro_rules!` body, which clippy reports where it is written when the macro is called, and in the \
+                 arguments of a macro other than std's, in the arguments of `thread_local!` and inside `file!()`, where nagz and clippy differ"
+            }
+            Lint::LintGroupsPriority => {
+                "the manifests of a workspace's members, which clippy doesn't read either; lint levels given by the command line"
+            }
+            Lint::MixedAttributesStyle => {
+                "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that depends on a feature or a \
+                 target and is off for the build, which is reported"
+            }
+            Lint::SuspiciousDocComments => "a doc comment that a `macro_rules!` body writes",
         }
     }
 }

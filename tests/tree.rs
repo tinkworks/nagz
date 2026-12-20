@@ -216,10 +216,13 @@ fn a_crate_root_s_forbid_beats_an_allow_on_an_item() {
 #[test]
 fn a_group_in_the_manifest_sets_its_lints_in_priority_order() {
     // clippy::restriction holds unwrap_used: the group turns it on, and the lint's own entry, later by priority, off.
-    let d = one_package("restriction = { level = \"warn\", priority = -1 }\n");
+    // clippy tells of the group on the command line too, once for each crate: `blanket_clippy_restriction_lints` is allowed.
+    let d = one_package("restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\n");
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), [("a/src/lib.rs".to_string(), Lint::UnwrapUsed)]);
-    let d = one_package("restriction = { level = \"warn\", priority = -1 }\nunwrap_used = \"allow\"\n");
+    let d = one_package(
+        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nunwrap_used = \"allow\"\n",
+    );
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), []);
 }
@@ -332,5 +335,29 @@ fn a_file_that_crates_share_has_the_levels_of_each() {
             let levels: Vec<Level> = report.findings.iter().filter(|(path, _)| path == shared).map(|(_, f)| f.level).collect();
             assert_eq!(levels, want, "{shared}, {run}: {crates:?}");
         }
+    }
+}
+
+/// Whether `repr_packed_without_abi`, which clippy gives only from 1.74 on, is found in the member `m`, with the
+/// workspace's `rust-version` `1.70` and the member's `[package]` lines `package`.
+fn packed_found(package: &str, inherits_lints: bool) -> bool {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"m\"]\n[workspace.package]\nrust-version = \"1.70\"\n[workspace.lints.clippy]\nrepr_packed_without_abi = \"warn\"\n");
+    let lints = if inherits_lints { "[lints]\nworkspace = true\n" } else { "[lints.clippy]\nrepr_packed_without_abi = \"warn\"\n" };
+    d.write("m/Cargo.toml", &format!("[package]\nname = \"m\"\n{package}{lints}"));
+    d.write("m/src/lib.rs", "#[repr(packed)]\npub struct S(u8);\n");
+    found(&d).iter().any(|(_, lint)| *lint == Lint::ReprPackedWithoutAbi)
+}
+
+#[test]
+fn the_rust_version_is_the_members_own_or_the_workspaces_only_when_it_says_so() {
+    for inherits_lints in [true, false] {
+        // Its own version counts, though the workspace has another.
+        assert!(packed_found("rust-version = \"1.80\"\n", inherits_lints), "own, inherits {inherits_lints}");
+        assert!(!packed_found("rust-version = \"1.60\"\n", inherits_lints), "own old, inherits {inherits_lints}");
+        // `rust-version.workspace = true` takes the workspace's 1.70.
+        assert!(!packed_found("rust-version.workspace = true\n", inherits_lints), "shared, inherits {inherits_lints}");
+        // None says none, not the workspace's.
+        assert!(packed_found("", inherits_lints), "none, inherits {inherits_lints}");
     }
 }

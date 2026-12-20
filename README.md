@@ -185,29 +185,42 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
+| `clippy::blanket_clippy_restriction_lints` | 11 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
+| `clippy::deprecated_cfg_attr` | 8 | 0 | 0 | parity |
+| `clippy::deprecated_clippy_cfg_attr` | 10 | 0 | 0 | parity |
+| `clippy::deprecated_semver` | 16 | 0 | 0 | parity |
+| `clippy::doc_suspicious_footnotes` | 17 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
+| `clippy::duplicated_attributes` | 28 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
+| `clippy::four_forward_slashes` | 25 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
+| `clippy::inline_fn_without_body` | 6 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
+| `clippy::invisible_characters` | 54 | 0 | 0 | parity |
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
+| `clippy::lint_groups_priority` | 10 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
+| `clippy::mixed_attributes_style` | 11 | 0 | 0 | parity |
 | `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
 | `clippy::multi_assignments` | 5 | 0 | 0 | parity |
 | `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
 | `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
+| `clippy::needless_doctest_main` | 25 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
+| `clippy::non_minimal_cfg` | 23 | 0 | 0 | parity |
 | `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
 | `clippy::octal_escapes` | 10 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
@@ -218,21 +231,30 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
 | `clippy::redundant_static_lifetimes` | 14 | 0 | 0 | parity |
+| `clippy::repr_packed_without_abi` | 7 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
 | `clippy::suspicious_assignment_formatting` | 7 | 0 | 0 | parity |
+| `clippy::suspicious_doc_comments` | 11 | 0 | 0 | parity |
 | `clippy::suspicious_else_formatting` | 7 | 0 | 0 | parity |
 | `clippy::suspicious_unary_op_formatting` | 9 | 0 | 0 | parity |
 | `clippy::tabs_in_doc_comments` | 10 | 0 | 0 | parity |
+| `clippy::test_attr_in_doctest` | 8 | 0 | 0 | parity |
 | `clippy::todo` | 2 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
+| `clippy::unnecessary_clippy_cfg` | 14 | 0 | 0 | parity |
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 39 | 0 | 0 | parity |
+| `clippy::useless_attribute` | 20 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **554** | **0** | **0** | |
+| **all** | **858** | **0** | **0** | |
+
+The rows of the 18 lints of the attributes-and-docs list of tinkworks/nagz#43 (`blanket_clippy_restriction_lints` to
+`useless_attribute`, and `invisible_characters`) were run on 2026-12-20, on a 4-core x86_64 Linux VM, toolchain 1.100.1, with
+the command above; `lint_groups_priority` reads a `Cargo.toml` fixture (`fixtures/seeded/*.toml.txt`, marks `#~ lint`).
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its

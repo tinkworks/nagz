@@ -186,6 +186,7 @@ name = "nagz"
 version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
+ "ra-ap-rustc_lexer",
  "ra_ap_syntax",
  "ring",
  "serde",

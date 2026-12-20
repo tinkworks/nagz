@@ -80,6 +80,11 @@ pub struct Config {
     pub macro_braces: Vec<(String, char)>,
     /// `msrv` in clippy.toml is before Rust 1.17, the first that elides the `'static` of a constant.
     pub elides_no_static: bool,
+    /// The Rust version the crate says it needs: `msrv` in clippy.toml, or else `rust-version` in Cargo.toml. As written.
+    pub msrv: Option<String>,
+    /// `restriction` has a level above allow in a manifest's `[lints.clippy]`, which cargo hands to clippy on the command
+    /// line.
+    pub restriction_on_command_line: bool,
     /// The crate root's level attributes (`warn(..)`, `cfg_attr(test,allow(..))`), in order, for every file of the
     /// crate.
     crate_levels: Vec<String>,
@@ -107,6 +112,8 @@ impl Default for Config {
             check_private_items: false,
             macro_braces: Vec::new(),
             elides_no_static: false,
+            msrv: None,
+            restriction_on_command_line: false,
             crate_levels: Vec::new(),
             features: Features::new(),
             force_warn: Vec::new(),
@@ -119,6 +126,14 @@ impl Default for Config {
 pub(crate) fn is_before(version: &str, minor: u32) -> bool {
     let mut parts = version.split('.').map(str::parse::<u32>);
     parts.next() == Some(Ok(1)) && parts.next().is_some_and(|m| m.is_ok_and(|m| m < minor))
+}
+
+impl Config {
+    /// Whether the Rust version that the crate says it needs is before 1.`minor`.
+    #[must_use]
+    pub fn msrv_before(&self, minor: u32) -> bool {
+        self.msrv.as_deref().is_some_and(|v| is_before(v, minor))
+    }
 }
 
 /// Whether `name` names `lint`: by itself (false) or by one of its groups (true).
@@ -235,6 +250,7 @@ impl Config {
         }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
+            self.msrv = Some(version.to_string());
         }
         Ok(())
     }
@@ -248,6 +264,10 @@ impl Config {
     pub fn apply_manifest(&mut self, text: &str, workspace: bool) -> Result<(), String> {
         let doc: toml::Table = text.parse().map_err(|e| format!("manifest: {e}"))?;
         let root = if workspace { doc.get("workspace").and_then(toml::Value::as_table) } else { Some(&doc) };
+        let package = if workspace { root.and_then(|r| r.get("package")) } else { doc.get("package") };
+        if let Some(version) = package.and_then(|p| p.get("rust-version")).and_then(toml::Value::as_str) {
+            self.msrv = Some(version.to_string());
+        }
         let Some(lints) = root.and_then(|r| r.get("lints")).and_then(toml::Value::as_table) else {
             return Ok(());
         };
@@ -273,6 +293,9 @@ impl Config {
         for (_, name, level) in entries {
             if name == WARNINGS {
                 self.warnings = level;
+            }
+            if name == "clippy::restriction" && level > Level::Allow {
+                self.restriction_on_command_line = true;
             }
             for &lint in Lint::ALL {
                 if let Some(by_group) = names(lint, &name)

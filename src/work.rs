@@ -39,7 +39,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 8] = [
+        let inputs: [(&str, Input); 14] = [
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -50,6 +50,12 @@ mod tests {
                 format!("fn f() {{ {} }}\n", "macro_rules! q { () => {} } for i in 0..3 { q!(); println!(\"{}\", a[i]); } ".repeat(n))
             }),
             ("doc comments with a tab", |n| format!("{}fn f() {{}}\n", "/// a\tb\n".repeat(n))),
+            ("items on one line under a comment of four slashes", |n| format!("//// c\n{}\n", "fn f() {} ".repeat(n))),
+            ("attributes of one item", |n| format!("{}fn f() {{}}\n", "#[allow(dead_code)]\n#[inline]\n".repeat(n))),
+            ("footnotes in one doc", |n| format!("{}fn f() {{}}\n", "/// a[^1]\n".repeat(n))),
+            ("code blocks in one doc", |n| format!("{}fn f() {{}}\n", "/// ```\n/// fn main() {{}}\n/// ```\n".repeat(n))),
+            ("a cfg in a cfg", |n| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n))),
+            ("invisible characters in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", ", \"\u{200B}\"".repeat(n))),
         ];
         for (name, input) in inputs {
             let [small, large] = [100, 400].map(|n| {

@@ -276,7 +276,12 @@ fn locate(source: &dyn Files, findings: Vec<(String, Finding)>) -> Vec<Located> 
     let mut out = Vec::new();
     for (path, found) in by_file {
         let text = source.text(&source.root().join(&path)).unwrap_or_default();
-        let items = items_at(&text, &found.iter().map(|f| (f.line, f.column)).collect::<Vec<_>>());
+        // A manifest has no items.
+        let items = if Path::new(&path).extension().is_some_and(|e| e == "rs") {
+            items_at(&text, &found.iter().map(|f| (f.line, f.column)).collect::<Vec<_>>())
+        } else {
+            vec![String::new(); found.len()]
+        };
         out.extend(found.into_iter().zip(items).map(|(finding, item)| Located { path: path.clone(), item, finding }));
     }
     out

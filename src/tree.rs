@@ -132,6 +132,14 @@ impl<'f> Packages<'f> {
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
+            // The package's own `rust-version`, or the workspace's when it says `rust-version.workspace = true`, whether or
+            // not it shares the lints; else none, and then clippy.toml's `msrv`.
+            let version = doc.get("package").and_then(|p| p.get("rust-version"));
+            config.msrv = match version {
+                Some(toml::Value::String(own)) => Some(own.clone()),
+                Some(v) if v.get("workspace").and_then(toml::Value::as_bool) == Some(true) => self.workspace.msrv.clone(),
+                _ => None,
+            };
             if let Some(clippy) = self.clippy_toml(dir) {
                 // One that doesn't parse leaves the defaults; clippy would refuse it first.
                 let _ = config.apply_clippy_toml(&clippy);
@@ -347,6 +355,7 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         report.findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
         report.findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
+    crate::cargo_lints::add(source, &mut report.findings, package_levels.iter().map(|(_, config)| *config));
     report
 }
 

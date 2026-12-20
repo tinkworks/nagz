@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::inline_fn_without_body)]
+
+trait T {
+    #[inline] //~ clippy::inline_fn_without_body
+    fn plain(&self);
+
+    #[inline(always)] //~ clippy::inline_fn_without_body
+    fn always(&self);
+
+    #[inline(never)] //~ clippy::inline_fn_without_body
+    fn never(&self);
+
+    #[inline]
+    fn with_a_body(&self) {}
+
+    fn without_an_attribute(&self);
+
+    #[must_use]
+    #[inline] //~ clippy::inline_fn_without_body
+    fn after_another(&self) -> u8;
+
+    #[inline]
+    #[inline(always)] //~^ clippy::inline_fn_without_body
+    fn twice(&self);
+
+    #[allow(clippy::inline_fn_without_body)]
+    #[inline]
+    fn allowed(&self);
+
+    #[cfg_attr(clippy, inline)] //~ clippy::inline_fn_without_body
+    fn in_a_cfg_attr(&self);
+
+    #[cfg_attr(not(clippy), inline)]
+    fn in_another_cfg_attr(&self);
+
+    #[cfg(any())]
+    #[inline]
+    fn taken_away(&self);
+}
+
+struct S;
+
+impl S {
+    #[inline]
+    fn inherent(&self) {}
+}
+
+unsafe extern "C" {
+    #[inline]
+    fn foreign();
+}
+
+#[allow(clippy::inline_fn_without_body)]
+trait Allowed {
+    #[inline]
+    fn f(&self);
+}

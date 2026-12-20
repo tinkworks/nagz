@@ -5,9 +5,12 @@
 //! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
 
 pub(crate) mod arguments;
+mod attributes;
+mod docs;
 mod empty_lines;
 mod expressions;
 mod formatting;
+mod invisible;
 mod items;
 mod literals;
 mod macro_calls;
@@ -45,9 +48,13 @@ pub(crate) fn lint(
 ) {
     let mut sink =
         |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
+    attributes::check(node, config, &mut sink);
     if node.kind() != SyntaxKind::MACRO_CALL {
         check(node, config, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
+        if name.text() == "dbg" {
+            invisible::dbg_call(node, own, &mut sink);
+        }
         macro_calls::braces(node, &name, &tree, config, &mut sink);
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
             let test = attrs.iter().any(|a| source::is_test_attr(a));
@@ -64,7 +71,10 @@ fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
     use SyntaxKind as K;
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
-        K::LITERAL => literals::check(node, config, outside, sink),
+        K::LITERAL => {
+            literals::check(node, config, outside, sink);
+            invisible::check(node, outside, sink);
+        }
         K::DOC_COMMENT => items::tabs(node, sink),
         K::CALL_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR => expressions::check(node, outside, sink),
         K::ARRAY_EXPR => formatting::check(node, outside, sink),
