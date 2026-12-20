@@ -80,21 +80,31 @@ Exit codes: 0, 1 and 2 as above (2 too for a build without the feature), and
   library's source is missing. Nothing was checked.
 - 5: it was loaded, but not all of it was checked. The findings are printed and each gap is on stderr; links to what is
   missing may be reported wrongly, and links in it not at all. A gap is, in a checked crate:
-  - a module, crate, import or macro that doesn't resolve or expand, because it is wrong or because rust-analyzer can't;
-  - a file that is missing or isn't UTF-8, or a syntax error;
+  - among its items, not inside a body or a type, a module, crate, import or macro that doesn't resolve or expand, because
+    it is wrong or because rust-analyzer can't;
+  - a module's file that is missing, isn't UTF-8 or is there twice (`a.rs` and `a/mod.rs`), or a syntax error;
   - docs whose text nagz doesn't know: an `include_str!` of a file it can't read, `env!` of a variable that isn't set,
     `file!`, `line!`;
   - a link to a method of a raw pointer, which rustdoc refuses by its own rule;
-  - an example, test or benchmark with `doc = true`, which `cargo doc` documents and nagz doesn't.
+  - an example, test or benchmark with `doc = true`, which `cargo doc` documents and nagz doesn't;
+  - a link that rustdoc 1.100.1 crashes on: in the docs of an `extern` block, which it gives to each item in the block, when
+    private items aren't documented and no other docs in the module have the link, or in the `#[deprecated]` note of a glob
+    `pub use` of another crate's module;
+  - in an impl inside a body, a link that names something else there than in the module around it, or docs with a link when
+    the impl is in a module there or rust-analyzer doesn't know it (in an array length);
+  - a workspace crate with a `#[cfg]` on `debug_assertions` that others depend on, when the `dev` profile or `RUSTFLAGS`
+    turn that off: rustdoc has it on for the crate's own docs, whatever the profile says, and off in what links to it.
 
 `tests/doclinks.rs` compares it with rustdoc in both passes on the shapes of links and docs in `tests/doc-links-workspace`:
-the 294 findings of the public pass and the 311 with private items are the same (2026-12-20, rustdoc 1.100.1). A shape that
+the 328 findings of the public pass and the 351 with private items are the same (2026-12-20, rustdoc 1.100.1). A shape that
 isn't there can differ. What it doesn't do:
 
 - tell of an import or macro that rust-analyzer can't resolve in a dependency: a link to what it brings in is reported as
   broken;
-- check the code: a type error is `cargo check`'s to find;
-- read the docs of items and impls written inside function bodies;
+- check the code: a type error is `cargo check`'s to find, and so is, inside a body or a type, an unknown macro, a wrong
+  `use`, a missing file or `compile_error!`: `cargo doc` fails on these, nagz doesn't;
+- tell of an `#[allow]` of a lint that is at `forbid`, nor of `--force-warn warnings`, both of which rustdoc refuses;
+- read the docs of an impl that a macro writes inside a body (rustdoc has no docs for other items there);
 - tell that a link names a `#[cfg(doc)]` item of another workspace crate, which rustdoc doesn't see there: it takes the link
   for a good one;
 - give `stringify!` in a `#[doc = ..]` the exact spaces rustc does;

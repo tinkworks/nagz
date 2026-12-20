@@ -64,3 +64,11 @@ macro_rules! make {
         pub struct $name;
     };
 }
+
+/// With `debug_assertions`: [`broken_in_debug_dep`].
+#[cfg(debug_assertions)]
+pub struct Debug;
+
+/// Without: [`broken_in_release_dep`].
+#[cfg(not(debug_assertions))]
+pub struct Release;

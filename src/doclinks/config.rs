@@ -3,6 +3,7 @@
 
 use super::Error;
 use super::docs::metas;
+use super::profile::{ByFlags, Profile};
 use ra_ap_cfg::{CfgAtom, CfgOptions};
 use ra_ap_hir::Symbol;
 use ra_ap_syntax::{AstNode, Edition, ast};
@@ -16,6 +17,7 @@ pub(super) struct Flags {
     pub(super) rustdoc: Vec<String>,
     /// The `cfg`s that only rustc gets, by `rustflags`.
     pub(super) rustc_only: Vec<CfgAtom>,
+    pub(super) profile: Profile,
 }
 
 /// The flags for a build in `root`.
@@ -29,13 +31,17 @@ pub(super) fn flags(root: &Path) -> Result<Flags, Error> {
     let or_config = |flags: Option<Vec<String>>, key| flags.map_or_else(|| in_config(&files, key, target.as_ref(), env), Ok);
     let rustdoc = or_config(rustdoc, "rustdocflags")?;
     let rustc = or_config(rustc, "rustflags")?;
-    let rustc_only = if rustc.is_empty() {
-        Vec::new()
-    } else {
+    let mut rustc_only = Vec::new();
+    let mut by_flags = ByFlags::default();
+    if !rustc.is_empty() {
         let without = print_cfg(root, &[])?;
-        print_cfg(root, &rustc)?.into_iter().filter(|c| !without.contains(c)).collect()
-    };
-    Ok(Flags { rustdoc, rustc_only })
+        let with = print_cfg(root, &rustc)?;
+        by_flags = ByFlags::of(&rustc, with.contains(&atom("debug_assertions")));
+        rustc_only.extend(with.into_iter().filter(|c| !without.contains(c)));
+    }
+    let set = |key: &str| env(&format!("CARGO_PROFILE_DEV_{key}"));
+    let profile = Profile { config: files, assertions: set("DEBUG_ASSERTIONS"), opt_level: set("OPT_LEVEL"), flags: by_flags };
+    Ok(Flags { rustdoc, rustc_only, profile })
 }
 
 fn is_for_target(name: &std::ffi::OsStr) -> bool {

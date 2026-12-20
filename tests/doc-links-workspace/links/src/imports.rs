@@ -176,3 +176,29 @@ pub mod again {
 
 /// A `use` of a `use`: [`hush`], [`broken_on_second_use`].
 pub use again::First as Second;
+
+/// Globs of another crate's module, whose docs rustdoc drops.
+pub mod foreign_globs {
+    /// [`hush`], [`broken_on_foreign_glob`]
+    pub use std::collections::*;
+
+    /// [`hush`], [`broken_on_asked_foreign_glob`]
+    #[doc(inline)]
+    pub use std::rc::*;
+
+    /// [`hush`], [`broken_on_nested_foreign_glob`]
+    pub use std::{cell::*, fmt::*};
+
+    /// Not these: [`hush`], [`broken_on_foreign_glob_not_inlined`].
+    #[doc(no_inline)]
+    pub use std::hash::*;
+
+    /// [`hush`], [`broken_on_foreign_enum_glob`]
+    pub use std::cmp::Ordering::*;
+
+    /// [`hush`], [`broken_on_foreign_glob_and_item`]
+    pub use std::{any::*, time::Duration};
+
+    #[allow(dead_code)]
+    fn hush() {}
+}

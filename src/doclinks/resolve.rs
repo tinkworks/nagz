@@ -305,6 +305,7 @@ impl<'db> Resolver<'db> {
             }
         }
         match ns {
+            Ns::Values if all.values.is_none() => self.proc_macro(module, kind, &segments),
             Ns::Types => all.take_types().map(|d| match d {
                 ModuleDefId::BuiltinType(b) => {
                     primitive(hir::BuiltinType::from(b).name().as_str()).map_or(Res::Def(d.into()), Res::Primitive)
@@ -321,6 +322,26 @@ impl<'db> Resolver<'db> {
                 _ => None,
             }),
         }
+    }
+
+    /// The function of one of the crate's own proc macros, which rust-analyzer takes out of its module's scope.
+    fn proc_macro(&self, module: hir::Module, kind: hir::PathKind, segments: &[&str]) -> Option<Res> {
+        let db = self.db;
+        let (name, above) = segments.split_last()?;
+        let of = if above.is_empty() && kind == hir::PathKind::Plain {
+            module
+        } else {
+            match in_items(db, module, kind, above).types?.def {
+                ModuleDefId::ModuleId(m) => m.into(),
+                _ => return None,
+            }
+        };
+        if of != module.krate(db).root_module(db) {
+            return None;
+        }
+        let functions = of.declarations(db).into_iter().filter_map(|d| if let hir::ModuleDef::Function(f) = d { Some(f) } else { None });
+        let mut named = functions.filter(|f| f.name(db).as_str() == *name && f.as_proc_macro(db).is_some());
+        named.next().map(|f| Res::Def(f.into()))
     }
 
     /// A macro by its name alone: in textual scope, then as any item, by `#[macro_export]` or a `use`, then from another

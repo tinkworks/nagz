@@ -1,8 +1,9 @@
 //! A proc macro crate. [`Marker`], [`attribute`], [`expand`], [`helper`].
+//! The functions: [`marker`], [`crate::marker`], [`marker()`], [`fn@attribute`], [`value@expand`], [`derive@marker`], [`type@marker`].
 
 use proc_macro::TokenStream;
 
-/// Derives nothing. [`broken_in_derive`]
+/// Derives nothing. [`marker`], [`self::marker`], [`helper`], [`broken_in_derive`]
 #[proc_macro_derive(Marker)]
 pub fn marker(_: TokenStream) -> TokenStream {
     TokenStream::new()
@@ -22,3 +23,9 @@ pub fn expand(_: TokenStream) -> TokenStream {
 }
 
 fn helper() {}
+
+#[allow(dead_code)]
+mod inner {
+    /// [`marker`], [`super::marker`], [`crate::expand()`]
+    pub fn quiet() {}
+}

@@ -12,6 +12,9 @@
 //! [unused twice]: AlsoMissing
 //! [elsewhere]: https://example.com
 
+pub mod assertions;
+pub mod bodies;
+pub mod externs;
 pub mod levels;
 /// Outer docs of a file module: [`Plain`], [`broken_outer`].
 pub mod outlined;

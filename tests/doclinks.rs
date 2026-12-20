@@ -108,7 +108,7 @@ fn findings_are_rustdocs() {
     dir.write("links/src/lib.rs", &format!("\u{feff}{root}"));
     dir.write("links/src/written.rs", &written.replace('\n', "\r\n"));
     dir.write("OUTSIDE.md", &format!("\u{feff}{}", outside.replace('\n', "\r\n")));
-    for (args, at_least) in [(&[][..], 294), (&["--document-private-items"][..], 311)] {
+    for (args, at_least) in [(&[][..], 328), (&["--document-private-items"][..], 351)] {
         let out = dir.nagz(args);
         let (ours, theirs) = (nagz(&out), rustdoc(&dir, args));
         let only = |a: &Findings, b: &Findings| a.difference(b).cloned().collect::<Vec<_>>().join("\n  ");
@@ -258,6 +258,110 @@ fn flags_are_cargos() {
     assert_eq!(nagz(&out), rustdoc(&dir, &[]), "{}", stderr(&out));
     // `Special` and `Gone`.
     assert_eq!((nagz(&out).len(), out.status.code()), (2, Some(1)), "{}", stderr(&out));
+}
+
+/// `debug_assertions` is on in a crate's own docs whatever the profile says, and follows the profile where others use the
+/// crate.
+#[test]
+fn debug_assertions_are_rustdocs() {
+    let docs = "/// [`GoneInDebug`]\n#[cfg(debug_assertions)]\npub fn debug() {}\n\n\
+                /// [`GoneInRelease`]\n#[cfg(not(debug_assertions))]\npub fn release() {}\n";
+    let lib = format!("//! [`debug`], [`release`], [`dep::debug`], [`dep::release`].\n\n{docs}");
+    let of = |name: &str, member: bool, profile: &str| {
+        let member = if member { "members" } else { "exclude" };
+        let dir = Dir::library(name, &format!("{member} = [\"dep\"]\n\n[dependencies]\ndep = {{ path = \"dep\" }}\n\n{profile}"), &lib);
+        dir.write("dep/Cargo.toml", "[package]\nname = \"dep\"\nversion = \"0.0.0\"\nedition = \"2024\"\n").write("dep/src/lib.rs", docs);
+        dir
+    };
+    let off = "[profile.dev]\ndebug-assertions = false\n";
+    // Not a member, and the profile says no: the dependency alone is without.
+    let dir = of("assertions-off", false, off);
+    let out = dir.nagz(&[]);
+    let found = nagz(&out);
+    assert_eq!(found, rustdoc(&dir, &[]), "{}", stderr(&out));
+    for link in ["GoneInDebug", "release", "dep::debug"] {
+        assert!(found.iter().any(|f| f.contains(&format!("unresolved link to `{link}` at src/lib.rs"))), "{link}: {found:?}");
+    }
+    assert_eq!((found.len(), out.status.code()), (3, Some(0)), "{}", stderr(&out));
+    // A member is there twice for cargo, with other items each time.
+    let out = of("assertions-off-member", true, off).nagz(&[]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert!(stderr(&out).contains("dep: the profile builds it without `debug_assertions`"), "{}", stderr(&out));
+}
+
+/// Links that crash rustdoc, which then documents nothing.
+#[test]
+fn what_rustdoc_crashes_on_is_not_a_pass() {
+    let block = "//! Docs.\n\npub struct Good;\n\n/// [`Good`]\nunsafe extern \"C\" {\n    pub fn f();\n}\n";
+    let note = "//! Docs.\n\npub struct Good;\n\n#[deprecated(note = \"[`Good`]\")]\npub use std::rc::*;\n";
+    // Each pass of the block; the note is the same in both.
+    let private = &["--document-private-items"][..];
+    for (name, lib, passes) in [("crash-block", block, &[(&[][..], true), (private, false)][..]), ("crash-note", note, &[(private, true)])]
+    {
+        let dir = Dir::library(name, "", lib);
+        for &(args, crashes) in passes {
+            let doc = Command::new("cargo").args(["doc", "--no-deps"]).args(args).current_dir(&dir.0).output().expect("cargo runs");
+            assert_eq!(String::from_utf8_lossy(&doc.stderr).contains("panicked at"), crashes, "{name} {args:?}");
+            let out = dir.nagz(args);
+            assert_eq!((out.status.code(), out.stdout.len()), (Some(if crashes { 5 } else { 0 }), 0), "{}", stderr(&out));
+            assert_eq!(stderr(&out).contains("src/lib.rs: [Good]: rustdoc 1.100.1 crashes"), crashes, "{}", stderr(&out));
+        }
+    }
+}
+
+/// Names and modules of a body's own, and a module with two files, which rustc refuses.
+#[test]
+fn what_rustdoc_may_see_otherwise_is_not_a_pass() {
+    let lib = r#"//! Docs.
+pub mod a;
+#[path = "b.rs"]
+pub mod b;
+pub struct Outer;
+
+const _: () = {
+    pub struct Inner;
+    /// [`Inner`]
+    impl Outer {}
+
+    mod inside {
+        /// [`Gone`]
+        impl Clone for super::Outer {
+            fn clone(&self) -> Self {
+                super::Outer
+            }
+        }
+    }
+};
+"#;
+    let dir = Dir::library("otherwise", "", lib);
+    for file in ["src/a.rs", "src/a/mod.rs", "src/b.rs", "src/b/mod.rs"] {
+        dir.write(file, "//! Docs.\n");
+    }
+    let out = dir.nagz(&[]);
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(5), 0), "{}", stderr(&out));
+    for gap in [
+        "src/lib.rs: [Inner]: it names something else in the body",
+        "src/lib.rs: not read: links in the docs of an impl inside a body",
+        "is there too, and rustc takes neither for `mod a`",
+    ] {
+        assert!(stderr(&out).contains(gap), "{gap}: {}", stderr(&out));
+    }
+    assert!(!stderr(&out).contains("`mod b`"), "{}", stderr(&out));
+}
+
+/// `--cap-lints` and `--force-warn`, over the manifest and the attributes.
+#[test]
+fn caps_and_forced_warnings_are_rustdocs() {
+    let lib = "//! [`Gone`]\n\n/// [`Gone`], [`private`]\n#[allow(rustdoc::broken_intra_doc_links)]\npub fn allowed() {}\n\n\
+               /// [`Gone`], [`private`]\n#[deny(rustdoc::all)]\npub fn denied() {}\n\nfn private() {}\n";
+    let dir = Dir::library("caps", "\n[lints.rustdoc]\nbroken_intra_doc_links = \"deny\"\n", lib);
+    let cases = [("\"--cap-lints=warn\"", 4), ("\"--force-warn=rustdoc::broken_intra_doc_links\", \"--cap-lints=allow\"", 3)];
+    for (flags, count) in cases {
+        dir.write(".cargo/config.toml", &format!("[build]\nrustdocflags = [{flags}]\n"));
+        let out = dir.nagz(&[]);
+        assert_eq!(nagz(&out), rustdoc(&dir, &[]), "{flags}: {}", stderr(&out));
+        assert_eq!(nagz(&out).len(), count, "{flags}: {}", stderr(&out));
+    }
 }
 
 #[test]

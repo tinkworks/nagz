@@ -24,9 +24,9 @@ wildcards = "deny"
 skip = [
     { crate = "rustc-hash@1", reason = "rowan 0.18 (ra_ap_syntax) pins 1; ra_ap_syntax itself uses 2" },
     { crate = "winnow@0.7", reason = "ra_ap_parser (ra_ap_syntax) pins 0.7; toml uses 1" },
+    { crate = "hashbrown@0.14", reason = "rowan 0.18 (ra_ap_syntax) pins it, and dashmap 6 with the `types` feature" },
     # The `types` feature, rust-analyzer's own dependencies (ra_ap_* 0.0.372):
     { crate = "foldhash@0.1", reason = "hashbrown 0.15" },
-    { crate = "hashbrown@0.14", reason = "rowan and dashmap pin it" },
     { crate = "hashbrown@0.15", reason = "petgraph 0.8 (ra_ap_hir_ty)" },
     { crate = "lock_api@0.4", reason = "dashmap 6 (ra_ap_base_db)" },
     { crate = "parking_lot_core@0.9", reason = "dashmap 6 (ra_ap_base_db)" },

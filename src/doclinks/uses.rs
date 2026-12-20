@@ -17,6 +17,8 @@ pub(super) enum Leaf {
     /// A line of its own, which has no name.
     Line,
     Inlined(Inlined),
+    /// Nothing, not even its docs: the items of another crate's module, by a glob.
+    Foreign,
 }
 
 /// An item in the place of a `use`.
@@ -54,6 +56,10 @@ pub(super) fn leaves(db: &RootDatabase, u: UseId, module: hir::Module) -> Vec<Le
             continue;
         };
         let local = krate_of(db, def) == Some(module.krate(db));
+        if name.glob && !local && !never && matches!(def, hir::ModuleDef::Module(_)) {
+            out.push(Leaf::Foreign);
+            continue;
+        }
         let inline = |name: String, def: hir::ModuleDef| {
             let item = if let hir::ModuleDef::Module(m) = def { Item::Module(m) } else { Item::Def(def) };
             let twice = nested && !matches!(item, Item::Module(_));

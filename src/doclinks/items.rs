@@ -1,11 +1,13 @@
 //! The items rustdoc reads the docs of, where they are written, and which of them are exported.
 
+use super::bodies::InBodies;
 use super::uses::with_those_behind;
 use ra_ap_hir::{self as hir, AsAssocItem, HasAttrs, HasSource, HasVisibility};
 use ra_ap_hir_def::attrs::AttrFlags;
 use ra_ap_hir_def::item_scope::ImportOrExternCrate;
 use ra_ap_hir_def::src::HasSource as _;
-use ra_ap_hir_def::{AttrDefId, ExternCrateId, Intern, ItemLoc, Lookup, ModuleDefId, UseId};
+use ra_ap_hir_def::{AttrDefId, ExternBlockId, ExternCrateId, FunctionId, Intern, ItemContainerId, ItemLoc, Lookup, ModuleDefId};
+use ra_ap_hir_def::{StaticId, TypeAliasId, UseId};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 use std::collections::HashSet;
@@ -66,13 +68,35 @@ pub(super) fn hidden_attr(db: &RootDatabase, owner: AttrDefId) -> bool {
     AttrFlags::query(db, owner).contains(AttrFlags::IS_DOC_HIDDEN)
 }
 
+/// The `extern` block `def` is written in.
+pub(super) fn extern_block(db: &RootDatabase, def: hir::ModuleDef) -> Option<ExternBlockId> {
+    let container = match def {
+        hir::ModuleDef::Function(f) => FunctionId::try_from(f).ok()?.lookup(db).container,
+        hir::ModuleDef::Static(s) => StaticId::from(s).lookup(db).container,
+        hir::ModuleDef::TypeAlias(t) => TypeAliasId::from(t).lookup(db).container,
+        _ => return None,
+    };
+    if let ItemContainerId::ExternBlockId(block) = container { Some(block) } else { None }
+}
+
+/// The node of an `extern` block.
+pub(super) fn block_node(db: &RootDatabase, block: ExternBlockId) -> hir::InFile<SyntaxNode> {
+    block.lookup(db).source(db).map(|n| n.syntax().clone())
+}
+
+/// Whether `module` is the inside of a body, or a module in one.
+pub(super) fn in_body(module: hir::Module, db: &RootDatabase) -> bool {
+    hir::ModuleId::from(module).block(db).is_some()
+}
+
 /// Whether a `use` or an `extern crate` is `pub`.
 pub(super) fn public(node: &impl ast::HasVisibility) -> bool {
     node.visibility().is_some_and(|v| v.syntax().text() == "pub")
 }
 
 impl Item {
-    /// The nodes with the item's attributes, outermost first: two for a `mod x;` and its file.
+    /// The nodes with the item's attributes, outermost first: two for a `mod x;` and its file, and for an item in an
+    /// `extern` block, which rustdoc gives the attributes of the block too.
     pub(super) fn nodes(self, db: &RootDatabase) -> Vec<hir::InFile<SyntaxNode>> {
         let one = match self {
             Item::Module(m) => {
@@ -85,7 +109,9 @@ impl Item {
                 return outer.into_iter().chain(inner).collect();
             }
             Item::Def(d) => {
-                each_def!(d, x => source(db, x), None)
+                let own: Option<hir::InFile<SyntaxNode>> = each_def!(d, x => source(db, x), None);
+                let block = extern_block(db, d).map(|b| block_node(db, b));
+                return own.map_or_default(|own| block.into_iter().chain([own]).collect());
             }
             Item::Field(f) => source(db, f),
             Item::Impl(i) => source(db, i),
@@ -196,8 +222,13 @@ impl Seen {
         self.krate
     }
 
+    /// Whether rustdoc documents private items.
+    pub(super) fn private_items(&self) -> bool {
+        self.private_items
+    }
+
     /// Every item that can have docs, those rustdoc doesn't check too.
-    pub(super) fn items(&self, db: &RootDatabase) -> Vec<Item> {
+    pub(super) fn items(&self, db: &RootDatabase, bodies: &InBodies) -> Vec<Item> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for module in self.krate.modules(db) {
@@ -234,13 +265,12 @@ impl Seen {
                     _ => {}
                 }
             }
-            for i in module.impl_defs(db) {
-                // A built-in derive's impl is written nowhere.
-                if HasSource::source(i, db).is_some() {
-                    add(Item::Impl(i));
-                    i.items(db).into_iter().for_each(|i| add(Item::Def(assoc_def(i))));
-                }
-            }
+        }
+        // A built-in derive's impl is written nowhere.
+        let modules = self.krate.modules(db).into_iter().flat_map(|m| m.impl_defs(db)).filter(|i| HasSource::source(*i, db).is_some());
+        for (i, with_items) in modules.map(|i| (i, true)).chain(bodies.impls.iter().copied()) {
+            let items = i.items(db).into_iter().filter(|_| with_items).map(|i| Item::Def(assoc_def(i)));
+            out.extend([Item::Impl(i)].into_iter().chain(items).filter(|i| seen.insert(*i)));
         }
         out
     }
@@ -285,6 +315,7 @@ impl Seen {
             Item::Def(hir::ModuleDef::EnumVariant(v)) => hidden_def(db, hir::Adt::Enum(v.parent_enum(db)).into()),
             Item::Def(d) => {
                 hidden_def(db, d)
+                    || extern_block(db, d).is_some_and(|b| hidden_attr(db, AttrDefId::ExternBlockId(b)))
                     || as_assoc(db, d).is_some_and(|a| match a.container(db) {
                         hir::AssocItemContainer::Trait(t) => hidden_def(db, t.into()),
                         hir::AssocItemContainer::Impl(i) => self.impl_removed(db, i),
@@ -352,9 +383,11 @@ impl Seen {
         }
     }
 
-    /// Whether an item of this crate is exported; `None` for another crate's.
+    /// Whether an item of this crate is exported; `None` for another crate's. The function of a proc macro is, though
+    /// rust-analyzer has only the macro in scope.
     pub(super) fn local_def_exported(&self, db: &RootDatabase, def: hir::ModuleDef) -> Option<bool> {
-        self.is_local(db, def).then(|| self.def_exported(db, def))
+        let of_macro = || matches!(def, hir::ModuleDef::Function(f) if f.as_proc_macro(db).is_some());
+        self.is_local(db, def).then(|| self.def_exported(db, def) || of_macro())
     }
 
     pub(super) fn local_field_exported(&self, db: &RootDatabase, field: hir::Field) -> Option<bool> {

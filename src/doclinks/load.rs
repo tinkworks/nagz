@@ -13,7 +13,7 @@ use ra_ap_ide_db::base_db::salsa::{Durability, Setter};
 use ra_ap_ide_db::base_db::{self, FileSet, SourceDatabase, SourceRoot};
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
 use ra_ap_paths::{AbsPathBuf, Utf8PathBuf};
-use ra_ap_project_model::{CargoConfig, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource};
+use ra_ap_project_model::{CargoConfig, CfgOverrides, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource};
 use ra_ap_vfs::{Vfs, VfsPath};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -60,9 +60,12 @@ struct Node {
 
 #[derive(Deserialize)]
 struct Dep {
+    /// The id of its package.
+    pkg: String,
     /// The name the crate has in code.
     name: String,
-    dep_kinds: Vec<DepKind>,
+    #[serde(rename = "dep_kinds")]
+    kinds: Vec<DepKind>,
 }
 
 #[derive(Deserialize)]
@@ -161,9 +164,12 @@ pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Re
         return Err(Error::Load(format!("cargo tree doesn't name the package in {}", missing.display())));
     }
 
-    let (mut db, vfs) = database(&metadata.workspace_root)?;
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| Error::Load(format!("{}: {e}", p.display())));
     let workspace_manifest = read(&metadata.workspace_root.join("Cargo.toml"))?;
+    let manifest = workspace_manifest.parse::<toml::Table>().map_err(|e| Error::Load(format!("the workspace's Cargo.toml: {e}")))?;
+    let asserts = |p: &Package| args.profile.debug_assertions(&manifest, &p.name, metadata.workspace_members.contains(&p.id));
+    let without: Vec<&Package> = metadata.packages.iter().filter(|p| !asserts(p)).collect();
+    let (mut db, vfs) = database(&metadata.workspace_root, &without.iter().map(|p| p.name.as_str()).collect::<Vec<_>>())?;
     let cfgs = cfg_args(&args.rustdoc);
     let mut crates = Vec::new();
     let mut gaps = Vec::new();
@@ -196,17 +202,43 @@ pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Re
             }
         }
     }
+    // As a dependency it has other items than in its own docs, and there is one of it here.
+    for package in without.into_iter().filter(|p| metadata.is_dependency_of_member(p)) {
+        let libs = package.targets.iter().filter(|t| t.is_lib()).flat_map(|t| crates_of(&db, &vfs, t));
+        if libs.into_iter().any(|k| hir::attach_db(&db, || has_cfg(&db, k.into(), "debug_assertions"))) {
+            let why = "the profile builds it without `debug_assertions` for the crates that use it, and rustdoc documents it with";
+            gaps.push(format!("{}: {why}: links from other crates to what depends on it can be wrong", package.name));
+        }
+    }
     if crates.is_empty() && gaps.is_empty() {
         return Err(Error::Load("cargo doc has no crate to document here".into()));
     }
     Ok(Workspace { db, vfs, root: metadata.workspace_root, crates, gaps })
 }
 
+impl Metadata {
+    /// Whether `package` is in the workspace, and more than the tests of another package there use it.
+    fn is_dependency_of_member(&self, package: &Package) -> bool {
+        let is_member = |id: &String| self.workspace_members.contains(id);
+        let mut deps = self.resolve.nodes.iter().filter(|n| is_member(&n.id)).flat_map(|n| &n.deps);
+        is_member(&package.id) && deps.any(|d| d.pkg == package.id && d.kinds.iter().any(|k| k.kind.as_deref() != Some("dev")))
+    }
+}
+
+/// Whether the source of `krate` has a `#[cfg]` with `name` in it; not only a `cfg!`, which no item depends on.
+fn has_cfg(db: &RootDatabase, krate: hir::Crate, name: &str) -> bool {
+    let files: BTreeSet<_> = krate.modules(db).iter().map(|m| m.definition_source(db).file_id.original_file(db).file_id(db)).collect();
+    files.into_iter().any(|file| {
+        let text = db.file_text(file).text(db);
+        text.match_indices(name).any(|(at, _)| text[..at].rfind("cfg").is_some_and(|cfg| !text[cfg..].starts_with("cfg!")))
+    })
+}
+
 /// The names by which only `package`'s tests, examples and benches know a crate.
 fn dev_only(metadata: &Metadata, package: &Package) -> HashSet<String> {
     let node = metadata.resolve.nodes.iter().find(|n| n.id == package.id);
     let deps = node.iter().flat_map(|n| &n.deps);
-    deps.filter(|d| d.dep_kinds.iter().all(|k| k.kind.as_deref() == Some("dev"))).map(|d| d.name.clone()).collect()
+    deps.filter(|d| d.kinds.iter().all(|k| k.kind.as_deref() == Some("dev"))).map(|d| d.name.clone()).collect()
 }
 
 /// The crates whose root is `target`'s file.
@@ -224,7 +256,7 @@ fn crates_of(db: &RootDatabase, vfs: &Vfs, target: &Target) -> Vec<base_db::Crat
 /// Gives `krate` the `cfg`s and dependencies rustdoc builds it with. `off`: the `cfg`s it has only in other builds.
 fn as_documented(db: &mut RootDatabase, krate: base_db::Crate, off: &[CfgAtom], cfgs: &[CfgAtom], dev_only: &HashSet<String>) {
     let mut options = krate.cfg_options(db).clone();
-    let mut enable = vec![CfgAtom::Flag(hir::Symbol::intern("doc"))];
+    let mut enable = vec![CfgAtom::Flag(hir::Symbol::intern("doc")), debug_assertions()];
     enable.extend(cfgs.iter().cloned());
     let mut disable = vec![CfgAtom::Flag(hir::Symbol::intern("rust_analyzer"))];
     disable.extend(off.iter().cloned());
@@ -237,6 +269,10 @@ fn as_documented(db: &mut RootDatabase, krate: base_db::Crate, off: &[CfgAtom], 
     }
 }
 
+fn debug_assertions() -> CfgAtom {
+    CfgAtom::Flag(hir::Symbol::intern("debug_assertions"))
+}
+
 /// The `--cfg` arguments in `RUSTDOCFLAGS`.
 fn cfg_args(args: &[String]) -> Vec<CfgAtom> {
     let next = args.iter().zip(args.iter().skip(1)).filter(|(a, _)| *a == "--cfg").map(|(_, v)| v.as_str());
@@ -246,11 +282,17 @@ fn cfg_args(args: &[String]) -> Vec<CfgAtom> {
 
 /// rust-analyzer's database of the workspace at `root`. rust-analyzer goes on when a part fails (a build script, the
 /// standard library's source, the proc macros); here each is an error.
-fn database(root: &Path) -> Result<(RootDatabase, Vfs), Error> {
+/// `without`: the packages rustc builds without `debug_assertions`.
+fn database(root: &Path, without: &[&str]) -> Result<(RootDatabase, Vfs), Error> {
     let load = |what: &str, why: &dyn std::fmt::Display| Error::Load(format!("{what}: {why}"));
     let utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).map_err(|p| load("not UTF-8", &p.display()))?;
     let path = AbsPathBuf::try_from(utf8).map_err(|p| load("not an absolute path", &p))?;
-    let config = CargoConfig { sysroot: Some(RustLibSource::Discover), ..CargoConfig::default() };
+    // Off unless said: rust-analyzer asks for rustc's `cfg`s with `-O`.
+    let cfg_overrides = CfgOverrides {
+        global: CfgDiff::new(vec![debug_assertions()], Vec::new()),
+        selective: without.iter().map(|&name| (name.to_owned(), CfgDiff::new(Vec::new(), vec![debug_assertions()]))).collect(),
+    };
+    let config = CargoConfig { sysroot: Some(RustLibSource::Discover), cfg_overrides, ..CargoConfig::default() };
     let manifest = ProjectManifest::from_manifest_file(path.join("Cargo.toml")).map_err(|e| load("the manifest", &e))?;
     let mut workspace = ProjectWorkspace::load(manifest, &config, &|_| {}).map_err(|e| load("the workspace", &format!("{e:#}")))?;
     if let ProjectWorkspaceKind::Cargo { error: Some(e), .. } = &workspace.kind {

@@ -3,7 +3,9 @@
 //! build with the `types` feature (README, "Doc links").
 //!
 //! - `load`: the workspace as a doc build sees it;
+//! - `profile`: which crates have `debug_assertions`;
 //! - `items`: which items' docs rustdoc reads;
+//! - `bodies`: the impls written inside bodies, which are among them;
 //! - `uses`: what a `use` is in the docs;
 //! - `docs`: an item's docs, and where each part is in the source;
 //! - `links`: which Markdown links are intra-doc links;
@@ -15,17 +17,20 @@
 //! rust-analyzer goes on with what it can load. This doesn't: a workspace that doesn't load is an [`Error`], and what
 //! can't be read or resolved in one that does is in [`Report::gaps`].
 
+mod bodies;
 mod config;
 mod docs;
 mod items;
 mod levels;
 mod links;
 mod load;
+mod profile;
 mod resolve;
 mod textual;
 mod uses;
 
 use crate::Level;
+use bodies::InBodies;
 use docs::{Docs, Source};
 use items::{Item, Seen};
 use links::{Dis, DocPath, Ns};
@@ -140,6 +145,8 @@ struct Written {
     item: Item,
     /// Where the names in the docs are looked up.
     module: hir::Module,
+    /// The body the item is in, whose names the docs have too.
+    body: Option<hir::Module>,
     nodes: Vec<hir::InFile<SyntaxNode>>,
     docs: Docs,
 }
@@ -153,7 +160,9 @@ impl Written {
         let docs = Docs::read(db, &workspace.vfs, within, &nodes, until);
         // `/// docs` above a `mod` are written outside it.
         let module = if matches!(item, Item::Module(_)) && !docs.inner() { within.parent(db).unwrap_or(within) } else { within };
-        Some(Written { item, module, nodes, docs })
+        let body = items::in_body(module, db).then_some(module);
+        let module = if body.is_some() { module.nearest_non_block_module(db) } else { module };
+        Some(Written { item, module, body, nodes, docs })
     }
 
     /// The docs, then the deprecation notes.
@@ -191,7 +200,7 @@ impl Page<'_> {
             texts.extend(parts.iter().flat_map(|p| p.docs.notes.iter().map(|n| (*p, n.clone()))));
             Page { name: leaf.name, item, docs: Cow::Owned(docs), texts }
         };
-        uses::leaves(db, u, module).into_iter().map(page).collect()
+        uses::leaves(db, u, module).into_iter().filter(|l| !matches!(l, Leaf::Foreign)).map(page).collect()
     }
 }
 
@@ -207,10 +216,15 @@ fn check(workspace: &load::Workspace, private_items: bool) -> Result<Report, Err
         };
         report.crates += 1;
         let mut gaps = BTreeSet::new();
-        unresolved(db, workspace, krate.krate, &mut gaps);
+        let calls = macro_calls(db, krate.krate);
+        unresolved(db, workspace, krate.krate, &calls, &mut gaps);
+        let bodies = InBodies::of(db, krate.krate, &calls);
+        let unread =
+            bodies.unread.iter().map(|f| format!("{}: not read: links in the docs of an impl inside a body", workspace.name_of(*f)));
+        gaps.extend(unread);
         let root = Item::Module(krate.krate.root_module(db));
         let mut written = HashMap::new();
-        for item in seen.items(db).into_iter().filter(|i| cut_off.is_none() || *i == root) {
+        for item in seen.items(db, &bodies).into_iter().filter(|i| cut_off.is_none() || *i == root) {
             if let Some(read) = Written::read(workspace, item, cut_off) {
                 written.insert(item, read);
             } else {
@@ -221,6 +235,7 @@ fn check(workspace: &load::Workspace, private_items: bool) -> Result<Report, Err
         let macros = Textual::of(db, &seen, texts);
         let pointers = root.nodes(db).iter().any(|n| has_feature(&n.value, "intra_doc_pointers"));
         let mut reporter = Reporter { workspace, krate, findings: &mut findings, gaps: &mut gaps, pointers };
+        let known = Known::of(workspace, &seen, &written);
         for w in written.values() {
             let checked = seen.checked(db, w.item);
             for gap in w.docs.gaps.iter().filter(|g| g.fatal || checked) {
@@ -228,6 +243,11 @@ fn check(workspace: &load::Workspace, private_items: bool) -> Result<Report, Err
             }
             if checked {
                 let pages = if w.docs.written() || !w.docs.notes.is_empty() { Page::of(db, w, &written) } else { Vec::new() };
+                for path in known.lacks(db, w) {
+                    let file = w.nodes.first().map_or_default(|n| workspace.name_of(n.file_id));
+                    let why = "rustdoc 1.100.1 crashes on this link in the docs of an `extern` block or the deprecation note of a glob";
+                    reporter.gaps.insert(format!("{file}: [{path}]: {why}"));
+                }
                 // Counted once, however many pages have them.
                 let links: Vec<usize> = pages.iter().map(|p| check_page(&resolver, &seen, p, &macros, &mut reporter)).collect();
                 report.items += usize::from(w.docs.written());
@@ -238,6 +258,64 @@ fn check(workspace: &load::Workspace, private_items: bool) -> Result<Report, Err
     }
     report.findings = findings.into_iter().collect();
     Ok(report)
+}
+
+/// The paths rustc looked up for rustdoc, by module. rustdoc asks for others too where it moves docs to another item, those
+/// of an `extern` block to each item in it, and it crashes when the answer isn't there: in the public pass rustc doesn't look
+/// at the block.
+struct Known(HashMap<hir::Module, HashSet<String>>);
+
+impl Known {
+    fn of(workspace: &load::Workspace, seen: &Seen, written: &HashMap<Item, Written>) -> Known {
+        let db = &workspace.db;
+        let block = |w: &Written| if let Item::Def(d) = w.item { items::extern_block(db, d) } else { None };
+        let mut known: HashMap<hir::Module, HashSet<String>> = HashMap::new();
+        // The modules with such a block; for the others nothing is asked.
+        for w in written.values().filter(|w| block(w).is_some() && w.texts().any(|t| t.contains('['))) {
+            known.entry(w.module).or_default();
+        }
+        for w in written.values() {
+            let Some(paths) = known.get_mut(&w.module) else { continue };
+            let mut add = |docs: &Docs| {
+                let texts = std::iter::once(&docs.text).chain(&docs.notes);
+                paths.extend(texts.filter(|t| t.contains('[')).flat_map(|t| links::looked_up(t)));
+            };
+            if block(w).is_none() {
+                if seen.looked_up(db, w.item) {
+                    add(&w.docs);
+                }
+                continue;
+            }
+            // The docs of the block and the item's own, each by itself.
+            for (i, node) in w.nodes.iter().enumerate() {
+                let own = i + 1 == w.nodes.len();
+                if if own { seen.looked_up(db, w.item) } else { seen.private_items() } {
+                    add(&Docs::read(db, &workspace.vfs, w.module, std::slice::from_ref(node), None));
+                }
+            }
+        }
+        Known(known)
+    }
+
+    /// The paths in `written`'s docs that rustdoc asks for and doesn't have.
+    fn lacks(&self, db: &RootDatabase, written: &Written) -> Vec<String> {
+        let paths = |text: &String| -> Vec<String> {
+            let found = links::links(text).into_iter().filter_map(|l| links::preprocess(&l)).filter_map(Result::ok).map(|p| p.path);
+            found.collect()
+        };
+        match written.item {
+            Item::Use(u, module) if !written.docs.notes.is_empty() => {
+                let foreign = uses::leaves(db, u, module).iter().any(|l| matches!(l, Leaf::Foreign));
+                if foreign { written.docs.notes.iter().flat_map(paths).collect() } else { Vec::new() }
+            }
+            Item::Def(d) if items::extern_block(db, d).is_some() => {
+                let Some(known) = self.0.get(&written.module) else { return Vec::new() };
+                let texts = std::iter::once(&written.docs.text).chain(&written.docs.notes);
+                texts.flat_map(paths).filter(|p| !known.contains(p)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// Whether the crate whose root file `root` is turns `feature` on.
@@ -264,7 +342,7 @@ fn cut_off(db: &RootDatabase, krate: hir::Crate) -> Option<TextSize> {
 }
 
 /// What rust-analyzer couldn't resolve or expand in `krate`'s items: an error in the code, or a limit of rust-analyzer.
-fn unresolved(db: &RootDatabase, workspace: &load::Workspace, krate: hir::Crate, gaps: &mut BTreeSet<String>) {
+fn unresolved(db: &RootDatabase, workspace: &load::Workspace, krate: hir::Crate, expanded: &[MacroCallId], gaps: &mut BTreeSet<String>) {
     let at = |file: hir::HirFileId| workspace.name_of(file);
     let text = |node: &SyntaxNode| {
         let text = node.text().to_string();
@@ -307,23 +385,20 @@ fn unresolved(db: &RootDatabase, workspace: &load::Workspace, krate: hir::Crate,
         });
     };
     let mut files: BTreeSet<hir::EditionedFileId> = BTreeSet::new();
-    let mut expanded: Vec<MacroCallId> = Vec::new();
     hir::crate_def_map(db, krate.into()).diagnostics().iter().for_each(&mut add);
     for module in krate.modules(db) {
         let id = hir::ModuleId::from(module);
         let scope = &id.def_map(db)[id].scope;
         files.insert(module.definition_source(db).file_id.original_file(db));
-        expanded.extend(scope.all_macro_calls());
+        if let Some((one, other)) = two_files(db, workspace, module) {
+            gaps.insert(format!("{one}: {other} is there too, and rustc takes neither for `mod {}`", name_of(db, module)));
+        }
         for i in scope.impls() {
-            let (items, diagnostics) = ImplItems::of(db, i);
-            expanded.extend(items.macro_calls().map(|(_, call)| call));
-            diagnostics.iter().for_each(&mut add);
+            ImplItems::of(db, i).1.iter().for_each(&mut add);
         }
         for def in module.declarations(db) {
             if let hir::ModuleDef::Trait(t) = def {
-                let (items, diagnostics) = TraitItems::query_with_diagnostics(db, t.into());
-                expanded.extend(items.macro_calls().map(|(_, call)| call));
-                diagnostics.iter().for_each(&mut add);
+                TraitItems::query_with_diagnostics(db, t.into()).1.iter().for_each(&mut add);
             }
         }
     }
@@ -338,7 +413,7 @@ fn unresolved(db: &RootDatabase, workspace: &load::Workspace, krate: hir::Crate,
             gaps.insert(format!("{name}:{}: syntax error: {error}", before.matches('\n').count() + 1));
         }
     }
-    for call in expanded {
+    for &call in expanded {
         // A macro that ran and failed, or whose output doesn't parse: its items may not be there.
         let Some(failed) = call.parse_macro_expansion_error(db) else { continue };
         let why = match (&failed.err, failed.value.first()) {
@@ -349,6 +424,44 @@ fn unresolved(db: &RootDatabase, workspace: &load::Workspace, krate: hir::Crate,
         let node = call.loc(db).to_node(db);
         gaps.insert(format!("{}: macro not expanded: {}: {}", at(node.file_id), text(&node.value), why.lines().next().unwrap_or("")));
     }
+}
+
+/// The macro calls among the items of `krate`, those in its impls and traits too.
+fn macro_calls(db: &RootDatabase, krate: hir::Crate) -> Vec<MacroCallId> {
+    let mut out = Vec::new();
+    for module in krate.modules(db) {
+        let id = hir::ModuleId::from(module);
+        let scope = &id.def_map(db)[id].scope;
+        out.extend(scope.all_macro_calls());
+        scope.impls().for_each(|i| out.extend(ImplItems::of(db, i).0.macro_calls().map(|(_, call)| call)));
+        for def in module.declarations(db) {
+            if let hir::ModuleDef::Trait(t) = def {
+                out.extend(TraitItems::query_with_diagnostics(db, t.into()).0.macro_calls().map(|(_, call)| call));
+            }
+        }
+    }
+    out
+}
+
+fn name_of(db: &RootDatabase, module: hir::Module) -> String {
+    module.name(db).map_or_default(|n| n.as_str().to_owned())
+}
+
+/// The file of `mod x;` and the other one it can be (`x.rs` and `x/mod.rs`), when both are there: rustc refuses that, and
+/// rust-analyzer takes one.
+fn two_files(db: &RootDatabase, workspace: &load::Workspace, module: hir::Module) -> Option<(String, String)> {
+    let declaration = module.declaration_source(db)?.value;
+    let cfg = module.krate(db).cfg(db);
+    let mut metas = ast::attrs_including_inner(&declaration).flat_map(|a| docs::metas(&a, cfg));
+    let has_path = metas.any(|m| matches!(&m, ast::Meta::KeyValueMeta(m) if m.path().is_some_and(|p| p.syntax().text() == "path")));
+    let file = module.definition_source(db);
+    if has_path || !matches!(file.value, hir::ModuleSource::SourceFile(_)) {
+        return None;
+    }
+    let path: PathBuf = workspace.vfs.file_path(file.file_id.original_file(db).file_id(db)).as_path()?.to_path_buf().into();
+    let other = if path.ends_with("mod.rs") { path.parent()?.with_extension("rs") } else { path.with_extension("").join("mod.rs") };
+    let name = |p: &Path| p.strip_prefix(&workspace.root).unwrap_or(p).display().to_string();
+    other.is_file().then(|| (name(&path), name(&other)))
 }
 
 /// What rustdoc says about a link that isn't fine.
@@ -388,6 +501,13 @@ fn check_page(resolver: &Resolver<'_>, seen: &Seen, page: &Page<'_>, macros: &Te
                         reporter.gaps.insert(format!("{file}: [{}]: {why}", path.path));
                         continue;
                     }
+                    if written.body.is_some_and(|body| !same_in(db, resolver, at, body, &path)) {
+                        let file = written.nodes.first().map_or_default(|n| reporter.workspace.name_of(n.file_id));
+                        let why =
+                            "it names something else in the body its impl is in, and rustdoc takes what the module's first such link names";
+                        reporter.gaps.insert(format!("{file}: [{}]: {why}", path.path));
+                        continue;
+                    }
                     let defined = matches!(link.kind, pulldown_cmark::LinkType::Reference | pulldown_cmark::LinkType::Shortcut);
                     let problem = judge(db, seen, page, found, &path, &link.dest);
                     if defined && problem.as_ref().is_some_and(|p| p.once) && !failed.insert((written.item, path)) {
@@ -402,6 +522,15 @@ fn check_page(resolver: &Resolver<'_>, seen: &Seen, page: &Page<'_>, macros: &Te
         }
     }
     count
+}
+
+/// Whether `path` names the same in `body` as in the module around it.
+fn same_in(db: &RootDatabase, resolver: &Resolver<'_>, at: At<'_>, body: hir::Module, path: &DocPath) -> bool {
+    let inside = At { module: body, ..at };
+    let same = |ns| resolver.resolve(inside, &path.path, ns, path.dis) == resolver.resolve(at, &path.path, ns, path.dis);
+    let own = body.legacy_macros(db).into_iter().filter(|m| items::in_body(m.module(db), db));
+    let mut own = own.map(|m| m.name(db));
+    same(Ns::Types) && same(Ns::Values) && !own.any(|n| n.as_str() == path.path)
 }
 
 /// What rustdoc says about a link to `found`: nothing when it is fine.
