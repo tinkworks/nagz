@@ -83,7 +83,7 @@ fn path_attr(module: &ast::Module) -> Option<String> {
 /// The roots of a package's targets, and whether each is test code: `src/lib.rs`, `src/main.rs`,
 /// `build.rs`, and each `.rs` (or `<dir>/main.rs`) directly in `src/bin`, `tests`, `benches` and
 /// `examples`.
-fn target_roots(package: &Path, files: &dyn Files) -> Vec<(PathBuf, bool)> {
+pub(crate) fn target_roots(package: &Path, files: &dyn Files) -> Vec<(PathBuf, bool)> {
     let mut roots: Vec<(PathBuf, bool)> =
         ["src/lib.rs", "src/main.rs", "build.rs"].iter().map(|f| (package.join(f), false)).filter(|(p, _)| files.has(p)).collect();
     for (dir, test) in [("src/bin", false), ("tests", true), ("benches", false), ("examples", false)] {
@@ -105,7 +105,7 @@ fn target_roots(package: &Path, files: &dyn Files) -> Vec<(PathBuf, bool)> {
 }
 
 /// `a/b/../c` as `a/c`: a `#[path]` may climb, and a tree's paths don't.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

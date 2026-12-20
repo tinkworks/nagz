@@ -94,12 +94,14 @@ pub struct Field {
 }
 
 pub unsafe fn dangerous() {} //~ unsafe_code
+//~^ clippy::missing_safety_doc
 
 pub fn blocks() {
     unsafe {} //~ unsafe_code
 }
 
 pub unsafe trait Marker {} //~ unsafe_code
+//~^ clippy::missing_safety_doc
 
 unsafe impl Marker for P {} //~ unsafe_code
 

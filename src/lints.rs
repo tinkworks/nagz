@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub enum Lint {
     ByteCharSlices,
     DbgMacro,
+    DuplicateMod,
+    MissingSafetyDoc,
     NeedlessBool,
     NeedlessRangeLoop,
     NeedlessReturn,
@@ -24,6 +26,8 @@ impl Lint {
     pub const ALL: &'static [Lint] = &[
         Lint::ByteCharSlices,
         Lint::DbgMacro,
+        Lint::DuplicateMod,
+        Lint::MissingSafetyDoc,
         Lint::NeedlessBool,
         Lint::NeedlessRangeLoop,
         Lint::NeedlessReturn,
@@ -41,6 +45,8 @@ impl Lint {
         match self {
             Lint::ByteCharSlices => "clippy::byte_char_slices",
             Lint::DbgMacro => "clippy::dbg_macro",
+            Lint::DuplicateMod => "clippy::duplicate_mod",
+            Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
             Lint::NeedlessBool => "clippy::needless_bool",
             Lint::NeedlessRangeLoop => "clippy::needless_range_loop",
             Lint::NeedlessReturn => "clippy::needless_return",
@@ -65,6 +71,8 @@ impl Lint {
     pub fn default_level(self) -> Level {
         match self {
             Lint::ByteCharSlices
+            | Lint::DuplicateMod
+            | Lint::MissingSafetyDoc
             | Lint::NeedlessBool
             | Lint::NeedlessRangeLoop
             | Lint::NeedlessReturn
@@ -78,9 +86,10 @@ impl Lint {
     /// The groups an `#[allow]` can name instead of the lint.
     pub(crate) fn groups(self) -> &'static [&'static str] {
         match self {
-            Lint::ByteCharSlices | Lint::NeedlessRangeLoop | Lint::NeedlessReturn | Lint::RedundantFieldNames => {
+            Lint::ByteCharSlices | Lint::MissingSafetyDoc | Lint::NeedlessRangeLoop | Lint::NeedlessReturn | Lint::RedundantFieldNames => {
                 &["clippy::all", "clippy::style"]
             }
+            Lint::DuplicateMod => &["clippy::all", "clippy::suspicious"],
             Lint::NeedlessBool | Lint::TooManyArguments | Lint::TypeComplexity => &["clippy::all", "clippy::complexity"],
             Lint::DbgMacro | Lint::Todo | Lint::UnwrapUsed => &["clippy::restriction"],
             Lint::UnsafeCode => &[],
@@ -94,6 +103,13 @@ impl Lint {
             Lint::ByteCharSlices => "in another macro's arguments, what the macro makes of the array is guessed from the tokens before it",
             Lint::DbgMacro | Lint::Todo => {
                 "a macro of that name that isn't std's; in another macro's arguments, a call that the macro drops or rewrites"
+            }
+            Lint::DuplicateMod => {
+                "a module that a macro writes or a symlink loads; two loads under `cfg`s that can both be on, in a build that has one off"
+            }
+            Lint::MissingSafetyDoc => {
+                "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
+                 `include_str!` and `concat!` count as having the section; a crate at a path only `Cargo.toml` names isn't read"
             }
             Lint::NeedlessBool => "an `Ok(true)` guard takes any capitalized call for a tuple constructor, which clippy resolves",
             Lint::NeedlessRangeLoop => {

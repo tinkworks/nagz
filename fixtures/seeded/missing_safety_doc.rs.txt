@@ -1,0 +1,208 @@
+// Unsafe functions and traits by what their docs say and by whether the crate exports them. A line ending in a tilde mark (two slashes, a
+// tilde, the lint's name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
+// line may have a finding from clippy.
+#![allow(dead_code, unused, unsafe_code)]
+#![allow(clippy::suspicious_doc_comments, clippy::empty_docs, clippy::mixed_attributes_style, clippy::tabs_in_doc_comments)]
+
+pub unsafe fn no_docs() {} //~ clippy::missing_safety_doc
+
+/// Some docs.
+#[inline]
+pub unsafe fn other_docs() {} //~ clippy::missing_safety_doc
+
+/// # Safety
+/// Never call it.
+pub unsafe fn documented() {}
+
+/// #Safety
+pub unsafe fn no_heading() {} //~ clippy::missing_safety_doc
+
+/// # Safety:
+pub unsafe fn other_heading() {} //~ clippy::missing_safety_doc
+
+/// # Safety & more
+pub unsafe fn more_heading() {} //~ clippy::missing_safety_doc
+
+/// ```text
+/// # Safety
+/// ```
+pub unsafe fn in_code() {} //~ clippy::missing_safety_doc
+
+///     # Safety
+/// Less indented here, so the line above is code.
+pub unsafe fn indented() {} //~ clippy::missing_safety_doc
+
+/// Safety
+/// ======
+pub unsafe fn underlined() {}
+
+/// ###### **Safety**
+pub unsafe fn bold() {}
+
+/// # `x` Safety
+pub unsafe fn after_code() {}
+
+/// > # SAFETY
+pub unsafe fn quoted() {}
+
+/**
+ * Some docs.
+ *
+ * # Implementation safety
+ */
+pub unsafe fn in_a_block() {}
+
+pub unsafe fn inner_docs() {
+    //! # Safety
+}
+
+/// Some docs.
+#[doc = "# Safety"]
+pub unsafe fn by_attribute() {}
+
+#[doc = concat!("# Saf", "ety")]
+pub unsafe fn concatenated() {}
+
+#[doc = include_str!("missing_safety_doc/safety.md")]
+pub unsafe fn included() {}
+
+#[doc = include_str!("../Cargo.toml")]
+pub unsafe fn included_without() {} //~ clippy::missing_safety_doc
+
+#[cfg_attr(docsrs, doc = "# Safety")]
+pub unsafe fn only_on_docs_rs() {} //~ clippy::missing_safety_doc
+
+///! Clippy takes this for a mistaken inner comment, and stops.
+pub unsafe fn suspicious() {}
+
+#[doc(hidden)]
+pub unsafe fn hidden() {}
+
+unsafe fn private() {}
+
+pub(crate) unsafe fn crate_only() {}
+
+pub unsafe extern "C" fn with_abi() {} //~ clippy::missing_safety_doc
+
+unsafe extern "C" {
+    pub unsafe fn declared();
+}
+
+// A trait needs no export, and what hides the module around it doesn't count.
+unsafe trait PrivateTrait {} //~ clippy::missing_safety_doc
+
+#[doc(hidden)]
+unsafe trait HiddenTrait {}
+
+#[doc(hidden)]
+pub mod hidden_module {
+    pub unsafe fn f() {}
+    pub unsafe trait Trait {} //~ clippy::missing_safety_doc
+    pub struct Type;
+    impl Type {
+        pub unsafe fn f() {}
+    }
+}
+
+pub trait Methods {
+    unsafe fn required(); //~ clippy::missing_safety_doc
+    unsafe fn provided() {} //~ clippy::missing_safety_doc
+    /// # Safety
+    /// Never.
+    unsafe fn documented();
+    fn safe();
+}
+
+trait PrivateMethods {
+    unsafe fn f();
+}
+
+pub struct Type;
+
+impl Methods for Type {
+    unsafe fn required() {}
+    unsafe fn documented() {}
+    fn safe() {}
+}
+
+impl Type {
+    pub unsafe fn method(&self) {} //~ clippy::missing_safety_doc
+    unsafe fn private_method(&self) {}
+    pub fn safe_method(&self) {}
+}
+
+#[doc(hidden)]
+impl Type {
+    pub unsafe fn in_hidden_impl(&self) {}
+}
+
+fn body() {
+    pub unsafe fn nested() {}
+    unsafe trait NestedTrait {} //~ clippy::missing_safety_doc
+    struct Local;
+    impl Local {
+        pub unsafe fn local(&self) {}
+    }
+    impl Type {
+        pub unsafe fn from_a_body(&self) {} //~ clippy::missing_safety_doc
+    }
+}
+
+mod inner {
+    pub unsafe fn not_exported() {}
+    pub unsafe fn exported() {} //~ clippy::missing_safety_doc
+    pub unsafe fn renamed() {} //~ clippy::missing_safety_doc
+
+    pub struct NotExported;
+    impl NotExported {
+        pub unsafe fn f(&self) {}
+    }
+
+    pub struct Exported;
+    impl Exported {
+        pub unsafe fn f(&self) {} //~ clippy::missing_safety_doc
+    }
+
+    type Alias = super::Type;
+    impl Alias {
+        pub unsafe fn through_an_alias(&self) {} //~ clippy::missing_safety_doc
+    }
+
+    pub trait Trait {
+        unsafe fn f(); //~ clippy::missing_safety_doc
+    }
+
+    pub mod module {
+        pub unsafe fn f() {} //~ clippy::missing_safety_doc
+    }
+
+    pub mod other_module {
+        pub unsafe fn f() {}
+    }
+}
+pub use inner::{Exported, Trait, exported, module, renamed as name};
+
+mod globbed {
+    pub unsafe fn from_a_glob() {} //~ clippy::missing_safety_doc
+    pub unsafe fn hidden_by_a_name() {}
+    pub(crate) unsafe fn crate_only_in_a_glob() {}
+    mod deeper {
+        pub unsafe fn through_two_globs() {} //~ clippy::missing_safety_doc
+        use super::super::Type as T;
+        impl T {
+            pub unsafe fn through_an_import(&self) {} //~ clippy::missing_safety_doc
+        }
+    }
+    pub use deeper::*;
+}
+pub use globbed::*;
+pub fn hidden_by_a_name() {}
+
+#[path = "missing_safety_doc/reexported.rs"]
+mod reexported;
+pub use reexported::allowed;
+
+#[allow(clippy::style)]
+pub mod allowed_module {
+    pub unsafe fn f() {}
+}

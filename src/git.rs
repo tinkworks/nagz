@@ -111,6 +111,7 @@ impl Commit {
     pub fn new(dir: &Path, commit: &str) -> Result<Commit, GitError> {
         let listing = git(dir, &["ls-tree", "-r", "-z", commit])?;
         let mut blobs = HashMap::new();
+        let mut paths = Vec::new();
         for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
             let entry = String::from_utf8_lossy(entry);
             let Some((meta, path)) = entry.split_once('\t') else { continue };
@@ -122,10 +123,11 @@ impl Commit {
             }
             let path = PathBuf::from(path);
             if wanted(&path) {
-                blobs.insert(path, oid.to_string());
+                paths.push(path.clone());
             }
+            // Any other file can be read, as from a directory: an `include_str!` names one.
+            blobs.insert(path, oid.to_string());
         }
-        let mut paths: Vec<PathBuf> = blobs.keys().cloned().collect();
         paths.sort();
         let child = Command::new("git")
             .arg("-C")
@@ -165,7 +167,7 @@ impl Files for Commit {
         &self.paths
     }
     fn has(&self, path: &Path) -> bool {
-        self.blobs.contains_key(path)
+        wanted(path) && self.blobs.contains_key(path)
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         let oid = self.blobs.get(path)?;

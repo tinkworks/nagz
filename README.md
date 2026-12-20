@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 11 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 13 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -38,8 +38,11 @@ count under that key rose. A renamed file is a deleted one and a new one. `lint_
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
 equals a full run on the head minus a full run on the base, over random workspaces and edits.
 
-This tier's lints read only their own file, so no other file can see a change's signature yet; the type tiers will
-add the files that use a changed item.
+Two of this tier's lints read their file's whole crate: `missing_safety_doc` (does the crate export the function?) and
+`duplicate_mod` (is the file loaded twice?). On a change they run on every file of the packages it reaches, and a
+finding it adds in an unchanged file is printed too. A changed file that isn't Rust, such as one a
+`#[doc = include_str!(..)]` names, reaches nothing. The other lints read only their own file; the type tiers will add
+the files that use a changed item.
 
 Run on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), release build, on simee at the pin
 (`scoreboard/simee.pin`, 1,632 linted files) with one function added to a file, three runs each:
@@ -69,7 +72,8 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
 
 - **Fixtures** (`fixtures/`): each file marks, with `//~ lint`, where real clippy fires (`//~^^ lint` marks the line
   two above, for a lint whose span a comment would break). The run fails if clippy doesn't fire at a mark. Clippy
-  findings that no mark names are counted as clippy-only. `scoreboard/fixtures.json` is the last accepted result:
+  findings that no mark names are counted as clippy-only. A directory beside a fixture, with its name, holds the files
+  it loads. `scoreboard/fixtures.json` is the last accepted result:
   CI fails when a lint that was at parity with clippy no longer is.
 - **simee** (`scoreboard/simee.pin`): [auto-mobile-oss/simee](https://github.com/auto-mobile-oss/simee) at a pinned
   commit, `cargo clippy --all-targets --profile ci` at simee's own levels. The lints clippy reports there have a
@@ -91,7 +95,7 @@ Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lin
 `restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
 (the module tree, `src/modtree.rs`), the file's own and each item's. The innermost `allow`, `expect`, `warn`,
 `deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers `forbid`. The nearest
-`clippy.toml` gives the thresholds and `allow-unwrap-in-tests` and `allow-dbg-in-tests`.
+`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests` and `check-private-items`.
 
 ### Last fixtures run
 
@@ -101,7 +105,8 @@ Run on 2026-12-19, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 |---|--:|--:|--:|---|
 | `clippy::byte_char_slices` | 15 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 3 | 0 | 0 | parity |
-| `clippy::missing_safety_doc` | 0 | 0 | 2 |  |
+| `clippy::duplicate_mod` | 5 | 0 | 0 | parity |
+| `clippy::missing_safety_doc` | 28 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
 | `clippy::needless_return` | 7 | 0 | 0 | parity |
@@ -111,7 +116,7 @@ Run on 2026-12-19, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 12 | 0 | 0 | parity |
 | `unsafe_code` | 4 | 0 | 0 | parity |
-| **all** | **69** | **0** | **2** | |
+| **all** | **102** | **0** | **0** | |
 
 ### Last simee run
 
@@ -126,7 +131,7 @@ Run by hand on 2026-12-19, a 4 vCPU, 15 GB VM (Intel Xeon @ 2.30GHz), toolchain 
 
 At the pin, nagz and clippy give the same findings on simee's code, at simee's lint levels: the two real findings
 (`crates/sim-api/src/physical.rs`, `crates/sim-body/src/body/tests.rs`) and nothing else. That is one corpus at one
-commit, not parity with clippy in general: nagz ports 11 lints, and simee's levels turn on only some of clippy's.
+commit, not parity with clippy in general: nagz ported 11 lints then, and simee's levels turn on only some of clippy's.
 
 Every site of the lints below, allowed or not, at the same pin (2026-12-19, Apple M3 Max, toolchain 1.100.1,
 `scoreboard.py simee <checkout> --force-warn clippy::byte_char_slices,clippy::dbg_macro,clippy::todo,clippy::too_many_arguments,clippy::type_complexity,clippy::unwrap_used`):
@@ -142,6 +147,10 @@ The 35 are code under a `cfg` that is off on a Mac (`target_os = "linux"` and th
 
 `nagz <simee at the pin> [--cache FILE]` on the same VM, 1632 files, 4 threads, three runs each: 0.84 to 0.89 s with
 no cache, 0.13 to 0.15 s with every file in the cache.
+
+The lints that read a whole crate, `missing_safety_doc` and `duplicate_mod`, have no finding on simee, and cost about
+a tenth. The same command with `--threads 4` on 2026-12-19, Apple M3 Max, under other load, four runs each: 0.75 to
+0.77 s with no cache and 0.13 s cached, where the version without them takes 0.68 to 0.69 s and 0.11 to 0.12 s.
 
 ## License
 

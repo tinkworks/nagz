@@ -1,0 +1,173 @@
+//! `cfg` predicates, as [`crate::modtree::attr_text`] writes them (no spaces): what a clippy run settles whatever
+//! the target, and whether several can hold in one build.
+
+use std::collections::BTreeSet;
+
+/// Predicates with more names than this are too many to try: 2^12 cases.
+const MAX_ATOMS: usize = 12;
+
+/// Keys that have one value in a build. `target_family` and `feature` can have several.
+const ONE_VALUE: &[&str] = &["target_os", "target_arch", "target_env", "target_vendor", "target_endian", "target_pointer_width", "panic"];
+
+/// A predicate.
+#[derive(Debug)]
+enum Cfg<'a> {
+    All(Vec<Cfg<'a>>),
+    Any(Vec<Cfg<'a>>),
+    Not(Box<Cfg<'a>>),
+    Atom(&'a str),
+}
+
+/// `a(x),b="y,z"` as `a(x)` and `b="y,z"`: the commas outside parentheses and strings.
+pub(crate) fn split(text: &str) -> Vec<&str> {
+    let (mut depth, mut quoted, mut start, mut out) = (0usize, false, 0, Vec::new());
+    for (i, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => {
+                out.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out.retain(|part| !part.is_empty());
+    out
+}
+
+fn parse(text: &str) -> Cfg<'_> {
+    let inside = |name: &str| text.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
+    if let Some(args) = inside("all") {
+        Cfg::All(split(args).into_iter().map(parse).collect())
+    } else if let Some(args) = inside("any") {
+        Cfg::Any(split(args).into_iter().map(parse).collect())
+    } else if let Some(arg) = inside("not") {
+        Cfg::Not(Box::new(parse(arg.trim_end_matches(','))))
+    } else {
+        Cfg::Atom(text)
+    }
+}
+
+/// What a clippy run says of a name on every target: other tools set the ones that are false.
+fn settled(atom: &str) -> Option<bool> {
+    match atom {
+        "true" | "clippy" => Some(true),
+        "false" | "doc" | "docsrs" | "doctest" | "miri" | "kani" | "loom" | "rustfmt" => Some(false),
+        _ => None,
+    }
+}
+
+/// Three-valued: `None` when a name `value` doesn't know decides it.
+fn eval(cfg: &Cfg<'_>, value: &dyn Fn(&str) -> Option<bool>) -> Option<bool> {
+    let each = |of: &[Cfg<'_>], decides: bool| {
+        let values: Vec<_> = of.iter().map(|c| eval(c, value)).collect();
+        if values.contains(&Some(decides)) {
+            Some(decides)
+        } else if values.contains(&None) {
+            None
+        } else {
+            Some(!decides)
+        }
+    };
+    match cfg {
+        Cfg::All(of) => each(of, false),
+        Cfg::Any(of) => each(of, true),
+        Cfg::Not(of) => eval(of, value).map(|v| !v),
+        Cfg::Atom(name) => value(name),
+    }
+}
+
+/// Whether the predicate holds under clippy, when that is the same for every target and feature.
+pub(crate) fn known(text: &str) -> Option<bool> {
+    eval(&parse(text), &settled)
+}
+
+fn atoms<'a>(cfg: &Cfg<'a>, out: &mut BTreeSet<&'a str>) {
+    match cfg {
+        Cfg::All(of) | Cfg::Any(of) => of.iter().for_each(|c| atoms(c, out)),
+        Cfg::Not(of) => atoms(of, out),
+        Cfg::Atom(name) if settled(name).is_none() => {
+            out.insert(name);
+        }
+        Cfg::Atom(_) => {}
+    }
+}
+
+/// The operating system family an atom says: `unix`, `target_family="unix"` and the `target_os` values of one.
+fn family(atom: &str) -> Option<&'static str> {
+    let os = atom.strip_prefix("target_os=").map(|v| v.trim_matches('"'));
+    match (atom, os) {
+        ("unix" | "target_family=\"unix\"", _) => Some("unix"),
+        ("windows" | "target_family=\"windows\"", _) | (_, Some("windows")) => Some("windows"),
+        (_, Some("linux" | "macos" | "android" | "ios" | "freebsd" | "netbsd" | "openbsd" | "dragonfly" | "illumos" | "solaris")) => {
+            Some("unix")
+        }
+        _ => None,
+    }
+}
+
+/// Can a target have all the atoms that `on` says are true, and lack the others?
+fn possible(atoms: &[&str], on: impl Fn(usize) -> bool) -> bool {
+    let (mut families, mut keys) = (BTreeSet::new(), BTreeSet::new());
+    for (_, atom) in atoms.iter().enumerate().filter(|(i, _)| on(*i)) {
+        families.extend(family(atom));
+        if let Some((key, _)) = atom.split_once('=')
+            && ONE_VALUE.contains(&key)
+            && !keys.insert(key)
+        {
+            return false;
+        }
+    }
+    // `unix` is on with every Unix `target_os`, and never with `windows`.
+    let family_off = |name: &str| {
+        let long = format!("target_family=\"{name}\"");
+        atoms.iter().enumerate().any(|(i, a)| !on(i) && (*a == name || *a == long))
+    };
+    families.len() < 2 && !families.iter().any(|f| family_off(f))
+}
+
+/// Can one build of clippy's have every predicate in `texts`? No when there are too many names to try.
+pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
+    let all = Cfg::All(texts.into_iter().map(parse).collect());
+    let mut names = BTreeSet::new();
+    atoms(&all, &mut names);
+    let names: Vec<&str> = names.into_iter().collect();
+    names.len() <= MAX_ATOMS
+        && (0u32..1 << names.len()).any(|case| {
+            let on = |i: usize| case >> i & 1 == 1;
+            let value = |atom: &str| settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
+            possible(&names, on) && eval(&all, &value) == Some(true)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clippy_run_settles_what_other_tools_set() {
+        assert_eq!(known("docsrs"), Some(false));
+        assert_eq!(known("not(any(docsrs,miri))"), Some(true));
+        assert_eq!(known("all(unix,doc)"), Some(false));
+        assert_eq!(known("any()"), Some(false));
+        assert_eq!(known("all(unix,clippy)"), None);
+        assert_eq!(known("feature=\"a,b(\""), None);
+    }
+
+    #[test]
+    fn predicates_of_one_build_hold_together() {
+        assert!(together([]));
+        assert!(together(["unix", "target_os=\"linux\"", "test"]));
+        assert!(together(["feature=\"a\"", "feature=\"b\""]));
+        assert!(together(["any(windows,unix)", "not(windows)"]));
+        assert!(!together(["unix", "not(unix)"]));
+        assert!(!together(["unix", "windows"]));
+        assert!(!together(["not(unix)", "target_os=\"linux\""]));
+        assert!(!together(["target_os=\"linux\"", "target_os=\"macos\""]));
+        assert!(!together(["target_arch=\"x86_64\"", "all(test,target_arch=\"aarch64\")"]));
+        assert!(!together(["docsrs"]));
+    }
+}
