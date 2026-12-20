@@ -43,7 +43,7 @@ template, so a bump is made there and copied out, never here.
 ## Map
 
 - `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments),
-  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
+  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file; batch 1 of #61 is in `options/`, `cognitive/`, `uses/`, `declarations/` and `blocks/`, and `scan.rs` reads the names of a file once), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
   `outline.rs` is what they need of a file, `krate.rs` the crate's modules, `names.rs` what their names mean and what is exported, `cfg.rs` its predicates),
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
@@ -61,6 +61,8 @@ template, so a bump is made there and copied out, never here.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
 - `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
   and the recommendation in its README.
+- `scripts/registry.py` — nagz against clippy on the most downloaded crates of crates.io, for some lints (README, batch 1); `classify` says which
+  of nagz's extra findings are code under a `cfg` that clippy's run didn't build.
 - `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README). `census.json` there says what each of
   clippy's lints needs and how often it fires on simee; `scripts/census.py` reads the first part from clippy's source.
 - `.github/workflows/release.yml`: releases main's newest green commit when dispatched; `green.yml` keeps the
