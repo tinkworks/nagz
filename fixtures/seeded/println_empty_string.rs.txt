@@ -1,0 +1,47 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::println_empty_string)]
+
+pub fn empties(x: i32) {
+    println!(""); //~ clippy::println_empty_string
+    eprintln!(""); //~ clippy::println_empty_string
+    println!();
+    eprintln!();
+    println!(r""); //~ clippy::println_empty_string
+    println!(r#""#); //~ clippy::println_empty_string
+    println!("", ); //~ clippy::println_empty_string
+    println!("\n");
+    println!(" ");
+    println!("{}", "");
+    println!("{{}}");
+    println!("{}", x);
+    println!( //~ clippy::println_empty_string
+        ""
+    );
+    println!(concat!());
+    println!(stringify!());
+    println!("\
+    "); //~^ clippy::println_empty_string
+    println!("{x}", x = "");
+    println!(/* c */ ""); //~ clippy::println_empty_string
+    println!("" /* c */); //~ clippy::println_empty_string
+    print!("");
+    println!("\u{0}");
+}
+
+pub fn macros() {
+    let _ = vec![println!("")];
+    let _ = Some(println!("")); //~ clippy::println_empty_string
+    assert!({ println!(""); true }); //~ clippy::println_empty_string
+    dbg!(println!(""));
+    let _ = (println!(""),); //~ clippy::println_empty_string
+}
+
+#[allow(clippy::println_empty_string)]
+pub fn allowed() { println!(""); }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { println!(""); } //~ clippy::println_empty_string
+}

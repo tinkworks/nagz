@@ -1,0 +1,81 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::write_with_newline)]
+
+use std::fmt::Write;
+
+pub fn newlines(out: &mut String, x: i32, y: &str) {
+    write!(out, "\n"); //~ clippy::write_with_newline
+    write!(out, "a\n"); //~ clippy::write_with_newline
+    write!(out, "{}\n", x); //~ clippy::write_with_newline
+    write!(out, "a{}\n", x); //~ clippy::write_with_newline
+    write!(out, "{}a\n", x); //~ clippy::write_with_newline
+    write!(out, "\n"); //~ clippy::write_with_newline
+    write!(out, "a\n"); //~ clippy::write_with_newline
+    write!(out, "{}\n", x); //~ clippy::write_with_newline
+    write!(out, "a\r\n");
+    write!(out, "a\nb\n");
+    write!(out, "\n\n");
+    write!(out, "a\nb");
+    write!(out, "\na");
+    write!(out, "{}", "\n");
+    write!(out, "{}\n{}", x, y);
+    write!(out, "a\n{}", x);
+    write!(out, "{}\n ", x);
+    write!(out, "{}\n\t", x);
+    write!(out, "{{}}\n"); //~ clippy::write_with_newline
+    write!(out, "{{\n"); //~ clippy::write_with_newline
+    write!(out, "a\n\n");
+    write!(out, "a\r");
+    write!(out, "\r");
+    write!(out, "\r\n");
+    write!(out, "a\\n");
+    write!(out, "a\u{a}"); //~ clippy::write_with_newline
+    write!(out, "a\x0a"); //~ clippy::write_with_newline
+    write!(out, "a
+"); //~^ clippy::write_with_newline
+    write!(out, "a\
+            b\n"); //~^ clippy::write_with_newline
+    write!(out, "a \
+            \n"); //~^ clippy::write_with_newline
+    write!(out, r"a
+"); //~^ clippy::write_with_newline
+    write!(out, r"a\n");
+    write!(out, r#"a
+"#); //~^ clippy::write_with_newline
+    write!(out, "");
+    write!(out, "{x}\n", x = 1); //~ clippy::write_with_newline
+    write!(out, "{0}\n", x); //~ clippy::write_with_newline
+    write!(out, "{:?}\n", x); //~ clippy::write_with_newline
+    write!(out, "{:5}\n", x); //~ clippy::write_with_newline
+    write!(out, "\n{}", x);
+    write!(out, "{}\n{}\n", x, y);
+    write!(out, "é\n"); //~ clippy::write_with_newline
+    write!(out, "\n{}\n", x);
+    write!(out, "{}", x);
+    write!(out, "a\n", ); //~ clippy::write_with_newline
+    write!(out, concat!("a", "\n"));
+    write!(out, "{}", format!("a\n"));
+    write!(out, "\u{a}"); //~ clippy::write_with_newline
+    write!(out, "\x0A{}", x);
+    write!(out, "\u{85}");
+    write!(out, "\u{2028}");
+}
+
+pub fn macros(out: &mut String, x: i32) {
+    let _ = vec![write!(out, "a\n")];
+    let _ = Some(write!(out, "a\n")); //~ clippy::write_with_newline
+    assert!({ write!(out, "a\n"); true }); //~ clippy::write_with_newline
+    let _ = format!("{}", { write!(out, "a\n"); 1 }); //~ clippy::write_with_newline
+    dbg!(write!(out, "a\n"));
+}
+
+#[allow(clippy::write_with_newline)]
+pub fn allowed(out: &mut String) { write!(out, "a\n"); }
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+    #[test]
+    fn t() { let out = &mut String::new(); write!(out, "a\n"); } //~ clippy::write_with_newline
+}

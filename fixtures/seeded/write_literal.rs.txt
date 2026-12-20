@@ -1,0 +1,160 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::write_literal)]
+
+use std::fmt::Write;
+
+pub fn literals(out: &mut String, x: i32, y: &str) {
+    writeln!(out, "{}", "a"); //~ clippy::write_literal
+    write!(out, "{}", "a"); //~ clippy::write_literal
+    writeln!(out, "{}", "a"); //~ clippy::write_literal
+    write!(out, "{}", "a"); //~ clippy::write_literal
+    writeln!(out, "{}", 'c'); //~ clippy::write_literal
+    writeln!(out, "{}", true); //~ clippy::write_literal
+    writeln!(out, "{}", false); //~ clippy::write_literal
+    writeln!(out, "{}", 1);
+    writeln!(out, "{}", 1.5);
+    writeln!(out, "{}", -1);
+    writeln!(out, "{}", b'a');
+    writeln!(out, "{:?}", "a");
+    writeln!(out, "{:5}", "a");
+    writeln!(out, "{:<}", "a");
+    writeln!(out, "{:.1}", "a");
+    writeln!(out, "{:#}", "a");
+    writeln!(out, "{:x}", 255);
+    writeln!(out, "{:}", "a"); //~ clippy::write_literal
+    writeln!(out, "{:.}", "a"); //~ clippy::write_literal
+    writeln!(out, "{0}", "a"); //~ clippy::write_literal
+    writeln!(out, "{0} {0}", "a");
+    writeln!(out, "{0} {1}", "a", y); //~ clippy::write_literal
+    writeln!(out, "{} {}", y, "a"); //~ clippy::write_literal
+    writeln!(out, "{} {}", "a", "b"); //~ clippy::write_literal
+    writeln!(out, "{} {} {}", "a", y, "b"); //~ clippy::write_literal
+    writeln!(out, "{y} {}", "a"); //~ clippy::write_literal
+    writeln!(out, "{a}", a = "x"); //~ clippy::write_literal
+    writeln!(out, "{a} {a}", a = "x");
+    writeln!(out, "{a} {b}", a = "x", b = y); //~ clippy::write_literal
+    writeln!(out, "{a} {}", "z", a = "x"); //~ clippy::write_literal
+    writeln!(out, "{}{}", "a", "b"); //~ clippy::write_literal
+    writeln!(out, "{1} {0}", y, "a"); //~ clippy::write_literal
+    writeln!(out, "{:1$}", y, 3);
+    writeln!(out, "{:.*}", 3, 1.5);
+    writeln!(out, "{:w$}", "a", w = 3);
+    writeln!(out, "{:.*} {}", 3, 1.5, "a"); //~ clippy::write_literal
+    writeln!(out, "{} {:1$}", "a", 4); //~ clippy::write_literal
+    writeln!(out, "{}", ("a"));
+    writeln!(out, "{}", { "a" });
+    writeln!(out, "{}", concat!("a", "b"));
+    writeln!(out, "{}", stringify!(a));
+    writeln!(out, "{}", "a".to_string());
+    writeln!(out, "{{}} {}", "a"); //~ clippy::write_literal
+    writeln!(out, "{}", "{}"); //~ clippy::write_literal
+    writeln!(out, "{}", "a\nb"); //~ clippy::write_literal
+    writeln!(out, "{}", "a\\b"); //~ clippy::write_literal
+    writeln!(out, "{}", "a\"b"); //~ clippy::write_literal
+    writeln!(out, "{}", "\u{1F600}"); //~ clippy::write_literal
+    writeln!(out, "{}", "\x41"); //~ clippy::write_literal
+    writeln!(out, "{}", '\n'); //~ clippy::write_literal
+    writeln!(out, "{}", '\''); //~ clippy::write_literal
+    writeln!(out, "{}", '"'); //~ clippy::write_literal
+    writeln!(out, "{}", '\\'); //~ clippy::write_literal
+    writeln!(out, "{}", r"a"); //~ clippy::write_literal
+    writeln!(out, "{}", r#"a"b"#); //~ clippy::write_literal
+    writeln!(out, "{}", r"a\b"); //~ clippy::write_literal
+    writeln!(out, "{}", "{"); //~ clippy::write_literal
+}
+
+pub fn raw_formats(out: &mut String, y: &str) {
+    writeln!(out, r"{}", "a"); //~ clippy::write_literal
+    writeln!(out, r"{}", "a\nb");
+    writeln!(out, r"{}", "a\\b"); //~ clippy::write_literal
+    writeln!(out, r"{}", "a\"b"); //~ clippy::write_literal
+    writeln!(out, r"{}", "a#b"); //~ clippy::write_literal
+    writeln!(out, r"{}", r"a"); //~ clippy::write_literal
+    writeln!(out, r"{}", r#"a"b"#); //~ clippy::write_literal
+    writeln!(out, r"{}", r"a#b"); //~ clippy::write_literal
+    writeln!(out, r"{}", 'a'); //~ clippy::write_literal
+    writeln!(out, r"{}", '\n');
+    writeln!(out, r"{}", '\\'); //~ clippy::write_literal
+    writeln!(out, r"{}", '"'); //~ clippy::write_literal
+    writeln!(out, r"{}", '\''); //~ clippy::write_literal
+    writeln!(out, r"{}", true); //~ clippy::write_literal
+    writeln!(out, r#"{}"#, "a"); //~ clippy::write_literal
+    writeln!(out, r##"{}"##, "a"); //~ clippy::write_literal
+    writeln!(out, r"{} {}", "a\nb", "c"); //~ clippy::write_literal
+    writeln!(out, r"{} {}", "a\nb", y);
+    writeln!(out, r"{}", "\u{41}");
+    writeln!(out, r"{}", '#'); //~ clippy::write_literal
+    writeln!(out, r"{}", "é"); //~ clippy::write_literal
+}
+
+pub fn write_family(out: &mut String, y: &str) {
+    write!(out, "{}", "a"); //~ clippy::write_literal
+    writeln!(out, "{}", "a"); //~ clippy::write_literal
+}
+
+pub fn spans(out: &mut String, y: &str) {
+    writeln!(out, "{} {} {}", y, "a", //~ clippy::write_literal
+        "b");
+    writeln!(out, 
+        "{}",
+        "a" //~ clippy::write_literal
+    );
+    writeln!(out, "{1} {0}", "a", y); //~ clippy::write_literal
+    writeln!(out, "{} {}", "a", y); //~ clippy::write_literal
+    writeln!(out, "{} {} {}", y, "b", "c"); //~ clippy::write_literal
+    writeln!(out, "{b} {a}", a = "a", b = y); //~ clippy::write_literal
+    writeln!(out, "{c} {a} {b}", a = "a", b = y, c = "c"); //~ clippy::write_literal
+}
+
+pub fn nested(out: &mut String, y: &str) {
+    let _ = vec![writeln!(out, "{}", "a")];
+    let _ = vec![(writeln!(out, "{}", "a"))];
+    let _ = vec![Some(writeln!(out, "{}", "a"))]; //~ clippy::write_literal
+    let _ = vec![Ok(()), writeln!(out, "{}", "a")];
+    let _ = vec![writeln!(out, "{}", "a"); 1];
+    let _ = vec![{ writeln!(out, "{}", "a"); 1 }]; //~ clippy::write_literal
+    dbg!(writeln!(out, "{}", "a"));
+    dbg!(writeln!(out, "{}", "a"), 1);
+    dbg!(if true { writeln!(out, "{}", "a") } else { Ok(()) }); //~ clippy::write_literal
+    assert_eq!(Ok(()), writeln!(out, "{}", "a"));
+    assert!(writeln!(out, "{}", "a")  == Ok(())); //~ clippy::write_literal
+    assert!(matches!(writeln!(out, "{}", "a"), Ok(())));
+    let _ = matches!(writeln!(out, "{}", "a"), Ok(()));
+    let r: Result<(), std::fmt::Error> = Ok(());
+    let _ = matches!(r, Ok(()) if { writeln!(out, "{}", "a"); true }); //~ clippy::write_literal
+    panic!("{:?}", writeln!(out, "{}", "a"));
+    writeln!(out, "{:?}", writeln!(out, "{}", "a"));
+    writeln!(out, "{:?} {}", (writeln!(out, "{}", "a"), 1), "b"); //~ clippy::write_literal
+    let _ = format!("{a:?}", a = writeln!(out, "{}", "a"));
+    let _ = format!("{}", { writeln!(out, "{}", "a"); 1 }); //~ clippy::write_literal
+    let _ = (writeln!(out, "{}", "a"),); //~ clippy::write_literal
+    let _ = [writeln!(out, "{}", "a")]; //~ clippy::write_literal
+    let _ = Some(writeln!(out, "{}", "a")); //~ clippy::write_literal
+    let _ = writeln!(out, "{}", "a").clone(); //~ clippy::write_literal
+}
+
+macro_rules! my_print { ($o:expr, $($t:tt)*) => { writeln!($o, $($t)*) }; }
+pub fn macros(out: &mut String, y: &str) {
+    let s = format!("{}", "a");
+    let p = format_args!("{}", "a").to_string();
+    panic!("{}", "a");
+    assert!(true, "{}", "a");
+    unreachable!("{}", "a");
+    assert_eq!(1, 1, "{}", "a");
+    let v = vec![writeln!(out, "{}", "a")];
+    dbg!(writeln!(out, "{}", "a"));
+    assert!({ writeln!(out, "{}", "a"); true }); //~ clippy::write_literal
+    let c = || writeln!(out, "{}", "a"); //~ clippy::write_literal
+    my_print!(out, "{}", "a");
+}
+
+#[allow(clippy::write_literal)]
+pub fn allowed(out: &mut String) { writeln!(out, "{}", "a"); }
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+    #[test]
+    fn t() { let out = &mut String::new(); writeln!(out, "{}", "a"); } //~ clippy::write_literal
+}
