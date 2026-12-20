@@ -113,7 +113,8 @@ impl Bindings {
         if name == "_" {
             return;
         }
-        self.put(bare(&name), true, true, canonical(&path));
+        // A path that starts in another crate is kept as written, for the lints that ask for one.
+        self.put(bare(&name), true, true, Some(canonical(&path).unwrap_or(path)));
     }
 }
 
@@ -214,7 +215,7 @@ pub(in crate::syntax) fn std_path(
     outside: Option<&Place<'_>>,
     wanted: &dyn Fn(&[String]) -> bool,
 ) -> Option<Vec<String>> {
-    lookup(path, single, node, outside, wanted, false)
+    resolve(path, single, node, outside, wanted, &Mode::default())
 }
 
 /// [`std_path`] for a type, where `Option` alone is the prelude's when nothing in scope gives the name.
@@ -224,16 +225,25 @@ pub(crate) fn std_type(
     outside: Option<&Place<'_>>,
     wanted: &dyn Fn(&[String]) -> bool,
 ) -> Option<Vec<String>> {
-    lookup(path, Ns::Type, node, outside, wanted, true)
+    resolve(path, Ns::Type, node, outside, wanted, &Mode { prelude: true, crates: &[] })
 }
 
-fn lookup(
+/// What else a path may name: the prelude's names, and the crates (other than std's) that the caller looks for.
+#[derive(Default)]
+pub(in crate::syntax) struct Mode<'a> {
+    pub(in crate::syntax) prelude: bool,
+    pub(in crate::syntax) crates: &'a [String],
+}
+
+/// [`std_path`], and what `mode` adds: a name of the prelude is its std path, and a path that starts in one of the
+/// `crates` (no scope declares that name) is itself.
+pub(in crate::syntax) fn resolve(
     path: &ast::Path,
     single: Ns,
     node: &SyntaxNode,
     outside: Option<&Place<'_>>,
     wanted: &dyn Fn(&[String]) -> bool,
-    prelude: bool,
+    mode: &Mode<'_>,
 ) -> Option<Vec<String>> {
     let mut segments = Vec::new();
     for part in std::iter::successors(Some(path.clone()), ast::Path::qualifier).collect::<Vec<_>>().into_iter().rev() {
@@ -252,7 +262,7 @@ fn lookup(
     let ns = if names.len() == 1 { single } else { Ns::Type };
     // A path of several segments that starts in a crate of std's names it unless a scope declares that first name: a glob
     // can't hide it, as no glob of the code that compiles gives a name `std`.
-    let rooted = names.len() > 1 && canonical(&names).is_some();
+    let rooted = names.len() > 1 && (canonical(&names).is_some() || mode.crates.contains(first));
     if !global {
         let mut queue = scopes(node, outside);
         queue.reverse();
@@ -292,9 +302,41 @@ fn lookup(
         if names.len() == 1 && bound_in_function(node, outside, first) {
             return None;
         }
-        if prelude && names == ["Option"] {
-            return Some(["std", "option", "Option"].map(String::from).to_vec());
-        }
     }
     canonical(&names)
+        .or_else(|| if mode.prelude { prelude(&names) } else { None })
+        .or_else(|| (names.len() > 1 && mode.crates.contains(first)).then(|| names.clone()))
+}
+
+/// The std path of a name that the prelude gives, or the primitive type's name.
+fn prelude(names: &[String]) -> Option<Vec<String>> {
+    let module = match names.first()?.as_str() {
+        "Box" => "boxed",
+        "Vec" => "vec",
+        "String" | "ToString" => "string",
+        "Option" | "Some" | "None" => "option",
+        "Result" | "Ok" | "Err" => "result",
+        "Clone" => "clone",
+        "Default" => "default",
+        "ToOwned" => "borrow",
+        "Into" | "From" | "TryFrom" | "TryInto" | "AsRef" | "AsMut" => "convert",
+        "Iterator" | "IntoIterator" | "Extend" | "FromIterator" | "DoubleEndedIterator" | "ExactSizeIterator" => "iter",
+        "PartialEq" | "Eq" | "PartialOrd" | "Ord" => "cmp",
+        "Drop" => "ops",
+        "drop" => "mem",
+        "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+        | "f32" | "f64" => return Some(names.to_vec()),
+        _ => return None,
+    };
+    let first = names[0].as_str();
+    // A variant is in its enum.
+    let parent = match first {
+        "Some" | "None" => Some("Option"),
+        "Ok" | "Err" => Some("Result"),
+        _ => None,
+    };
+    let mut out = vec!["std".to_string(), module.to_string()];
+    out.extend(parent.map(str::to_string));
+    out.extend(names.iter().cloned());
+    Some(out)
 }

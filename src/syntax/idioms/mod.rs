@@ -47,24 +47,26 @@ pub(super) fn may_matter(token: &SyntaxToken) -> bool {
         }
         K::CHAR | K::BYTE => casts_and_ranges::is_parenthesized_bound(token),
         // The names of what a lint looks for: a method, a function, a type, a macro.
-        K::IDENT => matches!(
-            text,
-            "chars"
-                | "null"
-                | "null_mut"
-                | "Empty"
-                | "concat"
-                | "stdout"
-                | "stderr"
-                | "CStr"
-                | "as_ptr"
-                | "print"
-                | "println"
-                | "eprint"
-                | "eprintln"
-                | "write"
-                | "writeln"
-        ) || super::options::may_matter(text),
+        K::IDENT => {
+            matches!(
+                text,
+                "chars"
+                    | "null"
+                    | "null_mut"
+                    | "Empty"
+                    | "concat"
+                    | "stdout"
+                    | "stderr"
+                    | "CStr"
+                    | "as_ptr"
+                    | "print"
+                    | "println"
+                    | "eprint"
+                    | "eprintln"
+                    | "write"
+                    | "writeln"
+            ) || super::options::may_matter(text)
+        }
         _ => comparisons::may_matter(token),
     }
 }

@@ -1,0 +1,221 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::disallowed_methods, clippy::exit, clippy::unused_async, clippy::unused_async_trait_impl, clippy::unused_self)]
+
+use std::collections::HashMap as Map;
+use std::process as p;
+use std::process::exit as quit;
+use std::time::Instant;
+use std::{env, thread::sleep};
+
+// disallowed_methods: the paths, as written, imported, renamed, and in the several forms of one item.
+fn paths() {
+    let _ = std::env::var_os("A"); //~ clippy::disallowed_methods
+    let _ = env::var_os("A"); //~ clippy::disallowed_methods
+    let _ = Instant::now(); //~ clippy::disallowed_methods
+    sleep(std::time::Duration::from_micros(1)); //~ clippy::disallowed_methods
+    let _ = Map::<u8, u8>::with_capacity(1); //~ clippy::disallowed_methods
+    let _ = std::collections::hash_map::HashMap::<u8, u8>::with_capacity(1); //~ clippy::disallowed_methods
+    let _ = std::string::String::with_capacity(1); //~ clippy::disallowed_methods
+    let _ = String::with_capacity(1); //~ clippy::disallowed_methods
+    let _g = || p::abort(); //~ clippy::disallowed_methods
+    let _h = std::env::var_os::<&str>; //~ clippy::disallowed_methods
+    let _ = [1].into_iter().map(std::mem::forget::<i32>); //~ clippy::disallowed_methods
+    let _ = (std::mem::forget::<u8>)(1); //~ clippy::disallowed_methods
+    // The same item twice on a line is one finding.
+    let _ = Map::<u8, u8>::with_capacity(1).len(); //~ clippy::disallowed_methods
+}
+
+// disallowed_methods: another function of the name, an item or a binding that hides the name.
+mod hidden {
+    mod env {
+        pub fn var_os(_: &str) {}
+    }
+    fn local() {
+        env::var_os("A");
+        let sleep = || ();
+        sleep();
+        fn forget<T>(_: T) {}
+        forget(1);
+        std::env::var("A");
+        std::env::vars();
+        let _ = String::new();
+    }
+    struct Instant;
+    impl Instant {
+        fn now() {}
+    }
+    fn instant() {
+        Instant::now();
+    }
+}
+
+// disallowed_methods: a method call, where the receiver's type is on the page.
+fn methods(v: Vec<u8>, o: &mut Option<u8>, s: &str, mut path: std::path::PathBuf) {
+    let _ = v.leak(); //~ clippy::disallowed_methods
+    let _ = o.take(); //~ clippy::disallowed_methods
+    let _ = s.trim_matches('a'); //~ clippy::disallowed_methods
+    path.push("a"); //~ clippy::disallowed_methods
+    let w: Vec<u8> = Vec::new();
+    let _ = w
+        .leak(); //~ clippy::disallowed_methods
+    let mut q = Some(1);
+    let _ = q.take(); //~ clippy::disallowed_methods
+    let _ = "abc".trim_matches('a'); //~ clippy::disallowed_methods
+    let x = Vec::<u8>::with_capacity(1);
+    let _ = x.clone().leak(); //~ clippy::disallowed_methods
+    let _ = "a".to_owned(); //~ clippy::disallowed_methods
+    let _ = s.to_owned(); //~ clippy::disallowed_methods
+    // Not the method: another receiver, another method.
+    let _ = x.len();
+    let t = String::new();
+    let _ = t.trim();
+    let _ = Vec::<u8>::new().len();
+}
+
+// disallowed_methods: a level applies.
+#[allow(clippy::disallowed_methods)]
+fn allowed() {
+    let _ = std::env::var_os("A");
+}
+
+// exit: outside `main`, in a function that is not a method, and not in a constant.
+fn leave() {
+    std::process::exit(1) //~ clippy::exit
+}
+fn leave_by_use() {
+    quit(1); //~ clippy::exit
+    p::exit(2); //~ clippy::exit
+    let _ = || std::process::exit(3); //~ clippy::exit
+    let _ = (std::process::exit)(4); //~ clippy::exit
+}
+fn main() {
+    std::process::exit(0);
+    let _ = || std::process::exit(1);
+    fn nested() {
+        std::process::exit(2); //~ clippy::exit
+    }
+}
+mod elsewhere {
+    fn main() {
+        std::process::exit(0);
+    }
+    pub fn exit(_: i32) {}
+    fn calls() {
+        exit(1);
+        let _ = std::process::exit;
+    }
+}
+struct Exits;
+impl Exits {
+    fn method(&self) { //~ clippy::unused_self
+        std::process::exit(1);
+    }
+}
+trait Leaves {
+    fn provided() {
+        std::process::exit(1);
+    }
+}
+const EXIT: () = {
+    let _ = || std::process::exit(1);
+};
+
+// unused_async: no `.await` of the function's own.
+async fn nothing() {} //~ clippy::unused_async
+async fn number() -> i64 { 4 } //~ clippy::unused_async
+async fn awaits() { nothing().await }
+async fn awaits_in_a_block() { awaits().await; }
+async fn awaits_in_a_nested() { let _ = async { awaits().await }; } //~ clippy::unused_async
+async fn awaits_in_a_closure() { let _ = async || awaits().await; } //~ clippy::unused_async
+async fn stub() { unimplemented!() }
+async fn stub_too() { unimplemented!(); }
+#[inline]
+async fn attribute() {} //~ clippy::unused_async
+#[allow(clippy::unused_async)]
+async fn allowed_one() {}
+async fn used_as_a_value() {}
+fn takes<F>(_: F) {}
+fn uses() {
+    takes(used_as_a_value);
+    let _ = nothing();
+}
+fn nested() {
+    async fn inside() {} //~ clippy::unused_async
+}
+struct A;
+impl A {
+    async fn method(&self) {} //~ clippy::unused_async
+    async fn associated() {} //~ clippy::unused_async
+    async fn awaiting(&self) { nothing().await }
+}
+trait Trait {
+    async fn required(&self) -> u8;
+    async fn provided(&self) -> u8 { 1 }
+    async fn provided_with_nothing(&self) {}
+}
+
+// unused_async_trait_impl: an `async` method of an impl, with a tail expression.
+struct B;
+impl Trait for B {
+    async fn required(&self) -> u8 { 1 } //~ clippy::unused_async_trait_impl
+    async fn provided(&self) -> u8 {
+        nothing().await;
+        2
+    }
+    async fn provided_with_nothing(&self) {}
+}
+struct C;
+impl Trait for C {
+    async fn required(&self) -> u8 { return 1; }
+    async fn provided_with_nothing(&self) { unimplemented!() }
+}
+impl A {
+    async fn tail(&self) -> u8 { 1 } //~ clippy::unused_async_trait_impl
+    //~^ clippy::unused_async
+}
+enum Empty {}
+struct D;
+impl D {
+    async fn from_nothing(&self, e: Empty) -> u8 { 1 } //~ clippy::unused_async
+}
+
+// unused_self: the `self` that nothing uses, of a method of an impl that is no trait's.
+struct E { field: u8 }
+impl E {
+    fn by_ref(&self) {} //~ clippy::unused_self
+    fn by_mut(&mut self) {} //~ clippy::unused_self
+    fn by_value(self) {} //~ clippy::unused_self
+    fn by_mut_value(mut self) {} //~ clippy::unused_self
+    fn typed(self: &Self) {} //~ clippy::unused_self
+    fn lifetime<'a>(&'a self) {} //~ clippy::unused_self
+    fn boxed(self: Box<Self>, x: u8) {} //~ clippy::unused_self
+    fn with_arguments(&self, a: u8, b: u8) -> u8 { a + b } //~ clippy::unused_self
+    fn through_the_module(&self) { self::helper() } //~ clippy::unused_self
+    pub fn public_of_a_private_type(&self) {} //~ clippy::unused_self
+    pub(crate) fn restricted(&self) {} //~ clippy::unused_self
+    fn uses(&self) -> u8 { self.field }
+    fn uses_in_a_closure(&self) { let _ = || self.field; }
+    fn passes(&self) { helper_with(self) }
+    fn matches(&self) { match self { _ => () } }
+    fn in_a_macro(&self) { let _ = format!("{:?}", self); }
+    fn in_a_format_string(&self) -> String { format!("{self:?}") }
+    fn stub(&self) { unimplemented!() }
+    fn unimplemented_stub(&self) { unimplemented!(); }
+    fn not_a_method() {}
+    fn typed_not_self(_: &Self) {}
+    async fn asynchronous(&self) {} //~ clippy::unused_async
+    #[allow(clippy::unused_self)]
+    fn allowed_one(&self) {}
+}
+fn helper() {}
+fn helper_with(_: &E) {}
+impl std::fmt::Debug for E {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) }
+}
+pub struct Exported;
+impl Exported {
+    pub fn exported(&self) {}
+    fn private(&self) {} //~ clippy::unused_self
+    pub(crate) fn restricted(&self) {} //~ clippy::unused_self
+}
