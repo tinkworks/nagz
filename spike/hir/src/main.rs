@@ -26,6 +26,8 @@ use ra_ap_vfs::{FileId, Vfs, VfsPath};
 use ide_db::RootDatabase;
 use ide_db::famous_defs::FamousDefs;
 
+mod index;
+
 type Finding = (String, u32, u32, &'static str, String);
 
 fn main() {
@@ -55,6 +57,26 @@ fn main() {
     eprintln!("nagz-hir: load {:.2} s, peak RSS {}", start.elapsed().as_secs_f64(), peak());
 
     let files = workspace_files(&vfs, &root);
+    if args.iter().any(|a| a == "--index") {
+        // nagz#9: a table of signatures, then syntax only.
+        hir::attach_db(&db, || {
+            let table = index::build_timed(&db);
+            let sema = Semantics::new(&db);
+            let t = Instant::now();
+            let mut found = BTreeSet::new();
+            let counts = index::lint(&sema, &table, &vfs, &root, &files, &mut found);
+            eprintln!(
+                "nagz-hir: index lint {} files {:.2} s; unknown: {} statements, {} unwraps",
+                files.len(),
+                t.elapsed().as_secs_f64(),
+                counts.unknown_must_use,
+                counts.unknown_unwrap
+            );
+            eprintln!("nagz-hir: peak RSS {}", peak());
+            print(&found);
+        });
+        return;
+    }
     let lint_start = Instant::now();
     let found = hir::attach_db(&db, || lint(&db, &vfs, &root, &files));
     eprintln!("nagz-hir: lint {} files {:.2} s", files.len(), lint_start.elapsed().as_secs_f64());

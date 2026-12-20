@@ -74,3 +74,32 @@ All `ra_ap_*` crates are pinned exactly (`=0.0.372`, the version nagz's `ra_ap_s
 weekly with no stable API (rust-analyzer#23713). A bump moves every `ra_ap_*` crate to the same version in one change
 (here and in nagz), fixes what broke to compile, and re-runs `scripts/scoreboard.py` and this comparison; the numbers
 in the pull request.
+
+## A table of signatures instead (#9)
+
+`--index` builds a table from the same database, from item signatures only: every function and method of every
+crate the workspace sees (std included), by name, with `#[must_use]` and the kind of its return type. Then it
+lints with syntax and the table, and infers no function body (`src/index.rs`). A statement `f(..);` or
+`x.m(..);` is must-use when every function or method of that name says so. `<call>.unwrap()` is reported when every
+candidate for the call returns `Option` or `Result`. When the candidates disagree, or the receiver is a variable,
+a field or an index, the answer is unknown and nothing is reported. The same seeded simee, the same clippy run:
+
+| lint | both | table only (false positives) | clippy only (false negatives) | unknown sites |
+|---|--:|--:|--:|--:|
+| `clippy::unwrap_used` | 724 (19%) | 19 | 3,158 | 2,489 |
+| `unused_must_use` | 1,335 (70%) | 46 | 581 | 24,341 statements |
+
+Building the table took 15.1 s from a loaded workspace: 57,732 names, 62,504 distinct signatures, about 1.5 MB
+written out, peak RSS 2.4 GB. Linting 1,632 files with it took 0.43 s. Same machine and date as above.
+
+- Most `unwrap()` receivers are variables or fields (`let x = ..; x.unwrap()`, `self.a.b.unwrap()`). Their type
+  comes from inference, which a table of signatures doesn't have.
+- The false positives are names: a local closure shadows a function of the same name (`let shell = |..| ..;
+  shell(..);` against a `shell` that returns `Result`). Some files only macOS compiles are linted here (simee's
+  `emu-hvf` tests) but not by clippy on Linux.
+- Macro arguments aren't seen, because the syntax tier doesn't expand.
+
+So for these two lints a table alone answers too little. The table can still stand in for the signatures of
+dependencies and unchanged crates, with inference run only on the bodies a change touches. That is close to what the
+warm engine does when it lints just the edited file (0.06 to 0.19 s above), so the next measurement is that hybrid,
+not a table alone.
