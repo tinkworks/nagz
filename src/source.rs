@@ -104,6 +104,7 @@ fn lint_for(
         out.extend(levels.into_iter().map(|level| Finding { lint, level, line, column, message: message.clone() }));
     };
     let outside = tokens::Scope::default();
+    crate::syntax::scan::enter(file.syntax());
     for node in file.syntax().descendants() {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
         match node.kind() {

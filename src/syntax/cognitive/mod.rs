@@ -20,12 +20,12 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             if bound.lines > config.too_many_lines_threshold {
                 lines::check(node, config, sink);
             }
-            if bound.score > config.cognitive_complexity_threshold || crate::syntax::scan::names(node).cognitive_complexity {
+            if bound.score > config.cognitive_complexity_threshold || crate::syntax::scan::names().cognitive_complexity {
                 complexity::check_fn(node, config, sink);
             }
         }
         SyntaxKind::CLOSURE_EXPR => {
-            if bound::of(node).score > config.cognitive_complexity_threshold || crate::syntax::scan::names(node).cognitive_complexity {
+            if bound::of(node).score > config.cognitive_complexity_threshold || crate::syntax::scan::names().cognitive_complexity {
                 complexity::check_closure(node, config, sink);
             }
         }

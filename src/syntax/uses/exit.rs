@@ -11,7 +11,7 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 /// Run the lint on a call `node`.
 pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     // A call of `exit` has the word in the file, where it is imported or called.
-    if !crate::syntax::scan::names(node).exit {
+    if !crate::syntax::scan::names().exit {
         return;
     }
     let Some(call) = ast::CallExpr::cast(node.clone()) else { return };

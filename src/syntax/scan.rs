@@ -2,7 +2,7 @@
 //! kept for the file's other questions.
 
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
-use std::cell::RefCell;
+use std::cell::Cell;
 
 /// Names that a file may have, which a lint needs to know of before it looks at the many nodes that could be its.
 #[derive(Clone, Copy)]
@@ -14,23 +14,19 @@ pub(crate) struct Names {
 }
 
 thread_local! {
-    static LAST: RefCell<Option<(SyntaxNode, Names)>> = const { RefCell::new(None) };
+    /// The names of the file that is being linted on this thread; all of them, where none is.
+    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true }) };
 }
 
-/// The names of the file that `node` is in.
-pub(crate) fn names(node: &SyntaxNode) -> Names {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    LAST.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        match cell.as_ref() {
-            Some((file, names)) if *file == root => *names,
-            _ => {
-                let names = read(&root);
-                *cell = Some((root, names));
-                names
-            }
-        }
-    })
+/// Read the names of the file `root` once, for the nodes in it that ask [`names`]: a lint that needs them looks at many nodes,
+/// and walking up the tree to the file for each would cost more than the lint does.
+pub(crate) fn enter(root: &SyntaxNode) {
+    CURRENT.with(|c| c.set(read(root)));
+}
+
+/// The names of the file that is being linted.
+pub(crate) fn names() -> Names {
+    CURRENT.with(Cell::get)
 }
 
 fn read(root: &SyntaxNode) -> Names {
