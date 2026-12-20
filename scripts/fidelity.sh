@@ -30,7 +30,7 @@ for i, l in enumerate(open(sys.argv[2]), 1):
         mark = l.split("//~", 1)[1]
         up = len(mark) - len(mark.lstrip("^"))
         marks.add((i - up, mark[up:].strip()))
-wanted = {"clippy::byte_char_slices", "clippy::dbg_macro", "clippy::needless_bool", "clippy::needless_range_loop", "clippy::todo", "clippy::unwrap_used", "clippy::too_many_arguments",
+wanted = {"clippy::byte_char_slices", "clippy::dbg_macro", "clippy::duplicate_mod", "clippy::missing_safety_doc", "clippy::needless_bool", "clippy::needless_range_loop", "clippy::todo", "clippy::unwrap_used", "clippy::too_many_arguments",
           "clippy::needless_return", "clippy::redundant_field_names", "clippy::type_complexity", "unsafe_code"}
 found = {f for f in found if f[1] in wanted}
 for f in sorted(marks - found): print("marked, clippy silent:", f)

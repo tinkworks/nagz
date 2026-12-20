@@ -5,6 +5,7 @@
 //! store can be shared by every checkout of a repository.
 
 use crate::modtree::Summary;
+use crate::outline::Outline;
 use crate::{Config, Finding};
 use ring::digest;
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 5;
+const ALGORITHM: u32 = 6;
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -33,6 +34,9 @@ pub struct Cache {
     /// Module-tree summaries, by the hash of the file's bytes alone.
     #[serde(default)]
     modules: BTreeMap<String, Summary>,
+    /// File outlines, by the hash of the file's bytes alone.
+    #[serde(default)]
+    outlines: BTreeMap<String, Outline>,
 }
 
 impl Cache {
@@ -74,6 +78,16 @@ impl Cache {
     /// Keep a module summary under `key`.
     pub fn insert_summary(&mut self, key: String, summary: Summary) {
         self.modules.insert(key, summary);
+    }
+
+    /// The outline kept under `key`.
+    pub(crate) fn outline(&self, key: &str) -> Option<&Outline> {
+        self.outlines.get(key)
+    }
+
+    /// Keep a file's outline under `key`.
+    pub(crate) fn insert_outline(&mut self, key: String, outline: Outline) {
+        self.outlines.insert(key, outline);
     }
 
     /// How many entries it holds.

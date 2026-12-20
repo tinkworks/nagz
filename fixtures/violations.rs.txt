@@ -94,6 +94,7 @@ pub struct Field {
 }
 
 pub unsafe fn dangerous() {} //~ unsafe_code
+//~^ clippy::missing_safety_doc
 
 /// The finding is at the function, below this.
 /// # Safety
@@ -105,6 +106,7 @@ pub fn blocks() {
 }
 
 pub unsafe trait Marker {} //~ unsafe_code
+//~^ clippy::missing_safety_doc
 
 unsafe impl Marker for P {} //~ unsafe_code
 

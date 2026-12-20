@@ -1,0 +1,5 @@
+// Reached through `pub use` in the fixture beside this directory, where the marks are: a finding here has none.
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn allowed() {}
+
+pub unsafe fn private() {}

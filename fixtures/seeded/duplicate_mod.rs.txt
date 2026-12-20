@@ -1,0 +1,79 @@
+// Files of the directory beside this one, loaded as modules more than once. A line ending in a tilde mark (two slashes, a tilde, the lint's
+// name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
+// line may have a finding from clippy.
+#![allow(dead_code, unused)]
+
+// The finding is at the first one, where its attributes and docs start.
+#[path = "duplicate_mod/shared.rs"] //~ clippy::duplicate_mod
+mod first;
+#[path = "duplicate_mod/shared.rs"]
+mod second;
+
+/// Docs are an attribute.
+//~^ clippy::duplicate_mod
+#[path = "duplicate_mod/thrice.rs"]
+mod one;
+#[path = "duplicate_mod/thrice.rs"]
+mod two;
+#[path = "duplicate_mod/../duplicate_mod/thrice.rs"]
+mod three;
+
+// One that allows the lint isn't counted, and one left is no duplicate.
+#[allow(clippy::duplicate_mod)]
+#[path = "duplicate_mod/allowed_once.rs"]
+mod uncounted;
+#[path = "duplicate_mod/allowed_once.rs"] //~ clippy::duplicate_mod
+mod counted;
+#[path = "duplicate_mod/allowed_once.rs"]
+mod counted_too;
+
+#[allow(clippy::suspicious)]
+#[path = "duplicate_mod/allowed_twice.rs"]
+mod left_out;
+#[path = "duplicate_mod/allowed_twice.rs"]
+mod left_alone;
+
+#[path = "duplicate_mod/allowed_in_the_file.rs"]
+mod by_the_file;
+#[path = "duplicate_mod/allowed_in_the_file.rs"]
+mod by_the_file_again;
+
+// No build has both.
+#[cfg(unix)]
+#[path = "duplicate_mod/per_platform.rs"]
+mod on_unix;
+#[cfg(not(unix))]
+#[path = "duplicate_mod/per_platform.rs"]
+mod elsewhere;
+
+// Two modules of one name are never both on, whatever their `cfg`s are.
+#[cfg(target_vendor = "apple")]
+#[path = "duplicate_mod/imp.rs"]
+mod imp;
+#[cfg(target_os = "linux")]
+#[path = "duplicate_mod/imp.rs"]
+mod imp;
+
+// Both loads in one inline module.
+mod inline {
+    #[path = "twice.rs"] //~ clippy::duplicate_mod
+    mod one;
+    #[path = "twice.rs"]
+    mod two;
+}
+
+// `by_name` is found by its name in the directory of this file's, from an inline module too.
+mod by_name; //~ clippy::duplicate_mod
+mod deep {
+    #[path = "../by_name.rs"]
+    mod again;
+}
+
+#[path = "duplicate_mod/deep"]
+mod directory {
+    mod by_directory; //~ clippy::duplicate_mod
+}
+#[path = "duplicate_mod/deep/by_directory.rs"]
+mod by_directory_again;
+
+mod once;

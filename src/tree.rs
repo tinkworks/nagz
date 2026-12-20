@@ -2,8 +2,11 @@
 
 use crate::files::{Dir, Files};
 use crate::modtree::{Inherited, ModTree, Summary, summarize};
-use crate::{Cache, Config, Finding, lint_source_with};
-use std::collections::{HashMap, HashSet};
+use crate::outline::{Outline, outline_of};
+use crate::source::lint_syntax;
+use crate::{Cache, Config, Finding, crate_lints};
+use ra_ap_syntax::{Edition, SourceFile};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -119,8 +122,14 @@ impl<'f> Packages<'f> {
     }
 }
 
-/// A file's cache key, its findings and whether they came from the cache.
-type Answer = (String, Vec<Finding>, bool);
+/// A file's answer: its cache key, its findings and whether they came from the cache.
+struct Answer {
+    key: String,
+    found: Vec<Finding>,
+    hit: bool,
+    /// Its outline, which the lints of its crate may ask for: made here, where the file is parsed.
+    outline: Option<Outline>,
+}
 
 /// A file under a `tests` directory, or named `tests.rs`: compiled only for tests.
 fn test_file(path: &Path) -> bool {
@@ -128,7 +137,7 @@ fn test_file(path: &Path) -> bool {
 }
 
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.
-fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads.max(1))
@@ -223,12 +232,35 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             (*at, r, above, linted(path))
         })
         .collect();
-    let done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |(at, r, above, lint)| {
+    let mut done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |(at, r, above, lint)| {
         if !lint {
             return None;
         }
         Some(lint_one(r.as_ref(), &configs[*at], above, known))
     });
+    let mut outlines = HashMap::new();
+    for (answer, r) in done.iter_mut().zip(&read) {
+        let outline = answer.as_mut().and_then(Option::as_mut).and_then(|a| a.outline.take());
+        if let (Some(outline), Some((_, key, _, _))) = (outline, r) {
+            outlines.insert(key.as_str(), outline);
+        }
+    }
+    let package_levels: Vec<crate_lints::Package<'_>> =
+        packages.dirs.iter().filter_map(|d| Some((d.as_path(), &configs[packages.by_dir.get(d).copied()??]))).collect();
+    let sources: Vec<crate_lints::Source<'_>> = files
+        .iter()
+        .zip(&read)
+        .filter_map(|((path, _), r)| {
+            let (bytes, key, summary, _) = r.as_ref()?;
+            Some(crate_lints::Source { path, bytes, key, mods: &summary.mods })
+        })
+        .collect();
+    let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
+    // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
+    let mut crate_wide: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for (path, f) in crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads) {
+        crate_wide.entry(shown(&path)).or_default().push(f);
+    }
     let mut report = Report::default();
     for (r, _) in read.iter().zip(&files) {
         // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
@@ -239,17 +271,20 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
     for (i, answer) in done.into_iter().enumerate() {
         let Some(answer) = answer else { continue };
         report.files += 1;
-        let Some((key, found, hit)) = answer else {
+        let Some(Answer { key, found, hit, .. }) = answer else {
             report.unreadable += 1;
             continue;
         };
         report.hits += usize::from(hit);
-        let path = &files[i].0;
-        let shown = path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
-        report.findings.extend(found.iter().cloned().map(|f| (shown.clone(), f)));
+        let path = shown(&files[i].0);
+        report.findings.extend(found.iter().cloned().map(|f| (path.clone(), f)));
         if !hit {
             cache.insert(key, found);
         }
+    }
+    if !crate_wide.is_empty() {
+        report.findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
+        report.findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
     }
     report
 }
@@ -262,8 +297,11 @@ fn lint_one(r: Option<&Read>, config: &Config, above: &Inherited, known: &Cache)
     // of the key.
     let key = if above.is_empty() { key } else { format!("{key}{above:?}") };
     if let Some(found) = known.get(&key) {
-        return Some((key, found.to_vec(), true));
+        return Some(Answer { key, found: found.to_vec(), hit: true, outline: None });
     }
     let text = std::str::from_utf8(bytes).ok()?;
-    Some((key, lint_source_with(text, config, above), false))
+    let file = SourceFile::parse(text, Edition::Edition2024).tree();
+    // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
+    let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
+    Some(Answer { key, found: lint_syntax(text, &file, config, above), hit: false, outline })
 }

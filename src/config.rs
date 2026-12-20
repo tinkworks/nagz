@@ -49,6 +49,8 @@ pub struct Config {
     pub allow_unwrap_in_tests: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
+    /// `check-private-items` in clippy.toml: `missing_safety_doc` looks at what the crate doesn't export too.
+    pub check_private_items: bool,
     /// The crate root's level attributes (`#![warn(..)]`, `#![cfg_attr(test, allow(..))]`), in order, for every file
     /// of the crate: a lint, its level, and whether it holds only in test code.
     crate_levels: Vec<(Lint, Level, bool)>,
@@ -67,6 +69,7 @@ impl Default for Config {
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
             allow_dbg_in_tests: false,
+            check_private_items: false,
             crate_levels: Vec::new(),
             force_warn: Vec::new(),
         }
@@ -89,6 +92,12 @@ impl Config {
     /// applying to every file of the crate: a file doesn't see the root's attributes by itself.
     pub fn allow_from_crate_root(&mut self, root_source: &str) {
         self.crate_levels.extend(crate::source::crate_levels(root_source));
+    }
+
+    /// This without the levels [`Config::allow_from_crate_root`] added: what a walk from a crate's root, which reads
+    /// that root's attributes itself, starts from.
+    pub(crate) fn without_crate_root(&self) -> Config {
+        Config { crate_levels: Vec::new(), ..self.clone() }
     }
 
     /// The level of `lint` at a place, from the manifest's level through the crate root's attributes and then
@@ -144,6 +153,9 @@ impl Config {
         }
         if let Some(b) = flag("allow-dbg-in-tests")? {
             self.allow_dbg_in_tests = b;
+        }
+        if let Some(b) = flag("check-private-items")? {
+            self.check_private_items = b;
         }
         Ok(())
     }

@@ -34,14 +34,24 @@ const BODIES: &[&str] = &[
     "pub fn k(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 { a }\n",
     "pub struct S;\nimpl S {\n    pub fn m(o: Option<u8>) -> u8 {\n        o.unwrap()\n    }\n}\n",
     "pub fn quiet() {}\n",
+    "pub unsafe fn u() {}\n",
+    "unsafe trait U {}\npub struct V;\nimpl V {\n    pub unsafe fn m() {}\n}\n",
     "#[cfg(test)]\nmod tests {\n    fn t(o: Option<u8>) -> u8 { o.unwrap() }\n}\n",
 ];
 
 const HEADS: &[&str] =
     &["", "", "#![allow(clippy::unwrap_used)]\n", "#![warn(clippy::todo)]\n", "#![deny(clippy::dbg_macro)]\n", "#![cfg(test)]\n"];
 
-const MODS: &[&str] =
-    &["", "mod x;\n", "#[cfg(test)]\nmod x;\n", "#[allow(clippy::todo)]\nmod x;\nmod y;\n", "#[path = \"p.rs\"]\nmod q;\n"];
+const MODS: &[&str] = &[
+    "",
+    "mod x;\n",
+    "#[cfg(test)]\nmod x;\n",
+    "#[allow(clippy::todo)]\nmod x;\nmod y;\n",
+    "#[path = \"p.rs\"]\nmod q;\n",
+    "pub mod x;\n",
+    "mod x;\npub use x::*;\n",
+    "mod x;\n#[path = \"x.rs\"]\nmod again;\n",
+];
 
 const ROOTS: &[&str] = &[
     "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"warn\"\n",

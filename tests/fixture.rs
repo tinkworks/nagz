@@ -37,7 +37,9 @@ fn findings_are_the_marks() {
 #[test]
 fn every_lint_is_in_the_fixture() {
     let named: BTreeSet<_> = marks().into_iter().map(|(_, l)| l).collect();
-    let all: BTreeSet<_> = Lint::ALL.iter().map(|l| l.name().to_string()).collect();
+    // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt.
+    let one_file = Lint::ALL.iter().filter(|l| **l != Lint::DuplicateMod);
+    let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
 }
 
