@@ -167,7 +167,9 @@ fn may_be_rewritten(node: &SyntaxNode) -> bool {
     };
     attrs.iter().any(|a| {
         let name = a.split(['(', '=', '[', '{', ')']).next().unwrap_or("");
-        empty_lines::kind(a).may_be_a_macro() && !derived(name)
+        // A runtime's `#[tokio::test]` and `#[tear_pbt::test]` make a function of the one they are on, with its attributes.
+        let test = name.rsplit_once("::").is_some_and(|(_, last)| matches!(last, "test" | "main"));
+        empty_lines::kind(a).may_be_a_macro() && !derived(name) && !test
     })
 }
 
@@ -746,6 +748,8 @@ mod tests {
         // Without its derive it may be a macro that changes the docs.
         assert_eq!(places(Lint::DocMarkdown, &text("#[derive(Debug)]\n#[serde(default)]")), []);
         assert_eq!(places(Lint::DocMarkdown, &text("#[derive(Serialize)]\n#[unknown(x)]")), []);
+        assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[tokio::test]\nasync fn f() {}\n"), [(1, 5)]);
+        assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[tokio::other]\nasync fn f() {}\n"), []);
     }
 
     #[test]
