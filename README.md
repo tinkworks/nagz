@@ -100,6 +100,36 @@ simee at the pin (`scoreboard/simee.pin`, 1,632 linted files) with one function 
 Each `--base` run printed one finding, the `unwrap_used` the function added, and linted one file on each side. Most of the time is
 git listing the two trees and the untracked files, and reading the package for its module tree.
 
+## Property tests
+
+`tests/props` runs [tear](https://github.com/anomalyco/tear) (`tear-pbt`, a dev-dependency pinned by commit: it isn't on
+crates.io) over generated crates. A crate is one package or two in a workspace, with a library and up to three more
+targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
+groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
+glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
+nearly triggers each ported lint. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+and a `PBT_REPLAY=tpbt2_...` line.
+
+- **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
+  in one, so that clippy's start-up is paid once) and must give the same findings by lint, file and line. A crate that doesn't
+  compile fails as a generator error. A difference caused by a known gap passes, and is listed by name in `KNOWN` (the gaps of
+  `Lint::gap` and the differences filed in #42); every other difference fails.
+- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
+  off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
+  file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
+  shapes (nested and chained globs, nested modules, long method and operator chains, nested blocks, parens and types, many
+  functions, modules and attributes) at four times the size within 40 times, which a factorial lookup fails.
+
+```bash
+cargo nextest run --test props                                   # a pull request: fixed seed, few cases
+NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
+PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
+```
+
+Run on 2026-12-20 on a 4 vCPU, 3 GB VM (Intel Xeon @ 2.20GHz), `cargo test --profile ci --test props`: the six properties take
+7 s (8 crates against clippy, 6 to 40 cases of each of the others) and the tear crates and the test build in 7 s more. With
+`NAGZ_PROPS=weekly` (1,000 crates against clippy, 400 to 4,000 cases of each of the others, one test at a time) they took 684 s.
+
 ## The parity scoreboard
 
 ```bash
