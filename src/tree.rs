@@ -96,6 +96,7 @@ impl<'f> Packages<'f> {
             let package = doc.contains_key("package");
             let mut config = if inherits || (dir == self.root && !package) { self.workspace.clone() } else { Config::default() };
             config.force_warn.clone_from(&self.workspace.force_warn);
+            config.deny_warnings = self.workspace.deny_warnings;
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
@@ -223,20 +224,22 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         .collect();
     let tree = ModTree::walk(packages.dirs.iter().map(PathBuf::as_path), &summaries, source);
     let configs = &packages.configs;
-    let work: Vec<(usize, &Option<Read>, Inherited, bool)> = files
+    // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
+    let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
+    let work: Vec<(&Config, &Option<Read>, Inherited, bool)> = files
         .iter()
         .zip(&read)
         .map(|((path, at), r)| {
             let mut above = tree.get(path).cloned().unwrap_or_default();
             above.test |= test_file(path);
-            (*at, r, above, linted(path))
+            (&(if tree.knows(path) { &in_tree } else { configs })[*at], r, above, linted(path))
         })
         .collect();
-    let mut done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |(at, r, above, lint)| {
+    let mut done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |(config, r, above, lint)| {
         if !lint {
             return None;
         }
-        Some(lint_one(r.as_ref(), &configs[*at], above, known))
+        Some(lint_one(r.as_ref(), config, above, known))
     });
     let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(&read) {

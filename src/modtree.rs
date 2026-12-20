@@ -11,7 +11,7 @@ use crate::targets::targets;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, Edition, SourceFile};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// What a file inherits from the modules above it.
@@ -153,6 +153,8 @@ fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, abo
 #[derive(Debug, Default)]
 pub struct ModTree {
     files: HashMap<PathBuf, Inherited>,
+    /// The targets' own files.
+    roots: HashSet<PathBuf>,
 }
 
 impl ModTree {
@@ -166,6 +168,7 @@ impl ModTree {
             for target in targets(package, files) {
                 let start = Inherited { attrs: Vec::new(), test: target.test };
                 tree.file(&target.root, true, &start, summaries, files, 0);
+                tree.roots.insert(target.root);
             }
         }
         tree
@@ -175,6 +178,12 @@ impl ModTree {
     #[must_use]
     pub fn get(&self, file: &Path) -> Option<&Inherited> {
         self.files.get(file)
+    }
+
+    /// Whether a target's crate has `file`, as its root or through `mod`s.
+    #[must_use]
+    pub fn knows(&self, file: &Path) -> bool {
+        self.files.contains_key(file) || self.roots.contains(file)
     }
 
     /// `file`, which inherits `above`. `root` says its modules live beside it, as a crate

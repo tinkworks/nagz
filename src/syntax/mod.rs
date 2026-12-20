@@ -4,7 +4,7 @@
 //! file and is ported from the file of the same lint in clippy's source (1.100.1). clippy's early passes see code after
 //! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
 
-mod arguments;
+pub(crate) mod arguments;
 mod empty_lines;
 mod expressions;
 mod formatting;

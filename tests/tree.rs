@@ -60,9 +60,10 @@ fn each_package_gets_its_own_levels_and_other_workspaces_are_skipped() {
     let d = workspace();
     let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
     let shown: Vec<_> = report.findings.iter().map(|(p, f)| (p.as_str(), f.lint, f.line)).collect();
-    // a/src/lib.rs line 3 only: the cfg_attr and the tests file are test code, b allows it,
-    // `skipped` is excluded, `other` is its own workspace and `target` is never read.
-    assert_eq!(shown, [("a/src/lib.rs", Lint::UnwrapUsed, 3)]);
+    // As clippy 1.100.1 has it (2026-12-20): the root's cfg_attr allows a/src/t.rs, which is test code, and not a's
+    // test, which is a crate of its own. b allows it, `skipped` is excluded, `other` is its own workspace and `target`
+    // is never read.
+    assert_eq!(shown, [("a/src/lib.rs", Lint::UnwrapUsed, 3), ("a/tests/it.rs", Lint::UnwrapUsed, 1)]);
     assert_eq!(report.files, 4);
 }
 
@@ -78,7 +79,7 @@ fn a_second_run_answers_every_file_from_the_cache_and_a_changed_file_alone_is_li
     d.write("a/src/lib.rs", &format!("#![cfg_attr(test, allow(clippy::unwrap_used))]\nmod t;\n{UNWRAP}pub fn g() {{ dbg!(1); }}\n"));
     let changed = lint_tree(d.path(), &Config::default(), &mut cache, 1);
     assert_eq!(changed.hits, 3);
-    assert_eq!(changed.findings.len(), 2);
+    assert_eq!(changed.findings.len(), 3);
 }
 
 #[test]
@@ -88,8 +89,8 @@ fn a_change_to_the_crate_root_s_allows_lints_the_crate_again() {
     let _ = lint_tree(d.path(), &Config::default(), &mut cache, 1);
     d.write("a/src/lib.rs", &format!("mod t;\n{UNWRAP}"));
     let again = lint_tree(d.path(), &Config::default(), &mut cache, 1);
-    // Only b's file is unchanged: the root's allow was part of a's other files' answers.
-    assert_eq!(again.hits, 1);
+    // The root's allow was part of the answers of its crate's files, and not of b's file or of a's test, a crate of its own.
+    assert_eq!(again.hits, 2);
     assert_eq!(again.findings.len(), 3);
 }
 
@@ -277,4 +278,22 @@ fn a_root_package_has_its_own_lints_and_the_workspace_s_only_when_it_asks() {
     let found = lint_tree(inherits.path(), &Config::default(), &mut Cache::default(), 1);
     let lints: Vec<Lint> = found.findings.iter().map(|(_, f)| f.lint).collect();
     assert_eq!(lints, [Lint::Todo]);
+}
+
+#[test]
+fn a_crate_root_s_levels_hold_in_its_crate_and_no_other_of_the_package() {
+    let d = workspace();
+    d.write("a/src/lib.rs", "#![allow(warnings)]\nmod t;\n");
+    d.write("a/src/t.rs", UNWRAP);
+    d.write("a/src/bin/tool.rs", UNWRAP);
+    d.write("a/tests/it.rs", UNWRAP);
+    let found = |d: &Dir| {
+        let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+        report.findings.into_iter().map(|(p, f)| (p, f.level)).collect::<Vec<_>>()
+    };
+    let others = |level| [("a/src/bin/tool.rs".to_string(), level), ("a/tests/it.rs".to_string(), level)];
+    assert_eq!(found(&d), others(nagz::Level::Warn));
+    d.write("a/src/lib.rs", "#![deny(warnings)]\nmod t;\n");
+    let [tool, test] = others(nagz::Level::Warn);
+    assert_eq!(found(&d), [tool, ("a/src/t.rs".to_string(), nagz::Level::Deny), test]);
 }

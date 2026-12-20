@@ -2,8 +2,9 @@
 //! `needless_bool.rs` and `loops/needless_range_loop.rs` as far as syntax and names reach.
 
 use crate::Lint;
+use crate::syntax::arguments;
 use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasName, RangeItem};
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 use std::collections::HashSet;
 
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
@@ -160,9 +161,30 @@ pub(crate) fn needless_bool_guard(list: &ast::StmtList, at: &mut Sink<'_>) {
     at(Lint::NeedlessBool, i.syntax(), "this `if` guard returns a bool literal and is followed by another".into());
 }
 
-/// Does `node` mention the name `name` as a path?
+/// Does `node` mention the name `name` as a path, or anywhere in a macro's arguments?
 fn mentions(node: &SyntaxNode, name: &str) -> bool {
-    node.descendants().filter_map(ast::PathExpr::cast).any(|p| single(&p).as_deref() == Some(name))
+    node.descendants().any(|n| match n.kind() {
+        SyntaxKind::PATH_EXPR => ast::PathExpr::cast(n).and_then(|p| single(&p)).as_deref() == Some(name),
+        SyntaxKind::MACRO_CALL => has_word(&n, name),
+        _ => false,
+    })
+}
+
+/// Is `name` a token of the macro call `call`, or a word in one of its strings, which may be a format string?
+fn has_word(call: &SyntaxNode, name: &str) -> bool {
+    let mut tokens = call.descendants_with_tokens().filter_map(NodeOrToken::into_token);
+    tokens.any(|t| match t.kind() {
+        SyntaxKind::STRING => t.text().split(|c: char| c != '_' && !c.is_alphanumeric()).any(|w| w == name),
+        _ => t.text() == name,
+    })
+}
+
+/// How deep the arguments of one macro call may be in another's: each level is parsed again.
+const DEEPEST: usize = 8;
+
+/// The names that the patterns in `node` bind.
+fn bound(node: &SyntaxNode) -> impl Iterator<Item = String> {
+    node.descendants().filter_map(ast::IdentPat::cast).filter_map(|p| p.name()).map(|n| n.text().to_string())
 }
 
 /// The name of a one-segment path expression: `v`, `self`, `N`.
@@ -184,6 +206,12 @@ struct Visitor {
     unnamed: bool,
     referenced: HashSet<String>,
     nonindex: bool,
+    /// Names bound in the body.
+    bound: HashSet<String>,
+    /// The macro calls that aren't read.
+    unread: Vec<SyntaxNode>,
+    /// How many macro calls are around the place.
+    depth: usize,
 }
 
 impl Visitor {
@@ -257,7 +285,37 @@ impl Visitor {
         }
     }
 
+    /// A path expression of the one name `name`.
+    fn name(&mut self, name: String) {
+        if name == self.var {
+            self.nonindex = true;
+        } else {
+            self.referenced.insert(name);
+        }
+    }
+
+    /// clippy sees what a macro call expands to, and for std's that is its arguments.
+    fn macro_call(&mut self, call: &ast::MacroCall) {
+        let Some(values) = arguments::values(call).filter(|_| self.depth < DEEPEST) else {
+            self.unread.push(call.syntax().clone());
+            return;
+        };
+        self.depth += 1;
+        for name in values.captured {
+            self.name(name);
+        }
+        for node in values.nodes {
+            self.bound.extend(bound(&node));
+            self.walk(&node);
+        }
+        self.depth -= 1;
+    }
+
     fn walk(&mut self, node: &SyntaxNode) {
+        if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            self.macro_call(&call);
+            return;
+        }
         if let Some(ix) = ast::IndexExpr::cast(node.clone())
             && let (Some(seq), Some(idx)) = (ix.base(), ix.index())
             && !self.index(&idx, &seq, node)
@@ -267,11 +325,7 @@ impl Visitor {
         if let Some(p) = ast::PathExpr::cast(node.clone())
             && let Some(name) = single(&p)
         {
-            if name == self.var {
-                self.nonindex = true;
-            } else {
-                self.referenced.insert(name);
-            }
+            self.name(name);
         }
         for child in node.children() {
             self.walk(&child);
@@ -288,16 +342,19 @@ pub(crate) fn needless_range_loop(f: &ast::ForExpr, at: &mut Sink<'_>) {
     let ast::Expr::RangeExpr(range) = peel_parens(iterable) else { return };
     let Some(start) = range.start() else { return };
     let Some(var) = pat.name().map(|n| n.text().to_string()) else { return };
-    let mut v = Visitor { var: var.clone(), ..Visitor::default() };
+    let mut v = Visitor { var: var.clone(), bound: bound(body.syntax()).collect(), ..Visitor::default() };
     v.walk(body.syntax());
     if v.indexed_indirectly || v.unnamed || v.indexed_directly.len() != 1 {
         return;
     }
     let (indexed, text, _) = &v.indexed_directly[0];
-    // Declared inside the loop: clippy's scope check (#601).
-    let declared_inside =
-        body.syntax().descendants().filter_map(ast::IdentPat::cast).any(|p| p.name().is_some_and(|n| n.text() == indexed.as_str()));
-    if declared_inside || v.referenced.contains(indexed) {
+    // Declared inside the loop: clippy's scope check (#601). A variable bound again under the loop variable's name is
+    // another one, and which of the two an index uses isn't known here.
+    if v.bound.contains(indexed) || v.bound.contains(&var) || v.referenced.contains(indexed) {
+        return;
+    }
+    // What another macro makes of either name isn't known: it may index something else with the variable.
+    if v.unread.iter().any(|call| has_word(call, indexed) || has_word(call, &var)) {
         return;
     }
     // clippy gives up when the container may be changed and the bounds name it; without the
@@ -371,5 +428,39 @@ fn g() { for i in 0..3 { let v = [1, 2, 3]; let _ = v[i]; } }
 fn h() -> u8 { let mut s = 0; for i in 0..3 { s += [1, 2, 3][i]; } s }
 ";
         assert_eq!(found(text, Lint::NeedlessRangeLoop), [1, 2, 6]);
+    }
+
+    /// What clippy 1.100.1 says of a loop over `i` with this body (2026-12-20): nothing (None), or whether the
+    /// variable is used for more than the index.
+    #[test]
+    fn needless_range_loop_reads_the_arguments_of_std_s_macros() {
+        for (body, want) in [
+            ("assert!(a[i]);", Some(false)),
+            ("assert!(a[i], \"at {i}\");", Some(true)),
+            ("if a[i] { println!(\"{:i$}\", 1) }", Some(true)),
+            ("if a[i] { println!(\"{i}\", i = n) }", Some(false)),
+            ("if a[i] { println!(concat!(\"a\", \"{}\"), 1) }", Some(false)),
+            ("if a[i] { stringify!(a); }", Some(false)),
+            ("write!(s, \"{}\", a[i]);", Some(false)),
+            ("if a[i] { eprintln!(\"{}\", vec![b[0]; i].len()) }", Some(true)),
+            ("if a[i] { assert_eq!(b[i], 1); }", None),
+            ("if a[i] { println!(\"{}\", a.len()) }", None),
+            ("if a[i] { println!(\"{a:?}\") }", None),
+            ("if a[i] { println!(\"{}\", a[i + 1]) }", None),
+            ("if a[i] { println!(\"{}\", vec![b[i]].len()) }", None),
+            ("assert!({ let a = [1, 2, 3]; a[i] == 1 });", None),
+            ("let _ = a[dbg!(i)];", None),
+            ("let _ = a[i]; let f = |i: usize| a[i];", None),
+            // What another macro does isn't known; clippy reports the second of these if it drops its tokens.
+            ("if a[i] { m!(b[i]) }", None),
+            ("if a[i] { m!(a) }", None),
+            ("if a[i] { m!(\"{a:?}\") }", None),
+            ("if a[i] { m!(b) }", Some(false)),
+        ] {
+            let text = format!("fn f(a: &[bool], b: &[u8], n: usize) {{ for i in 0..3 {{ {body} }} }}");
+            let found = lint_source(&text, &Config::default());
+            let message = found.iter().find(|f| f.lint == Lint::NeedlessRangeLoop).map(|f| !f.message.contains(" only "));
+            assert_eq!(message, want, "{body}");
+        }
     }
 }

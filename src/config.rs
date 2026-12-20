@@ -37,10 +37,30 @@ impl Level {
     }
 }
 
+/// rustc's `warnings`: no group of lints but whatever is at warn, so it is kept apart from every lint's own level.
+const WARNINGS: &str = "warnings";
+
+/// A level that a manifest or an attribute sets, and whether it names a group rather than the lint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Set {
+    pub(crate) level: Level,
+    pub(crate) by_group: bool,
+}
+
+impl Set {
+    /// The setting after the attribute setting `next`: nothing lowers a `forbid` of the lint by its name, and rustc
+    /// only warns (`forbidden_lint_groups`) about what lowers a group's.
+    fn then(self, next: Set) -> Set {
+        if self.level == Level::Forbid && !self.by_group { self } else { next }
+    }
+}
+
 /// Which lints run, at what level, and the `clippy.toml` options the ported lints read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    levels: BTreeMap<Lint, Level>,
+    levels: BTreeMap<Lint, Set>,
+    /// The level of `warnings` in the manifest.
+    warnings: Level,
     /// `too-many-arguments-threshold` in clippy.toml.
     pub too_many_arguments_threshold: usize,
     /// `type-complexity-threshold` in clippy.toml.
@@ -55,20 +75,23 @@ pub struct Config {
     pub macro_braces: Vec<(String, char)>,
     /// `msrv` in clippy.toml is before Rust 1.17, the first that elides the `'static` of a constant.
     pub elides_no_static: bool,
-    /// The crate root's level attributes (`#![warn(..)]`, `#![cfg_attr(test, allow(..))]`), in order, for every file
-    /// of the crate: a lint, its level, and whether it holds only in test code.
-    crate_levels: Vec<(Lint, Level, bool)>,
+    /// The crate root's level attributes (`warn(..)`, `cfg_attr(test,allow(..))`), in order, for every file of the
+    /// crate.
+    crate_levels: Vec<String>,
     /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
     pub force_warn: Vec<Lint>,
+    /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
+    pub deny_warnings: bool,
 }
 
 impl Default for Config {
     /// Clippy's defaults for the ported lints: the ones in its default groups warn, the
     /// restriction lints are off, and rustc's lint against unsafe code is off.
     fn default() -> Config {
-        let levels = Lint::ALL.iter().map(|&l| (l, l.default_level())).collect();
+        let levels = Lint::ALL.iter().map(|&l| (l, Set { level: l.default_level(), by_group: false })).collect();
         Config {
             levels,
+            warnings: Level::Warn,
             too_many_arguments_threshold: 7,
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
@@ -78,6 +101,7 @@ impl Default for Config {
             elides_no_static: false,
             crate_levels: Vec::new(),
             force_warn: Vec::new(),
+            deny_warnings: false,
         }
     }
 }
@@ -88,16 +112,27 @@ pub(crate) fn is_before(version: &str, minor: u32) -> bool {
     parts.next() == Some(Ok(1)) && parts.next().is_some_and(|m| m.is_ok_and(|m| m < minor))
 }
 
+/// Whether `name` names `lint`: by itself (false) or by one of its groups (true).
+fn names(lint: Lint, name: &str) -> Option<bool> {
+    if name == lint.name() { Some(false) } else { lint.groups().contains(&name).then_some(true) }
+}
+
+/// Whether the attribute `text`, as [`crate::modtree::attr_text`] gives it, sets the level of a ported lint.
+pub(crate) fn sets_a_level(text: &str) -> bool {
+    let known = |name: &str| (name == WARNINGS || Lint::ALL.iter().any(|&l| names(l, name).is_some())).then_some(false);
+    crate::source::text_level(text, true, &known).is_some()
+}
+
 impl Config {
-    /// The level of `lint`.
+    /// The level of `lint` by its name and its groups. What `warnings` makes of one at warn isn't in it.
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
-        self.levels.get(&lint).copied().unwrap_or(Level::Allow)
+        self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
     }
 
     /// Set the level of `lint`.
     pub fn set(&mut self, lint: Lint, level: Level) {
-        self.levels.insert(lint, level);
+        self.levels.insert(lint, Set { level, by_group: false });
     }
 
     /// Take the crate root's level attributes (`#![allow(..)]`, `#![warn(..)]`, `#![cfg_attr(test, allow(..))]`) as
@@ -115,28 +150,28 @@ impl Config {
     /// The level of `lint` at a place, from the manifest's level through the crate root's attributes and then
     /// `attrs`, the attribute texts above the place, outermost first (as [`crate::modtree::attr_text`] gives them).
     /// The innermost attribute naming the lint or one of its groups decides, as rustc does, except that nothing
-    /// lowers `forbid`. `test` says the place is test code, where `cfg_attr(test, ..)` applies.
+    /// lowers `forbid`. A lint that this leaves at warn then gets the level of `warnings` there, which the attributes
+    /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny. `test` says the
+    /// place is test code, where `cfg_attr(test, ..)` applies.
     pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
         if self.force_warn.contains(&lint) {
             return Level::Warn;
         }
-        let mut level = self.level(lint);
-        let mut set = |next: Level| {
-            if level != Level::Forbid {
-                level = next;
+        let mut own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
+        // The command line comes after the manifest, and there nothing lowers a `forbid`.
+        let warnings = if self.deny_warnings { self.warnings.max(Level::Deny) } else { self.warnings };
+        let mut warnings = Set { level: warnings, by_group: true };
+        let mut apply = |text: &str| {
+            if let Some(next) = crate::source::text_level(text, test, &|name| names(lint, name)) {
+                own = own.then(next);
+            }
+            if let Some(next) = crate::source::text_level(text, test, &|name| (name == WARNINGS).then_some(true)) {
+                warnings = warnings.then(next);
             }
         };
-        for &(l, next, test_only) in &self.crate_levels {
-            if l == lint && (test || !test_only) {
-                set(next);
-            }
-        }
-        for text in attrs {
-            if let Some(next) = crate::source::text_level(text, lint, test) {
-                set(next);
-            }
-        }
-        level
+        self.crate_levels.iter().for_each(|text| apply(text));
+        attrs.for_each(apply);
+        if own.level == Level::Warn { warnings.level } else { own.level }
     }
 
     /// Apply a `clippy.toml`: the thresholds and `allow-*-in-tests` options the ported lints read. Other keys are
@@ -213,12 +248,91 @@ impl Config {
         }
         entries.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         for (_, name, level) in entries {
+            if name == WARNINGS {
+                self.warnings = level;
+            }
             for &lint in Lint::ALL {
-                if lint.name() == name || lint.groups().contains(&name.as_str()) {
-                    self.set(lint, level);
+                if let Some(by_group) = names(lint, &name)
+                    && self.level(lint) != Level::Forbid
+                {
+                    self.levels.insert(lint, Set { level, by_group });
                 }
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Config, Level, Lint, lint_source};
+
+    /// The levels of `needless_bool` (warn by default) and `unwrap_used` (allow) in a crate with the inner attributes
+    /// `attrs`, under `config`; `allow` when the lint says nothing.
+    fn levels(config: &Config, attrs: &str) -> (Level, Level) {
+        let text =
+            format!("{attrs}\nfn f(c: bool) -> bool {{ if c {{ true }} else {{ false }} }}\nfn g(o: Option<u8>) {{ o.unwrap(); }}\n");
+        let found = lint_source(&text, config);
+        let level = |lint| found.iter().find(|f| f.lint == lint).map_or(Level::Allow, |f| f.level);
+        (level(Lint::NeedlessBool), level(Lint::UnwrapUsed))
+    }
+
+    // Each is clippy 1.100.1's answer (2026-12-20).
+    #[test]
+    fn warnings_is_the_level_of_what_is_at_warn() {
+        use Level::{Allow, Deny, Warn};
+        for (attrs, want) in [
+            ("#![deny(warnings)]", (Deny, Allow)),
+            ("#![allow(warnings)]", (Allow, Allow)),
+            ("#![expect(warnings)]", (Allow, Allow)),
+            ("#![deny(warnings)] #![warn(clippy::needless_bool, clippy::unwrap_used)]", (Deny, Deny)),
+            ("#![warn(clippy::needless_bool)] #![deny(warnings)] #![allow(warnings)]", (Allow, Allow)),
+            ("#![deny(warnings)] #![warn(warnings)]", (Warn, Allow)),
+            ("#![deny(clippy::needless_bool)] #![allow(warnings)]", (Deny, Allow)),
+            ("#![warn(clippy::unwrap_used)] #![deny(clippy::warnings)]", (Warn, Warn)),
+            ("#![forbid(warnings)] #![allow(clippy::needless_bool)]", (Allow, Allow)),
+            ("#![forbid(warnings)] #![allow(warnings)]", (Allow, Allow)),
+        ] {
+            assert_eq!(levels(&Config::default(), attrs), want, "{attrs}");
+        }
+    }
+
+    #[test]
+    fn a_forbid_of_a_group_can_be_lowered_and_one_of_the_lint_can_not() {
+        assert_eq!(levels(&Config::default(), "#![forbid(clippy::all)] #![allow(clippy::needless_bool)]").0, Level::Allow);
+        assert_eq!(levels(&Config::default(), "#![forbid(clippy::needless_bool)] #![deny(clippy::all)]").0, Level::Forbid);
+        let mut config = Config::default();
+        config
+            .apply_manifest("[lints.clippy]\nall = { level = \"forbid\", priority = -1 }\nneedless_bool = \"allow\"\n", false)
+            .expect("valid");
+        assert_eq!(levels(&config, "").0, Level::Forbid);
+        assert_eq!(levels(&config, "#![allow(clippy::needless_bool)]").0, Level::Allow);
+    }
+
+    #[test]
+    fn warnings_in_a_manifest_and_on_the_command_line() {
+        let with = |level: &str, deny_warnings: bool| {
+            let mut config = Config { deny_warnings, ..Config::default() };
+            let text =
+                format!("[lints.rust]\nwarnings = \"{level}\"\n[lints.clippy]\nunwrap_used = {{ level = \"warn\", priority = 9 }}\n");
+            config.apply_manifest(&text, false).expect("valid");
+            config
+        };
+        for (level, deny_warnings, attrs, want) in [
+            ("deny", false, "", Level::Deny),
+            ("allow", false, "", Level::Allow),
+            ("allow", true, "", Level::Deny),
+            ("warn", true, "", Level::Deny),
+            ("warn", true, "#![allow(warnings)]", Level::Allow),
+            ("warn", true, "#![warn(warnings)]", Level::Warn),
+            ("forbid", false, "", Level::Forbid),
+            ("forbid", true, "", Level::Forbid),
+            ("forbid", false, "#![allow(warnings)]", Level::Allow),
+        ] {
+            assert_eq!(levels(&with(level, deny_warnings), attrs), (want, want), "{level} {deny_warnings} {attrs}");
+        }
+        let mut config = with("warn", true);
+        config.force_warn.push(Lint::UnwrapUsed);
+        assert_eq!(levels(&config, ""), (Level::Deny, Level::Warn));
     }
 }

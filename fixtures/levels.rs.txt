@@ -29,3 +29,34 @@ mod by_group {
         return 5; //~ clippy::needless_return
     }
 }
+
+// `warnings` is the level of whatever is at warn, however near the lint's own attribute is.
+#[allow(warnings)]
+#[warn(clippy::needless_return)]
+mod by_warnings {
+    #[warn(clippy::style)]
+    fn still_quiet() -> u8 {
+        return 6;
+    }
+
+    #[warn(warnings)]
+    fn loud() -> u8 {
+        return 7; //~ clippy::needless_return
+    }
+}
+
+#[forbid(clippy::style)]
+mod forbidden_by_group {
+    #[allow(clippy::needless_return)]
+    fn quiet_all_the_same() -> u8 {
+        return 8;
+    }
+}
+
+#[forbid(warnings)]
+mod forbidden_warnings {
+    #[allow(clippy::needless_return)]
+    fn quiet() -> u8 {
+        return 9;
+    }
+}

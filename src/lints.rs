@@ -296,19 +296,25 @@ impl Lint {
             }
             Lint::NeedlessBool => "an `Ok(true)` guard takes any capitalized call for a tuple constructor, which clippy resolves",
             Lint::NeedlessRangeLoop => {
-                "the indexed container is assumed to have `.iter()`, which clippy checks by type; a method call that changes it isn't seen"
+                "the indexed container is assumed to have `.iter()`, which clippy checks by type; a method call that changes it isn't seen; \
+                 a loop is left alone when a macro in it that isn't std's names its variable or the container, or when its variable's name \
+                 is bound again in it"
             }
             Lint::NeedlessReturn => "a `return` that is the last statement of a closure or of a block whose value is unused",
             Lint::RedundantFieldNames => "a struct in a macro's arguments",
             Lint::TooManyArguments => "an `extern` function and a trait impl's method are skipped by name, not by resolved ABI",
             Lint::TypeComplexity => {
                 "a generic argument that is a constant's name counts as a type's; a lifetime left out of a path isn't counted; a type in \
-                 a macro's arguments isn't scored"
+                 a macro's arguments isn't scored; code under a `cfg` that is off for the build is still reported"
             }
-            Lint::UnsafeCode => "code a macro expands to, and code under a `cfg` that is off for the build",
+            Lint::UnsafeCode => {
+                "code in a macro's arguments or that a macro expands to; an unsafe attribute in a `cfg_attr`; code under a `cfg` that \
+                 is off for the build, which is still reported"
+            }
             Lint::UnwrapUsed => {
                 "an `unwrap` or `unwrap_err` that isn't Option's or Result's, which clippy ignores and this flags; in a macro's arguments, \
-                 a call that the macro drops, rewrites or makes part of a constant"
+                 a call that the macro drops, rewrites or makes part of a constant; code under a `cfg` that is off for the build is still \
+                 reported"
             }
             Lint::AlmostCompleteRange => "a range that a macro writes",
             Lint::BuiltinTypeShadow => "an item that a macro writes",

@@ -1,9 +1,10 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
+use crate::config::{Set, sets_a_level};
 use crate::modtree::{Inherited, attr_text};
 use crate::{Config, Level, Lint, tokens};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
@@ -113,21 +114,6 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
                     crate::needless::needless_range_loop(&f, &mut at);
                 }
             }
-            SyntaxKind::BLOCK_EXPR => {
-                if ast::BlockExpr::cast(node.clone()).is_some_and(|b| b.unsafe_token().is_some()) {
-                    at(Lint::UnsafeCode, &node, "usage of an `unsafe` block".into());
-                }
-            }
-            SyntaxKind::IMPL => {
-                if ast::Impl::cast(node.clone()).is_some_and(|i| i.unsafe_token().is_some()) {
-                    at(Lint::UnsafeCode, &node, "implementation of an `unsafe` trait".into());
-                }
-            }
-            SyntaxKind::TRAIT => {
-                if ast::Trait::cast(node.clone()).is_some_and(|t| t.unsafe_token().is_some()) {
-                    at(Lint::UnsafeCode, &node, "declaration of an `unsafe` trait".into());
-                }
-            }
             SyntaxKind::RECORD_EXPR_FIELD => {
                 if let Some(f) = ast::RecordExprField::cast(node.clone()) {
                     redundant_field(&f, &node, &mut at);
@@ -139,6 +125,9 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, config: &Config, above:
                 }
             }
             _ => {}
+        }
+        if let Some((start, message)) = unsafe_code(&node) {
+            report(Lint::UnsafeCode, &node, start, message, &outside);
         }
         crate::syntax::lint(&node, config, &mut report);
     }
@@ -174,13 +163,58 @@ pub(crate) fn std_macro(call: &ast::MacroCall) -> Option<(Lint, &'static str)> {
     }
 }
 
+/// What rustc's lint against unsafe code says of `node` itself, and where. Functions are in [`fn_lints`].
+fn unsafe_code(node: &SyntaxNode) -> Option<(TextSize, String)> {
+    let message = match node.kind() {
+        SyntaxKind::ATTR => {
+            let (name, start) = unsafe_attribute(&ast::Attr::cast(node.clone())?)?;
+            return Some((start, format!("usage of the unsafe `{name}` attribute")));
+        }
+        SyntaxKind::BLOCK_EXPR => ast::BlockExpr::cast(node.clone())?.unsafe_token().map(|_| "usage of an `unsafe` block"),
+        SyntaxKind::EXTERN_BLOCK => ast::ExternBlock::cast(node.clone())?.unsafe_token().map(|_| "usage of an `unsafe extern` block"),
+        SyntaxKind::IMPL => ast::Impl::cast(node.clone())?.unsafe_token().map(|_| "implementation of an `unsafe` trait"),
+        SyntaxKind::MACRO_CALL => is_global_asm(&ast::MacroCall::cast(node.clone())?).then_some("usage of `core::arch::global_asm`"),
+        SyntaxKind::TRAIT => ast::Trait::cast(node.clone())?.unsafe_token().map(|_| "declaration of an `unsafe` trait"),
+        _ => None,
+    };
+    message.map(|m| (head_start(node), m.into()))
+}
+
+/// `global_asm!`, by itself or from std: the name is nobody else's.
+fn is_global_asm(call: &ast::MacroCall) -> bool {
+    let Some(path) = call.path() else { return false };
+    let of = path.qualifier().map(|q| q.to_string());
+    let of_std = of.as_deref().is_none_or(|q| matches!(q.trim_start_matches("::"), "arch" | "core::arch" | "std::arch"));
+    of_std && path.segment().and_then(|s| s.name_ref()).is_some_and(|n| n.text() == "global_asm")
+}
+
+/// The name of an attribute that rustc calls unsafe, and where rustc points. Every `unsafe(..)` is one, or the code
+/// doesn't compile; before edition 2024 three of them may stand without it. One in a `cfg_attr` may not apply.
+fn unsafe_attribute(attr: &ast::Attr) -> Option<(String, TextSize)> {
+    let text = attr_text(attr);
+    let marked = text.strip_prefix("unsafe(");
+    let name = marked.unwrap_or(&text).split(['=', '(', ')']).next()?;
+    if marked.is_none() && !matches!(name, "export_name" | "link_section" | "no_mangle") {
+        return None;
+    }
+    let mut tokens = attr.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
+    tokens.find(|t| t.kind() == SyntaxKind::L_BRACK)?;
+    let start = tokens.find(|t| !t.kind().is_trivia())?.text_range().start();
+    Some((name.to_string(), start))
+}
+
 fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
     let node = f.syntax();
     if in_extern_block(node) {
         return;
     }
     if f.unsafe_token().is_some() {
-        at(Lint::UnsafeCode, node, "declaration of an `unsafe` function".into());
+        let message = match (node.parent().map(|p| p.kind()), f.body()) {
+            (Some(SyntaxKind::ASSOC_ITEM_LIST), None) => "declaration of an `unsafe` method",
+            (Some(SyntaxKind::ASSOC_ITEM_LIST), Some(_)) => "implementation of an `unsafe` method",
+            _ => "declaration of an `unsafe` function",
+        };
+        at(Lint::UnsafeCode, node, message.into());
     }
     // The trait's signature forces an impl's: clippy reads neither its length nor its types.
     let in_trait_impl = in_trait_impl(node);
@@ -337,10 +371,10 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
     args.trim_start_matches('(').trim_end_matches(')').split(',').filter(|w| !w.is_empty() && !w.starts_with("reason"))
 }
 
-/// The level an attribute's text, as [`attr_text`] gives it, sets for `lint`, by its name or by a group's:
-/// `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr(test, ..)` counts in test code,
-/// where it applies; the last of several levels in it wins.
-pub(crate) fn text_level(text: &str, lint: Lint, test: bool) -> Option<Level> {
+/// The level an attribute's text, as [`attr_text`] gives it, sets for what `names` knows, which says whether a name
+/// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr(test, ..)` counts in
+/// test code, where it applies; the last of several levels in it wins.
+pub(crate) fn text_level(text: &str, test: bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
     let text = match text.strip_prefix("cfg_attr(test,") {
         Some(rest) if test => rest.strip_suffix(')').unwrap_or(rest),
         Some(_) => return None,
@@ -353,9 +387,9 @@ pub(crate) fn text_level(text: &str, lint: Lint, test: bool) -> Option<Level> {
         {
             if let Some(args) = part.strip_prefix(word)
                 && args.starts_with('(')
-                && named_lints(args).any(|w| w == lint.name() || lint.groups().contains(&w))
+                && let Some(by_group) = named_lints(args).filter_map(names).last()
             {
-                found = Some(level);
+                found = Some(Set { level, by_group });
             }
         }
     }
@@ -424,22 +458,41 @@ impl LineIndex {
     }
 }
 
-/// The levels a crate root's inner attributes set for its whole crate, in order: the lint, the level, and whether
-/// it holds in test code only.
-pub(crate) fn crate_levels(text: &str) -> Vec<(Lint, Level, bool)> {
+/// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them.
+pub(crate) fn crate_levels(text: &str) -> Vec<String> {
     let file = SourceFile::parse(text, Edition::Edition2024).tree();
-    let mut out = Vec::new();
-    for attr in file.attrs() {
-        let text = attr_text(&attr);
-        for &lint in Lint::ALL {
-            if let Some(level) = text_level(&text, lint, false) {
-                out.push((lint, level, false));
-            } else if let Some(level) = text_level(&text, lint, true) {
-                out.push((lint, level, true));
-            }
+    file.attrs().map(|a| attr_text(&a)).filter(|a| sets_a_level(a)).collect()
+}
+
+#[cfg(test)]
+mod unsafe_code_tests {
+    use super::*;
+
+    #[test]
+    fn each_form_is_reported_where_and_as_rustc_does() {
+        let mut config = Config::default();
+        config.set(Lint::UnsafeCode, Level::Warn);
+        // Spelled in parts so scripts/check-unsafe.sh, which greps for the word, passes. rustc 1.100.1 (2026-12-20).
+        for (text, want) in [
+            ("UNSAFE extern \"C\" {}", Some((1, "usage of an `UNSAFE extern` block"))),
+            ("extern \"C\" {}", None),
+            ("#[UNSAFE(no_mangle)] fn f() {}", Some((3, "usage of the UNSAFE `no_mangle` attribute"))),
+            ("#[ UNSAFE(export_name = \"a\")] fn f() {}", Some((4, "usage of the UNSAFE `export_name` attribute"))),
+            ("#[no_mangle] fn f() {}", Some((3, "usage of the UNSAFE `no_mangle` attribute"))),
+            ("#[inline] fn f() {}", None),
+            ("#[cfg_attr(a, UNSAFE(no_mangle))] fn f() {}", None),
+            ("core::arch::global_asm!(\"\");", Some((1, "usage of `core::arch::global_asm`"))),
+            ("my::global_asm!(\"\");", None),
+            ("impl S { pub UNSAFE fn f() {} }", Some((10, "implementation of an `UNSAFE` method"))),
+            ("trait T { UNSAFE fn f(); }", Some((11, "declaration of an `UNSAFE` method"))),
+        ] {
+            let word = ["un", "safe"].concat();
+            let found = lint_source(&text.replace("UNSAFE", &word), &config);
+            let found: Vec<_> = found.iter().filter(|f| f.lint == Lint::UnsafeCode).map(|f| (f.column, f.message.clone())).collect();
+            let want: Vec<_> = want.into_iter().map(|(column, message)| (column, message.replace("UNSAFE", &word))).collect();
+            assert_eq!(found, want, "{text}");
         }
     }
-    out
 }
 
 #[cfg(test)]

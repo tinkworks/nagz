@@ -126,3 +126,33 @@ fn a_tree_named_dot_hands_a_parent_s_allow_down() {
     let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(".").current_dir(&d.0).output().expect("nagz runs");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
+
+#[test]
+fn deny_warnings_fails_on_a_finding_at_warn() {
+    let d = repo();
+    // `old.rs` has a finding at warn; `new.rs` gets one that an attribute keeps at warn.
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+    for args in [&["-D", "warnings"][..], &["-Dwarnings"], &["--deny", "warnings"], &["--deny=warnings"]] {
+        let out = d.nagz(args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{args:?} {stdout}");
+        assert!(stdout.contains("error: ") && !stdout.contains("warning: "), "{args:?} {stdout}");
+    }
+    assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
+    d.write("src/new.rs", "pub fn loud(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(1));
+    d.write("src/new.rs", "#![warn(warnings)]\npub fn loud(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
+    assert_eq!(d.nagz(&["-D", "clippy::todo"]).status.code(), Some(2));
+    assert_eq!(d.nagz(&["-D"]).status.code(), Some(2));
+}
+
+#[test]
+fn a_cache_from_a_run_without_deny_warnings_is_not_its_answer() {
+    let d = repo();
+    let cache = d.0.join("cache.json");
+    let cache = cache.to_str().expect("a path in UTF-8");
+    assert_eq!(d.nagz(&["--cache", cache]).status.code(), Some(0));
+    assert_eq!(d.nagz(&["--cache", cache, "-D", "warnings"]).status.code(), Some(1));
+    assert_eq!(d.nagz(&["--cache", cache]).status.code(), Some(0));
+}

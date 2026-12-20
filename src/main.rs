@@ -1,10 +1,11 @@
-//! `nagz <root> [--cache FILE] [--threads N] [--base REV] [--force-warn LINT]..`
+//! `nagz <root> [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings]`
 //!
 //! Lints every Rust file under `root` at the levels of its root `Cargo.toml` and prints what it
 //! finds in clippy's shape, then one line of timings on stderr. With `--base REV`, `root` is in a git
 //! checkout: it lints only what the working tree's change since the merge base of `REV` and `HEAD`
 //! reaches, on both sides, and prints only the findings the change adds. `--force-warn`
-//! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name.
+//! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
+//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer.
 
@@ -29,6 +30,15 @@ fn main() {
                     std::process::exit(2);
                 };
                 config.force_warn.push(lint);
+            }
+            "-Dwarnings" | "--deny=warnings" => config.deny_warnings = true,
+            "-D" | "--deny" => {
+                let name = args.next().unwrap_or_default();
+                if name != "warnings" {
+                    eprintln!("{arg} {name}: only `{arg} warnings` is known");
+                    std::process::exit(2);
+                }
+                config.deny_warnings = true;
             }
             "--base" => {
                 let Some(rev) = args.next() else {

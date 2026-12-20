@@ -21,7 +21,10 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 nagz <root> [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
 nagz <root> --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
 nagz <root> --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
+nagz <root> -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
 ```
+
+In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` too.
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument, 3 git couldn't answer (not a checkout, an
 unknown revision).
@@ -95,7 +98,9 @@ Known limits of the numbers: clippy sees one `cfg` set, and nagz sees every file
 Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lints]` (group names such as
 `restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
 (the module tree, `src/modtree.rs`), the file's own and each item's. The innermost `allow`, `expect`, `warn`,
-`deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers `forbid`. The nearest
+`deny` or `forbid` naming the lint or one of its groups decides, and nothing lowers a `forbid` of the lint by its name.
+`warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
+there, which stacks the same way by itself, after `-D warnings` if that is given. `RUSTFLAGS` isn't read. The nearest
 `clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`, `check-private-items`, `standard-macro-braces` and an `msrv`
 before 1.17.
 
@@ -109,7 +114,7 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 5 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 6 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 19 | 0 | 0 | parity |
@@ -127,8 +132,8 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
-| `clippy::needless_range_loop` | 4 | 0 | 0 | parity |
-| `clippy::needless_return` | 7 | 0 | 0 | parity |
+| `clippy::needless_range_loop` | 9 | 0 | 0 | parity |
+| `clippy::needless_return` | 8 | 0 | 0 | parity |
 | `clippy::nonstandard_macro_braces` | 13 | 0 | 0 | parity |
 | `clippy::octal_escapes` | 10 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
@@ -152,8 +157,8 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 39 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
-| `unsafe_code` | 5 | 0 | 0 | parity |
-| **all** | **523** | **0** | **0** | |
+| `unsafe_code` | 16 | 0 | 0 | parity |
+| **all** | **541** | **0** | **0** | |
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its

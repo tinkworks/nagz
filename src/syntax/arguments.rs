@@ -8,7 +8,7 @@
 use super::{Place, bare};
 use crate::source::own_attrs;
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, AstNode};
+use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList};
 use ra_ap_syntax::{Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
 
@@ -77,6 +77,80 @@ pub(super) fn name_and_tree(call: &SyntaxNode) -> Option<(SyntaxToken, SyntaxNod
     Some((before.next().filter(|t| t.kind() == SyntaxKind::IDENT)?, tree))
 }
 
+/// Is `call` of std's macro of that name, as far as its path says?
+fn is_std(call: &ast::MacroCall) -> bool {
+    let Some(path) = call.path() else { return false };
+    path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"))
+}
+
+/// The expressions that a macro of std's evaluates.
+pub(crate) struct Values {
+    pub(crate) nodes: Vec<SyntaxNode>,
+    /// The variables that the format string names and no argument gives.
+    pub(crate) captured: Vec<String>,
+}
+
+/// What `call` evaluates, when it is of one of std's macros and parses as its arguments: none for a macro that drops
+/// its tokens. `None` when what becomes of the tokens isn't known.
+pub(crate) fn values(call: &ast::MacroCall) -> Option<Values> {
+    let (name, tree) = name_and_tree(call.syntax())?;
+    if !is_std(call) {
+        return None;
+    }
+    let mut out = Values { nodes: Vec::new(), captured: Vec::new() };
+    if matches!(bare(name.text()), "concat" | "stringify") {
+        return Some(out);
+    }
+    let takes = takes(bare(name.text()))?;
+    let (root, _) = parse(&tree, takes)?;
+    let Takes::Values(format) = takes else {
+        out.nodes.push(root);
+        return Some(out);
+    };
+    let wrapper = root.descendants().filter(|n| n.text_range().start() == TextSize::from(CALL_AT)).find_map(ast::CallExpr::cast)?;
+    let mut named = Vec::new();
+    for (i, arg) in wrapper.arg_list()?.args().enumerate() {
+        if let (ast::Expr::Literal(literal), true) = (&arg, format == Some(i)) {
+            let string = ast::String::cast(literal.token())?;
+            out.captured = names_in_format(&string.value().ok()?);
+        } else if let (ast::Expr::BinExpr(b), true) = (&arg, format.is_some_and(|f| i > f))
+            && b.op_kind() == Some(ast::BinaryOp::Assignment { op: None })
+        {
+            named.push(b.lhs()?.syntax().text().to_string());
+            out.nodes.push(b.rhs()?.syntax().clone());
+        } else {
+            out.nodes.push(arg.syntax().clone());
+        }
+    }
+    out.captured.retain(|c| !named.contains(c));
+    Some(out)
+}
+
+/// The names in a format string's `{name}`, `{:width$}` and `{:.precision$}`.
+fn names_in_format(string: &str) -> Vec<String> {
+    let is_name = |s: &str| s.starts_with(|c: char| c == '_' || c.is_alphabetic());
+    let mut out = Vec::new();
+    let mut rest = string;
+    while let Some(open) = rest.find('{') {
+        rest = &rest[open + 1..];
+        if let Some(after) = rest.strip_prefix('{') {
+            rest = after;
+            continue;
+        }
+        let Some(close) = rest.find('}') else { break };
+        let (argument, spec) = rest[..close].split_once(':').unwrap_or((&rest[..close], ""));
+        let counts = spec.match_indices('$').map(|(end, _)| {
+            let from = spec[..end].rfind(|c: char| c != '_' && !c.is_alphanumeric());
+            let word = from.map_or(&spec[..end], |at| spec[at..end].trim_start_matches(|c: char| c != '_' && !c.is_alphanumeric()));
+            // The `0` flag may be before a width.
+            word.trim_start_matches(|c: char| c.is_ascii_digit())
+        });
+        out.extend(std::iter::once(argument.trim()).chain(counts).filter(|s| is_name(s)).map(String::from));
+        rest = &rest[close + 1..];
+    }
+    out
+}
+
 /// Run the lints on what is in the arguments of `call`.
 pub(super) fn check(
     call: &SyntaxNode,
@@ -88,8 +162,7 @@ pub(super) fn check(
 ) {
     let depth = outside.map_or(0, |p| p.depth + 1);
     let Some(takes) = takes(bare(name.text())) else { return };
-    let Some(path) = ast::MacroCall::cast(call.clone()).and_then(|m| m.path()) else { return };
-    let of_std = path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"));
+    let of_std = ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m));
     if !of_std || depth >= DEEPEST || !may_find(tree) {
         return;
     }
@@ -312,6 +385,19 @@ mod tests {
         assert_eq!(assigned(r#"println!("{a}", a =-1)"#), 0);
         assert_eq!(assigned(r#"println!("{a}", a = { b =-1 })"#), 1);
         assert_eq!(assigned("dbg!(a =-1)"), 1);
+    }
+
+    #[test]
+    fn a_format_string_s_names_are_found() {
+        for (text, want) in [
+            ("{a} {{b}} {c:?} {0} {}", &["a", "c"][..]),
+            ("{:w$} {:>1$} {n:.p$} {:+08.q$}", &["w", "n", "p", "q"]),
+            ("{:0w$} {:é<w$} {:a<5}", &["w", "w"]),
+            ("{ a } {a", &["a"]),
+            ("}{", &[]),
+        ] {
+            assert_eq!(super::names_in_format(text), want, "{text}");
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@
     "clippy_only": 0
   },
   "clippy::dbg_macro": {
-    "both": 5,
+    "both": 6,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -110,12 +110,12 @@
     "clippy_only": 0
   },
   "clippy::needless_range_loop": {
-    "both": 4,
+    "both": 9,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::needless_return": {
-    "both": 7,
+    "both": 8,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -235,7 +235,7 @@
     "clippy_only": 0
   },
   "unsafe_code": {
-    "both": 5,
+    "both": 16,
     "nagz_only": 0,
     "clippy_only": 0
   }
