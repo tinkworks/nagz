@@ -1,0 +1,80 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::some_filter)]
+
+fn check(a: u8) -> bool {
+    a > 1
+}
+
+fn filters(a: u8, b: bool, o: Option<u8>) {
+    let _ = Some(a).filter(|_| b); //~ clippy::some_filter
+    let _ = Some(a).filter(|_| check(a)); //~ clippy::some_filter
+    let _ = Some(a).filter(|_| { b }); //~ clippy::some_filter
+    let _ = Some(a).filter(move |_| b); //~ clippy::some_filter
+    let _ = Some(a).filter(|_: &u8| b); //~ clippy::some_filter
+    let _ = Some(a).filter(|_x| b); //~ clippy::some_filter
+    let _ = Some(a).filter(|_| a > 1 && b); //~ clippy::some_filter
+    let _ = Some(a + 1).filter(|_| b); //~ clippy::some_filter
+    let _ = Option::Some(a).filter(|_| b); //~ clippy::some_filter
+    let _ = std::option::Option::Some(a).filter(|_| b); //~ clippy::some_filter
+    let _ = (Some(a)).filter(|_| b); //~ clippy::some_filter
+    let _ = Some(a).filter(|_| b).map(|x| x + 1); //~ clippy::some_filter
+    let _ = Some(a)
+        .filter(|_| b); //~^ clippy::some_filter
+    let _ = Some(Some(a).filter(|_| b)); //~ clippy::some_filter
+    let _ = Some(a).filter(|(_)| b); //~ clippy::some_filter
+    let _ = Some(a).filter(|_| { println!("x"); b }); //~ clippy::some_filter
+}
+
+fn not_this(a: u8, b: bool, o: Option<u8>, v: Vec<u8>) {
+    // The closure uses its argument, or more than one, or isn't a closure.
+    let _ = Some(a).filter(|x| *x > 1);
+    let _ = Some(a).filter(|_x| *_x > 1);
+    let _ = Some(a).filter(|&_| b);
+    let _ = Some(a).filter(|_x| format!("{_x}").is_empty());
+    let _ = Some(a).filter(check_ref);
+    let _ = Some(a).filter(|x| b);
+    let _ = Some(a).filter(|ref _x| b); //~ clippy::some_filter
+    // Not `Some(..)` as the receiver.
+    let _ = o.filter(|_| b);
+    let _ = None::<u8>.filter(|_| b);
+    let _ = Some(a).map(|x| x).filter(|_| b);
+    let _ = v.iter().filter(|_| b).count();
+    let _ = (0..a).filter(|_| b).count();
+    let _ = Ok::<u8, ()>(a).ok().filter(|_| b);
+    let _ = Some(a).take().filter(|_| b);
+    let _ = Some((a, a)).filter(|_| b); //~ clippy::some_filter
+}
+
+fn check_ref(a: &u8) -> bool {
+    true
+}
+
+mod shadowed {
+    #[derive(Clone, Copy)]
+    struct Local(u8);
+
+    enum Pick {
+        Some(u8),
+    }
+
+    impl Local {
+        fn filter(self, f: impl Fn(&u8) -> bool) -> Option<u8> {
+            None
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn Some(a: u8) -> Local {
+        Local(a)
+    }
+
+    fn f(a: u8, b: bool) {
+        let _ = Some(a).filter(|_| b);
+    }
+}
+
+#[allow(clippy::some_filter)]
+fn allowed(a: u8, b: bool) {
+    let _ = Some(a).filter(|_| b);
+}

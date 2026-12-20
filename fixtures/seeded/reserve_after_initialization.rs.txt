@@ -1,0 +1,146 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). clippy checks the statement that
+// follows the calls of `reserve`, or the end of the block, for an `allow`: an attribute on the `let` is not looked at.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::reserve_after_initialization)]
+
+fn creations() {
+    let mut a: Vec<u8> = Vec::new();
+    a.reserve(10); //~^ clippy::reserve_after_initialization
+    let mut b: Vec<u8> = Default::default();
+    b.reserve(10); //~^ clippy::reserve_after_initialization
+    let mut c: Vec<u8> = vec![];
+    c.reserve(1); //~^ clippy::reserve_after_initialization
+    let mut d: Vec<u8> = Vec::default();
+    d.reserve(2); //~^ clippy::reserve_after_initialization
+    let mut e = Vec::<u8>::new();
+    e.reserve(3); //~^ clippy::reserve_after_initialization
+    let mut f = std::vec::Vec::<u8>::new();
+    f.reserve(3); //~^ clippy::reserve_after_initialization
+    let mut g = <Vec<u8>>::new();
+    g.reserve(3); //~^ clippy::reserve_after_initialization
+    let mut h: Vec<u8>;
+    h = Vec::new();
+    h.reserve(3); //~^ clippy::reserve_after_initialization
+    let mut i = Vec::<u8>::new();
+    i = Vec::new();
+    i.reserve(3);
+    i.reserve(4); //~^^ clippy::reserve_after_initialization
+    let mut j = Vec::<u8>::new();
+    (j).reserve(5); //~^ clippy::reserve_after_initialization
+    let mut k = Vec::<u8>::new();
+    k.reserve(5)
+        ; //~^^ clippy::reserve_after_initialization
+    k.push(1);
+}
+
+fn levels() {
+    let mut a = Vec::<u8>::new();
+    #[allow(clippy::reserve_after_initialization)]
+    a.reserve(1); //~^^ clippy::reserve_after_initialization
+    a.push(1);
+    let mut b = Vec::<u8>::new();
+    b.reserve(1);
+    #[allow(clippy::reserve_after_initialization)]
+    b.push(1);
+    #[allow(clippy::reserve_after_initialization)]
+    {
+        let mut c = Vec::<u8>::new();
+        c.reserve(1);
+    }
+    {
+        #[allow(clippy::reserve_after_initialization)]
+        let mut d = Vec::<u8>::new();
+        d.reserve(1); //~^ clippy::reserve_after_initialization
+    }
+}
+
+fn after() {
+    let mut a = Vec::<u8>::new();
+    a.reserve(1); //~^ clippy::reserve_after_initialization
+    {
+        a.push(1);
+    }
+    let mut b = Vec::<u8>::new();
+    b.reserve(1); //~^ clippy::reserve_after_initialization
+    if true {
+        b.push(1);
+    }
+    let mut c = Vec::<u8>::new();
+    let mut d = Vec::<u8>::new();
+    d.reserve(1); //~^ clippy::reserve_after_initialization
+    c.push(1);
+}
+
+fn ends_of_blocks() -> usize {
+    let mut a = Vec::<u8>::new();
+    a.reserve(1); //~^ clippy::reserve_after_initialization
+    a.len()
+}
+
+fn ends_with_a_match() -> usize {
+    let mut a = Vec::<u8>::new();
+    a.reserve(1); //~^ clippy::reserve_after_initialization
+    match a.len() {
+        0 => 1,
+        _ => 2,
+    }
+}
+
+fn not_this() -> usize {
+    // Another capacity, another method, a use before, another vector.
+    let mut a: Vec<u8> = Vec::with_capacity(3);
+    a.reserve(3);
+    let mut b: Vec<u8> = Vec::new();
+    b.reserve_exact(3);
+    let mut c: Vec<u8> = Vec::new();
+    c.push(1);
+    c.reserve(3);
+    let d = Vec::<u8>::new();
+    let mut e = d;
+    e.reserve(1);
+    let mut f = Vec::<u8>::new();
+    let mut g = Vec::<u8>::new();
+    g.reserve(1); //~^ clippy::reserve_after_initialization
+    f.reserve(1);
+    let h = Vec::<u8>::new();
+    h.capacity();
+    0
+}
+
+// A block, or a macro call that makes one, enters a block: clippy forgets what it looked for.
+fn blocks() -> usize {
+    let mut a = Vec::<u8>::new();
+    a.reserve({ 1 });
+    a.push(1);
+    let mut b = Vec::<u8>::new();
+    b.reserve(1); //~^ clippy::reserve_after_initialization
+    b.push(1);
+    let mut c = Vec::<u8>::new();
+    c.reserve(1);
+    if c.is_empty() { 1 } else { 2 }
+}
+
+fn tail_in_a_macro() {
+    let mut a = Vec::<u8>::new();
+    a.reserve(1);
+    println!("{}", 1)
+}
+
+fn tail_by_itself() {
+    let mut a = Vec::<u8>::new();
+    a.reserve(1)
+}
+
+fn chain() {
+    let mut a = Vec::<u8>::new();
+    a.reserve(1);
+    a.reserve(2);
+    a.reserve(3); //~^^^ clippy::reserve_after_initialization
+}
+
+#[allow(clippy::reserve_after_initialization)]
+fn allowed() {
+    let mut a = Vec::<u8>::new();
+    a.reserve(1);
+    a.push(1);
+}

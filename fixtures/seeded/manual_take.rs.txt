@@ -1,0 +1,150 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A mark is on the last line of the
+// `if`, so that no comment is inside its blocks.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::manual_take)]
+
+static mut FLAG: bool = false;
+const READY: bool = true;
+
+struct S {
+    flag: bool,
+}
+
+fn take(mut flag: bool, mut other: bool, mut s: S) -> bool {
+    let a = if flag {
+        flag = false;
+        true
+    } else {
+        false
+    }; //~^^^^^ clippy::manual_take
+    let b = if flag {
+        flag = false;
+        false
+    } else {
+        true
+    }; //~^^^^^ clippy::manual_take
+    let c = if (flag) {
+        (flag) = (false);
+        (true)
+    } else {
+        (false)
+    }; //~^^^^^ clippy::manual_take
+    let d = if flag { flag = false; true } else { false }; //~ clippy::manual_take
+    let e = if flag {
+        flag = false;
+        // comment
+        true
+    } else {
+        false
+    }; //~^^^^^^ clippy::manual_take
+    if flag {
+        flag = false;
+        true
+    } else {
+        false
+    } //~^^^^^ clippy::manual_take
+}
+
+fn not_this(mut flag: bool, mut other: bool, mut s: S, o: Option<u8>) {
+    // The same flag in the condition and in the assignment.
+    let a = if flag {
+        other = false;
+        true
+    } else {
+        false
+    };
+    // A field, a call, a negation or a comparison is no path.
+    let b = if s.flag {
+        s.flag = false;
+        true
+    } else {
+        false
+    };
+    let c = if !flag {
+        flag = false;
+        true
+    } else {
+        false
+    };
+    let d = if flag == true {
+        flag = false;
+        true
+    } else {
+        false
+    };
+    // Set to true, or both values the same, or more in the blocks.
+    let e = if flag {
+        flag = true;
+        true
+    } else {
+        false
+    };
+    let f = if flag {
+        flag = false;
+        true
+    } else {
+        true
+    };
+    let g = if flag {
+        flag = false;
+        other = true;
+        true
+    } else {
+        false
+    };
+    let h = if flag {
+        flag = false;
+        true
+    } else {
+        other = false;
+        false
+    };
+    // A different assignment.
+    let i = if flag {
+        flag |= false;
+        true
+    } else {
+        false
+    };
+    // An `if let`, an `else if` or no `else`.
+    let j = if let Some(_) = o {
+        flag = false;
+        true
+    } else {
+        false
+    };
+    let k = if flag {
+        flag = false;
+        true
+    } else if other {
+        false
+    } else {
+        false
+    };
+    if flag {
+        flag = false;
+    }
+    // No statement, or the value of the assignment.
+    let l = if flag { true } else { false };
+    let m = if flag {
+        flag = false
+    } else {
+    };
+    // `unsafe`, in the blocks.
+    let n = if unsafe { FLAG } {
+        unsafe { FLAG = false };
+        true
+    } else {
+        false
+    };
+}
+
+#[allow(clippy::manual_take)]
+fn allowed(mut flag: bool) -> bool {
+    if flag {
+        flag = false;
+        true
+    } else {
+        false
+    }
+}

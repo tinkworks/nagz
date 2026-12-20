@@ -89,6 +89,8 @@ pub struct Config {
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
     pub deny_warnings: bool,
+    /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
+    pub(crate) flow: crate::syntax::flow::Flow,
 }
 
 impl Default for Config {
@@ -111,6 +113,7 @@ impl Default for Config {
             features: Features::new(),
             force_warn: Vec::new(),
             deny_warnings: false,
+            flow: crate::syntax::flow::Flow::default(),
         }
     }
 }
@@ -236,6 +239,7 @@ impl Config {
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
         }
+        self.flow.apply_clippy_toml(&doc)?;
         Ok(())
     }
 

@@ -1,0 +1,129 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::single_element_loop)]
+
+fn once(a: u8, v: Vec<u8>, mut m: Vec<u8>) {
+    for x in &[a] { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for x in &mut [a] { //~ clippy::single_element_loop
+        *x += 1;
+    }
+    for x in [a].iter() { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for x in [a].iter_mut() { //~ clippy::single_element_loop
+        *x += 1;
+    }
+    for x in [a].into_iter() { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for x in [a] { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for x in ([a]) { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for x in &([a]) { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for (i, j) in [(1, 2)] { //~ clippy::single_element_loop
+        println!("{i}");
+    }
+    for x in [v.len() + 1] { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for x in [-(a as i8)] { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for x in &[a + 1] { //~ clippy::single_element_loop
+        println!("{x}");
+    }
+    for (a | a) in [1] { //~ clippy::single_element_loop
+        println!("{a}");
+    }
+    for _ in [a] { //~ clippy::single_element_loop
+        println!("once");
+    }
+}
+
+fn ranges(a: u8) {
+    for x in [0..10] { //~ clippy::single_element_loop
+        println!("{x:?}");
+    }
+    for x in &[0..a] { //~ clippy::single_element_loop
+        println!("{x:?}");
+    }
+    for x in [0..=10] { //~ clippy::single_element_loop
+        println!("{x:?}");
+    }
+    for x in [..10] { //~ clippy::single_element_loop
+        println!("{x:?}");
+    }
+    for x in [..] { //~ clippy::single_element_loop
+        println!("{x:?}");
+    }
+    for x in [(0..10)] { //~ clippy::single_element_loop
+        println!("{x:?}");
+    }
+}
+
+fn not_this(a: u8, b: u8, v: Vec<u8>) {
+    // Two elements, or none, or a repeat.
+    for x in [a, b] {}
+    for x in &[a, b] {}
+    for x in [] as [u8; 0] {}
+    for x in [a; 1] {
+        println!("{x}");
+    }
+    for x in [a; 3] {
+        println!("{x}");
+    }
+    // The block is empty.
+    for x in [a] {}
+    for x in &[a] {
+        ;
+    }
+    // A jump out of the loop or to its next round.
+    for x in [a] {
+        if x > 1 {
+            continue;
+        }
+        println!("{x}");
+    }
+    for x in [a] {
+        loop {
+            break;
+        }
+    }
+    for x in [a] {
+        'inner: for y in [b, b] {
+            continue 'inner;
+        }
+    }
+    for x in [a] {
+        let _ = || { println!("{x}"); };
+        let c = move || return;
+        let r = match x { 1 => 2, _ => { break } };
+    }
+    // Not a single element of an array.
+    for x in v.iter() {}
+    for x in Some(a) {}
+    for x in [a].iter().rev() {}
+    for x in [a].iter().map(|x| x + 1) {
+        println!("{x}");
+    }
+    for x in 0..1 {
+        println!("{x}");
+    }
+    for x in &vec![a] {
+        println!("{x}");
+    }
+}
+
+#[allow(clippy::single_element_loop)]
+fn allowed(a: u8) {
+    for x in [a] {
+        println!("{x}");
+    }
+}

@@ -123,7 +123,8 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
 - **Fixtures** (`fixtures/`): each file marks, with `//~ lint`, where real clippy fires (`//~^^ lint` marks the line
   two above, for a lint whose span a comment would break). The run fails if clippy doesn't fire at a mark. Clippy
   findings that no mark names are counted as clippy-only. A directory beside a fixture, with its name, holds the files
-  it loads. `scoreboard/fixtures.json` is the last accepted result:
+  it loads. A fixture in a directory `edition-<year>`, or with a `<name>.clippy.toml` beside it, is compiled in a crate
+  of its own, with that edition or that `clippy.toml`. `scoreboard/fixtures.json` is the last accepted result:
   CI fails when a lint that was at parity with clippy no longer is.
 - **Corpora** (`corpus`): real public repositories, a file each. `scoreboard/<name>.pin` has the commit and the
   repository, then a line for each clippy run of the repository's own CI, `<workspace directory>: <arguments>`. Each is
@@ -176,7 +177,11 @@ there, which stacks the same way by itself, after `-D warnings` if that is given
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
 `RUSTFLAGS` isn't read. The nearest
 `clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`,
-`check-private-items`, `standard-macro-braces`, `unreadable-literal-lint-fractions` and an `msrv` before 1.17.
+`check-private-items`, `excessive-nesting-threshold`, `lint-commented-code`, `standard-macro-braces`,
+`unreadable-literal-lint-fractions` and an `msrv` (before 1.17 for `redundant_static_lifetimes`, and the Rust that
+`collapsible_if`, `manual_noop_waker`, `manual_take` and `some_filter` need; `rust-version` in `Cargo.toml` is the `msrv`
+where `clippy.toml` has none, and a `#[clippy::msrv = ".."]` is nearer than both). The package's `edition` is the edition
+(`block_scrutinee`, `collapsible_if`, `single_element_loop` and `unused_unit` look at it).
 
 ### Last fixtures run
 
@@ -185,18 +190,30 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
+| `clippy::block_scrutinee` | 8 | 0 | 0 | parity |
+| `clippy::blocks_in_conditions` | 21 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
+| `clippy::collapsible_if` | 20 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
+| `clippy::empty_loop` | 13 | 0 | 0 | parity |
+| `clippy::excessive_nesting` | 32 | 0 | 0 | parity |
+| `clippy::if_same_then_else` | 120 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
+| `clippy::infallible_destructuring_match` | 12 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
+| `clippy::manual_noop_waker` | 7 | 0 | 0 | parity |
+| `clippy::manual_range_patterns` | 21 | 0 | 0 | parity |
+| `clippy::manual_take` | 8 | 0 | 0 | parity |
+| `clippy::match_single_binding` | 53 | 0 | 0 | parity |
+| `clippy::misrefactored_assign_op` | 22 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
 | `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
@@ -204,7 +221,10 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
 | `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
+| `clippy::needless_bool_assign` | 16 | 0 | 0 | parity |
+| `clippy::needless_borrowed_reference` | 19 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
+| `clippy::needless_ifs` | 19 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
@@ -218,7 +238,11 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
 | `clippy::redundant_static_lifetimes` | 14 | 0 | 0 | parity |
+| `clippy::reserve_after_initialization` | 23 | 0 | 0 | parity |
+| `clippy::self_assignment` | 24 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
+| `clippy::single_element_loop` | 24 | 0 | 0 | parity |
+| `clippy::some_filter` | 22 | 0 | 0 | parity |
 | `clippy::suspicious_assignment_formatting` | 7 | 0 | 0 | parity |
 | `clippy::suspicious_else_formatting` | 7 | 0 | 0 | parity |
 | `clippy::suspicious_unary_op_formatting` | 9 | 0 | 0 | parity |
@@ -228,11 +252,15 @@ Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
+| `clippy::unused_unit` | 29 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 39 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **554** | **0** | **0** | |
+| **all** | **1067** | **0** | **0** | |
+
+The rows of the 20 lints of `src/syntax/flow/` (control flow and matches) are from a run on 2026-12-20 on a 4 vCPU VM (Intel Xeon @ 2.20GHz),
+with the same command; a count of findings doesn't depend on the machine.
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its

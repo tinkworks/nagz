@@ -354,7 +354,10 @@ pub(super) fn check(
 ) {
     let depth = outside.map_or(0, |p| p.depth + 1);
     let Some(takes) = takes(bare(name.text())) else { return };
-    if depth >= DEEPEST || !may_find(tree) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
+    if depth >= DEEPEST
+        || !(may_find(tree) || super::flow::may_find(name.text(), tree, config))
+        || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own))
+    {
         return;
     }
     let Some((root, shift)) = parse(tree, takes) else { return };

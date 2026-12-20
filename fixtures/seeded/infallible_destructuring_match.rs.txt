@@ -1,0 +1,98 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::infallible_destructuring_match)]
+
+#[derive(Clone, Copy)]
+enum Wrapper {
+    Only(u8),
+}
+
+#[derive(Clone, Copy)]
+struct Pair(u8, u8);
+
+impl Wrapper {
+    fn inner(self) -> u8 {
+        let a = match self { //~ clippy::infallible_destructuring_match
+            Wrapper::Only(x) => x,
+        };
+        let b = match self {
+            Self::Only(x) => x,
+        };
+        a + b
+    }
+}
+
+fn destructure(w: Wrapper, p: Pair, r: &Wrapper) -> u8 {
+    let a = match w { //~ clippy::infallible_destructuring_match
+        Wrapper::Only(x) => x,
+    };
+    let b = match w { //~ clippy::infallible_destructuring_match
+        Wrapper::Only(x) => { x }
+    };
+    let c = (match w { //~ clippy::infallible_destructuring_match
+        Wrapper::Only(x) => x,
+    });
+    let d = match r {
+        &Wrapper::Only(ref x) => *x,
+    };
+    let f = match p { //~ clippy::infallible_destructuring_match
+        Pair(x, ..) => x,
+    };
+    let g = match p { //~ clippy::infallible_destructuring_match
+        Pair(.., x) => x,
+    };
+    let h = match w { //~ clippy::infallible_destructuring_match
+        Wrapper::Only(mut x) => x,
+    };
+    let i = match w { //~ clippy::infallible_destructuring_match
+        Wrapper::Only(x @ _) => x,
+    };
+    let j = match w { //~ clippy::infallible_destructuring_match
+        self::Wrapper::Only(x) => { { x } }
+    };
+    a + b + c + d + f + g + h + i + j
+}
+
+fn not_this(w: Wrapper, p: Pair, o: Option<u8>) -> u8 {
+    // The body is more than the binding.
+    let a = match w {
+        Wrapper::Only(x) => x + 1,
+    };
+    let b = match w {
+        Wrapper::Only(x) => { let y = x; y }
+    };
+    // A guard, or two arms.
+    let c = match w {
+        Wrapper::Only(x) if x > 1 => x,
+        Wrapper::Only(x) => x,
+    };
+    // No tuple struct, or two fields, or a name that isn't a binding.
+    let d = match p {
+        Pair(x, y) => x,
+    };
+    let (e, f) = match p {
+        Pair(x, y) => (x, y),
+    };
+    let g = match o {
+        Some(_) => 1,
+        None => 2,
+    };
+    let h = match w {
+        Wrapper::Only(_) => 1,
+    };
+    // A binding by `let ... else` isn't one.
+    let Some(i) = (match o { Some(x) => Some(x), None => return 1 }) else { return 2 };
+    // The binding is not the body.
+    let j = match w {
+        Wrapper::Only(x) => w.inner(),
+    };
+    0
+}
+
+#[allow(clippy::infallible_destructuring_match)]
+fn allowed(w: Wrapper) -> u8 {
+    let a = match w {
+        Wrapper::Only(x) => x,
+    };
+    a
+}

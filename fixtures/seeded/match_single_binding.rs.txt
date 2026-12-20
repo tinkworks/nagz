@@ -1,0 +1,145 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A mark is on the last line of the
+// `match`, or of the `let` or the assignment that it is the value of.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::match_single_binding)]
+
+struct S {
+    a: u8,
+    b: u8,
+}
+
+struct T(u8, u8);
+
+enum E {
+    A,
+    B,
+}
+
+const K: u8 = 1;
+
+fn f() -> (u8, u8) {
+    (1, 2)
+}
+
+fn g(x: u8) {}
+
+fn wild(x: u8, t: (u8, u8)) {
+    match x { _ => println!("a") } //~ clippy::match_single_binding
+    match f() { _ => println!("a") } //~ clippy::match_single_binding
+    match x { _ => () } //~ clippy::match_single_binding
+    match t.0 { _ => g(1) } //~ clippy::match_single_binding
+    match x + 1 { _ => g(1) } //~ clippy::match_single_binding
+    match Some(x) { _ => g(1) } //~ clippy::match_single_binding
+    match Some(f()) { _ => g(1) } //~ clippy::match_single_binding
+    match &x { _ => g(1) } //~ clippy::match_single_binding
+    let a = match f() { _ => 1 }; //~ clippy::match_single_binding
+    let b = match x { _ => 1 }; //~ clippy::match_single_binding
+}
+
+fn bindings(x: u8, t: (u8, u8), s: S, tt: T) {
+    match x { y => println!("{y}") } //~ clippy::match_single_binding
+    match x { ref y => g(*y) } //~ clippy::match_single_binding
+    match x { mut y => { y += 1; g(y) } } //~ clippy::match_single_binding
+    match &x { y => g(*y) } //~ clippy::match_single_binding
+    match x { y @ _ => g(y) } //~ clippy::match_single_binding
+    match t { (a, b) => g(a + b) } //~ clippy::match_single_binding
+    match t { (a, _) => g(a) } //~ clippy::match_single_binding
+    match t { (a, b) => { g(a); g(b); } } //~ clippy::match_single_binding
+    match t { (a, ..) => g(a) } //~ clippy::match_single_binding
+    match t { (ref a, mut b) => g(*a + b) } //~ clippy::match_single_binding
+    match (x, x) { (a, b) => g(a + b) } //~ clippy::match_single_binding
+    match &t { (a, b) => g(*a + *b) } //~ clippy::match_single_binding
+    match f() { (a, b) => g(a + b) } //~ clippy::match_single_binding
+    match s { S { a, b } => g(a + b) } //~ clippy::match_single_binding
+    match s { S { a: p, b: _ } => g(p) } //~ clippy::match_single_binding
+    match s { S { a, .. } => g(a) } //~ clippy::match_single_binding
+    match 1u8 { n => g(n) } //~ clippy::match_single_binding
+}
+
+fn lets(x: u8, t: (u8, u8), s: S) {
+    let a = match x { y => y + 1 }; //~ clippy::match_single_binding
+    let b = match t { (a, b) => a + b }; //~ clippy::match_single_binding
+    let c = match f() { (a, b) => (a, b) }; //~ clippy::match_single_binding
+    let d = (match x { y => y }); //~ clippy::match_single_binding
+    let (e, g2) = match t { (a, b) => (a, b) }; //~ clippy::match_single_binding
+    let h: u8 = match t { (a, _) => a }; //~ clippy::match_single_binding
+    let i = match x {
+        y => { y }
+    }; //~^^ clippy::match_single_binding
+}
+
+fn assigns(x: u8, t: (u8, u8), mut z: u8, mut w: (u8, u8)) {
+    z = match x { y => y }; //~ clippy::match_single_binding
+    z = match t { (p, q) => p }; //~ clippy::match_single_binding
+    w.0 = match x { y => y }; //~ clippy::match_single_binding
+    z = (match x { y => y }); //~ clippy::match_single_binding
+    z += match x { y => y }; //~ clippy::match_single_binding
+}
+
+fn identity(x: u8, t: (u8, u8)) {
+    match x { x => g(x) } //~ clippy::match_single_binding
+    match (x, x) { (a, b) => (a, b) }; //~ clippy::match_single_binding
+    match t { t2 => g(t2.0) } //~ clippy::match_single_binding
+    match [x, x] { [a, b] => g(a + b) }
+}
+
+fn nested(x: u8, c: bool) {
+    if c {
+        match x { y => g(y) } //~ clippy::match_single_binding
+    }
+    let r = || match x { y => y }; //~ clippy::match_single_binding
+    g(match x { y => y }); //~ clippy::match_single_binding
+    match match x { y => y } { _ => {} } //~ clippy::match_single_binding
+}
+
+fn not_this(x: u8, t: (u8, u8), o: Option<u8>, e: E, tt: T, v: Vec<u8>) {
+    // More than one arm.
+    match x {
+        1 => g(1),
+        y => g(y),
+    }
+    match o {
+        Some(y) => g(y),
+        None => {}
+    }
+    // A pattern that can fail.
+    match x {
+        K => g(1),
+        _ => g(2),
+    }
+    // Patterns that aren't a binding, a tuple, a struct or `_`.
+    match tt { T(a, b) => g(a + b) }
+    match &t { &(a, b) => g(a + b) }
+    match v.as_slice() { [..] => {} }
+    match o { y @ Some(_) | y @ None => {} }
+    // A guard makes more arms.
+    match x {
+        y if y > 1 => g(y),
+        _ => {}
+    }
+    // A `cfg` on an arm, which may leave none, and a `cfg` between.
+    match x {
+        #[cfg(any())]
+        0 => {}
+        y => g(y),
+    }
+    match x {
+        #[cfg(all())]
+        y => g(y),
+    }
+    // A macro's match, and a loop's.
+    matches!(x, y);
+    for (a, b) in [(1, 2)] {}
+    while let (a, b) = t {
+        break;
+    }
+    if let y = x {}
+    let (a, b) = t;
+    let y = x;
+    let K = x else { return };
+}
+
+#[allow(clippy::match_single_binding)]
+fn allowed(x: u8) {
+    match x { y => g(y) }
+}

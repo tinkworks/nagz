@@ -1,0 +1,54 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::empty_loop)]
+
+fn empty() {
+    loop {} //~ clippy::empty_loop
+}
+
+fn shapes(a: bool) {
+    loop { //~ clippy::empty_loop
+    }
+    'outer: loop {} //~ clippy::empty_loop
+    loop { ; } //~ clippy::empty_loop
+    loop { /* waiting */ } //~ clippy::empty_loop
+    #[allow(unused_labels)]
+    'label: loop {} //~ clippy::empty_loop
+    let v = || loop {}; //~ clippy::empty_loop
+    let w: u8 = if a { 1 } else { loop {} }; //~ clippy::empty_loop
+    unsafe { loop {} } //~ clippy::empty_loop
+    async { loop {} }; //~ clippy::empty_loop
+    const { loop {} } //~ clippy::empty_loop
+    matches!(a, true if loop {}); //~ clippy::empty_loop
+}
+
+fn not_empty(a: bool) {
+    loop {
+        break;
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    loop {
+        let _ = 1;
+    }
+    loop {
+        ()
+    }
+    loop {
+        {}
+    }
+    loop {
+        // A statement under a `cfg` that is on.
+        #[cfg(all())]
+        std::hint::spin_loop();
+    }
+    while a {}
+    while true {}
+    for _ in 0..3 {}
+}
+
+#[allow(clippy::empty_loop)]
+fn allowed() {
+    loop {}
+}

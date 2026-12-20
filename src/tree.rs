@@ -43,6 +43,8 @@ struct Packages<'f> {
     files: &'f dyn Files,
     root: PathBuf,
     workspace: Config,
+    /// The root's `Cargo.toml`, for the edition and the Rust version that a package takes from it.
+    workspace_manifest: toml::Table,
     excluded: Vec<PathBuf>,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
@@ -57,10 +59,12 @@ impl<'f> Packages<'f> {
         let root = files.root();
         let mut workspace = base.clone();
         let mut excluded = Vec::new();
+        let mut workspace_manifest = toml::Table::new();
         if let Some(text) = files.text(&root.join("Cargo.toml")) {
             // A manifest that doesn't parse leaves the defaults; cargo would refuse it first.
             let _ = workspace.apply_manifest(&text, true);
             let doc = text.parse::<toml::Table>().unwrap_or_default();
+            workspace_manifest.clone_from(&doc);
             let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
             excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
         }
@@ -68,6 +72,7 @@ impl<'f> Packages<'f> {
             files,
             root: root.to_path_buf(),
             workspace,
+            workspace_manifest,
             excluded,
             configs: Vec::new(),
             by_dir: HashMap::new(),
@@ -132,6 +137,7 @@ impl<'f> Packages<'f> {
             if !inherits && (dir != self.root || package) {
                 let _ = config.apply_manifest(&text, false);
             }
+            config.flow.apply_package(&doc, Some(&self.workspace_manifest));
             if let Some(clippy) = self.clippy_toml(dir) {
                 // One that doesn't parse leaves the defaults; clippy would refuse it first.
                 let _ = config.apply_clippy_toml(&clippy);

@@ -1,0 +1,56 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). This one is compiled as edition 2021.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::block_scrutinee)]
+
+fn f() -> Option<u8> {
+    None
+}
+
+fn wrapped(x: Option<u8>, b: bool, m: &std::sync::Mutex<u8>) {
+    match { x } { //~ clippy::block_scrutinee
+        _ => {}
+    }
+    match { f() } { //~ clippy::block_scrutinee
+        _ => {}
+    }
+    match ({ f() }) { //~ clippy::block_scrutinee
+        _ => {}
+    }
+    if let Some(y) = { f() } {} //~ clippy::block_scrutinee
+    if let Some(y) = { x } {} //~ clippy::block_scrutinee
+    while let Some(y) = { f() } {} //~ clippy::block_scrutinee
+    match { m.lock().unwrap() } { //~ clippy::block_scrutinee
+        _ => {}
+    }
+    match 'l: { break 'l f() } { //~ clippy::block_scrutinee
+        _ => {}
+    }
+    // A macro makes its own match: the scrutinee is not written as a scrutinee.
+    matches!({ x }, Some(_));
+}
+
+fn not_wrapped(x: Option<u8>) {
+    // Statements, or a block that isn't a plain one.
+    match { let z = 1; Some(z) } {
+        _ => {}
+    }
+    match unsafe { f() } {
+        _ => {}
+    }
+    match { f() }.map(|y| y) {
+        _ => {}
+    }
+    if { x.is_some() } {}
+    let Some(q) = ({ x }) else { return };
+    let y = { x };
+    match x {
+        _ => {}
+    }
+}
+
+#[allow(clippy::block_scrutinee)]
+fn allowed(x: Option<u8>) {
+    match { x } {
+        _ => {}
+    }
+}
