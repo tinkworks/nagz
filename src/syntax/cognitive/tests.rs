@@ -751,3 +751,50 @@ fn the_steps_grow_with_the_size() {
         assert!(large < small * 6, "{name}: {small} steps, then {large}");
     }
 }
+
+/// The bounds that spare a function the walk and the line count are never below what those find: on every function (and
+/// closure) of this crate's own source and of the fixtures, each lint run with a threshold of 0 says its number.
+#[test]
+fn the_bounds_are_not_below_what_the_lints_find() {
+    use ra_ap_syntax::ast::{self, AstNode, HasName};
+    use ra_ap_syntax::{Edition, SourceFile};
+    let files = [
+        include_str!("../../../fixtures/cognitive.rs.txt"),
+        include_str!("../../../fixtures/blocks.rs.txt"),
+        include_str!("../../../fixtures/options.rs.txt"),
+        include_str!("../../config.rs"),
+        include_str!("../../source.rs"),
+        include_str!("complexity.rs"),
+        include_str!("../arguments.rs"),
+    ];
+    let mut compared = 0;
+    for text in files {
+        let scores = said(0, text);
+        let lines = run(Lint::TooManyLines, |c| c.too_many_lines_threshold = 0, text);
+        let parse = SourceFile::parse(text, Edition::Edition2024);
+        // Two functions can start on one line: the larger bound is the one that counts.
+        let mut by_line: std::collections::BTreeMap<u32, super::bound::Bound> = std::collections::BTreeMap::new();
+        for f in parse.tree().syntax().descendants().filter_map(ast::Fn::cast) {
+            let bound = super::bound::of(f.syntax());
+            let Some(name) = f.name() else { continue };
+            let line = u32::try_from(text[..usize::from(name.syntax().text_range().start())].matches('\n').count() + 1).unwrap_or(0);
+            let seen = by_line.entry(line).or_insert(bound);
+            seen.score = seen.score.max(bound.score);
+            seen.lines = seen.lines.max(bound.lines);
+        }
+        for (&line, &bound) in &by_line {
+            let number = |m: &str, open: &str| m.split(open).nth(1).and_then(|m| m.split('/').next()).and_then(|n| n.parse::<u64>().ok());
+            for (l, _, m) in scores.iter().filter(|(l, _, _)| *l == line) {
+                let score = number(m, "(").unwrap_or(0);
+                assert!(bound.score >= score, "line {l}: bound {} below score {score}", bound.score);
+                compared += 1;
+            }
+            for (l, _, m) in lines.iter().filter(|(l, _, _)| *l == line) {
+                let count = number(m, "(").unwrap_or(0);
+                assert!(bound.lines >= count, "line {l}: bound {} below {count} lines", bound.lines);
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 200, "{compared} compared");
+}
