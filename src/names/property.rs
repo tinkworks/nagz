@@ -324,12 +324,13 @@ impl Case {
     }
 }
 
-/// The lines of `text` that rustc finds an unreachable `pub` item on, in `build`; none when it doesn't compile there.
-fn hidden(text: &str, build: u8) -> Option<BTreeSet<usize>> {
+/// The lines of `text` that rustc finds an unreachable `pub` item on, in `build`, and whether it finds a name that globs
+/// give ambiguous; none when it doesn't compile there.
+fn hidden(text: &str, build: u8) -> Option<(BTreeSet<usize>, bool)> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let mut command = Command::new(rustc);
     command.args(["--edition", "2021", "--crate-type", "lib", "--crate-name", "generated", "--emit=metadata", "-o", "-"]);
-    command.args(["-W", "unreachable_pub", "-A", "unused", "-A", "ambiguous_glob_reexports", "--error-format=short"]);
+    command.args(["-W", "unreachable_pub", "-A", "unused", "--error-format=short"]);
     for flag in FLAGS.iter().enumerate().filter(|(i, _)| build >> i & 1 == 1).map(|(_, flag)| flag) {
         command.args(["--cfg", flag]);
     }
@@ -345,19 +346,20 @@ fn hidden(text: &str, build: u8) -> Option<BTreeSet<usize>> {
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
     let lines = stderr.lines().filter(|l| l.contains("unreachable `pub` item"));
-    Some(lines.filter_map(|l| l.strip_prefix("<anon>:")?.split(':').next()?.parse().ok()).collect())
+    let lines: BTreeSet<usize> = lines.filter_map(|l| l.strip_prefix("<anon>:")?.split(':').next()?.parse().ok()).collect();
+    Some((lines, stderr.contains("ambiguous glob re-exports")))
 }
 
-/// The crate of `text`, as main and this code read it: whether each item of each module is exported.
-fn exported(text: &str) -> (Vec<Vec<bool>>, Vec<Vec<bool>>) {
+/// The crate of `text`, as this code reads it, as it reads it when a name hides whatever its `cfg`, and as main read it: whether each item of each module is exported.
+fn exported(text: &str) -> [Vec<Vec<bool>>; 3] {
     let root = PathBuf::new();
     let outlines = HashMap::from([(root.clone(), outline(text))]);
     let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
-    let (this, main) = (Names::new(&krate), main_rule::Names::new(&krate));
+    let (this, plain, main) = (Names::new(&krate), Names::reading(&krate, false), main_rule::Names::new(&krate));
     let by = |at: &dyn Fn(usize, usize) -> bool| -> Vec<Vec<bool>> {
         krate.modules.iter().enumerate().map(|(m, module)| (0..module.items.len()).map(|i| at(m, i)).collect()).collect()
     };
-    (by(&|m, i| this.exported(m, i)), by(&|m, i| main.exported(m, i)))
+    [by(&|m, i| this.exported(m, i)), by(&|m, i| plain.exported(m, i)), by(&|m, i| main.exported(m, i))]
 }
 
 /// What a seed found: the items that this code leaves out, of those that main reports, and the ones that rustc has.
@@ -371,15 +373,28 @@ struct Outcome {
     lost: usize,
     /// Of those, the ones that some build has exported: a silent miss.
     missed: Vec<String>,
+    /// Items that this reads out and main doesn't, that no build that has them exports, in builds where no name is
+    /// ambiguous (a finding too many there is accepted): a false finding.
+    false_findings: Vec<String>,
 }
 
 fn run(seed: u64) -> Outcome {
     let case = Case::generate(seed);
     let (text, functions) = case.render();
-    let (this, main) = exported(&text);
+    let [this, plain, main] = exported(&text);
     let mut out = Outcome::default();
-    let builds: Vec<(u8, BTreeSet<usize>)> = (0..BUILDS).filter_map(|build| Some((build, hidden(&text, build)?))).collect();
+    let builds: Vec<(u8, (BTreeSet<usize>, bool))> = (0..BUILDS).filter_map(|build| Some((build, hidden(&text, build)?))).collect();
     out.compiled = usize::from(!builds.is_empty());
+    for function in functions.iter().filter(|f| !plain[f.at.0][f.at.1] && this[f.at.0][f.at.1]) {
+        let exists: Vec<_> = builds.iter().filter(|(build, _)| function.cfgs.iter().all(|c| c.holds(*build))).collect();
+        // A build that doesn't compile may be the one that has the item exported: judge only crates that compile in all.
+        if builds.len() == usize::from(BUILDS)
+            && !exists.is_empty()
+            && exists.iter().all(|(_, (hidden, ambiguous))| !ambiguous && hidden.contains(&function.line))
+        {
+            out.false_findings.push(format!("seed {seed}: line {} is exported in no build that has it:\n{text}", function.line));
+        }
+    }
     for function in functions.iter().filter(|f| main[f.at.0][f.at.1]) {
         let exists: Vec<_> = builds.iter().filter(|(build, _)| function.cfgs.iter().all(|c| c.holds(*build))).collect();
         if exists.is_empty() {
@@ -391,7 +406,7 @@ fn run(seed: u64) -> Outcome {
         }
         out.lost += 1;
         // Hidden in every build that has it, or a build where rustc exports it, which is a miss.
-        if let Some((build, _)) = exists.iter().find(|(_, hidden)| !hidden.contains(&function.line)) {
+        if let Some((build, _)) = exists.iter().find(|(_, (hidden, _))| !hidden.contains(&function.line)) {
             out.missed.push(format!("seed {seed}: line {} is exported in build {build:#05b}:\n{text}", function.line));
         }
     }
@@ -420,6 +435,14 @@ fn an_item_that_main_exports_and_this_does_not_is_hidden_in_every_build_that_has
             eprintln!("{one}");
         }
     }
+    let false_findings: Vec<&String> = outcomes.iter().flat_map(|o| &o.false_findings).collect();
+    eprintln!("{} false findings where main is silent", false_findings.len());
+    if std::env::var("NAGZ_PROPERTY_ALL").is_ok() {
+        for one in &false_findings {
+            eprintln!("{one}");
+        }
+    }
+    assert!(false_findings.is_empty(), "{} false findings, the first of them:\n{}", false_findings.len(), false_findings[0]);
     assert!(missed.is_empty(), "{} silent misses, the first of them:\n{}", missed.len(), missed[0]);
     // The generator reaches what the rule is about: enough that compile, and enough items that are lost.
     assert!(compiled as u64 * 4 > seeds, "{compiled} of {seeds} crates compile");

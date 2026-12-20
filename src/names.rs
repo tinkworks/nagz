@@ -176,6 +176,9 @@ struct Rival {
 /// What a proof of `cfg`s found, by the predicates it was asked of and those it was asked to find in them.
 type Proofs = HashMap<(Vec<String>, Vec<String>), bool>;
 
+/// What every build that has a name in a module has, as far as the ways it came by say.
+type Cfgs = Rc<BTreeSet<String>>;
+
 /// A name of a module.
 type Name<'a> = (usize, &'a str, Space);
 
@@ -190,6 +193,8 @@ const FUEL_PER_ITEM: usize = 16;
 
 pub(crate) struct Names<'c, 'a> {
     krate: &'c Crate<'a>,
+    /// Whether a name under a `cfg` hides only in the builds that have it ([`Names::hides`]).
+    by_cfg: bool,
     /// The items that give each name of a module, by module.
     index: Vec<HashMap<&'a str, Vec<usize>>>,
     /// The modules with an item of each name.
@@ -237,7 +242,14 @@ fn cfg_of(item: &Item) -> &[String] {
 
 impl<'c, 'a> Names<'c, 'a> {
     pub(crate) fn new(krate: &'c Crate<'a>) -> Names<'c, 'a> {
+        Names::reading(krate, true)
+    }
+
+    /// The names of `krate`. Without `by_cfg` a name that a module has hides what its globs give whatever its `cfg`, as it
+    /// did on main: what the tests compare with.
+    fn reading(krate: &'c Crate<'a>, by_cfg: bool) -> Names<'c, 'a> {
         let mut names = Names {
+            by_cfg,
             krate,
             index: Vec::new(),
             defined: HashMap::new(),
@@ -418,8 +430,22 @@ impl<'c, 'a> Names<'c, 'a> {
     /// Whether the name that `m` has itself hides what its globs give, in every build that has `m`. Where it is under a
     /// `cfg`, it is proven only that some build lacks it, and then the globs give the name there: no proof, no hiding. Past
     /// what is left to spend, as it is without looking at the `cfg`s: hidden.
-    fn hides(&self, m: usize, name: &str, space: Space) -> bool {
-        self.takes(m, name, space) && self.lacking(m, name, space).is_none_or(|(_, together)| together != Some(true))
+    /// But not where the item isn't there in the builds that lack it: the item's `way` has `cfg`s of its own, and where
+    /// they and a lack of the name can't be on together, the name hides it in every build that has it.
+    fn hides(&self, m: usize, name: &str, space: Space, way: &[String]) -> bool {
+        if !self.takes(m, name, space) {
+            return false;
+        }
+        if !self.by_cfg {
+            return true;
+        }
+        let Some((none, together)) = self.lacking(m, name, space) else { return true };
+        if together != Some(true) {
+            return true;
+        }
+        let own = self.krate.modules[m].attrs.cfg.iter().cloned();
+        let cfgs: Vec<String> = way.iter().cloned().chain(own).chain([none]).collect();
+        self.never(&cfgs)
     }
 
     /// The predicate that `m` lacks every one of its own that takes `name`, and whether a build has `m` and that: none if
@@ -792,66 +818,127 @@ impl<'c, 'a> Names<'c, 'a> {
     /// The items that other crates can name: `pub` ones in modules that they can name, and what those modules
     /// `pub use`.
     fn exports(&self) -> HashSet<Place> {
+        // What every build that has a module exported has, as far as the ways to it say: first without any, then with
+        // those that the first found, since a name that its module hides only where the module is exported can't be told
+        // before that is known.
+        let (_, first) = self.exports_with(None);
+        self.exports_with(Some(&first)).0
+    }
+
+    /// The items that other crates can name, and by module the `cfg`s that every build that has it exported has. With
+    /// `known` those of a first run, a name that a module has itself hides what the globs of the module give in a build
+    /// that it is exported in and lacks the name.
+    fn exports_with(&self, known: Option<&[Cfgs]>) -> (HashSet<Place>, Vec<Cfgs>) {
         enum Step<'n> {
-            /// Other crates can name the module.
-            Export(usize),
+            /// Other crates can name the module, in the builds that have these `cfg`s.
+            Export(usize, Cfgs),
             /// What is `pub` in the module is wanted: by other crates, or by a glob of a module that is wanted.
             Want(usize),
-            /// The module gives a name, `pub`.
-            Gives(usize, (&'n str, Space, Place)),
+            /// The module gives a name, `pub`, by a way with these `cfg`s, which is that of a glob of the module or is not.
+            Gives(usize, (&'n str, Space, Place), Cfgs, bool),
         }
         let modules = &self.krate.modules;
-        let hands_on =
-            |m: usize, (name, space, place): (&'a str, Space, Place)| !self.hides(m, name, space) && !self.contested(m, name, space, place);
+        // The `cfg`s of a name that the glob of `m` gives from `from`, unless the name is hidden or contested there.
+        let hand = |m: usize, from: usize, (name, space, place): (&'a str, Space, Place), cfgs: &Cfgs| -> Option<Cfgs> {
+            let through = self.globs[m].through.get(&from).into_iter().flatten();
+            let mut next: BTreeSet<String> = (**cfgs).clone();
+            next.extend(through.flat_map(|(_, cfg)| cfg.iter().filter(|c| *c != LOST).cloned()));
+            let way: Vec<String> = next.iter().cloned().collect();
+            (!self.hides(m, name, space, &way) && !self.contested(m, name, space, place)).then(|| Rc::new(next))
+        };
+        // Whether a name that came by a glob of `m` is hidden there, in every build that exports `m`.
+        let hidden_where_exported = |m: usize, (name, space, _): (&str, Space, Place), cfgs: &Cfgs, exported: &Cfgs| {
+            known.is_some() && {
+                let way: Vec<String> = cfgs.iter().chain(exported.iter()).cloned().collect();
+                self.hides(m, name, space, &way)
+            }
+        };
+        let none: Cfgs = Rc::default();
         let (mut exported, mut wanted) = (vec![false; modules.len()], vec![false; modules.len()]);
+        let mut exported_in = vec![none.clone(); modules.len()];
         // By module: the modules with a `pub` glob of it, and what it gives them.
-        let (mut globs_of, mut gives) = (vec![Vec::new(); modules.len()], vec![HashSet::new(); modules.len()]);
+        let mut globs_of = vec![Vec::new(); modules.len()];
+        let mut gives: Vec<HashMap<(&str, Space, Place), (Cfgs, bool)>> = vec![HashMap::new(); modules.len()];
         let mut out = HashSet::new();
-        let mut todo = if modules.is_empty() { Vec::new() } else { vec![Step::Export(0)] };
+        let mut todo = if modules.is_empty() { Vec::new() } else { vec![Step::Export(0, none.clone())] };
         while let Some(step) = todo.pop() {
             self.count();
             match step {
-                Step::Export(m) if !exported[m] => {
+                Step::Export(m, cfgs) if !exported[m] => {
                     exported[m] = true;
+                    exported_in[m] = cfgs;
                     todo.push(Step::Want(m));
-                    todo.extend(std::mem::take(&mut gives[m]).into_iter().map(|give| Step::Gives(m, give)));
+                    let (stored, _) = (std::mem::take(&mut gives[m]), ());
+                    todo.extend(stored.into_iter().map(|(give, (cfgs, glob))| Step::Gives(m, give, cfgs, glob)));
+                }
+                Step::Export(m, cfgs) => {
+                    // Another way to the module: what both have is what is known.
+                    let both: BTreeSet<String> = exported_in[m].intersection(&cfgs).cloned().collect();
+                    if both.len() < exported_in[m].len() {
+                        exported_in[m] = Rc::new(both);
+                    }
                 }
                 Step::Want(m) if !wanted[m] => {
                     wanted[m] = true;
                     for (&target, _) in self.globs[m].targets.iter().filter(|(_, vis)| **vis == Vis::Public) {
                         globs_of[target].push(m);
                         todo.push(Step::Want(target));
-                        let known = gives[target].iter().filter(|give| hands_on(m, **give));
-                        todo.extend(known.map(|give| Step::Gives(m, *give)));
+                        let known = gives[target]
+                            .iter()
+                            .filter_map(|(give, (cfgs, _))| Some(Step::Gives(m, *give, hand(m, target, *give, cfgs)?, true)));
+                        todo.extend(known.collect::<Vec<_>>());
                     }
                     // Last, so first: what is exported already isn't handed from module to module.
                     for (i, item) in modules[m].items.iter().enumerate() {
                         let Some((name, Vis::Public)) = named(item) else { continue };
+                        let here = |place: Place, extra: &[String]| -> Cfgs {
+                            let mut cfgs: BTreeSet<String> = cfg_of(&modules[place.0].items[place.1]).iter().cloned().collect();
+                            cfgs.extend(modules[place.0].attrs.cfg.iter().chain(&modules[m].attrs.cfg).chain(cfg_of(item)).cloned());
+                            cfgs.extend(extra.iter().filter(|c| *c != LOST).cloned());
+                            Rc::new(cfgs)
+                        };
                         if let Item::Use(u) = item {
                             let import = self.import(m, i, u);
                             for space in SPACES {
-                                let places = &import.found[space as usize].places;
-                                todo.extend(places.iter().map(|way| Step::Gives(m, (name, space, way.place))));
+                                for way in &import.found[space as usize].places {
+                                    let through: Vec<String> = way.through.iter().flat_map(|(_, cfg)| cfg.iter().cloned()).collect();
+                                    todo.push(Step::Gives(m, (name, space, way.place), here(way.place, &through), false));
+                                }
                             }
                         } else {
-                            todo.push(Step::Gives(m, (name, space_of(item), (m, i))));
+                            todo.push(Step::Gives(m, (name, space_of(item), (m, i)), here((m, i), &[]), false));
                         }
                     }
                 }
-                Step::Gives(m, give) if !out.contains(&give.2) => {
+                Step::Gives(m, give, cfgs, glob) => {
                     let place = give.2;
                     if exported[m] {
-                        out.insert(place);
-                        todo.extend(self.children(place).map(Step::Export));
-                    } else if gives[m].insert(give) {
-                        let globs = globs_of[m].iter().filter(|&&g| hands_on(g, give));
-                        todo.extend(globs.map(|&g| Step::Gives(g, give)));
+                        if !(glob && hidden_where_exported(m, give, &cfgs, &exported_in[m])) {
+                            out.insert(place);
+                            let ways = Rc::new(cfgs.iter().chain(exported_in[m].iter()).cloned().collect::<BTreeSet<_>>());
+                            todo.extend(self.children(place).map(|child| Step::Export(child, ways.clone())));
+                        }
+                        continue;
                     }
+                    // Known by another way: what both ways have is what is known, and it is handed on again when it is less.
+                    let (cfgs, glob) = match gives[m].get(&give) {
+                        None => (cfgs, glob),
+                        Some((old, was)) => {
+                            let both: BTreeSet<String> = old.intersection(&cfgs).cloned().collect();
+                            if both.len() == old.len() && (glob || !was) {
+                                continue;
+                            }
+                            (Rc::new(both), glob && *was)
+                        }
+                    };
+                    gives[m].insert(give, (cfgs.clone(), glob));
+                    let handed = globs_of[m].iter().filter_map(|&g| Some(Step::Gives(g, give, hand(g, m, give, &cfgs)?, true)));
+                    todo.extend(handed.collect::<Vec<_>>());
                 }
                 _ => {}
             }
         }
-        out
+        (out, exported_in)
     }
 }
 
@@ -1305,5 +1392,38 @@ mod tests {
         let (some, more) = ((500, work(&chain(500))), (1000, work(&chain(1000))));
         assert!(some.1 <= bound(6 * some.0) && more.1 <= bound(6 * more.0), "{some:?} then {more:?}");
         assert!(more.1 <= some.1 * 3, "{some:?} then {more:?}");
+    }
+
+    /// Clippy 0.1.100 and main report none of them (2026-12-20): the name that the module has itself is under the `cfg` that
+    /// the glob's item is under, so that no build that lacks the one has the other.
+    #[test]
+    fn a_name_under_the_cfg_of_the_item_it_hides_hides_it() {
+        let unix = "#[cfg(unix)]";
+        let feature = "#[cfg(feature = \"a\")]";
+        for on in [unix, feature, "#[cfg(not(feature = \"a\"))]", "#[cfg(target_os = \"macos\")]"] {
+            let own = if on.contains("macos") { unix } else { on };
+            let text = format!("{on} mod sys {{ pub unsafe fn f() {{}} }}\n{on} pub use sys::*;\n{own} pub fn f() {{}}\n");
+            assert_eq!(lines(&text), [0; 0], "{text}");
+        }
+        let hidden = [
+            format!("mod sys {{ {unix} pub unsafe fn f() {{}} }}\npub use sys::*;\n{unix} pub fn f() {{}}\n"),
+            format!(
+                "{unix} mod sys {{ pub struct S; impl S {{ pub unsafe fn m() {{}} }} }}\n{unix} pub use sys::*;\n{unix} pub struct S;\n"
+            ),
+            format!(
+                "{unix} mod sys {{ pub unsafe fn f() {{}} }}\n{unix} mod safe {{ pub fn f() {{}} }}\n{unix} pub use sys::*;\n{unix} pub use safe::f;\n"
+            ),
+            format!("pub mod p {{\n{unix} mod sys {{ pub unsafe fn f() {{}} }}\n{unix} pub use sys::*;\n{unix} pub fn f() {{}}\n}}\n"),
+            format!(
+                "{unix} mod sys {{ pub unsafe fn f() {{}} }}\nmod mid {{ {unix} pub use super::sys::*; }}\n{unix} pub use mid::*;\n{unix} pub fn f() {{}}\n"
+            ),
+        ];
+        for text in hidden {
+            assert_eq!(lines(&text), [0; 0], "{text}");
+        }
+        // A build that lacks the name and has the item is one where it is exported.
+        let sys = format!("{unix} mod sys {{\npub unsafe fn f() {{}}\n}}\n{unix} pub use sys::*;\n");
+        assert_eq!(lines(&format!("{sys}#[cfg(windows)] pub fn f() {{}}\n")), [2]);
+        assert_eq!(lines(&format!("mod sys {{\npub unsafe fn f() {{}}\n}}\npub use sys::*;\n{unix} pub fn f() {{}}\n")), [2]);
     }
 }
