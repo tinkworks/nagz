@@ -1,0 +1,63 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unneeded_wildcard_pattern)]
+
+struct T(u8, u8, u8, u8);
+
+struct F {
+    a: u8,
+    b: u8,
+    c: u8,
+}
+
+fn tuples(t: (u8, u8, u8, u8), s: T) {
+    let (a, .., _) = t; //~ clippy::unneeded_wildcard_pattern
+    let (a, _, ..) = t; //~ clippy::unneeded_wildcard_pattern
+    let (_, _, .., a) = t; //~ clippy::unneeded_wildcard_pattern
+    let (a, .., _, _) = t; //~ clippy::unneeded_wildcard_pattern
+    let (_, .., _) = t; //~ clippy::unneeded_wildcard_pattern
+    let (a, _, b, ..) = t;
+    let (_, a, ..) = t;
+    let (.., a, _) = t;
+    let (a, ..) = t;
+    let (a, _, _, _) = t;
+    if let T(a, .., _) = s {} //~ clippy::unneeded_wildcard_pattern
+    if let T(_, a, ..) = s {}
+    match Some(t) {
+        Some((
+            a,
+            _, //~ clippy::unneeded_wildcard_pattern
+            _,
+            ..,
+        )) => {}
+        _ => {}
+    }
+}
+
+fn fields(f: F) {
+    let F { a, b: _, .. } = f; //~ clippy::unneeded_wildcard_pattern
+    let F { a: _, b: _, .. } = f; //~ clippy::unneeded_wildcard_pattern
+    let F { a: _, b, .. } = f;
+    let F { a, b: _, c: _ } = f;
+    let F { a, .. } = f;
+}
+
+fn others(s: &[u8], F { a, b: _, .. }: F) { //~ clippy::unneeded_wildcard_pattern
+    if let [_, ..] = s {}
+    if let [a, .., _] = s {}
+    let c = |(a, _, ..): (u8, u8, u8)| a; //~ clippy::unneeded_wildcard_pattern
+    let (a, b): (u8, u8);
+    (a, _, ..) = (1, 2, 3);
+}
+
+#[allow(clippy::unneeded_wildcard_pattern)]
+fn allowed(t: (u8, u8, u8)) {
+    let (a, _, ..) = t;
+}
+
+fn in_macros(t: (u8, u8, u8)) {
+    assert!(matches!(t, (1, _, ..))); //~ clippy::unneeded_wildcard_pattern
+    let v = vec![match t {
+        (_, ..) => 1, //~ clippy::unneeded_wildcard_pattern
+    }];
+}

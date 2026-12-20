@@ -1,0 +1,57 @@
+// What rustc's lint against unsafe code reports besides blocks, functions, traits and impls.
+#![allow(dead_code, unused)]
+
+unsafe extern "C" { //~ unsafe_code
+    pub fn nagz_declared();
+    pub unsafe fn nagz_declared_unsafe();
+    pub safe fn nagz_declared_safe();
+}
+
+#[unsafe(no_mangle)] //~ unsafe_code
+pub extern "C" fn nagz_no_mangle() {}
+
+/// Documented.
+#[unsafe(export_name = "nagz_other_name")] //~ unsafe_code
+pub fn export_name() {}
+
+#[inline(never)]
+#[unsafe(link_section = "__TEXT,__nagz")] //~ unsafe_code
+pub fn link_section() {}
+
+#[unsafe(no_mangle)] //~ unsafe_code
+#[unsafe(link_section = "__DATA,__nagz")] //~ unsafe_code
+pub static NAGZ_STATIC: u8 = 0;
+
+pub struct S;
+
+impl S {
+    #[unsafe(no_mangle)] //~ unsafe_code
+    pub extern "C" fn nagz_method(&self) {}
+
+    unsafe fn implemented(&self) {} //~ unsafe_code
+}
+
+trait T {
+    unsafe fn declared(); //~ unsafe_code
+}
+
+core::arch::global_asm!(""); //~ unsafe_code
+
+mod by_name {
+    use std::arch::global_asm;
+    global_asm!(""); //~ unsafe_code
+}
+
+#[allow(unsafe_code)]
+mod allowed {
+    unsafe extern "C" {}
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn nagz_allowed() {}
+
+    core::arch::global_asm!("");
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nagz_allowed_itself() {}

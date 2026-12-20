@@ -1,0 +1,157 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::empty_line_after_outer_attr)]
+
+#[inline] //~ clippy::empty_line_after_outer_attr
+
+fn one_line() {}
+
+#[allow(dead_code)]
+#[inline] //~ clippy::empty_line_after_outer_attr
+
+
+pub fn two_lines() {}
+
+#[must_use = "a message \
+    on two lines"]
+
+struct Long; //~^^^ clippy::empty_line_after_outer_attr
+
+#[cfg_attr(not(doc), allow(dead_code))]
+
+fn after_a_cfg_attr() {}
+
+#[cfg(not(doc))] //~ clippy::empty_line_after_outer_attr
+
+fn after_a_cfg() {}
+
+#[inline] //~ clippy::empty_line_after_outer_attr
+
+#[cfg(not(doc))]
+fn before_a_cfg() {}
+
+#[inline] //~ clippy::empty_line_after_outer_attr
+
+#[must_use]
+#[cfg(not(doc))]
+fn away_from_a_cfg() -> u8 {
+    1
+}
+
+#[must_use] //~ clippy::empty_line_after_outer_attr
+
+/// A doc.
+fn before_a_doc() -> u8 {
+    1
+}
+
+#[inline] //~ clippy::empty_line_after_outer_attr
+
+#[must_use]
+
+fn two_gaps() -> u8 {
+    1
+}
+
+#[inline] //~ clippy::empty_line_after_outer_attr
+// A comment.
+
+fn after_a_comment() {}
+
+#[repr(u8)] //~ clippy::empty_line_after_outer_attr
+
+enum E {
+    #[allow(dead_code)]
+
+    A,
+}
+
+impl Long {
+    #[inline] //~ clippy::empty_line_after_outer_attr
+
+    fn method(&self) {
+        #[allow(dead_code)] //~ clippy::empty_line_after_outer_attr
+
+        const IN_A_FUNCTION: u8 = 1;
+
+        #[allow(unused)]
+
+        let a = 1;
+    }
+}
+
+trait T {
+    #[allow(dead_code)] //~ clippy::empty_line_after_outer_attr
+
+    fn method(&self);
+}
+
+#[rustfmt::skip] //~ clippy::empty_line_after_outer_attr
+
+mod a_module {
+    #![allow(dead_code)]
+
+    fn after_an_inner_attribute() {}
+}
+
+#[inline]
+fn no_empty_line() {}
+
+#[inline]
+// A comment.
+fn no_empty_line_but_a_comment() {}
+
+#[inline]
+
+#[expect(clippy::empty_line_after_outer_attr)]
+fn expected() {}
+
+/// A doc.
+
+#[inline]
+fn after_a_doc() {}
+
+// `derive` and `test` are macros, which are gone when clippy looks.
+#[derive(Clone)]
+
+struct Derived;
+
+#[must_use]
+
+#[derive(Clone)]
+struct BeforeADerive;
+
+#[derive(Clone)]
+#[must_use] //~ clippy::empty_line_after_outer_attr
+
+struct AfterADerive;
+
+#[test]
+
+fn test() {}
+
+#[unsafe(no_mangle)] //~ clippy::empty_line_after_outer_attr
+
+pub extern "C" fn unsafe_attribute() {}
+
+#[allow(unused_imports)] //~ clippy::empty_line_after_outer_attr
+
+use std::fmt;
+
+// A `cfg_attr` stays, and what it gives is after it.
+#[inline] //~ clippy::empty_line_after_outer_attr
+
+#[cfg_attr(not(docsrs), cold)]
+fn before_a_cfg_attr() {}
+
+#[cfg_attr(docsrs, doc(hidden))] //~ clippy::empty_line_after_outer_attr
+
+fn after_a_cfg_attr_that_is_off() {}
+
+#[cfg_attr(not(docsrs), doc(hidden))]
+
+fn after_a_cfg_attr_that_is_on() {}
+
+#[cfg_attr(not(docsrs), derive(Clone))] //~ clippy::empty_line_after_outer_attr
+
+struct AfterACfgAttrThatGivesADerive;

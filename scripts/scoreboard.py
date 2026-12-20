@@ -56,6 +56,9 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 TOOLCHAIN = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 # rustc lints beside clippy's that nagz ports.
 RUSTC_LINTS = {"unsafe_code"}
+# The fixtures whose module isn't `pub`: clippy doesn't look for `single_component_path_imports` in a `pub` one. A
+# `pub use` exports their items all the same, which `missing_safety_doc` needs.
+PRIVATE = {"single_component_path_imports", "violations"}
 
 
 def env():
@@ -245,7 +248,7 @@ def fixtures(args):
                 to = d / "src" / n / x.relative_to(loaded)
                 to.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(x, to.with_name(to.name.removesuffix(".txt") if to.name.endswith(".rs.txt") else to.name))
-        (d / "src/lib.rs").write_text("".join(f"pub mod {n};\n" for n in names))
+        (d / "src/lib.rs").write_text("".join(f"mod {n};\npub use {n}::*;\n" if n in PRIVATE else f"pub mod {n};\n" for n in names))
         levels = "".join(f'{l.split("::")[1]} = "warn"\n' for l in lints if l.startswith("clippy::"))
         rustc = "".join(f'{l} = "warn"\n' for l in lints if not l.startswith("clippy::"))
         (d / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.rust]\n{rustc}[workspace.lints.clippy]\n{levels}')

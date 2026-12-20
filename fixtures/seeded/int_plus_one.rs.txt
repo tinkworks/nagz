@@ -1,0 +1,43 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::int_plus_one)]
+
+fn comparisons(a: i32, b: i32) {
+    let c = a >= b + 1; //~ clippy::int_plus_one
+    let c = a >= 1 + b; //~ clippy::int_plus_one
+    let c = b + 1 <= a; //~ clippy::int_plus_one
+    let c = 1 + b <= a; //~ clippy::int_plus_one
+    let c = a - 1 >= b; //~ clippy::int_plus_one
+    let c = -1 + a >= b; //~ clippy::int_plus_one
+    let c = b <= a - 1; //~ clippy::int_plus_one
+    let c = b <= -1 + a; //~ clippy::int_plus_one
+    let c = a >= b + 1i32; //~ clippy::int_plus_one
+    let c = a >= b + 0x1; //~ clippy::int_plus_one
+    let c = a >= b * 2 + 1; //~ clippy::int_plus_one
+    if a > 1
+        && b + 1 <= a {} //~ clippy::int_plus_one
+}
+
+fn others(a: i32, b: i32, f: f32) {
+    let c = a > b + 1;
+    let c = a >= b - 1;
+    let c = a + 1 >= b;
+    let c = a <= b + 1;
+    let c = a >= b + 2;
+    let c = a >= (b + 1);
+    let c = a >= 1 - b;
+    let c = f >= f + 1.0;
+    let c = f >= f + 1f32;
+    let c = a == b + 1;
+}
+
+#[allow(clippy::int_plus_one)]
+fn allowed(a: i32, b: i32) -> bool {
+    a >= b + 1
+}
+
+fn in_macros(a: i32, b: i32) {
+    assert!(a >= b + 1); //~ clippy::int_plus_one
+    debug_assert!(a + 1 <= b, "{a}"); //~ clippy::int_plus_one
+    assert_eq!(a >= b + 1, true); //~ clippy::int_plus_one
+}

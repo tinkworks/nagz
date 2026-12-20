@@ -1,0 +1,79 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::possible_missing_comma)]
+
+const ARRAY: &[i32] = &[
+    -1, -2, -3 //~ clippy::possible_missing_comma
+    -4, -5, -6,
+];
+
+const TWO: &[i32] = &[
+    1 //~ clippy::possible_missing_comma
+    - 2,
+    3 //~ clippy::possible_missing_comma
+    - 4,
+];
+
+const ONE_LINE: &[i32] = &[-1 - 2, -3];
+const INDENTED: &[i32] = &[
+    -1
+        - 4,
+    -5,
+];
+const PLUS: &[i32] = &[
+    1
+    + 2,
+];
+const NO_UNARY: &[i32] = &[
+    6
+    / 2,
+];
+
+fn others(a: &i32, b: bool, f: fn(i32) -> i32) {
+    let c = [
+        3 //~ clippy::possible_missing_comma
+        *a,
+    ];
+    let c = [
+        b //~ clippy::possible_missing_comma
+        && b,
+    ];
+    let c = [
+        b
+        & b,
+    ];
+    let c = [f(1
+        - 2)];
+    let c = (
+        1
+        - 2,
+        3,
+    );
+    let c = [
+        1
+        - 2; 2
+    ];
+}
+
+#[allow(clippy::possible_missing_comma)]
+const ALLOWED: &[i32] = &[
+    1
+    - 2,
+];
+
+fn in_macros() {
+    let v = vec![
+        1 //~ clippy::possible_missing_comma
+        - 2,
+        3,
+    ];
+    assert_eq!(1, [
+        1 //~ clippy::possible_missing_comma
+        - 2, 3,
+    ][0]);
+    assert_eq!(
+        1
+        - 2,
+        3,
+    );
+}

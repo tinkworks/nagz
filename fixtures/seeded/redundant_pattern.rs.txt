@@ -1,0 +1,39 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::redundant_pattern)]
+
+fn bindings(v: Option<u8>, parameter @ _: u8) { //~ clippy::redundant_pattern
+    let a @ _ = v; //~ clippy::redundant_pattern
+    match v {
+        Some(ref b @ _) => {} //~ clippy::redundant_pattern
+        None => {}
+    }
+    match v {
+        Some(
+            mut r#type @ _, //~ clippy::redundant_pattern
+        ) => {}
+        None => {}
+    }
+    let c = |d @ _: u8| d; //~ clippy::redundant_pattern
+}
+
+fn needed(v: Option<u8>, s: &[u8]) {
+    let a = v;
+    let _ = v;
+    match v {
+        b @ Some(_) => {}
+        None => {}
+    }
+    if let [first, rest @ ..] = s {}
+    let c @ (_) = v;
+    let d @ (_ | _) = v;
+}
+
+#[allow(clippy::redundant_pattern)]
+fn allowed(v: u8) {
+    let a @ _ = v;
+}
+
+fn in_macros(v: Option<u8>) {
+    assert!(matches!(v, Some(b @ _) if b > 1)); //~ clippy::redundant_pattern
+}
