@@ -181,7 +181,8 @@ pub struct Zalsa {
 static DATABASES: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
 fn databases() -> std::sync::MutexGuard<'static, usize> {
-    // Nothing panics while holding it but an overflow, which can't happen: the count is never out of step.
+    // A panic in `with_only_database`'s `f` poisons it but leaves the count right (`f` doesn't change it), so a poisoned
+    // lock is taken anyway.
     DATABASES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

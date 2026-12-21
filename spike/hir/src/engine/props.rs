@@ -612,6 +612,58 @@ fn a_prune_waits_until_the_engine_is_the_only_database() {
     });
 }
 
+/// A thread that solved outside any query and outlives a prune drops its solver cache, unread, when it solves again: a
+/// solver call outside a query is the execution `(0, 0)` and a prune starts no revision, so only the collection's number
+/// tells that cache from a new one, and it may hold types the prune freed. Without a prune between, it keeps its cache.
+#[test]
+fn a_thread_that_outlives_a_prune_drops_its_solver_cache_unread() {
+    alone(|| {
+        let text = "struct S;\nfn a() -> Option<S> { None }\nfn b() -> u8 { 1 }\n";
+        let mut engine = load(&[("/main.rs", "crate:main", text)], 1);
+        engine.prune_over(Some(0));
+        engine.check();
+        let functions: Vec<hir_def::FunctionId> = engine
+            .crates()
+            .into_iter()
+            .flat_map(|krate| crate_bodies(&engine.db, krate))
+            .filter_map(|def| match def {
+                &DefWithBodyId::FunctionId(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        let (to_solver, handles) = std::sync::mpsc::channel::<RootDatabase>();
+        let (to_test, answers) = std::sync::mpsc::channel::<(Vec<bool>, u64)>();
+        // Lives across the prune, as a thread a caller keeps would. It drops each handle before it answers, so that the
+        // prune, which waits for every other handle, can run.
+        let solver = std::thread::Builder::new().stack_size(super::STACK).spawn(move || {
+            for db in handles {
+                // `Type::is_copy` solves outside any query.
+                let copy = |&f: &hir_def::FunctionId| ra_ap_hir::Function::from(f).ret_type(&db).is_copy(&db);
+                let copy = hir_ty::attach_db(&db, || functions.iter().map(copy).collect());
+                drop(db);
+                to_test.send((copy, hir_ty::next_solver::stale_solver_caches_dropped())).expect("the test waits");
+            }
+        });
+        let solver = solver.expect("a thread");
+        let solve = |engine: &Loaded| {
+            to_solver.send(engine.db.clone()).expect("the solver waits");
+            answers.recv().expect("an answer")
+        };
+        let (first, dropped) = solve(&engine);
+        assert_eq!((first.clone(), dropped), (vec![false, true], 0));
+        // No change: the same revision. The solver's handle is gone, so this is the process's one database and it prunes.
+        engine.check();
+        assert_eq!((engine.pruned(), engine.skipped()), (1, 0));
+        let (again, after_prune) = solve(&engine);
+        assert_eq!(again, first);
+        assert!(after_prune > 0, "the cache made before the prune was picked again");
+        let (_, no_prune) = solve(&engine);
+        assert_eq!(no_prune, after_prune, "a cache made after the prune is kept");
+        drop(to_solver);
+        solver.join().expect("the solver thread");
+    });
+}
+
 /// Edits by hand, there and back. Every one must give what a new engine gives.
 #[test]
 fn each_edit_gives_what_a_new_database_gives() {

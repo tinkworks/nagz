@@ -19,9 +19,9 @@ that `cargo build` and `cargo install --git` work without a script first.
 **The one `unsafe` call that is ours** (the owner's decision of 2026-12-20, tinkworks/nagz#19): `next_solver::collect_garbage(&mut db)`
 in `ra_ap_hir_ty`, which frees the interned types, constants and generic arguments that only a collection frees, so that a
 process that makes edits that differ in their types levels off. It calls rust-analyzer's own `unsafe fn collect_ty_garbage`,
-whose precondition is that no type value that isn't recorded yet is alive: "no other database", and `&mut` on this one. The
-collection frees every interned value that nothing holds a strong reference to, and a running query's types are such values.
-The wrapper makes the precondition hold by construction:
+whose precondition its doc gives as "no other database", and `&mut` on this one. The collection frees every interned value
+that nothing holds a strong reference to, so what it needs is that no such value (a borrowed `Ty<'db>` and the like) is
+alive outside a memo, on any thread. The wrapper makes that hold by construction:
 
 - No other database: salsa's patch counts the databases of the process (each `Zalsa`, which all handles on a database share,
   from before it is made until it is dropped) under one lock, and `salsa::with_only_database` runs the collection only at a
@@ -30,9 +30,11 @@ The wrapper makes the precondition hold by construction:
 - No query on this database: it first takes salsa's `&mut` access (`trigger_lru_eviction`), which waits until every other
   handle is dropped, and holds `&mut db` until the collection ends, so no handle is made meanwhile; a query on this thread would
   hold `&db`.
-- No type outside a memo: this thread's solver cache is cleared; another thread's holds only caches of executions that have
-  ended, which are never read again. The caller must not carry a type of the database across the call; nagz's `Engine` holds
-  none (its threads are scoped to each check).
+- No type outside a memo: a type of the database borrows it, so the caller can't carry one across `&mut db`. This thread's
+  solver cache is cleared. Another thread's may outlive the call, and a solver call outside any query is the same execution,
+  `(0, 0)`, at the same revision before and after it, so the patch numbers the collections: each cache keeps the number it
+  was made under, the number changes before anything is freed, and a cache of an older number is dropped unread before
+  any cache is picked.
 
 nagz's own code keeps `#![deny(unsafe_code)]`; the SAFETY comment at the call says the same.
 

@@ -82,7 +82,7 @@ dependencies. `patches/salsa-0.28.7.patch` gives each execution a number, `patch
 cache by it. The rule: an answer in a solver cache is used only by the execution of the query that made it, and what that
 execution read is what salsa recorded for it. A query it calls has an empty cache of its own, and the caller's waits
 beneath it, so another execution, an earlier one of the same query included, never reads an answer it didn't make; the
-cache of an execution that ended, of an older revision or of another database is dropped.
+cache of an execution that ended, of an older revision, of another database or made before a prune is dropped.
 `patched/` holds both crates as `scripts/patched_crates.sh` makes them (the published `.crate` files, their SHA-256 checked,
 with the patches applied) and is committed, with `patched/README.md` saying what it is and that nobody edits it by hand.
 `scripts/patched_crates.sh --check` makes them again somewhere else and fails on any difference; CI's `policy` job runs
@@ -153,7 +153,8 @@ query holds is such a value. So the patched salsa counts the process's databases
 dropped) and a prune collects only at a count of one, holding the count's lock, so that no database is made meanwhile;
 otherwise it does nothing, and the engine counts it as skipped and tries again before the next check. A prune takes salsa's
 `&mut` access first, which waits for every other handle on the database and evicts what the LRU drops, then clears this
-thread's solver cache and collects. The caller holds no type across it: the engine's own memos hold none. The CLI holds one
+thread's solver cache, numbers the collection (a solver cache of another thread made before it is dropped unread: a
+solver call outside any query is the same execution at the same revision before a prune and after) and collects. The caller holds no type across it: the engine's own memos hold none. The CLI holds one
 database, so it never skips (`tests/cli.rs` checks); a test process holds many.
 
 Live MB at the n-th random edit, release build, 4 cores, 2026-12-20, `cargo build --release`, then the command in each row:
