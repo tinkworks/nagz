@@ -719,6 +719,16 @@ impl Tree {
 
     /// The tags of the lines around `line` (1-based) of `file`: that line, and none past the end.
     pub(crate) fn tags_at(&self, file: &str, line: u32) -> Vec<&'static str> {
+        // The one place that the crate's root has for a lint that is given outside its files (see `place` in vs_clippy.rs):
+        // it may be any root's first line.
+        if file == "(the crate's root)" {
+            let firsts = self
+                .files
+                .iter()
+                .filter(|(path, _)| std::path::Path::new(path).extension().is_some_and(|e| e == "rs"))
+                .filter_map(|(_, lines)| lines.first());
+            return firsts.flat_map(|l| l.tags.clone()).collect();
+        }
         let at = usize::try_from(line).unwrap_or(0).wrapping_sub(1);
         self.files.get(file).and_then(|lines| lines.get(at)).map_or_else(Vec::new, |l| l.tags.clone())
     }
@@ -760,6 +770,9 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     }
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
+    }
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+        tags.push("cfg-attr-test");
     }
     if narrow(builds, attrs) == (false, false) {
         tags.push("cfg-off");
@@ -893,7 +906,13 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
         if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
             t.push("cfg-attr-test-raises");
         }
-        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises"] {
+        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+            t.push("cfg-attr-test");
+        }
+        if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
+            t.push("mod-attr-and-inner");
+        }
+        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test"] {
             if tags.contains(&inherited) && !t.contains(&inherited) {
                 t.push(inherited);
             }
@@ -973,21 +992,18 @@ impl Package {
         // What the files of a target other than the library's can be told apart by.
         let own: &[ManifestLint] = if self.inherit { workspace } else { &self.lints };
         let tie = same_priority(own);
-        let in_member = !at.is_empty();
-        let allows_in_tests =
-            self.clippy_toml.iter().any(|o| matches!(o, ClippyOption::AllowUnwrapInTests | ClippyOption::AllowDbgInTests));
         let leak: &[&'static str] = if self.lib.inner.is_empty() { &["target:other"] } else { &["target:other", "lib-root-attrs"] };
         let mut root = |path: String, dir: String, r: &Root, main: bool, tags: &[&'static str], builds: (bool, bool)| {
             let mut tags = tags.to_vec();
             tags.extend(&tie);
-            if in_member && allows_in_tests && builds == (false, true) {
-                tags.push("member-tests-dir");
-            }
             if r.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
                 tags.push("cfg-attr-other");
             }
             if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
                 tags.push("cfg-attr-test-raises");
+            }
+            if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+                tags.push("cfg-attr-test");
             }
             attr_lines(tree, &path, &r.inner, true, &tags);
             tree.files.entry(path.clone()).or_default();

@@ -48,19 +48,14 @@ pub(crate) fn version(text: &str) -> Option<Version> {
 }
 
 impl Flow {
-    /// The options of a `clippy.toml`.
-    pub(crate) fn apply_clippy_toml(&mut self, doc: &Table) -> Result<(), String> {
-        if let Some(value) = doc.get("excessive-nesting-threshold") {
-            let count = value.as_integer().and_then(|i| u64::try_from(i).ok());
-            self.nesting_threshold = count.ok_or("clippy.toml: excessive-nesting-threshold is not a count")?;
-        }
-        if let Some(value) = doc.get("lint-commented-code") {
-            self.commented_code = value.as_bool().ok_or("clippy.toml: lint-commented-code is not true or false")?;
-        }
+    /// The options of a `clippy.toml` that [`crate::manifest::clippy_toml`] took: it refuses a value of the wrong type.
+    pub(crate) fn take_clippy_toml(&mut self, doc: &Table) {
+        let count = doc.get("excessive-nesting-threshold").and_then(Value::as_integer);
+        self.nesting_threshold = count.and_then(|n| u64::try_from(n).ok()).unwrap_or(self.nesting_threshold);
+        self.commented_code = doc.get("lint-commented-code").and_then(Value::as_bool).unwrap_or(self.commented_code);
         if let Some(v) = doc.get("msrv").and_then(Value::as_str).and_then(version) {
             self.msrv = Some(v);
         }
-        Ok(())
     }
 
     /// What a package's `Cargo.toml` says: `edition` and `rust-version`, each of which may be the workspace's. Without

@@ -1,0 +1,165 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::partialeq_ne_impl)]
+
+use std::cmp::PartialEq as Equal;
+
+pub struct A;
+pub struct B;
+pub struct C;
+pub struct D;
+pub struct E;
+pub struct F;
+pub struct G;
+
+impl PartialEq for A {
+    fn eq(&self, other: &A) -> bool {
+        true
+    }
+
+    fn ne(&self, other: &A) -> bool { //~ clippy::partialeq_ne_impl
+        false
+    }
+}
+
+impl std::cmp::PartialEq for B {
+    fn eq(&self, other: &B) -> bool {
+        true
+    }
+
+    #[inline]
+    fn ne(&self, other: &B) -> bool { //~ clippy::partialeq_ne_impl
+        false
+    }
+}
+
+impl core::cmp::PartialEq<A> for B {
+    fn eq(&self, other: &A) -> bool {
+        true
+    }
+
+    #[must_use]
+    fn ne(&self, other: &A) -> bool { //~ clippy::partialeq_ne_impl
+        false
+    }
+}
+
+impl Equal for C {
+    fn eq(&self, other: &C) -> bool {
+        true
+    }
+
+    fn ne(&self, other: &C) -> bool { //~ clippy::partialeq_ne_impl
+        false
+    }
+}
+
+mod inner {
+    use super::D;
+
+    impl ::std::cmp::PartialEq for D {
+        fn eq(&self, other: &D) -> bool {
+            true
+        }
+
+        fn ne(&self, other: &D) -> bool { //~ clippy::partialeq_ne_impl
+            false
+        }
+    }
+}
+
+pub fn in_a_function() {
+    struct Local;
+
+    impl PartialEq for Local {
+        fn eq(&self, other: &Local) -> bool {
+            true
+        }
+
+        fn ne(&self, other: &Local) -> bool { //~ clippy::partialeq_ne_impl
+            false
+        }
+    }
+}
+
+impl PartialEq for E {
+    fn eq(&self, other: &E) -> bool {
+        true
+    }
+}
+
+#[derive(PartialEq)]
+pub struct Derived;
+
+#[automatically_derived]
+impl PartialEq for F {
+    fn eq(&self, other: &F) -> bool {
+        true
+    }
+
+    fn ne(&self, other: &F) -> bool {
+        false
+    }
+}
+
+pub trait Other {
+    fn ne(&self, other: &Self) -> bool;
+}
+
+impl Other for G {
+    fn ne(&self, other: &G) -> bool {
+        false
+    }
+}
+
+impl G {
+    pub fn ne(&self, other: &G) -> bool {
+        false
+    }
+}
+
+impl PartialOrd for G {
+    fn partial_cmp(&self, other: &G) -> Option<std::cmp::Ordering> {
+        None
+    }
+}
+
+impl PartialEq for G {
+    fn eq(&self, other: &G) -> bool {
+        true
+    }
+
+    #[allow(clippy::partialeq_ne_impl)]
+    fn ne(&self, other: &G) -> bool {
+        false
+    }
+}
+
+mod shadowed {
+    pub trait PartialEq {
+        fn ne(&self, other: &Self) -> bool;
+    }
+
+    pub struct H;
+
+    impl PartialEq for H {
+        fn ne(&self, other: &H) -> bool {
+            false
+        }
+    }
+}
+
+#[allow(clippy::partialeq_ne_impl)]
+mod allowed {
+    pub struct I;
+
+    impl PartialEq for I {
+        fn eq(&self, other: &I) -> bool {
+            true
+        }
+
+        fn ne(&self, other: &I) -> bool {
+            false
+        }
+    }
+}

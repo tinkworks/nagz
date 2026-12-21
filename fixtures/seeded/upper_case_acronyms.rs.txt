@@ -1,0 +1,105 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::upper_case_acronyms)]
+
+struct HTTP; //~ clippy::upper_case_acronyms
+struct Http;
+struct HttpRequest;
+struct HTTPRequest;
+struct RequestID;
+struct ID;
+struct IO;
+struct UTF8;
+struct ABC; //~ clippy::upper_case_acronyms
+struct Abc(u8);
+struct A_B;
+struct r#KEY; //~ clippy::upper_case_acronyms
+struct SSL { field: u8 } //~ clippy::upper_case_acronyms
+struct Generic<T>(T);
+struct XML<T>(T); //~ clippy::upper_case_acronyms
+
+enum HTML { //~ clippy::upper_case_acronyms
+    A,
+}
+
+enum Format {
+    JSON, //~ clippy::upper_case_acronyms
+    XML, //~ clippy::upper_case_acronyms
+    Toml,
+    YAMLFile,
+    Id,
+    ID,
+    OK,
+    Ok,
+    _ABC,
+    ABC2,
+}
+
+trait API { //~ clippy::upper_case_acronyms
+    fn call(&self);
+}
+
+trait Client {
+    type URL;
+    const MAX: u8;
+}
+
+type URLS = String; //~ clippy::upper_case_acronyms
+type Url = String;
+type RESULT<T> = Result<T, ()>; //~ clippy::upper_case_acronyms
+
+union UNION {
+    a: u8,
+}
+
+const URL_CONST: u8 = 0;
+static GLOBAL: u8 = 0;
+fn urlfn() {}
+
+pub struct PUB;
+pub(crate) struct CRATE; //~ clippy::upper_case_acronyms
+
+pub enum PubEnum {
+    JSON,
+}
+
+pub trait PUBTRAIT {}
+pub type PUBALIAS = u8;
+
+mod private {
+    pub struct HIDDEN; //~ clippy::upper_case_acronyms
+    pub struct SHOWN;
+    pub enum HIDDENENUM {
+        VARIANT,
+    }
+}
+
+pub use private::SHOWN;
+pub use private::HIDDENENUM as Shown;
+
+pub fn in_a_function() {
+    struct LOCAL; //~ clippy::upper_case_acronyms
+    pub struct PUBLOCAL; //~ clippy::upper_case_acronyms
+    enum LOCALENUM { //~ clippy::upper_case_acronyms
+        INNER, //~ clippy::upper_case_acronyms
+    }
+}
+
+#[allow(clippy::upper_case_acronyms)]
+struct ALLOWED;
+
+enum AllowedVariant {
+    #[allow(clippy::upper_case_acronyms)]
+    VAR,
+    OTHER, //~ clippy::upper_case_acronyms
+}
+
+#[derive(Debug)]
+struct DERIVED; //~ clippy::upper_case_acronyms
+
+pub mod public {
+    pub struct INSIDE;
+    struct PRIVATE; //~ clippy::upper_case_acronyms
+    pub(super) struct SUPER; //~ clippy::upper_case_acronyms
+    pub(self) struct IN;
+}

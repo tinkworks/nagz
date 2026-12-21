@@ -1,0 +1,123 @@
+//! What the workspace of `props.rs` needs of core.
+//!
+//! Available flags:
+//!     all:
+
+// region:all
+#![feature(no_core, lang_items)]
+pub mod marker {
+    #[lang = "sized"]
+    pub trait Sized {}
+    #[lang = "copy"]
+    pub trait Copy: Clone {}
+    #[lang = "clone"]
+    pub trait Clone: Sized {
+        #[must_use]
+        fn clone(&self) -> Self;
+    }
+    pub unsafe auto trait Send {}
+    #[lang = "phantom_data"]
+    pub struct PhantomData<T: ?Sized>;
+    impl Copy for u8 {}
+    impl Clone for u8 {
+        fn clone(&self) -> u8 {
+            loop {}
+        }
+    }
+}
+pub mod option {
+    #[lang = "Option"]
+    pub enum Option<T> {
+        #[lang = "None"]
+        None,
+        #[lang = "Some"]
+        Some(T),
+    }
+    impl<T> Option<T> {
+        pub const fn unwrap(self) -> T {
+            loop {}
+        }
+    }
+}
+pub mod result {
+    #[must_use]
+    pub enum Result<T, E> {
+        #[lang = "Ok"]
+        Ok(T),
+        #[lang = "Err"]
+        Err(E),
+    }
+    impl<T, E> Result<T, E> {
+        pub fn unwrap(self) -> T {
+            loop {}
+        }
+        pub fn unwrap_err(self) -> E {
+            loop {}
+        }
+        #[must_use]
+        pub fn ok(self) -> crate::option::Option<T> {
+            loop {}
+        }
+    }
+}
+pub mod iter {
+    pub trait Iterator {
+        type Item;
+        #[lang = "next"]
+        fn next(&mut self) -> crate::option::Option<Self::Item>;
+    }
+}
+pub mod future {
+    #[lang = "future_trait"]
+    #[must_use]
+    pub trait Future {
+        #[lang = "future_output"]
+        type Output;
+    }
+}
+mod macros {
+    #[rustc_builtin_macro]
+    #[macro_export]
+    macro_rules! include {
+        ($file:expr $(,)?) => {{}};
+    }
+    #[rustc_builtin_macro]
+    #[macro_export]
+    macro_rules! include_str {
+        ($file:expr $(,)?) => {{}};
+    }
+    #[rustc_builtin_macro]
+    #[macro_export]
+    macro_rules! concat {}
+    #[rustc_builtin_macro]
+    #[macro_export]
+    macro_rules! stringify {}
+}
+pub mod prelude {
+    pub mod v1 {
+        pub use crate::{
+            concat, include, include_str,
+            iter::Iterator,
+            marker::{Clone, Copy, Send, Sized},
+            option::Option::{self, None, Some},
+            result::Result::{self, Err, Ok},
+            stringify,
+        };
+    }
+    pub mod rust_2015 {
+        pub use super::v1::*;
+    }
+    pub mod rust_2018 {
+        pub use super::v1::*;
+    }
+    pub mod rust_2021 {
+        pub use super::v1::*;
+    }
+    pub mod rust_2024 {
+        pub use super::v1::*;
+    }
+}
+#[prelude_import]
+#[allow(unused)]
+use prelude::v1::*;
+// endregion:all

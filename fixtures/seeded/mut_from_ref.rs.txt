@@ -1,0 +1,154 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, invalid_reference_casting, unsafe_code, clippy::all)]
+#![warn(clippy::mut_from_ref)]
+
+use std::cell::Cell;
+
+pub struct S(u8);
+
+pub struct Holder<'a>(&'a u8);
+
+pub fn immutable(x: &u8) -> &mut u8 { //~ clippy::mut_from_ref
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+pub unsafe fn unsafe_function(x: &u8) -> &mut u8 { //~ clippy::mut_from_ref
+    &mut *(x as *const u8 as *mut u8)
+}
+
+pub fn named<'a>(x: &'a u8, y: &u8) -> &'a mut u8 { //~ clippy::mut_from_ref
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+pub fn explicit_anonymous(x: &'_ u8) -> &'_ mut u8 { //~ clippy::mut_from_ref
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+pub fn one_of_two(x: &u8, y: u8) -> &mut u8 { //~ clippy::mut_from_ref
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+pub fn wrapped(x: &u8) -> Option<&mut u8> { //~ clippy::mut_from_ref
+    unsafe { Some(&mut *(x as *const u8 as *mut u8)) }
+}
+
+pub fn pair(x: &u8) -> (&mut u8, &mut u8) { //~ clippy::mut_from_ref
+    unsafe { (&mut *(x as *const u8 as *mut u8), &mut *(x as *const u8 as *mut u8)) }
+}
+
+pub fn in_a_closure(x: &u8) -> &mut u8 { //~ clippy::mut_from_ref
+    let f = || unsafe { &mut *(x as *const u8 as *mut u8) };
+    f()
+}
+
+pub fn in_a_block(x: &u8) -> &mut u8 { //~ clippy::mut_from_ref
+    let y = {
+        unsafe { &mut *(x as *const u8 as *mut u8) }
+    };
+    y
+}
+
+pub fn a_cell(x: &Cell<u8>) -> &mut u8 { //~ clippy::mut_from_ref
+    unsafe { &mut *x.as_ptr() }
+}
+
+impl S {
+    pub fn method(&self) -> &mut u8 { //~ clippy::mut_from_ref
+        unsafe { &mut *(&self.0 as *const u8 as *mut u8) }
+    }
+
+    pub fn with_arg(&self, x: &mut u8) -> &mut u8 { //~ clippy::mut_from_ref
+        unsafe { &mut *(&self.0 as *const u8 as *mut u8) }
+    }
+
+    pub fn explicit_self(self: &Self) -> &mut u8 { //~ clippy::mut_from_ref
+        unsafe { &mut *(&self.0 as *const u8 as *mut u8) }
+    }
+
+    pub fn by_mutable_self(&mut self, x: &u8) -> &mut u8 {
+        unsafe { &mut *(&self.0 as *const u8 as *mut u8) }
+    }
+
+    pub fn named_self<'a>(&'a self, x: &u8) -> &'a mut u8 { //~ clippy::mut_from_ref
+        unsafe { &mut *(&self.0 as *const u8 as *mut u8) }
+    }
+
+    pub fn other_than_self(&self, x: &u8) -> &mut u8 { //~ clippy::mut_from_ref
+        unsafe { &mut *(x as *const u8 as *mut u8) }
+    }
+}
+
+pub trait T {
+    fn required(&self) -> &mut u8; //~ clippy::mut_from_ref
+    fn required_arg(x: &u8) -> &mut u8; //~ clippy::mut_from_ref
+    fn provided(&self) -> &mut u8 { //~ clippy::mut_from_ref
+        unsafe { &mut *std::ptr::dangling_mut() }
+    }
+    fn provided_safe(&self) -> &mut u8 {
+        panic!()
+    }
+}
+
+impl T for S {
+    fn required(&self) -> &mut u8 {
+        unsafe { &mut *(&self.0 as *const u8 as *mut u8) }
+    }
+
+    fn required_arg(x: &u8) -> &mut u8 {
+        unsafe { &mut *(x as *const u8 as *mut u8) }
+    }
+}
+
+pub fn safe_body(x: &u8) -> &mut u8 {
+    panic!()
+}
+
+pub fn mutable(x: &mut u8) -> &mut u8 {
+    unsafe { &mut *(x as *mut u8) }
+}
+
+pub fn both<'a>(x: &'a u8, y: &'a mut u8) -> &'a mut u8 {
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+pub fn generic_lifetime<'a>(x: &'a u8, h: Holder<'a>) -> &'a mut u8 {
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+pub fn static_result(x: &u8) -> &'static mut u8 {
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+pub fn no_input() -> &'static mut u8 {
+    unsafe { &mut *std::ptr::dangling_mut() }
+}
+
+pub fn immutable_result(x: &u8) -> &u8 {
+    unsafe { &*(x as *const u8) }
+}
+
+pub fn a_function_pointer(f: fn(&u8) -> &mut u8, y: &u8) -> &mut u8 { //~ clippy::mut_from_ref
+    unsafe { &mut *std::ptr::dangling_mut() }
+}
+
+pub fn a_nested_function(x: &u8) -> &mut u8 {
+    fn inner() {
+        unsafe {}
+    }
+    panic!()
+}
+
+pub async fn asynchronous(x: &u8) -> &mut u8 {
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+#[allow(clippy::mut_from_ref)]
+pub fn allowed(x: &u8) -> &mut u8 {
+    unsafe { &mut *(x as *const u8 as *mut u8) }
+}
+
+pub fn nested() {
+    fn inner(x: &u8) -> &mut u8 { //~ clippy::mut_from_ref
+        unsafe { &mut *(x as *const u8 as *mut u8) }
+    }
+}

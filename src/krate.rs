@@ -3,8 +3,7 @@
 //!
 //! [`crate::modtree`] keeps what a file inherits, once per file; here a file is a module each time one loads it.
 
-use crate::files::Files;
-use crate::modtree::normalize;
+use crate::files::{Files, normalize};
 use crate::outline::{At, Attrs, Item, Mod, Outline};
 use crate::targets::Builds;
 use std::collections::{BTreeSet, HashMap};
@@ -46,12 +45,15 @@ pub(crate) struct Crate<'a> {
     pub(crate) loads: Vec<Load>,
     /// Files it loads that weren't in the outlines: it is whole when there are none.
     pub(crate) missing: BTreeSet<PathBuf>,
-    /// Files it loads that are in more files than a walk follows: it lacks them.
+    /// Files it loads that are in more files than a walk follows, which it lacks, and files whose modules are in more
+    /// modules, which it lacks.
     pub(crate) cut: BTreeSet<PathBuf>,
     /// Edition 2015, where the path of a `use` starts at the root.
     pub(crate) edition_2015: bool,
     /// Those of its target.
     pub(crate) builds: Builds,
+    /// A program, which starts at the `main` of its root.
+    pub(crate) entry: bool,
 }
 
 /// Where a module's `mod x;`s are looked for: `dir`, or `dir/<stem>` without a `#[path]`.
@@ -70,6 +72,9 @@ impl Dir {
 /// How many files a file may be in, as in [`crate::modtree`].
 const DEEPEST: usize = 64;
 
+/// How many modules and blocks a module may be in, over all the files around it: the walk recurses for each.
+const DEEPEST_MODULE: usize = 128;
+
 impl<'a> Crate<'a> {
     /// The crate of `root`, whose modules inherit `above`, from the outlines of its files.
     pub(crate) fn walk(root: &'a Path, above: &Attrs, outlines: &'a HashMap<PathBuf, Outline>, files: &dyn Files) -> Crate<'a> {
@@ -79,7 +84,7 @@ impl<'a> Crate<'a> {
             return out;
         };
         let dir = Dir { dir: root.parent().unwrap_or(Path::new("")).to_path_buf(), stem: None };
-        let mut walk = Walk { outlines, files, out, active: vec![root] };
+        let mut walk = Walk { outlines, files, out, active: vec![root], around: 0 };
         walk.module(Place { file: root, name: "", parent: None, block: false }, &outline.items, above.then(&outline.attrs), &dir);
         walk.out
     }
@@ -121,6 +126,8 @@ struct Walk<'a, 'f> {
     out: Crate<'a>,
     /// The files being loaded: rustc refuses one that loads itself.
     active: Vec<&'a Path>,
+    /// How many modules and blocks the one being walked is in.
+    around: usize,
 }
 
 impl<'a> Walk<'a, '_> {
@@ -128,6 +135,13 @@ impl<'a> Walk<'a, '_> {
         let Place { file, name, parent, block } = place;
         let me = self.out.modules.len();
         self.out.modules.push(Module { file, name, items, attrs: attrs.clone(), parent, end: 0, block, children: HashMap::new() });
+        let deeper = items.iter().any(|item| matches!(item, Item::Block { .. } | Item::Mod(_)));
+        if deeper && self.around >= DEEPEST_MODULE {
+            self.out.cut.insert(file.to_path_buf());
+            self.out.modules[me].end = self.out.modules.len();
+            return me;
+        }
+        self.around += 1;
         for (i, item) in items.iter().enumerate() {
             match item {
                 Item::Block { attrs: own, items } => {
@@ -140,6 +154,7 @@ impl<'a> Walk<'a, '_> {
                 _ => {}
             }
         }
+        self.around -= 1;
         self.out.modules[me].end = self.out.modules.len();
         me
     }
@@ -156,7 +171,7 @@ impl<'a> Walk<'a, '_> {
             attrs.cfg.extend(when.cloned());
             if let Some(items) = &m.items {
                 let dir = match path {
-                    Some(path) => Dir { dir: normalize(&dir.dir.join(path)), stem: None },
+                    Some(path) => Dir { dir: normalize(&dir.dir.join(path), self.files), stem: None },
                     None => Dir { dir: dir.children().join(&m.name), stem: None },
                 };
                 children.push(self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, items, attrs, &dir));
@@ -175,12 +190,13 @@ impl<'a> Walk<'a, '_> {
     fn find(&self, name: &str, path: Option<&String>, dir: &Dir) -> Option<(PathBuf, Dir)> {
         let beside = |file: &Path, stem: Option<String>| Dir { dir: file.parent().unwrap_or(Path::new("")).to_path_buf(), stem };
         if let Some(path) = path {
-            let file = normalize(&dir.dir.join(path));
+            let file = normalize(&dir.dir.join(path), self.files);
             let inside = beside(&file, None);
             return self.files.has(&file).then_some((file, inside));
         }
         let base = dir.children();
-        let (flat, nested) = (normalize(&base.join(format!("{name}.rs"))), normalize(&base.join(name).join("mod.rs")));
+        let at = |file: PathBuf| normalize(&file, self.files);
+        let (flat, nested) = (at(base.join(format!("{name}.rs"))), at(base.join(name).join("mod.rs")));
         if self.files.has(&flat) {
             let inside = beside(&flat, Some(name.to_string()));
             return Some((flat, inside));

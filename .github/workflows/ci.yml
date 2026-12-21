@@ -185,7 +185,9 @@ jobs:
       - run: cargo shear
       - run: actionlint
       - run: zizmor --offline --quiet --min-severity medium .github/workflows
-      - run: shellcheck scripts/*.sh
+      - run: shellcheck scripts/*.sh spike/hir/scripts/patched_crates.sh
+      # The spike's patched crates are what the published ones and patches/ make (spike/hir/patched/README.md).
+      - run: spike/hir/scripts/patched_crates.sh --check
       - run: typos
 
   # The one check to require. On main it also lists the merges this run covers.

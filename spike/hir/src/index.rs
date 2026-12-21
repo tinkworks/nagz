@@ -22,8 +22,10 @@ use ide_db::RootDatabase;
 use ra_ap_hir as hir;
 use ra_ap_hir_def as hir_def;
 use ra_ap_ide_db as ide_db;
-use ra_ap_syntax::{AstNode, ast};
+use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 use ra_ap_vfs::{FileId, Vfs};
+
+use crate::Finding;
 
 /// What a function's return value is, for these two lints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,7 +157,7 @@ fn agree(sigs: Option<&Vec<Sig>>, ask: impl Fn(Sig) -> Option<bool>) -> Option<b
 
 fn callee<'i>(index: &'i Index, expr: &ast::Expr) -> Option<&'i Vec<Sig>> {
     match expr {
-        ast::Expr::MethodCallExpr(m) => index.methods.get(&m.name_ref()?.text().to_string()),
+        ast::Expr::MethodCallExpr(m) => index.methods.get(m.name_ref()?.text()),
         ast::Expr::CallExpr(c) => match c.expr()? {
             ast::Expr::PathExpr(p) => {
                 let name = p.path()?.segment()?.name_ref()?.text().to_string();
@@ -181,7 +183,7 @@ pub fn lint(
     vfs: &Vfs,
     root: &Path,
     files: &[FileId],
-    found: &mut BTreeSet<crate::Finding>,
+    found: &mut BTreeSet<Finding>,
 ) -> Counts {
     let mut counts = Counts { unknown_must_use: 0, unknown_unwrap: 0 };
     for &file in files {
@@ -196,9 +198,7 @@ pub fn lint(
                     continue;
                 }
                 match agree(callee(index, &expr), Sig::value_must_use) {
-                    Some(true) => {
-                        crate::report(sema, expr.syntax(), "unused_must_use", "unused value that must be used".into(), found, vfs, root)
-                    }
+                    Some(true) => report(sema, expr.syntax(), "unused_must_use", "unused value that must be used".into(), found, vfs, root),
                     Some(false) => {}
                     None => counts.unknown_must_use += 1,
                 }
@@ -213,7 +213,7 @@ pub fn lint(
                     _ => Some(false),
                 };
                 match agree(callee(index, &receiver), wraps) {
-                    Some(true) => crate::report(sema, call.syntax(), "clippy::unwrap_used", "used `unwrap()`".into(), found, vfs, root),
+                    Some(true) => report(sema, call.syntax(), "clippy::unwrap_used", "used `unwrap()`".into(), found, vfs, root),
                     Some(false) => {}
                     None => counts.unknown_unwrap += 1,
                 }
@@ -236,4 +236,91 @@ pub fn build_timed(db: &RootDatabase) -> Index {
         bytes / 1024
     );
     index
+}
+
+fn report(
+    sema: &Semantics<'_, RootDatabase>,
+    node: &SyntaxNode,
+    lint: &'static str,
+    message: String,
+    found: &mut BTreeSet<Finding>,
+    vfs: &Vfs,
+    root: &Path,
+) {
+    // rustc reports a must-use value a local macro's own definition drops at the macro call; clippy skips what a
+    // macro produces.
+    let range = if lint == "unused_must_use" { Some(sema.original_range(node)) } else { sema.original_range_opt(node) };
+    let Some(mut range) = range else { return };
+    // An expression's outer attributes (`#[cfg(unix)] call();`) are part of its node; rustc's span starts after them.
+    if range.range == node.text_range()
+        && let Some(first) = node.children_with_tokens().find(|e| {
+            !matches!(e.kind(), ra_ap_syntax::SyntaxKind::ATTR | ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT)
+        })
+    {
+        range.range = ra_ap_syntax::TextRange::new(first.text_range().start(), range.range.end());
+    }
+    if allowed(sema, range, lint) {
+        return;
+    }
+    let path = vfs.file_path(range.file_id.file_id(sema.db));
+    let Some(path) = path.as_path() else { return };
+    let path: &Path = path.as_ref();
+    let Ok(rel) = path.strip_prefix(root) else { return };
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let offset = usize::from(range.range.start());
+    let before = &text[..offset];
+    let line = before.matches('\n').count() + 1;
+    let col = offset - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+    found.insert((rel.display().to_string(), line as u32, col as u32, lint, message));
+}
+
+/// What the attributes say about `lint` from the node at `range` outward: through its items, its file, and the `mod`
+/// declarations that reach the file. The innermost attribute naming the lint decides; `cfg_attr(test, ...)` counts
+/// only inside test-only code.
+fn allowed(sema: &Semantics<'_, RootDatabase>, range: hir::FileRange, lint: &str) -> bool {
+    let db = sema.db;
+    let file = range.file_id.file_id(db);
+    let tree = sema.parse_guess_edition(file);
+    let Some(start) = tree.syntax().covering_element(range.range).ancestors().next() else { return false };
+    let mut chain: Vec<SyntaxNode> = start.ancestors().collect();
+    let mut module = sema.file_to_module_def(file);
+    while let Some(m) = module {
+        if let Some(decl) = m.declaration_source(db) {
+            chain.extend(decl.value.syntax().ancestors());
+        }
+        module = m.parent(db);
+    }
+    let in_test = chain.iter().any(|n| {
+        ast::AnyHasAttrs::cast(n.clone()).is_some_and(|a| {
+            ast::HasAttrs::attrs(&a).any(|at| {
+                let t = at.syntax().text().to_string().replace(' ', "");
+                t.contains("cfg(test)") || t == "#[test]" || t.ends_with("::test]")
+            })
+        })
+    });
+    for n in &chain {
+        let Some(owner) = ast::AnyHasAttrs::cast(n.clone()) else { continue };
+        for at in ast::HasAttrs::attrs(&owner) {
+            let t = at.syntax().text().to_string().replace([' ', '\n'], "");
+            if !t.contains(lint) {
+                continue;
+            }
+            let body = t.trim_start_matches("#!").trim_start_matches('#').trim_start_matches('[');
+            let body = if let Some(rest) = body.strip_prefix("cfg_attr(test,") {
+                if !in_test {
+                    continue;
+                }
+                rest
+            } else {
+                body
+            };
+            if body.starts_with("allow(") || body.starts_with("expect(") {
+                return true;
+            }
+            if body.starts_with("warn(") || body.starts_with("deny(") || body.starts_with("forbid(") {
+                return false;
+            }
+        }
+    }
+    false
 }

@@ -5,6 +5,9 @@ use crate::source::head_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 
 fn is_unit_type(ty: Option<ast::Type>) -> bool {
     matches!(ty, Some(ast::Type::TupleType(t)) if t.fields().next().is_none())
@@ -186,10 +189,31 @@ fn diverges_loop(e: &ast::Expr, depth: usize) -> Tri {
     }
 }
 
+/// The names of the functions of the file that are written with `-> !`, found once for each file and kept for the next
+/// loop of it.
+fn never_functions(root: &SyntaxNode) -> Rc<HashSet<String>> {
+    thread_local! {
+        static LAST: RefCell<Option<(SyntaxNode, Rc<HashSet<String>>)>> = const { RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some((seen, names)) = last.as_ref().filter(|(seen, _)| seen == root) {
+            let _ = seen;
+            return Rc::clone(names);
+        }
+        let names: HashSet<String> = crate::work::counted(root.descendants())
+            .filter_map(ast::Fn::cast)
+            .filter(|f| f.ret_type().is_some_and(|r| matches!(r.ty(), Some(ast::Type::NeverType(_)))))
+            .filter_map(|f| f.name().map(|n| n.text().to_string()))
+            .collect();
+        let names = Rc::new(names);
+        *last = Some((root.clone(), Rc::clone(&names)));
+        names
+    })
+}
+
 /// The functions of std that return `!`, and the functions of the file that are written with `-> !`.
 fn calls_what_may_not_return(head: &SyntaxNode) -> bool {
     const NEVER: &[&str] = &["abort", "exit", "panic_any", "resume_unwind", "unreachable_unchecked"];
-    let root = head.ancestors().last().unwrap_or_else(|| head.clone());
     head.descendants().filter(|n| n.ancestors().take_while(|a| a != head).all(|a| a.kind() != SyntaxKind::CLOSURE_EXPR)).any(|n| {
         let name = match ast::Expr::cast(n) {
             Some(ast::Expr::CallExpr(c)) => match c.expr() {
@@ -200,11 +224,10 @@ fn calls_what_may_not_return(head: &SyntaxNode) -> bool {
             _ => None,
         };
         name.is_some_and(|name| {
-            NEVER.contains(&name.text())
-                || root.descendants().filter_map(ast::Fn::cast).any(|f| {
-                    f.name().is_some_and(|n| n.text() == name.text())
-                        && f.ret_type().is_some_and(|r| matches!(r.ty(), Some(ast::Type::NeverType(_))))
-                })
+            NEVER.contains(&name.text()) || {
+                let root = head.ancestors().last().unwrap_or_else(|| head.clone());
+                never_functions(&root).contains(name.text())
+            }
         })
     })
 }

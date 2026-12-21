@@ -1,0 +1,212 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::duplicated_attributes)]
+#![allow(unused_variables)]
+#![allow(unused_variables)] //~ clippy::duplicated_attributes
+
+#[allow(dead_code)]
+#[allow(dead_code)] //~ clippy::duplicated_attributes
+fn same_lint() {}
+
+#[allow(dead_code, unused_mut)]
+#[allow(unused_mut)] //~ clippy::duplicated_attributes
+fn same_lint_in_a_longer_list() {}
+
+#[allow(dead_code, dead_code)] //~ clippy::duplicated_attributes
+fn same_lint_twice() {}
+
+#[allow(dead_code)]
+#[warn(dead_code)]
+#[expect(dead_code)]
+fn different_levels() {}
+
+#[allow(dead_code)]
+#[allow(unused_mut)]
+fn different_lints() {}
+
+#[allow(clippy::todo)]
+#[allow(clippy::dbg_macro)]
+#[allow(clippy::todo)] //~ clippy::duplicated_attributes
+fn different_namespaces() {}
+
+#[inline]
+#[inline] //~ clippy::duplicated_attributes
+fn word() {}
+
+#[inline]
+#[inline(always)]
+fn word_and_list() {}
+
+#[must_use = "a"]
+#[must_use = "a"] //~ clippy::duplicated_attributes
+fn same_value() {}
+
+#[must_use = "a"]
+#[must_use = "b"]
+fn different_value() {}
+
+#[doc = "a"]
+#[doc = "a"]
+#[doc(hidden)]
+#[doc(hidden)]
+fn docs_are_skipped() {}
+
+#[allow(dead_code, reason = "a")]
+#[allow(unused_mut, reason = "a")]
+fn reasons_are_skipped() {}
+
+#[allow(dead_code, reason = "a")]
+#[allow(dead_code, reason = "a")] //~ clippy::duplicated_attributes
+fn the_lint_is_not() {}
+
+#[cfg(unix)]
+#[cfg(unix)]
+#[cfg(not(windows))]
+#[cfg(not(windows))]
+fn cfgs_are_not_compared() {}
+
+#[cfg_attr(clippy, allow(dead_code))]
+#[allow(dead_code)] //~ clippy::duplicated_attributes
+fn a_cfg_attr_that_holds() {}
+
+#[cfg_attr(not(clippy), allow(dead_code))]
+#[allow(dead_code)]
+fn a_cfg_attr_that_does_not() {}
+
+#[cfg_attr(clippy, allow(dead_code))]
+#[cfg_attr(clippy, allow(dead_code))] //~ clippy::duplicated_attributes
+fn two_cfg_attrs() {}
+
+#[cfg_attr(clippy, allow(dead_code), allow(unused_mut))]
+#[cfg_attr(clippy, allow(unused_mut, dead_code, unused_mut))] //~ clippy::duplicated_attributes
+fn several_in_one() {}
+
+#[cfg_attr(all(), cfg_attr(clippy, allow(dead_code)))]
+#[allow(dead_code)] //~ clippy::duplicated_attributes
+fn nested_cfg_attrs() {}
+
+#[cfg(any())]
+#[allow(dead_code)]
+#[allow(dead_code)]
+fn taken_away() {}
+
+#[cfg(any())]
+mod taken_away_with_its_items {
+    #[allow(dead_code)]
+    #[allow(dead_code)]
+    fn f() {}
+}
+
+#[allow(dead_code)]
+#[allow(dead_code)] //~ clippy::duplicated_attributes
+struct OnAStruct {
+    #[allow(dead_code)]
+    #[allow(dead_code)] //~ clippy::duplicated_attributes
+    a: u8,
+}
+
+enum OnVariants {
+    #[allow(dead_code)]
+    #[allow(dead_code)] //~ clippy::duplicated_attributes
+    A,
+}
+
+fn in_a_body(#[allow(unused)] #[allow(unused)] a: u8) { //~ clippy::duplicated_attributes
+    #[allow(unused)]
+    #[allow(unused)] //~ clippy::duplicated_attributes
+    let b = 1;
+    #[allow(unused)]
+    #[allow(unused)] //~ clippy::duplicated_attributes
+    {}
+    let _s = S {
+        #[allow(unused)]
+        #[allow(unused)] //~ clippy::duplicated_attributes
+        a: 1,
+    };
+    match 1 {
+        #[allow(unused)]
+        #[allow(unused)] //~ clippy::duplicated_attributes
+        1 => {}
+        _ => {}
+    }
+}
+
+struct S {
+    a: u8,
+}
+
+fn inner() {
+    #![allow(unused)]
+    #![allow(unused)] //~ clippy::duplicated_attributes
+}
+
+#[allow(unused)]
+fn outer_and_inner() {
+    #![allow(unused)] //~ clippy::duplicated_attributes
+}
+
+trait T {
+    #[allow(unused)]
+    #[allow(unused)] //~ clippy::duplicated_attributes
+    fn f();
+}
+
+impl T for S {
+    #[allow(unused)]
+    #[allow(unused)] //~ clippy::duplicated_attributes
+    fn f() {}
+}
+
+unsafe extern "C" {
+    #[allow(unused)]
+    #[allow(unused)] //~ clippy::duplicated_attributes
+    fn g();
+}
+
+#[allow(clippy::duplicated_attributes)]
+#[allow(dead_code)]
+#[allow(dead_code)]
+fn allowed() {}
+
+#[allow(dead_code)]
+#[allow(dead_code)]
+#[allow(clippy::duplicated_attributes)]
+fn allowed_below() {}
+
+macro_rules! m {
+    () => {
+        #[allow(dead_code)]
+        #[allow(dead_code)]
+        fn from_a_macro() {}
+    };
+}
+m!();
+
+#[rustfmt::skip]
+#[rustfmt::skip] //~ clippy::duplicated_attributes
+fn path() {}
+
+#[unsafe(no_mangle)]
+#[unsafe(no_mangle)] //~ clippy::duplicated_attributes
+extern "C" fn unsafe_attributes() {}
+
+#[allow(unused)]
+#[expect(unused)]
+#[warn(unused, unused)] //~ clippy::duplicated_attributes
+fn the_name_is_part_of_the_key() {}
+
+#[must_use = r#"a"#]
+#[must_use = r#"a"#] //~ clippy::duplicated_attributes
+fn raw_same() {}
+
+#[must_use = r#"a"#]
+#[must_use = r##"a"##] //~ clippy::duplicated_attributes
+fn raw_other_hashes() {}
+
+#[must_use = r#"a"#]
+#[must_use = "a"] //~ clippy::duplicated_attributes
+fn raw_and_plain() {}
+
+#[must_use = r#"a"#]
+#[must_use = r#"b"#]
+fn raw_differ() {}

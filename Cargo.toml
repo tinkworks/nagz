@@ -33,6 +33,9 @@ types = [
 # The markdown parser of the pinned rustc, the version in its lockfile: rustdoc parses docs with it, and clippy finds a
 # `# Safety` heading with it, so what is a link and what is a heading are the same.
 pulldown-cmark = { version = "=0.11.3", default-features = false }
+# The lexer that clippy tokenizes a doctest with (`needless_doctest_main`, `test_attr_in_doctest`); `ra_ap_syntax` has it
+# already, so no crate is added.
+ra-ap-rustc_lexer = { version = "0.180.0", default-features = false }
 ra_ap_cfg = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_hir = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_hir_def = { version = "=0.0.372", default-features = false, optional = true }
@@ -47,6 +50,8 @@ ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# What `unicode_not_nfc` compares a string with: clippy's own crate for it, with no feature (it needs only `alloc`).
+unicode-normalization = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 # Counts the allocations of a lint for the speed record (src/speed.rs): the allocator around it is `unsafe`, which nagz has

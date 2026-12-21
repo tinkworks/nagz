@@ -1,47 +1,130 @@
-//! The tier 3 spike (tinkworks/nagz#3): two type-level lints on rust-analyzer's `ra_ap_hir`, printed the way nagz
-//! prints, so `scripts/scoreboard.py`'s reader takes them.
+//! Type-level lints on rust-analyzer's `ra_ap_hir` (tinkworks/nagz#3, #19), printed the way nagz prints, so
+//! `scripts/scoreboard.py`'s reader takes them. The lints and the incremental check are in `engine.rs`.
 //!
-//! - `clippy::unwrap_used`: `.unwrap()` on an `Option` or a `Result`, `.unwrap_err()` on a `Result` (method or path
-//!   call), not when the other side of the `Result` is uninhabited, as clippy 1.100.1's `unwrap_expect_used.rs`.
-//! - `unused_must_use`: an expression statement whose value is `#[must_use]`, by its type or by the function called,
-//!   as rustc's `unused.rs` in outline (ADTs, tuples, arrays, `Box`, `impl`/`dyn` of a must-use trait, closures no).
+//! `nagz-hir-spike <workspace root> [--threads N] [--edit <file> [--with <new text> | --body]].. [--times N]`: loads
+//! the workspace, lints it and prints the findings, with the time of each phase on stderr. Each `--edit` then changes
+//! a file in memory and checks again: to the text of another file, or N times by a statement in its first function
+//! (`--body`) or by a new function. After an edit `--with` a text the findings are printed again, after a line `== `
+//! and the file. What rust-analyzer panics on is named on stderr, and the exit code is then 3.
 //!
-//! `nagz-hir <workspace root> [--edit <file> --times N]`: loads the workspace, lints every workspace file and prints
-//! the findings and the time of each phase on stderr. With `--edit`, then changes that file N times (appending a
-//! comment) and re-lints the file and the files that depend on it, timing each.
+//! `--doc-links [--private-items]` and `--index` are the other two experiments, in `doclinks.rs` and `index.rs`.
+
+#![deny(unsafe_code)]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use hir::{AsAssocItem, Semantics};
+use engine::{Engine, Finding};
+use ide_db::RootDatabase;
 use ra_ap_hir as hir;
-use ra_ap_hir_def as hir_def;
+use ra_ap_hir::Semantics;
 use ra_ap_ide_db as ide_db;
-use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace_at};
-use ra_ap_project_model::{CargoConfig, CargoFeatures, RustLibSource};
-use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasArgList};
+use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
+use ra_ap_project_model::{CargoConfig, CargoFeatures, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource};
 use ra_ap_vfs::{FileId, Vfs, VfsPath};
 
-use ide_db::RootDatabase;
-use ide_db::famous_defs::FamousDefs;
+/// The bytes the process holds now, counted by the allocator: what `--random` reports, and `engine/props.rs` tests.
+#[global_allocator]
+static ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
+
+fn live_bytes() -> usize {
+    // A reallocation is counted in both of these already.
+    let stats = ALLOCATOR.stats();
+    stats.bytes_allocated.saturating_sub(stats.bytes_deallocated)
+}
 
 mod doclinks;
+mod engine;
 mod index;
 
-type Finding = (String, u32, u32, &'static str, String);
+struct Args {
+    root: PathBuf,
+    threads: usize,
+    times: usize,
+    doc_links: bool,
+    private_items: bool,
+    index: bool,
+    edits: Vec<Edit>,
+    /// `--random N [--seed S]`: N edits to random files of the workspace, one process.
+    random: usize,
+    /// `--types K`: how many types of other lengths each random edit puts in.
+    types: usize,
+    /// `--slack MB` (0: before every check) and `--no-prune`: when the engine prunes, see `Engine::prune_over`.
+    slack: Option<usize>,
+    seed: u64,
+}
+
+struct Edit {
+    file: PathBuf,
+    how: How,
+}
+
+enum How {
+    Function,
+    Body,
+    Text(PathBuf),
+}
+
+fn args() -> Result<Args, String> {
+    let mut args = std::env::args().skip(1);
+    let root = args.next().ok_or(
+        "usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S] [--types K] [--slack MB | --no-prune]]",
+    )?;
+    let root = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?;
+    let mut out = Args {
+        root,
+        threads: 1,
+        times: 3,
+        doc_links: false,
+        private_items: false,
+        index: false,
+        edits: Vec::new(),
+        random: 0,
+        types: 1,
+        slack: Some(engine::SLACK),
+        seed: 1,
+    };
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        let number = |v: String| v.parse::<usize>().map_err(|e| format!("{arg} {v}: {e}"));
+        match arg.as_str() {
+            "--threads" => out.threads = number(value()?)?,
+            "--random" => out.random = number(value()?)?,
+            "--types" => out.types = number(value()?)?.max(1),
+            "--slack" => out.slack = Some(number(value()?)? << 20),
+            "--no-prune" => out.slack = None,
+            "--seed" => out.seed = number(value()?)? as u64,
+            "--times" => out.times = number(value()?)?,
+            "--edit" => out.edits.push(Edit { file: value()?.into(), how: How::Function }),
+            "--with" | "--body" => {
+                let how = if arg == "--body" { How::Body } else { How::Text(value()?.into()) };
+                out.edits.last_mut().ok_or(format!("{arg} goes after an --edit"))?.how = how;
+            }
+            "--doc-links" => out.doc_links = true,
+            "--private-items" => out.private_items = true,
+            "--index" => out.index = true,
+            _ => return Err(format!("unknown argument {arg}")),
+        }
+    }
+    Ok(out)
+}
+
+/// An error the user can act on: said, and exit code 2.
+fn fail(what: &str) -> ! {
+    eprintln!("nagz-hir: {what}");
+    std::process::exit(2)
+}
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let root = PathBuf::from(args.first().expect("usage: nagz-hir <root> [--edit <file> --times N]"));
-    let root = std::fs::canonicalize(&root).expect("root");
-    let edit = args.iter().position(|a| a == "--edit").map(|i| PathBuf::from(&args[i + 1]));
-    let body = args.iter().any(|a| a == "--body");
-    let times: usize = args.iter().position(|a| a == "--times").map_or(3, |i| args[i + 1].parse().expect("N"));
-
-    // `--doc-links [--private-items]`: rustdoc's crates, as `cargo doc --workspace` builds them: libraries and
-    // binaries, no tests, no `cfg(test)`.
-    let doc_links = args.iter().any(|a| a == "--doc-links");
+    let args = args().unwrap_or_else(|e| {
+        eprintln!("nagz-hir: {e}");
+        std::process::exit(2);
+    });
+    let root = args.root.clone();
+    // `--doc-links`: rustdoc's crates, as `cargo doc --workspace` builds them: libraries and binaries, no tests, no
+    // `cfg(test)`.
+    let doc_links = args.doc_links;
     let start = Instant::now();
     let cargo = CargoConfig {
         all_targets: !doc_links,
@@ -57,12 +140,33 @@ fn main() {
         num_worker_threads: std::thread::available_parallelism().map_or(1, usize::from),
         proc_macro_processes: 1,
     };
-    let (mut db, vfs, _proc) = load_workspace_at(&root, &cargo, &load, &|_| {}).expect("load");
+    // As `load_workspace_at` does, but a build script that failed is kept: its output is then missing.
+    let found = |what: &dyn std::fmt::Display, e: &dyn std::fmt::Display| -> ! { fail(&format!("{what}: {e}")) };
+    let manifest = ProjectManifest::discover_single(&ra_ap_paths::AbsPathBuf::assert_utf8(root.clone()))
+        .unwrap_or_else(|e| found(&root.display(), &e));
+    let mut workspace = ProjectWorkspace::load(manifest, &cargo, &|_| {}).unwrap_or_else(|e| found(&root.display(), &e));
+    let mut not_linted = Vec::new();
+    let scripts = workspace.run_build_scripts(&cargo, &|_| {}).unwrap_or_else(|e| found(&"build scripts", &e));
+    let failed =
+        scripts.error().map(|e| format!("a build script failed, so what it writes is missing: {}", e.lines().next().unwrap_or("")));
+    not_linted.extend(failed);
+    // A crate root rust-analyzer can't read isn't a crate for it: no file of the vfs, so the loop below never sees it.
+    let roots = crate_roots(&workspace);
+    workspace.set_build_scripts(scripts);
+    let (db, vfs, _proc) = load_workspace(workspace, &cargo.extra_env, &load).unwrap_or_else(|e| found(&root.display(), &e));
     eprintln!("nagz-hir: load {:.2} s, peak RSS {}", start.elapsed().as_secs_f64(), peak());
 
     let files = workspace_files(&vfs, &root);
+    // A folder in no package of its own is found in a workspace above it, which has none of its files: nothing to lint.
+    if files.is_empty() && !roots.iter().any(|r| r.starts_with(&root)) {
+        fail(&format!("{}: no crate of the workspace is in it", root.display()));
+    }
+    // rust-analyzer reads a file that isn't UTF-8 with its bad bytes replaced, and one it can't read as empty or not at all.
+    let paths = files.iter().map(|&file| PathBuf::from(vfs.file_path(file).to_string())).chain(roots);
+    not_linted.extend(paths.filter_map(|path| unread(&path, &root)));
+    not_linted.sort();
+    not_linted.dedup();
     if doc_links {
-        let private_items = args.iter().any(|a| a == "--private-items");
         hir::attach_db(&db, || {
             let t = Instant::now();
             let sema = Semantics::new(&db);
@@ -80,14 +184,14 @@ fn main() {
                 .collect();
             let exported = doclinks::Exported::of(&sema, &vfs, &krates, doclinks::doc_disabled_features(&root));
             let mut found = BTreeSet::new();
-            doclinks::lint(&sema, &exported, &vfs, &root, &files, private_items, &mut found);
+            doclinks::lint(&sema, &exported, &vfs, &root, &files, args.private_items, &mut found);
             eprintln!("nagz-hir: doc links {} files {:.2} s", files.len(), t.elapsed().as_secs_f64());
             eprintln!("nagz-hir: peak RSS {}", peak());
             print(&found);
         });
         return;
     }
-    if args.iter().any(|a| a == "--index") {
+    if args.index {
         // nagz#9: a table of signatures, then syntax only.
         hir::attach_db(&db, || {
             let table = index::build_timed(&db);
@@ -107,50 +211,174 @@ fn main() {
         });
         return;
     }
-    let lint_start = Instant::now();
-    let found = hir::attach_db(&db, || lint(&db, &vfs, &root, &files));
-    eprintln!("nagz-hir: lint {} files {:.2} s", files.len(), lint_start.elapsed().as_secs_f64());
-    eprintln!("nagz-hir: peak RSS {}", peak());
-    print(&found);
-    let warm = Instant::now();
-    let again = hir::attach_db(&db, || lint(&db, &vfs, &root, &files));
-    eprintln!("nagz-hir: lint again (warm db) {:.2} s, {} findings", warm.elapsed().as_secs_f64(), again.len());
-
-    if let Some(edit) = edit {
-        let path = std::fs::canonicalize(root.join(&edit)).expect("edit file");
-        let vpath = VfsPath::from(ra_ap_paths::AbsPathBuf::assert_utf8(path.clone()));
-        let (file, _) = vfs.file_id(&vpath).expect("file in the vfs");
-        let mut text = std::fs::read_to_string(&path).expect("read");
-        for n in 0..times {
-            if body {
-                // A change inside the first function's body: what an edit usually is.
-                let at = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1)).expect("a function");
-                text.insert_str(at, &format!(" let _nagz_hir_edit = {n};"));
-            } else {
-                text.push_str(&format!("\nfn __nagz_hir_edit_{n}() {{}}\n"));
-            }
-            let mut change = hir::ChangeWithProcMacros::default();
-            change.change_file(file, Some(text.clone()));
-            db.apply_change(change);
-            let t = Instant::now();
-            let one = hir::attach_db(&db, || lint(&db, &vfs, &root, &[file]));
-            let own = t.elapsed().as_secs_f64();
-            let t = Instant::now();
-            let all = hir::attach_db(&db, || lint(&db, &vfs, &root, &files));
-            eprintln!(
-                "nagz-hir: edit {n}: the file {own:.3} s ({} findings), every file after it {:.2} s ({} findings)",
-                one.len(),
-                t.elapsed().as_secs_f64(),
-                all.len()
-            );
-        }
+    if !lint(&args, db, &vfs, &files, &not_linted) {
+        eprintln!("nagz-hir: not everything was linted");
+        std::process::exit(3);
     }
 }
 
+/// Returns whether everything could be linted, each time.
+fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId], not_linted: &[String]) -> bool {
+    let name = |&f: &FileId| {
+        let path = vfs.file_path(f).to_string();
+        (f, Path::new(&path).strip_prefix(&args.root).expect("under the root").display().to_string())
+    };
+    let mut engine = Engine::new(db, files.iter().map(name), args.threads);
+    engine.prune_over(args.slack);
+    let t = Instant::now();
+    let found = engine.check();
+    let (crates, bodies, secs) = (engine.crates().len(), engine::linted(), t.elapsed().as_secs_f64());
+    eprintln!("nagz-hir: first pass {secs:.2} s, {} threads, {crates} crates, {bodies} bodies", args.threads);
+    eprintln!("nagz-hir: peak RSS {}", peak());
+    print(&found);
+    not_linted.iter().for_each(|what| eprintln!("nagz-hir: not linted: {what}"));
+    let mut whole = all_linted(&engine) && not_linted.is_empty();
+    for edit in &args.edits {
+        let shown = edit.file.display();
+        let path = std::fs::canonicalize(args.root.join(&edit.file)).unwrap_or_else(|e| fail(&format!("--edit {shown}: {e}")));
+        let vpath = VfsPath::from(ra_ap_paths::AbsPathBuf::assert_utf8(path.clone()));
+        let Some((file, _)) = vfs.file_id(&vpath) else { fail(&format!("--edit {shown}: not a file of the workspace")) };
+        let mut text = std::fs::read_to_string(&path).unwrap_or_else(|e| fail(&format!("--edit {shown}: {e}")));
+        let times = if matches!(edit.how, How::Text(_)) { 1 } else { args.times };
+        for n in 0..times {
+            match &edit.how {
+                How::Text(new) => {
+                    text = std::fs::read_to_string(new).unwrap_or_else(|e| fail(&format!("--with {}: {e}", new.display())));
+                }
+                How::Body => {
+                    let body = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1));
+                    let Some(body) = body else { fail(&format!("--body {shown}: no function in it")) };
+                    text.insert_str(body, &format!(" let _nagz_hir_edit = {n};"));
+                }
+                How::Function => text.push_str(&format!("\nfn __nagz_hir_edit_{n}() {{}}\n")),
+            }
+            let (t, before) = (Instant::now(), engine::linted());
+            engine.change([(file, text.clone())]);
+            let found = engine.check();
+            let (secs, bodies) = (t.elapsed().as_secs_f64(), engine::linted() - before);
+            eprintln!("nagz-hir: edit {}: {secs:.3} s, {bodies} bodies linted, {} findings", edit.file.display(), found.len());
+            if matches!(edit.how, How::Text(_)) {
+                println!("== {}", edit.file.display());
+                print(&found);
+            }
+            whole &= all_linted(&engine);
+        }
+    }
+    whole & random_edits(args, &mut engine, vfs, files)
+}
+
+/// `--random N`: N edits to random workspace files in this process, each checked, with the memory every 25. Each edit
+/// replaces what the last one put in that file with something of another type (an array of another length, a parameter of
+/// another type), adds an `unwrap` (a finding) or puts the file back as it was on disk, so the edits differ in their types,
+/// not only in their text. Only memory and time are measured, not that the answer is right: `props.rs` does that.
+fn random_edits(args: &Args, engine: &mut Engine, vfs: &Vfs, files: &[FileId]) -> bool {
+    let mut state = args.seed.max(1);
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let original: Vec<(FileId, String)> = files
+        .iter()
+        .filter_map(|&f| {
+            let path: &Path = vfs.file_path(f).as_path()?.as_ref();
+            Some((f, std::fs::read_to_string(path).ok()?))
+        })
+        .filter(|(_, text)| text.find("fn ").is_some_and(|f| text[f..].contains('{')))
+        .collect();
+    let mut current: Vec<String> = original.iter().map(|(_, text)| text.clone()).collect();
+    let (mut whole, mut slowest, start) = (true, 0.0_f64, Instant::now());
+    for n in 0..args.random {
+        let i = next(original.len());
+        let text = &mut current[i];
+        let marker = |kind: usize, n: usize| match kind {
+            0 => {
+                let one = |n: usize| {
+                    format!(
+                        "let _: (Option<[u8; {n}]>, Result<[u16; {n}], &'static [u8; {m}]>, Box<dyn Fn([u8; {n}]) -> [u16; {m}]>) = loop {{}};",
+                        m = n + 7
+                    )
+                };
+                let types: String = (0..args.types).map(|k| one(n * args.types + k)).collect::<Vec<_>>().join(" ");
+                format!(" /*nagz-hir*/ {types} /*end*/")
+            }
+            _ => " /*nagz-hir*/ Some(1u8).unwrap(); /*end*/".to_owned(),
+        };
+        // What an earlier edit put in a function's body, or after the file.
+        let drop_marker = |text: &mut String| {
+            if let Some(from) = text.find(" /*nagz-hir*/") {
+                let to = text[from..].find("/*end*/").map_or(from, |e| from + e + "/*end*/".len());
+                text.replace_range(from..to, "");
+            }
+        };
+        let item = |n: usize| {
+            format!(
+                "\n/*nagz-hir-item*/ struct NagzHir{n}<T>(T); impl<T> NagzHir{n}<T> {{ fn m(&self) -> [u16; {n}] {{ loop {{}} }} }} fn __nagz_hir_edit(_: NagzHir{n}<[u8; {n}]>) {{}} /*end*/\n"
+            )
+        };
+        match next(4) {
+            0 => {
+                drop_marker(text);
+                let body = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1)).expect("a function");
+                text.insert_str(body, &marker(0, n + 1));
+            }
+            1 => {
+                drop_marker(text);
+                let body = text.find("fn ").and_then(|f| text[f..].find('{').map(|b| f + b + 1)).expect("a function");
+                text.insert_str(body, &marker(1, n));
+            }
+            2 => {
+                if let Some(from) = text.find("\n/*nagz-hir-item*/") {
+                    let to = text[from..].find("/*end*/\n").map_or(from, |e| from + e + "/*end*/\n".len());
+                    text.replace_range(from..to, "");
+                }
+                text.push_str(&item(n));
+            }
+            _ => text.clone_from(&original[i].1),
+        }
+        let t = Instant::now();
+        engine.change([(original[i].0, text.clone())]);
+        let found = engine.check();
+        slowest = slowest.max(t.elapsed().as_secs_f64());
+        whole &= all_linted(engine);
+        if (n + 1) % 25 == 0 {
+            let mb = |b: usize| b as f64 / 1_048_576.0;
+            eprintln!(
+                "nagz-hir: random edit {}: {} findings, live {:.0} MB, RSS {}, {} prunes, {} skipped",
+                n + 1,
+                found.len(),
+                mb(live_bytes()),
+                rss(),
+                engine.pruned(),
+                engine.skipped()
+            );
+        }
+    }
+    eprintln!("nagz-hir: {} random edits in {:.1} s, the slowest {slowest:.2} s", args.random, start.elapsed().as_secs_f64());
+    whole
+}
+
+/// Names what rust-analyzer panicked on.
+fn all_linted(engine: &Engine) -> bool {
+    let failures = engine.failures();
+    failures.iter().for_each(|what| eprintln!("nagz-hir: not linted: {what}"));
+    failures.is_empty()
+}
+
 fn peak() -> String {
+    status("VmHWM")
+}
+
+/// The memory the process holds now.
+fn rss() -> String {
+    status("VmRSS")
+}
+
+fn status(field: &str) -> String {
     std::fs::read_to_string("/proc/self/status")
         .ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_owned()))
+        .and_then(|s| s.lines().find(|l| l.starts_with(field)).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_owned()))
         .map_or_else(|| "?".to_owned(), |kb| format!("{:.2} GB", kb.parse::<f64>().unwrap_or(0.0) / 1_048_576.0))
 }
 
@@ -169,353 +397,21 @@ fn workspace_files(vfs: &Vfs, root: &Path) -> Vec<FileId> {
     files.into_iter().map(|(_, id)| id).collect()
 }
 
-fn lint(db: &RootDatabase, vfs: &Vfs, root: &Path, files: &[FileId]) -> BTreeSet<Finding> {
-    let sema = Semantics::new(db);
-    let mut found = BTreeSet::new();
-    for &file in files {
-        let Some(module) = sema.file_to_module_def(file) else { continue };
-        let famous = FamousDefs(&sema, module.krate(db));
-        let tree = sema.parse_guess_edition(file);
-        walk(&sema, &famous, tree.syntax(), &mut found, vfs, root, 0);
-    }
-    found
+/// The root file of each target of the workspace's own packages.
+fn crate_roots(workspace: &ProjectWorkspace) -> Vec<PathBuf> {
+    let ProjectWorkspaceKind::Cargo { cargo, .. } = &workspace.kind else { return Vec::new() };
+    let members = cargo.packages().filter(|&p| cargo[p].is_member);
+    members.flat_map(|p| cargo[p].targets.iter().map(|&t| Path::new(cargo[t].root.as_str()).to_owned())).collect()
 }
 
-fn walk(
-    sema: &Semantics<'_, RootDatabase>,
-    famous: &FamousDefs<'_, '_>,
-    node: &SyntaxNode,
-    found: &mut BTreeSet<Finding>,
-    vfs: &Vfs,
-    root: &Path,
-    depth: u32,
-) {
-    for n in node.descendants() {
-        if let Some(call) = ast::MethodCallExpr::cast(n.clone()) {
-            unwrap_method(sema, famous, &call, found, vfs, root);
-        } else if let Some(call) = ast::CallExpr::cast(n.clone()) {
-            unwrap_path(sema, famous, &call, found, vfs, root);
-        } else if let Some(stmt) = ast::ExprStmt::cast(n.clone()) {
-            must_use(sema, famous, &stmt, found, vfs, root);
-        } else if let Some(mac) = ast::MacroCall::cast(n.clone()) {
-            // Arguments the user wrote inside a macro call (assert!, format!, vec!) are checked by rustc and clippy:
-            // expand and map back. What the macro's own definition produces maps nowhere and is skipped.
-            if depth < 128
-                && let Some(expanded) = sema.expand_macro_call(&mac)
-            {
-                walk(sema, famous, &expanded.value, found, vfs, root, depth + 1);
-            }
-        }
-    }
-}
-
-fn report(
-    sema: &Semantics<'_, RootDatabase>,
-    node: &SyntaxNode,
-    lint: &'static str,
-    message: String,
-    found: &mut BTreeSet<Finding>,
-    vfs: &Vfs,
-    root: &Path,
-) {
-    // rustc reports a must-use value a local macro's own definition drops at the macro call; clippy skips what a
-    // macro produces.
-    let range = if lint == "unused_must_use" { Some(sema.original_range(node)) } else { sema.original_range_opt(node) };
-    let Some(mut range) = range else { return };
-    // An expression's outer attributes (`#[cfg(unix)] call();`) are part of its node; rustc's span starts after them.
-    if range.range == node.text_range()
-        && let Some(first) = node.children_with_tokens().find(|e| {
-            !matches!(e.kind(), ra_ap_syntax::SyntaxKind::ATTR | ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT)
-        })
-    {
-        range.range = ra_ap_syntax::TextRange::new(first.text_range().start(), range.range.end());
-    }
-    if allowed(sema, range, lint) {
-        return;
-    }
-    let path = vfs.file_path(range.file_id.file_id(sema.db));
-    let Some(path) = path.as_path() else { return };
-    let path: &Path = path.as_ref();
-    let Ok(rel) = path.strip_prefix(root) else { return };
-    let Ok(text) = std::fs::read_to_string(path) else { return };
-    let offset = usize::from(range.range.start());
-    let before = &text[..offset];
-    let line = before.matches('\n').count() + 1;
-    let col = offset - before.rfind('\n').map_or(0, |i| i + 1) + 1;
-    found.insert((rel.display().to_string(), line as u32, col as u32, lint, message));
-}
-
-/// What the attributes say about `lint` from the node at `range` outward: through its items, its file, and the `mod`
-/// declarations that reach the file. The innermost attribute naming the lint decides; `cfg_attr(test, ...)` counts
-/// only inside test-only code.
-fn allowed(sema: &Semantics<'_, RootDatabase>, range: hir::FileRange, lint: &str) -> bool {
-    let db = sema.db;
-    let file = range.file_id.file_id(db);
-    let tree = sema.parse_guess_edition(file);
-    let Some(start) = tree.syntax().covering_element(range.range).ancestors().next() else { return false };
-    let mut chain: Vec<SyntaxNode> = start.ancestors().collect();
-    let mut module = sema.file_to_module_def(file);
-    while let Some(m) = module {
-        if let Some(decl) = m.declaration_source(db) {
-            chain.extend(decl.value.syntax().ancestors());
-        }
-        module = m.parent(db);
-    }
-    let in_test = chain.iter().any(|n| {
-        ast::AnyHasAttrs::cast(n.clone()).is_some_and(|a| {
-            ast::HasAttrs::attrs(&a).any(|at| {
-                let t = at.syntax().text().to_string().replace(' ', "");
-                t.contains("cfg(test)") || t == "#[test]" || t.ends_with("::test]")
-            })
-        })
-    });
-    for n in &chain {
-        let Some(owner) = ast::AnyHasAttrs::cast(n.clone()) else { continue };
-        for at in ast::HasAttrs::attrs(&owner) {
-            let t = at.syntax().text().to_string().replace([' ', '\n'], "");
-            if !t.contains(lint) {
-                continue;
-            }
-            let body = t.trim_start_matches("#!").trim_start_matches('#').trim_start_matches('[');
-            let body = if let Some(rest) = body.strip_prefix("cfg_attr(test,") {
-                if !in_test {
-                    continue;
-                }
-                rest
-            } else {
-                body
-            };
-            if body.starts_with("allow(") || body.starts_with("expect(") {
-                return true;
-            }
-            if body.starts_with("warn(") || body.starts_with("deny(") || body.starts_with("forbid(") {
-                return false;
-            }
-        }
-    }
-    false
-}
-
-/// `Some(true)` for `Result`, `Some(false)` for `Option`, after references.
-fn option_or_result(famous: &FamousDefs<'_, '_>, ty: &hir::Type<'_>) -> Option<bool> {
-    let adt = ty.strip_references().as_adt()?;
-    let hir::Adt::Enum(e) = adt else { return None };
-    if Some(e) == famous.core_option_Option() {
-        Some(false)
-    } else if Some(e) == famous.core_result_Result() {
-        Some(true)
-    } else {
-        None
-    }
-}
-
-fn unwrap_check(
-    sema: &Semantics<'_, RootDatabase>,
-    famous: &FamousDefs<'_, '_>,
-    func: hir::Function,
-    receiver: &ast::Expr,
-    at: &SyntaxNode,
-    found: &mut BTreeSet<Finding>,
-    vfs: &Vfs,
-    root: &Path,
-) {
-    let db = sema.db;
-    let name = func.name(db);
-    let is_err = match name.as_str() {
-        "unwrap" => false,
-        "unwrap_err" => true,
-        _ => return,
+/// Why a file that rust-analyzer lints (or would) can't be read as the source it is, if it can't.
+fn unread(path: &Path, root: &Path) -> Option<String> {
+    let problem = match std::fs::read(path) {
+        Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => return None,
+        Ok(_) => "isn't UTF-8".to_owned(),
+        Err(e) => format!("can't be read: {e}"),
     };
-    // Only the inherent methods of Option and Result, never a trait's or another type's `unwrap`.
-    let Some(assoc) = func.as_assoc_item(db) else { return };
-    if assoc.container_or_implemented_trait(db).is_some() {
-        return;
-    }
-    let Some(ty) = sema.type_of_expr(receiver).map(|t| t.original) else { return };
-    let kind = match option_or_result(famous, &ty) {
-        Some(false) if !is_err => "an `Option`",
-        Some(true) => {
-            let args: Vec<_> = ty.strip_references().type_arguments().collect();
-            let other = args.get(usize::from(!is_err));
-            if other.is_some_and(|t| t.is_never() || is_empty_enum(db, t)) {
-                return;
-            }
-            "a `Result`"
-        }
-        _ => return,
-    };
-    report(sema, at, "clippy::unwrap_used", format!("used `{name}()` on {kind} value", name = name.as_str()), found, vfs, root);
-}
-
-fn is_empty_enum(db: &RootDatabase, ty: &hir::Type<'_>) -> bool {
-    matches!(ty.as_adt(), Some(hir::Adt::Enum(e)) if e.variants(db).is_empty())
-}
-
-fn unwrap_method(
-    sema: &Semantics<'_, RootDatabase>,
-    famous: &FamousDefs<'_, '_>,
-    call: &ast::MethodCallExpr,
-    found: &mut BTreeSet<Finding>,
-    vfs: &Vfs,
-    root: &Path,
-) {
-    let Some(name) = call.name_ref() else { return };
-    if !matches!(name.text().to_string().as_str(), "unwrap" | "unwrap_err") {
-        return;
-    }
-    let (Some(func), Some(receiver)) = (sema.resolve_method_call(call), call.receiver()) else { return };
-    unwrap_check(sema, famous, func, &receiver, call.syntax(), found, vfs, root);
-}
-
-fn unwrap_path(
-    sema: &Semantics<'_, RootDatabase>,
-    famous: &FamousDefs<'_, '_>,
-    call: &ast::CallExpr,
-    found: &mut BTreeSet<Finding>,
-    vfs: &Vfs,
-    root: &Path,
-) {
-    let Some(ast::Expr::PathExpr(callee)) = call.expr() else { return };
-    let Some(path) = callee.path() else { return };
-    if !path.segment().and_then(|s| s.name_ref()).is_some_and(|n| matches!(n.text().to_string().as_str(), "unwrap" | "unwrap_err")) {
-        return;
-    }
-    let Some(hir::PathResolution::Def(hir::ModuleDef::Function(func))) = sema.resolve_path(&path) else { return };
-    let Some(receiver) = call.arg_list().and_then(|a| a.args().next()) else { return };
-    unwrap_check(sema, famous, func, &receiver, call.syntax(), found, vfs, root);
-}
-
-fn must_use(
-    sema: &Semantics<'_, RootDatabase>,
-    famous: &FamousDefs<'_, '_>,
-    stmt: &ast::ExprStmt,
-    found: &mut BTreeSet<Finding>,
-    vfs: &Vfs,
-    root: &Path,
-) {
-    let db = sema.db;
-    let Some(expr) = stmt.expr() else { return };
-    // rustc's "unused comparison / arithmetic / logical / unary operation" and "unused borrow".
-    let op = match &expr {
-        ast::Expr::BinExpr(bin) => match bin.op_kind() {
-            Some(ast::BinaryOp::LogicOp(_)) => Some("logical operation"),
-            Some(ast::BinaryOp::CmpOp(_)) => Some("comparison"),
-            Some(ast::BinaryOp::ArithOp(_)) => Some("arithmetic operation"),
-            _ => None,
-        },
-        ast::Expr::PrefixExpr(p) if !matches!(p.op_kind(), Some(ast::UnaryOp::Deref)) => Some("unary operation"),
-        ast::Expr::RefExpr(_) => Some("borrow"),
-        _ => None,
-    };
-    if let Some(op) = op {
-        if stmt.semicolon_token().is_some() {
-            report(sema, expr.syntax(), "unused_must_use", format!("unused {op} that must be used"), found, vfs, root);
-        }
-        return;
-    }
-    // rustc checks `expr;`; a block-like statement without `;` has type `()` or doesn't compile.
-    if stmt.semicolon_token().is_none() {
-        return;
-    }
-    // A function or method marked #[must_use] (its trait's declaration too).
-    let callee = match &expr {
-        ast::Expr::MethodCallExpr(m) => sema.resolve_method_call(m),
-        ast::Expr::CallExpr(c) => match c.expr() {
-            Some(ast::Expr::PathExpr(p)) => match p.path().and_then(|p| sema.resolve_path(&p)) {
-                Some(hir::PathResolution::Def(hir::ModuleDef::Function(f))) => Some(f),
-                _ => None,
-            },
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Some(f) = callee {
-        if fn_must_use(db, f) {
-            report(
-                sema,
-                expr.syntax(),
-                "unused_must_use",
-                format!("unused return value of `{}` that must be used", f.name(db).as_str()),
-                found,
-                vfs,
-                root,
-            );
-            return;
-        }
-    }
-    let Some(ty) = sema.type_of_expr(&expr).map(|t| t.original) else { return };
-    if let Some(what) = ty_must_use(db, famous, &ty, 0) {
-        report(sema, expr.syntax(), "unused_must_use", format!("unused {what} that must be used"), found, vfs, root);
-    }
-}
-
-fn is_must_use(db: &RootDatabase, owner: hir_def::AttrDefId) -> bool {
-    hir_def::attrs::AttrFlags::query(db, owner).contains(hir_def::attrs::AttrFlags::IS_MUST_USE)
-}
-
-fn fn_must_use(db: &RootDatabase, f: hir::Function) -> bool {
-    if let Ok(id) = hir_def::FunctionId::try_from(f)
-        && is_must_use(db, id.into())
-    {
-        return true;
-    }
-    // An impl of a trait method: the trait's declaration decides too.
-    if let Some(assoc) = f.as_assoc_item(db)
-        && let Some(t) = assoc.implemented_trait(db)
-        && let Some(decl) = t.function(db, f.name(db))
-        && let Ok(id) = hir_def::FunctionId::try_from(decl)
-    {
-        return is_must_use(db, id.into());
-    }
-    false
-}
-
-fn trait_must_use(db: &RootDatabase, t: hir::Trait) -> bool {
-    is_must_use(db, hir_def::TraitId::from(t).into())
-}
-
-fn ty_must_use(db: &RootDatabase, famous: &FamousDefs<'_, '_>, ty: &hir::Type<'_>, depth: u32) -> Option<String> {
-    if depth > 8 || ty.is_unit() || ty.is_never() {
-        return None;
-    }
-    if let Some(adt) = ty.as_adt() {
-        // Box<T> is must-use when T is.
-        if let hir::Adt::Struct(s) = adt
-            && s.name(db).as_str() == "Box"
-            && s.module(db).krate(db).display_name(db).is_some_and(|n| n.to_string() == "alloc")
-        {
-            let inner = ty.type_arguments().next()?;
-            return ty_must_use(db, famous, &inner, depth + 1).map(|w| format!("boxed {w}"));
-        }
-        if is_must_use(db, hir_def::AdtId::from(adt).into()) {
-            // rustc: Result<T, E> with an uninhabited E is not must-use unless T is.
-            return Some(format!("`{}`", adt.name(db).as_str()));
-        }
-        return None;
-    }
-    if let Some(traits) = ty.as_impl_traits(db) {
-        for t in traits {
-            if trait_must_use(db, t) {
-                return Some(format!("implementer of `{}`", t.name(db).as_str()));
-            }
-        }
-        return None;
-    }
-    if let Some(t) = ty.as_dyn_trait()
-        && trait_must_use(db, t)
-    {
-        return Some(format!("boxed `{}` trait object", t.name(db).as_str()));
-    }
-    let fields = ty.tuple_fields(db);
-    if !fields.is_empty() {
-        return fields.iter().find_map(|f| ty_must_use(db, famous, f, depth + 1));
-    }
-    if let Some((elem, n)) = ty.as_array(db)
-        && n > 0
-    {
-        return ty_must_use(db, famous, &elem, depth + 1).map(|w| format!("array of {w}"));
-    }
-    None
+    Some(format!("{} {problem}", path.strip_prefix(root).unwrap_or(path).display()))
 }
 
 fn print(found: &BTreeSet<Finding>) {

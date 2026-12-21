@@ -2,11 +2,17 @@
 // ending in a tilde mark (two slashes, a tilde, the lint's name) is where that lint fires; no other
 // line may have a finding. The test compares the tool with the marks, and the fidelity script
 // compares real clippy with them.
-#![allow(dead_code, unused, clippy::undocumented_unsafe_blocks)]
+#![allow(dead_code, unused, clippy::undocumented_unsafe_blocks, reason = "a fixture")]
 #![warn(clippy::dbg_macro, clippy::todo, clippy::unwrap_used, clippy::needless_return)]
 #![warn(clippy::redundant_field_names, clippy::too_many_arguments, clippy::type_complexity)]
 #![warn(unsafe_code)]
+#![warn(clippy::allow_attributes, clippy::allow_attributes_without_reason, clippy::decimal_bitwise_operands)]
+#![warn(clippy::doc_comment_double_space_linebreaks, clippy::ignore_without_reason, clippy::inline_always)]
+#![warn(clippy::large_digit_groups, clippy::needless_raw_string_hashes, clippy::needless_raw_strings, clippy::non_ascii_literal)]
+#![warn(clippy::print_stderr, clippy::print_stdout, clippy::should_panic_without_expect, clippy::unicode_not_nfc)]
+#![warn(clippy::unreadable_literal)]
 #![warn(clippy::mistyped_literal_suffixes, clippy::option_env_unwrap, clippy::possible_missing_comma)]
+#![warn(clippy::mut_from_ref, clippy::serde_api_misuse)]
 #![warn(clippy::self_assignment)]
 #![warn(clippy::approx_constant, clippy::modulo_one)]
 
@@ -32,7 +38,7 @@ pub fn bytes() -> &'static [u8] {
     &[b'h', b'i'] //~ clippy::byte_char_slices
 }
 
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, reason = "fixture")] //~ clippy::allow_attributes
 pub fn unwrap_allowed(o: Option<u8>) -> u8 {
     o.unwrap()
 }
@@ -243,6 +249,136 @@ pub fn spaces(a: bool, b: bool) {
     }
 }
 
+// Names, `impl`s of std's traits and serde's, and what a crate exports (all private, since a lib exports its `pub` items).
+pub fn placeholder(foo: u8) -> u8 { //~ clippy::disallowed_names
+    foo
+}
+
+pub fn twins(a: u8, _a: u8) -> u8 { //~ clippy::duplicate_underscore_argument
+    a
+}
+
+pub fn by_reference(ref x: u8) -> u8 { //~ clippy::toplevel_ref_arg
+    *x
+}
+
+enum Letters { //~ clippy::enum_variant_names
+    LetterAlpha,
+    LetterBeta,
+    LetterGamma,
+}
+
+struct HTTP; //~ clippy::upper_case_acronyms
+
+pub struct Unfinished { //~ clippy::manual_non_exhaustive
+    pub a: u8,
+    _private: (),
+}
+
+mod outer {
+    mod outer {} //~ clippy::module_inception
+}
+
+pub struct Same;
+
+impl PartialEq for Same {
+    fn eq(&self, _: &Same) -> bool {
+        true
+    }
+    fn ne(&self, _: &Same) -> bool { //~ clippy::partialeq_ne_impl
+        false
+    }
+}
+
+impl ToString for Same { //~ clippy::to_string_trait_impl
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+impl std::ops::Add for Same {
+    type Output = Same;
+    fn add(self, _: Same) -> Same {
+        let _ = 2 - 1; //~ clippy::suspicious_arithmetic_impl
+        self
+    }
+}
+
+impl std::ops::AddAssign for Same {
+    fn add_assign(&mut self, _: Same) {
+        let _ = 2 - 1; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+pub struct Visitor;
+
+impl<'de> serde::de::Visitor<'de> for Visitor {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a thing")
+    }
+    fn visit_string<E: serde::de::Error>(self, _: String) -> Result<(), E> { //~ clippy::serde_api_misuse
+        Ok(())
+    }
+}
+
+mod tail {
+    #[cfg(test)]
+    mod tests {} //~ clippy::items_after_test_module
+
+    pub fn after() {}
+}
+
+pub trait Source {
+    fn get(&self) -> &mut u8; //~ clippy::mut_from_ref
+}
+
+fn unused_parameter<T>() { //~ clippy::extra_unused_type_parameters
+    let _ = 1;
+}
+
+struct Boxed {
+    items: Box<Vec<u8>>, //~ clippy::box_collection
+}
+
+pub fn prints() {
+    println!("to stdout"); //~ clippy::print_stdout
+    eprintln!("to stderr"); //~ clippy::print_stderr
+}
+
+#[expect(clippy::unwrap_used)] //~ clippy::allow_attributes_without_reason
+pub fn expected_without_a_reason() {}
+
+#[should_panic] //~ clippy::should_panic_without_expect
+pub fn panics() {}
+
+#[ignore] //~ clippy::ignore_without_reason
+pub fn ignored() {}
+
+#[inline(always)] //~ clippy::inline_always
+pub fn hot() {
+    let _x = 1;
+}
+
+pub const UNREADABLE: u64 = 1234567; //~ clippy::unreadable_literal
+pub const LARGE: u64 = 1_23456; //~ clippy::large_digit_groups
+
+pub fn masks(x: u32) -> u32 {
+    x & 100 //~ clippy::decimal_bitwise_operands
+}
+
+pub const RAW_HASHES: &str = r##"a "quoted" word"##; //~ clippy::needless_raw_string_hashes
+pub const RAW_NEEDLESS: &str = r"plain"; //~ clippy::needless_raw_strings
+pub const NON_ASCII: &str = "é"; //~ clippy::non_ascii_literal
+
+mod decomposed {
+    #![allow(clippy::non_ascii_literal, reason = "unicode_not_nfc looks only where it is allowed")]
+    pub const E_ACUTE: &str = "é"; //~ clippy::unicode_not_nfc
+}
+
+/// A line that ends in two spaces  
+/// is a hard break.
+pub fn documented() {} //~^^ clippy::doc_comment_double_space_linebreaks
 pub fn nested_ifs(a: bool, b: bool) {
     if a {
         if b {
@@ -362,8 +498,11 @@ pub fn idioms(p: *const u8, s: &str, mut out: String) {
     let g = 5u8 % 1; //~ clippy::modulo_one
     for h in (0)..2 {} //~ clippy::needless_parens_on_range_literals
     println!("{}", "h"); //~ clippy::print_literal
+    //~^ clippy::print_stdout
     print!("i\n"); //~ clippy::print_with_newline
+    //~^ clippy::print_stdout
     println!(""); //~ clippy::println_empty_string
+    //~^ clippy::print_stdout
     let j = concat!("j"); //~ clippy::useless_concat
     let _ = writeln!(out, "{}", "k"); //~ clippy::write_literal
     let _ = write!(out, "l\n"); //~ clippy::write_with_newline

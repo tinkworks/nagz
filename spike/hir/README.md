@@ -4,7 +4,9 @@ Two lints that need types, written on rust-analyzer's `ra_ap_hir` 0.0.372 and ru
 
 - `clippy::unwrap_used`: `.unwrap()` on an `Option` or a `Result` and `.unwrap_err()` on a `Result`, method or path
   call, as clippy 1.100.1's `unwrap_expect_used.rs` (inherent methods only; not when the `Result`'s other side is
-  uninhabited; not in what a macro's own definition produces, but inside a macro call's arguments, `assert!(x.unwrap())`).
+  uninhabited; not in what a macro's own definition produces, but inside a macro call's arguments, `assert!(x.unwrap())`;
+  not in what only runs at compile time, as clippy's default `allow-unwrap-in-consts` says: a constant, a static, a
+  discriminant, `const { .. }`, an array's length, a const argument, but yes in a closure there and in a `const fn`).
 - `unused_must_use` (rustc's, which simee denies): an expression statement whose value is `#[must_use]` by its type
   (ADTs, `Box`, tuples, arrays, `impl Trait` and `dyn Trait` of a must-use trait), by the function or trait method
   called, or because it is a comparison, arithmetic, logical or unary operation or a borrow. A must-use value a local
@@ -31,9 +33,233 @@ The first run disagreed on 31 of them, all fixed in the spike: an expression's o
 reports "unused logical operation" for `a || b;`; and a must-use value dropped inside a local macro's definition is
 reported at the call.
 
+## The warm engine (#19)
+
+`src/engine.rs` runs the two lints as salsa queries over HIR bodies, not over syntax with `Semantics`, the first
+version. It keeps one database through every edit and salsa finds what the edit reaches. That needs two patched crates,
+which are committed in `patched/` ("The patch" below), so `cargo build` and `cargo install --git` need no script first. Owner's Mac (M3 Max, 16 cores, 128
+GB), 2026-12-20, rust 1.100.1, the seeded simee (170 crates, 64,459 bodies), one run each, the 1-minute load below 16 at
+the start but not quiet. Its findings and clippy's on that Mac are on the same 5,943 (file, line, lint), none on one
+side only: 3,953 `unwrap_used`, 1,990 `unused_must_use`, more than the 5,798 below because macOS compiles other files.
+The engine prints 6,244 findings; a second one on a line, columns and messages are not compared with clippy. The
+simee numbers in this section come from the earlier branches' README, one run each on that busy Mac; the simee corpus was
+not run again for this pull request (the machine here has 3.9 GB), nor was the Linux run.
+
+| 6 threads, the whole answer again after each edit, in a row | a new database per edit (e4957e0) | patched solver cache | bodies linted again |
+|---|--:|--:|--:|
+| first pass, after loading | 20.4 s | 23.3 s | 64,459 |
+| a statement in a body, `sim-core/src/backoff.rs` | 0.16 s | 0.26 s | 1 |
+| a function's return type, `sim-core/src/android_project.rs` | 21.0 s | 0.15 s | 5 |
+| an associated type, `sim-core/src/scratch.rs` | 20.6 s | 0.49 s | 703 |
+| a constant, `sim-core/src/audio_tee.rs` | 20.7 s | 0.14 s | 1 |
+| a new function, `sim-core/src/keys.rs` | 20.7 s | 3.7 s | 5,996 |
+| a `use` removed, `sim-api/src/record/tests.rs` | 21.8 s | 4.5 s | 4,869 |
+| a macro, `sim-api-core/src/shutdown.rs` | 14.8 s | 0.22 s | 2 |
+| a crate-wide `allow`, `sim-core/src/lib.rs` | 20.4 s | 0.21 s | 0 |
+| peak RSS | 12.3 GB | 7.8 GB after 16 edits | |
+
+One run each at 09:23 and 09:27, the 1-minute load between 6 and 14. Reproduce with `--threads 6 --edit <file> --with <new text>`.
+These times are of a binary that didn't count its allocations. It now does (`stats_alloc` wraps the system allocator as the
+global allocator, for the memory measures below), so every time measured since, such as the slowest edit in the memory table,
+includes that counting.
+
+**Why an edit cost a whole pass.** `sample` on the pass after a one-body edit: salsa's verification took 3% of it and
+inference 2.5%; 69% lowered bodies again and expanded their macros again. rust-analyzer keeps only the last 512 bodies'
+source maps, 1,024 macro expansions and 128 parsed files when a change comes in (`lru` in `ra_ap_hir_def`,
+`ra_ap_hir_expand`, `ra_ap_base_db`), and `Semantics` needs all of them for every file. The engine's `candidates` query
+reads only the lowered body and its types, so salsa checks all 64,459 in well under a second and runs one. Only a body
+with a candidate reads its source map.
+
+**rust-analyzer loses a dependency.** Its trait solver keeps a cache per thread, and an answer from the cache isn't
+recorded as something the asking query read (`DepNodeIndex` is an empty struct in `ra_ap_hir_ty`'s
+`next_solver/interner.rs`). When `type Item` of an impl changed, bodies that had got it from the cache kept the old
+type. Emptying the cache before each body doesn't close that: `spawn(work())` infers `work` inside the caller's
+inference, to see whether its future is `Send`, and the two share the cache. The public API has no way to empty it at
+the moment the inner inference returns, so only a fix in rust-analyzer closes the hole itself.
+
+**The patch.** One solver cache per execution of a salsa query, so an answer stays in the query that has its
+dependencies. `patches/salsa-0.28.7.patch` gives each execution a number, `patches/ra_ap_hir_ty-0.0.372.patch` keys the
+cache by it. The rule: an answer in a solver cache is used only by the execution of the query that made it, and what that
+execution read is what salsa recorded for it. A query it calls has an empty cache of its own, and the caller's waits
+beneath it, so another execution, an earlier one of the same query included, never reads an answer it didn't make; the
+cache of an execution that ended, of an older revision, of another database or made before a prune is dropped.
+`patched/` holds both crates as `scripts/patched_crates.sh` makes them (the published `.crate` files, their SHA-256 checked,
+with the patches applied) and is committed, with `patched/README.md` saying what it is and that nobody edits it by hand.
+`scripts/patched_crates.sh --check` makes them again somewhere else and fails on any difference; CI's `policy` job runs
+it. typos skips `patched/` by path, and nagz gives `spike/hir` (a workspace of its own) no lint levels, so it lints
+nothing there. The code of the two crates is not ours and holds `unsafe`; the rule against `unsafe` is about nagz's own
+code and the spike's `src/`, which have none; the patched `ra_ap_hir_ty` keeps the `unsafe` transmute it had and has one
+`unsafe` call of ours, `collect_garbage` (memory, below).
+
+**A bump of `ra_ap_*` costs** one new pair of patches, besides what a bump costs anyway (below): `ra_ap_hir_ty`'s
+`next_solver/interner.rs` (the `tls_cache` module) and salsa's `active_query.rs` and `zalsa_local.rs` can move between versions, so the patches are
+redone by hand against the new `.crate` files, their versions and SHA-256s in `scripts/patched_crates.sh` and the names
+in `Cargo.toml` change, `patched/` is made again, and the tests below run with the new numbers. If the patch stops
+applying, the script fails there. The control (the same tests on the published crates failing) shows the patch still
+matters; if rust-analyzer fixes the cache itself, the control passes and the patch goes.
+
+**What is tested.** `src/engine/props.rs` (tear) edits a workspace of three crates at random (bodies, signatures, impls,
+associated types, imports, macros, attributes, constants, futures and `impl Trait` checked for `Send`, a file one crate
+reads by `include!` and another as a module, broken code) and compares with a new database after every edit: the findings,
+the type of every expression and what every method call resolves to. Hand-written cases beside it: a file read by
+`include!` after an edit of another crate's file, in every form, for one package and two; and two edits in a row, one to
+another file and one to the shared file outside a body, so that a finding appears and goes
+(`an_edit_of_another_file_and_one_outside_a_body_of_a_shared_file_give_what_a_new_process_gives`).
+
+Run on 2026-12-20 on a 4-vCPU Linux container with 3.9 GB, rust 1.100.1, tests in release, from the commit of this
+pull request (the numbers of the machine that ran them are in the second column):
+
+| command | with the patched crates | with the published crates (control) |
+|---|---|---|
+| `cargo test --release` (21 tests) | 21 passed in 51 s | 16 passed, 5 failed: `a_recheck_gives_what_a_full_pass_gives`, `each_edit_gives_what_a_new_database_gives`, `an_associated_type_reaches_every_body_that_normalizes_it`, `an_associated_type_reaches_a_body_that_infers_another_first`, `a_file_another_crate_reads_can_hide_another_type_there` |
+| `NAGZ_HIR_RUNS=50000 cargo test --release a_recheck -- --nocapture`, as four processes of 12,500 | 243,111 edits, 118,509 of them changed the findings, no difference (each process 5,240 to 5,290 s) | not run: it fails within 100 runs |
+
+The control is a copy of this directory without `patched/` and without `[patch.crates-io]` (`cargo test --release`
+then builds the published `salsa` and `ra_ap_hir_ty`). The first failure it shrinks to is one edit, `opaque = "1u8"`,
+where the engine misses an `unwrap` that a new database finds.
+
+The 50,000 runs are four processes of 12,500 started together (`NAGZ_HIR_RUNS=12500 <test binary> a_recheck --nocapture`,
+the test binary of 0773e6b, before the checks for files that weren't read, which add messages and no finding), on the 4 cores; tear picks each process's seed itself. One process of 50,000 runs
+would take about six hours here. A review of e938eff ran 25,000 runs on an M3 Max: 122,124 edits, 59,268 of them changed
+the findings, no difference, 1,577 s.
+
+**The two patched crates' own tests**, as far as their `.crate` files contain them, each run in a copy outside this
+tree (`cargo test`, features as published) on 2026-12-20:
+
+| crate | published | patched |
+|---|---|---|
+| `salsa` 0.28.7: 134 test binaries and doctests (`tests/`, `src/`, `examples/`) | 317 passed, 0 failed, 1 ignored | 317 passed, 0 failed, 1 ignored |
+| `ra_ap_hir_ty` 0.0.372 (`cargo test --lib`): the `.crate` has one test, `db::hir_database_is_dyn_compatible` | 1 passed | 1 passed |
+
+The patched `ra_ap_hir_ty` needs the patched `salsa` (`ZalsaLocal::execution`), so its copy had `[patch.crates-io] salsa`
+added. salsa's `rust-toolchain.toml` pins 1.100, which rustup installed for its run. rust-analyzer's tests for the solver
+are not in the `.crate` and were not run. The patch is covered by this crate's tests above and by simee, not by theirs.
+
+**Memory over edits that differ in their types.** `nagz-hir-spike <root> --random N --seed S [--types K] [--slack MB | --no-prune]`
+makes N edits in one process: each replaces what the last one put in a random file with another type (K arrays, tuples of
+`Option`, `Result` and `Box<dyn Fn>` of lengths no edit used before, or a new generic struct with an impl and a function over
+it), adds an `unwrap`, or puts the file back. It prints the bytes the allocator holds (`stats_alloc` wraps the system
+allocator, so `src/` has no `unsafe`), the RSS and the number of prunes every 25 edits.
+
+rust-analyzer interns types, constants and generic arguments for the process, and only a collection frees them, so what edits
+that differ in their types leave behind never goes away by itself. **The engine now prunes** (the owner's decision of
+2026-12-20, `AGENTS.md`): before a check it calls `hir_ty::next_solver::collect_garbage(&mut db)` when the live bytes are
+over the lowest level they had since the first check or the last prune by `SLACK` (32 MB; `--slack MB`, 0 is before every
+check but the first, whatever the bytes; `--no-prune` never). A limit by bytes, not by a count of edits: an edit that adds no
+types adds no bytes and prunes nothing. `collect_garbage` is in the patched `ra_ap_hir_ty` (`patched/README.md`: why its one
+`unsafe` call is sound), so nagz's own code has none. rust-analyzer's precondition for the collection is that no other
+database exists: it frees every interned value that nothing holds a strong reference to, and what another database's running
+query holds is such a value. So the patched salsa counts the process's databases (each one from before it is made until it is
+dropped) and a prune collects only at a count of one, holding the count's lock, so that no database is made meanwhile;
+otherwise it does nothing, and the engine counts it as skipped and tries again before the next check. A prune takes salsa's
+`&mut` access first, which waits for every other handle on the database and evicts what the LRU drops, then clears this
+thread's solver cache, numbers the collection (a solver cache of another thread made before it is dropped unread: a
+solver call outside any query is the same execution at the same revision before a prune and after) and collects. The caller holds no type across it: the engine's own memos hold none. The CLI holds one
+database, so it never skips (`tests/cli.rs` checks); a test process holds many.
+
+Live MB at the n-th random edit, release build, 4 cores, 2026-12-20, `cargo build --release`, then the command in each row:
+
+| edits | 50 | 100 | 300 | 500 | 750 | 1,000 | prunes | slowest edit |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 6-function crate, `--types 300 --seed 3 --no-prune` | 204 | 207 | 225 | 250 | 287 | 306 | 0 | 0.10 s |
+| the same, default (`SLACK` 32 MB) | 204 | 208 | 225 | 223 | 221 | 241 | 2 | 0.30 s |
+| the same, `--slack 4` | 201 | 200 | 199 | 200 | 203 | 205 | 32 | 0.10 s |
+| nagz's workspace (9 crates, 1,994 bodies), `. --threads 4 --random 1000 --seed 11 --types 40`, `--no-prune` | 359 | 359 | 357 | 360 | 390 | 366 | 0 | 1.04 s |
+| the same, `--slack 8` | 358 | 359 | 324 | 326 | 384 | 360 | 28 | 1.15 s |
+
+Unpruned, the small crate grows 100 MB over 1,000 edits that differ (about 100 KB an edit at 300 types an edit). On nagz's
+own workspace the edits' own types are small against what the edits to large files re-memoize, so the curve is noise of
+about 30 MB either way and a prune only lowers it (the earlier run, before this change, on 1,271 bodies: 330 to 333 MB over
+1,000 edits, about 3 KB an edit; a review on a 5,534-line repository: 276, 300, 305 MB, a prune every 25 edits held 261 to 266
+with the same findings). A prune took 0.04 to 0.2 s here. The RSS isn't asserted anywhere: the allocator keeps pages.
+
+**What guards it** (`tests/cli.rs` and `src/engine/props.rs`):
+- `live_bytes_stay_flat_over_edits_that_differ_in_their_types`: 300 edits of 300 new types each, `--slack 4`; live bytes at edit
+  300 within 6 MB of those at edit 100, and at least 2 prunes.
+- `live_bytes_grow_over_edits_that_differ_in_their_types_without_pruning`: the same edits with `--no-prune` grow by more than 6
+  MB, so the test above would fail without pruning (206 to 225 MB).
+- `live_bytes_stay_flat_over_edits_that_repeat_their_types`: edits that undo each other leave the same bytes and no prune.
+- `a_pruned_engine_and_one_that_never_prunes_agree_over_edits_that_differ_in_their_types`: two engines over 30 edits, one
+  pruning before every check after the first, give the same findings and the same type of every expression and method
+  resolution at each step. They run one after the other, the pruning one while no other test holds a database (`alone` in
+  `src/engine/props.rs`, a lock every test's engine holds for reading), so it prunes exactly 30 times and skips none.
+- `a_recheck_after_pruning_gives_what_a_full_pass_gives`: the random edit test of "Property tests", with the engine pruning before
+  every check after the first, alone the same way, against a new database (dropped before the next check), in findings and
+  types; every case prunes once per edit.
+- `a_prune_waits_until_the_engine_is_the_only_database`: while a second database lives the prune is skipped, not done, and
+  once it is dropped the next check prunes.
+
+What the other options would have cost (measured before this decision, on 1,271 bodies): a new database in the same process
+doesn't work (the interned tables are the process's: live 330 to 377 MB, RSS 1.66 GB, a 13.4 s edit); a new process in the
+background needs 12 s of first pass and about 1.7 GB for both processes together.
+
+**A file two crates have**, as a module or by `include!`, is linted in each (`a_file_two_crates_include_is_linted_in_both`:
+the same call is an `Option` in one crate and a `Result` in the other). The first version gave the first crate's answer
+only. Two packages can share one too: rust-analyzer gives each package a source root and follows no path out of it, so
+the engine puts the workspace's packages into one (`a_file_of_another_package_is_linted_in_both`). A file outside every
+package of the workspace still isn't found, and what is in it is not linted.
+
+**A file a crate reads by `include!`** is tested after another crate's edit and then its own, in each form and for one and
+two packages (`a_kept_answer_still_knows_the_file_it_read`, `an_edit_of_a_file_that_a_kept_crate_includes_reaches_it`), and
+the random test's workspace has one that a crate reads by `include!` and another has as a module. On the first engine,
+which kept answers per crate, they failed; here the answer is salsa's, so nothing is remembered by hand.
+
+**Known gaps:**
+
+- A file outside every package (`shared/part.rs` in a virtual workspace) isn't linted, and an edit to it isn't known to
+  reach the crates that read it.
+- An `include!` of a file whose name doesn't end in `.rs` isn't linted, and an edit to it isn't known to reach the crates
+  that read it.
+- `#[allow(unused_must_use)] #[cfg_attr(test, warn(unused_must_use))]` outside test-only code gives nothing.
+- `#[allow(..)] m! { .. }` on an item macro call silences what is inside, although rustc ignores it there.
+- An `allow` inside a macro call's arguments isn't seen.
+- A procedural macro that reads a source file itself isn't known to depend on it.
+
+**What wasn't checked is named, never "0 findings".** Each of these is printed as `nagz-hir: not linted: ..` on stderr, and
+the exit code is 3 (`tests/cli.rs`, one test for each): a crate root that can't be read or isn't UTF-8 (rust-analyzer then
+has no such crate), a `mod name;` or `#[path]` whose file is missing, can't be read or isn't UTF-8, an `include!` that
+can't be expanded (the file is missing, unreadable or not UTF-8; in items or in expressions, in any workspace file, found
+again only when that file changes), a workspace file that isn't UTF-8 and a build script that failed (its output is
+missing). `include_str!` and `include_bytes!` are not checked: their types are `&str` and `&[u8; N]` whatever the file holds, so
+no lint reads it. A file that is mode 000 is only tested when the tests don't run as root, which reads it. A folder without a crate, a manifest
+without targets and an `--edit` of a file the workspace doesn't have are a message and exit code 2, not a panic.
+
+**A panic in rust-analyzer** costs the bodies it is in, not the run. Functions whose hidden types need each other, which
+rustc rejects, do it. Each such body is named on stderr and the exit code is 3. Whether rust-analyzer panics on that code
+depends on which function it meets first, so after an edit that kept the database it can lint what a new process can't. A
+stack overflow still ends the process.
+
+**What is left of the first pass**, by the innermost part of each sample on one thread: inference 36%, macro expansion
+21%, the trait solver 21%, impl tables, signatures and attributes 6%, lowering bodies 6%, salsa 4%, parsing 4%, name
+resolution 2%. Loading is 0.6 to 1.3 s with build scripts already run. Nearly all of it is computing types once, so it
+shrinks with threads and not with a better lint, and another lint on the same types should add only its own walk (not measured).
+
+- A process kept warm pays it once, and for an edit outside a body what that edit reaches. It holds 8 to 11 GB meanwhile, on simee.
+- A saved state of the database isn't available: salsa can persist queries, but rust-analyzer's types don't implement
+  it. Saved findings per crate, keyed by the files of the crate and its dependencies, would skip unchanged crates in a
+  cold run; an edit in `sim-core` would still lint nearly everything.
+
+**To ship in nagz**, beyond this:
+
+- A process that stays alive, with a limit on memory. A cold run on 6 threads takes 20 to 27 s, not under a second.
+- New and deleted files, `Cargo.toml`, features and build script output. `Engine::change` only takes new text for files
+  it knows; the rest needs a load, and only reloading the whole workspace exists.
+- The solver cache fixed in rust-analyzer, or the patch carried: a crate on crates.io can't have `[patch]`.
+- Lint levels from `Cargo.toml` and the command line. Attributes are parsed, for the two lints and their groups, but
+  `cfg_attr` only with `test` as its whole condition; `#[allow(warnings)]` and clippy's `allow-unwrap-in-consts = false` are
+  not honored.
+- An `impl` inside a function's body counts everywhere in rustc, and in rust-analyzer only inside that body: what uses it
+  elsewhere has no type, and no finding.
+- A count of the code that rust-analyzer has no type for. Now it gives no finding and says nothing.
+- `tear-pbt` is a git dependency without a version, which the root `deny.toml` refuses; CI doesn't check the spike.
+- Positions for lints that aren't about an expression (items, patterns, types), and constants inside signatures (array
+  lengths, const arguments), which have no body of their own here. Code that only another target or feature compiles
+  needs another load.
+- Each lint on its own fixtures, against clippy. These two say nothing about lints that need MIR or borrow checking.
+
 ## Time and memory
 
-Cloud container, 4 vCPU, 15 GB, 2026-12-19, rust 1.100.1; the spike in release, one thread for the lint pass.
+The first version. Cloud container, 4 vCPU, 15 GB, 2026-12-19, rust 1.100.1; the spike in release, one thread for the lint pass.
 
 | | spike (`ra_ap_hir`) | clippy |
 |---|--:|--:|
@@ -45,7 +271,7 @@ Cloud container, 4 vCPU, 15 GB, 2026-12-19, rust 1.100.1; the spike in release, 
 | an added function in the same file: the edited file / every file | 3.2 to 4.0 s / 52 to 57 s | |
 | peak RSS | 6.3 GB | |
 
-Reproduce: `cargo build --release` here, then with `RUSTUP_TOOLCHAIN=1.100.1`,
+Reproduce at d783a5c: `cargo build --release` here, then with `RUSTUP_TOOLCHAIN=1.100.1`,
 `target/release/nagz-hir-spike <simee checkout> [--edit <file> --times N [--body]]` (findings on stdout in nagz's
 format, phases on stderr).
 
@@ -55,10 +281,7 @@ format, phases on stderr).
   inference, it is the rules around it (spans, macros, lint levels), and those are ordinary code.
 - A cold run is slower than clippy and takes 6.3 GB, so tier 3 is no per-check CLI. Its win is a warm process: 0.1 s
   for an edited file against clippy's minute.
-- A new revision costs 40 s for a full pass even when only a body changed. A warm process lints the changed files and
-  only then the files that could see a changed signature; why salsa re-verifies that much is not yet known.
-- A file two crates include (`#[path]`) is analyzed in one crate's context (Semantics picks the first). It made no
-  difference here; a real tier 3 walks each crate's bodies instead.
+- The 40 s after an edit, the one thread and the file two crates include are answered in "The warm engine" above.
 
 ## Doc links (#12, experiment 1)
 
@@ -122,9 +345,8 @@ Not modeled yet, and silent on this corpus. Each would need a seeded case first:
 
 Continue on `ra_ap_hir`, as a warm process, not a per-run CLI: in nagz behind a feature (`--types`) for the lints that
 need types, with the scoreboard's fixtures for each, and in mek on a warm slot or the local daemon, which keep the
-database between runs. Before that: run the first pass on every core (database snapshots per thread), find the
-40 s re-verification, and walk bodies per crate. Leaving these lints to real clippy (tinkworks/mek#341) stays the
-fallback while a lint is not at parity.
+database between runs. The speed is there for an edit inside a body ("The warm engine"); what is missing to ship is listed there.
+Leaving these lints to real clippy (tinkworks/mek#341) stays the fallback while a lint is not at parity.
 
 ## Pin and bump
 
