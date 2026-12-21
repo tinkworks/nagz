@@ -15,7 +15,7 @@ use crate::nesting;
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{Builds, targets};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -43,18 +43,38 @@ impl Inherited {
 pub(crate) fn squeeze(node: &SyntaxNode) -> String {
     let mut text = String::new();
     for token in node.descendants_with_tokens().filter_map(NodeOrToken::into_token) {
-        match token.kind() {
-            kind if kind.is_trivia() => {}
-            SyntaxKind::STRING if text.ends_with("reason=") => text.push_str("\"\""),
-            _ => text.push_str(token.text()),
+        if let Some(kept) = kept_token(&token, &text) {
+            text.push_str(kept);
         }
     }
     text
 }
 
-/// An attribute as `name(args)`, [`squeeze`]d and with no brackets or `#`: `allow(clippy::todo)`.
+/// What `token` adds to the squeezed `text` before it: nothing for a comment or space, an empty string for the string
+/// of a `reason`, else the token. The one place that rule is.
+fn kept_token<'a>(token: &'a SyntaxToken, text: &str) -> Option<&'a str> {
+    match token.kind() {
+        kind if kind.is_trivia() => None,
+        SyntaxKind::STRING if text.ends_with("reason=") => Some("\"\""),
+        _ => Some(token.text()),
+    }
+}
+
+/// An attribute as `name(args)` with no space, comment, brackets or `#`: `allow(clippy::todo)`. The text of a
+/// `reason = ".."` is left out: what it says is for a reader, and it may look like lints.
 pub(crate) fn attr_text(attr: &ast::Attr) -> String {
-    let text = squeeze(attr.syntax());
+    attr_walk(attr, |_, _| {})
+}
+
+/// [`attr_text`], calling `each` with the text of every token it keeps (the `#`, `!` and brackets too) and where that
+/// token is in the file.
+pub(crate) fn attr_walk(attr: &ast::Attr, mut each: impl FnMut(&str, TextRange)) -> String {
+    let mut text = String::new();
+    for token in attr.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token) {
+        let Some(kept) = kept_token(&token, &text) else { continue };
+        each(kept, token.text_range());
+        text.push_str(kept);
+    }
     let body = text.trim_start_matches('#').trim_start_matches('!');
     body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body).to_string()
 }

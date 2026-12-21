@@ -1,0 +1,82 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unnecessary_clippy_cfg)]
+#![cfg_attr(clippy, allow(clippy::deprecated_cfg_attr))] //~ clippy::unnecessary_clippy_cfg
+
+#[cfg_attr(clippy, allow(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+fn one() {}
+
+#[cfg_attr(clippy, allow(clippy::todo, clippy::dbg_macro))] //~ clippy::unnecessary_clippy_cfg
+fn two() {}
+
+#[cfg_attr(clippy, allow(dead_code, clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+fn some() {}
+
+#[cfg_attr(clippy, allow(clippy::todo, dead_code, clippy::dbg_macro))] //~ clippy::unnecessary_clippy_cfg
+fn some_apart() {}
+
+#[cfg_attr(clippy, allow(clippy::todo, reason = "x"))] //~ clippy::unnecessary_clippy_cfg
+fn with_a_reason() {}
+
+#[cfg_attr(clippy, allow(dead_code))]
+fn none() {}
+
+#[cfg_attr(clippy, allow())]
+fn empty() {}
+
+#[cfg_attr(clippy, allow(clippy))]
+fn one_segment() {}
+
+#[cfg_attr(clippy, allow(clippy::a::b))]
+fn three_segments() {}
+
+#[cfg_attr(clippy, allow(rustfmt::todo))]
+fn another_tool() {}
+
+#[cfg_attr(clippy, warn(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+fn warn_() {}
+
+#[cfg_attr(clippy, deny(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+fn deny_() {}
+
+#[cfg_attr(clippy, forbid(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+fn forbid_() {}
+
+#[cfg_attr(clippy, expect(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+fn expect_() {}
+
+#[cfg_attr(clippy, inline)]
+fn not_a_level() {}
+
+#[cfg_attr(clippy, allow(clippy::todo), inline)]
+fn three_items() {}
+
+#[cfg_attr(not(clippy), allow(clippy::todo))]
+fn not_clippy() {}
+
+#[cfg_attr(clippy = "x", allow(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+fn clippy_with_a_value() {}
+
+#[cfg_attr(feature = "x", allow(clippy::todo))]
+fn another_cfg() {}
+
+#[cfg_attr(clippy, clippy::msrv = "1.0.0")]
+fn a_clippy_attribute() {}
+
+fn inner() {
+    #![cfg_attr(clippy, allow(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+}
+
+#[allow(clippy::unnecessary_clippy_cfg)]
+#[cfg_attr(clippy, allow(clippy::todo))]
+fn allowed() {}
+
+struct S {
+    #[cfg_attr(clippy, allow(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+    a: u8,
+}
+
+fn in_a_body() {
+    #[cfg_attr(clippy, allow(clippy::todo))] //~ clippy::unnecessary_clippy_cfg
+    let a = 1;
+}

@@ -490,9 +490,11 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 one |= text.trim_start_matches(['0', 'x', '_', 'b', 'o']).starts_with('1');
                 super::literals::is_odd(text) || super::idioms::may_matter(&token)
             }
-            K::STRING | K::BYTE_STRING | K::C_STRING => text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2)),
+            K::STRING | K::BYTE_STRING | K::C_STRING => {
+                text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2)) || super::invisible::has_one(text)
+            }
             // `'a'..'z'`, and `('a')..('z')`.
-            K::CHAR | K::BYTE => rest || super::idioms::may_matter(&token),
+            K::CHAR | K::BYTE => rest || super::invisible::has_one(text) || super::idioms::may_matter(&token),
             K::L_PAREN if solid == K::L_PAREN => token.parent().is_some_and(|t| closes(&t) == Some(K::R_PAREN)),
             // An `else` that is empty or ends its line, and an `if` or a block on the line where another ended.
             K::L_CURLY if solid == K::ELSE_KW => next_solid(&token) == Some(K::R_CURLY),

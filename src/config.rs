@@ -92,6 +92,9 @@ pub struct Config {
     pub macro_braces: Vec<(String, char)>,
     /// `msrv` in clippy.toml is before Rust 1.17, the first that elides the `'static` of a constant.
     pub elides_no_static: bool,
+    /// `restriction` has a level above allow in a manifest's `[lints.clippy]`, which cargo hands to clippy on the command
+    /// line.
+    pub restriction_on_command_line: bool,
     /// The crate root's level attributes (`warn(..)`, `cfg_attr(test,allow(..))`), in order, for every file of the
     /// crate.
     crate_levels: Vec<String>,
@@ -126,6 +129,7 @@ impl Default for Config {
             check_private_items: false,
             macro_braces: Vec::new(),
             elides_no_static: false,
+            restriction_on_command_line: false,
             crate_levels: Vec::new(),
             features: Features::new(),
             force_warn: Vec::new(),
@@ -145,6 +149,14 @@ pub(crate) fn is_before(version: &str, minor: u32) -> bool {
 pub(crate) fn minor_of(version: &str) -> Option<u32> {
     let mut parts = version.split('.').map(str::parse::<u32>);
     (parts.next() == Some(Ok(1))).then(|| parts.next()?.ok()).flatten()
+}
+
+impl Config {
+    /// Whether the Rust version that the crate says it needs is before 1.`minor`.
+    #[must_use]
+    pub fn msrv_before(&self, minor: u32) -> bool {
+        self.msrv.is_some_and(|m| m < minor)
+    }
 }
 
 /// The edition that `Cargo.toml`'s `edition` is, as a year.
@@ -318,6 +330,9 @@ impl Config {
             let level = *level;
             if name == WARNINGS {
                 self.warnings = level;
+            }
+            if name == "clippy::restriction" && level > Level::Allow {
+                self.restriction_on_command_line = true;
             }
             for &lint in Lint::ALL {
                 if let Some(by_group) = names(lint, name)

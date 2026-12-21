@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::deprecated_cfg_attr)]
+
+#[cfg_attr(rustfmt, rustfmt_skip)] //~ clippy::deprecated_cfg_attr
+fn skip_by_name() {}
+
+#[cfg_attr(rustfmt, rustfmt::skip)] //~ clippy::deprecated_cfg_attr
+fn skip_by_path() {}
+
+#[cfg_attr(rustfmt, foo::skip)] //~ clippy::deprecated_cfg_attr
+fn skip_last_segment() {}
+
+#[cfg_attr(rustfmt, skip)] //~ clippy::deprecated_cfg_attr
+fn skip_alone() {}
+
+#[cfg_attr(rustfmt = "x", rustfmt_skip)] //~ clippy::deprecated_cfg_attr
+fn skip_with_a_value() {}
+
+#[cfg_attr(rustfmt, rustfmt_skip = "x")] //~ clippy::deprecated_cfg_attr
+fn skipped_value() {}
+
+#[cfg_attr(rustfmt, rustfmt::skip, inline)]
+fn three_items() {}
+
+#[cfg_attr(not(rustfmt), rustfmt::skip)]
+fn not_rustfmt() {}
+
+#[cfg_attr(rustfmt, inline)]
+fn not_a_skip() {}
+
+#[cfg_attr(feature = "x", rustfmt_skip)]
+fn not_the_rustfmt_cfg() {}
+
+fn inner() {
+    #![cfg_attr(rustfmt, rustfmt::skip)]
+}
+
+#[allow(clippy::deprecated_cfg_attr)]
+#[cfg_attr(rustfmt, rustfmt_skip)]
+fn allowed() {}
+
+struct S {
+    #[cfg_attr(rustfmt, rustfmt::skip)] //~ clippy::deprecated_cfg_attr
+    a: u8,
+}
+
+fn in_a_body() {
+    #[cfg_attr(rustfmt, rustfmt::skip)] //~ clippy::deprecated_cfg_attr
+    let a = [1,  2];
+}
+
+macro_rules! m {
+    () => {
+        #[cfg_attr(rustfmt, rustfmt_skip)]
+        fn from_a_macro() {}
+    };
+}
+m!();

@@ -1112,6 +1112,46 @@ fn a_directory_that_cannot_be_listed_is_an_error_only_where_a_crate_may_have_fil
     }
 }
 
+#[test]
+fn a_lint_group_with_the_priority_of_a_lint_is_a_finding_in_the_manifest() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n");
+    d.write("src/lib.rs", "pub fn f() {}\n");
+    let out = d.nagz(&[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("lint group `pedantic` has the same priority (0) as a lint"), "{stdout}");
+    assert!(stdout.contains("--> Cargo.toml:4:1"), "{stdout}");
+    assert!(stdout.starts_with("error:"), "a correctness lint is deny: {stdout}");
+    assert_eq!(out.status.code(), Some(1));
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\ntodo = \"allow\"\n");
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+    d.write(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\n[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\nlint_groups_priority = \"allow\"\n",
+    );
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+}
+
+#[test]
+fn restriction_in_the_manifest_is_a_finding_of_each_crate_at_the_top_of_its_root() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\nrestriction = { level = \"warn\", priority = -1 }\n");
+    d.write("src/lib.rs", "pub fn f() {}\n");
+    d.write("src/main.rs", "fn main() {}\n");
+    let stdout = String::from_utf8_lossy(&d.nagz(&[]).stdout).to_string();
+    assert!(stdout.contains("--> src/lib.rs:1:1") && stdout.contains("--> src/main.rs:1:1"), "{stdout}");
+    assert_eq!(stdout.matches("`clippy::restriction` is not meant to be enabled as a group").count(), 2, "{stdout}");
+    d.write(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\n[lints.clippy]\nrestriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\n",
+    );
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+    d.write("src/lib.rs", "#![allow(clippy::blanket_clippy_restriction_lints)]\n");
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\nrestriction = { level = \"warn\", priority = -1 }\n");
+    let stdout = String::from_utf8_lossy(&d.nagz(&[]).stdout).to_string();
+    assert!(!stdout.contains("src/lib.rs"), "{stdout}");
+}
+
 /// Runs nagz in `dir` with these arguments and no others.
 fn nagz_in(dir: &Dir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_nagz")).args(args).current_dir(&dir.0).output().expect("nagz runs")

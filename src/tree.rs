@@ -552,11 +552,44 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
         let used = places.get(path.as_path()).is_none_or(|&i| used(i));
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
-    if !crate_wide.is_empty() {
-        report.findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
-        report.findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
-    }
+    add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
     report
+}
+
+/// The findings of whole crates, in the order of the files', then those of the root manifest.
+fn add_crate_wide(
+    source: &Whole<'_>,
+    findings: &mut Vec<(String, Finding)>,
+    crate_wide: BTreeMap<String, Vec<Finding>>,
+    packages: &[crate_lints::Package<'_>],
+) {
+    if !crate_wide.is_empty() {
+        findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
+        findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
+    }
+    crate::cargo_lints::add(source, findings, || crate_levels(source, packages));
+}
+
+/// The levels of each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
+/// root, which are those of an example's or a test's too. A target that needs a feature that is off isn't built, and clippy
+/// reads nothing of it.
+fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<Config> {
+    packages
+        .iter()
+        .flat_map(|(dir, config)| {
+            let roots: Vec<Config> = targets(dir, source)
+                .iter()
+                .filter(|t| t.is_built(&config.features))
+                .filter_map(|t| source.text(&t.root))
+                .map(|text| {
+                    let mut own = config.without_crate_root();
+                    own.allow_from_crate_root(&text);
+                    own
+                })
+                .collect();
+            if roots.is_empty() { vec![(*config).clone()] } else { roots }
+        })
+        .collect()
 }
 
 /// The crates that have a file in one of `views`, by their package's configuration among `configs`.

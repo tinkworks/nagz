@@ -1,0 +1,195 @@
+//! The lints on attributes: `blanket_clippy_restriction_lints`, `deprecated_cfg_attr`, `deprecated_clippy_cfg_attr`,
+//! `deprecated_semver`, `duplicated_attributes`, `inline_fn_without_body`, `mixed_attributes_style`, `non_minimal_cfg`,
+//! `repr_packed_without_abi`, `unnecessary_clippy_cfg` and `useless_attribute`.
+//!
+//! Four of them look before macros are expanded, at each attribute as it is written ([`cfg_attrs`]). The others look at
+//! the list of attributes of one node after expansion ([`list`]).
+
+mod cfg_attrs;
+mod item_attrs;
+mod lint_attrs;
+pub(super) mod list;
+mod lists;
+pub(super) mod meta;
+
+use super::{Sink, docs};
+use crate::work::metered;
+use crate::{Config, Lint};
+use ra_ap_syntax::ast::{self, AstNode};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
+use std::borrow::Cow;
+
+/// Run the lints on attributes on `node`: on it, if it is an attribute, and on the list of those that it has.
+pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+    use SyntaxKind as K;
+    match node.kind() {
+        K::ATTR => {
+            if let (Some(attr), Some(owner)) = (ast::Attr::cast(node.clone()), node.parent()) {
+                cfg_attrs::check(&meta::Attr::of(&attr), &owner, config, sink);
+            }
+        }
+        // The attributes of a call are gone with it.
+        K::MACRO_CALL | K::MACRO_EXPR | K::MACRO_STMTS | K::MACRO_ITEMS | K::MACRO_PAT | K::MACRO_TYPE => {}
+        kind => {
+            let list = list::of(node);
+            let is_item = is_item(node);
+            if list.entries.is_empty() && !is_item {
+                return;
+            }
+            let mut found: Vec<(Lint, TextSize, Cow<'static, str>)> = Vec::new();
+            let mut collect = |lint: Lint, _: &SyntaxNode, at: TextSize, message: Cow<'static, str>| found.push((lint, at, message));
+            if is_item {
+                metered("docs", || docs::four_slashes(node, &list, &mut collect));
+            }
+            if !list.entries.is_empty() {
+                lint_attrs::check(&list, node, &mut collect);
+                lists::duplicated(&list, node, &mut collect);
+                metered("docs", || docs::check(&list, node, &mut collect));
+                if is_item {
+                    lists::mixed(&list, node, &mut collect);
+                }
+            }
+            match kind {
+                K::USE => lint_attrs::useless(&list, node, true, &mut collect),
+                K::EXTERN_CRATE => lint_attrs::useless(&list, node, false, &mut collect),
+                K::STRUCT | K::ENUM | K::UNION => item_attrs::repr_packed(&list, node, config, &mut collect),
+                K::FN => item_attrs::inline_without_body(&list, node, &mut collect),
+                _ => {}
+            }
+            // These come after macros and `cfg`s are expanded: what a `cfg` takes away has no finding.
+            if !found.is_empty() && !list.removed && !list::is_removed(node) {
+                for (lint, at, message) in found {
+                    sink(lint, node, at, message);
+                }
+            }
+        }
+    }
+}
+
+/// Whether the Rust version that the crate says it needs, at `node`, is before 1.`minor`: the nearest
+/// `#![clippy::msrv = ".."]`, or else the crate's `msrv` or `rust-version`.
+fn msrv_before(node: &SyntaxNode, config: &Config, minor: u32) -> bool {
+    let nearest = node
+        .ancestors()
+        .find_map(|n| crate::source::own_attrs(&n).filter_map(|a| a.strip_prefix("clippy::msrv=").map(str::to_string)).last());
+    match nearest {
+        Some(version) => crate::config::is_before(version.trim_matches('"'), minor),
+        None => config.msrv_before(minor),
+    }
+}
+
+/// An item of a module or a block: `check_item`'s, and not an associated or a foreign item's.
+fn is_item(node: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    matches!(
+        node.kind(),
+        K::CONST
+            | K::ENUM
+            | K::EXTERN_BLOCK
+            | K::EXTERN_CRATE
+            | K::FN
+            | K::IMPL
+            | K::MACRO_DEF
+            | K::MACRO_RULES
+            | K::MODULE
+            | K::STATIC
+            | K::STRUCT
+            | K::TRAIT
+            | K::TYPE_ALIAS
+            | K::UNION
+            | K::USE
+    ) && !node.parent().is_some_and(|p| matches!(p.kind(), K::ASSOC_ITEM_LIST | K::EXTERN_ITEM_LIST))
+}
+
+/// What the fixtures can't hold, since the crate they are in doesn't compile with it, or has no proc macro.
+#[cfg(test)]
+mod tests {
+    use crate::Lint;
+    use crate::syntax::tests::places;
+
+    #[test]
+    fn a_derive_is_gone_and_an_attribute_macro_leaves_the_item_alone() {
+        // clippy 1.100.1: the line of the first attribute that is left, which is not the derive's.
+        let derived = "#[derive(Debug)]\n#[allow(unused)]\nstruct S;\nfn f() {}\n";
+        assert_eq!(places(Lint::MixedAttributesStyle, derived), []);
+        let first = "#[test]\n#[allow(unused)]\nfn f() {\n    #![allow(dead_code)]\n}\n";
+        assert_eq!(places(Lint::MixedAttributesStyle, first), [(2, 1)]);
+        // An attribute that may be a macro may have rewritten the item.
+        let unknown = "#[tokio::main]\n#[allow(unused)]\nfn f() {\n    #![allow(dead_code)]\n}\n";
+        assert_eq!(places(Lint::MixedAttributesStyle, unknown), []);
+        assert_eq!(places(Lint::DuplicatedAttributes, "#[serde(skip)]\n#[serde(skip)]\nstruct S;\n"), []);
+    }
+
+    #[test]
+    fn a_lint_that_clippy_takes_for_a_use_s_own_ends_the_check() {
+        let useless = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nuse std::io;\n")).len();
+        assert_eq!(useless("#[allow(foo)]"), 1);
+        assert_eq!(useless("#[allow(unused)]\n#[allow(foo)]"), 0);
+        assert_eq!(useless("#[allow(foo)]\n#[allow(unused)]"), 1);
+        assert_eq!(useless("#[allow(a::b::c)]"), 0);
+        assert_eq!(useless("#[allow(rustc::foo)]"), 0);
+        assert_eq!(useless("#[allow(::foo)]"), 0);
+        assert_eq!(useless("#[allow(\"x\")]"), 0);
+        assert_eq!(useless("#[allow(foo = \"x\")]"), 1);
+        assert_eq!(useless("#[allow(clippy::unused_trait_names)]"), 0);
+        assert_eq!(useless("#[allow(clippy::todo)]"), 1);
+        let crate_ = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nextern crate alloc;\n")).len();
+        assert_eq!(crate_("#[macro_use]\n#[allow(unused_imports)]"), 0);
+        assert_eq!(crate_("#[allow(unused_imports)]"), 1);
+        assert_eq!(crate_("#[allow(unused_extern_crates)]"), 0);
+        assert_eq!(crate_("#[allow(unused_imports, unused_extern_crates)]"), 0);
+        // The first line of the attribute, from its first character that isn't whitespace, where it is on that line.
+        assert_eq!(places(Lint::UselessAttribute, "fn f() {\n    let a = 1; #[allow(foo)]\n    use std::io;\n}\n"), [(2, 5)]);
+        assert_eq!(places(Lint::UselessAttribute, "#[cfg_attr(\n    clippy,\n    allow(foo)\n)]\nuse std::io;\n"), []);
+    }
+
+    #[test]
+    fn a_cfg_that_a_clippy_run_settles_decides() {
+        let found = |text: &str| places(Lint::DuplicatedAttributes, text).len();
+        let twice = "#[allow(dead_code)]\n#[allow(dead_code)]\nfn f() {}\n";
+        assert_eq!(found(twice), 1);
+        assert_eq!(found(&format!("#[cfg(any())]\n{twice}")), 0);
+        assert_eq!(found(&format!("#[cfg(clippy)]\n{twice}")), 1);
+        assert_eq!(found(&format!("#[cfg(any())]\nmod m {{\n{twice}}}\n")), 0);
+        // What a feature or a target says is not known: the item is taken to be there, and its `cfg_attr` not to have given anything.
+        assert_eq!(found(&format!("#[cfg(feature = \"a\")]\n{twice}")), 1);
+        assert_eq!(found("#[allow(dead_code)]\n#[cfg_attr(feature = \"a\", allow(dead_code))]\nfn f() {}\n"), 0);
+        assert_eq!(found("#[allow(dead_code)]\n#[cfg_attr(clippy, allow(dead_code))]\nfn f() {}\n"), 1);
+    }
+
+    #[test]
+    fn a_meta_item_deeper_than_rustc_reads_is_left_alone() {
+        let deep = |n: usize| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n));
+        assert_eq!(places(Lint::NonMinimalCfg, &deep(10)).len(), 10);
+        assert_eq!(places(Lint::NonMinimalCfg, &deep(100)), []);
+    }
+
+    #[test]
+    fn a_version_is_what_the_semver_crate_reads() {
+        let bad = |since: &str| places(Lint::DeprecatedSemver, &format!("#[deprecated(since = \"{since}\")]\nfn f() {{}}\n")).len();
+        for good in
+            ["0.0.0", "1.2.3", "10.20.30", "1.2.3-alpha.1", "1.2.3-0a", "1.2.3+001", "1.2.3-x-y+a-b.c", "TBD", "CURRENT_RUSTC_VERSION"]
+        {
+            assert_eq!(bad(good), 0, "{good}");
+        }
+        for wrong in [
+            "",
+            "1",
+            "1.2",
+            "1.2.3.4",
+            "01.2.3",
+            "1.2.03",
+            "1.2.3-",
+            "1.2.3-01",
+            "1.2.3+",
+            "1.2.3-a..b",
+            "1.2.3 ",
+            "v1.2.3",
+            "99999999999999999999.0.0",
+            "1.2.3-é",
+        ] {
+            assert_eq!(bad(wrong), 1, "{wrong}");
+        }
+        assert_eq!(places(Lint::DeprecatedSemver, "#[deprecated(since = 1)]\nfn f() {}\n").len(), 1);
+    }
+}

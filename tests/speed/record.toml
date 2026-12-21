@@ -5,10 +5,12 @@ budget = 1000
 [meters]
 almost_complete_range = { allocations = 54, calls = 5, lints = 1 }
 approx_constant = { allocations = 416, calls = 416, lints = 1 }
+attributes = { allocations = 16640, calls = 24150, lints = 11, why = "over the budget when it was set (2026-12-20): 11 lints of #52 read the attributes of each node through one list (about 1,500 each): each attribute is read as rustc's parser reads it, and the list is compared with itself" }
 builtin_type_shadow = { allocations = 4, calls = 3, lints = 1 }
 casts_and_ranges = { allocations = 50, calls = 24503, lints = 2 }
 comparisons = { allocations = 1326, calls = 187, lints = 4 }
 crate_lints = { allocations = 25993, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate" }
+docs = { allocations = 51066, calls = 331, lints = 5, why = "over the budget when it was set (2026-12-20): 5 lints of #52 read the docs of an item, which are parsed as markdown once for all of them (the parser allocates each event), and the corpus is made of documented code" }
 empty_lines = { allocations = 2233, calls = 231, lints = 2, why = "over the budget when it was set (2026-12-20): looks at the tokens before each item for blank lines and comments" }
 excessive_nesting = { allocations = 0, calls = 7, lints = 1 }
 explicit_write = { allocations = 2700, calls = 900, lints = 1, why = "over the budget when it was set (2026-12-20): builds the text of each method call on a writer to compare it with `write!`" }
@@ -16,7 +18,9 @@ expressions = { allocations = 5158, calls = 1554, lints = 6 }
 flow = { allocations = 40224, calls = 24503, lints = 19, why = "over the budget when it was set (2026-12-20): 19 lints of #54 in one meter, 2,100 each; to be split by lint" }
 formatting = { allocations = 1201, calls = 319, lints = 5 }
 functions = { allocations = 3712, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
+invisible_characters = { allocations = 416, calls = 416, lints = 1 }
 let_with_type_underscore = { allocations = 610, calls = 275, lints = 1 }
+lint_groups_priority = { allocations = 5, calls = 1, lints = 1 }
 literals = { allocations = 417, calls = 416, lints = 6 }
 macro_arguments = { allocations = 2127, calls = 90, lints = 0 }
 macro_definitions = { allocations = 38, calls = 1, lints = 1 }

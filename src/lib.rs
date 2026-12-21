@@ -7,6 +7,7 @@
 
 mod builds;
 mod cache;
+mod cargo_lints;
 mod cfg;
 mod change;
 mod complexity;

@@ -1,0 +1,10 @@
+# A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+[package]
+name = "manifest_allowed"
+version = "0.0.0"
+edition = "2024"
+
+[lints.clippy]
+lint_groups_priority = "allow"
+pedantic = "warn"
+todo = "allow"

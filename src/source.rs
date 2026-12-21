@@ -188,6 +188,18 @@ fn lint_for(
         }
         metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, &mut report));
     }
+    // `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
+    if config.restriction_on_command_line {
+        let roots: Vec<Crates<'_>> = crates
+            .iter()
+            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_root.is_none()).cloned().collect() })
+            .collect();
+        let root = file.syntax();
+        for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, &roots, at) {
+            let message = "`clippy::restriction` is not meant to be enabled as a group".to_string();
+            out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message });
+        }
+    }
     out
 }
 

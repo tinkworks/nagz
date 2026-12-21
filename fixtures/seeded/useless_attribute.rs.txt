@@ -1,0 +1,146 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::useless_attribute)]
+
+#[allow(foo)] //~ clippy::useless_attribute
+use std::io;
+
+#[warn(foo)] //~ clippy::useless_attribute
+use std::fs;
+
+#[deny(foo)] //~ clippy::useless_attribute
+use std::env;
+
+#[forbid(foo)] //~ clippy::useless_attribute
+use std::fmt;
+
+#[expect(foo)] //~ clippy::useless_attribute
+use std::path;
+
+#[allow(clippy::foo)] //~ clippy::useless_attribute
+use std::ops;
+
+#[allow(foo, bar)] //~ clippy::useless_attribute
+use std::mem;
+
+#[allow()] //~ clippy::useless_attribute
+use std::sync;
+
+#[allow(foo, dead_code)]
+use std::process;
+
+#[allow(dead_code, foo)]
+use std::iter;
+
+#[allow(dead_code)]
+use std::thread;
+
+#[allow(deprecated)]
+use std::any;
+
+#[allow(unused_imports)]
+use std::cell;
+
+#[allow(unused)]
+use std::rc;
+
+#[allow(unused_braces)]
+use std::borrow::{self};
+
+#[allow(clippy::wildcard_imports)]
+use std::collections::*;
+
+#[allow(clippy::enum_glob_use)]
+use std::cmp::Ordering::*;
+
+#[allow(clippy::module_name_repetitions)]
+use std::str;
+
+#[allow(unreachable_pub)]
+pub use std::string;
+
+#[allow(rustc::foo)]
+use std::vec;
+
+#[allow(foo)] //~ clippy::useless_attribute
+#[allow(foo)] //~ clippy::useless_attribute
+use std::convert;
+
+#[allow(unused)]
+#[allow(foo)]
+use std::default;
+
+#[allow(foo)] //~ clippy::useless_attribute
+#[cfg(unix)]
+use std::hash;
+
+#[cfg(unix)]
+#[allow(foo)] //~ clippy::useless_attribute
+use std::marker;
+
+#[allow(foo)] #[allow(bar)] //~ clippy::useless_attribute
+use std::time;
+
+#[cfg_attr(clippy, allow(foo))] //~ clippy::useless_attribute
+use std::ptr;
+
+#[cfg_attr(not(clippy), allow(foo))]
+use std::pin;
+
+#[cfg_attr(clippy, allow(foo), allow(bar))] //~ clippy::useless_attribute
+use std::future;
+
+#[cfg_attr(
+    clippy,
+    allow(foo)
+)]
+use std::task;
+
+#[allow(clippy::useless_attribute)]
+#[allow(foo)]
+use std::ffi;
+
+#[allow(foo)] //~ clippy::useless_attribute
+extern crate alloc;
+
+#[allow(unused_imports)] //~ clippy::useless_attribute
+extern crate core;
+
+#[allow(unused_extern_crates)]
+extern crate std as std3;
+
+#[allow(unused_extern_crates, foo)]
+extern crate std as std4;
+
+#[allow(foo, unused_extern_crates)]
+extern crate std as std5;
+
+#[cfg(unix)]
+extern crate std as std8;
+
+fn in_a_body() {
+    #[allow(foo)] //~ clippy::useless_attribute
+    use std::mem::swap;
+
+    let _ = 1; #[allow(foo)] //~ clippy::useless_attribute
+    use std::mem::take;
+}
+
+mod m {
+    #[allow(foo)] //~ clippy::useless_attribute
+    use std::mem::replace;
+}
+
+#[allow(foo)]
+fn a_function() {}
+
+#[allow(foo)]
+const A: () = ();
+
+macro_rules! m {
+    () => {
+        #[allow(foo)]
+        use std::mem::drop;
+    };
+}
+m!();
