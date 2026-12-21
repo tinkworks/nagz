@@ -51,7 +51,7 @@ template, so a bump is made there and copied out, never here.
 
 - `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments), `printing.rs` (the macros `print_stdout` and `print_stderr` look for),
   `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file; batch 1 of #61 is in `options/`, `cognitive/`, `uses/`, `declarations/` and `blocks/`, and `scan.rs` reads the names of a file once;
-  `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
+  `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`); `syntax/doc_markdown.rs` (the seven doc lints of batch 12, on pulldown-cmark), `lifetimes.rs`, `imports.rs`, `non_expressive_names.rs`, `item_lints.rs`, `numbers.rs` and `branches.rs` are the families of batch 12, each with `check` on every node and `gap` for what it misses, `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
   `outline.rs` is what they need of a file, `krate.rs` the crate's modules, `names.rs` what their names mean and what is exported, `cfg.rs` its predicates),
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `needed.rs` (what a listing leaves out and a crate needs: links, members and modules in `vendor/` or `target/`), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
@@ -72,6 +72,7 @@ template, so a bump is made there and copied out, never here.
   seeded ones, which `scoreboard.py fixtures` runs).
 - `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
   and the recommendation in its README.
+- `scripts/offline_registry.py` — the lints of batch 12 against clippy on the crates of a local cargo registry (README, batch 12).
 - `scripts/registry.py` — nagz against clippy on the most downloaded crates of crates.io, for some lints (README, batch 1); `classify` says which
   of nagz's extra findings are code under a `cfg` that clippy's run didn't build.
 - `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README). `census.json` there says what each of

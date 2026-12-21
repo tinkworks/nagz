@@ -1,0 +1,126 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::checked_conversions)]
+
+pub fn upper_bounds(x: u32, a: u64, b: u8, z: usize) {
+    let _ = x <= i32::MAX as u32; //~ clippy::checked_conversions
+    let _ = x <= (i32::MAX as u32); //~ clippy::checked_conversions
+    let _ = (x <= i32::MAX as u32); //~ clippy::checked_conversions
+    let _ = i32::MAX as u32 >= x; //~ clippy::checked_conversions
+    let _ = x <= u8::MAX as u32; //~ clippy::checked_conversions
+    let _ = x <= u16::MAX as u32; //~ clippy::checked_conversions
+    let _ = a <= u32::MAX as u64; //~ clippy::checked_conversions
+    let _ = a <= i64::MAX as u64; //~ clippy::checked_conversions
+    let _ = z <= isize::MAX as usize; //~ clippy::checked_conversions
+    let _ = x <= u32::from(u8::MAX); //~ clippy::checked_conversions
+    let _ = x <= u32::from(u8::max_value()); //~ clippy::checked_conversions
+    let _ = x <= <i32>::MAX as u32; //~ clippy::checked_conversions
+    let _ = x <= i32::max_value() as u32; //~ clippy::checked_conversions
+    let _ = b <= i8::MAX as u8; //~ clippy::checked_conversions
+    let _ = x + 1 <= i32::MAX as u32; //~ clippy::checked_conversions
+    let _ = f(x) <= i32::MAX as u32; //~ clippy::checked_conversions
+    let _ = if x <= i32::MAX as u32 { 1 } else { 2 }; //~ clippy::checked_conversions
+}
+
+pub fn both_bounds(a: i64, c: i32, d: i8) {
+    let _ = a <= i64::from(i32::MAX) && a >= i64::from(i32::MIN); //~ clippy::checked_conversions
+    let _ = a >= 0 && a <= u32::MAX as i64; //~ clippy::checked_conversions
+    let _ = a <= u32::MAX as i64 && a >= 0; //~ clippy::checked_conversions
+    let _ = 0 <= a && u32::MAX as i64 >= a; //~ clippy::checked_conversions
+    let _ = a <= i32::MAX as i64 && a >= i32::MIN as i64; //~ clippy::checked_conversions
+    let _ = a <= u32::MAX as i64 && a >= 0i64; //~ clippy::checked_conversions
+    let _ = c <= i16::MAX as i32 && c >= i16::MIN as i32; //~ clippy::checked_conversions
+    let _ = c >= 0 && c <= u8::MAX as i32; //~ clippy::checked_conversions
+    let _ = c >= 0 && c <= u8::MAX as i32 && c > 3; //~ clippy::checked_conversions
+    let _ = (a >= 0) && (a <= u32::MAX as i64); //~ clippy::checked_conversions
+    let _ = f(1) as i64 >= 0 && f(1) as i64 <= u32::MAX as i64; //~ clippy::checked_conversions
+    let _ = d >= 0 && d <= i8::MAX as i8;
+}
+
+pub fn left_alone(x: u32, a: i64, c: i32, b: u8, u: u128) {
+    let _ = x <= std::i32::MAX as u32;
+    let _ = x <= core::i32::MAX as u32;
+    let _ = c <= i32::MAX as i32;
+    let _ = c <= i16::MAX as i32;
+    let _ = a <= u32::MAX as i64 && a >= i32::MIN as i64;
+    let _ = a >= 0 && a < u32::MAX as i64;
+    let _ = a > 0 && a <= u32::MAX as i64;
+    let _ = c <= i16::MAX as i32 && c >= -5;
+    let _ = c <= i16::MAX as i32 && c >= i8::MIN as i32;
+    let _ = c <= i16::MAX as i32 && D_ >= i16::MIN as i32;
+    let _ = a >= 0 && a <= u32::MAX as i64 || c > 1; //~ clippy::checked_conversions
+    let _ = x < i32::MAX as u32;
+    let _ = x >= i32::MAX as u32;
+    let _ = x as i64 <= i32::MAX as i64;
+    let _ = u <= i128::MAX as u128;
+    let _ = u <= u64::MAX as u128;
+    let _ = x <= u32::from(1u8);
+    let _ = x <= u64::from(u8::MAX) as u32 + 1;
+    let _ = x <= u32::MAX;
+    let _ = c >= i16::MIN as i32;
+    let _ = f(1) as i32 <= i32::MAX as i32;
+    let _ = a <= i32::MAX as i64 && a >= i32::MIN as i64 && a != 0; //~ clippy::checked_conversions
+    let _ = a >= 0 && a <= 5;
+}
+
+const D_: i32 = 0;
+
+fn f(x: u32) -> u32 {
+    x
+}
+
+pub const fn in_const(x: u32) -> bool {
+    x <= i32::MAX as u32
+}
+
+pub const IN_CONST: bool = 5 <= i32::MAX as u32;
+pub static IN_STATIC: bool = 5 <= i32::MAX as u32;
+pub const ARRAY: [u8; if 5 <= i32::MAX as u32 { 1 } else { 2 }] = [0; 1];
+
+pub fn not_in_const(x: u32) -> bool {
+    let c = || x <= i32::MAX as u32; //~ clippy::checked_conversions
+    x <= i32::MAX as u32 //~ clippy::checked_conversions
+}
+
+pub fn const_block(x: u32) -> bool {
+    const { 5 <= i32::MAX as u32 }
+}
+
+#[clippy::msrv = "1.33"]
+pub fn old(x: u32) -> bool {
+    x <= i32::MAX as u32
+}
+
+#[clippy::msrv = "1.34"]
+pub fn newer(x: u32) -> bool {
+    x <= i32::MAX as u32 //~ clippy::checked_conversions
+}
+
+pub fn in_macros(x: u32, a: i64) {
+    assert!(x <= i32::MAX as u32); //~ clippy::checked_conversions
+    println!("{}", a >= 0 && a <= u32::MAX as i64); //~ clippy::checked_conversions
+    let _ = vec![x <= i32::MAX as u32]; //~ clippy::checked_conversions
+    let _ = matches!(x <= i32::MAX as u32, true); //~ clippy::checked_conversions
+}
+
+#[allow(clippy::checked_conversions)]
+pub fn allowed(x: u32) -> bool {
+    x <= i32::MAX as u32
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        let x = 1u32;
+        let _ = x <= i32::MAX as u32; //~ clippy::checked_conversions
+    }
+}
+
+mod shadowed {
+    use std::u32;
+
+    pub fn f(x: u64) -> bool {
+        x <= u32::MAX as u64
+    }
+}

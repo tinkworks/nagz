@@ -157,6 +157,13 @@ pub struct Config {
     crate_levels: Vec<String>,
     /// The features of the package that are on.
     pub(crate) features: Features,
+    /// The options of the doc lints, of `wildcard_imports`, of the name lints and of `pub_underscore_fields`.
+    pub(crate) docs: crate::syntax::doc_markdown::Options,
+    pub(crate) imports: crate::syntax::imports::Options,
+    pub(crate) names: crate::syntax::non_expressive_names::Options,
+    pub(crate) item_lints: crate::syntax::item_lints::Options,
+    /// The options of the number lints.
+    pub(crate) numbers: crate::syntax::numbers::Options,
     /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
@@ -201,6 +208,11 @@ impl Default for Config {
             restriction_on_command_line: false,
             crate_levels: Vec::new(),
             features: Features::new(),
+            docs: crate::syntax::doc_markdown::Options::default(),
+            imports: crate::syntax::imports::Options::default(),
+            names: crate::syntax::non_expressive_names::Options::default(),
+            item_lints: crate::syntax::item_lints::Options::default(),
+            numbers: crate::syntax::numbers::Options::default(),
             force_warn: Vec::new(),
             deny_warnings: false,
             items: crate::item_options::ItemOptions::default(),
@@ -215,6 +227,16 @@ pub(crate) use crate::syntax::flow::options::Version;
 /// `1.70`, `1.70.0` or `1.70.0-nightly` as a version: the one reading of a Rust version, that of the lints of control
 /// flow too.
 pub(crate) use crate::syntax::flow::options::version as parse_version;
+
+/// What clippy would refuse in the keys of the lints of batch 12: a list that isn't of names, a way of behaving that it hasn't.
+pub(crate) fn check_options(doc: &toml::Table) -> Result<(), String> {
+    let strip = |e: String| e.trim_start_matches("clippy.toml: ").to_string();
+    crate::syntax::doc_markdown::Options::default().apply(doc).map_err(strip)?;
+    crate::syntax::imports::Options::default().apply(doc).map_err(strip)?;
+    crate::syntax::non_expressive_names::Options::default().apply(doc).map_err(strip)?;
+    crate::syntax::item_lints::Options::default().apply(doc).map_err(strip)?;
+    crate::syntax::numbers::Options::default().apply(doc).map_err(strip)
+}
 
 /// Whether the Rust `version` ("1.16" or "1.16.0") is before 1.`minor`.
 pub(crate) fn is_before(version: &str, minor: u32) -> bool {
@@ -417,6 +439,12 @@ impl Config {
                 self.macro_braces.push((name.to_string(), brace));
             }
         }
+        // What is wrong in them was refused when the file was read ([`check_options`]).
+        let _ = self.docs.apply(doc);
+        let _ = self.imports.apply(doc);
+        let _ = self.names.apply(doc);
+        let _ = self.item_lints.apply(doc);
+        let _ = self.numbers.apply(doc);
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
         }

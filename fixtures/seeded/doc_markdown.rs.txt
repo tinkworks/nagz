@@ -1,0 +1,113 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A doc comment can't have the
+// mark in it, so the line of the item says how far up with `^`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::doc_markdown)]
+
+/// Calls foo_bar and then more.
+pub fn underscore() {} //~^ clippy::doc_markdown
+
+/// Returns a std::io::Error when it fails.
+pub fn path() {} //~^ clippy::doc_markdown
+
+/// A MyType in a CamelCase way: IoError, HashMap and XMLHttpRequest.
+pub fn camel() {} //~^ clippy::doc_markdown
+
+/// Call it as run() or as run(1).
+pub fn call() {} //~^ clippy::doc_markdown
+
+/// Go to http://example.com/a_b for more.
+pub fn url() {} //~^ clippy::doc_markdown
+
+/// Text with a ` backtick that has no pair.
+pub fn unbalanced() {} //~^ clippy::doc_markdown
+
+/// On the first line.
+/// And on_the_second line.
+pub fn second() {} //~^ clippy::doc_markdown
+
+/// Docs of a list:
+/// - an item with foo_bar
+/// - and another
+pub fn in_a_list() {} //~^^ clippy::doc_markdown
+
+/// ## A heading with foo_bar
+pub fn heading() {} //~^ clippy::doc_markdown
+
+/** A block comment with foo_bar. */
+pub fn block() {} //~^ clippy::doc_markdown
+
+pub struct Fields {
+    /// Field with foo_bar.
+    pub a: u8, //~^ clippy::doc_markdown
+    /// Another with bar_baz.
+    pub b: u8, //~^ clippy::doc_markdown
+}
+
+pub enum Variants {
+    /// Variant with foo_bar.
+    A, //~^ clippy::doc_markdown
+}
+
+pub trait Methods {
+    /// Method with foo_bar.
+    fn m(); //~^ clippy::doc_markdown
+}
+
+impl Methods for Fields {
+    /// Method with bar_baz.
+    fn m() {} //~^ clippy::doc_markdown
+}
+
+mod inner {
+    //! Inner docs with foo_bar.
+    //~^ clippy::doc_markdown
+}
+
+fn local() {
+    /// Docs of a nested foo_bar.
+    fn nested() {} //~^ clippy::doc_markdown
+    /// Docs of a statement with foo_bar.
+    let _x = 1; //~^ clippy::doc_markdown
+}
+
+/// An `item_in_code`, `std::io::Error` and `run()`.
+pub fn in_code() {}
+
+/// ```
+/// let foo_bar = std::io::stdin();
+/// ```
+pub fn in_a_code_block() {}
+
+/// A paragraph first.
+///
+///     foo_bar in an indented code block.
+pub fn indented_code() {}
+
+/// > foo_bar in a quote.
+pub fn in_a_quote() {}
+
+/// Some <code>foo_bar</code> in html.
+pub fn in_html() {}
+
+/// A [link text](https://example.com/foo_bar) and <https://example.com/foo_bar>.
+pub fn links() {}
+
+/// Words that clippy knows: GitHub, OpenGL, WebAssembly, NaN, iOS, MiB and IPv6.
+pub fn valid_idents() {}
+
+/// Other words: NASA, IDs, Clippy, CamelCase, e.g. i.e. 1:2 a-b foo-bar_baz and _.
+pub fn not_code() {}
+
+/// Escaped foo\_bar and a quote's end (the end).
+pub fn escaped() {}
+
+/// Docs that are hidden foo_bar.
+#[doc(hidden)]
+pub fn hidden() {}
+
+/// Docs that are allowed foo_bar.
+#[allow(clippy::doc_markdown)]
+pub fn allowed() {}
+
+///! Not docs at all: foo_bar.
+pub fn bang() {}

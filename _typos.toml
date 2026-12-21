@@ -4,6 +4,12 @@ locale = "en-us"
 [default.extend-words]
 # tinkworks/mek, the CI service that runs nagz.
 mek = "mek"
+# Names that tests and fixtures of `similar_names` and `doc_markdown` need as they are: they are the lints' input.
+abd = "abd"
+secon = "secon"
+Secons = "Secons"
+caf = "caf"
+inself = "inself"
 # tests/cli.rs: a key of clippy.toml written wrong on purpose, which clippy refuses.
 treshold = "treshold"
 # src/cfg-of-targets.txt: QNX Neutrino's `target_os`, as rustc names it.

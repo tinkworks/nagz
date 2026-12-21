@@ -254,7 +254,8 @@ fn a_flat_file_is_checked_however_long_it_is() {
     for text in [
         each("pub fn fN<T>(a: V<T>, b: u8) -> V<u8> { a }\n"),
         each("#[repr(C)] #[derive(Copy, Clone)] pub struct SN { pub a: u8 }\n"),
-        each("impl<'a> T for S<N> { const A: u8 = N; }\n"),
+        // The lifetime is used: `extra_unused_lifetimes` (batch 12) reports one that isn't.
+        each("impl<'a> T<'a> for S<N> { const A: u8 = N; }\n"),
         format!("fn f() {{ match a {{ {} }} }}\n", each("A::B { .. } if c => { d() }\n\"N\" => { d() }\n")),
         format!("fn f() {{ {} }}\n", each("if a == N { b() } else { c() }\nfor a in b { c() }\n")),
     ] {

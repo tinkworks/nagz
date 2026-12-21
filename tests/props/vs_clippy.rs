@@ -38,13 +38,27 @@ const STYLE: &[&str] = &[
     "clippy::needless_range_loop",
     "clippy::needless_return",
     "clippy::redundant_field_names",
+    "clippy::doc_lazy_continuation",
+    "clippy::doc_overindented_list_items",
+    "clippy::init_numbered_fields",
+    "clippy::legacy_numeric_constants",
 ];
-const COMPLEXITY: &[&str] = &["clippy::needless_bool", "clippy::too_many_arguments", "clippy::type_complexity"];
+const COMPLEXITY: &[&str] = &[
+    "clippy::needless_bool",
+    "clippy::too_many_arguments",
+    "clippy::type_complexity",
+    "clippy::borrowed_box",
+    "clippy::double_comparisons",
+    "clippy::extra_unused_lifetimes",
+    "clippy::needless_lifetimes",
+];
 const SUSPICIOUS: &[&str] = &[
     "clippy::duplicate_mod",
     "clippy::ineffective_open_options",
     "clippy::permissions_set_readonly_false",
     "clippy::suspicious_open_options",
+    "clippy::doc_nested_refdefs",
+    "clippy::empty_docs",
 ];
 const RESTRICTION: &[&str] = &[
     "clippy::cognitive_complexity",
@@ -70,6 +84,16 @@ const ALL: &[&str] = &[
     "clippy::too_many_arguments",
     "clippy::type_complexity",
     "clippy::duplicate_mod",
+    "clippy::doc_lazy_continuation",
+    "clippy::doc_overindented_list_items",
+    "clippy::init_numbered_fields",
+    "clippy::legacy_numeric_constants",
+    "clippy::borrowed_box",
+    "clippy::double_comparisons",
+    "clippy::extra_unused_lifetimes",
+    "clippy::needless_lifetimes",
+    "clippy::doc_nested_refdefs",
+    "clippy::empty_docs",
 ];
 
 /// Where nagz and clippy are known to differ: a difference passes when a tag of its line is an entry that excuses its
@@ -145,6 +169,40 @@ const KNOWN: &[Known] = &[
         lints: &["clippy::blanket_clippy_restriction_lints"],
         way: Way::NagzSilent,
         note: "Lint::gap: a `cfg_attr(test, warn(clippy::restriction))`, which clippy reads in the test build",
+    },
+    Known {
+        tag: "glob-in-module",
+        lints: &[
+            "clippy::borrowed_box",
+            "clippy::linkedlist",
+            "clippy::needless_lifetimes",
+            "clippy::elidable_lifetime_names",
+            "clippy::extra_unused_lifetimes",
+            "clippy::init_numbered_fields",
+            "clippy::legacy_numeric_constants",
+        ],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a name that a glob of another file may give is not taken for std's or the file's own",
+    },
+    Known {
+        tag: "cfg-target",
+        lints: &[
+            "clippy::borrowed_box",
+            "clippy::linkedlist",
+            "clippy::init_numbered_fields",
+            "clippy::pub_underscore_fields",
+            "clippy::no_mangle_with_rust_abi",
+            "clippy::similar_names",
+            "clippy::many_single_char_names",
+        ],
+        way: Way::NagzSilent,
+        note: "Lint::gap: code under a `cfg` that the target decides (`unix`, `windows`, `target_*`) isn't reported, as nagz can't know the target",
+    },
+    Known {
+        tag: "import",
+        lints: &["clippy::wildcard_imports", "clippy::enum_glob_use"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a glob of a module in another file, or what it gives, isn't known",
     },
     Known { tag: "cfg-off", lints: &[], way: Way::Either, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
 ];
@@ -250,6 +308,7 @@ const MANIFEST_2021: &str = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nediti
 /// The smallest crate of each difference that #42 holds, by its tag: clippy and nagz must still differ on it, so an entry
 /// whose bug is fixed fails the test and goes. The generated crates seldom have a difference alone on a line, so the
 /// property can't tell which entry is still needed.
+#[expect(clippy::too_many_lines, reason = "one crate for each entry")]
 fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let unwrap = format!("{MANIFEST_2021}[lints.clippy]\nunwrap_used = \"warn\"\n[workspace]\n");
     let tie = |tag: &'static str, group: &str, lint: &str, code: &str| {
@@ -329,6 +388,29 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
+            "glob-in-module",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nborrowed_box = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs", "mod a;\npub use self::a::*;\npub fn f(x: &Box<u8>) -> u8 {\n    **x\n}\n".into()),
+                ("src/a.rs", "pub fn g() {}\n".into()),
+            ],
+        ),
+        (
+            "cfg-target",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nborrowed_box = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs", "#[cfg(unix)]\npub fn f(x: &Box<u8>) -> u8 {\n    **x\n}\n".into()),
+            ],
+        ),
+        (
+            "import",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nwildcard_imports = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs", "mod a;\nuse self::a::*;\npub fn f() -> u8 {\n    g()\n}\n".into()),
+                ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
+            ],
+        ),
+        (
             "cfg-off",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
@@ -404,6 +486,9 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("cfg-attr-test", &[("src/lib.rs", 2, "clippy::duplicated_attributes")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("cfg-attr-test-raises", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
+    ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
+    ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
+    ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("cfg-off", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[("src/lib.rs", 1, "clippy::duplicate_mod")]),
 ];
 

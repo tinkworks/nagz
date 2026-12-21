@@ -1,0 +1,196 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::elidable_lifetime_names)]
+
+use std::borrow::Cow;
+use std::fmt::{self, Debug, Display};
+use std::str::Chars;
+
+pub struct Holder<'a>(&'a u8);
+pub struct Pair<'a, 'b>(&'a u8, &'b u8);
+pub struct Plain(u8);
+pub trait Lt<'a> {
+    fn get(&self) -> &'a u8;
+}
+pub trait NoLt {
+    fn id(&self) -> u8;
+}
+
+// A function whose lifetime is in a path, or a bound.
+pub fn chars<'a>(x: &'a str) -> Chars<'a> { x.chars() } //~ clippy::elidable_lifetime_names
+pub fn in_path<'a>(x: Holder<'a>) {} //~ clippy::elidable_lifetime_names
+pub fn in_path_output<'a>(x: Holder<'a>) -> Holder<'a> { x } //~ clippy::elidable_lifetime_names
+pub fn in_path_and_ref<'a>(x: Holder<'a>, y: &u8) {} //~ clippy::elidable_lifetime_names
+pub fn in_output<'a>(x: &'a u8) -> Holder<'a> { Holder(x) } //~ clippy::elidable_lifetime_names
+pub fn in_cow<'a>(x: Cow<'a, str>) {} //~ clippy::elidable_lifetime_names
+pub fn in_option<'a>(x: Option<Holder<'a>>) {} //~ clippy::elidable_lifetime_names
+pub fn in_vec<'a>(x: Vec<Holder<'a>>) -> usize { 0 } //~ clippy::elidable_lifetime_names
+pub fn in_assoc<'a>(x: impl Iterator<Item = &'a u8>) {}
+pub fn in_assoc_return<'a>(x: &'a [u8]) -> impl Iterator<Item = &'a u8> { x.iter() }
+pub fn in_trait_bound_return<'a>(x: &'a [u8]) -> impl Iterator<Item = u8> + 'a { x.iter().copied() } //~ clippy::elidable_lifetime_names
+pub fn in_trait_bound_both<'a>(x: &'a [u8]) -> impl Iterator<Item = &'a u8> + 'a { x.iter() } //~ clippy::elidable_lifetime_names
+pub fn in_box_dyn<'a>(x: &'a [u8]) -> Box<dyn Iterator<Item = &'a u8> + 'a> { Box::new(x.iter()) }
+pub fn in_dyn_arg<'a>(x: Box<dyn Lt<'a>>) {} //~ clippy::elidable_lifetime_names
+pub fn in_dyn_ref<'a>(x: &dyn Lt<'a>) {} //~ clippy::elidable_lifetime_names
+pub fn in_impl_arg<'a>(x: impl Lt<'a>) {}
+pub fn in_generic<'a, T: Lt<'a>>(x: T) {}
+pub fn in_generic_where<'a, T>(x: T) where T: Lt<'a> {}
+pub fn in_two<'a, 'b>(x: Holder<'a>, y: Holder<'b>) {} //~ clippy::elidable_lifetime_names
+pub fn in_two_and_ref<'a, 'b>(x: Holder<'a>, y: &'b u8) {} //~ clippy::elidable_lifetime_names
+pub fn in_pair<'a, 'b>(x: Pair<'a, 'b>) {} //~ clippy::elidable_lifetime_names
+pub fn in_pair_once<'a, 'b>(x: Pair<'a, 'b>) -> &'b u8 { x.1 } //~ clippy::elidable_lifetime_names
+pub fn in_pair_same<'a>(x: Pair<'a, 'a>) {}
+pub fn in_both_inputs<'a>(x: Holder<'a>, y: Holder<'a>) {}
+pub fn in_ref_and_path<'a>(x: &'a u8, y: Holder<'a>) {}
+pub fn used_in_output<'a>(x: Holder<'a>, y: &u8) -> &'a u8 { x.0 }
+pub fn used_in_output_alone<'a>(x: Holder<'a>) -> &'a u8 { x.0 } //~ clippy::elidable_lifetime_names
+pub fn hidden_second<'a>(x: Holder<'a>, y: Holder) {} //~ clippy::elidable_lifetime_names
+pub fn hidden_output<'a>(x: Holder<'a>) -> Holder { x } //~ clippy::elidable_lifetime_names
+pub fn static_second<'a>(x: Holder<'a>, y: &'static u8) -> &'a u8 { x.0 }
+pub fn fn_trait<'a>(x: Holder<'a>, f: Box<dyn Fn(&u8)>) {} //~ clippy::elidable_lifetime_names
+pub fn fn_trait_ref<'a>(x: Holder<'a>, f: &dyn Fn(&u8)) {}
+pub fn fn_trait_with_ref<'a>(x: &u8, y: Holder<'a>, f: &dyn Fn(&u8)) {}
+pub fn fn_trait_named<'a>(x: Holder<'a>, f: Box<dyn Fn(Holder<'a>)>) {}
+pub fn fn_pointer<'a>(x: Holder<'a>, f: fn(&u8)) {} //~ clippy::elidable_lifetime_names
+pub fn dyn_with_lifetime<'a>(x: Holder<'a>, f: Box<dyn NoLt + 'static>) {}
+pub fn bound<'a, T: 'a>(x: Holder<'a>, y: T) {}
+pub fn outlives<'a, T>(x: Holder<'a>, y: T) where T: 'a {}
+pub fn region<'a, 'b: 'a>(x: Holder<'a>, y: Holder<'b>) {}
+pub fn static_bound<'a, T: 'static>(x: Holder<'a>, y: T) {} //~ clippy::elidable_lifetime_names
+pub fn with_binder<'a>(x: Holder<'a>, f: &dyn for<'b> Lt<'b>) {}
+pub fn body<'a>(x: Holder<'a>) { let y: Holder<'a> = x; }
+pub fn body_static<'a>(x: Holder<'a>) { let y: Holder<'static> = todo!(); } //~ clippy::elidable_lifetime_names
+pub async fn async_path<'a>(x: Holder<'a>) {} //~ clippy::elidable_lifetime_names
+pub unsafe fn unsafe_path<'a>(x: Holder<'a>) {} //~ clippy::elidable_lifetime_names
+pub const fn const_path<'a>(x: Holder<'a>) {} //~ clippy::elidable_lifetime_names
+#[allow(clippy::elidable_lifetime_names)]
+pub fn allowed<'a>(x: Holder<'a>) {}
+pub fn declared_after<'a>(x: &u8, y: Holder<'a>) {} //~ clippy::elidable_lifetime_names
+
+// Methods.
+impl<'o> Holder<'o> {
+    pub fn path<'a>(&self, x: Holder<'a>) {} //~ clippy::elidable_lifetime_names
+    pub fn outer(&self, x: Holder<'o>) {}
+    pub fn mixed<'a>(&self, x: Holder<'a>, y: &'o u8) {}
+    pub fn from_self<'a>(&'a self, x: Holder<'a>) {}
+    pub fn named_self<'a>(&'a self) -> Holder<'a> { todo!() } //~ clippy::elidable_lifetime_names
+    pub fn by_value<'a>(self, x: Holder<'a>) -> &'a u8 { x.0 } //~ clippy::elidable_lifetime_names
+}
+pub trait Methods {
+    fn required<'a>(x: Holder<'a>); //~ clippy::elidable_lifetime_names
+    fn provided<'a>(x: Holder<'a>) {} //~ clippy::elidable_lifetime_names
+    fn in_output<'a>(&self, x: &'a u8) -> Holder<'a>;
+}
+impl Methods for Plain {
+    fn required<'a>(x: Holder<'a>) {} //~ clippy::elidable_lifetime_names
+    fn in_output<'a>(&self, x: &'a u8) -> Holder<'a> { Holder(x) }
+}
+
+// An impl's lifetime that is used once, and not in a where clause.
+impl<'a> Debug for Holder<'a> { //~ clippy::elidable_lifetime_names
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Ok(()) }
+}
+impl<'a> Display for Holder<'a> where Holder<'a>: Debug {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Ok(()) }
+}
+impl<'a, 'b> Debug for Pair<'a, 'b> { //~ clippy::elidable_lifetime_names
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Ok(()) }
+}
+impl<'a, 'b> Display for Pair<'a, 'b> { //~ clippy::elidable_lifetime_names
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { Ok(()) }
+}
+impl<'a, 'b: 'a> Lt<'a> for Pair<'a, 'b> {
+    fn get(&self) -> &'a u8 { self.0 }
+}
+impl<'a, 'b> Pair<'a, 'b> { //~ clippy::elidable_lifetime_names
+    pub fn first(&self) -> &'a u8 { self.0 }
+    pub fn second(&self) -> u8 { *self.1 }
+}
+impl<'a, 'b> Pair<'a, 'b> { //~ clippy::elidable_lifetime_names
+    pub fn id(&self) -> u8 { 0 }
+}
+impl<'a> Lt<'a> for Plain {
+    fn get(&self) -> &'a u8 { &0 }
+}
+impl<'a> Lt<'a> for Holder<'a> {
+    fn get(&self) -> &'a u8 { self.0 }
+}
+impl<'a> Plain {
+    pub fn path(x: Holder<'a>) -> u8 { 0 }
+}
+impl<'a> Plain {
+    pub fn path_ref(x: &u8, y: Holder<'a>) -> u8 { 0 }
+}
+impl<'a> Plain { //~ clippy::elidable_lifetime_names
+    pub fn path_ret(x: &u8) -> Holder<'a> { todo!() }
+}
+impl<'a> Plain {
+    pub fn unrelated(x: &u8, y: &u8) -> Holder<'a> { todo!() }
+}
+impl<'a> Plain { //~ clippy::elidable_lifetime_names
+    pub fn in_body(&self) { let x: Holder<'a> = todo!(); }
+}
+impl<'a> Plain {
+    pub fn in_bound<T: Lt<'a>>(&self, x: T) {}
+}
+impl<'a> Plain {
+    pub fn in_impl_arg(&self, x: impl Lt<'a>) {}
+}
+impl<'a> Plain {
+    pub fn in_where<T>(&self, x: T) where T: Lt<'a> {}
+}
+impl<'a> Plain {
+    pub fn in_where_ref<T>(&self, x: T) where Holder<'a>: Debug {}
+}
+impl<'a> Plain {
+    pub fn in_closure(&self) { let f = |x: Holder<'a>| 1; }
+}
+impl<'a> Plain {
+    pub fn in_fn_pointer(&self) { let f: fn(Holder<'a>) = todo!(); }
+}
+impl<'a> Plain { //~ clippy::elidable_lifetime_names
+    pub fn in_fn_trait(&self) { let f: Box<dyn Fn(Holder<'a>)> = todo!(); }
+}
+impl<'a> Plain { //~ clippy::elidable_lifetime_names
+    pub const C: Option<Holder<'a>> = None;
+}
+impl<'a, T: Lt<'a>> Lt<'a> for Vec<T> {
+    fn get(&self) -> &'a u8 { todo!() }
+}
+impl<'a> NoLt for Vec<Box<dyn Lt<'a>>> { //~ clippy::elidable_lifetime_names
+    fn id(&self) -> u8 { 0 }
+}
+impl<'a> NoLt for Box<dyn Lt<'a> + 'a> {
+    fn id(&self) -> u8 { 0 }
+}
+impl<'a> NoLt for Option<Box<dyn Lt<'a> + 'a>> {
+    fn id(&self) -> u8 { 0 }
+}
+impl<'a> NoLt for Holder<'a> where Holder<'a>: Sized {
+    fn id(&self) -> u8 { 0 }
+}
+#[allow(clippy::elidable_lifetime_names)]
+impl<'a> NoLt for Pair<'a, 'static> {
+    fn id(&self) -> u8 { 0 }
+}
+impl<'a> Plain {
+    pub fn nested<'b>(x: Holder<'a>, y: Holder<'b>) {}
+}
+impl<'a> Plain {
+    pub fn nested_fn(&self) { fn inner<'a>(x: Holder<'a>) {} } //~ clippy::elidable_lifetime_names
+}
+impl<'a> Holder<'a> where Plain: 'a {}
+
+// Items that macros write.
+macro_rules! constant {
+    ($name:ident) => {
+        pub const $name: u8 = 0;
+    };
+}
+impl<'a> Plain { //~ clippy::elidable_lifetime_names
+    constant!(ONE);
+    pub fn f(&self) { let x: Holder<'a> = todo!(); }
+}
+
+// The place is the first declared of the lifetimes, not the first used.
+pub fn declared_order<'a, 'b>(x: &Plain, y: Holder<'b>, z: [&'a u8; 2]) {} //~ clippy::elidable_lifetime_names

@@ -21,29 +21,54 @@ pub(crate) const LINTS: &[&str] = &[
     "clippy::type_complexity",
     "unsafe_code",
     "clippy::unwrap_used",
+    "clippy::borrowed_box",
+    "clippy::checked_conversions",
     "clippy::cognitive_complexity",
     "clippy::collapsible_else_if",
     "clippy::disallowed_methods",
+    "clippy::doc_broken_link",
+    "clippy::doc_lazy_continuation",
+    "clippy::doc_link_with_quotes",
+    "clippy::doc_markdown",
+    "clippy::doc_nested_refdefs",
+    "clippy::doc_overindented_list_items",
+    "clippy::double_comparisons",
+    "clippy::elidable_lifetime_names",
+    "clippy::empty_docs",
+    "clippy::enum_glob_use",
     "clippy::exit",
+    "clippy::extra_unused_lifetimes",
     "clippy::fn_params_excessive_bools",
     "clippy::if_not_else",
     "clippy::ineffective_open_options",
+    "clippy::init_numbered_fields",
     "clippy::items_after_statements",
+    "clippy::legacy_numeric_constants",
+    "clippy::linkedlist",
     "clippy::manual_assert",
+    "clippy::many_single_char_names",
     "clippy::map_unwrap_or",
+    "clippy::needless_lifetimes",
+    "clippy::no_mangle_with_rust_abi",
     "clippy::nonsensical_open_options",
     "clippy::option_option",
     "clippy::permissions_set_readonly_false",
+    "clippy::pub_underscore_fields",
     "clippy::ref_option_ref",
+    "clippy::same_functions_in_if_condition",
+    "clippy::similar_names",
     "clippy::struct_excessive_bools",
     "clippy::struct_field_names",
     "clippy::suspicious_open_options",
     "clippy::too_many_lines",
     "clippy::undocumented_unsafe_blocks",
     "clippy::unnecessary_literal_bound",
+    "clippy::unnested_or_patterns",
     "clippy::unused_async",
     "clippy::unused_async_trait_impl",
     "clippy::unused_self",
+    "clippy::verbose_bit_mask",
+    "clippy::wildcard_imports",
     "clippy::all",
     "clippy::style",
     "clippy::complexity",
@@ -56,7 +81,7 @@ const TIES: [&str; 5] =
     ["same-priority:all", "same-priority:style", "same-priority:complexity", "same-priority:suspicious", "same-priority:restriction"];
 
 /// How many of [`LINTS`] are lints, not groups.
-const PORTED: usize = 36;
+const PORTED: usize = 61;
 
 fn lint_name(ix: u8) -> &'static str {
     LINTS[usize::from(ix) % LINTS.len()]
@@ -214,6 +239,39 @@ pub(crate) enum Kind {
     SafetyHeadingWrong,
     SafetyHidden,
     MacroWritesUnsafeFn,
+    DocMarkdown,
+    DocMarkdownNear,
+    DocLazy,
+    DocLazyNear,
+    DocEmpty,
+    LifetimeNeedless,
+    LifetimeNear,
+    LifetimeElidable,
+    LifetimeUnused,
+    BoxBorrowed,
+    BoxNear,
+    LinkedListType,
+    NumberedFields,
+    NumberedFieldsNear,
+    UnderscoreField,
+    UnderscoreFieldNear,
+    NoMangleRust,
+    NoMangleExtern,
+    CheckedConversion,
+    LegacyConstant,
+    LegacyNear,
+    VerboseMask,
+    DoubleComparison,
+    DoubleComparisonNear,
+    SameFunctionsInIf,
+    UnnestedOr,
+    UnnestedOrNear,
+    SimilarNames,
+    SimilarNamesNear,
+    SingleCharNames,
+    WildcardModule,
+    WildcardPub,
+    EnumGlob,
     MapUnwrapOrOption,
     MapUnwrapOrResult,
     MapUnwrapOrUserType,
@@ -246,6 +304,7 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// The tag every line of this carries.
+    #[expect(clippy::too_many_lines, reason = "one arm for each kind")]
     fn tag(self) -> &'static str {
         match self {
             Kind::UnwrapOption => "unwrap:option",
@@ -310,6 +369,39 @@ impl Kind {
             Kind::SafetyHeadingWrong => "safety:heading-wrong",
             Kind::SafetyHidden => "safety:hidden",
             Kind::MacroWritesUnsafeFn => "safety:macro-writes-fn",
+            Kind::DocMarkdown => "doc:markdown",
+            Kind::DocMarkdownNear => "doc:markdown-near",
+            Kind::DocLazy => "doc:lazy",
+            Kind::DocLazyNear => "doc:lazy-near",
+            Kind::DocEmpty => "doc:empty",
+            Kind::LifetimeNeedless => "lifetime:needless",
+            Kind::LifetimeNear => "lifetime:near",
+            Kind::LifetimeElidable => "lifetime:elidable",
+            Kind::LifetimeUnused => "lifetime:unused",
+            Kind::BoxBorrowed => "box:borrowed",
+            Kind::BoxNear => "box:near",
+            Kind::LinkedListType => "linkedlist:type",
+            Kind::NumberedFields => "numbered:fields",
+            Kind::NumberedFieldsNear => "numbered:near",
+            Kind::UnderscoreField => "underscore:field",
+            Kind::UnderscoreFieldNear => "underscore:near",
+            Kind::NoMangleRust => "no-mangle:rust",
+            Kind::NoMangleExtern => "no-mangle:extern",
+            Kind::CheckedConversion => "checked:conversion",
+            Kind::LegacyConstant => "legacy:constant",
+            Kind::LegacyNear => "legacy:near",
+            Kind::VerboseMask => "mask:verbose",
+            Kind::DoubleComparison => "compare:double",
+            Kind::DoubleComparisonNear => "compare:double-near",
+            Kind::SameFunctionsInIf => "if:same-calls",
+            Kind::UnnestedOr => "or:unnested",
+            Kind::UnnestedOrNear => "or:near",
+            Kind::SimilarNames => "names:similar",
+            Kind::SimilarNamesNear => "names:similar-near",
+            Kind::SingleCharNames => "names:single-char",
+            Kind::WildcardModule => "import:wildcard",
+            Kind::WildcardPub => "import:wildcard-pub",
+            Kind::EnumGlob => "import:enum-glob",
             Kind::MapUnwrapOrOption => "map-unwrap-or:option",
             Kind::MapUnwrapOrResult => "map-unwrap-or:result",
             Kind::MapUnwrapOrUserType | Kind::LiteralBound => "self:pub-method",
@@ -483,6 +575,39 @@ impl Kind {
                 format!("macro_rules! {m} {{\n    () => {{\n        pub unsafe fn g{n}() {{}}\n    }};\n}}").lines().map(str::to_string).collect(),
                 format!("{m}!();").lines().map(str::to_string).collect(),
             ],
+            Kind::DocMarkdown => one(format!("/// Calls foo_bar and more.\npub fn {f}() {{}}")),
+            Kind::DocMarkdownNear => one(format!("/// Calls `foo_bar`, [foo_bar] and FooBar.\npub fn {f}() {{}}")),
+            Kind::DocLazy => one(format!("/// - an item\n/// continued lazily\npub fn {f}() {{}}")),
+            Kind::DocLazyNear => one(format!("/// - an item\n///   continued\npub fn {f}() {{}}")),
+            Kind::DocEmpty => one(format!("///\npub fn {f}() {{}}")),
+            Kind::LifetimeNeedless => one(format!("pub fn {f}<'a>(x: &'a u8) -> &'a u8 {{\n    x\n}}")),
+            Kind::LifetimeNear => one(format!("pub fn {f}<'a>(x: &'a u8, y: &'a u8) -> &'a u8 {{\n    if x > y {{ x }} else {{ y }}\n}}")),
+            Kind::LifetimeElidable => one(format!("pub fn {f}<'a>(x: std::borrow::Cow<'a, str>) -> usize {{\n    x.len()\n}}")),
+            Kind::LifetimeUnused => one(format!("pub fn {f}<'a>() {{}}")),
+            Kind::BoxBorrowed => one(format!("pub fn {f}(x: &Box<u8>) -> u8 {{\n    **x\n}}")),
+            Kind::BoxNear => one(format!("pub fn {f}(x: &mut Box<u8>, y: &Box<[u8]>) -> usize {{\n    **x as usize + y.len()\n}}")),
+            Kind::LinkedListType => one(format!("fn {f}(x: std::collections::LinkedList<u8>) -> usize {{\n    x.len()\n}}")),
+            Kind::NumberedFields => vec![format!("pub struct {s}(pub u8, pub u8);").lines().map(str::to_string).collect(), format!("pub fn {f}() -> {s} {{\n    {s} {{ 0: 1, 1: 2 }}\n}}").lines().map(str::to_string).collect()],
+            Kind::NumberedFieldsNear => vec![format!("pub struct {s}(pub u8, pub u8);").lines().map(str::to_string).collect(), format!("pub fn {f}() -> {s} {{\n    {s} {{ 1: 1, 0: h{n}() }}\n}}\nfn h{n}() -> u8 {{\n    0\n}}").lines().map(str::to_string).collect()],
+            Kind::UnderscoreField => one(format!("pub struct {s} {{\n    pub _a: u8,\n}}")),
+            Kind::UnderscoreFieldNear => one(format!("pub struct {s} {{\n    _a: u8,\n    pub(crate) _b: u8,\n}}")),
+            Kind::NoMangleRust => one(format!("#[unsafe(no_mangle)]\npub fn {f}() {{}}")),
+            Kind::NoMangleExtern => one(format!("#[unsafe(no_mangle)]\npub extern \"C\" fn {f}() {{}}")),
+            Kind::CheckedConversion => one(format!("pub fn {f}(x: u32) -> bool {{\n    x <= i32::MAX as u32\n}}")),
+            Kind::LegacyConstant => one(format!("pub fn {f}() -> u32 {{\n    std::u32::MAX\n}}")),
+            Kind::LegacyNear => one(format!("pub fn {f}() -> u32 {{\n    u32::MAX\n}}")),
+            Kind::VerboseMask => one(format!("pub fn {f}(x: u32) -> bool {{\n    x & 0b11 == 0\n}}")),
+            Kind::DoubleComparison => one(format!("pub fn {f}(x: u32, y: u32) -> bool {{\n    x == y || x < y\n}}")),
+            Kind::DoubleComparisonNear => one(format!("pub fn {f}(x: u32, y: u32, z: u32) -> bool {{\n    x == y || x < z\n}}")),
+            Kind::SameFunctionsInIf => one(format!("pub fn {f}(g: fn() -> bool) -> u8 {{\n    if g() {{\n        1\n    }} else if g() {{\n        2\n    }} else {{\n        3\n    }}\n}}")),
+            Kind::UnnestedOr => one(format!("pub fn {f}(o: Option<u8>) -> bool {{\n    matches!(o, Some(0) | Some(1))\n}}")),
+            Kind::UnnestedOrNear => one(format!("pub fn {f}(o: Option<u8>) -> bool {{\n    matches!(o, Some(0 | 1) | None)\n}}")),
+            Kind::SimilarNames => one(format!("pub fn {f}() -> u8 {{\n    let hello = 1;\n    let hallo = 2;\n    hello + hallo\n}}")),
+            Kind::SimilarNamesNear => one(format!("pub fn {f}() -> u8 {{\n    let first = 1;\n    let second = 2;\n    first + second\n}}")),
+            Kind::SingleCharNames => one(format!("pub fn {f}(a: u8, b: u8, c: u8, d: u8, e: u8) -> u8 {{\n    a + b + c + d + e\n}}")),
+            Kind::WildcardModule => vec![format!("pub mod {m} {{\n    pub fn g{n}() -> u8 {{\n        1\n    }}\n}}").lines().map(str::to_string).collect(), format!("pub fn {f}() -> u8 {{\n    use self::{m}::*;\n    g{n}()\n}}").lines().map(str::to_string).collect()],
+            Kind::WildcardPub => vec![format!("pub mod {m} {{\n    pub fn g{n}() -> u8 {{\n        1\n    }}\n}}").lines().map(str::to_string).collect(), format!("pub use self::{m}::*;").lines().map(str::to_string).collect()],
+            Kind::EnumGlob => vec![format!("pub enum E{n} {{\n    A,\n    B,\n}}").lines().map(str::to_string).collect(), format!("pub fn {f}() -> E{n} {{\n    use self::E{n}::*;\n    A\n}}").lines().map(str::to_string).collect()],
             Kind::MapUnwrapOrOption => ret(opt, "u8", "    o.map(|x| x + 1).unwrap_or(0)"),
             Kind::MapUnwrapOrResult => ret("r: Result<u8, ()>", "u8", "    r.map(|x| x + 1).unwrap_or_else(|_| 0)"),
             Kind::MapUnwrapOrUserType => vec![
@@ -771,6 +896,9 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
     }
+    if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
+        tags.push("cfg-target");
+    }
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
         tags.push("cfg-attr-test");
     }
@@ -793,6 +921,12 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
             }
         }
     }
+    // A glob of a module that is a file, which a lint of one file can't read, may give a name that the lint takes for another's.
+    let globbed = items.iter().any(|i| match i {
+        Item::Import { .. } => !children.is_empty(),
+        Item::Piece(p) => matches!(p.kind, Kind::WildcardModule | Kind::WildcardPub | Kind::EnumGlob),
+        Item::Mod(_) => false,
+    });
     let mut again: Vec<(&'static str, bool)> = Vec::new();
     let mut imported: Vec<String> = Vec::new();
     for item in items {
@@ -801,6 +935,9 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 let mut blocks = p.kind.items(p.id, place.edition);
                 let mut tags = place.tags.clone();
                 tags.push(p.kind.tag());
+                if globbed {
+                    tags.push("glob-in-module");
+                }
                 let last = blocks.pop().unwrap_or_default();
                 for block in blocks {
                     tree.text(file, &block.join("\n"), &tags);
@@ -912,7 +1049,7 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
         if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
             t.push("mod-attr-and-inner");
         }
-        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test"] {
+        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "glob-in-module"] {
             if tags.contains(&inherited) && !t.contains(&inherited) {
                 t.push(inherited);
             }

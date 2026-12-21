@@ -1,0 +1,28 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). clippy fires on a
+// `#[macro_use] use` of a module of another crate that has macros, which a fixture of one file can't have; these
+// are what it leaves alone.
+#![allow(dead_code, unused_imports, unused_variables, unused_macros, unused_attributes, clippy::all)]
+#![warn(clippy::macro_use_imports)]
+
+mod module_of_this_crate {
+    macro_rules! mine {
+        () => {};
+    }
+    pub(crate) use mine;
+}
+
+#[macro_use]
+mod macros {
+    macro_rules! hello {
+        () => {
+            1
+        };
+    }
+}
+
+#[macro_use]
+use module_of_this_crate as local;
+
+pub fn f() -> u32 {
+    hello!()
+}

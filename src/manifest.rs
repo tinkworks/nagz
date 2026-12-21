@@ -338,6 +338,7 @@ pub(crate) fn clippy_toml(text: &str) -> Result<(Table, Vec<String>), String> {
             return Err("an entry of `standard-macro-braces` is not `{ name = \"..\", brace = \"(\" }`".into());
         }
     }
+    crate::config::check_options(&doc)?;
     Ok((doc, warnings))
 }
 

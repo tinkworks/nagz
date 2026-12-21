@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 158 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else (or no more than what the syntax settles), 184 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -71,7 +71,7 @@ looked at, and a `**` in `members` isn't followed into one.
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 158 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 184 lints,
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -250,10 +250,10 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers 41 of the 158 ported lints (the 23 of batch 1 (#61) too, in 31 more kinds of code: `cognitive_complexity`, `map_unwrap_or`, `unused_async` and the rest), `blanket_clippy_restriction_lints`, `byte_char_slices`, `dbg_macro`, `duplicate_mod`,
+nearly triggers 66 of the 184 ported lints (the 23 of batch 1 (#61) too, in 31 more kinds of code: `cognitive_complexity`, `map_unwrap_or`, `unused_async` and the rest), `blanket_clippy_restriction_lints`, `byte_char_slices`, `dbg_macro`, `duplicate_mod`,
 `duplicated_attributes`, `lint_groups_priority`, `missing_safety_doc`, `mixed_attributes_style`, `needless_bool`,
 `needless_range_loop`, `needless_return`, `non_minimal_cfg`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
-and `unwrap_used`; the other 117 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+`unwrap_used` and 25 of batch 12 (the doc, name, import, lifetime and number lints); the other 118 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
@@ -368,24 +368,28 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-21 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 120 fixtures, 2354 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 169 fixtures, 3784 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::allow_attributes` | 354 | 1 | 14 |  |
-| `clippy::allow_attributes_without_reason` | 480 | 1 | 16 |  |
+| `clippy::allow_attributes` | 396 | 1 | 14 |  |
+| `clippy::allow_attributes_without_reason` | 550 | 1 | 16 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
 | `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::blanket_clippy_restriction_lints` | 11 | 0 | 0 | parity |
 | `clippy::block_scrutinee` | 8 | 0 | 0 | parity |
 | `clippy::blocks_in_conditions` | 22 | 0 | 0 | parity |
+| `clippy::borrowed_box` | 45 | 0 | 0 | parity |
 | `clippy::box_collection` | 44 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 26 | 0 | 0 | parity |
 | `clippy::chars_last_cmp` | 27 | 0 | 0 | parity |
 | `clippy::chars_next_cmp` | 22 | 0 | 0 | parity |
+| `clippy::checked_conversions` | 39 | 0 | 0 | parity |
 | `clippy::cmp_null` | 33 | 0 | 0 | parity |
+| `clippy::cognitive_complexity` | 82 | 0 | 0 | parity |
+| `clippy::collapsible_else_if` | 24 | 0 | 0 | parity |
 | `clippy::collapsible_if` | 20 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 11 | 0 | 0 | parity |
@@ -394,40 +398,63 @@ one find what the fixtures of the others hold.
 | `clippy::deprecated_cfg_attr` | 8 | 0 | 0 | parity |
 | `clippy::deprecated_clippy_cfg_attr` | 10 | 0 | 0 | parity |
 | `clippy::deprecated_semver` | 18 | 0 | 0 | parity |
+| `clippy::disallowed_methods` | 23 | 0 | 0 | parity |
 | `clippy::disallowed_names` | 23 | 0 | 0 | parity |
+| `clippy::doc_broken_link` | 7 | 0 | 0 | parity |
 | `clippy::doc_comment_double_space_linebreaks` | 28 | 0 | 0 | parity |
+| `clippy::doc_lazy_continuation` | 12 | 0 | 0 | parity |
+| `clippy::doc_link_with_quotes` | 9 | 0 | 0 | parity |
+| `clippy::doc_markdown` | 27 | 0 | 0 | parity |
+| `clippy::doc_nested_refdefs` | 10 | 0 | 0 | parity |
+| `clippy::doc_overindented_list_items` | 9 | 0 | 0 | parity |
 | `clippy::doc_suspicious_footnotes` | 23 | 0 | 0 | parity |
+| `clippy::double_comparisons` | 37 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::duplicate_underscore_argument` | 12 | 0 | 0 | parity |
 | `clippy::duplicated_attributes` | 31 | 0 | 0 | parity |
+| `clippy::elidable_lifetime_names` | 56 | 0 | 0 | parity |
+| `clippy::empty_docs` | 16 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
 | `clippy::empty_loop` | 14 | 0 | 0 | parity |
+| `clippy::enum_glob_use` | 9 | 0 | 4 |  |
 | `clippy::enum_variant_names` | 45 | 0 | 0 | parity |
 | `clippy::excessive_nesting` | 32 | 0 | 0 | parity |
-| `clippy::explicit_write` | 30 | 0 | 0 | parity |
+| `clippy::exit` | 9 | 0 | 0 | parity |
+| `clippy::explicit_write` | 32 | 0 | 0 | parity |
+| `clippy::extra_unused_lifetimes` | 31 | 0 | 0 | parity |
 | `clippy::extra_unused_type_parameters` | 41 | 0 | 0 | parity |
+| `clippy::fn_params_excessive_bools` | 10 | 0 | 0 | parity |
 | `clippy::four_forward_slashes` | 25 | 0 | 0 | parity |
+| `clippy::if_not_else` | 11 | 0 | 0 | parity |
 | `clippy::if_same_then_else` | 126 | 0 | 0 | parity |
 | `clippy::ignore_without_reason` | 8 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
+| `clippy::ineffective_open_options` | 7 | 0 | 0 | parity |
 | `clippy::infallible_destructuring_match` | 13 | 0 | 0 | parity |
+| `clippy::init_numbered_fields` | 44 | 0 | 0 | parity |
 | `clippy::inline_always` | 22 | 0 | 0 | parity |
 | `clippy::inline_fn_without_body` | 6 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
 | `clippy::invisible_characters` | 54 | 0 | 0 | parity |
+| `clippy::items_after_statements` | 34 | 0 | 0 | parity |
 | `clippy::items_after_test_module` | 6 | 0 | 0 | parity |
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::large_digit_groups` | 17 | 0 | 0 | parity |
+| `clippy::legacy_numeric_constants` | 59 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
+| `clippy::linkedlist` | 45 | 0 | 0 | parity |
 | `clippy::lint_groups_priority` | 10 | 0 | 0 | parity |
 | `clippy::main_recursion` | 12 | 0 | 0 | parity |
+| `clippy::manual_assert` | 9 | 0 | 0 | parity |
 | `clippy::manual_c_str_literals` | 61 | 0 | 0 | parity |
 | `clippy::manual_non_exhaustive` | 18 | 0 | 0 | parity |
 | `clippy::manual_noop_waker` | 7 | 0 | 0 | parity |
 | `clippy::manual_range_patterns` | 21 | 0 | 0 | parity |
 | `clippy::manual_take` | 8 | 0 | 0 | parity |
+| `clippy::many_single_char_names` | 238 | 0 | 0 | parity |
+| `clippy::map_unwrap_or` | 50 | 0 | 0 | parity |
 | `clippy::match_single_binding` | 58 | 0 | 0 | parity |
 | `clippy::misrefactored_assign_op` | 22 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 45 | 0 | 0 | parity |
@@ -446,75 +473,100 @@ one find what the fixtures of the others hold.
 | `clippy::needless_doctest_main` | 25 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
 | `clippy::needless_ifs` | 19 | 0 | 0 | parity |
+| `clippy::needless_lifetimes` | 99 | 0 | 0 | parity |
 | `clippy::needless_parens_on_range_literals` | 30 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
 | `clippy::needless_raw_string_hashes` | 18 | 0 | 0 | parity |
 | `clippy::needless_raw_strings` | 91 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
+| `clippy::no_mangle_with_rust_abi` | 14 | 0 | 0 | parity |
 | `clippy::non_ascii_literal` | 78 | 0 | 0 | parity |
 | `clippy::non_minimal_cfg` | 23 | 0 | 0 | parity |
+| `clippy::nonsensical_open_options` | 8 | 0 | 0 | parity |
 | `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
 | `clippy::octal_escapes` | 10 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
+| `clippy::option_option` | 32 | 0 | 0 | parity |
 | `clippy::partialeq_ne_impl` | 7 | 0 | 0 | parity |
+| `clippy::permissions_set_readonly_false` | 8 | 0 | 0 | parity |
 | `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
 | `clippy::possible_missing_else` | 8 | 0 | 0 | parity |
 | `clippy::precedence` | 16 | 0 | 0 | parity |
 | `clippy::print_literal` | 76 | 0 | 0 | parity |
 | `clippy::print_stderr` | 28 | 0 | 0 | parity |
-| `clippy::print_stdout` | 357 | 0 | 4 |  |
+| `clippy::print_stdout` | 364 | 0 | 4 |  |
 | `clippy::print_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::println_empty_string` | 14 | 0 | 0 | parity |
+| `clippy::pub_underscore_fields` | 11 | 0 | 0 | parity |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
 | `clippy::redundant_static_lifetimes` | 14 | 0 | 0 | parity |
+| `clippy::ref_option_ref` | 9 | 0 | 0 | parity |
 | `clippy::repr_packed_without_abi` | 7 | 0 | 0 | parity |
 | `clippy::reserve_after_initialization` | 24 | 0 | 0 | parity |
+| `clippy::same_functions_in_if_condition` | 40 | 0 | 0 | parity |
 | `clippy::self_assignment` | 24 | 0 | 0 | parity |
 | `clippy::serde_api_misuse` | 5 | 0 | 0 | parity |
 | `clippy::should_panic_without_expect` | 8 | 0 | 0 | parity |
+| `clippy::similar_names` | 31 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
 | `clippy::single_element_loop` | 27 | 0 | 0 | parity |
 | `clippy::some_filter` | 30 | 0 | 0 | parity |
+| `clippy::struct_excessive_bools` | 8 | 0 | 0 | parity |
+| `clippy::struct_field_names` | 11 | 0 | 0 | parity |
 | `clippy::suspicious_arithmetic_impl` | 15 | 0 | 0 | parity |
 | `clippy::suspicious_assignment_formatting` | 7 | 0 | 0 | parity |
 | `clippy::suspicious_doc_comments` | 11 | 0 | 0 | parity |
 | `clippy::suspicious_else_formatting` | 7 | 0 | 0 | parity |
 | `clippy::suspicious_op_assign_impl` | 12 | 0 | 0 | parity |
+| `clippy::suspicious_open_options` | 3 | 0 | 0 | parity |
 | `clippy::suspicious_unary_op_formatting` | 9 | 0 | 0 | parity |
 | `clippy::tabs_in_doc_comments` | 10 | 0 | 0 | parity |
 | `clippy::test_attr_in_doctest` | 8 | 0 | 0 | parity |
 | `clippy::to_string_trait_impl` | 7 | 0 | 0 | parity |
 | `clippy::todo` | 4 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
+| `clippy::too_many_lines` | 21 | 0 | 0 | parity |
 | `clippy::toplevel_ref_arg` | 13 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
+| `clippy::undocumented_unsafe_blocks` | 79 | 0 | 3 |  |
 | `clippy::unicode_not_nfc` | 13 | 0 | 0 | parity |
 | `clippy::unnecessary_clippy_cfg` | 14 | 0 | 0 | parity |
+| `clippy::unnecessary_literal_bound` | 19 | 0 | 0 | parity |
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
+| `clippy::unnested_or_patterns` | 42 | 0 | 0 | parity |
 | `clippy::unreadable_literal` | 39 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
+| `clippy::unused_async` | 15 | 0 | 6 |  |
+| `clippy::unused_async_trait_impl` | 2 | 0 | 0 | parity |
+| `clippy::unused_self` | 50 | 0 | 1 |  |
 | `clippy::unused_unit` | 34 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 63 | 0 | 0 | parity |
 | `clippy::upper_case_acronyms` | 22 | 0 | 0 | parity |
 | `clippy::useless_attribute` | 20 | 0 | 0 | parity |
 | `clippy::useless_concat` | 30 | 0 | 0 | parity |
+| `clippy::verbose_bit_mask` | 24 | 0 | 0 | parity |
+| `clippy::wildcard_imports` | 13 | 0 | 11 |  |
 | `clippy::write_literal` | 78 | 0 | 0 | parity |
 | `clippy::write_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 18 | 0 | 0 | parity |
-| **all** | **3974** | **2** | **34** | |
+| **all** | **5586** | **2** | **59** | |
 
-The 34 findings that only clippy gives are attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
+The 59 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
+`print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
 `cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), three
 `println!`s in other macros' arguments, which this leaves to std's macros, and a `use std::println as say` in a crate where
 another file has a `macro_rules!`, which may give the name. The 2 that only nagz gives are the `allow_attributes` lints on an
-item under `cfg(feature = "cargo-clippy")`, a feature that the fixtures' crate doesn't have: `Lint::gap` names both.
+item under `cfg(feature = "cargo-clippy")`, a feature that the fixtures' crate doesn't have: `Lint::gap` names both. The other
+25 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3, `unused_async` 6 and `unused_self` 1, below) and of
+batch 12 (`enum_glob_use` 4 and `wildcard_imports` 11: a glob of another file, or one a file can't tell is of its own module,
+which `Lint::gap` says).
 
 Those lints were also compared with clippy on this repository, on tinkworks/mek, pgmig, ci-setup, one-unit and tot at
 main (2026-12-20, with each one's own `clippy.toml` and CI arguments, `--force-warn` as well as `-W`), and on 212 crates of
@@ -583,19 +635,19 @@ clippy asks for a type, nagz decides only when the code settles it (a literal `S
 chain from `OpenOptions::new()`, a function of the file with a written return type), and says nothing otherwise: `Lint::gap` has what
 each misses. Where a macro may write what the lint looks for (`tokio::select!` has an `.await` that `unused_async` can't see), it is silent.
 
-Fixtures (`fixtures/*.rs.txt`, which real clippy agrees with), run on 2026-12-21 on an M-series Mac, toolchain 1.100.1,
-`python3 -I scripts/scoreboard.py fixtures --check` (the 23 rows of its table):
+Fixtures (`fixtures/*.rs.txt`, which real clippy agrees with), run on 2026-12-21 on an Apple M3 Max, toolchain 1.100.1, after the
+merge with batch 12, `python3 -I scripts/scoreboard.py fixtures --check` (the 23 rows of its table):
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::cognitive_complexity` | 80 | 0 | 0 | parity |
-| `clippy::collapsible_else_if` | 22 | 0 | 0 | parity |
+| `clippy::cognitive_complexity` | 82 | 0 | 0 | parity |
+| `clippy::collapsible_else_if` | 24 | 0 | 0 | parity |
 | `clippy::disallowed_methods` | 23 | 0 | 0 | parity |
 | `clippy::exit` | 9 | 0 | 0 | parity |
 | `clippy::fn_params_excessive_bools` | 10 | 0 | 0 | parity |
 | `clippy::if_not_else` | 11 | 0 | 0 | parity |
 | `clippy::ineffective_open_options` | 7 | 0 | 0 | parity |
-| `clippy::items_after_statements` | 33 | 0 | 0 | parity |
+| `clippy::items_after_statements` | 34 | 0 | 0 | parity |
 | `clippy::manual_assert` | 9 | 0 | 0 | parity |
 | `clippy::map_unwrap_or` | 50 | 0 | 0 | parity |
 | `clippy::nonsensical_open_options` | 8 | 0 | 0 | parity |
@@ -606,17 +658,18 @@ Fixtures (`fixtures/*.rs.txt`, which real clippy agrees with), run on 2026-12-21
 | `clippy::struct_field_names` | 11 | 0 | 0 | parity |
 | `clippy::suspicious_open_options` | 3 | 0 | 0 | parity |
 | `clippy::too_many_lines` | 21 | 0 | 0 | parity |
-| `clippy::undocumented_unsafe_blocks` | 78 | 0 | 3 |  |
+| `clippy::undocumented_unsafe_blocks` | 79 | 0 | 3 |  |
 | `clippy::unnecessary_literal_bound` | 19 | 0 | 0 | parity |
-| `clippy::unused_async` | 15 | 0 | 3 |  |
+| `clippy::unused_async` | 15 | 0 | 6 |  |
 | `clippy::unused_async_trait_impl` | 2 | 0 | 0 | parity |
-| `clippy::unused_self` | 48 | 0 | 1 |  |
-| **the 23** | **516** | **0** | **7** | |
+| `clippy::unused_self` | 50 | 0 | 1 |  |
+| **the 23** | **524** | **0** | **10** | |
 
-The seven misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
+The ten misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
 (`fixtures/seeded/excessive_nesting.rs.txt:198` and `:199`, `fixtures/seeded/manual_c_str_literals.rs.txt:125`); `unused_async` on
-three `pub async fn`s at the top of a file (`fixtures/seeded/disallowed_names.rs.txt:20`, `fixtures/seeded/mut_from_ref.rs.txt:141`,
-`fixtures/seeded/toplevel_ref_arg.rs.txt:14`), which nagz leaves because another file may name them as a value (`Lint::gap`);
+six `pub async fn`s at the top of a file (`fixtures/seeded/disallowed_names.rs.txt:20`, `fixtures/seeded/mut_from_ref.rs.txt:141`,
+`fixtures/seeded/toplevel_ref_arg.rs.txt:14`, and batch 12's `fixtures/seeded/elidable_lifetime_names.rs.txt:63` and
+`fixtures/seeded/extra_unused_lifetimes.rs.txt:43` and `:44`), which nagz leaves because another file may name them as a value (`Lint::gap`);
 and `unused_self` on a `pub` method of a `pub` type in a private module that nothing re-exports
 (`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported).
 
@@ -700,6 +753,56 @@ The first build of the branch took 5.9 s on simee with 4 threads (+95%): `cognit
 Now a function is walked only when its tokens can score over the threshold, `exit`, `Option` and the attribute are asked of the file's tokens once,
 and a lint that needs a block's items looks at blocks that have one. The nagz-only findings on the 260 crates and the 17 repositories were the same
 before and after those changes (54,718 lines of output compared).
+
+### Batch 12 on crates.io and on the tinkworks repositories
+
+The 26 lints of batch 12 (the doc, name, import, lifetime, number and item lints; `macro_use_imports` says nothing, and its
+`Lint::gap` says why) were compared with clippy 1.100.1 on 2026-12-21 on a 4 vCPU, 4 GB Linux VM (Intel Xeon @ 3.60GHz). Every
+finding is `(file, line, column, lint, message)`, with every lint at warn wherever it fires (`--force-warn` on both sides).
+
+- **crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/release/nagz --lints <the 26> --work DIR --target DIR --out
+  result.json`, then `scripts/offline_registry.py table --out result.json`, over the 901 crates of the VM's cargo registry; the ones that build
+  offline are compared (the others need a dependency that the registry doesn't have). The registry has 1043 crates, 438 built offline, 5366 files read. Findings as both / nagz only / clippy only, by lint:
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `checked_conversions` | 13 | 3 | 0 | 0 | 0 | 3 |
+| `doc_lazy_continuation` | 549 | 1 | 0 | 112 | 0 | 2 |
+| `doc_link_with_quotes` | 5 | 3 | 0 | 1 | 0 | 0 |
+| `doc_markdown` | 6398 | 279 | 195 | 444 | 3 | 2266 |
+| `doc_overindented_list_items` | 96 | 10 | 0 | 0 | 0 | 0 |
+| `double_comparisons` | 0 | 0 | 1 | 0 | 0 | 0 |
+| `elidable_lifetime_names` | 960 | 280 | 13 | 67 | 0 | 10 |
+| `empty_docs` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `enum_glob_use` | 247 | 9 | 0 | 9 | 0 | 122 |
+| `extra_unused_lifetimes` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `legacy_numeric_constants` | 93 | 6 | 6 | 0 | 0 | 44 |
+| `linkedlist` | 0 | 0 | 0 | 2 | 0 | 0 |
+| `many_single_char_names` | 383 | 22 | 44 | 1 | 0 | 44 |
+| `needless_lifetimes` | 226 | 7 | 0 | 17 | 0 | 0 |
+| `pub_underscore_fields` | 336 | 0 | 0 | 5385 | 0 | 1926 |
+| `similar_names` | 35527 | 15 | 50 | 42 | 0 | 28 |
+| `unnested_or_patterns` | 62 | 2 | 0 | 2 | 0 | 9 |
+| `verbose_bit_mask` | 41 | 0 | 0 | 1 | 0 | 2 |
+| `wildcard_imports` | 22 | 15 | 0 | 1 | 0 | 417 |
+
+  What only nagz gives is code that clippy didn't compile on this host (README, "It reports code under a `cfg` that is off"):
+  under a `cfg` or a feature that is off, in a module that is `#[cfg(test)]` (the test build needs dev-dependencies that the
+  registry may lack), or in a file that no `mod` of the build loads. The three left are in code a `cfg` leaves out (rustix's
+  `timespec` module, mio's `net`), which `-Zunpretty=expanded` shows is not compiled. What only clippy gives is code of a macro
+  (the lints do not read what a macro writes or the arguments of a macro that isn't std's), docs by `#[doc = ..]` or
+  `include_str!`, a glob into another file or another crate, and, for `pub_underscore_fields`, a type that a `pub use` makes
+  reachable or a feature that clippy was given and nagz's default doesn't have.
+- **The tinkworks repositories** at the pins of `scoreboard/*.pin` (main on 2026-12-20): `python3 -I scripts/scoreboard.py corpus
+  brrrlift ci-setup ci-verdict erk lock-rules mek nagz one-unit pgmem pgmig release-plan repo-rules reseetz rust-build tot`, the
+  `force-warn` table. At `fd91f17`: 15 repositories, 0 findings that clippy doesn't give. Both give `doc_markdown` 198, `many_single_char_names`
+  46, `similar_names` 80, `unnested_or_patterns` 4 and `elidable_lifetime_names` 2; only clippy gives `enum_glob_use` 11 (globs
+  of another file or crate) and one each of `doc_markdown`, `many_single_char_names` and `similar_names`. simee and spectra were not compared with clippy (clippy doesn't build them in 4 GB): nagz
+  gives 3,346 and 494 findings of these lints on them at every site, and none of them at the repositories' own levels except
+  those of `needless_range_loop` and `needless_bool`, which are not of this batch.
+- **What nagz gives that clippy doesn't** is code that clippy didn't compile (README, "It reports code under a `cfg` that is off");
+  the table says which. Three of the registry's are left that the script can't explain from the text (mio's `net.rs`, rustix's
+  `timespec.rs`), and each is in a module that a `cfg` leaves out.
 
 ### Last corpora run
 
@@ -786,6 +889,20 @@ each build in turn; medians; instructions from `/usr/bin/time -l`), main at 5864
 
 Without a cache the lints are 55% of the instructions on the large workspace, 0.39 G each on average (each meter turned
 off in turn, three runs). The counts are the same in every run on one machine; instructions vary by up to 0.6%.
+
+Batch 12 adds 26 lints to the 85 of main (06c7d63). Measured on 2026-12-21, Intel Xeon @ 3.60GHz, 4 vCPU, 4 GB, Linux 6.1, release
+builds, `scripts/speed.py table --before <main's target/release/nagz> --after target/release/nagz --large <simee at its pin> --small
+<one-unit at its pin> --reps 7` (medians of 7; the instructions are not read on Linux):
+
+| workspace | no cache, 4 threads | no cache, 1 thread | cached | one file changed (`--base HEAD`) | peak memory, no cache |
+|---|--:|--:|--:|--:|--:|
+| large (1,833 files) | 2301 to 2919 ms (+27%) | 7674 to 10166 ms (+33%) | 622 to 634 ms (+2%) | 904 to 938 ms (+4%) | 128 to 149 MB |
+| small (21 files) | 113 to 139 ms (+23%) | 195 to 238 ms (+22%) | 55.5 to 56.7 ms (+2%) | 188 to 192 ms (+2%) | 16.4 to 16.4 MB |
+
+The findings of the two builds are the same at the default levels. The work is 206 k allocations on the speed corpus before and 301 k
+after: the lints that look at every node first read the green tree for the word or the sign they need (`any_token`, which
+allocates nothing), and those of the doc lints and the lifetime lints that read a whole item do so only for items that have docs or
+declare a lifetime.
 
 ## License
 

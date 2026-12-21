@@ -1,0 +1,84 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A doc comment can't have the
+// mark in it, so the line of the item says how far up with `^`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::doc_overindented_list_items)]
+
+/// - An item
+///     that goes on, too far in.
+pub fn list() {} //~^ clippy::doc_overindented_list_items
+
+/// 1. An item
+///       that goes on, too far in.
+pub fn numbered() {} //~^ clippy::doc_overindented_list_items
+
+/// * Star
+///      far
+pub fn star() {} //~^ clippy::doc_overindented_list_items
+
+/// - Outer
+///   - Inner
+///       too far
+pub fn nested() {} //~^ clippy::doc_overindented_list_items
+
+/// - An item
+///   that goes on.
+///      too far in.
+pub fn second_line() {} //~^ clippy::doc_overindented_list_items
+
+/** - A block comment
+ *     over
+ */
+pub fn block() {}
+//~^^^ clippy::doc_overindented_list_items
+
+pub struct Field {
+    /// - An item
+    ///     over
+    pub a: u8, //~^ clippy::doc_overindented_list_items
+}
+
+mod inner {
+    //! - An item
+    //!     over
+    //~^ clippy::doc_overindented_list_items
+}
+
+/// - An item
+///   that goes on, as it should.
+pub fn fine() {}
+
+/// - An item
+/// lazy, which is another lint's.
+pub fn wrong_lint() {}
+
+/// A paragraph
+///     that is not in a list, and is no code.
+pub fn no_list() {}
+
+/// -   An item with a wide marker
+///     that goes on.
+pub fn wide_marker() {}
+
+/// 10. An item with a long number
+///     that goes on.
+pub fn long_number() {}
+
+/// > A quote
+/// >     that goes on.
+pub fn in_a_quote() {}
+
+/// - An item
+///
+///     An indented code block.
+pub fn code() {}
+
+/// ```text
+/// - not a list
+///      over
+/// ```
+pub fn in_code() {}
+
+/// - An item
+///     over but allowed.
+#[allow(clippy::doc_overindented_list_items)]
+pub fn allowed() {}

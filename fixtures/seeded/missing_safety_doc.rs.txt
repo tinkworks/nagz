@@ -2,7 +2,7 @@
 // tilde, the lint's name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
 // line may have a finding from clippy.
 #![allow(dead_code, unused, unsafe_code)]
-#![allow(clippy::suspicious_doc_comments, clippy::empty_docs, clippy::mixed_attributes_style, clippy::tabs_in_doc_comments)]
+#![allow(clippy::suspicious_doc_comments, clippy::empty_docs, clippy::mixed_attributes_style, clippy::tabs_in_doc_comments, clippy::doc_markdown, clippy::doc_link_with_quotes)]
 #![allow(hidden_glob_reexports, non_camel_case_types)]
 
 pub unsafe fn no_docs() {} //~ clippy::missing_safety_doc

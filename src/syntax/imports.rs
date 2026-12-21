@@ -1,0 +1,730 @@
+//! `wildcard_imports`, `enum_glob_use` and `macro_use_imports`.
+//!
+//! clippy's `wildcard_imports` and `enum_glob_use` are one pass over the `use` items: a glob is `enum_glob_use` when
+//! its path is an enum and `wildcard_imports` when it is anything else, unless an exception holds. That needs to know
+//! what the path names, which is a lookup in the file and in a table of std's modules and enums ([`Cur`]). A path
+//! whose target is in another file or another crate is not known, and says nothing.
+
+use super::{Place, Sink, any_token, bare};
+use crate::{Config, Lint};
+use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, WalkEvent};
+use std::collections::HashSet;
+
+/// Run the lints of this file on `node`.
+pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    let Some(item) = ast::Use::cast(node.clone()) else { return };
+    let options = &config.imports;
+    if !options.warn_on_all && !is_private(&item) {
+        return;
+    }
+    let Some(top) = item.use_tree() else { return };
+    let ctx = Ctx { modern: config.edition >= 2018, depth: 8 };
+    for tree in globs(&top) {
+        let (path, global) = full_path(&tree);
+        if path.is_empty() || (!options.warn_on_all && is_exempt(&path, &options.allowed)) {
+            continue;
+        }
+        let cur = resolve(&path, global, node, &ctx);
+        // clippy is silent on a glob that nothing uses: only one whose names are known, and one of them used, is a finding.
+        let used = provided(&cur, node, &ctx).is_some_and(|names| node.parent().is_some_and(|scope| is_used(&names, &scope, node)));
+        if !used {
+            continue;
+        }
+        // A glob that gives `_` (a trait imported `as _`), used by a method call, is used as `_`: clippy says nothing of it.
+        if node.parent().is_some_and(|scope| gives_an_underscore(&cur, node, &ctx) && calls_a_method(&scope)) {
+            continue;
+        }
+        let (lint, message) = match classify(&cur) {
+            Known::Enum => (Lint::EnumGlobUse, "usage of wildcard import for enum variants"),
+            Known::Module => (Lint::WildcardImports, "usage of wildcard import"),
+            Known::No => continue,
+        };
+        // Where the path starts: for `use a::{*, b}` the star.
+        sink(lint, node, tree.syntax().text_range().start(), message.into());
+    }
+}
+
+/// Every `*` of a tree.
+fn globs(top: &ast::UseTree) -> Vec<ast::UseTree> {
+    top.syntax().descendants().filter_map(ast::UseTree::cast).filter(|t| t.star_token().is_some()).collect()
+}
+
+/// A `use` whose visibility is the module it is in, which is what clippy looks at: no `pub`, or `pub(self)`. A
+/// `pub(crate)` is too in the crate's root, which the file can't tell.
+fn is_private(item: &ast::Use) -> bool {
+    item.visibility().is_none_or(|v| {
+        let text: String = v.syntax().text().to_string().split_whitespace().collect();
+        matches!(text.as_str(), "pub(self)" | "pub(inself)")
+    })
+}
+
+/// The names of the path that a glob is of, the ones of the `use` trees around it first, and whether it starts with `::`.
+fn full_path(tree: &ast::UseTree) -> (Vec<String>, bool) {
+    let mut chain: Vec<ast::UseTree> = tree.syntax().ancestors().filter_map(ast::UseTree::cast).collect();
+    chain.reverse();
+    let global = chain.first().is_some_and(is_global);
+    let names = chain.iter().filter_map(ast::UseTree::path).flat_map(|p| names(&p)).collect();
+    (names, global)
+}
+
+/// Does the `use` tree start with `::`?
+fn is_global(tree: &ast::UseTree) -> bool {
+    match tree.path() {
+        None => tree.coloncolon_token().is_some(),
+        Some(path) => path.segments().next().is_some_and(|s| s.syntax().text().to_string().trim_start().starts_with(':')),
+    }
+}
+
+fn names(path: &ast::Path) -> Vec<String> {
+    path.segments().map(|s| bare(s.syntax().text().to_string().trim_start_matches([':', ' ']).trim()).to_string()).collect()
+}
+
+/// clippy's exceptions: a prelude, one of the names in `allowed-wildcard-imports`.
+fn is_exempt(path: &[String], allowed: &HashSet<String>) -> bool {
+    path.iter().any(|s| s.contains("prelude") || allowed.contains(s))
+}
+
+/// What is known where a path has got to.
+enum Cur {
+    /// A module of this file, with its items: a file, or the body of a `mod`.
+    Scope(SyntaxNode),
+    /// A module whose items aren't known: another file's, or the crate's root.
+    Opaque,
+    /// A path in `std` or `core`, below the crate.
+    Std(String),
+    /// An enum, which is a node of this file.
+    Enum(SyntaxNode),
+    Unknown,
+}
+
+enum Known {
+    Module,
+    Enum,
+    No,
+}
+
+/// How a path is looked up.
+struct Ctx {
+    /// Edition 2018 or later: a path may start with a name in scope.
+    modern: bool,
+    /// How many `use`s may be followed.
+    depth: u8,
+}
+
+/// What a name is in a module.
+enum Def {
+    Module(Option<SyntaxNode>),
+    Enum(SyntaxNode),
+    Import(Vec<String>, bool),
+    Other,
+}
+
+fn classify(cur: &Cur) -> Known {
+    match cur {
+        Cur::Scope(_) | Cur::Opaque => Known::Module,
+        Cur::Enum(_) => Known::Enum,
+        Cur::Std(path) if STD_ENUMS.contains(&path.as_str()) => Known::Enum,
+        Cur::Std(path) if STD_MODULES.contains(&path.as_str()) => Known::Module,
+        Cur::Std(_) | Cur::Unknown => Known::No,
+    }
+}
+
+fn is_module(node: &SyntaxNode) -> bool {
+    matches!(node.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST)
+}
+
+fn is_container(node: &SyntaxNode) -> bool {
+    is_module(node) || node.kind() == SyntaxKind::STMT_LIST
+}
+
+/// The module that `node` is in.
+fn module_of(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.ancestors().find(is_module)
+}
+
+/// The module above `module`: not known when it is another file's.
+fn parent_of(module: &SyntaxNode) -> Cur {
+    if module.kind() != SyntaxKind::ITEM_LIST {
+        return Cur::Opaque;
+    }
+    module.parent().and_then(|m| module_of(&m)).map_or(Cur::Unknown, Cur::Scope)
+}
+
+/// Where `path` goes, from a `use` or other node `at` in a file.
+fn resolve(path: &[String], global: bool, at: &SyntaxNode, ctx: &Ctx) -> Cur {
+    let Some((first, rest)) = path.split_first() else { return Cur::Unknown };
+    if ctx.depth == 0 {
+        return Cur::Unknown;
+    }
+    let start = match first.as_str() {
+        "crate" => Cur::Opaque,
+        "self" => module_of(at).map_or(Cur::Unknown, Cur::Scope),
+        "super" => module_of(at).map_or(Cur::Unknown, |m| parent_of(&m)),
+        name if global || !ctx.modern => std_root(name),
+        name => {
+            let mut found = None;
+            for scope in at.ancestors().filter(is_container) {
+                let defs = defs(&scope, name);
+                if !defs.is_empty() {
+                    found = Some(of_defs(defs, &scope, ctx));
+                    break;
+                }
+                if is_module(&scope) {
+                    break;
+                }
+            }
+            found.unwrap_or_else(|| std_root(name))
+        }
+    };
+    rest.iter().fold(start, |cur, segment| advance(cur, segment, ctx))
+}
+
+fn std_root(name: &str) -> Cur {
+    if matches!(name, "std" | "core") { Cur::Std(String::new()) } else { Cur::Unknown }
+}
+
+/// `cur::segment`.
+fn advance(cur: Cur, segment: &str, ctx: &Ctx) -> Cur {
+    match cur {
+        Cur::Scope(module) if segment == "super" => parent_of(&module),
+        Cur::Scope(module) => of_defs(defs(&module, segment), &module, ctx),
+        Cur::Opaque if segment == "super" => Cur::Opaque,
+        Cur::Std(path) if path.is_empty() => Cur::Std(segment.to_string()),
+        Cur::Std(path) => Cur::Std(format!("{path}::{segment}")),
+        Cur::Opaque | Cur::Enum(_) | Cur::Unknown => Cur::Unknown,
+    }
+}
+
+/// What a name is, from what `defs` says it is in `scope`: it is known only if there is one meaning.
+fn of_defs(mut defs: Vec<Def>, scope: &SyntaxNode, ctx: &Ctx) -> Cur {
+    if defs.len() != 1 {
+        return Cur::Unknown;
+    }
+    match defs.remove(0) {
+        Def::Module(Some(body)) => Cur::Scope(body),
+        Def::Module(None) => Cur::Opaque,
+        Def::Enum(node) => Cur::Enum(node),
+        Def::Import(path, global) => resolve(&path, global, scope, &Ctx { modern: ctx.modern, depth: ctx.depth - 1 }),
+        Def::Other => Cur::Unknown,
+    }
+}
+
+/// What the items of `scope` call `name` in the namespace of types, which a path's start and a module are in.
+fn defs(scope: &SyntaxNode, name: &str) -> Vec<Def> {
+    let mut out = Vec::new();
+    for item in scope.children().filter_map(ast::Item::cast) {
+        let named = |n: Option<ast::Name>| n.is_some_and(|n| bare(n.text()) == name);
+        match &item {
+            ast::Item::Module(m) if named(m.name()) => out.push(Def::Module(m.item_list().map(|l| l.syntax().clone()))),
+            ast::Item::Enum(e) if named(e.name()) => out.push(Def::Enum(e.syntax().clone())),
+            ast::Item::Struct(i) if named(i.name()) => out.push(Def::Other),
+            ast::Item::Union(i) if named(i.name()) => out.push(Def::Other),
+            ast::Item::Trait(i) if named(i.name()) => out.push(Def::Other),
+            ast::Item::TypeAlias(i) if named(i.name()) => out.push(Def::Other),
+            ast::Item::ExternCrate(c) => {
+                let own = c.rename().map(|r| named(r.name()));
+                if own.unwrap_or_else(|| c.name_ref().is_some_and(|n| bare(n.text()) == name)) {
+                    out.push(Def::Other);
+                }
+            }
+            ast::Item::Use(u) => {
+                if let Some(tree) = u.use_tree() {
+                    let mut leaves = Vec::new();
+                    leaves_of(&tree, &[], is_global(&tree), &mut leaves);
+                    out.extend(leaves.into_iter().filter(|(n, ..)| n == name).map(|(_, path, global)| {
+                        // `use a::{self}` names `a` by an `a` that is not in the module before it: it is the crate's.
+                        let own = path.len() == 1 || path.first().is_some_and(|f| f == name);
+                        Def::Import(path, global || own)
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Does the module that a glob of `cur`, used at `from`, imports have a `use .. as _;`, which the glob gives as `_`? Used by a
+/// method call, that is the name clippy finds the glob used by, and says nothing of it. A trait that is named is no such name.
+fn gives_an_underscore(cur: &Cur, from: &SyntaxNode, ctx: &Ctx) -> bool {
+    let Cur::Scope(body) = cur else { return false };
+    if ctx.depth == 0 {
+        return true;
+    }
+    let inside = from.ancestors().any(|a| a == *body);
+    let deeper = Ctx { modern: ctx.modern, depth: ctx.depth - 1 };
+    body.children().filter_map(ast::Item::cast).any(|item| {
+        let visible = inside || ast::AnyHasVisibility::cast(item.syntax().clone()).is_some_and(|v| v.visibility().is_some());
+        match &item {
+            ast::Item::Use(u) if visible => u.use_tree().is_none_or(|tree| {
+                tree.syntax().descendants().filter_map(ast::Rename::cast).any(|r| r.underscore_token().is_some())
+                    || globs(&tree).iter().any(|glob| {
+                        let (path, global) = full_path(glob);
+                        gives_an_underscore(&resolve(&path, global, u.syntax(), &deeper), u.syntax(), &deeper)
+                    })
+            }),
+            _ => false,
+        }
+    })
+}
+
+/// Is there a method call, or what may be one, in `scope`?
+fn calls_a_method(scope: &SyntaxNode) -> bool {
+    any_token(scope, |kind, _| kind == SyntaxKind::DOT as u16)
+}
+
+/// The names that a glob of `cur` gives to a `use` at `from`, or None when they aren't known.
+fn provided(cur: &Cur, from: &SyntaxNode, ctx: &Ctx) -> Option<HashSet<String>> {
+    match cur {
+        Cur::Enum(e) => {
+            let list = ast::Enum::cast(e.clone())?.variant_list()?;
+            Some(list.variants().filter_map(|v| v.name()).map(|n| bare(n.text()).to_string()).collect())
+        }
+        Cur::Scope(body) => module_names(body, from, ctx),
+        Cur::Std(path) => STD_VARIANTS.iter().find(|(p, _)| p == path).map(|(_, v)| v.iter().map(ToString::to_string).collect()),
+        Cur::Opaque | Cur::Unknown => None,
+    }
+}
+
+/// The names that a glob of the module with `body` gives to a `use` at `from`: those it declares and, for a name
+/// that isn't `pub`, only where `from` is in it. None when it has something that may declare more.
+fn module_names(body: &SyntaxNode, from: &SyntaxNode, ctx: &Ctx) -> Option<HashSet<String>> {
+    if ctx.depth == 0 {
+        return None;
+    }
+    let inside = from.ancestors().any(|a| a == *body);
+    let deeper = Ctx { modern: ctx.modern, depth: ctx.depth - 1 };
+    let mut out = HashSet::new();
+    for item in body.children().filter_map(ast::Item::cast) {
+        // What a `cfg` may leave out is not a name that is known.
+        if crate::source::own_attrs(item.syntax()).any(|a| crate::source::predicate(&a).is_some()) {
+            continue;
+        }
+        let visible = inside || ast::AnyHasVisibility::cast(item.syntax().clone()).is_some_and(|v| v.visibility().is_some());
+        match &item {
+            ast::Item::MacroCall(_) | ast::Item::ExternBlock(_) => return None,
+            ast::Item::Use(u) if visible => {
+                let tree = u.use_tree()?;
+                for glob in globs(&tree) {
+                    let (path, global) = full_path(&glob);
+                    out.extend(provided(&resolve(&path, global, u.syntax(), &deeper), u.syntax(), &deeper)?);
+                }
+                out.extend(imported(&tree));
+            }
+            _ if visible => out.extend(item_name(&item)),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// What the items of `scope` declare, as a name of anything, and no glob gives.
+fn declared(scope: &SyntaxNode) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for item in scope.children().filter_map(ast::Item::cast) {
+        match &item {
+            ast::Item::Use(u) => out.extend(u.use_tree().iter().flat_map(imported)),
+            _ => out.extend(item_name(&item)),
+        }
+    }
+    out
+}
+
+fn imported(tree: &ast::UseTree) -> Vec<String> {
+    let mut leaves = Vec::new();
+    leaves_of(tree, &[], false, &mut leaves);
+    leaves.into_iter().map(|(name, ..)| name).collect()
+}
+
+/// The name that an item declares.
+fn item_name(item: &ast::Item) -> Option<String> {
+    let name = match item {
+        ast::Item::Module(i) => i.name(),
+        ast::Item::Enum(i) => i.name(),
+        ast::Item::Struct(i) => i.name(),
+        ast::Item::Union(i) => i.name(),
+        ast::Item::Trait(i) => i.name(),
+        ast::Item::TypeAlias(i) => i.name(),
+        ast::Item::Fn(i) => i.name(),
+        ast::Item::Const(i) => i.name(),
+        ast::Item::Static(i) => i.name(),
+        ast::Item::MacroDef(i) => i.name(),
+        ast::Item::ExternCrate(i) => {
+            return i.rename().and_then(|r| r.name()).map(|n| n.text().to_string()).or_else(|| i.name_ref().map(|n| n.text().to_string()));
+        }
+        _ => None,
+    };
+    name.map(|n| bare(n.text()).to_string())
+}
+
+/// Does a name that `given` has occur in `scope`, outside `glob` itself and code a `cfg` may leave out, and is not declared there?
+fn is_used(given: &HashSet<String>, scope: &SyntaxNode, glob: &SyntaxNode) -> bool {
+    let own = declared(scope);
+    let mut walk = scope.preorder_with_tokens();
+    while let Some(event) = walk.next() {
+        match event {
+            WalkEvent::Enter(NodeOrToken::Node(n))
+                if n == *glob || crate::source::own_attrs(&n).any(|a| crate::source::predicate(&a).is_some()) =>
+            {
+                walk.skip_subtree();
+            }
+            WalkEvent::Enter(NodeOrToken::Token(t)) if t.kind() == SyntaxKind::IDENT && is_use_of_a_name(&t) => {
+                let name = bare(t.text());
+                if given.contains(name) && !own.contains(name) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Is `token` a name that is looked up: the start of a path, or a pattern, and no declaration?
+fn is_use_of_a_name(token: &ra_ap_syntax::SyntaxToken) -> bool {
+    let Some(parent) = token.parent() else { return false };
+    match parent.kind() {
+        SyntaxKind::NAME_REF => parent
+            .parent()
+            .filter(|p| p.kind() == SyntaxKind::PATH_SEGMENT)
+            .and_then(|p| ast::Path::cast(p.parent()?))
+            .is_some_and(|path| path.qualifier().is_none()),
+        SyntaxKind::NAME => parent.parent().is_some_and(|p| p.kind() == SyntaxKind::IDENT_PAT),
+        _ => false,
+    }
+}
+
+/// The name that each import of a `use` tree gives, with its path.
+fn leaves_of(tree: &ast::UseTree, above: &[String], global: bool, out: &mut Vec<(String, Vec<String>, bool)>) {
+    let mut path = above.to_vec();
+    path.extend(tree.path().iter().flat_map(names));
+    if tree.star_token().is_some() {
+        return;
+    }
+    if let Some(list) = tree.use_tree_list() {
+        for inner in list.use_trees() {
+            leaves_of(&inner, &path, global, out);
+        }
+        return;
+    }
+    if path.last().is_some_and(|l| l == "self") {
+        path.pop();
+    }
+    let name = match tree.rename() {
+        Some(rename) => rename.name().map(|n| bare(n.text()).to_string()),
+        None => path.last().cloned(),
+    };
+    if let Some(name) = name {
+        out.push((name, path, global));
+    }
+}
+
+/// The enums that std and core have, by path from the crate.
+const STD_ENUMS: &[&str] = &[
+    "borrow::Cow",
+    "cmp::Ordering",
+    "collections::btree_map::Entry",
+    "collections::hash_map::Entry",
+    "convert::Infallible",
+    "env::VarError",
+    "io::ErrorKind",
+    "io::SeekFrom",
+    "net::IpAddr",
+    "net::Shutdown",
+    "net::SocketAddr",
+    "num::FpCategory",
+    "ops::Bound",
+    "ops::ControlFlow",
+    "option::Option",
+    "path::Component",
+    "result::Result",
+    "slice::GetDisjointMutError",
+    "sync::atomic::Ordering",
+    "sync::mpsc::RecvTimeoutError",
+    "sync::mpsc::TryRecvError",
+    "sync::mpsc::TrySendError",
+    "task::Poll",
+];
+
+/// The variants of the enums above that are few.
+const STD_VARIANTS: &[(&str, &[&str])] = &[
+    ("borrow::Cow", &["Borrowed", "Owned"]),
+    ("cmp::Ordering", &["Less", "Equal", "Greater"]),
+    ("collections::btree_map::Entry", &["Occupied", "Vacant"]),
+    ("collections::hash_map::Entry", &["Occupied", "Vacant"]),
+    ("convert::Infallible", &[]),
+    ("io::SeekFrom", &["Start", "End", "Current"]),
+    ("net::IpAddr", &["V4", "V6"]),
+    ("net::Shutdown", &["Read", "Write", "Both"]),
+    ("net::SocketAddr", &["V4", "V6"]),
+    ("ops::Bound", &["Included", "Excluded", "Unbounded"]),
+    ("ops::ControlFlow", &["Continue", "Break"]),
+    ("option::Option", &["None", "Some"]),
+    ("result::Result", &["Ok", "Err"]),
+    ("slice::GetDisjointMutError", &["IndexOutOfBounds", "OverlappingIndices"]),
+    ("sync::atomic::Ordering", &["Relaxed", "Release", "Acquire", "AcqRel", "SeqCst"]),
+    ("task::Poll", &["Ready", "Pending"]),
+];
+
+/// The modules that std and core have, by path from the crate, `""` being the crate.
+const STD_MODULES: &[&str] = &[
+    "",
+    "alloc",
+    "any",
+    "array",
+    "ascii",
+    "borrow",
+    "boxed",
+    "cell",
+    "char",
+    "clone",
+    "cmp",
+    "collections",
+    "collections::binary_heap",
+    "collections::btree_map",
+    "collections::btree_set",
+    "collections::hash_map",
+    "collections::hash_set",
+    "collections::linked_list",
+    "collections::vec_deque",
+    "convert",
+    "default",
+    "env",
+    "error",
+    "f32",
+    "f64",
+    "ffi",
+    "fmt",
+    "fs",
+    "future",
+    "hash",
+    "hint",
+    "i128",
+    "i16",
+    "i32",
+    "i64",
+    "i8",
+    "io",
+    "io::prelude",
+    "isize",
+    "iter",
+    "marker",
+    "mem",
+    "net",
+    "num",
+    "ops",
+    "option",
+    "os",
+    "panic",
+    "path",
+    "pin",
+    "prelude",
+    "prelude::v1",
+    "process",
+    "ptr",
+    "rc",
+    "result",
+    "slice",
+    "str",
+    "string",
+    "sync",
+    "sync::atomic",
+    "sync::mpsc",
+    "task",
+    "thread",
+    "time",
+    "u128",
+    "u16",
+    "u32",
+    "u64",
+    "u8",
+    "usize",
+    "vec",
+];
+
+/// What these lints get wrong, which [`Lint::gap`] says.
+pub(crate) fn gap(lint: Lint) -> &'static str {
+    match lint {
+        Lint::WildcardImports => {
+            "reports a glob only of a `mod` of the same file (by `self`, `super` or a name) whose names it knows, when one of them is \
+             used: a glob of std, another crate or another file says nothing, as does a `pub(crate)` use, a name that only a `cfg`, a \
+             macro or a glob it can't see gives or that is used only in a macro's tokens, a use in code that only the build with \
+             `cfg(test)` has (clippy skips that build), and a glob of a module that has a `use .. as _;` when the scope has a method \
+             call, which clippy counts as a use of `_` and then leaves"
+        }
+        Lint::EnumGlobUse => {
+            "reports only a glob of an enum of the same file, or of one in a table of std's, when one of its variants is used: a path \
+             into another file or crate says nothing, nor does a variant that only a macro's tokens or a `cfg` may use, which isn't counted as used"
+        }
+        _ => {
+            "never reports: it needs the macros of an external crate's module, and that no other macro, `println!` too, is used \
+             in the crate, which a file doesn't show"
+        }
+    }
+}
+
+/// The `clippy.toml` options of these lints.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Options {
+    /// `warn-on-all-wildcard-imports`.
+    warn_on_all: bool,
+    /// `allowed-wildcard-imports`.
+    allowed: HashSet<String>,
+}
+
+impl Options {
+    /// Read the options of this file from a parsed `clippy.toml`, with an error naming a key of the wrong type.
+    pub(crate) fn apply(&mut self, doc: &toml::Table) -> Result<(), String> {
+        if let Some(value) = doc.get("warn-on-all-wildcard-imports") {
+            self.warn_on_all = value.as_bool().ok_or("clippy.toml: warn-on-all-wildcard-imports is not true or false")?;
+        }
+        if let Some(value) = doc.get("allowed-wildcard-imports") {
+            let error = "clippy.toml: allowed-wildcard-imports is not a list of names";
+            let list = value.as_array().ok_or(error)?;
+            self.allowed = list.iter().map(|v| v.as_str().map(String::from).ok_or(error)).collect::<Result<_, _>>()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::syntax::tests::{found, places};
+    use crate::{Config, Level, Lint};
+
+    const WILD: Lint = Lint::WildcardImports;
+    const ENUM: Lint = Lint::EnumGlobUse;
+    const NONE: [(u32, u32); 0] = [];
+
+    fn only(lint: Lint) -> Config {
+        let mut config = Config::default();
+        for &other in Lint::ALL {
+            config.set(other, Level::Allow);
+        }
+        config.set(lint, Level::Warn);
+        config
+    }
+
+    #[test]
+    fn a_glob_of_a_known_module() {
+        let text = "mod a { pub fn f() {} }\nuse a::*;\nuse self::a::*;\nmod b { use super::*; use super::a::*; fn g() { f(); h(); } }\nfn h() { f(); let _: Result; }\n";
+        // `std::fmt` and a module of another file have names that aren't known: no finding.
+        assert_eq!(places(WILD, text), [(2, 5), (3, 5), (4, 13), (4, 27)]);
+        assert_eq!(places(WILD, "use std::fmt::*;\nmod b { use super::*; fn g() { h(); } }\nfn h() {}\n"), NONE);
+        let text = "mod a { pub fn f() {} }\nuse a::*;\nfn g() { f() }\n";
+        assert_eq!(found(WILD, text), [(2, 5, "usage of wildcard import".to_string())]);
+        assert_eq!(places(WILD, "mod m;\nuse m::*;\nuse super::*;\nfn f() { x(); }\n"), NONE);
+    }
+
+    #[test]
+    fn a_glob_of_a_known_enum() {
+        let text = "enum E { A }\nuse E::*;\nuse std::cmp::Ordering::*;\nuse std::cmp::Ordering as O;\nuse O::*;\nmod m { use super::E::*; fn f() { A; } }\nfn f() { A; Less; }\n";
+        assert_eq!(places(ENUM, text), [(2, 5), (3, 5), (5, 5), (6, 13)]);
+        assert_eq!(found(ENUM, "use Option::*;\n").len(), 0);
+        assert_eq!(found(ENUM, "use core::option::Option::*;\nfn f() { None; }\n")[0].2, "usage of wildcard import for enum variants");
+        assert_eq!(places(WILD, text), NONE);
+    }
+
+    #[test]
+    fn a_glob_that_nothing_uses_is_no_finding() {
+        let enums = "enum E { A, B }\nuse E::*;\nfn f() { let A = 1; }\nmod m { fn g() { A } }\n";
+        assert_eq!(places(ENUM, enums), [(2, 5)]);
+        assert_eq!(places(ENUM, "enum E { A, B }\nuse E::*;\nfn f() { let x = 1; }\n"), NONE);
+        // A name that the module has itself isn't the glob's.
+        assert_eq!(places(ENUM, "enum E { A }\nuse E::*;\nstruct A;\nfn f() { A }\n"), NONE);
+        assert_eq!(places(ENUM, "use std::cmp::Ordering::*;\nfn f() { Option::None; }\n"), NONE);
+        assert_eq!(places(ENUM, "use std::cmp::Ordering::*;\nfn f() { m!(Less); }\n"), NONE);
+        // What a module gives: its `pub` names, its globs' and, to a module in it, the others.
+        let text = "mod a { pub mod b { pub fn x() {} fn y() {} } pub use self::b::*; mod c { use super::b::*; fn z() { y(); } } }\nuse a::*;\nfn f() { y(); }\n";
+        assert!(places(WILD, text).iter().all(|p| p.0 != 2));
+        assert_eq!(places(WILD, &text.replace("y();", "x();")).iter().filter(|p| p.0 == 2).count(), 1);
+        // A module that a macro may add to.
+        assert_eq!(places(WILD, "mod a { m!(); }\nuse a::*;\nfn f() { 1; }\n"), NONE);
+    }
+
+    #[test]
+    fn what_is_not_known_says_nothing() {
+        let text = "use serde::*;\nuse crate::a::*;\nuse super::a::*;\nuse a::*;\nuse std::unknown::*;\nuse E::*;\nstruct S; use S::*;\nmod m;\nuse m::x::*;\n";
+        assert_eq!((places(WILD, text), places(ENUM, text)), (NONE.to_vec(), NONE.to_vec()));
+        // Two things of one name.
+        assert_eq!(places(ENUM, "#[cfg(a)] enum E { A }\n#[cfg(b)] enum E { A }\nuse E::*;\nfn f() { A }\n"), NONE);
+        // Not in edition 2015, where a path starts at the root.
+        let mut config = only(WILD);
+        config.edition = 2015;
+        assert_eq!(crate::lint_source("mod a { pub fn f() {} }\nuse a::*;\nfn g() { f() }\n", &config).len(), 0);
+    }
+
+    #[test]
+    fn a_nested_glob_starts_where_clippy_does() {
+        let text = "mod a { pub mod b { pub fn f() {} } pub fn g() {} }\nuse self::{a::*, a::b::*};\nfn h() { f(); g(); }\n";
+        assert_eq!(places(WILD, text), [(2, 12), (2, 18)]);
+        let text = "mod a { pub mod b { pub fn f() {} } }\nuse self::a::{b::*};\nfn h() { f(); }\n";
+        assert_eq!(places(WILD, text), [(2, 15)]);
+    }
+
+    #[test]
+    fn the_exceptions() {
+        let text = "mod prelude { pub fn p() {} }\nmod a { pub mod utils { pub fn u() {} } }\nuse prelude::*;\nuse std::io::prelude::*;\nuse self::a::utils::*;\nfn f() { p(); u(); }\n";
+        assert_eq!(places(WILD, text), [(5, 5)]);
+        let vis = "mod m { pub fn f() {} }\npub use m::*;\npub(crate) use m::*;\npub(self) use m::*;\nfn g() { f() }\n";
+        assert_eq!(places(WILD, vis), [(4, 15)]);
+        let mut config = only(WILD);
+        config.apply_clippy_toml("allowed-wildcard-imports = [\"utils\"]\n").unwrap();
+        assert_eq!(crate::lint_source(text, &config).len(), 0);
+        config.apply_clippy_toml("allowed-wildcard-imports = []\nwarn-on-all-wildcard-imports = true\n").unwrap();
+        assert_eq!(crate::lint_source(text, &config).len(), 2);
+        assert_eq!(crate::lint_source(vis, &config).len(), 3);
+        assert!(config.apply_clippy_toml("allowed-wildcard-imports = 1\n").is_err());
+        assert!(config.apply_clippy_toml("warn-on-all-wildcard-imports = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn clippy_skips_a_crate_built_for_tests() {
+        let text = "mod a { pub mod b {} }\n#[cfg(test)]\nmod tests {\n    use super::a::*;\n}\nmod other { use super::*; fn g() { a::b; } }\n#[cfg(test)]\nfn t() { use a::*; }\n";
+        assert_eq!(places(WILD, text), [(6, 17)]);
+        assert_eq!(crate::lint_source_in("mod a { pub fn f() {} }\nuse a::*;\nfn g() { f() }\n", &only(WILD), true).len(), 0);
+        assert_eq!(crate::lint_source_in("enum E { A }\nuse E::*;\nfn f() { A }\n", &only(ENUM), true).len(), 0);
+    }
+
+    /// clippy 1.100.1 (2026-12-21): the crate that is built for tests is skipped, so a module that only that build has says
+    /// nothing, whatever else its `cfg` says; one that another build may have does.
+    #[test]
+    fn a_module_that_only_the_build_for_tests_has_is_skipped_whatever_its_cfg_says() {
+        let module = |cfg: &str| {
+            format!("mod a {{ pub fn f() {{}} }}\n#[cfg({cfg})]\nmod tests {{\n    use super::a::*;\n    fn g() {{ f() }}\n}}\n")
+        };
+        for cfg in ["test", "all(test, not(loom))", "all(test, unix)", "all(test, feature = \"x\")", "any(test, feature = \"x\")"] {
+            assert_eq!(places(WILD, &module(cfg)), NONE, "{cfg}");
+        }
+        for cfg in ["any(test, unix)", "any(test, windows)", "not(loom)"] {
+            assert_eq!(places(WILD, &module(cfg)), [(4, 9)], "{cfg}");
+        }
+    }
+
+    /// clippy 1.100.1 (2026-12-21): a glob that gives `_` and is used by a method call is used as `_`.
+    #[test]
+    fn a_glob_that_gives_an_underscore_for_a_method_call_is_left() {
+        let module = |user: &str, parent: &str| {
+            format!(
+                "mod a {{\n    pub trait T {{ fn m(&self) {{}} }}\n    pub fn h() {{}}\n    {parent}\n    mod u {{\n        use super::*;\n        fn f() {{ {user} }}\n    }}\n}}\n"
+            )
+        };
+        assert_eq!(places(WILD, &module("h(); 1u8.m();", "use self::T as _;")), NONE);
+        assert_eq!(places(WILD, &module("h();", "use self::T as _;")), [(6, 13)]);
+        assert_eq!(places(WILD, &module("h(); 1u8.m();", "use self::T;")), [(6, 13)]);
+    }
+
+    #[test]
+    fn levels_apply_to_the_use() {
+        let text = "mod m { pub fn f() {} }\n#[allow(clippy::wildcard_imports)]\nuse m::*;\n#[allow(clippy::enum_glob_use)]\nuse m::*;\nfn g() { use m::*; f() }\n";
+        assert_eq!(places(WILD, text), [(5, 5), (6, 14)]);
+    }
+
+    #[test]
+    fn a_glob_in_a_function_sees_its_block() {
+        let text = "fn f() { enum E { A } use E::*; A; }\nfn g() { mod m { pub fn h() {} } use m::*; h(); }\n";
+        assert_eq!(places(ENUM, text), [(1, 27)]);
+        assert_eq!(places(WILD, text), [(2, 38)]);
+    }
+}

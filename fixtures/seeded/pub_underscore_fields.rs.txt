@@ -1,0 +1,88 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::pub_underscore_fields)]
+use std::marker::{PhantomData, PhantomPinned};
+
+pub struct Fields {
+    pub _a: u8, //~ clippy::pub_underscore_fields
+    pub __b: u8, //~ clippy::pub_underscore_fields
+    pub c: u8,
+    _d: u8,
+    pub(crate) _e: u8,
+    pub(in crate) _g: u8,
+    pub _h: Vec<u8>, //~ clippy::pub_underscore_fields
+    pub _i: Option<PhantomData<u8>>, //~ clippy::pub_underscore_fields
+}
+
+pub struct Skipped {
+    #[doc(hidden)]
+    pub _a: u8,
+    #[doc(hidden, alias = "x")]
+    pub _b: u8,
+    pub _phantom: PhantomData<u8>,
+    pub _phantom_path: std::marker::PhantomData<u8>,
+    pub _pinned: PhantomPinned,
+    pub _pinned_path: std::marker::PhantomPinned,
+    #[doc = "visible"]
+    pub _visible: u8, //~ clippy::pub_underscore_fields
+}
+
+pub struct Generic<T> {
+    pub _t: T, //~ clippy::pub_underscore_fields
+}
+
+pub struct Tuple(pub u8, pub u8);
+
+pub enum NotAStruct {
+    A { _a: u8 },
+    B(u8),
+}
+
+pub union NotEither {
+    pub _a: u8,
+}
+
+struct Private {
+    pub _a: u8,
+}
+
+pub(crate) struct Restricted {
+    pub _a: u8,
+}
+
+pub mod public {
+    pub struct Inner {
+        pub _a: u8, //~ clippy::pub_underscore_fields
+    }
+}
+
+mod private {
+    pub struct Inner {
+        pub _a: u8,
+    }
+}
+
+pub fn in_a_body() {
+    pub struct Local {
+        pub _a: u8,
+    }
+}
+
+pub struct Documented {
+    /// Docs.
+    #[inline]
+    pub _a: u8, //~ clippy::pub_underscore_fields
+    pub
+    _b: u8, //~^ clippy::pub_underscore_fields
+}
+
+#[allow(clippy::pub_underscore_fields)]
+pub struct AllowedStruct {
+    pub _a: u8,
+}
+
+pub struct AllowedField {
+    #[allow(clippy::pub_underscore_fields)]
+    pub _a: u8,
+    pub _b: u8, //~ clippy::pub_underscore_fields
+}

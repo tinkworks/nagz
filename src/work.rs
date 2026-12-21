@@ -113,10 +113,11 @@ mod tests {
 
     /// The issue's shape, `pub fn fN() -> () { for x in g(N) {} }` 8,000 times: the names of the file's `-> !` functions are
     /// found once, so the steps are about 22 for each function (measured 176,002), where each loop walking the file took 8,000 times that.
+    /// With the lints of batch 12 they are 48 for each (384,003, and 768,003 for 16,000 functions: they grow with the file).
     #[test]
     fn loops_in_unit_functions_do_not_walk_the_file_each() {
         let text: String = (0..8000).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect();
         let n = steps(|| drop(lint_source(&text, &Config::default())));
-        assert!(n < 8000 * 40, "{n} steps for 8000 functions");
+        assert!(n < 8000 * 60, "{n} steps for 8000 functions");
     }
 }

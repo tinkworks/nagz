@@ -10,19 +10,26 @@ mod bindings;
 mod bit_masks;
 pub(crate) mod blocks;
 mod borrows;
+pub(crate) mod branches;
 pub(crate) mod cognitive;
 pub(crate) mod declarations;
 mod doc_breaks;
+pub(crate) mod doc_markdown;
 mod docs;
 mod empty_lines;
 mod expressions;
 pub(crate) mod flow;
 mod formatting;
 mod idioms;
+pub(crate) mod imports;
 mod invisible;
+pub(crate) mod item_lints;
 mod items;
+pub(crate) mod lifetimes;
 mod literals;
 mod macro_calls;
+pub(crate) mod non_expressive_names;
+pub(crate) mod numbers;
 pub(crate) mod options;
 mod patterns;
 mod pedantic_attrs;
@@ -108,6 +115,13 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
     use SyntaxKind as K;
     metered("flow", || flow::check(node, config, outside, sink));
     idioms::check(node, config, outside, sink);
+    metered("branches", || branches::check(node, config, outside, sink));
+    metered("doc_markdown", || doc_markdown::check(node, config, outside, sink));
+    metered("imports", || imports::check(node, config, outside, sink));
+    metered("item_lints", || item_lints::check(node, config, outside, sink));
+    metered("lifetimes", || lifetimes::check(node, config, outside, sink));
+    metered("non_expressive_names", || non_expressive_names::check(node, config, outside, sink));
+    metered("numbers", || numbers::check(node, config, outside, sink));
     options::check(node, config, outside, sink);
     cognitive::check(node, config, own, outside, sink);
     uses::check(node, config, outside, sink);
@@ -178,6 +192,42 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
 fn item(node: &SyntaxNode, sink: &mut Sink<'_>) {
     metered("needless_pub_self", || items::pub_self(node, sink));
     metered("empty_lines", || empty_lines::check(node, sink));
+}
+
+/// Is `lint` one of the doc lints, which read the docs of a node and its attributes together?
+pub(crate) fn is_doc_lint(lint: Lint) -> bool {
+    matches!(
+        lint,
+        Lint::DocMarkdown
+            | Lint::DocLazyContinuation
+            | Lint::DocOverindentedListItems
+            | Lint::DocNestedRefdefs
+            | Lint::DocLinkWithQuotes
+            | Lint::DocBrokenLink
+            | Lint::EmptyDocs
+    )
+}
+
+/// Does a token of `node` satisfy `wanted`, given its kind as a number (`SyntaxKind::X as u16`) and its text? It looks in the
+/// green tree, which allocates nothing: a lint that has something to say only where a word or a sign is written asks here
+/// first, and the walk that would make a tree of nodes is for the few places that have it.
+pub(super) fn any_token(node: &SyntaxNode, wanted: impl Fn(u16, &str) -> bool) -> bool {
+    let green = node.green();
+    let mut stack = vec![green.children()];
+    while let Some(children) = stack.last_mut() {
+        match children.next() {
+            Some(NodeOrToken::Node(child)) => stack.push(child.children()),
+            Some(NodeOrToken::Token(token)) => {
+                if wanted(token.kind().0, token.text()) {
+                    return true;
+                }
+            }
+            None => {
+                stack.pop();
+            }
+        }
+    }
+    false
 }
 
 /// The first token before `node` that is no whitespace.

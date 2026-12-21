@@ -480,7 +480,7 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
             if !in_crates {
                 // One that no target reaches is linted by itself.
                 let above = unreached(path.strip_prefix(root).unwrap_or(path));
-                let view = View { above, builds: Builds::Plain, of_root: None, private: true, mod_rs: true };
+                let view = View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true };
                 crates.push(Crates { config: &configs[*at], views: vec![view] });
             }
             Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }

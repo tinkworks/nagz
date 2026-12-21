@@ -54,7 +54,7 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
     // A library's file, as far as anything says.
-    let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, mod_rs: true };
+    let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, open: true, hidden: false, mod_rs: true };
     let crates = [Crates { config, views: vec![view] }];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree(text)?;
@@ -466,6 +466,8 @@ fn levels(
         }
         _ => false,
     };
+    // clippy skips a crate that is built for tests: not its code, but the builds that have `cfg(test)`.
+    let skips_test_builds = matches!(lint, Lint::WildcardImports | Lint::EnumGlobUse);
     let inner_test = inner.attrs.iter().any(|a| needs_test(a));
     let only_tests = |view: &View| view.above.test || inner_test || *test;
     let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();
@@ -477,7 +479,11 @@ fn levels(
     let mut levels = BTreeSet::new();
     for view in &crates[at].views {
         // clippy leaves a build script's prints to it: that is how it talks to cargo.
-        if (lint == Lint::SingleComponentPathImports && !view.private) || (lint == Lint::PrintStdout && view.builds == Builds::Script) {
+        if (lint == Lint::SingleComponentPathImports && !view.private)
+            || (lint == Lint::PrintStdout && view.builds == Builds::Script)
+            || (lint == Lint::PubUnderscoreFields && !view.open && !crates[at].config.item_lints.all_pub_fields)
+            || (view.hidden && node.kind() == SyntaxKind::SOURCE_FILE && crate::syntax::is_doc_lint(lint))
+        {
             continue;
         }
         // Test code is what clippy takes for it, and what a macro may make one of.
@@ -494,11 +500,15 @@ fn levels(
         }
         let having = having(&crates[at], view);
         let builds = having.count(some_crate);
+        // A lint that skips the builds with `cfg(test)` has what the build without it may have, and nothing else: not code that
+        // `cfg(all(test, ..))` leaves out of it, nor code that no build has.
+        let builds: Vec<bool> =
+            if skips_test_builds { vec![false; usize::from(having.has_a_build_without_test())] } else { builds.to_vec() };
         let above = &view.above.attrs;
         let of_crate = view.of_root.unwrap_or(above.len() + of_file);
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
-        levels.extend(config.levels_at(lint, builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
+        levels.extend(config.levels_at(lint, &builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
     }
     levels
 }

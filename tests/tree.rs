@@ -338,6 +338,36 @@ fn a_file_that_crates_share_has_the_levels_of_each() {
     }
 }
 
+/// `pub_underscore_fields` reports a `pub` field of a struct that the crate exports: clippy 1.100.1 is silent on one in a
+/// file that a private module loads, and nagz can only know that from the module tree.
+#[test]
+fn a_pub_underscore_field_is_reported_only_in_a_file_that_every_module_above_makes_pub() {
+    let found_in = |decl: &str| {
+        let d = one_package("pub_underscore_fields = \"warn\"\n");
+        d.write("a/src/lib.rs", &format!("{decl}\n"));
+        d.write("a/src/a.rs", "pub struct S {\n    pub _a: u8,\n}\n");
+        found(&d).into_iter().filter(|(_, l)| *l == Lint::PubUnderscoreFields).count()
+    };
+    assert_eq!(found_in("pub mod a;"), 1);
+    assert_eq!(found_in("mod a;"), 0);
+    assert_eq!(found_in("pub(crate) mod a;"), 0);
+}
+
+/// clippy 1.100.1 reads a module's attributes and its file's inner docs as one list, and skips it when `#[doc(hidden)]` is in it.
+#[test]
+fn the_inner_docs_of_a_file_that_a_hidden_module_loads_are_not_read() {
+    let found_in = |decl: &str| {
+        let d = one_package("doc_markdown = \"warn\"\n");
+        d.write("a/src/lib.rs", &format!("{decl}\npub mod b;\n"));
+        d.write("a/src/a.rs", "//! Calls foo_bar.\n");
+        d.write("a/src/b.rs", "//! Calls foo_bar.\n");
+        found(&d).into_iter().filter(|(_, l)| *l == Lint::DocMarkdown).map(|(p, _)| p).collect::<Vec<_>>()
+    };
+    assert_eq!(found_in("pub mod a;").len(), 2);
+    assert_eq!(found_in("#[doc(hidden)]\npub mod a;").len(), 1);
+    assert_eq!(found_in("#[cfg_attr(docsrs, doc(hidden))]\npub mod a;").len(), 1);
+}
+
 /// Whether `repr_packed_without_abi`, which clippy gives only from 1.74 on, is found in the member `m`, with the
 /// workspace's `rust-version` `1.70` and the member's `[package]` lines `package`.
 fn packed_found(package: &str, inherits_lints: bool) -> bool {
