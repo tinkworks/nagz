@@ -1,0 +1,194 @@
+Against ra_ap_hir_ty-0.0.372 as published on crates.io, MIT OR Apache-2.0, from https://github.com/rust-lang/rust-analyzer. This change is offered under the same terms.
+
+--- a/ra_ap_hir_ty-0.0.372/src/next_solver/interner.rs
++++ b/ra_ap_hir_ty-0.0.372/src/next_solver/interner.rs
+@@ -7,7 +7,7 @@
+ use macros::GenericTypeVisitable;
+ use rustc_abi::ReprOptions;
+ use rustc_ast_ir::{FloatTy, IntTy, UintTy};
+-pub use tls_cache::clear_tls_solver_cache;
++pub use tls_cache::{clear_tls_solver_cache, stale_solver_caches_dropped};
+ pub use tls_db::{attach_db, attach_db_allow_change, with_attached_db};
+ 
+ use base_db::Crate;
+@@ -1014,8 +1014,7 @@
+         self,
+         f: impl FnOnce(&mut rustc_type_ir::search_graph::GlobalCache<Self>) -> R,
+     ) -> R {
+-        // We make sure to reinit the cache when constructing the Interner.
+-        tls_cache::borrow_assume_valid(self.db, f)
++        tls_cache::borrow(self.db, f)
+     }
+ 
+     fn canonical_param_env_cache_get_or_insert<R>(
+@@ -2351,58 +2350,89 @@
+     use base_db::Nonce;
+     use rustc_type_ir::search_graph::GlobalCache;
+     use salsa::Revision;
+-    use std::cell::RefCell;
++    use std::cell::{Cell, RefCell};
++    use std::sync::atomic::{AtomicU64, Ordering};
+ 
+     struct Cache {
+         cache: GlobalCache<DbInterner<'static>>,
+         revision: Revision,
+         db_nonce: Nonce,
++        /// The depth and the number of the query execution that filled it.
++        execution: (usize, u64),
++        /// [`COLLECTIONS`] when it was made.
++        collection: u64,
+     }
+ 
+-    impl Cache {
+-        const fn default() -> Cache {
+-            Cache {
+-                cache: GlobalCache::new(),
+-                revision: Revision::max(),
+-                db_nonce: Nonce::invalid(),
+-            }
+-        }
++    /// How many garbage collections (`collect_garbage`) the process has begun. A cache made before one may hold types
++    /// that it freed: `active` drops it, on any thread, before it reads it.
++    static COLLECTIONS: AtomicU64 = AtomicU64::new(0);
++
++    /// Called by `collect_garbage` before it frees anything.
++    pub(super) fn new_collection() {
++        COLLECTIONS.fetch_add(1, Ordering::SeqCst);
+     }
+ 
+     thread_local! {
+-        static GLOBAL_CACHE: RefCell<Cache> = const { RefCell::new(Cache::default()) };
++        /// One cache per execution of a query, the innermost last. An answer from a cache adds no salsa dependency, so
++        /// only the execution that computed it, which has the dependencies, may use it.
++        static CACHES: RefCell<Vec<Cache>> = const { RefCell::new(Vec::new()) };
++        /// How many caches of this thread were dropped because a collection began after they were made.
++        static STALE: Cell<u64> = const { Cell::new(0) };
+     }
+ 
++    /// How many solver caches of this thread were dropped unread because a garbage collection began after they were
++    /// made. (For tests.)
++    #[doc(hidden)]
++    pub fn stale_solver_caches_dropped() -> u64 {
++        STALE.get()
++    }
++
++    /// The active query's cache. Drops those of executions that have ended, and every one made before the last collection
++    /// began: an execution outside any query is `(0, 0)` and a collection starts no revision, so only the collection's
++    /// number tells such a cache from a new one. Dropping one reads none of its types: they are `InternedRef`s, which
++    /// have no `Drop`.
++    fn active<'a>(caches: &'a mut Vec<Cache>, db: &dyn HirDatabase) -> &'a mut Cache {
++        let execution = db.zalsa_local().execution();
++        let (db_nonce, revision) = db.nonce_and_revision();
++        let collection = COLLECTIONS.load(Ordering::SeqCst);
++        let before = caches.len();
++        caches.retain(|it| it.collection == collection);
++        let stale = u64::try_from(before - caches.len()).unwrap_or(u64::MAX);
++        STALE.set(STALE.get().saturating_add(stale));
++        let is_active = |it: &Cache| {
++            it.execution == execution && it.revision == revision && it.db_nonce == db_nonce
++        };
++        while caches.last().is_some_and(|it| it.execution.0 >= execution.0 && !is_active(it)) {
++            caches.pop();
++        }
++        if !caches.last().is_some_and(is_active) {
++            caches.push(Cache {
++                cache: GlobalCache::default(),
++                revision,
++                db_nonce,
++                execution,
++                collection,
++            });
++        }
++        caches.last_mut().unwrap()
++    }
++
+     pub(super) fn reinit_cache(db: &dyn HirDatabase) {
+-        GLOBAL_CACHE.with_borrow_mut(|handle| {
+-            let (db_nonce, revision) = db.nonce_and_revision();
+-            if handle.revision != revision || db_nonce != handle.db_nonce {
+-                *handle = Cache { cache: GlobalCache::default(), revision, db_nonce };
+-            }
+-        })
++        CACHES.with_borrow_mut(|caches| _ = active(caches, db))
+     }
+ 
+     #[inline]
+-    pub(super) fn borrow_assume_valid<'db, T>(
++    pub(super) fn borrow<'db, T>(
+         db: &'db dyn HirDatabase,
+         f: impl FnOnce(&mut GlobalCache<DbInterner<'db>>) -> T,
+     ) -> T {
+-        if cfg!(debug_assertions) {
+-            let get_state =
+-                || GLOBAL_CACHE.with_borrow(|handle| (handle.db_nonce, handle.revision));
+-            let old_state = get_state();
+-            reinit_cache(db);
+-            let new_state = get_state();
+-            assert_eq!(old_state, new_state, "you assumed the cache is valid!");
+-        }
+-
+-        GLOBAL_CACHE.with_borrow_mut(|handle| {
++        CACHES.with_borrow_mut(|caches| {
+             // SAFETY: No idea
+             f(unsafe {
+                 std::mem::transmute::<
+                     &mut GlobalCache<DbInterner<'static>>,
+                     &mut GlobalCache<DbInterner<'db>>,
+-                >(&mut handle.cache)
++                >(&mut active(caches, db).cache)
+             })
+         })
+     }
+@@ -2412,7 +2442,7 @@
+     /// Should be called before getting memory usage estimations, as the solver cache
+     /// is per-revision and usually should be excluded from estimations.
+     pub fn clear_tls_solver_cache() {
+-        GLOBAL_CACHE.with_borrow_mut(|handle| *handle = Cache::default());
++        CACHES.with_borrow_mut(Vec::clear);
+     }
+ }
+ 
+@@ -2470,6 +2500,43 @@
+     unsafe { gc.collect() };
+ }
+ 
++/// Frees the interned types, constants and generic arguments that no memo of `db` reaches any more, which nothing else frees,
++/// and returns `true`; or does nothing and returns `false` if the process holds another database. (nagz's own addition: the
++/// one `unsafe` call of nagz's build, so that nagz itself has none.)
++///
++/// A type (`Ty`, `Const`, `GenericArgs`...) of `db` borrows `db`, so none taken before this call is used after it.
++pub fn collect_garbage<Db: HirDatabase + ?Sized>(db: &mut Db) -> bool {
++    // `&mut` access: waits until every other handle on `db` is dropped, so no other thread runs a query of it. It also
++    // evicts the memos the LRU drops, so what only they reached is freed.
++    db.trigger_lru_eviction();
++    salsa::with_only_database(db, |_| {
++        // Every solver cache made before this, on any thread, is dropped unread from now on (`tls_cache::active`).
++        tls_cache::new_collection();
++        // This thread's holds types of no memo: free its memory now.
++        tls_cache::clear_tls_solver_cache();
++        // SAFETY: `collect_ty_garbage` frees every interned value whose count of strong references is one (the interner's
++        // own) and that no such value reaches. Its precondition is that no interned value without a strong reference of its
++        // own (a borrowed `Ty<'db>` and the like) is alive outside a memo, on any thread, while it runs or is used after
++        // it. Where such values live, and how each is met:
++        //  - Another database's queries, memos and callers: none exists, and none can be made until this returns:
++        //    `with_only_database` counts every salsa database of the process (each `Zalsa`, from before it is made until it
++        //    is dropped) and runs this only at a count of one, holding the count's lock.
++        //  - A query of `db` on another thread: none runs. `trigger_lru_eviction` took `&mut` access, which waits for every
++        //    other handle, and `&mut db` is held until this returns, so no handle is made meanwhile. A query on this thread
++        //    would hold `&db`.
++        //  - The caller's values: a type of `db` borrows `db`, so none lives across `&mut db` (above). What a finished
++        //    query computed is in its memo, which holds it by a strong reference (a root), or is gone.
++        //  - The solver's thread-local caches: this thread's was just cleared. Another thread's may outlive this (a
++        //    thread kept by the caller), and an execution outside any query is `(0, 0)` at the same revision after this
++        //    as before, so the execution and the revision don't tell its cache is old: the collection number does.
++        //    `new_collection` above changed it before anything is freed, and a thread can solve only with a handle made
++        //    after this returns, so it sees the new number, and `active` drops every cache of an older one before it
++        //    picks one. Dropping a cache reads none of its types.
++        unsafe { collect_ty_garbage() }
++    })
++    .is_some()
++}
++
+ macro_rules! impl_gc_visit {
+     ( $($ty:ty),* $(,)? ) => {
+         $(

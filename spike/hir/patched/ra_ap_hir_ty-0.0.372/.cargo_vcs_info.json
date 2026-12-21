@@ -1,0 +1,7 @@
+{
+  "git": {
+    "sha1": "1954aeb28d461e53475d553cc1a6dd46847be8f8",
+    "dirty": true
+  },
+  "path_in_vcs": "crates/hir-ty"
+}
