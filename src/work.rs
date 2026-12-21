@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 8] = [
+        let inputs: [(&str, Input); 9] = [
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -89,6 +89,9 @@ mod tests {
             ("findings in one documented item", |n| format!("{}fn f() {{ {} }}\n", "/// a\n".repeat(n), "g((a)); ".repeat(n))),
             ("loops beside macros in one function", |n| {
                 format!("fn f() {{ {} }}\n", "macro_rules! q { () => {} } for i in 0..3 { q!(); println!(\"{}\", a[i]); } ".repeat(n))
+            }),
+            ("loops over calls in functions that return unit", |n| {
+                (0..n).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect()
             }),
             ("doc comments with a tab", |n| format!("{}fn f() {{}}\n", "/// a\tb\n".repeat(n))),
         ];
@@ -100,5 +103,14 @@ mod tests {
             assert!(small > 0, "{name}: nothing is counted");
             assert!(large < small * 6, "{name}: {small} steps, then {large}");
         }
+    }
+
+    /// The issue's shape, `pub fn fN() -> () { for x in g(N) {} }` 8,000 times: the names of the file's `-> !` functions are
+    /// found once, so the steps are about 22 for each function (measured 176,002), where each loop walking the file took 8,000 times that.
+    #[test]
+    fn loops_in_unit_functions_do_not_walk_the_file_each() {
+        let text: String = (0..8000).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect();
+        let n = steps(|| drop(lint_source(&text, &Config::default())));
+        assert!(n < 8000 * 40, "{n} steps for 8000 functions");
     }
 }
