@@ -30,8 +30,41 @@ In CI, pass `-D warnings`: without it a finding at warn is printed and the exit 
 `--doc-links` too.
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root that isn't a directory or has no Rust file
-is one), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but a file wasn't checked, or not
-in every way that its crates have it: stderr names it. `--doc-links` has its own 4 and 5, below.
+is one), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but something wasn't checked, or
+not as clippy would have: stderr names it and says why. That is one of:
+
+- a file of a crate that isn't UTF-8 text, or a directory that can't be listed and may hold one;
+- a module or a target outside of the root, also by a symbolic link, and a member or a directory of targets (`tests/`,
+  `examples/`, `src/bin/` and the like) that is a link out of the root or to nothing: run nagz on the directory that holds
+  both;
+- a `mod` with no file, by its name, a `#[path]` or a `cfg_attr(.., path = ..)`, in any file a crate or a build script
+  can reach, which rustc refuses (E0583). Which targets lack it is read from a table of what `rustc --print cfg` 1.100.1
+  says of each of its 332 targets ([`src/cfg-of-targets.txt`](src/cfg-of-targets.txt), made by
+  `scripts/target-cfgs.sh`), with `debug_assertions` and `overflow_checks` on, as in the profile `cargo clippy` builds,
+  and features, `test` and names the table doesn't know free. A target with `required-features` is judged with them on,
+  as `--all-features` builds it. A value is read as rustc reads it (`r"64"`, `"\x364"`), and one that can't be read,
+  such as `b"64"`, may be anything. When every target lacks it, it is this error. When only
+  some do, such as `#[cfg(windows)] mod w;`, it is a warning that names how many and one of them: a crate may refuse those
+  targets with `compile_error!`. When none does, such as `cfg(any())` or `cfg(not(debug_assertions))`, it is nothing;
+- a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
+- a file that nests too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax tree in each
+  other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, or text
+  that may be as deep. The deepest of 32,121 files from 760 crates of crates.io has 326, and none was refused (2026-12-20,
+  Apple M3 Max, `nesting::tree` on each);
+- a `Cargo.toml` or `clippy.toml` that cargo or clippy 1.100.1 refuses: no TOML, a level that isn't `allow`, `warn`,
+  `deny` or `forbid`, `[lints] workspace = true` without a `[workspace.lints]` in the root, a member or a target's
+  file that isn't there, a directory with no `Cargo.toml` that a pattern in `members` matches (any `crates/**` matches
+  `crates/` itself), a key that clippy doesn't have. `src/manifest.rs` has the list. The files are linted at the levels
+  that could be read.
+
+`--doc-links` has its own 4 and 5, below.
+
+What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, is a warning on stderr. A lint's name that
+neither has is none: nagz can't tell a typing error from a lint that it doesn't port.
+
+Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
+root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
+looked at, and a `**` in `members` isn't followed into one.
 
 ### Use it in a repository
 
@@ -81,9 +114,8 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
 `Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
 a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
-that those load, however many `#[path]`s away. Symlinked
-files are skipped on both sides, as in a full run, and a base file git can't give is an error (exit 3). The base side is read from git's
-object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path
+that those load, however many `#[path]`s away. A symbolic link's file changes with the one it leads to. A base file git
+can't give is an error (exit 3), and a module that git ignores isn't seen. The base side is read from git's object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path
 (`impl Foo::bar`), not by line, so a finding that an edit above it moved isn't new; a finding is printed when its
 count under that key rose. A renamed file is a deleted one and a new one. `lint_change` does the same on any two
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it

@@ -27,10 +27,11 @@
 use crate::builds::enabled;
 use crate::files::Files;
 use crate::modtree::{Summary, loads, summarize};
-use crate::tree::{Scope, lint_scoped};
-use crate::{Cache, Config, Finding};
+use crate::needed::Whole;
+use crate::tree::{Scope, lint_files, lint_scoped};
+use crate::{Cache, Config, Finding, nesting};
 use ra_ap_syntax::ast::{self, HasName};
-use ra_ap_syntax::{AstNode, Edition, SourceFile, TextSize};
+use ra_ap_syntax::{AstNode, TextSize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -71,6 +72,13 @@ pub struct Change {
     pub unreadable_base: Vec<String>,
     /// The others that a crate has in more ways than nagz follows at the base.
     pub cut_base: Vec<String>,
+    /// Every path at the head that wasn't checked, those of [`Change::unreadable`] and [`Change::cut`] included, and why: see
+    /// [`Report::unchecked`](crate::Report::unchecked). While there is one, what is added may lack findings.
+    pub unchecked: Vec<(String, String)>,
+    /// The others at the base: what is added may have what they had already.
+    pub unchecked_base: Vec<(String, String)>,
+    /// See [`Report::warnings`](crate::Report::warnings), at the head.
+    pub warnings: Vec<(String, String)>,
     /// Every head finding under a key whose count rose, in path then source order.
     pub added: Vec<Added>,
 }
@@ -115,12 +123,12 @@ fn children(path: &Path) -> PathBuf {
 }
 
 /// The directory of the nearest `Cargo.toml` above `path` on either side, or the root.
-fn package_of(path: &Path, sides: &[&dyn Files]) -> PathBuf {
+fn package_of(path: &Path, sides: &[&Whole<'_>]) -> PathBuf {
     let root = sides[0].root();
     let mut at = path.parent();
     while let Some(dir) = at {
         let manifest = dir.join("Cargo.toml");
-        if sides.iter().any(|s| s.has(&manifest)) {
+        if sides.iter().any(|s| s.lists(&manifest)) {
             return dir.to_path_buf();
         }
         if dir == root {
@@ -131,12 +139,32 @@ fn package_of(path: &Path, sides: &[&dyn Files]) -> PathBuf {
     root.to_path_buf()
 }
 
+/// `changed` with the paths by which a symbolic link of either side leads to one of them: the link itself when it leads
+/// somewhere else now.
+fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
+    let mut all: BTreeSet<PathBuf> = changed.iter().cloned().collect();
+    for link in sides.iter().flat_map(|side| side.links()).collect::<BTreeSet<_>>() {
+        let leads = sides.map(|side| side.real(link));
+        if leads[0] != leads[1] {
+            all.insert(link.clone());
+            // Of a directory, every file may be another.
+            all.extend(sides.iter().flat_map(|side| side.paths()).filter(|p| p.starts_with(link)).cloned());
+        }
+        for path in changed {
+            let below = leads.iter().find_map(|to| path.strip_prefix(to).ok());
+            all.extend(below.map(|rest| if rest.as_os_str().is_empty() { link.clone() } else { link.join(rest) }));
+        }
+    }
+    all.into_iter().collect()
+}
+
 /// What `changed` (paths as both sides name them) reaches: the files to lint on both sides and the
 /// packages to read for their module trees.
-pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> Scope {
+pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> Scope {
     let sides = [base, head];
     let mut lint = HashSet::new();
     let mut under: Vec<PathBuf> = Vec::new();
+    let changed = &through_links(sides, changed);
     // Where what is handed down changed: these files, and every file in these directories.
     let mut from: BTreeSet<PathBuf> = BTreeSet::new();
     let mut all_from: Vec<PathBuf> = Vec::new();
@@ -147,14 +175,16 @@ pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> 
             all_from.push(dir);
             continue;
         }
-        if path.extension().is_none_or(|e| e != "rs") {
+        // A `#[path]` may give any name to a module.
+        let in_sources = || path.components().any(|c| ["src", "tests", "benches", "examples"].iter().any(|d| c.as_os_str() == *d));
+        if path.extension().is_none_or(|e| e != "rs") && !in_sources() {
             continue;
         }
         lint.insert(path.clone());
         if is_crate_root(path) {
             under.push(package_of(path, &sides));
         }
-        let summary = |side: &dyn Files| side.text(path).map_or_default(|t| summarize(&t));
+        let summary = |side: &Whole<'_>| side.text(path).map_or_default(|t| summarize(&t));
         let (was, now) = (summary(base), summary(head));
         if was != now {
             let moved = was.mods.iter().chain(&now.mods).any(|m| m.path.is_some());
@@ -169,7 +199,7 @@ pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> 
     }
     if changed.iter().any(|p| is_config(p)) {
         // A manifest may turn on a feature of another package.
-        let [was, now] = sides.map(enabled);
+        let [was, now] = sides.map(|side| enabled(side));
         for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir)) {
             under.push(dir.clone());
             all_from.push(dir.clone());
@@ -203,10 +233,11 @@ pub(crate) fn reach(base: &dyn Files, head: &dyn Files, changed: &[PathBuf]) -> 
     Scope { read: read.into_iter().collect(), lint }
 }
 
-/// The item path of each `(line, column)` in `text` (1-based, column in characters).
+/// The item path of each `(line, column)` in `text` (1-based, column in characters): empty for a place in no item, and for
+/// every place of a text that nests too deep to be parsed ([`Report::too_deep`](crate::Report::too_deep)).
 #[must_use]
 pub fn items_at(text: &str, at: &[(u32, u32)]) -> Vec<String> {
-    let file = SourceFile::parse(text, Edition::Edition2024).tree();
+    let Some(file) = nesting::tree(text) else { return vec![String::new(); at.len()] };
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     at.iter()
         .map(|&(line, column)| {
@@ -290,7 +321,7 @@ fn locate(source: &dyn Files, findings: Vec<(String, Finding)>) -> Vec<Located> 
 /// Every finding of a full run on `source`, with its item path: what [`lint_change`] is checked against.
 #[must_use]
 pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Vec<Located> {
-    let report = lint_scoped(source, base, cache, threads, None);
+    let report = lint_files(source, base, cache, threads);
     locate(source, report.findings)
 }
 
@@ -298,16 +329,22 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 /// between the two, as both name it (a deleted or added file included); the two sides share a root.
 #[must_use]
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
+    let (base, head) = (&Whole::new(base), &Whole::new(head));
     let scope = reach(base, head, changed);
     let before = lint_scoped(base, config, cache, threads, Some(&scope));
     let after = lint_scoped(head, config, cache, threads, Some(&scope));
     let others = |base: Vec<String>, head: &[String]| base.into_iter().filter(|p| !head.contains(p)).collect();
+    let unchecked = after.unchecked();
+    let unchecked_base = before.unchecked().into_iter().filter(|u| !unchecked.contains(u)).collect();
     let mut change = Change {
         base_files: before.files,
         head_files: after.files,
         hits: before.hits + after.hits,
         unreadable_base: others(before.unreadable, &after.unreadable),
         cut_base: others(before.cut, &after.cut),
+        unchecked_base,
+        unchecked,
+        warnings: after.warnings,
         unreadable: after.unreadable,
         skipped: after.skipped,
         cut: after.cut,
@@ -352,13 +389,13 @@ mod tests {
         };
         let (base, head) = (files("mod a;\nmod c;\n"), files("mod a;\nmod c;\n"));
         let one = |changed: &str| {
-            let mut got: Vec<PathBuf> = reach(&base, &head, &[PathBuf::from(changed)]).lint.into_iter().collect();
+            let mut got: Vec<PathBuf> = reach(&Whole::new(&base), &Whole::new(&head), &[PathBuf::from(changed)]).lint.into_iter().collect();
             got.sort();
             got
         };
         assert_eq!(one("src/c/d.rs"), [PathBuf::from("src/c/d.rs")]);
         let head = files("#![allow(clippy::todo)]\nmod a;\nmod c;\n");
-        let all = reach(&base, &head, &[PathBuf::from("src/lib.rs")]).lint;
+        let all = reach(&Whole::new(&base), &Whole::new(&head), &[PathBuf::from("src/lib.rs")]).lint;
         assert_eq!(all.len(), 5, "a crate root reaches its package");
     }
 }
