@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Run real clippy on fixtures/violations.rs.txt and compare where it fires with the marks in the
-# file (the lines the unit test expects of nagz). Needs cargo, clippy and python3.
+# Run real clippy on the fixtures in fixtures/*.rs.txt (not levels.rs.txt, and not those below fixtures/) and compare where
+# it fires with the marks in the files (the lines the unit test expects of nagz). Each fixture is a module of one crate;
+# one with a clippy.toml of its own (`<name>.clippy.toml`) is left to scoreboard.py fixtures. Needs cargo, clippy and python3.
 #   scripts/fidelity.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,12 +11,34 @@ mkdir -p "$work/src"
 printf '[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n[dependencies]\n' > "$work/Cargo.toml"
 # The crates the fixtures use.
 cat "$here/fixtures/dependencies.toml" >> "$work/Cargo.toml"
-cp "$here/fixtures/violations.rs.txt" "$work/src/lib.rs"
+: > "$work/src/lib.rs"
+for f in "$here"/fixtures/*.rs.txt; do
+    name=$(basename "$f" .rs.txt)
+    [ "$name" = levels ] && continue
+    # One with options of its own (`<name>.clippy.toml`) needs a crate of its own: scoreboard.py fixtures runs it.
+    [ -f "$here/fixtures/$name.clippy.toml" ] && continue
+    cp "$f" "$work/src/$name.rs"
+    # `single_component_path_imports` is looked for in a module that isn't `pub`.
+    if [ "$name" = violations ]; then
+        printf 'mod %s;\npub use %s::*;\n' "$name" "$name" >> "$work/src/lib.rs"
+    else
+        printf 'pub mod %s;\n' "$name" >> "$work/src/lib.rs"
+    fi
+done
 # The pinned toolchain's clippy, as the scoreboard uses: lints change between releases.
 cp "$here/rust-toolchain.toml" "$work/"
 (cd "$work" && cargo clippy --all-targets --message-format=json --quiet > "$work/out.json" 2> "$work/err.txt") || { cat "$work/err.txt" >&2; exit 1; }
-python3 -I - "$work/out.json" "$work/src/lib.rs" <<'PY'
-import json, sys
+python3 -I - "$work/out.json" "$work/src" <<'PY'
+import json, os, sys
+marks = set()
+for name in sorted(os.listdir(sys.argv[2])):
+    if name == "lib.rs":
+        continue
+    for i, l in enumerate(open(os.path.join(sys.argv[2], name)), 1):
+        if "//~" in l:
+            mark = l.split("//~", 1)[1]
+            up = len(mark) - len(mark.lstrip("^"))
+            marks.add((name, i - up, mark[up:].strip()))
 found = set()
 for line in open(sys.argv[1]):
     m = json.loads(line)
@@ -25,14 +48,9 @@ for line in open(sys.argv[1]):
     if not c or not (c["code"].startswith("clippy::") or c["code"] == "unsafe_code"):
         continue
     spans = [s for s in m["message"]["spans"] if s["is_primary"]]
-    found.add((spans[0]["line_start"], c["code"]))
-marks = set()
-for i, l in enumerate(open(sys.argv[2]), 1):
-    if "//~" in l:
-        mark = l.split("//~", 1)[1]
-        up = len(mark) - len(mark.lstrip("^"))
-        marks.add((i - up, mark[up:].strip()))
-wanted = {
+    found.add((os.path.basename(spans[0]["file_name"]), spans[0]["line_start"], c["code"]))
+# What a mark names is compared, and the lints this list names: clippy's other lints in a fixture are not this script's business.
+wanted = {m[2] for m in marks} | {
     "clippy::allow_attributes",
     "clippy::allow_attributes_without_reason",
     "clippy::almost_complete_range",
@@ -148,7 +166,7 @@ wanted = {
     "clippy::zero_ptr",
     "unsafe_code",
 }
-found = {f for f in found if f[1] in wanted}
+found = {f for f in found if f[2] in wanted}
 for f in sorted(marks - found): print("marked, clippy silent:", f)
 for f in sorted(found - marks): print("clippy fires, unmarked:", f)
 print("agree" if found == marks else "DISAGREE", len(found), "findings by clippy,", len(marks), "marks")

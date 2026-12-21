@@ -1,0 +1,294 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(
+    clippy::struct_excessive_bools,
+    clippy::fn_params_excessive_bools,
+    clippy::struct_field_names,
+    clippy::option_option,
+    clippy::ref_option_ref,
+    clippy::unnecessary_literal_bound
+)]
+
+use std::collections::LinkedList;
+use std::option::Option as Maybe;
+use std::rc::Rc;
+use std::sync::Arc;
+
+// struct_excessive_bools: more than 3 bools
+struct FourBools { a: bool, b: bool, c: bool, d: bool } //~ clippy::struct_excessive_bools
+struct ThreeBools { a: bool, b: bool, c: bool }
+struct FiveOfSeven { a: bool, b: u8, c: bool, d: bool, e: bool, f: String, g: bool } //~ clippy::struct_excessive_bools
+struct TupleBools(bool, bool, bool, bool); //~ clippy::struct_excessive_bools
+struct NotBools { a: &'static bool, b: Option<bool>, c: Vec<bool>, d: [bool; 2], e: (bool, bool) }
+#[repr(C)]
+struct ReprC { a: bool, b: bool, c: bool, d: bool }
+#[repr(u8)]
+enum NotAStruct { A, B }
+#[derive(Clone)]
+struct Derived { a: bool, b: bool, c: bool, d: bool } //~ clippy::struct_excessive_bools
+#[allow(clippy::struct_excessive_bools)]
+struct AllowedBools { a: bool, b: bool, c: bool, d: bool }
+pub struct PublicBools { pub a: bool, pub b: bool, pub c: bool, pub d: bool } //~ clippy::struct_excessive_bools
+struct Spread {
+    a: bool,
+    b: u8,
+    c: bool,
+    d: bool,
+    e: bool,
+} //~^^^^^^ clippy::struct_excessive_bools
+struct Unit;
+struct Empty {}
+
+// fn_params_excessive_bools
+fn four(a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+fn three(a: bool, b: bool, c: bool) {}
+fn mixed(a: bool, x: u8, b: bool, c: bool, y: u8, d: bool) {} //~ clippy::fn_params_excessive_bools
+pub fn public_four(a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+pub const fn const_four(a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+fn refs(a: &bool, b: &bool, c: &bool, d: &bool, e: Option<bool>) {}
+extern "C" fn c_abi(a: bool, b: bool, c: bool, d: bool) {}
+extern "Rust" fn rust_abi(a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+unsafe extern "C" {
+    fn foreign(a: bool, b: bool, c: bool, d: bool);
+}
+fn closures() {
+    let c = |a: bool, b: bool, c: bool, d: bool| ();
+}
+fn nested() {
+    fn inner(a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+}
+#[allow(clippy::fn_params_excessive_bools)]
+fn allowed_four(a: bool, b: bool, c: bool, d: bool) {}
+struct Methods;
+impl Methods {
+    fn method(&self, a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+    fn method_three(&self, a: bool, b: bool, c: bool) {}
+    pub fn assoc(a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+}
+trait Flags {
+    fn required(&self, a: bool, b: bool, c: bool, d: bool); //~ clippy::fn_params_excessive_bools
+    fn provided(&self, a: bool, b: bool, c: bool, d: bool) {} //~ clippy::fn_params_excessive_bools
+    fn few(&self, a: bool, b: bool);
+}
+impl Flags for Methods {
+    fn required(&self, a: bool, b: bool, c: bool, d: bool) {}
+    fn provided(&self, a: bool, b: bool, c: bool, d: bool) {}
+    fn few(&self, a: bool, b: bool) {}
+}
+
+// struct_field_names
+struct Prefix { shared_a: u8, shared_b: u8, shared_c: u8 } //~ clippy::struct_field_names
+struct Postfix { a_end: u8, b_end: u8, c_end: u8 } //~ clippy::struct_field_names
+struct DeepPrefix { x_y_a: u8, x_y_b: u8, x_y_c: u8 } //~ clippy::struct_field_names
+struct Below { shared_a: u8, shared_b: u8 }
+struct Divergent { shared_a: u8, other_b: u8, shared_c: u8 }
+struct NoUnderscore { shared_a: u8, b: u8, shared_c: u8 }
+struct FlagsOnly { flag_a: bool, flag_b: bool, flag_c: bool }
+struct FlagsAndOne { flag_a: bool, flag_b: bool, flag_c: u8 } //~ clippy::struct_field_names
+struct LeadingUnderscore { _a: u8, _b: u8, _c: u8 }
+struct TupleNames(u8, u8, u8, u8);
+#[allow(clippy::struct_field_names)]
+struct AllowedNames { shared_a: u8, shared_b: u8, shared_c: u8 }
+struct Cake {
+    cake_flour: u8, //~ clippy::struct_field_names
+    eggs: u8,
+    sugar: u8,
+}
+struct Flour {
+    eggs: u8,
+    sugar: u8,
+    cake_flour: u8, //~ clippy::struct_field_names
+}
+struct AllowedField {
+    #[allow(clippy::struct_field_names)]
+    allowed_field_a: u8,
+    eggs: u8,
+    sugar: u8,
+}
+struct TwoWords {
+    two_words: u8, //~ clippy::struct_field_names
+    two_words_flour: u8, //~ clippy::struct_field_names
+    flour: u8,
+}
+struct OtherWords { two: u8, words: u8, flour: u8 }
+pub struct PubNames { pub shared_a: u8, pub shared_b: u8, pub shared_c: u8 }
+pub struct PubStructPrivateFields { shared_a: u8, shared_b: u8, shared_c: u8 } //~ clippy::struct_field_names
+pub struct PubStructOnePubField { shared_a: u8, pub shared_b: u8, shared_c: u8 }
+pub(crate) struct CrateNames { pub shared_a: u8, pub shared_b: u8, pub shared_c: u8 } //~ clippy::struct_field_names
+pub struct PubStructName {
+    pub_struct_name_a: u8, //~ clippy::struct_field_names
+    b: u8,
+    c: u8,
+}
+
+// option_option
+fn opt_param(x: Option<Option<u8>>) {} //~ clippy::option_option
+fn opt_return() -> Option<Option<u8>> { None } //~ clippy::option_option
+struct OptField { a: Option<Option<u8>> } //~ clippy::option_option
+struct OptTuple(Option<Option<u8>>); //~ clippy::option_option
+enum OptEnum { A(Option<Option<u8>>), B { b: Option<Option<u8>> } } //~ clippy::option_option
+const OPT_CONST: Option<Option<u8>> = None; //~ clippy::option_option
+static OPT_STATIC: Option<Option<u8>> = None; //~ clippy::option_option
+fn opt_paths(a: std::option::Option<std::option::Option<u8>>, b: core::option::Option<Option<u8>>) {} //~ clippy::option_option
+fn opt_renamed(a: Maybe<Maybe<u8>>) {} //~ clippy::option_option
+fn opt_nested(a: Vec<Option<Option<u8>>>, b: (u8, &[Option<Option<u8>>])) {} //~ clippy::option_option
+fn opt_boxed(a: Box<Option<Option<u8>>>, b: Arc<Option<Option<u8>>>) {} //~ clippy::option_option
+fn opt_inner(a: Option<Vec<Option<Option<u8>>>>) {} //~ clippy::option_option
+fn opt_ref(a: &Option<Option<u8>>, b: &mut Option<Option<u8>>) {} //~ clippy::option_option
+fn opt_array(a: [Option<Option<u8>>; 2], b: *const Option<Option<u8>>) {} //~ clippy::option_option
+fn opt_generic<T>(a: Result<Option<Option<T>>, ()>) {} //~ clippy::option_option
+fn opt_fn_in_body() {
+    fn inner(a: Option<Option<u8>>) {} //~ clippy::option_option
+}
+pub fn opt_pub(a: Option<Option<u8>>) {}
+pub struct OptPubStruct { pub a: Option<Option<u8>>, b: Option<Option<u8>> } //~ clippy::option_option
+pub const OPT_PUB_CONST: Option<Option<u8>> = None;
+pub(crate) fn opt_crate(a: Option<Option<u8>>) {} //~ clippy::option_option
+pub trait OptPubTrait { fn m(a: Option<Option<u8>>); }
+trait OptTrait {
+    fn required(a: Option<Option<u8>>); //~ clippy::option_option
+    fn provided(a: Option<Option<u8>>) {} //~ clippy::option_option
+    const C: Option<Option<u8>>; //~ clippy::option_option
+}
+struct OptImpl;
+impl OptImpl {
+    fn method(&self, a: Option<Option<u8>>) {} //~ clippy::option_option
+    pub fn public_method(&self, a: Option<Option<u8>>) {} //~ clippy::option_option
+    const C: Option<Option<u8>> = None; //~ clippy::option_option
+    pub const PC: Option<Option<u8>> = None; //~ clippy::option_option
+}
+impl OptTrait for OptImpl {
+    fn required(a: Option<Option<u8>>) {}
+    const C: Option<Option<u8>> = None;
+}
+impl Flags for OptImpl {
+    fn required(&self, a: bool, b: bool, c: bool, d: bool) {}
+    fn provided(&self, a: bool, b: bool, c: bool, d: bool) {}
+    fn few(&self, a: bool, b: bool) {}
+}
+type OptAlias = Option<Option<u8>>;
+fn opt_alias(a: OptAlias, b: Option<OptAlias>) {}
+fn opt_bodies() {
+    let a: Option<Option<u8>> = None;
+    let b = |x: Option<Option<u8>>| x;
+    let c = 1 as u8;
+    let d: Vec<Option<Option<u8>>> = Vec::new();
+}
+fn opt_not(a: Option<u8>, b: Option<Vec<u8>>, c: Result<Option<u8>, Option<u8>>, d: fn(Option<Option<u8>>)) {}
+fn opt_dyn(a: Box<dyn Fn(Option<Option<u8>>)>, b: impl Fn(Option<Option<u8>>)) {}
+#[allow(clippy::option_option)]
+fn opt_allowed(a: Option<Option<u8>>) {}
+struct OptAllowedField {
+    #[allow(clippy::option_option)]
+    a: Option<Option<u8>>,
+    b: Option<Option<u8>>, //~ clippy::option_option
+}
+mod shadowed {
+    pub struct Option<T>(pub T);
+    fn f(a: Option<Option<u8>>) {}
+}
+mod imported {
+    use std::option::Option as Option2;
+    fn f(a: Option2<Option2<u8>>) {} //~ clippy::option_option
+}
+mod globbed {
+    use super::shadowed::*;
+    fn f(a: Option<Option<u8>>) {}
+}
+fn opt_stops(a: Rc<Box<Option<Option<u8>>>>, b: &Box<Option<Option<u8>>>, c: LinkedList<Option<Option<u8>>>) {}
+
+// ref_option_ref
+fn ref_param(a: &Option<&u8>) {} //~ clippy::ref_option_ref
+fn ref_mut(a: &mut Option<&u8>, b: &Option<&mut u8>, c: Option<&u8>, d: &Option<u8>, e: &Vec<&u8>) {}
+fn ref_lifetimes<'a, 'b>(a: &'a Option<&'b u8>) {} //~ clippy::ref_option_ref
+pub fn ref_pub(a: &Option<&u8>) {} //~ clippy::ref_option_ref
+struct RefField { a: &'static Option<&'static u8> } //~ clippy::ref_option_ref
+type RefAlias = &'static Option<&'static u8>; //~ clippy::ref_option_ref
+fn ref_body() {
+    let a: &Option<&u8> = &Some(&0); //~ clippy::ref_option_ref
+}
+fn ref_nested(a: Vec<&Option<&u8>>) {} //~ clippy::ref_option_ref
+fn ref_paths(a: &std::option::Option<&u8>) {} //~ clippy::ref_option_ref
+fn ref_deep(a: &Option<&Option<&u8>>) {} //~ clippy::ref_option_ref
+impl Flags for RefField {
+    fn required(&self, a: bool, b: bool, c: bool, d: bool) {}
+    fn provided(&self, a: bool, b: bool, c: bool, d: bool) {}
+    fn few(&self, a: bool, b: bool) {}
+}
+#[allow(clippy::ref_option_ref)]
+fn ref_allowed(a: &Option<&u8>) {}
+mod ref_shadowed {
+    struct Option<T>(T);
+    fn f(a: &Option<&u8>) {}
+}
+
+// unnecessary_literal_bound
+struct Literal;
+impl Literal {
+    fn name(&self) -> &str { "name" } //~ clippy::unnecessary_literal_bound
+    fn explicit(&self) -> &'static str { "name" }
+    fn lifetimed<'a>(&'a self) -> &'a str { "name" }
+    fn anonymous(&self) -> &'_ str { "name" } //~ clippy::unnecessary_literal_bound
+    fn computed(&self, x: &'static str) -> &str { x }
+    fn branchy(&self, c: bool) -> &str { if c { "a" } else { "b" } }
+    fn early(&self, c: bool) -> &str { if c { return "a"; } "b" } //~ clippy::unnecessary_literal_bound
+    fn early_other(&self) -> &str { if true { return self.name(); } "b" }
+    fn only_return(&self) -> &str { return "a"; }
+    fn parenthesized(&self) -> &str { ("a") } //~ clippy::unnecessary_literal_bound
+    fn raw(&self) -> &str { r#"a"# } //~ clippy::unnecessary_literal_bound
+    fn closure(&self) -> &str { let f = |x: u8| { return x; }; "a" } //~ clippy::unnecessary_literal_bound
+    fn nested_fn(&self) -> &str { fn g() -> u8 { return 1; } "a" } //~ clippy::unnecessary_literal_bound
+    fn bytes(&self) -> &[u8] { b"a" }
+    fn owned(&self) -> String { "a".to_string() }
+    fn statements(&self) -> &str { let x = 1; "a" } //~ clippy::unnecessary_literal_bound
+    fn in_block(&self) -> &str { { "a" } }
+    fn called(&self) -> &str { "a".trim() }
+    fn mut_str(&mut self) -> &mut str { loop {} }
+    fn with_macro(&self) -> &str { println!("a"); "a" } //~ clippy::unnecessary_literal_bound
+    pub fn public(&self) -> &str { "a" } //~ clippy::unnecessary_literal_bound
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn allowed(&self) -> &str { "a" }
+}
+trait Named {
+    fn required(&self) -> &str;
+    fn provided(&self) -> &str { "d" } //~ clippy::unnecessary_literal_bound
+}
+impl Named for Literal {
+    fn required(&self) -> &str { "t" } //~ clippy::unnecessary_literal_bound
+}
+fn free(x: &u8) -> &str { "a" } //~ clippy::unnecessary_literal_bound
+const fn const_free(x: &u8) -> &str { "a" } //~ clippy::unnecessary_literal_bound
+async fn asynchronous(x: &u8) -> &str { "a" }
+fn no_arguments() -> &'static str { "a" }
+
+// What the file says about macros, paths and what is exported
+struct Macros;
+impl Macros {
+    fn concat_tail(&self) -> &str { concat!("a", "b") } //~ clippy::unnecessary_literal_bound
+    fn stringify_tail(&self) -> &str { stringify!(a) } //~ clippy::unnecessary_literal_bound
+    fn module_tail(&self) -> &str { module_path!() } //~ clippy::unnecessary_literal_bound
+    fn file_tail(&self) -> &str { file!() } //~ clippy::unnecessary_literal_bound
+    fn primitive_path(&self) -> &std::primitive::str { "a" } //~ clippy::unnecessary_literal_bound
+    fn line_tail(&self) -> &str { Box::leak(line!().to_string().into_boxed_str()) }
+}
+#[cfg_attr(all(), repr(C))]
+struct ReprByCfg { a: bool, b: bool, c: bool, d: bool }
+#[cfg_attr(any(), repr(C))]
+struct NoReprByCfg { a: bool, b: bool, c: bool, d: bool } //~ clippy::struct_excessive_bools
+struct PrimitiveBools { a: bool, b: bool, c: bool, d: std::primitive::bool } //~ clippy::struct_excessive_bools
+mod hidden_mod {
+    pub fn f(a: Option<Option<u8>>) {} //~ clippy::option_option
+    pub struct S { pub a: Option<Option<u8>> } //~ clippy::option_option
+}
+mod reexported_mod {
+    pub fn f(a: Option<Option<u8>>) {}
+}
+pub use reexported_mod::f as reexported_f;
+pub mod public_outer {
+    mod inner {
+        pub fn f(a: Option<Option<u8>>) {} //~ clippy::option_option
+    }
+    pub mod open {
+        pub fn f(a: Option<Option<u8>>) {}
+    }
+}

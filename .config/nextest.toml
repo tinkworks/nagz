@@ -7,9 +7,10 @@ leak-timeout = { period = "500ms", result = "fail" }
 filter = "binary(doclinks)"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# Every lint on deep nesting and on each cut of the fixtures, in a debug build. A shard of the cuts takes 8 to 14 s on
-# an M-series Mac (2026-12-21, `cargo nextest run --cargo-profile ci --profile ci -E 'binary(cuts)'`), CI 2-3.6x that:
-# past the default 30 s.
+# Every lint on deep nesting and on the cuts of the fixtures, in a debug build. A shard of the cuts took 5 to 7 s on an
+# M-series Mac and 9.7 to 11.7 s on CI (2026-12-21, `cargo nextest run --cargo-profile ci --profile ci -E
+# 'binary(cuts)'`): under the default 30 s, so this is headroom. The cuts are within a budget (tests/cuts.rs), so this
+# doesn't grow with the fixtures.
 [[profile.default.overrides]]
 filter = "test(nesting::) + binary(cuts)"
 slow-timeout = { period = "60s", terminate-after = 5 }

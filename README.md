@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 135 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else (or no more than what the syntax settles), 158 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -71,7 +71,7 @@ looked at, and a `**` in `members` isn't followed into one.
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 135 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 158 lints,
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -250,10 +250,10 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers 18 of the 135 ported lints (`blanket_clippy_restriction_lints`, `byte_char_slices`, `dbg_macro`, `duplicate_mod`,
-`duplicated_attributes`, `lint_groups_priority`, `missing_safety_doc`, `mixed_attributes_style`, `needless_bool`, `needless_range_loop`,
-`needless_return`, `non_minimal_cfg`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
-and `unwrap_used`); the other 117 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+nearly triggers 41 of the 158 ported lints (the 23 of batch 1 (#61) too, in 31 more kinds of code: `cognitive_complexity`, `map_unwrap_or`, `unused_async` and the rest), `blanket_clippy_restriction_lints`, `byte_char_slices`, `dbg_macro`, `duplicate_mod`,
+`duplicated_attributes`, `lint_groups_priority`, `missing_safety_doc`, `mixed_attributes_style`, `needless_bool`,
+`needless_range_loop`, `needless_return`, `non_minimal_cfg`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
+and `unwrap_used`; the other 117 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
@@ -272,6 +272,7 @@ and a `PBT_REPLAY=tpbt2_...` line.
 cargo nextest run --test props                                   # a pull request: fixed seed, few cases
 NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
 NAGZ_PROPS=weekly cargo test --profile ci --test change          # 4,000 changes at a random seed, which PBT_SEED= replays
+NAGZ_PROPS=weekly cargo test --profile ci --test cuts            # every cut of the fixtures, where a pull request cuts within a budget
 PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
 ```
 
@@ -352,7 +353,11 @@ a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for cli
 `RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
 `clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests`,
 `check-private-items`, `excessive-nesting-threshold`, `lint-commented-code`, `standard-macro-braces`,
-`unreadable-literal-lint-fractions`, `allow-print-in-tests`, `allow-one-hash-in-raw-strings` and an `msrv` (before 1.17
+`unreadable-literal-lint-fractions`, `allow-print-in-tests`, `allow-one-hash-in-raw-strings`, for batch 1 (#61)
+`cognitive-complexity-threshold`, `too-many-lines-threshold`, `max-struct-bools`, `max-fn-params-bools`, `struct-field-name-threshold`,
+`avoid-breaking-exported-api`, `accept-comment-above-statement`, `accept-comment-above-attributes` and
+`disallowed-methods` (paths, tables with `reason` and `replacement`, and `allow-invalid`, which is ignored: nagz can't tell that a path names nothing),
+and an `msrv` (before 1.17
 for `redundant_static_lifetimes`, before 1.81 for the two `allow_attributes` lints, and the Rust that `collapsible_if`,
 `manual_noop_waker`, `manual_take` and `some_filter` need; `rust-version` in `Cargo.toml` is the `msrv` where `clippy.toml`
 has none, and a `#[clippy::msrv = ".."]` is nearer than both). The package's `edition` is the edition (`block_scrutinee`,
@@ -566,6 +571,135 @@ aren't exported (`target-lexicon`). Each is in the lint's `gap`.
 
 `nagz <the 297 crates> --threads 4` (13,326 files, release build, no cache, `time`, 3 runs each, same machine): 16.7 to
 18.8 s before this batch (e7a331a) and 19.7 to 19.9 s after, 3.0 s and 3.5 s with every file in the cache.
+
+### Batch 1 of #61: 23 lints
+
+`cognitive_complexity`, `collapsible_else_if`, `disallowed_methods`, `exit`, `fn_params_excessive_bools`, `if_not_else`,
+`ineffective_open_options`, `items_after_statements`, `manual_assert`, `map_unwrap_or`, `nonsensical_open_options`, `option_option`,
+`permissions_set_readonly_false`, `ref_option_ref`, `struct_excessive_bools`, `struct_field_names`, `suspicious_open_options`,
+`too_many_lines`, `undocumented_unsafe_blocks`, `unnecessary_literal_bound`, `unused_async`, `unused_async_trait_impl`, `unused_self`,
+ported from clippy's source at its `rust-1.100.0` tag (there is none for 1.100.1), one file or more each under `src/syntax/`. Where
+clippy asks for a type, nagz decides only when the code settles it (a literal `Some(..)`, a binding or parameter with a written type, a
+chain from `OpenOptions::new()`, a function of the file with a written return type), and says nothing otherwise: `Lint::gap` has what
+each misses. Where a macro may write what the lint looks for (`tokio::select!` has an `.await` that `unused_async` can't see), it is silent.
+
+Fixtures (`fixtures/*.rs.txt`, which real clippy agrees with), run on 2026-12-21 on an M-series Mac, toolchain 1.100.1,
+`python3 -I scripts/scoreboard.py fixtures --check` (the 23 rows of its table):
+
+| lint | both | nagz only (false positives) | clippy only (false negatives) | |
+|---|--:|--:|--:|---|
+| `clippy::cognitive_complexity` | 80 | 0 | 0 | parity |
+| `clippy::collapsible_else_if` | 22 | 0 | 0 | parity |
+| `clippy::disallowed_methods` | 23 | 0 | 0 | parity |
+| `clippy::exit` | 9 | 0 | 0 | parity |
+| `clippy::fn_params_excessive_bools` | 10 | 0 | 0 | parity |
+| `clippy::if_not_else` | 11 | 0 | 0 | parity |
+| `clippy::ineffective_open_options` | 7 | 0 | 0 | parity |
+| `clippy::items_after_statements` | 33 | 0 | 0 | parity |
+| `clippy::manual_assert` | 9 | 0 | 0 | parity |
+| `clippy::map_unwrap_or` | 50 | 0 | 0 | parity |
+| `clippy::nonsensical_open_options` | 8 | 0 | 0 | parity |
+| `clippy::option_option` | 32 | 0 | 0 | parity |
+| `clippy::permissions_set_readonly_false` | 8 | 0 | 0 | parity |
+| `clippy::ref_option_ref` | 9 | 0 | 0 | parity |
+| `clippy::struct_excessive_bools` | 8 | 0 | 0 | parity |
+| `clippy::struct_field_names` | 11 | 0 | 0 | parity |
+| `clippy::suspicious_open_options` | 3 | 0 | 0 | parity |
+| `clippy::too_many_lines` | 21 | 0 | 0 | parity |
+| `clippy::undocumented_unsafe_blocks` | 78 | 0 | 3 |  |
+| `clippy::unnecessary_literal_bound` | 19 | 0 | 0 | parity |
+| `clippy::unused_async` | 15 | 0 | 3 |  |
+| `clippy::unused_async_trait_impl` | 2 | 0 | 0 | parity |
+| `clippy::unused_self` | 48 | 0 | 1 |  |
+| **the 23** | **516** | **0** | **7** | |
+
+The seven misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
+(`fixtures/seeded/excessive_nesting.rs.txt:198` and `:199`, `fixtures/seeded/manual_c_str_literals.rs.txt:125`); `unused_async` on
+three `pub async fn`s at the top of a file (`fixtures/seeded/disallowed_names.rs.txt:20`, `fixtures/seeded/mut_from_ref.rs.txt:141`,
+`fixtures/seeded/toplevel_ref_arg.rs.txt:14`), which nagz leaves because another file may name them as a value (`Lint::gap`);
+and `unused_self` on a `pub` method of a `pub` type in a private module that nothing re-exports
+(`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported).
+
+**On the 252 crates of crates.io's most downloaded that build** (the newest release of the 260 most downloaded on 2026-12-20; 8 don't
+build with clippy: `http`, `num-traits`, `subtle`, `want`, `try-lock`, `mime`, `bumpalo`, `schemars`), each lint forced on at every site
+(`--force-warn`), by file and line, the files clippy compiled (`cargo clippy --all-targets`, else `--lib --bins`), same VM:
+
+```bash
+python3 -I scripts/registry.py fetch DIR --count 260
+NAGZ=target/release/nagz python3 -I scripts/registry.py compare DIR map_unwrap_or cognitive_complexity disallowed_methods unused_async suspicious_open_options too_many_lines struct_excessive_bools option_option struct_field_names unused_async_trait_impl undocumented_unsafe_blocks collapsible_else_if fn_params_excessive_bools if_not_else items_after_statements manual_assert ref_option_ref unnecessary_literal_bound unused_self exit permissions_set_readonly_false ineffective_open_options nonsensical_open_options
+python3 -I scripts/registry.py classify DIR   # the sites only nagz gives, by what explains them
+```
+
+| lint | both | nagz only | of those, under a `cfg` or in tests that clippy's run didn't build | no explanation | clippy only |
+|---|--:|--:|--:|--:|--:|
+| `map_unwrap_or` | 55 | 4 | 4 | 0 | 104 |
+| `cognitive_complexity` | 67 | 26 | 26 | 0 | 65 |
+| `disallowed_methods` (no `clippy.toml`: its entries are in the fixtures) | 1 | 1 | 1 | 0 | 2 |
+| `unused_async` | 0 | 0 | 0 | 0 | 9 |
+| `too_many_lines` | 268 | 57 | 57 | 0 | 19 |
+| `struct_excessive_bools` | 40 | 2 | 2 | 0 | 0 |
+| `option_option` | 30 | 0 | 0 | 0 | 3 |
+| `struct_field_names` | 41 | 1 | 1 | 0 | 4 |
+| `undocumented_unsafe_blocks` | 2481 | 356 | 356 | 0 | 162 |
+| `collapsible_else_if` | 5 | 0 | 0 | 0 | 0 |
+| `if_not_else` | 125 | 6 | 6 | 0 | 3 |
+| `items_after_statements` | 306 | 97 | 97 | 0 | 32 |
+| `manual_assert` | 80 | 9 | 9 | 0 | 3 |
+| `unnecessary_literal_bound` | 7 | 1 | 1 | 0 | 0 |
+| `unused_self` | 98 | 16 | 16 | 0 | 53 |
+| `exit` | 12 | 0 | 0 | 0 | 0 |
+| the other 7 (`suspicious_open_options`, `unused_async_trait_impl`, `fn_params_excessive_bools`, `ref_option_ref`, `permissions_set_readonly_false`, `ineffective_open_options`, `nonsensical_open_options`) | 0 | 0 | 0 | 0 | 0 |
+
+Every finding that only nagz gives is in code that nagz reports and clippy's build left out: under a `cfg` that is off here, or in
+a test that its run couldn't build (22 of the 34 crates with such findings fail `--all-targets`, and `--lib --bins` leaves out `#[cfg(test)]`).
+`classify` reads that off the text by indentation, so it is a guess; the 6 it couldn't place at first were read by hand, and all were
+under a `cfg` too. So the number of extra findings on code that clippy compiled is 0, and the number of all extra findings is 576, which
+is the limit the README states for every lint ("it reports code under a `cfg` that is off"). The misses are the gaps of `Lint::gap`
+(a receiver whose type the code doesn't give, a macro that writes the code, whether an item is exported).
+
+`map_unwrap_or`, which has the most misses, by two rules on the same 252 crates: the rule shipped, which needs the syntax to settle that
+the receiver is an `Option` or `Result`, finds 55 of clippy's 159 (35%) and gives 0 findings on built code that clippy doesn't give;
+a rule by method names alone (`.map(..).unwrap_or(..)` on anything) finds 139 of them and gives 4 findings that clippy doesn't make
+on built code, besides the 4 under a `cfg`. A wrong finding is worse than a miss that the gap names.
+
+**On the tinkworks repositories** (the 17 of `scoreboard/*.pin`, at their pins, `python3 -I scripts/scoreboard.py corpus --all`, Linux
+x86_64, same VM; the records in `scoreboard/*.json` are from a Mac and aren't touched): at the repositories' own lint levels the 23 lints give
+0 findings that clippy doesn't give (a first run gave 8 `unused_async` and `unused_async_trait_impl` in `mek` and `rust-build`, on functions
+that use `tokio::select!`, whose expansion awaits; nagz is now silent in a function that has a macro that may await) and miss 2 `map_unwrap_or` in `tot`.
+With every site forced on, 53 findings only nagz gives remain, all in code that is under a `cfg` of another host, which this host's clippy
+didn't compile (`simee`'s `mod ios` is `cfg(target_os = "macos")`, `spectra`'s `launchd_vm.rs` is macOS tests): `classify`'s guess found
+52 of them, and the 53rd (`simee`, `if_not_else` in a module below that `mod ios`) was read by hand. Clippy gives 704 that nagz doesn't, 628 of
+them `map_unwrap_or` (receivers that the syntax doesn't settle), 42 `disallowed_methods` (method calls on receivers of unwritten type), 16
+`cognitive_complexity` (functions with a macro that nagz can't see into), and 18 more in 4 lints.
+
+**Time**, `python3 -I scripts/speed.py table --before <main's release nagz> --after <this branch's> --large <simee at its pin> --small <tot at its pin> --reps 7 --threads 4`
+(main at 212905f, this branch at its merge with it), the 2026-12-20 VM above, findings the same:
+
+| | build | time, ms | processor, ms | peak, MB |
+|---|---|---|---|---|
+| large (1833 files), no cache, 4 threads | before | 2096 (2032 to 2508) | 7341 (7161 to 8869) | 120 (117 to 123) |
+|  | after | 2408 (2345 to 2802), +14.9% | 8596 (8410 to 10058), +17.1% | 123 (116 to 126), +2.6% |
+| large (1833 files), no cache, 1 thread | before | 6353 (6269 to 6416) | 7710 (7620 to 7757) | 81.3 (80.8 to 81.9) |
+|  | after | 7756 (7629 to 8162), +22.1% | 8987 (8873 to 9167), +16.6% | 81.9 (81.1 to 82.2), +0.8% |
+| large (1833 files), cached, 4 threads | before | 447 (410 to 479) | 836 (769 to 905) | 73.7 (73.2 to 74.3) |
+|  | after | 449 (433 to 472), +0.6% | 858 (793 to 895), +2.6% | 73.8 (72.5 to 73.9), +0.1% |
+| large (1833 files), one file changed, 4 threads | before | 618 (566 to 652) | 751 (709 to 802) | 24.8 (24.8 to 24.9) |
+|  | after | 609 (571 to 673), -1.5% | 754 (696 to 822), +0.5% | 24.9 (24.8 to 24.9), +0.2% |
+| small (73 files), no cache, 4 threads | before | 65.2 (62.4 to 71.7) | 181 (174 to 204) | 20.7 (20.7 to 20.8) |
+|  | after | 81.3 (80.3 to 91.4), +24.7% | 243 (241 to 272), +34.3% | 21.3 (21.3 to 21.5), +3.1% |
+| small (73 files), no cache, 1 thread | before | 207 (157 to 214) | 229 (193 to 232) | 16.7 (16.7 to 17.1) |
+|  | after | 228 (211 to 238), +10.2% | 250 (235 to 262), +9.1% | 16.7 (16.7 to 16.7), +0.0% |
+| small (73 files), cached, 4 threads | before | 26.8 (25.3 to 40.2) | 38.9 (37.9 to 54.4) | 16.7 (16.7 to 16.7) |
+|  | after | 28.3 (26.7 to 63.0), +5.8% | 41.8 (40.1 to 75.3), +7.6% | 16.7 (16.7 to 16.7), +0.0% |
+| small (73 files), one file changed, 4 threads | before | 126 (121 to 132) | 134 (130 to 142) | 16.7 (16.7 to 16.7) |
+|  | after | 135 (126 to 139), +7.5% | 144 (135 to 149), +7.2% | 16.7 (16.7 to 16.7), +0.0% |
+
+Median of 7 runs of each build in turn (fastest to slowest) on 2026-12-20: Intel(R) Xeon(R) Processor @ 3.60GHz, 4 cores, 4 GB, Linux 6.1.189; load 1.4 before, 1.7 after. Commands: `nagz DIR --threads N`, with `--cache FILE` and with `--base HEAD`. Findings: the same.
+
+The first build of the branch took 5.9 s on simee with 4 threads (+95%): `cognitive_complexity` walked every function and `exit` looked every call up.
+Now a function is walked only when its tokens can score over the threshold, `exit`, `Option` and the attribute are asked of the file's tokens once,
+and a lint that needs a block's items looks at blocks that have one. The nagz-only findings on the 260 crates and the 17 repositories were the same
+before and after those changes (54,718 lines of output compared).
 
 ### Last corpora run
 

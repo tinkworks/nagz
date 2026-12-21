@@ -8,7 +8,7 @@ mod comparisons;
 mod concat;
 mod format_string;
 pub(super) mod print;
-mod resolve;
+pub(in crate::syntax) mod resolve;
 mod std_calls;
 
 use super::arguments::{self, OwnMacros};
@@ -48,24 +48,26 @@ pub(super) fn may_matter(token: &SyntaxToken) -> bool {
         }
         K::CHAR | K::BYTE => casts_and_ranges::is_parenthesized_bound(token),
         // The names of what a lint looks for: a method, a function, a type, a macro.
-        K::IDENT => matches!(
-            text,
-            "chars"
-                | "null"
-                | "null_mut"
-                | "Empty"
-                | "concat"
-                | "stdout"
-                | "stderr"
-                | "CStr"
-                | "as_ptr"
-                | "print"
-                | "println"
-                | "eprint"
-                | "eprintln"
-                | "write"
-                | "writeln"
-        ),
+        K::IDENT => {
+            matches!(
+                text,
+                "chars"
+                    | "null"
+                    | "null_mut"
+                    | "Empty"
+                    | "concat"
+                    | "stdout"
+                    | "stderr"
+                    | "CStr"
+                    | "as_ptr"
+                    | "print"
+                    | "println"
+                    | "eprint"
+                    | "eprintln"
+                    | "write"
+                    | "writeln"
+            ) || super::options::may_matter(text)
+        }
         _ => comparisons::may_matter(token),
     }
 }
@@ -76,7 +78,7 @@ fn next_but(token: &SyntaxToken, skipped: &[SyntaxKind]) -> Option<SyntaxKind> {
 }
 
 /// `expr` without the parentheses around it.
-fn peel_parens(mut expr: ast::Expr) -> Option<ast::Expr> {
+pub(in crate::syntax) fn peel_parens(mut expr: ast::Expr) -> Option<ast::Expr> {
     while let ast::Expr::ParenExpr(p) = expr {
         expr = p.expr()?;
     }
@@ -120,7 +122,7 @@ pub(in crate::syntax) fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) 
 
 /// Does the crate's `msrv` allow what Rust 1.`since` added? The innermost `#[clippy::msrv = ".."]` decides, then the
 /// crate's.
-fn msrv_allows(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, since: u32) -> bool {
+pub(in crate::syntax) fn msrv_allows(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, since: u32) -> bool {
     let attribute = around(node, outside).iter().flat_map(|n| own_attrs(n).collect::<Vec<_>>()).find_map(|a| {
         let version = a.strip_prefix("clippy::msrv=\"")?.strip_suffix('"')?;
         Some(crate::config::parse_version(version))

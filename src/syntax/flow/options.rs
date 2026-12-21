@@ -25,7 +25,8 @@ pub(crate) struct Flow {
     pub(crate) msrv: Option<Version>,
     /// `excessive-nesting-threshold` in clippy.toml: 0 is off.
     pub(crate) nesting_threshold: u64,
-    /// `lint-commented-code` in clippy.toml: `collapsible_if` joins `if`s that have a comment between them.
+    /// `lint-commented-code` in clippy.toml: `collapsible_if` joins `if`s that have a comment between them, and
+    /// `collapsible_else_if` takes an `else` block that has a comment (the one field for it).
     pub(crate) commented_code: bool,
 }
 

@@ -14,7 +14,7 @@ use std::rc::Rc;
 /// Where a single name is looked up: a path of one segment names a value when it is called, a type when it is
 /// followed by `::`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Ns {
+pub(in crate::syntax) enum Ns {
     Type,
     Value,
 }
@@ -113,7 +113,8 @@ impl Bindings {
         if name == "_" {
             return;
         }
-        self.put(bare(&name), true, true, canonical(&path));
+        // A path that starts in another crate is kept as written, for the lints that ask for one.
+        self.put(bare(&name), true, true, Some(canonical(&path).unwrap_or(path)));
     }
 }
 
@@ -207,12 +208,42 @@ fn bound_in_function(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str)
 /// The std path that `path`, written at `node` (in the arguments of the macro call `outside`, if it is), names: `core`
 /// as `std`. `single` says what a path of one segment names. A name that a glob of std's may give is taken for the path
 /// `wanted` accepts, which the code, compiling, has no other glob give.
-pub(super) fn std_path(
+pub(in crate::syntax) fn std_path(
     path: &ast::Path,
     single: Ns,
     node: &SyntaxNode,
     outside: Option<&Place<'_>>,
     wanted: &dyn Fn(&[String]) -> bool,
+) -> Option<Vec<String>> {
+    resolve(path, single, node, outside, wanted, &Mode::default())
+}
+
+/// [`std_path`] for a type, where `Option` alone is the prelude's when nothing in scope gives the name.
+pub(crate) fn std_type(
+    path: &ast::Path,
+    node: &SyntaxNode,
+    outside: Option<&Place<'_>>,
+    wanted: &dyn Fn(&[String]) -> bool,
+) -> Option<Vec<String>> {
+    resolve(path, Ns::Type, node, outside, wanted, &Mode { prelude: true, crates: &[] })
+}
+
+/// What else a path may name: the prelude's names, and the crates (other than std's) that the caller looks for.
+#[derive(Default)]
+pub(in crate::syntax) struct Mode<'a> {
+    pub(in crate::syntax) prelude: bool,
+    pub(in crate::syntax) crates: &'a [String],
+}
+
+/// [`std_path`], and what `mode` adds: a name of the prelude is its std path, and a path that starts in one of the
+/// `crates` (no scope declares that name) is itself.
+pub(in crate::syntax) fn resolve(
+    path: &ast::Path,
+    single: Ns,
+    node: &SyntaxNode,
+    outside: Option<&Place<'_>>,
+    wanted: &dyn Fn(&[String]) -> bool,
+    mode: &Mode<'_>,
 ) -> Option<Vec<String>> {
     let mut segments = Vec::new();
     for part in std::iter::successors(Some(path.clone()), ast::Path::qualifier).collect::<Vec<_>>().into_iter().rev() {
@@ -231,7 +262,7 @@ pub(super) fn std_path(
     let ns = if names.len() == 1 { single } else { Ns::Type };
     // A path of several segments that starts in a crate of std's names it unless a scope declares that first name: a glob
     // can't hide it, as no glob of the code that compiles gives a name `std`.
-    let rooted = names.len() > 1 && canonical(&names).is_some();
+    let rooted = names.len() > 1 && (canonical(&names).is_some() || mode.crates.contains(first));
     if !global {
         let mut queue = scopes(node, outside);
         queue.reverse();
@@ -273,4 +304,39 @@ pub(super) fn std_path(
         }
     }
     canonical(&names)
+        .or_else(|| if mode.prelude { prelude(&names) } else { None })
+        .or_else(|| (names.len() > 1 && mode.crates.contains(first)).then(|| names.clone()))
+}
+
+/// The std path of a name that the prelude gives, or the primitive type's name.
+fn prelude(names: &[String]) -> Option<Vec<String>> {
+    let module = match names.first()?.as_str() {
+        "Box" => "boxed",
+        "Vec" => "vec",
+        "String" | "ToString" => "string",
+        "Option" | "Some" | "None" => "option",
+        "Result" | "Ok" | "Err" => "result",
+        "Clone" => "clone",
+        "Default" => "default",
+        "ToOwned" => "borrow",
+        "Into" | "From" | "TryFrom" | "TryInto" | "AsRef" | "AsMut" => "convert",
+        "Iterator" | "IntoIterator" | "Extend" | "FromIterator" | "DoubleEndedIterator" | "ExactSizeIterator" => "iter",
+        "PartialEq" | "Eq" | "PartialOrd" | "Ord" => "cmp",
+        "Drop" => "ops",
+        "drop" => "mem",
+        "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+        | "f32" | "f64" => return Some(names.to_vec()),
+        _ => return None,
+    };
+    let first = names[0].as_str();
+    // A variant is in its enum.
+    let parent = match first {
+        "Some" | "None" => Some("Option"),
+        "Ok" | "Err" => Some("Result"),
+        _ => None,
+    };
+    let mut out = vec!["std".to_string(), module.to_string()];
+    out.extend(parent.map(str::to_string));
+    out.extend(names.iter().cloned());
+    Some(out)
 }

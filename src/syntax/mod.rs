@@ -8,7 +8,10 @@ pub(crate) mod arguments;
 mod attributes;
 mod bindings;
 mod bit_masks;
+pub(crate) mod blocks;
 mod borrows;
+pub(crate) mod cognitive;
+pub(crate) mod declarations;
 mod doc_breaks;
 mod docs;
 mod empty_lines;
@@ -20,9 +23,11 @@ mod invisible;
 mod items;
 mod literals;
 mod macro_calls;
+pub(crate) mod options;
 mod patterns;
 mod pedantic_attrs;
 pub(crate) mod raw_strings;
+pub(crate) mod scan;
 mod scope;
 pub(crate) use scope::{Name, resolve, segments};
 pub(crate) use std_items::{Std, which};
@@ -33,6 +38,7 @@ mod test_module;
 mod trait_impls;
 mod underscores;
 mod unicode;
+pub(crate) mod uses;
 
 use crate::tokens::Scope;
 use crate::work::metered;
@@ -82,7 +88,7 @@ pub(crate) fn lint(
         |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
     metered("attributes", || attributes::check(node, config, &mut sink));
     if node.kind() != SyntaxKind::MACRO_CALL {
-        check(node, config, None, &mut sink);
+        check(node, config, own, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
         if name.text() == "dbg" {
             metered("invisible_characters", || invisible::dbg_call(node, own, &mut sink));
@@ -98,10 +104,15 @@ pub(crate) fn lint(
 }
 
 /// Run the lints on `node` itself. `outside` is the macro call whose arguments `node` is in.
-fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     metered("flow", || flow::check(node, config, outside, sink));
     idioms::check(node, config, outside, sink);
+    options::check(node, config, outside, sink);
+    cognitive::check(node, config, own, outside, sink);
+    uses::check(node, config, outside, sink);
+    declarations::check(node, config, outside, sink);
+    blocks::check(node, config, own, outside, sink);
     metered("bindings", || bindings::check(node, config, outside, sink));
     metered("mut_from_ref", || borrows::check(node, outside, sink));
     metered("items_after_test_module", || test_module::check(node, config, outside, sink));

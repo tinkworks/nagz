@@ -3,6 +3,7 @@
 
 use nagz::{Cache, Config, Level, Lint, lint_source};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 const FIXTURE: &str = include_str!("../fixtures/violations.rs.txt");
 
@@ -11,6 +12,14 @@ fn all_warn() -> Config {
     for &l in Lint::ALL {
         c.set(l, Level::Warn);
     }
+    c
+}
+
+/// `all_warn` with the options of the fixture's own `<name>.clippy.toml`, which the scoreboard gives clippy as well.
+fn fixture_config(name: &str) -> Config {
+    let mut c = all_warn();
+    let toml = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name.replace(".rs.txt", ".clippy.toml"));
+    c.apply_clippy_toml(&std::fs::read_to_string(toml).unwrap_or_default()).expect("the fixture's clippy.toml is valid");
     c
 }
 
@@ -30,6 +39,21 @@ fn marks_in(text: &str, mark: &str) -> BTreeSet<(u32, String)> {
             Some((line, found[up..].trim().to_string()))
         })
         .collect()
+}
+
+/// Every fixture file of `fixtures/` (not those below it, which the scoreboard compares with clippy alone) but
+/// `levels.rs.txt`: its name and its text.
+fn fixtures() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")).expect("fixtures/") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if name.ends_with(".rs.txt") && name != "levels.rs.txt" {
+            out.push((name, std::fs::read_to_string(&path).expect("a fixture")));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// The lints that the files under `fixtures/seeded` mark: they have one each, and those that don't fit in the one file of
@@ -55,15 +79,18 @@ fn seeded_lints() -> BTreeSet<String> {
 
 #[test]
 fn findings_are_the_marks() {
-    let found: BTreeSet<_> = lint_source(FIXTURE, &all_warn()).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
-    assert_eq!(found, marks());
+    for (name, text) in fixtures() {
+        let found: BTreeSet<_> =
+            lint_source(&text, &fixture_config(&name)).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
+        assert_eq!(found, marks_in(&text, "//~"), "{name}");
+    }
 }
 
 #[test]
 fn every_lint_is_in_the_fixture() {
     // The lints that a file of fixtures/seeded marks have a fixture of their own: a manifest's lint (`lint_groups_priority`) has
     // no Rust to be in.
-    let named: BTreeSet<_> = marks().into_iter().map(|(_, l)| l).chain(seeded_lints()).collect();
+    let named: BTreeSet<_> = fixtures().iter().flat_map(|(_, text)| marks_in(text, "//~")).map(|(_, l)| l).chain(seeded_lints()).collect();
     // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
     // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
     let own_crate = [Lint::BlockScrutinee];

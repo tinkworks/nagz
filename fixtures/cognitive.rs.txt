@@ -1,0 +1,3690 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction)]
+#![allow(unsafe_code, clippy::dbg_macro, clippy::todo, clippy::unimplemented, clippy::unwrap_used)]
+#![warn(clippy::cognitive_complexity, clippy::too_many_lines)]
+
+// The score is 1 and what each construct adds; the threshold is 25, so 24 of what adds one is under it, and 25 is over.
+// `if`, `while`, `for`, `.await`, `?` and a `match` of two arms add one; a guard adds one; a `return` takes from the score.
+
+macro_rules! noop {
+    () => {};
+}
+macro_rules! value {
+    () => { 1 };
+}
+
+fn if_under(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+
+fn if_over(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+
+fn else_ifunder(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} }
+
+fn else_ifover(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} if a {} else if a {} } //~ clippy::cognitive_complexity
+
+fn if_letunder(a: bool, o: Option<u8>, v: Vec<u8>) { if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} }
+
+fn if_letover(a: bool, o: Option<u8>, v: Vec<u8>) { if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} if let Some(_) = o {} } //~ clippy::cognitive_complexity
+
+fn while_under(a: bool, o: Option<u8>, v: Vec<u8>) { while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } }
+
+fn while_over(a: bool, o: Option<u8>, v: Vec<u8>) { while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } while a { break; } } //~ clippy::cognitive_complexity
+
+fn while_letunder(a: bool, o: Option<u8>, v: Vec<u8>) { while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } }
+
+fn while_letover(a: bool, o: Option<u8>, v: Vec<u8>) { while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } while let Some(_) = o { break; } } //~ clippy::cognitive_complexity
+
+fn for_under(a: bool, o: Option<u8>, v: Vec<u8>) { for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} }
+
+fn for_over(a: bool, o: Option<u8>, v: Vec<u8>) { for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} for _ in &v {} } //~ clippy::cognitive_complexity
+
+fn match_twounder(a: bool, o: Option<u8>, v: Vec<u8>) { match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } }
+
+fn match_twoover(a: bool, o: Option<u8>, v: Vec<u8>) { match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } match o { Some(_) => {}, None => {} } } //~ clippy::cognitive_complexity
+
+fn match_threeunder(a: bool, o: Option<u8>, v: Vec<u8>) { match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } }
+
+fn match_threeover(a: bool, o: Option<u8>, v: Vec<u8>) { match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } match o { Some(1) => {}, Some(_) => {}, None => {} } } //~ clippy::cognitive_complexity
+
+fn match_guardsunder(a: bool, o: Option<u8>, v: Vec<u8>) { match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } }
+
+fn match_guardsover(a: bool, o: Option<u8>, v: Vec<u8>) { match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } match o { Some(x) if x > 1 => {}, Some(x) if x > 2 => {}, _ => {} } } //~ clippy::cognitive_complexity
+
+fn matches_under(a: bool, o: Option<u8>, v: Vec<u8>) { let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); }
+
+fn matches_over(a: bool, o: Option<u8>, v: Vec<u8>) { let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); let _ = matches!(o, Some(_)); } //~ clippy::cognitive_complexity
+
+fn matches_guardunder(a: bool, o: Option<u8>, v: Vec<u8>) { let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); }
+
+fn matches_guardover(a: bool, o: Option<u8>, v: Vec<u8>) { let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); let _ = matches!(o, Some(x) if x > 1); } //~ clippy::cognitive_complexity
+
+fn assert_under(a: bool, o: Option<u8>, v: Vec<u8>) { assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); }
+
+fn assert_over(a: bool, o: Option<u8>, v: Vec<u8>) { assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); assert!(a); } //~ clippy::cognitive_complexity
+
+fn assert_messageunder(a: bool, o: Option<u8>, v: Vec<u8>) { assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); }
+
+fn assert_messageover(a: bool, o: Option<u8>, v: Vec<u8>) { assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); assert!(a, "a {}", 1); } //~ clippy::cognitive_complexity
+
+fn assert_eq_under(a: bool, o: Option<u8>, v: Vec<u8>) { assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); }
+
+fn assert_eq_over(a: bool, o: Option<u8>, v: Vec<u8>) { assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); assert_eq!(1, 1); } //~ clippy::cognitive_complexity
+
+fn assert_ne_under(a: bool, o: Option<u8>, v: Vec<u8>) { assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); }
+
+fn assert_ne_over(a: bool, o: Option<u8>, v: Vec<u8>) { assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); assert_ne!(1, 2); } //~ clippy::cognitive_complexity
+
+fn debug_assert_under(a: bool, o: Option<u8>, v: Vec<u8>) { debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); }
+
+fn debug_assert_over(a: bool, o: Option<u8>, v: Vec<u8>) { debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); debug_assert!(a); } //~ clippy::cognitive_complexity
+
+fn debug_assert_eq_under(a: bool, o: Option<u8>, v: Vec<u8>) { debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); }
+
+fn debug_assert_eq_over(a: bool, o: Option<u8>, v: Vec<u8>) { debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); debug_assert_eq!(1, 1); } //~ clippy::cognitive_complexity
+
+fn debug_assert_ne_under(a: bool, o: Option<u8>, v: Vec<u8>) { debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); }
+
+fn debug_assert_ne_over(a: bool, o: Option<u8>, v: Vec<u8>) { debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); debug_assert_ne!(1, 2); } //~ clippy::cognitive_complexity
+
+fn std_assertunder(a: bool, o: Option<u8>, v: Vec<u8>) { std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); }
+
+fn std_assertover(a: bool, o: Option<u8>, v: Vec<u8>) { std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); std::assert!(a); } //~ clippy::cognitive_complexity
+
+fn core_assert_equnder(a: bool, o: Option<u8>, v: Vec<u8>) { core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); }
+
+fn core_assert_eqover(a: bool, o: Option<u8>, v: Vec<u8>) { core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); core::assert_eq!(1, 1); } //~ clippy::cognitive_complexity
+
+fn labeledunder(a: bool, o: Option<u8>, v: Vec<u8>) { 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } }
+
+fn labeledover(a: bool, o: Option<u8>, v: Vec<u8>) { 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } 'x: { if a { break 'x; } } } //~ clippy::cognitive_complexity
+
+fn unsafe_blockunder(a: bool, o: Option<u8>, v: Vec<u8>) { unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } }
+
+fn unsafe_blockover(a: bool, o: Option<u8>, v: Vec<u8>) { unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } unsafe { if a {} } } //~ clippy::cognitive_complexity
+
+fn println_ifunder(a: bool, o: Option<u8>, v: Vec<u8>) { println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); }
+
+fn println_ifover(a: bool, o: Option<u8>, v: Vec<u8>) { println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); println!("{}", if a { 1 } else { 2 }); } //~ clippy::cognitive_complexity
+
+fn format_matchunder(a: bool, o: Option<u8>, v: Vec<u8>) { let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); }
+
+fn format_matchover(a: bool, o: Option<u8>, v: Vec<u8>) { let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); let _ = format!("{}", match o { Some(_) => 1, None => 2 }); } //~ clippy::cognitive_complexity
+
+fn vec_ifunder(a: bool, o: Option<u8>, v: Vec<u8>) { let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; }
+
+fn vec_ifover(a: bool, o: Option<u8>, v: Vec<u8>) { let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; let _ = vec![if a { 1 } else { 2 }]; } //~ clippy::cognitive_complexity
+
+fn dbg_ifunder(a: bool, o: Option<u8>, v: Vec<u8>) { dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); }
+
+fn dbg_ifover(a: bool, o: Option<u8>, v: Vec<u8>) { dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); dbg!(if a { 1 } else { 2 }); } //~ clippy::cognitive_complexity
+
+fn assert_ifunder(a: bool, o: Option<u8>, v: Vec<u8>) { assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); }
+
+fn assert_ifover(a: bool, o: Option<u8>, v: Vec<u8>) { assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); assert!(if a { true } else { false }); } //~ clippy::cognitive_complexity
+
+fn assert_matches_inunder(a: bool, o: Option<u8>, v: Vec<u8>) { assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); }
+
+fn assert_matches_inover(a: bool, o: Option<u8>, v: Vec<u8>) { assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); assert!(matches!(o, Some(_))); } //~ clippy::cognitive_complexity
+
+fn zero_macros(a: bool, o: Option<u8>, v: Vec<u8>) { println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = format!("{a}", a = 1); let _ = vec![1, 2]; let _ = vec![1, 2]; let _ = vec![1, 2]; let _ = vec![1, 2]; let _ = vec![1, 2]; let _ = vec![1, 2]; let _ = vec![1, 2]; let _ = vec![1, 2]; let _ = vec![1, 2]; let _ = vec![1, 2]; eprintln!("x"); eprintln!("x"); eprintln!("x"); eprintln!("x"); eprintln!("x"); eprintln!("x"); eprintln!("x"); eprintln!("x"); eprintln!("x"); eprintln!("x"); let _ = line!(); let _ = line!(); let _ = line!(); let _ = line!(); let _ = line!(); let _ = line!(); let _ = line!(); let _ = line!(); let _ = line!(); let _ = line!(); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = concat!("a", "b"); let _ = stringify!(if); let _ = stringify!(if); let _ = stringify!(if); let _ = stringify!(if); let _ = stringify!(if); let _ = stringify!(if); let _ = stringify!(if); let _ = stringify!(if); let _ = stringify!(if); let _ = stringify!(if); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = env!("CARGO_PKG_NAME"); let _ = cfg!(unix); let _ = cfg!(unix); let _ = cfg!(unix); let _ = cfg!(unix); let _ = cfg!(unix); let _ = cfg!(unix); let _ = cfg!(unix); let _ = cfg!(unix); let _ = cfg!(unix); let _ = cfg!(unix); if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+
+fn zero_macros_over(a: bool, o: Option<u8>, v: Vec<u8>) { println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); println!("{}", 1); if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+
+fn panics(a: bool, o: Option<u8>, v: Vec<u8>) { if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } if false { panic!("x {}", 1); } } //~ clippy::cognitive_complexity
+
+fn question_option_under(o: Option<u8>) -> Option<u8> { let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; Some(1) }
+
+fn question_option_over(o: Option<u8>) -> Option<u8> { let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; Some(1) } //~ clippy::cognitive_complexity
+
+fn question_result(r: Result<u8, ()>) -> Result<u8, ()> { let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; Ok(1) }
+
+fn question_io_result() -> std::io::Result<u8> { let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; let _ = std::fs::read("x")?; Ok(1) }
+
+fn question_unit_result(r: Result<(), ()>) -> Result<(), ()> { let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; let _ = r?; Ok(()) }
+
+fn question_result_ifs_over(a: bool, r: Result<u8, ()>) -> Result<u8, ()> { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} r?; Ok(1) } //~ clippy::cognitive_complexity
+
+fn question_result_ifs_under(a: bool, r: Result<u8, ()>) -> Result<u8, ()> { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} r?; Ok(1) }
+
+fn question_result_no_tail(a: bool, r: Result<u8, ()>) -> Result<u8, ()> { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} r?; return Ok(1); } //~ clippy::cognitive_complexity
+
+fn question_result_no_tail_returns(a: bool) -> Result<u8, ()> { if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } return Ok(1); }
+
+fn question_result_tail_returns(a: bool) -> Result<u8, ()> { if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } if a { return Ok(1); } Ok(1) }
+
+fn returns_option_under(a: bool) -> Option<u8> { if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } None }
+
+fn returns_option_over(a: bool) -> Option<u8> { if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } if a { return None; } None } //~ clippy::cognitive_complexity
+
+fn returns_unit_under(a: bool) { if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } } //~ clippy::cognitive_complexity
+
+fn returns_unit_over(a: bool) { if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } } //~ clippy::cognitive_complexity
+
+fn returns_unit_even(a: bool) { if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } if a { return; } } //~ clippy::cognitive_complexity
+
+fn let_else_one(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} let Some(_) = o else { return }; } //~ clippy::cognitive_complexity
+
+fn let_else_two(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} let Some(_) = o else { return }; let Some(_) = o else { return }; }
+
+fn bare_returns_adjacent(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} match a { true => return, false => return } } //~ clippy::cognitive_complexity
+
+fn bare_returns_blocks(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} match a { true => { return }, false => { return } } }
+
+fn returns_after_if(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a { return; } return; } //~ clippy::cognitive_complexity
+
+fn returns_between(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a { return; } if a { return; } } //~ clippy::cognitive_complexity
+
+fn return_return(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a { return return; } } //~ clippy::cognitive_complexity
+
+async fn await_under(a: bool) { std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; }
+
+async fn await_over(a: bool) { std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; std::future::ready(1).await; } //~ clippy::cognitive_complexity
+
+async fn async_if_over(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+
+async fn async_if_under(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+
+async fn async_question_over(o: Option<u8>) -> Option<u8> { let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; Some(1) } //~ clippy::cognitive_complexity
+
+async fn async_question_result(o: Result<u8, ()>) -> Result<u8, ()> { let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; let _ = o?; Ok(1) }
+
+fn async_block_not_counted(a: bool) { let _f = async { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }; }
+
+fn async_move_block_not_counted(a: bool) -> impl std::future::Future<Output = ()> { async move { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } }
+
+fn closure_under(a: bool) {
+    let _f = |x: bool| { if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} };
+}
+fn closure_over(a: bool) {
+    let _f = |x: bool| { if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} }; //~ clippy::cognitive_complexity
+}
+fn closure_not_in_the_function(a: bool) {
+    if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {}
+    let _f = |x: bool| { if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} };
+}
+fn closure_move_with_type(a: bool) {
+    let _f = move |x: bool| -> bool { if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} true }; //~ clippy::cognitive_complexity
+}
+fn closure_in_closure(a: bool) {
+    let _f = || { let _g = || { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }; }; //~ clippy::cognitive_complexity
+}
+fn closure_in_macro(a: bool) {
+    println!("{}", (|x: bool| { if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} 1 })(a)); //~ clippy::cognitive_complexity
+}
+fn closure_in_vec(a: bool) {
+    let _v = vec![|x: bool| { if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} }]; //~ clippy::cognitive_complexity
+}
+fn closure_question(o: Option<u8>) {
+    let _f = |p: Option<u8>| -> Option<u8> { let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; Some(1) }; //~ clippy::cognitive_complexity
+}
+fn closure_question_over(o: Option<u8>) {
+    let _f = |p: Option<u8>| -> Option<u8> { let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; Some(1) }; //~ clippy::cognitive_complexity
+}
+fn closure_result(o: Result<u8, ()>) {
+    let _f = |p: Result<u8, ()>| -> Result<u8, ()> { let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; let _ = p?; Ok(1) };
+}
+
+fn nested_fn(a: bool) {
+    fn inner(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+    if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {}
+}
+fn nested_items_not_counted(a: bool) {
+    if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {}
+    struct S;
+    impl S { const C: u8 = if true { 1 } else { 2 }; fn f(a: bool) { if a {} if a {} if a {} if a {} } }
+    const K: u8 = if true { 1 } else { 2 };
+    static ST: u8 = if true { 1 } else { 2 };
+    if a {} if a {} if a {} if a {}
+}
+
+fn unknown_macro_under(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} noop!(); }
+
+fn unknown_macro_over(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} noop!(); } //~ clippy::cognitive_complexity
+
+fn unknown_macro_plain(a: bool, o: Option<u8>, v: Vec<u8>) { noop!(); }
+
+fn unknown_macro_twice_over(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} noop!(); noop!(); } //~ clippy::cognitive_complexity
+
+fn unknown_macro_in_args(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} println!("{:?}", value!()); }
+
+fn unknown_macro_in_args_over(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} let _ = vec![value!()]; } //~ clippy::cognitive_complexity
+
+#[allow(clippy::cognitive_complexity)] fn allowed_item(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+#[allow(clippy::cognitive_complexity)]
+mod allowed_mod {
+    pub fn f(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+}
+#[expect(clippy::cognitive_complexity)]
+fn expected_item(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+
+#[clippy::cognitive_complexity = "30"]
+fn limit_30_under(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+
+#[clippy::cognitive_complexity = "30"]
+fn limit_30_over(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+
+#[clippy::cognitive_complexity = "3"]
+fn limit_3_over(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+
+#[clippy::cognitive_complexity = "3"]
+fn limit_3_under(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} }
+
+#[clippy::cognitive_complexity = "3"]
+mod limit_mod {
+    pub fn over(a: bool) { if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+    pub fn under(a: bool) { if a {} if a {} }
+    #[clippy::cognitive_complexity = "40"]
+    pub fn raised(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+}
+fn statement_allow(a: bool) {
+    #[allow(clippy::cognitive_complexity)]
+    let _f = |x: bool| { if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} if x {} };
+}
+#[inline]
+#[must_use]
+/// Docs.
+fn attributes_before(a: bool, o: Option<u8>, v: Vec<u8>) -> u8 { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} 1 } //~ clippy::cognitive_complexity
+
+fn cfg_off_statements(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} #[cfg(any())] { if a {} } #[cfg(any())] if a {} }
+
+fn cfg_off_over(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} #[cfg(any())] { if a {} } } //~ clippy::cognitive_complexity
+
+fn cfg_on_over(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} #[cfg(all())] { if a {} } } //~ clippy::cognitive_complexity
+
+fn cfg_off_arm(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} match a { #[cfg(any())] true => {}, false => {}, _ => {} } } //~ clippy::cognitive_complexity
+
+fn cfg_off_returns(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} #[cfg(any())] { return; } #[cfg(any())] { return; } } //~ clippy::cognitive_complexity
+
+struct S;
+trait Tr { fn default_method(&self, a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } fn declared(&self, a: bool); } //~ clippy::cognitive_complexity
+impl Tr for S { fn declared(&self, a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } } //~ clippy::cognitive_complexity
+impl S {
+    pub fn method(&self, a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+    pub const fn const_method(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+    pub unsafe fn unsafe_method(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+    pub async fn async_method(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+    pub fn under(&self, a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+}
+fn generic_fn<T: Copy>(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+
+pub extern "C" fn extern_fn(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+pub(crate) fn raw_ident_fn(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+fn r#try(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } //~ clippy::cognitive_complexity
+
+fn
+split_head //~ clippy::cognitive_complexity
+(a: bool)
+{ if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} }
+macro_rules! generates { () => { fn generated(a: bool) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} } }; }
+generates!();
+
+macro_rules! twice { ($e:expr) => { if $e {} if $e {} }; }
+fn own_macro_doesnt_lower(a: bool, o: Option<u8>, v: Vec<u8>) { if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} twice!(a); } //~ clippy::cognitive_complexity
+
+// too_many_lines: more than 100 lines that aren't blank or only comments.
+fn lines_100() {
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+fn lines_101() { //~ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+fn lines_blanks_and_comments() {
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+    // comment
+    /* block */
+    /* multi
+       line */
+    let _ = 1; // trailing
+    let _ = 0;
+
+}
+fn lines_block_comment_ends_code_over() { //~ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    /* open
+       still */ let _ = 1;
+    let _ = 2; /* open
+    closed */ let _ = 3;
+}
+fn lines_one_line() {
+    let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0;
+}
+fn lines_one_line_body() { let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; let _ = 0; }
+
+fn lines_string_slashes_over() { //~ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = "// is not a comment in a string";
+}
+fn lines_url_over() { //~ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = "http://x";
+}
+fn lines_multiline_string_over() { //~ clippy::too_many_lines
+    let _ = "
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    ";
+}
+fn lines_raw_string_over() { //~ clippy::too_many_lines
+    let _ = r#"
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    text
+    "#;
+}
+fn lines_string_with_comment_lines() {
+    let _ = "
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    // not counted
+    ";
+}
+fn lines_string_with_block_comment() {
+    let _ = "/*";
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = "*/";
+}
+async fn lines_async_under() {
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+async fn lines_async_over() { //~ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+fn lines_closure(a: bool) { //~ clippy::too_many_lines
+    let _f = || {
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    };
+}
+fn lines_inner_fn(a: bool) { //~ clippy::too_many_lines
+    fn inner() {
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    }
+}
+fn lines_macro_args() { //~ clippy::too_many_lines
+    let _ = vec![
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+}
+fn lines_closure_in_macro_args() { //~ clippy::too_many_lines
+    assert!(
+        (|| {
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+            0;
+        })() == ()
+    );
+}
+#[allow(clippy::too_many_lines)]
+fn lines_allowed() {
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+#[allow(clippy::too_many_lines)]
+mod lines_allowed_mod {
+    pub fn f() {
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    }
+}
+#[expect(clippy::too_many_lines)]
+fn lines_expected() {
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+fn lines_statement_allowed() { //~ clippy::too_many_lines
+    #[allow(clippy::too_many_lines)]
+    let _f = || {
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    };
+}
+#[inline]
+/// Docs.
+#[must_use]
+fn lines_attributes_before() { //~ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+pub(crate) //~ clippy::too_many_lines
+const
+fn
+lines_split_head
+()
+{
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+pub fn lines_where<T>(a: T) -> u8 where T: Copy { //~ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    1
+}
+impl S {
+    pub fn lines_method(&self) { //~ clippy::too_many_lines
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    }
+    pub fn lines_method_under(&self) {
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    }
+    #[inline]
+    pub(crate) const unsafe fn lines_qualifiers() { //~ clippy::too_many_lines
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    }
+}
+trait Lines {
+    fn lines_default(&self) { //~ clippy::too_many_lines
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    }
+    fn lines_declared(&self);
+}
+impl Lines for S {
+    fn lines_declared(&self) { //~ clippy::too_many_lines
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    }
+}
+fn lines_with_cfg_inside() { //~ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    #[cfg(any())]
+    {
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+        let _ = 0;
+    }
+}
+fn lines_crlf_free() {
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}
+fn lines_both(a: bool) { //~ clippy::cognitive_complexity
+    if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} if a {} //~^ clippy::too_many_lines
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+    let _ = 0;
+}

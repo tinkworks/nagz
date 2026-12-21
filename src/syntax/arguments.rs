@@ -466,7 +466,7 @@ pub(super) fn check(
         return;
     }
     for node in root.descendants() {
-        super::check(&node, config, Some(&place), &mut |lint, at, start, message| {
+        super::check(&node, config, own, Some(&place), &mut |lint, at, start, message| {
             if let Some(start) = in_file(start) {
                 sink(lint, start, message, attrs(at));
             }

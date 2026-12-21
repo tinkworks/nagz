@@ -325,6 +325,9 @@ pub(crate) fn clippy_toml(text: &str) -> Result<(Table, Vec<String>), String> {
             return Err(format!("`{key}` is not a list of texts"));
         }
     }
+    if let Some(list) = doc.get("disallowed-methods") {
+        crate::config::DisallowedPath::list("disallowed-methods", list)?;
+    }
     for entry in doc.get("standard-macro-braces").and_then(Value::as_array).into_iter().flatten() {
         let right = entry.as_table().is_some_and(|t| {
             t.len() == 2
@@ -458,6 +461,9 @@ mod tests {
             "msrv = \"1.2.3-beta\"",
             "msrv = 1",
             "[foo]\na = 1",
+            "disallowed-methods = [1]",
+            "disallowed-methods = [{ reason = \"x\" }]",
+            "disallowed-methods = \"a::b\"",
         ] {
             assert!(clippy_toml(bad).is_err(), "{bad}");
         }
