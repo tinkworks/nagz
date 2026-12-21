@@ -1,0 +1,94 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::no_mangle_with_rust_abi)]
+
+#[unsafe(no_mangle)]
+pub fn nm_plain() {} //~ clippy::no_mangle_with_rust_abi
+
+#[unsafe(no_mangle)]
+fn nm_private() {} //~ clippy::no_mangle_with_rust_abi
+
+#[unsafe(no_mangle)]
+pub const unsafe fn nm_qualifiers() {} //~ clippy::no_mangle_with_rust_abi
+
+#[unsafe(no_mangle)]
+pub(crate) async fn nm_async() {} //~ clippy::no_mangle_with_rust_abi
+
+#[unsafe(no_mangle)]
+#[inline]
+pub fn nm_other_attribute() {} //~ clippy::no_mangle_with_rust_abi
+
+#[inline]
+#[unsafe(no_mangle)]
+/// Docs.
+pub fn nm_after_other_attribute() {} //~ clippy::no_mangle_with_rust_abi
+
+#[ unsafe( no_mangle ) ]
+fn nm_spaces() {} //~ clippy::no_mangle_with_rust_abi
+
+#[unsafe(no_mangle)] pub fn nm_same_line() {} //~ clippy::no_mangle_with_rust_abi
+
+#[unsafe(no_mangle)]
+// A comment.
+pub
+fn nm_apart() {} //~^ clippy::no_mangle_with_rust_abi
+
+#[unsafe(no_mangle)]
+#[unsafe(no_mangle)]
+fn nm_twice() {} //~ clippy::no_mangle_with_rust_abi
+
+#[unsafe(no_mangle)]
+unsafe fn nm_unsafe() {} //~ clippy::no_mangle_with_rust_abi
+
+pub mod nm_module {
+    #[unsafe(no_mangle)]
+    pub fn nm_in_a_module() {} //~ clippy::no_mangle_with_rust_abi
+}
+
+pub fn nm_holder() {
+    #[unsafe(no_mangle)]
+    fn nm_in_a_body() {} //~ clippy::no_mangle_with_rust_abi
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nm_c() {}
+
+#[unsafe(no_mangle)]
+pub extern fn nm_default_extern() {}
+
+#[unsafe(no_mangle)]
+pub extern "Rust" fn nm_rust() {}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nm_unsafe_c() {}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn nm_system() {}
+
+#[unsafe(export_name = "nm_exported")]
+pub fn nm_export_name() {}
+
+#[unsafe(link_section = ".nm")]
+pub fn nm_link_section() {}
+
+pub struct NmType;
+impl NmType {
+    #[unsafe(no_mangle)]
+    pub fn nm_method(&self) {}
+}
+
+pub trait NmTrait {
+    #[unsafe(no_mangle)]
+    fn nm_provided() {}
+}
+
+#[unsafe(no_mangle)]
+pub static NM_STATIC: u8 = 0;
+
+#[allow(clippy::no_mangle_with_rust_abi)]
+#[unsafe(no_mangle)]
+pub fn nm_allowed() {}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::no_mangle_with_rust_abi)]
+pub fn nm_allowed_after() {}

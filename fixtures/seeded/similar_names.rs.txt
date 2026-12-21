@@ -1,0 +1,259 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::similar_names)]
+
+fn one_character() {
+    let hello = 1;
+    let hallo = 2; //~ clippy::similar_names
+    let checked_exp = 1;
+    let checked_eap = 2; //~ clippy::similar_names
+    let valid = 1;
+    let vulid = 2; //~ clippy::similar_names
+}
+
+fn a_swap_is_two() {
+    let apple = 1;
+    let appel = 2;
+    let orange = 1;
+    let ornage = 2;
+}
+
+fn one_more_in_the_middle() {
+    let abcd = 1;
+    let abd = 2; //~ clippy::similar_names
+}
+
+fn one_more_at_an_end() {
+    let abc = 1;
+    let abcd = 2;
+    let xabc = 3;
+    let abcx = 4; //~ clippy::similar_names
+}
+
+fn three_characters() {
+    let abc = 1;
+    let abd = 2;
+    let foo = 1;
+    let fob = 2;
+}
+
+fn allowed_pairs() {
+    let parsed = 1;
+    let parser = 2;
+    let lhs = 1;
+    let rhs = 2;
+    let tx = 1;
+    let rx = 2;
+    let iter = 1;
+    let item = 2;
+    let args = 1;
+    let arms = 2;
+    let qpath = 1;
+    let path = 2;
+    let lit = 1;
+    let lint = 2;
+    let wparam = 1;
+    let lparam = 2;
+    let set = 1;
+    let get = 2;
+    let setter = 3;
+    let getter = 4;
+}
+
+fn ends_and_starts() {
+    let foo_x = 1;
+    let foo_y = 2;
+    let xfoo = 1;
+    let yfoo = 2;
+    let foox = 1; //~ clippy::similar_names
+    let booy = 2;
+    let foo_bar = 1;
+    let foo_baz = 2; //~ clippy::similar_names
+}
+
+fn digits() {
+    let a1b = 1;
+    let a2b = 2;
+    let ab1x = 1;
+    let ab2x = 2;
+    let name1 = 1;
+    let name2 = 2;
+    let x1y2 = 1;
+    let x3y4 = 2;
+}
+
+fn looks_alike() {
+    let lemon = 1;
+    let iemon = 2; //~ clippy::similar_names
+    let l1on = 1;
+    let lion = 2; //~ clippy::similar_names
+    let uast = 1;
+    let vast = 2; //~ clippy::similar_names
+    let remon = 3;
+}
+
+fn first_differs() {
+    let apple = 1;
+    let bpple = 2;
+}
+
+fn not_looked_at() {
+    let _secon = 1;
+    let second = 2;
+    let Secons = 3;
+    let _1 = 4;
+    let a = 5;
+    let ab = 6;
+}
+
+fn scopes() {
+    let first = 1;
+    {
+        let firsd = 2; //~ clippy::similar_names
+    }
+    {
+        let firsd = 3; //~ clippy::similar_names
+    }
+}
+
+fn gone_with_its_scope() {
+    {
+        let first = 1;
+    }
+    let firsd = 2;
+}
+
+fn params(first: u8, firsd: u8) {} //~ clippy::similar_names
+
+fn param_and_let(first: u8) {
+    let firsd = 2; //~ clippy::similar_names
+}
+
+struct S {
+    first: u8,
+}
+
+struct W {
+    firsd: u8,
+    x: u8,
+}
+
+impl S {
+    fn method(&self) {
+        let sell = 1; //~ clippy::similar_names
+    }
+
+    fn other(self) {
+        let sell = 1; //~ clippy::similar_names
+    }
+}
+
+fn arms(x: Option<u8>) {
+    match x {
+        Some(first) => {
+            let firsd = 1; //~ clippy::similar_names
+        }
+        None => {}
+    }
+    let second = 1;
+    match x {
+        Some(seconds) => {}
+        None => {}
+    }
+}
+
+fn arm_only_in_arm(x: Option<u8>) {
+    let first = 1;
+    match x {
+        Some(firsd) => {} //~ clippy::similar_names
+        None => {}
+    }
+}
+
+fn what_is_not_visited(x: Option<u8>) {
+    let first = 1;
+    if let Some(firsd) = x {}
+    while let Some(firsd) = x {}
+    for firsd in 0..1 {}
+    let c = |firsd: u8| firsd;
+    match x {
+        _ if { let firsd = 1; true } => {}
+        _ => {}
+    }
+}
+
+fn after_an_at(x: Option<u8>) {
+    let first = 1;
+    let whole @ firsd = 2;
+}
+
+fn shorthand(s: W) {
+    let first = 1;
+    let W { firsd, x } = s;
+    let W { x: firsd, firsd: _ } = s; //~ clippy::similar_names
+}
+
+fn or_pattern(x: (u8, u8)) {
+    let first = 1;
+    let ((firsd, _) | (_, firsd)) = x; //~ clippy::similar_names
+}
+
+fn the_init_comes_first(x: u8) {
+    let first = 1;
+    let firsd = first; //~ clippy::similar_names
+}
+
+fn let_else(x: Option<u8>) {
+    let first = 1;
+    let Some(firsd) = x else { return }; //~ clippy::similar_names
+}
+
+fn in_a_closure_s_block() {
+    let first = 1;
+    let c = |x: u8| {
+        let firsd = 2; //~ clippy::similar_names
+    };
+}
+
+fn a_raw_name() {
+    let r#first = 1;
+    let firsd = 2; //~ clippy::similar_names
+}
+
+fn the_first_one_only() {
+    let first = 1;
+    let firsd = 2; //~ clippy::similar_names
+    let firsc = 3; //~ clippy::similar_names
+}
+
+#[test]
+fn a_test() {
+    let first = 1;
+    let firsd = 2; //~ clippy::similar_names
+}
+
+#[allow(clippy::similar_names)]
+fn allowed() {
+    let first = 1;
+    let firsd = 2;
+}
+
+fn an_attribute_on_the_name() {
+    let first = 1;
+    #[allow(clippy::similar_names)]
+    let firsd = 2; //~ clippy::similar_names
+}
+
+fn nested_items() {
+    let first = 1;
+    fn inner() {
+        let first = 1;
+        let firsd = 2; //~ clippy::similar_names
+    }
+    let firsd = 2; //~ clippy::similar_names
+}
+
+trait Tr {
+    fn declared(first: u8, firsd: u8);
+    fn provided(first: u8, firsd: u8) {}
+}

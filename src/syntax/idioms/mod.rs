@@ -8,7 +8,7 @@ mod comparisons;
 mod concat;
 mod format_string;
 pub(super) mod print;
-mod resolve;
+pub(super) mod resolve;
 mod std_calls;
 
 use super::arguments::{self, OwnMacros};

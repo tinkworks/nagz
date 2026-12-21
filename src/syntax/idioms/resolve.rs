@@ -5,7 +5,7 @@
 //! that anything else could give (a glob, a macro, a `mod` of the same name) doesn't, and the lint is left silent.
 
 use super::super::{Place, bare};
-use ra_ap_syntax::ast::{self, AstNode, HasName};
+use ra_ap_syntax::ast::{self, AstNode, HasGenericParams, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -165,7 +165,7 @@ fn bindings(scope: &SyntaxNode, of_file: bool) -> Rc<Bindings> {
 /// The scopes that a name written at `node` is looked up in, innermost first, and whether each is in the file's own tree:
 /// the blocks around it and the module that holds them. In a macro's arguments, which are parsed apart, those around the
 /// call go on from those in the arguments.
-fn scopes(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<(SyntaxNode, bool)> {
+pub(in crate::syntax) fn scopes(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<(SyntaxNode, bool)> {
     let mut out = Vec::new();
     let (mut at, mut place) = (node.clone(), outside);
     loop {
@@ -273,4 +273,60 @@ pub(super) fn std_path(
         }
     }
     canonical(&names)
+}
+
+/// Does `path`, a type written at `node`, name an item of std's that `wanted` accepts? What [`std_path`] resolves is one;
+/// so is a name of one segment that std's prelude gives (`prelude` says which) when no scope around `node` declares or
+/// imports it, nor can a glob that isn't std's, or a type parameter, give it.
+pub(in crate::syntax) fn names_std_type(
+    path: &ast::Path,
+    node: &SyntaxNode,
+    outside: Option<&Place<'_>>,
+    wanted: &dyn Fn(&[String]) -> bool,
+    prelude: Option<&str>,
+) -> bool {
+    if std_path(path, Ns::Type, node, outside, wanted).is_some_and(|p| wanted(&p)) {
+        return true;
+    }
+    let Some(name) = prelude else { return false };
+    let Some(segment) = path.segment() else { return false };
+    let is_the_name = path.qualifier().is_none()
+        && segment.coloncolon_token().is_none()
+        && segment.type_anchor().is_none()
+        && segment.name_ref().is_some_and(|n| bare(n.text()) == name);
+    is_the_name && !is_shadowed(name, node, outside)
+}
+
+/// Could something other than std's prelude give `name`, as a type, at `node`?
+fn is_shadowed(name: &str, node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+    let has_name = |list: ast::GenericParamList| {
+        list.generic_params().any(|p| match p {
+            ast::GenericParam::TypeParam(p) => p.name().is_some_and(|n| bare(n.text()) == name),
+            ast::GenericParam::ConstParam(p) => p.name().is_some_and(|n| bare(n.text()) == name),
+            ast::GenericParam::LifetimeParam(_) => false,
+        })
+    };
+    let generics = node.ancestors().filter_map(ast::AnyHasGenericParams::cast).filter_map(|g| g.generic_param_list());
+    if generics.into_iter().any(has_name) {
+        return true;
+    }
+    // A `use super::*` gives what the module's parent has, when that is in the file.
+    let mut todo = scopes(node, outside);
+    while let Some((scope, of_file)) = todo.pop() {
+        let found = bindings(&scope, of_file);
+        if found.types.contains_key(name) || found.other_glob {
+            return true;
+        }
+        if found.super_glob {
+            let module = scope.parent().filter(|m| m.kind() == SyntaxKind::MODULE);
+            let parent = module
+                .filter(|_| of_file)
+                .and_then(|m| m.ancestors().skip(1).find(|n| matches!(n.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE)));
+            match parent {
+                Some(parent) => todo.push((parent, true)),
+                None => return true,
+            }
+        }
+    }
+    false
 }

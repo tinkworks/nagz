@@ -1,0 +1,148 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::linkedlist)]
+use std::cell::RefCell;
+use std::collections::LinkedList;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+fn plain(x: LinkedList<u8>) {} //~ clippy::linkedlist
+fn returned() -> LinkedList<u8> { LinkedList::new() } //~ clippy::linkedlist
+fn qualified(x: std::collections::LinkedList<u8>) {} //~ clippy::linkedlist
+fn reference(x: &LinkedList<u8>) {} //~ clippy::linkedlist
+fn nested(x: LinkedList<LinkedList<u8>>) {} //~ clippy::linkedlist
+fn parenthesized(x: (LinkedList<u8>)) {} //~ clippy::linkedlist
+fn called(x: u8) -> LinkedList<u8> { LinkedList::new() } //~ clippy::linkedlist
+
+fn in_a_path(x: Vec<LinkedList<u8>>, y: Option<LinkedList<u8>>) {} //~ clippy::linkedlist
+fn in_a_pointer_type(x: *const LinkedList<u8>) {} //~ clippy::linkedlist
+fn in_a_tuple(x: (LinkedList<u8>, u8)) {} //~ clippy::linkedlist
+fn in_an_array(x: [LinkedList<u8>; 1]) {} //~ clippy::linkedlist
+fn in_a_slice(x: &[LinkedList<u8>]) {} //~ clippy::linkedlist
+fn in_an_rc(x: Rc<LinkedList<u8>>, y: Rc<RefCell<LinkedList<u8>>>) {} //~ clippy::linkedlist
+fn in_an_arc(x: Arc<Mutex<LinkedList<u8>>>) {} //~ clippy::linkedlist
+fn in_a_qualified_path(x: <Vec<LinkedList<u8>> as IntoIterator>::Item) {} //~ clippy::linkedlist
+
+fn in_a_box(x: Box<LinkedList<u8>>) {}
+fn in_a_box_of_a_vec(x: Box<Vec<LinkedList<u8>>>) {}
+fn in_an_option_option(x: Option<Option<LinkedList<u8>>>) {}
+fn in_a_vec_of_boxes(x: Vec<Box<LinkedList<u8>>>) {}
+fn in_an_rc_of_an_rc(x: Rc<Rc<LinkedList<u8>>>) {}
+fn in_an_rc_of_a_reference(x: Rc<&LinkedList<u8>>) {}
+fn in_a_box_of_a_reference(x: Box<&LinkedList<u8>>) {}
+
+fn in_an_impl_trait(x: impl Into<LinkedList<u8>>) {}
+fn in_a_bound<T: Into<LinkedList<u8>>>(x: T) {}
+fn in_a_where_clause<T>(x: T) where T: Into<LinkedList<u8>> {}
+fn in_a_function_pointer(x: fn(LinkedList<u8>)) {}
+fn in_a_trait_object(x: Box<dyn Fn(LinkedList<u8>)>) {}
+fn in_a_return_impl() -> impl Iterator<Item = LinkedList<u8>> { std::iter::empty() }
+async fn asynchronous(x: LinkedList<u8>) -> LinkedList<u8> { x } //~ clippy::linkedlist
+
+type Alias = LinkedList<u8>;
+fn through_an_alias(x: Alias) {}
+
+fn locals() {
+    let a: LinkedList<u8> = LinkedList::new();
+    let b = |x: LinkedList<u8>| 1;
+}
+
+struct Fields {
+    a: LinkedList<u8>, //~ clippy::linkedlist
+    pub b: LinkedList<u8>, //~ clippy::linkedlist
+    pub(crate) c: LinkedList<u8>, //~ clippy::linkedlist
+    d: Option<LinkedList<u8>>, //~ clippy::linkedlist
+    e: Box<LinkedList<u8>>,
+}
+struct Tuple(LinkedList<u8>); //~ clippy::linkedlist
+enum Variants {
+    A { a: LinkedList<u8> }, //~ clippy::linkedlist
+    B(LinkedList<u8>), //~ clippy::linkedlist
+}
+union Joined {
+    a: std::mem::ManuallyDrop<LinkedList<u8>>, //~ clippy::linkedlist
+}
+
+static S: LinkedList<u8> = LinkedList::new(); //~ clippy::linkedlist
+const C: LinkedList<u8> = LinkedList::new(); //~ clippy::linkedlist
+
+trait Private {
+    fn required(&self, x: LinkedList<u8>); //~ clippy::linkedlist
+    fn provided(&self, x: LinkedList<u8>) {} //~ clippy::linkedlist
+    const C: LinkedList<u8>; //~ clippy::linkedlist
+}
+
+struct Imp;
+impl Imp {
+    fn private(&self, x: LinkedList<u8>) {} //~ clippy::linkedlist
+    pub fn public(&self, x: LinkedList<u8>) {} //~ clippy::linkedlist
+    const C: LinkedList<u8> = LinkedList::new(); //~ clippy::linkedlist
+    pub const D: LinkedList<u8> = LinkedList::new(); //~ clippy::linkedlist
+}
+
+pub struct Exported;
+impl Exported {
+    fn private(&self, x: LinkedList<u8>) {} //~ clippy::linkedlist
+    pub fn public(&self, x: LinkedList<u8>) {}
+    pub(crate) fn restricted(&self, x: LinkedList<u8>) {} //~ clippy::linkedlist
+    pub const C: LinkedList<u8> = LinkedList::new(); //~ clippy::linkedlist
+}
+
+impl Private for Imp {
+    fn required(&self, x: LinkedList<u8>) {}
+    fn provided(&self, x: LinkedList<u8>) {}
+    const C: LinkedList<u8> = LinkedList::new();
+}
+
+pub fn exported(x: LinkedList<u8>) {}
+pub fn exported_return() -> LinkedList<u8> { LinkedList::new() }
+pub(crate) fn restricted(x: LinkedList<u8>) {} //~ clippy::linkedlist
+pub static PS: LinkedList<u8> = LinkedList::new();
+pub const PC: LinkedList<u8> = LinkedList::new();
+pub struct PubFields {
+    a: LinkedList<u8>, //~ clippy::linkedlist
+    pub b: LinkedList<u8>,
+}
+pub enum PubVariants {
+    A { a: LinkedList<u8> },
+    B(LinkedList<u8>),
+}
+pub trait PubTrait {
+    fn required(&self, x: LinkedList<u8>);
+    fn provided(&self, x: LinkedList<u8>) {}
+    const C: LinkedList<u8>;
+}
+
+pub fn nested_item() {
+    fn inner(x: LinkedList<u8>) {} //~ clippy::linkedlist
+    pub fn inner_pub(x: LinkedList<u8>) {} //~ clippy::linkedlist
+}
+
+mod private_module {
+    use std::collections::LinkedList;
+    fn private(x: LinkedList<u8>) {} //~ clippy::linkedlist
+    struct S {
+        a: LinkedList<u8>, //~ clippy::linkedlist
+    }
+}
+
+mod other {
+    struct LinkedList<T>(T);
+    fn own(x: LinkedList<u8>) {}
+}
+
+fn glob() {
+    fn inner() {
+        use std::collections::*;
+        fn deepest(x: LinkedList<u8>) {} //~ clippy::linkedlist
+    }
+}
+
+#[allow(clippy::linkedlist)]
+fn allowed(x: LinkedList<u8>) {}
+
+struct AllowedField {
+    #[allow(clippy::linkedlist)]
+    a: LinkedList<u8>,
+    b: LinkedList<u8>, //~ clippy::linkedlist
+}

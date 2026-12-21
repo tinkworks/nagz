@@ -1,0 +1,152 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::init_numbered_fields)]
+
+struct S(u8, u8);
+struct G<T>(T, u8);
+struct P {
+    a: u8,
+}
+enum E {
+    V(u8, u8),
+}
+type A = S;
+trait Tr {
+    const C: u8;
+}
+impl Tr for S {
+    const C: u8 = 1;
+}
+fn f() -> u8 {
+    1
+}
+
+pub fn in_order() {
+    let _ = S { 0: 1, 1: 2 }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: 2 }; //~ clippy::init_numbered_fields
+    let _ = S { 0: f(), 1: f() }; //~ clippy::init_numbered_fields
+    let _ = S { 1: f(), 0: f() };
+    let _ = S { 1: f(), 0: 1 };
+    let _ = S { 1: 1, 0: f() };
+    let _ = G { 0: 1, 1: 2 }; //~ clippy::init_numbered_fields
+    let _ = G::<u8> { 0: 1, 1: 2 }; //~ clippy::init_numbered_fields
+}
+
+pub fn the_others(x: u8) {
+    let _ = P { a: 1 };
+    let _ = S { 0: 1, 1: 2, ..S(1, 2) };
+    let _ = S(1, 2);
+}
+
+pub fn without_side_effects(x: u8, t: (u8, u8), mut m: u8) {
+    let _ = S { 1: x, 0: x }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: x + 1 }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: !x }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: (x) }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: x as u8 }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: [x][0] }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: (x, 1).0 }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: *&x }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: !true as u8 }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: [x; 2][0] }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: <u8>::MAX }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: u8::MAX }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: <S as Tr>::C }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: S(1, 2).0 }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: x << 1 }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: x & 1 }; //~ clippy::init_numbered_fields
+    let _ = S { 1: 1, 0: t.0 }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: &x }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: &mut m }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: 1..2 }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: Some(1) }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: E::V(1, 2) }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: S(1, 2) }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: f as fn() -> u8 }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: P { a: 1 } }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: (1,) }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: "a" }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: x == 1 || true }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: x as u32 as u8 }; //~ clippy::init_numbered_fields
+    let _ = G { 1: 1, 0: S { 0: 1, 1: 2 } }; //~ clippy::init_numbered_fields
+}
+
+pub fn with_side_effects(x: u8) {
+    let _ = S { 1: 1, 0: f() };
+    let _ = S { 1: 1, 0: x.clone() };
+    let _ = S { 1: 1, 0: { x } };
+    let _ = S { 1: 1, 0: if x > 1 { 1 } else { 2 } };
+    let _ = S { 1: 1, 0: Some(1).unwrap() };
+    let _ = S { 1: 1, 0: (|| 1)() };
+    let _ = S { 1: 1, 0: 1 + f() };
+    let _ = S { 1: 1, 0: match x { _ => 1 } };
+    let _ = S { 1: 1, 0: loop { break 1; } };
+    let _ = S { 1: 1, 0: unsafe { 1 } };
+    let _ = S { 1: 1, 0: const { 1 } };
+    let _ = S { 1: 1, 0: std::mem::size_of::<u8>() as u8 };
+    let _ = S { 1: 1, 0: x.min(1) };
+    let _ = S { 1: 1, 0: if let Some(_) = Some(1) { 1 } else { 2 } };
+    let _ = S { 1: 1, 0: (x, f()).0 };
+    let _ = S { 1: 1, 0: [f()][0] };
+    let _ = S { 1: 1, 0: !f() };
+    let _ = G { 1: 1, 0: || 1 };
+    let _ = G { 1: 1, 0: 1..=2 };
+    let _ = G { 1: 1, 0: vec![1] };
+    let _ = G { 1: 1, 0: S(f(), 2) };
+    let _ = G { 1: 1, 0: P { a: f() } };
+    let _ = G { 1: 1, 0: Box::new(1) };
+    let _ = G { 1: 1, 0: [1, f()] };
+    let _ = G { 1: 1, 0: x == 1 && f() == 1 };
+    let _ = G { 1: 1, 0: format_args!("a") };
+    let _ = G { 0: f(), 1: 1 }; //~ clippy::init_numbered_fields
+    let _ = G { 0: || 1, 1: 1 }; //~ clippy::init_numbered_fields
+}
+
+pub fn paths() {
+    let _ = E::V { 0: 1, 1: 2 }; //~ clippy::init_numbered_fields
+    let _ = A { 0: 1, 1: 2 };
+    let _ = A { 1: 1, 0: 2 };
+}
+
+impl S {
+    fn new() -> Self {
+        Self { 0: 1, 1: 2 } //~ clippy::init_numbered_fields
+    }
+
+    fn with_a_variable(x: u8) -> Self {
+        Self { 1: x, 0: x } //~ clippy::init_numbered_fields
+    }
+}
+
+pub fn blocks() {
+    struct Local(u8, u8);
+    let _ = Local { 0: 1, 1: 2 }; //~ clippy::init_numbered_fields
+    {
+        type S = Local;
+        let _ = S { 0: 1, 1: 2 };
+    }
+}
+
+pub mod inner {
+    pub struct S(pub u8, pub u8);
+    pub fn own() {
+        let _ = S { 0: 1, 1: 2 }; //~ clippy::init_numbered_fields
+    }
+}
+
+#[allow(clippy::init_numbered_fields)]
+pub fn allowed() {
+    let _ = S { 0: 1, 1: 2 };
+}
+
+pub fn allowed_expression() {
+    #[allow(clippy::init_numbered_fields)]
+    let _ = S { 0: 1, 1: 2 };
+    #[allow(clippy::init_numbered_fields)]
+    {
+        let _ = S { 0: 1, 1: 2 };
+    }
+    #[allow(clippy::init_numbered_fields)]
+    S { 0: 1, 1: 2 };
+    let _ = S { 0: 1, 1: 2 }; //~ clippy::init_numbered_fields
+}

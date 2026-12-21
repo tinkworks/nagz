@@ -1,0 +1,116 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::many_single_char_names)]
+
+fn params(a: u8, b: u8, c: u8, d: u8, e: u8) {} //~ clippy::many_single_char_names
+
+fn four(a: u8, b: u8, c: u8, d: u8) {}
+
+fn lets(a: u8, b: u8, c: u8) { //~ clippy::many_single_char_names
+    let d = 1;
+    let e = 2;
+}
+
+fn lets_in_a_block(a: u8, b: u8, c: u8) { //~ clippy::many_single_char_names
+    let d = 1;
+    {
+        let e = 2;
+    }
+}
+
+fn two_blocks(a: u8, b: u8, c: u8) { //~ clippy::many_single_char_names
+    let d = 1;
+    if d == 1 {
+        let e = 2;
+    }
+    if d == 2 {
+        let f = 2;
+    }
+}
+
+fn arm(a: u8, b: u8, c: u8, d: u8) { //~ clippy::many_single_char_names
+    match a {
+        e => {}
+        _ => {}
+    }
+}
+
+fn not_visited(a: u8, b: u8, c: u8, d: u8) {
+    if let Some(e) = Some(1) {}
+    while let Some(e) = Some(1) {}
+    for f in 0..1 {}
+    let closure = |x: u8, y: u8| x;
+    match a {
+        _ if { let e = 1; e == 1 } => {}
+        _ => {}
+    }
+}
+
+fn shadowed(a: u8, b: u8, c: u8, d: u8) {
+    let a = 1;
+    let b = 2;
+    let d = 3;
+}
+
+fn tuple(a: u8, b: u8, c: u8, d: u8) { //~ clippy::many_single_char_names
+    let (e, f) = (1, 2);
+}
+
+fn init_first(a: u8, b: u8) { //~ clippy::many_single_char_names
+    let c = 1;
+    let d = |x: u8| {
+        let e = 1;
+        let f = 2;
+    };
+}
+
+fn let_else(a: u8, b: u8, c: u8) { //~ clippy::many_single_char_names
+    let Some(d) = Some(1) else {
+        let e = 1;
+        return;
+    };
+}
+
+fn shorthand_and_at(S { x, y }: S, a: u8, b: u8, c: u8, d @ e: u8) {}
+
+fn fields(S { x: a, y: b }: S, c: u8, d: u8, e: u8) {} //~ clippy::many_single_char_names
+
+struct S {
+    x: u8,
+    y: u8,
+}
+
+fn underscores(a: u8, b: u8, c: u8, d: u8, _e: u8, E: u8, _: u8) {}
+
+fn tail(a: u8, b: u8, c: u8) {
+    let d = { let e = 1; e };
+}
+
+impl S {
+    fn method(&self, a: u8, b: u8, c: u8, d: u8, e: u8) {} //~ clippy::many_single_char_names
+}
+
+trait T {
+    fn declared(a: u8, b: u8, c: u8, d: u8, e: u8);
+    fn provided(a: u8, b: u8, c: u8, d: u8, e: u8) {}
+}
+
+#[test]
+fn a_test() {
+    let (a, b, c, d, e) = (1, 2, 3, 4, 5); //~ clippy::many_single_char_names
+}
+
+#[allow(clippy::many_single_char_names)]
+fn allowed(a: u8, b: u8, c: u8, d: u8, e: u8) {}
+
+fn block_allow(a: u8, b: u8, c: u8) { //~ clippy::many_single_char_names
+    #[allow(clippy::many_single_char_names)]
+    {
+        let d = 1;
+        let e = 2;
+    }
+}
+
+fn nested(a: u8) {
+    fn inner(a: u8, b: u8, c: u8, d: u8, e: u8) {} //~ clippy::many_single_char_names
+}
