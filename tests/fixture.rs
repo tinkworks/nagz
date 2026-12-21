@@ -162,8 +162,9 @@ fn a_crate_root_allows_for_the_crate() {
     c.set(Lint::UnwrapUsed, Level::Warn);
     let root = "//! doc\n\n#![cfg_attr(test, allow(clippy::unwrap_used))]\n";
     let module = "#[cfg(test)]\nmod t { fn f(o: Option<u8>) { o.unwrap(); } }\nfn g(o: Option<u8>) { o.unwrap(); }\n";
-    assert_eq!(lint_source(module, &c).len(), 2);
+    let unwraps = |c: &Config| lint_source(module, c).into_iter().filter(|f| f.lint == Lint::UnwrapUsed).collect::<Vec<_>>();
+    assert_eq!(unwraps(&c).len(), 2);
     c.allow_from_crate_root(root);
-    let found = lint_source(module, &c);
+    let found = unwraps(&c);
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [3], "{found:?}");
 }

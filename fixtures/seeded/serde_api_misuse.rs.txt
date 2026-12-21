@@ -1,0 +1,133 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::serde_api_misuse)]
+
+use serde::de::{self, Visitor};
+use std::fmt;
+
+pub struct A;
+pub struct B;
+pub struct C;
+pub struct D;
+pub struct E;
+pub struct F;
+pub struct G;
+pub struct H;
+
+impl<'de> Visitor<'de> for A {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a thing")
+    }
+
+    fn visit_string<Er: de::Error>(self, _: String) -> Result<(), Er> { //~ clippy::serde_api_misuse
+        Ok(())
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for B {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a thing")
+    }
+
+    fn visit_string<Er: de::Error>(self, _: String) -> Result<(), Er> { //~ clippy::serde_api_misuse
+        Ok(())
+    }
+}
+
+impl<'de> de::Visitor<'de> for C {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a thing")
+    }
+
+    #[allow(clippy::serde_api_misuse)]
+    fn visit_string<Er: de::Error>(self, _: String) -> Result<(), Er> { //~ clippy::serde_api_misuse
+        Ok(())
+    }
+}
+
+impl<'de> Visitor<'de> for D {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a thing")
+    }
+
+    fn visit_string<Er: de::Error>(self, _: String) -> Result<(), Er> {
+        Ok(())
+    }
+
+    fn visit_str<Er: de::Error>(self, _: &str) -> Result<(), Er> {
+        Ok(())
+    }
+}
+
+impl<'de> Visitor<'de> for E {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a thing")
+    }
+
+    fn visit_str<Er: de::Error>(self, _: &str) -> Result<(), Er> {
+        Ok(())
+    }
+}
+
+impl<'de> Visitor<'de> for F {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a thing")
+    }
+}
+
+#[allow(clippy::serde_api_misuse)]
+impl<'de> Visitor<'de> for G {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a thing")
+    }
+
+    fn visit_string<Er: de::Error>(self, _: String) -> Result<(), Er> {
+        Ok(())
+    }
+}
+
+pub fn in_a_function() {
+    struct Local;
+
+    impl<'de> Visitor<'de> for Local {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a thing")
+        }
+
+        fn visit_string<Er: de::Error>(self, _: String) -> Result<(), Er> { //~ clippy::serde_api_misuse
+            Ok(())
+        }
+    }
+}
+
+mod shadowed {
+    pub trait Visitor {
+        fn visit_string(&self, _: String) {}
+    }
+
+    pub struct Mine;
+
+    impl Visitor for Mine {
+        fn visit_string(&self, _: String) {}
+    }
+}
+
+impl H {
+    pub fn visit_string(&self, _: String) {}
+}

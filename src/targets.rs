@@ -46,6 +46,8 @@ pub(crate) struct Target {
     pub(crate) edition_2015: bool,
     /// The library: the package's other crates may call a macro that it exports.
     pub(crate) lib: bool,
+    /// A program: its `main` in the root is where it starts.
+    pub(crate) entry: bool,
     /// Its `required-features`.
     pub(crate) needs: Vec<String>,
 }
@@ -90,7 +92,7 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<
     let mut out: Vec<Target> = Vec::new();
     // `cargo clippy --all-targets` builds a target with `cfg(test)` when it is tested or benchmarked, which its table
     // may say. `usual` is what its kind is built as.
-    let mut add = |found: Vec<(PathBuf, Option<&Table>)>, test: bool, usual: Builds| {
+    let mut add = |found: Vec<(PathBuf, Option<&Table>)>, test: bool, usual: Builds, entry: bool| {
         for (root, table) in found {
             let edition = table.and_then(|t| t.get("edition"));
             let says = |key: &str| table.and_then(|t| t.get(key)).and_then(Value::as_bool);
@@ -106,7 +108,10 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<
             let edition_2015 = if edition.is_some() { old(edition) } else { reader.edition_2015 };
             let needs = table.and_then(|t| t.get("required-features")).and_then(Value::as_array).into_iter().flatten();
             let needs = needs.filter_map(Value::as_str).map(String::from).collect();
-            let target = Target { root, builds, test, edition_2015, lib: false, needs };
+            // An example or a binary that is built as a library has no entry point.
+            let types = table.and_then(|t| t.get("crate-type").or_else(|| t.get("crate_type"))).and_then(Value::as_array);
+            let entry = entry && types.is_none_or(|types| types.iter().any(|t| t.as_str() == Some("bin")));
+            let target = Target { root, builds, test, edition_2015, lib: false, needs, entry };
             if files.has(&target.root) && !out.contains(&target) {
                 out.push(target);
             }
@@ -117,14 +122,14 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<
     let lib_path = reader.at(lib.and_then(|t| t.get("path")).and_then(Value::as_str).unwrap_or("src/lib.rs"));
     let has_lib = (lib.is_some() || auto("autolib") != Some(false)) && files.has(&lib_path);
     if has_lib {
-        add(vec![(lib_path, lib)], false, Builds::Both);
+        add(vec![(lib_path, lib)], false, Builds::Both, false);
     } else if lib.is_some() {
         lost.push(Lost { target: "[lib]".into(), path: Some(lib_path) });
     }
     let name = about("name").and_then(Value::as_str).unwrap_or_default();
     let main = Some(package.join("src/main.rs")).filter(|p| files.has(p)).map(|p| (name.to_string(), p));
     let bins = main.into_iter().chain(reader.inferred("src/bin")).collect();
-    add(reader.of_kind("bin", bins, auto("autobins"), &mut lost), false, Builds::Both);
+    add(reader.of_kind("bin", bins, auto("autobins"), &mut lost), false, Builds::Both, true);
     let scripts = match about("build") {
         Some(Value::Boolean(false)) => Vec::new(),
         Some(Value::String(path)) => vec![path.as_str()],
@@ -135,10 +140,10 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<
         let gone = scripts.iter().map(|p| reader.at(p)).filter(|p| !files.has(p));
         lost.extend(gone.map(|path| Lost { target: "build script".into(), path: Some(path) }));
     }
-    add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false, Builds::Script);
-    add(reader.of_kind("test", reader.inferred("tests"), auto("autotests"), &mut lost), true, Builds::Test);
-    add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches"), &mut lost), false, Builds::Test);
-    add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples"), &mut lost), false, Builds::Plain);
+    add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false, Builds::Script, true);
+    add(reader.of_kind("test", reader.inferred("tests"), auto("autotests"), &mut lost), true, Builds::Test, false);
+    add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches"), &mut lost), false, Builds::Test, false);
+    add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples"), &mut lost), false, Builds::Plain, true);
     if let Some(first) = out.first_mut() {
         first.lib = has_lib;
     }

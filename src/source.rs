@@ -58,7 +58,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let crates = [Crates { config, views: vec![view] }];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree(text)?;
-        Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, config, above)))
+        Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, &file, config, above)))
     });
     let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else { panic!("the code nests too deep to be checked") };
     if !crate_wide.is_empty() {
@@ -458,7 +458,8 @@ fn levels(
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
-        Lint::ExplicitWrite => true,
+        // Never in tests, whatever the options say: clippy's `is_in_test`.
+        Lint::DisallowedNames | Lint::ExplicitWrite => true,
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
             config.allow_print_in_tests
         }

@@ -6,7 +6,9 @@
 
 pub(crate) mod arguments;
 mod attributes;
+mod bindings;
 mod bit_masks;
+mod borrows;
 mod doc_breaks;
 mod docs;
 mod empty_lines;
@@ -21,8 +23,14 @@ mod macro_calls;
 mod patterns;
 mod pedantic_attrs;
 pub(crate) mod raw_strings;
+mod scope;
+pub(crate) use scope::{Name, resolve, segments};
+pub(crate) use std_items::{Std, which};
 pub(crate) mod shadows;
 pub(crate) mod single_imports;
+mod std_items;
+mod test_module;
+mod trait_impls;
 mod underscores;
 mod unicode;
 
@@ -94,6 +102,13 @@ fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
     use SyntaxKind as K;
     metered("flow", || flow::check(node, config, outside, sink));
     idioms::check(node, config, outside, sink);
+    metered("bindings", || bindings::check(node, config, outside, sink));
+    metered("mut_from_ref", || borrows::check(node, outside, sink));
+    metered("items_after_test_module", || test_module::check(node, config, outside, sink));
+    metered("trait_impls", || trait_impls::check(node, outside, sink));
+    if outside.is_none() {
+        metered("exports", || crate::gated::direct(node, config, &mut |lint, at, start, message| sink(lint, at, start, message.into())));
+    }
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => metered("single_imports", || single_imports::check(node, sink)),
         K::ATTR => metered("pedantic_attributes", || pedantic_attrs::check(node, config, sink)),
@@ -200,6 +215,57 @@ mod tests {
     /// The places alone.
     pub(super) fn places(lint: Lint, text: &str) -> Vec<(u32, u32)> {
         found(lint, text).into_iter().map(|(line, column, _)| (line, column)).collect()
+    }
+
+    /// `lint`'s places in `text` with `config`, the other lints allowed.
+    fn places_with(lint: Lint, text: &str, mut config: Config) -> Vec<(u32, u32)> {
+        for &other in Lint::ALL {
+            config.set(other, Level::Allow);
+        }
+        config.set(lint, Level::Warn);
+        lint_source(text, &config).into_iter().map(|f| (f.line, f.column)).collect()
+    }
+
+    #[test]
+    fn an_attribute_that_nagz_does_not_know_is_not_a_test_for_the_levels() {
+        // A macro's attribute on a function, or on an `impl`: the crate's `cfg_attr(not(test), deny(..))` is what it is under.
+        let text = "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n#[instrument]\npub fn b(x: Option<u8>) -> u8 { x.unwrap() }\n#[instrument]\nimpl S {\n    pub fn m(x: Option<u8>) -> u8 { x.unwrap() }\n}\n";
+        let mut config = Config::default();
+        config.set(Lint::UnwrapUsed, Level::Warn);
+        let found: Vec<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.level)).collect();
+        assert_eq!(found, [(3, Level::Warn), (3, Level::Deny), (6, Level::Warn), (6, Level::Deny)]);
+    }
+
+    #[test]
+    fn only_an_unknown_attribute_on_a_function_may_make_a_test() {
+        let mut config = Config::default();
+        config.allow_unwrap_in_tests = true;
+        let unwrap = |text: &str| places_with(Lint::UnwrapUsed, text, config.clone());
+        // The function's own, which may be a macro that makes a test; not an `impl`'s, a module's or the crate's.
+        assert_eq!(unwrap("#[rstest]\nfn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+        assert_eq!(unwrap("#[instrument]\nimpl S {\n    fn m(x: Option<u8>) { x.unwrap(); }\n}\n"), [(3, 27)]);
+        assert_eq!(unwrap("#[instrument]\nmod m {\n    fn m(x: Option<u8>) { x.unwrap(); }\n}\n"), [(3, 27)]);
+        for attr in [
+            "recursion_limit = \"256\"",
+            "type_length_limit = \"256\"",
+            "windows_subsystem = \"windows\"",
+            "crate_type = \"lib\"",
+            "crate_name = \"a\"",
+        ] {
+            assert_eq!(unwrap(&format!("#![{attr}]\nfn f(x: Option<u8>) {{ x.unwrap(); }}\n")), [(2, 23)], "{attr}");
+        }
+        assert_eq!(unwrap("#[test]\nfn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+        assert_eq!(unwrap("#[tokio::test]\nasync fn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+    }
+
+    #[test]
+    fn explicit_write_and_dbg_are_found_under_an_unknown_attribute_of_an_impl() {
+        let write = "#[instrument]\nimpl S {\n    fn m() { writeln!(std::io::stdout(), \"a\").unwrap(); }\n}\n";
+        assert_eq!(places_with(Lint::ExplicitWrite, write, Config::default()), [(3, 14)]);
+        let mut config = Config::default();
+        config.allow_dbg_in_tests = true;
+        let dbg = "#![recursion_limit = \"256\"]\n#[instrument]\nimpl S {\n    fn m() { dbg!(1); }\n}\n";
+        assert_eq!(places_with(Lint::DbgMacro, dbg, config).len(), 1);
     }
 
     #[test]

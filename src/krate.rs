@@ -52,6 +52,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) edition_2015: bool,
     /// Those of its target.
     pub(crate) builds: Builds,
+    /// A program, which starts at the `main` of its root.
+    pub(crate) entry: bool,
 }
 
 /// Where a module's `mod x;`s are looked for: `dir`, or `dir/<stem>` without a `#[path]`.

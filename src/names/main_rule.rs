@@ -83,7 +83,7 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Trait { name, vis, .. }
         | Item::Type { name, vis, .. }
         | Item::Value { name, vis, .. } => Some((name, *vis)),
-        Item::Impl { .. } | Item::Block { .. } => None,
+        Item::Impl { .. } | Item::Block { .. } | Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) => None,
     }
 }
 

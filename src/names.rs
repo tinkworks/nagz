@@ -26,7 +26,7 @@ use crate::cfg;
 use crate::krate::Crate;
 use crate::outline::{Item, Mod, Use, Vis};
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -43,6 +43,52 @@ enum Space {
 }
 
 const SPACES: [Space; 2] = [Space::Type, Space::Value];
+
+/// Whether other crates can name an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Exported,
+    Private,
+    /// What is seen doesn't say: a macro may write what exports it, or the item isn't found. A lint that reports an item
+    /// for being exported, or for not being, reports neither.
+    Unknown,
+}
+
+/// The words that a macro may export, in the macros called in the place of items: those after a `use` or a `mod` in a call's
+/// tokens or in a `macro_rules!`'s body, and every word of a call of a `macro_rules!` that writes one.
+fn macro_words<'a>(krate: &Crate<'a>) -> HashSet<&'a str> {
+    let items = || krate.modules.iter().flat_map(|module| module.items);
+    // The `macro_rules!` that write a `use` or a `mod`, and those that call one: until no more are found.
+    let mut writers: HashSet<&str> =
+        items().filter_map(|i| if let Item::MacroDef { name, writes: true, .. } = i { Some(name.as_str()) } else { None }).collect();
+    loop {
+        let before = writers.len();
+        for item in items() {
+            if let Item::MacroDef { name, calls, .. } = item
+                && calls.iter().any(|c| writers.contains(c.as_str()))
+            {
+                writers.insert(name);
+            }
+        }
+        if writers.len() == before {
+            break;
+        }
+    }
+    let mut words = HashSet::new();
+    for item in items() {
+        match item {
+            Item::Macro { name, in_use, words: all } => {
+                words.extend(in_use.iter().map(String::as_str));
+                if writers.contains(name.as_str()) {
+                    words.extend(all.iter().map(String::as_str));
+                }
+            }
+            Item::MacroDef { in_use, .. } => words.extend(in_use.iter().map(String::as_str)),
+            _ => {}
+        }
+    }
+    words
+}
 
 /// An item, by its module and its place in it.
 type Place = (usize, usize);
@@ -221,6 +267,11 @@ pub(crate) struct Names<'c, 'a> {
     /// The names looked at that several globs may give.
     given: RefCell<HashMap<Name<'a>, Rc<Given<'a>>>>,
     exported: HashSet<Place>,
+    /// What a plain reading exports, where a name a module has hides what its globs give whatever its `cfg`: asked only of
+    /// what `exported` has ([`Names::reach`]).
+    plain: OnceCell<HashSet<Place>>,
+    /// The words of the macros called in the place of items, in any module.
+    macro_words: HashSet<&'a str>,
     /// What the proofs of `cfg`s found, by what they were asked ([`Names::never`], [`Names::beats`]).
     proofs: RefCell<Proofs>,
     /// The modules and items looked at, and the cases of `cfg`s tried, which the tests bound.
@@ -238,7 +289,7 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Trait { name, vis, .. }
         | Item::Type { name, vis, .. }
         | Item::Value { name, vis, .. } => Some((name, *vis)),
-        Item::Impl { .. } | Item::Block { .. } => None,
+        Item::Impl { .. } | Item::Block { .. } | Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) => None,
     }
 }
 
@@ -252,6 +303,8 @@ fn cfg_of(item: &Item) -> &[String] {
     match item {
         Item::Mod(Mod { attrs, .. }) | Item::Trait { attrs, .. } | Item::Impl { attrs, .. } | Item::Block { attrs, .. } => &attrs.cfg,
         Item::Use(Use { cfg, .. }) | Item::Fn { cfg, .. } | Item::Type { cfg, .. } | Item::Value { cfg, .. } => cfg,
+        // None has a name.
+        Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) => &[],
     }
 }
 
@@ -273,6 +326,8 @@ impl<'c, 'a> Names<'c, 'a> {
             depth: Cell::new(0),
             given: RefCell::default(),
             exported: HashSet::new(),
+            plain: OnceCell::new(),
+            macro_words: macro_words(krate),
             proofs: RefCell::default(),
             work: Cell::new(0),
             fuel: Cell::new(FUEL_BASE + FUEL_PER_ITEM * krate.modules.iter().map(|m| m.items.len()).sum::<usize>()),
@@ -306,9 +361,48 @@ impl<'c, 'a> Names<'c, 'a> {
         out
     }
 
-    /// Whether other crates can name the item `i` of the module `m`.
+    /// Whether other crates can name the item `i` of the module `m`: yes unless it is proven hidden ([the rule](self)), for
+    /// the lints that report what is exported and miss nothing.
     pub(crate) fn exported(&self, m: usize, i: usize) -> bool {
         self.exported.contains(&(m, i))
+    }
+
+    /// Whether other crates can name the item `i` of the module `m`, or whether it can't be told: a macro may write what
+    /// exports it, or a name under a `cfg` hides it in some builds and the proof that it doesn't in those that have it
+    /// failed. For the lints that report an item for being exported, or for not being, and report neither then.
+    pub(crate) fn reach(&self, m: usize, i: usize) -> Reach {
+        if self.exported.contains(&(m, i)) {
+            let plain =
+                self.plain.get_or_init(|| if self.by_cfg { Names::reading(self.krate, false).exported } else { self.exported.clone() });
+            if plain.contains(&(m, i)) { Reach::Exported } else { Reach::Unknown }
+        } else if self.macro_names(m, i) {
+            Reach::Unknown
+        } else {
+            Reach::Private
+        }
+    }
+
+    /// Whether a macro called in the place of an item has the words of the item's name, or of a module around it: it may
+    /// write the `pub use` that exports it, or a glob of the module.
+    fn macro_names(&self, m: usize, i: usize) -> bool {
+        if self.macro_words.is_empty() {
+            return false;
+        }
+        let item = named(&self.krate.modules[m].items[i]).map(|(name, _)| name);
+        let mut modules = std::iter::successors(Some(m), |&m| self.krate.modules[m].parent).map(|m| self.krate.modules[m].name);
+        item.into_iter().chain(&mut modules).any(|name| self.macro_words.contains(name))
+    }
+
+    /// The least that `places`, the items a path names, is exported: none of them being found is not telling.
+    pub(crate) fn reach_of(&self, places: &[Place]) -> Reach {
+        let all: Vec<Reach> = places.iter().map(|&(m, i)| self.reach(m, i)).collect();
+        if all.contains(&Reach::Exported) {
+            Reach::Exported
+        } else if all.is_empty() || all.contains(&Reach::Unknown) {
+            Reach::Unknown
+        } else {
+            Reach::Private
+        }
     }
 
     /// Find the modules that the globs name: in rounds, until one finds nothing new.
@@ -822,6 +916,11 @@ impl<'c, 'a> Names<'c, 'a> {
             next += 1;
         }
         found
+    }
+
+    /// The functions and values that `path` names from `m`, in the crate.
+    pub(crate) fn values(&self, m: usize, path: &[String]) -> Vec<Place> {
+        self.resolve(m, path, Space::Value, false).places.into_iter().map(|way| way.place).collect()
     }
 
     /// The types and traits `path` names from `m`, through type aliases.

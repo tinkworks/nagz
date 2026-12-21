@@ -2,6 +2,7 @@
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
 use crate::cfg;
+use crate::gated::{self, Gate, Pending, Via};
 use crate::modtree::{module_name, squeeze};
 use crate::nesting;
 use crate::safety_doc::{self, Docs};
@@ -110,6 +111,27 @@ pub(crate) enum Item {
         attrs: Attrs,
         items: Vec<Item>,
     },
+    /// A macro called in the place of an item: what it may write is only known by its words.
+    Macro {
+        /// The last name of its path.
+        name: String,
+        /// The words after a `use` or a `mod` in its tokens: what it may export.
+        in_use: Vec<String>,
+        /// All its words.
+        words: Vec<String>,
+    },
+    /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
+    MacroDef {
+        name: String,
+        in_use: Vec<String>,
+        /// Whether its body has a `use` or a `mod`.
+        writes: bool,
+        /// The macros that its body calls, by their last name.
+        calls: Vec<String>,
+    },
+    /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
+    /// the crate exports.
+    Gated(Pending),
 }
 
 /// A module.
@@ -120,6 +142,8 @@ pub(crate) struct Mod {
     pub attrs: Attrs,
     /// Where the item starts, its attributes and docs included.
     pub start: At,
+    /// Where clippy points: after them.
+    pub head: At,
     /// Its `#[path]`s in order, each with the predicate of the `cfg_attr` it is in.
     pub paths: Vec<(Option<String>, String)>,
     /// The items of an inline module; `None` for one in another file.
@@ -187,7 +211,8 @@ pub(crate) fn outline(text: &str) -> Outline {
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
-    let reader = Reader { text, lines: LineIndex::new(text), bodies: may_need_safety_docs(text) };
+    let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
+    let reader = Reader { text, lines: LineIndex::new(text), bodies: may_need_safety_docs(text), calls_main };
     let mut items = Vec::new();
     for item in file.items() {
         reader.item(&item, &mut items);
@@ -334,7 +359,7 @@ fn segments(path: &ast::Path) -> Option<Vec<String>> {
 }
 
 /// The path of the type an `impl` is for: `dyn Trait + Send` is its trait. Empty for one with no name.
-fn type_path(ty: Option<ast::Type>) -> Vec<String> {
+pub(crate) fn type_path(ty: Option<ast::Type>) -> Vec<String> {
     let path = match ty {
         Some(ast::Type::PathType(p)) => p.path(),
         Some(ast::Type::ParenType(p)) => return type_path(p.ty()),
@@ -379,6 +404,8 @@ struct Reader<'a> {
     lines: LineIndex,
     /// Whether to look at methods and for items in blocks: something in the file may need safety docs.
     bodies: bool,
+    /// Whether the file may call `main`, or a name that a `use` gives it: it has the text of a call or of a rename.
+    calls_main: bool,
 }
 
 impl Reader<'_> {
@@ -448,6 +475,54 @@ impl Reader<'_> {
     fn item(&self, item: &ast::Item, out: &mut Vec<Item>) {
         let node = item.syntax();
         let Some(attrs) = attrs_of(metas(node)) else { return };
+        let before = out.len();
+        self.item_of(item, &attrs, out);
+        crate::work::metered("exports", || self.gated(node, &attrs, before, out));
+    }
+
+    /// The candidates of `node` that wait for what the crate exports, after the items that it made.
+    fn gated(&self, node: &SyntaxNode, attrs: &Attrs, before: usize, out: &mut Vec<Item>) {
+        let exportable = gated::may_export(node);
+        let mut candidates = gated::candidates(node);
+        if self.calls_main {
+            crate::main_recursion::candidates(node, &mut candidates);
+        }
+        for c in candidates {
+            // What can't be exported has been reported by the file.
+            let gate = match &c.via {
+                Via::Item if exportable && out.len() > before => Gate::Item { back: out.len() - before },
+                Via::Method(of) if gated::exportable_method(&c.node) => Gate::Type(of.clone()),
+                Via::Entry(path) => Gate::Entry(path.clone()),
+                // What nothing exports waits for its traits, if it has any.
+                _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,
+                _ => continue,
+            };
+            // The attributes of what is between the item and the node that the lint is at.
+            let mut own = Some(attrs.clone());
+            let mut between: Vec<SyntaxNode> = c.node.ancestors().take_while(|a| a != node).collect();
+            between.reverse();
+            for around in between {
+                own = own.and_then(|own| attrs_of(metas(&around)).map(|more| own.then(&more)));
+            }
+            let Some(attrs) = own else { continue };
+            out.push(Item::Gated(Pending {
+                lint: c.lint,
+                at: self.at(c.start),
+                message: c.message,
+                attrs,
+                when: c.when,
+                gate,
+                traits: c.traits,
+                hides: c.hides,
+                unbuilt: c.unbuilt,
+                spare: c.spare,
+            }));
+        }
+    }
+
+    fn item_of(&self, item: &ast::Item, attrs: &Attrs, out: &mut Vec<Item>) {
+        let node = item.syntax();
+        let attrs = attrs.clone();
         match item {
             ast::Item::Module(m) => {
                 let items = m.item_list().map(|list| {
@@ -460,7 +535,8 @@ impl Reader<'_> {
                 let comment = |k| matches!(k, SyntaxKind::COMMENT | SyntaxKind::WHITESPACE);
                 let first = node.children_with_tokens().find(|c| !comment(c.kind()));
                 let start = self.at(first.map_or(node.text_range().start(), |c| c.text_range().start()));
-                out.push(Item::Mod(Mod { name: module_name(m).unwrap_or_default(), vis: vis(m), attrs, start, paths, items }));
+                let head = self.at(crate::source::head_start(node));
+                out.push(Item::Mod(Mod { name: module_name(m).unwrap_or_default(), vis: vis(m), attrs, start, head, paths, items }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
@@ -525,9 +601,57 @@ impl Reader<'_> {
                 out.push(Item::Value { name: name(s), vis: vis(s), cfg: attrs.cfg.clone() });
                 self.block(node, &attrs, out);
             }
+            // What a macro may export, for the lints that wait for the crate's exports.
+            ast::Item::MacroCall(call) => crate::work::metered("exports", || {
+                let (in_use, words) = macro_words(call.syntax());
+                let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
+                out.push(Item::Macro { name, in_use, words });
+            }),
+            ast::Item::MacroRules(rules) => crate::work::metered("exports", || {
+                let (in_use, _) = macro_words(rules.syntax());
+                let tokens: Vec<_> = rules.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).collect();
+                let writes = tokens.iter().any(|t| matches!(t.text(), "use" | "mod"));
+                let mut calls: Vec<String> = tokens
+                    .windows(2)
+                    .filter(|w| w[0].kind() == SyntaxKind::IDENT && w[1].kind() == SyntaxKind::BANG)
+                    .map(|w| bare(w[0].text()))
+                    .collect();
+                calls.sort_unstable();
+                calls.dedup();
+                if let (true, Some(name)) = (writes || !calls.is_empty(), rules.name()) {
+                    out.push(Item::MacroDef { name: bare(name.text()), in_use, writes, calls });
+                }
+            }),
             _ => {}
         }
     }
+}
+
+/// The words in the tokens of a macro: those after a `use` (up to its `;`) or a `mod`, and all of them.
+fn macro_words(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
+    let (mut in_use, mut all) = (Vec::new(), Vec::new());
+    let (mut using, mut module) = (false, false);
+    for token in node.descendants_with_tokens().filter_map(NodeOrToken::into_token) {
+        match (token.kind(), token.text()) {
+            (SyntaxKind::IDENT, text) => {
+                let word = bare(text);
+                if using || module {
+                    in_use.push(word.clone());
+                }
+                all.push(word);
+                module = false;
+            }
+            (_, "use") => using = true,
+            (_, "mod") => module = true,
+            (SyntaxKind::SEMICOLON, _) => using = false,
+            _ => {}
+        }
+    }
+    for list in [&mut in_use, &mut all] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    (in_use, all)
 }
 
 /// The file a `path = ".."` names, and when.

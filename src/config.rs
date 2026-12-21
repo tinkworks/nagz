@@ -107,6 +107,8 @@ pub struct Config {
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
     pub deny_warnings: bool,
+    /// The options of the lints that read names.
+    pub(crate) items: crate::item_options::ItemOptions,
     /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
     pub(crate) flow: crate::syntax::flow::Flow,
 }
@@ -139,6 +141,7 @@ impl Default for Config {
             features: Features::new(),
             force_warn: Vec::new(),
             deny_warnings: false,
+            items: crate::item_options::ItemOptions::default(),
             flow: crate::syntax::flow::Flow::default(),
         }
     }
@@ -186,6 +189,11 @@ impl Config {
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
+    }
+
+    /// The crate root's level attributes, in order.
+    pub(crate) fn crate_levels(&self) -> &[String] {
+        &self.crate_levels
     }
 
     /// Whether `name` is `warnings`, a ported lint, or a group that a ported lint is in: what `-W` and the like can take.
@@ -328,6 +336,7 @@ impl Config {
             self.elides_no_static = is_before(version, 17);
         }
         self.flow.take_clippy_toml(doc);
+        self.items.apply(doc);
     }
 
     /// Take the edition and `rust-version` of the package that the manifest `doc` describes: its own, or those of the
@@ -376,6 +385,7 @@ impl Config {
             if name == WARNINGS {
                 self.warnings = level;
             }
+            self.items.note_manifest_level(name, level);
             if name == "clippy::restriction" && level > Level::Allow {
                 self.restriction_on_command_line = true;
             }

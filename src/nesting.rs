@@ -208,7 +208,7 @@ mod tests {
                         (config.edition, config.flow.edition, config.flow.nesting_threshold) = (edition, edition, 1);
                         let _ = lint_syntax(&text, &file, &[Crates { config: &config, views: vec![view.clone()] }], &StdNames::default());
                     }
-                    let _ = lint_alone(&text, &config, &Inherited::default());
+                    let _ = lint_alone(&text, &file, &config, &Inherited::default());
                 }
             });
             too_deep

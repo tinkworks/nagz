@@ -1,0 +1,35 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+// An attribute that nagz doesn't know, a macro's (`instrument`) or the compiler's (`recursion_limit`), is no test: what it
+// is on keeps its findings.
+#![allow(dead_code, unused, unused_attributes, clippy::all)]
+#![recursion_limit = "256"]
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
+
+use tracing::instrument;
+
+#[instrument]
+pub fn on_a_function(x: Option<u8>) -> u8 {
+    x.unwrap() //~ clippy::unwrap_used
+}
+
+pub struct S;
+
+impl S {
+    #[instrument]
+    pub fn method(x: Option<u8>) -> u8 {
+        x.unwrap() //~ clippy::unwrap_used
+    }
+}
+
+// Built where an unknown attribute is: the variant is built.
+pub enum Built {
+    A,
+    B,
+    #[doc(hidden)]
+    __Hidden,
+}
+
+#[instrument]
+pub fn builds() -> Built {
+    Built::__Hidden
+}

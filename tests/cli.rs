@@ -661,13 +661,15 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
     // A lint or a group by name, as rustc takes it, and no name at all.
     // A name that is no ported lint and no group is refused, as `--force-warn` does: a typo, a lint nagz doesn't port.
-    for name in ["clippy::unread_literal", "clippy::expect_used", "clippy::perf", "clippy::nursery", "clippy::cargo"] {
+    for name in ["clippy::unread_literal", "clippy::expect_used", "clippy::nursery", "clippy::cargo"] {
         for args in [&["-D", name][..], &["-W", name], &["-A", name], &["-F", name]] {
             assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
         }
         assert_eq!(d.nagz(&[&format!("-D{name}")]).status.code(), Some(2), "-D{name}");
     }
     assert_eq!(d.nagz(&["-D", "clippy::pedantic"]).status.code(), Some(0));
+    // `box_collection` is in `perf`.
+    assert_eq!(d.nagz(&["-D", "clippy::perf"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Wclippy::restriction"]).status.code(), Some(0));
     assert_eq!(d.nagz(&["-Aclippy::all"]).status.code(), Some(0));
     // `-é` has a character across its second byte.
@@ -927,6 +929,16 @@ fn a_single_import_has_the_levels_of_the_crates_where_no_module_is_pub() {
     let allowed = format!("#![allow(clippy::all)]\n{main}");
     let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "pub mod m;\n"), ("src/main.rs", allowed.as_str()), ("src/m.rs", m)];
     same_as_clippy(&files, &["-D", "warnings"], &[], false);
+}
+
+#[test]
+fn the_old_name_of_disallowed_names_gives_its_list() {
+    let lib = "pub fn f() {\n    let foo = 1;\n    let bar = 2;\n    let _ = (foo, bar);\n}\n";
+    for (toml, want) in
+        [("blacklisted-names = [\"bar\"]\n", &["warning disallowed_names src/lib.rs:3"][..]), ("blacklisted-names = []\n", &[])]
+    {
+        same_as_clippy(&[("Cargo.toml", PACKAGE), ("clippy.toml", toml), ("src/lib.rs", lib)], &[], want, false);
+    }
 }
 
 #[test]

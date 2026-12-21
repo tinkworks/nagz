@@ -302,10 +302,10 @@ fn test_file(path: &Path) -> bool {
     path.components().any(|c| c.as_os_str() == "tests") || path.file_name().is_some_and(|n| n == "tests.rs")
 }
 
-/// What a file inherits that no `mod` that nagz sees reaches: where it is says what it is for.
+/// What a file inherits that no `mod` that nagz sees reaches: where it is says what it is for. It is test code to clippy
+/// only in the workspace's own `tests` directory, as a crate's root is ([`crate::modtree`]).
 fn unreached(path: &Path) -> Inherited {
-    let test = test_file(path);
-    Inherited { attrs: Vec::new(), test, test_code: test }
+    Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests") }
 }
 
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.

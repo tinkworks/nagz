@@ -12,7 +12,7 @@ use crate::safety_doc::Site;
 use crate::source::predicate;
 use crate::targets::{Target, targets};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, nesting, safety_doc};
+use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, nesting, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -56,6 +56,8 @@ pub(crate) fn lint_packages(
     };
     load(looked_at.collect(), &mut outlines);
     let mut chosen = may_load_twice(sources, &outlines, files, &package_of);
+    // What a crate exports decides some findings of any file, so every package is looked at.
+    chosen.extend(0..packages.len());
     for s in sources {
         if let Some(package) = package_of(s.path)
             && outlines.get(s.path).is_some_and(|o| any_undocumented(&o.items, packages[package].1.check_private_items))
@@ -89,6 +91,7 @@ pub(crate) fn lint_packages(
         let mut krate = Crate::walk(&target.root, &start(target, config), &outlines, files);
         krate.edition_2015 = target.edition_2015;
         krate.builds = target.builds;
+        krate.entry = target.entry;
         let (sites, found) = lint_crate(&krate, config, files);
         (sites, found, krate.cut)
     });
@@ -158,14 +161,15 @@ fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
     out
 }
 
-/// The findings of a file that is a whole crate.
-pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
-    if !may_need_safety_docs(text) {
+/// The findings of a file that is a whole crate, `file` its parse.
+pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
+    let root = PathBuf::from("lib.rs");
+    let one = crate::outline::outline_of(text, file);
+    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items, false) {
         return Vec::new();
     }
-    let root = PathBuf::new();
-    let outlines = HashMap::from([(root.clone(), outline(text))]);
-    let files = Memory::default();
+    let outlines = HashMap::from([(root.clone(), one)]);
+    let files = Memory::new([(root.clone(), text.as_bytes().to_vec())]);
     let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
     let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
@@ -174,11 +178,27 @@ pub(crate) fn lint_alone(text: &str, config: &Config, above: &Inherited) -> Vec<
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 
+/// Whether `items` have a finding that waits for what the crate exports, or a module in a module (`module_inception`):
+/// without them and without a place for safety docs, a crate of one file has no finding of its own.
+fn waits_for_the_crate(items: &[Item], in_module: bool) -> bool {
+    items.iter().any(|item| match item {
+        Item::Gated(_) => true,
+        Item::Mod(Mod { items: Some(items), .. }) => in_module || waits_for_the_crate(items, true),
+        Item::Mod(_) => in_module,
+        Item::Block { items, .. } => waits_for_the_crate(items, in_module),
+        _ => false,
+    })
+}
+
 /// The places that may lack safety docs, and the modules that are loaded twice.
 fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> (Vec<Site>, Vec<(PathBuf, Finding)>) {
     let (mut sites, mut duplicates) = (Vec::new(), Vec::new());
     safety_doc::check(krate, config, &|path| files.text(&normalize(path, files)), &mut sites);
     duplicate_mod::check(krate, config, files.root(), &mut duplicates);
+    crate::work::metered("exports", || {
+        gated::check(krate, config, &|path| files.text(&normalize(path, files)), &mut duplicates);
+        item_names::module_inception(krate, config, &mut duplicates);
+    });
     (sites, duplicates)
 }
 
@@ -334,6 +354,22 @@ pub(crate) mod tests {
         assert_eq!(first.findings, again.findings);
         assert_eq!(again.hits, again.files);
         first.findings.into_iter().filter(|(_, f)| f.lint == lint).map(|(path, f)| format!("{path}:{}", f.line)).collect()
+    }
+
+    #[test]
+    fn only_the_workspace_s_own_tests_directory_is_test_code() {
+        // As real clippy 1.100.1 has it: a member's helper in `tests/` is not in a test, a `#[tokio::test]` is, and so is all
+        // of the root package's `tests/`.
+        let tests = "fn helper() { let foo = 1; }\n#[test]\nfn plain() { let foo = 1; }\n#[tokio::test]\nasync fn t() { let foo = 1; }\n";
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[workspace]\nmembers = [\"m\"]\n"),
+            ("src/lib.rs", ""),
+            ("tests/it.rs", tests),
+            ("m/Cargo.toml", "[package]\nname = \"m\"\nedition = \"2024\"\n"),
+            ("m/src/lib.rs", ""),
+            ("m/tests/it.rs", tests),
+        ];
+        assert_eq!(found(&files, Lint::DisallowedNames), ["m/tests/it.rs:1"]);
     }
 
     #[test]

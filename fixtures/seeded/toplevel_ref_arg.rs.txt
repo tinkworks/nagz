@@ -1,0 +1,54 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::toplevel_ref_arg)]
+
+pub fn parameters(
+    ref a: u8, //~ clippy::toplevel_ref_arg
+    ref mut b: u8, //~ clippy::toplevel_ref_arg
+    ref c @ 0..=255: u8, //~ clippy::toplevel_ref_arg
+    d: &u8,
+    (ref e, _): (u8, u8),
+) {
+}
+
+pub async fn asynchronous(ref a: u8) {} //~ clippy::toplevel_ref_arg
+
+pub struct S;
+
+impl S {
+    pub fn method(&self, ref a: u8) {} //~ clippy::toplevel_ref_arg
+}
+
+pub trait T {
+    fn declared(ref a: u8) {} //~ clippy::toplevel_ref_arg
+}
+
+pub fn lets(o: Option<u8>) {
+    let ref a = 1; //~ clippy::toplevel_ref_arg
+    let ref mut b = 2; //~ clippy::toplevel_ref_arg
+    let ref c: u8 = 3; //~ clippy::toplevel_ref_arg
+    let ref d = o else { return }; //~ clippy::toplevel_ref_arg
+    let ref e @ (_, _) = (1, 2);
+    let ref f: u8;
+    let (ref g, _) = (1, 2);
+    let Some(ref h) = o else { return };
+    let i = &1;
+    if let Some(ref j) = o {}
+    match o {
+        ref k => {}
+    }
+    let closure = |ref l: u8| 1;
+}
+
+#[allow(clippy::toplevel_ref_arg)]
+pub fn allowed(ref a: u8) {
+    let ref b = 1;
+}
+
+pub fn allowed_inside(#[allow(clippy::toplevel_ref_arg)] ref a: u8, ref b: u8) {} //~ clippy::toplevel_ref_arg
+
+pub fn allowed_let() {
+    #[allow(clippy::toplevel_ref_arg)]
+    let ref a = 1;
+    let ref b = 2; //~ clippy::toplevel_ref_arg
+}

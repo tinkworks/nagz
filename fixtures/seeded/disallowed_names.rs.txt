@@ -1,0 +1,107 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::disallowed_names)]
+
+pub struct S {
+    pub foo: u8,
+    pub bar: u8,
+}
+
+pub fn parameters(
+    foo: u8, //~ clippy::disallowed_names
+    baz: u8, //~ clippy::disallowed_names
+    ref quux: u8, //~ clippy::disallowed_names
+    mut bar: u8,
+    (a, quux2): (u8, u8),
+    (b, baz2): (u8, u8),
+) {
+}
+
+pub async fn asynchronous(foo: u8) {} //~ clippy::disallowed_names
+
+pub fn bindings(o: Option<u8>, s: S) {
+    let foo = 1; //~ clippy::disallowed_names
+    let mut baz = 2; //~ clippy::disallowed_names
+    let ref quux = 3; //~ clippy::disallowed_names
+    let (a, foo) = (1, 2); //~ clippy::disallowed_names
+    let foo @ 1..=2 = 1 else { return }; //~ clippy::disallowed_names
+    let S { foo, bar } = s; //~ clippy::disallowed_names
+    let S { foo: baz, .. } = s; //~ clippy::disallowed_names
+    let S { foo: _, bar: foo } = s; //~ clippy::disallowed_names
+    match o {
+        Some(foo) => {} //~ clippy::disallowed_names
+        _ => {}
+    }
+    if let Some(baz) = o {} //~ clippy::disallowed_names
+    while let Some(quux) = o {} //~ clippy::disallowed_names
+    for foo in 0..1 {} //~ clippy::disallowed_names
+    let closure = |foo: u8| foo; //~ clippy::disallowed_names
+    let nested = |a: u8| { let baz = a; baz }; //~ clippy::disallowed_names
+    let foo; //~ clippy::disallowed_names
+    foo = 1;
+}
+
+impl S {
+    pub fn method(&self, foo: u8) {} //~ clippy::disallowed_names
+}
+
+pub trait T {
+    fn declared(foo: u8);
+    fn provided(baz: u8) {} //~ clippy::disallowed_names
+}
+
+unsafe extern "C" {
+    pub fn external(foo: u8);
+}
+
+pub fn not_bindings(f: fn(foo: u8) -> u8) {
+    let bar = 1;
+    let _foo = 1;
+    let foo_ = 1;
+    let Foo = 1;
+    let s = S { foo: 1, bar: 2 };
+    let foo_value = s.foo;
+    let _ = foo();
+}
+
+pub fn foo() {}
+
+pub fn tests_are_skipped() {
+    #[cfg(test)]
+    {
+        let foo = 1;
+    }
+}
+
+#[test]
+fn a_test() {
+    let foo = 1;
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper(baz: u8) {
+        let quux = 1;
+    }
+}
+
+#[allow(clippy::disallowed_names)]
+pub fn allowed(foo: u8) {
+    let baz = 1;
+}
+
+pub fn allowed_inside(#[allow(clippy::disallowed_names)] foo: u8, baz: u8) {} //~ clippy::disallowed_names
+
+macro_rules! declares {
+    () => {
+        let foo = 1;
+    };
+    ($name:ident) => {
+        let $name = 1;
+    };
+}
+
+pub fn in_macros() {
+    declares!();
+    declares!(quuxer);
+}
