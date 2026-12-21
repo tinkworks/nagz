@@ -504,13 +504,14 @@ finding is `(file, line, column, lint, message)`, with every lint at warn wherev
   reachable or a feature that clippy was given and nagz's default doesn't have.
 - **The tinkworks repositories** at the pins of `scoreboard/*.pin` (main on 2026-12-20): `python3 -I scripts/scoreboard.py corpus
   brrrlift ci-setup ci-verdict erk lock-rules mek nagz one-unit pgmem pgmig release-plan repo-rules reseetz rust-build tot`, the
-  `force-warn` table. At `abbf4fb`: 15 repositories, 0 findings that clippy doesn't give. Both give `doc_markdown` 198, `many_single_char_names`
+  `force-warn` table. At `fd91f17`: 15 repositories, 0 findings that clippy doesn't give. Both give `doc_markdown` 198, `many_single_char_names`
   46, `similar_names` 80, `unnested_or_patterns` 4 and `elidable_lifetime_names` 2; only clippy gives `enum_glob_use` 11 (globs
   of another file or crate) and one each of `doc_markdown`, `many_single_char_names` and `similar_names`. simee and spectra were not compared with clippy (clippy doesn't build them in 4 GB): nagz
   gives 3,346 and 494 findings of these lints on them at every site, and none of them at the repositories' own levels except
   those of `needless_range_loop` and `needless_bool`, which are not of this batch.
 - **What nagz gives that clippy doesn't** is code that clippy didn't compile (README, "It reports code under a `cfg` that is off");
-  the table says which. None is left unexplained.
+  the table says which. Three of the registry's are left that the script can't explain from the text (mio's `net.rs`, rustix's
+  `timespec.rs`), and each is in a module that a `cfg` leaves out.
 
 ### Last corpora run
 
