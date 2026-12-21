@@ -126,6 +126,14 @@ pub enum Lint {
     ZeroPtr,
 }
 
+/// What each lint that looks in a macro's arguments gets wrong there ([`crate::tokens`]).
+macro_rules! in_arguments {
+    () => {
+        "; in a macro's arguments that aren't Rust's own syntax, or that parse as one expression, an attribute on a `{ .. }` counts \
+         for what follows an operator after it too, as in `#[allow(..)] for a in b {} -c.unwrap()`"
+    };
+}
+
 impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
@@ -646,23 +654,29 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn gap(self) -> &'static str {
         match self {
-            Lint::ByteCharSlices => {
+            Lint::ByteCharSlices => concat!(
                 "in another macro's arguments, what the macro makes of the array is guessed: one before a `=>` that no `match` explains \
-                 is taken for a pattern, any other for an expression, and only well-known macros are known to borrow it"
-            }
-            Lint::DbgMacro | Lint::Todo => {
+                 is taken for a pattern, any other for an expression, and only well-known macros are known to borrow it",
+                in_arguments!()
+            ),
+            Lint::DbgMacro | Lint::Todo => concat!(
                 "a macro of that name that comes from another crate by `#[macro_use]` is taken for std's; a call of std's \
-                 is missed in a package where a file gives the name to a macro that others may call; in another macro's arguments, a call that the macro drops or \
-                 rewrites; a macro that `use std::dbg as d` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls"
-            }
+                 is missed in a package where a file gives the name to a macro that others may call; in another macro's arguments, a call \
+                 that the macro drops or rewrites; with `allow-dbg-in-tests`, a function that another file's macro makes a `#[test]` of; \
+                 a macro that `use std::dbg as d` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls",
+                in_arguments!()
+            ),
             Lint::DuplicateMod => {
-                "a module that a macro writes or a symlink loads, or in another package; two loads under `cfg`s that can both be on, in a build that has one off"
+                "a module that a macro writes or a symlink loads, or in another package; two loads under `cfg`s that can both be on, in a build that \
+                 has one off; two whose `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
                 "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
                  `include_str!` and `concat!` count as having the section; an item under a `cfg` that is off for the build, or in a \
-                 target whose features are; a name that two globs of a module give, which clippy takes from the first; a name that \
-                 an import this can't follow may have hides a glob's; with `--base`, a change to an included file alone"
+                 target whose features are; an item is reported unless it is proven hidden in every build that has it, so a name that \
+                 two globs of a module give, which clippy takes from the one that rustc resolves first, costs a finding too many \
+                 unless the globs name modules and the first one is seen to give the name in each build that has the other; a name \
+                 that an import this can't follow may have hides a glob's; with `--base`, a change to an included file alone"
             }
             Lint::NeedlessBool => "an `Ok(true)` guard takes any capitalized call for a tuple constructor, which clippy resolves",
             Lint::NeedlessRangeLoop => {
@@ -683,11 +697,16 @@ impl Lint {
                  is off for the build, which is still reported; `global_asm!` under another name, or in a package \
                  where a file gives its name to a macro that others may call"
             }
-            Lint::UnwrapUsed => {
+            Lint::UnwrapUsed => concat!(
                 "an `unwrap` or `unwrap_err` that isn't Option's or Result's, which clippy ignores and this flags; in a macro's arguments, \
-                 a call that the macro drops, rewrites or makes part of a constant; code under a `cfg` that is off for the build is still \
-                 reported"
-            }
+                 a call that the macro drops, rewrites or makes part of a constant, and one in a macro's own `const`, `static` or \
+                 `enum` syntax, which is taken for a constant unless what it calls is seen not to be `const`; a call through an \
+                 alias that another file or module has, by a path (`super::O::unwrap`) or through an import, or that is given \
+                 `Infallible`; an `x.unwrap()` that can't panic, the error being `Infallible` or `!`, which this flags; with \
+                 `allow-unwrap-in-tests`, a function that another file's macro makes a `#[test]` of, or code that the attribute of \
+                 a macro named after tests is on and that isn't one; code under a `cfg` that is off for the build is still reported",
+                in_arguments!()
+            ),
             Lint::AlmostCompleteRange => "a range that a macro writes",
             Lint::BuiltinTypeShadow => "an item that a macro writes",
             Lint::CrateInMacroDef => "a `#[macro_export]` in a `cfg_attr`",

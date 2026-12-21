@@ -69,6 +69,8 @@ pub struct Config {
     pub type_complexity_threshold: u64,
     /// `allow-unwrap-in-tests` in clippy.toml: `unwrap_used` is silent in test code.
     pub allow_unwrap_in_tests: bool,
+    /// `allow-unwrap-in-consts` in clippy.toml: `unwrap_used` is silent where a constant is computed. On by default.
+    pub allow_unwrap_in_consts: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
     /// `allow-print-in-tests` in clippy.toml: the print lints (`print_stdout`, `print_stderr`, `print_literal`, `print_with_newline`
@@ -120,6 +122,7 @@ impl Default for Config {
             too_many_arguments_threshold: 7,
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
+            allow_unwrap_in_consts: true,
             allow_dbg_in_tests: false,
             allow_print_in_tests: false,
             no_std: false,
@@ -286,8 +289,8 @@ impl Config {
         levels.filter(|&l| l != Level::Allow).collect()
     }
 
-    /// Apply a `clippy.toml`: the thresholds and `allow-*-in-tests` options the ported lints read. Other keys that clippy
-    /// has are its business.
+    /// Apply a `clippy.toml`: the options that the ported lints read, which are the fields of [`Config`] named after
+    /// one. Other keys that clippy has are its business.
     ///
     /// # Errors
     /// Clippy refuses the file: it isn't TOML, or a key is unknown or has a value of the wrong type.
@@ -306,6 +309,7 @@ impl Config {
         self.type_complexity_threshold = count("type-complexity-threshold").unwrap_or(self.type_complexity_threshold);
         for (key, flag) in [
             ("allow-unwrap-in-tests", &mut self.allow_unwrap_in_tests),
+            ("allow-unwrap-in-consts", &mut self.allow_unwrap_in_consts),
             ("allow-dbg-in-tests", &mut self.allow_dbg_in_tests),
             ("allow-one-hash-in-raw-strings", &mut self.allow_one_hash_in_raw_strings),
             ("allow-print-in-tests", &mut self.allow_print_in_tests),

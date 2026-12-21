@@ -28,7 +28,7 @@ mod unicode;
 
 use crate::tokens::Scope;
 use crate::work::metered;
-use crate::{Config, Lint, source};
+use crate::{Config, Lint};
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -63,8 +63,8 @@ pub(crate) fn lint(
             pedantic_attrs::conditional(node, config, &mut |lint, start, message, cfg| {
                 let mut scope = Scope::default();
                 if let Some(cfg) = cfg {
+                    // A `cfg(test)` here says that it is test code, as one above an item does.
                     scope.attrs = Rc::new(vec![cfg.to_string()]);
-                    scope.test = cfg == "cfg(test)";
                 }
                 report(lint, node, start, message, &scope);
             });
@@ -82,10 +82,8 @@ pub(crate) fn lint(
         }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
-            let test = attrs.iter().any(|a| source::is_test_attr(a));
             let mut scope = Scope::default();
             scope.attrs = Rc::new(attrs);
-            scope.test = test;
             report(lint, node, start, message.into_owned(), &scope);
         });
     }

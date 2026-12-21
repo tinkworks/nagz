@@ -9,14 +9,16 @@
 use crate::builds::{Features, NEVER, may_have, may_lack};
 use crate::cfg::Targets;
 use crate::config::sets_a_level;
-use crate::files::Files;
+use crate::files::{Files, normalize};
 use crate::needed::any_in;
 use crate::nesting;
+use crate::source::{is_test_attr, needs_test};
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{Builds, targets};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -26,15 +28,19 @@ pub struct Inherited {
     /// The attributes above the file, outermost first, as `allow(clippy::x)` (no `#`, brackets or
     /// spaces), and `cfg(all(test,..))`: those that set the level of a lint nagz knows or leave it out of a build. The file's own inner attributes aren't here: the file has those.
     pub attrs: Vec<String>,
-    /// A `#[cfg(test)]` on a module above it: the file is compiled only for tests.
+    /// The file is compiled only for tests, where a `cfg_attr(test, ..)` applies: it is an integration test's, or a
+    /// module above it has a `#[cfg(..)]` that needs `test`.
     pub test: bool,
+    /// The file is what clippy calls test code, which `allow-unwrap-in-tests` and the like are about: a module above it
+    /// has a `#[cfg(test)]` and nothing more in that `cfg`, or its crate is in the workspace's own `tests` directory.
+    pub test_code: bool,
 }
 
 impl Inherited {
     /// Whether nothing is inherited.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.attrs.is_empty() && !self.test
+        self.attrs.is_empty() && !self.test && !self.test_code
     }
 }
 
@@ -44,7 +50,7 @@ pub(crate) fn squeeze(node: &SyntaxNode) -> String {
     let mut text = String::new();
     for token in node.descendants_with_tokens().filter_map(NodeOrToken::into_token) {
         if let Some(kept) = kept_token(&token, &text) {
-            text.push_str(kept);
+            text.push_str(&kept);
         }
     }
     text
@@ -52,11 +58,19 @@ pub(crate) fn squeeze(node: &SyntaxNode) -> String {
 
 /// What `token` adds to the squeezed `text` before it: nothing for a comment or space, an empty string for the string
 /// of a `reason`, else the token. The one place that rule is.
-fn kept_token<'a>(token: &'a SyntaxToken, text: &str) -> Option<&'a str> {
+fn kept_token<'a>(token: &'a SyntaxToken, text: &str) -> Option<Cow<'a, str>> {
     match token.kind() {
         kind if kind.is_trivia() => None,
-        SyntaxKind::STRING if text.ends_with("reason=") => Some("\"\""),
-        _ => Some(token.text()),
+        SyntaxKind::STRING if text.ends_with("reason=") => Some(Cow::Borrowed("\"\"")),
+        // A raw string with nothing in it to escape is the plain one: one predicate has one spelling.
+        SyntaxKind::STRING if token.text().starts_with('r') => {
+            let plain = ast::String::cast(token.clone())
+                .and_then(|s| s.value().ok().map(Cow::into_owned))
+                .filter(|v| !v.contains(['"', '\\']))
+                .map(|value| Cow::Owned(format!("\"{value}\"")));
+            Some(plain.unwrap_or(Cow::Borrowed(token.text())))
+        }
+        _ => Some(Cow::Borrowed(token.text())),
     }
 }
 
@@ -72,8 +86,8 @@ pub(crate) fn attr_walk(attr: &ast::Attr, mut each: impl FnMut(&str, TextRange))
     let mut text = String::new();
     for token in attr.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token) {
         let Some(kept) = kept_token(&token, &text) else { continue };
-        each(kept, token.text_range());
-        text.push_str(kept);
+        each(&kept, token.text_range());
+        text.push_str(&kept);
     }
     let body = text.trim_start_matches('#').trim_start_matches('!');
     body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body).to_string()
@@ -92,8 +106,10 @@ fn kept(attrs: impl Iterator<Item = ast::Attr>, out: &mut Inherited) {
 fn kept_texts(texts: &[String], out: &mut Inherited) {
     for text in texts {
         let text = text.clone();
+        out.test |= needs_test(&text);
+        out.test_code |= is_test_attr(&text);
         if text == "cfg(test)" {
-            out.test = true;
+            // Said by `test`.
         } else if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
             if may_lack(predicate) && !out.attrs.contains(&text) {
                 out.attrs.push(text);
@@ -147,26 +163,6 @@ fn cfg_paths(texts: &[String]) -> Vec<(String, String)> {
         Some(found.map(|path| (path, predicate.to_string())).collect::<Vec<_>>())
     };
     texts.iter().filter_map(of).flatten().collect()
-}
-
-/// `a/b/../c` as `a/c`: a `#[path]` may climb, and a tree's paths don't. What climbs out of where the path starts keeps its
-/// `..`.
-pub(crate) fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            // A leading `.` stays: a tree listed from `.` names its files `./src/..`.
-            std::path::Component::CurDir if !out.as_os_str().is_empty() => {}
-            std::path::Component::ParentDir => match out.components().next_back() {
-                Some(std::path::Component::Normal(_)) => drop(out.pop()),
-                Some(std::path::Component::CurDir) => out = PathBuf::from(".."),
-                Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) => {}
-                Some(std::path::Component::ParentDir) | None => out.push(".."),
-            },
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 /// One `mod name;` in a file: where it is and what it hands down.
@@ -293,12 +289,12 @@ fn collect(
 
 /// The file that `decl` loads, a `mod name;` in `file`: the first of its [`places`] that there is.
 pub(crate) fn loads(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Option<PathBuf> {
-    places(file, mod_rs, decl).into_iter().find(|c| files.has(c))
+    places(file, mod_rs, decl, files).into_iter().find(|c| files.has(c))
 }
 
 /// Where the file that `decl` loads may be. `mod_rs` says whether the modules of `file` live beside it, as those of a crate
 /// root do, or in the directory of its name.
-fn places(file: &Path, mod_rs: bool, decl: &ModDecl) -> Vec<PathBuf> {
+fn places(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Vec<PathBuf> {
     let dir = file.parent().unwrap_or(Path::new(""));
     // As rustc's `mod_dir_path`: the modules of a file that isn't a crate root, a `mod.rs` or a `#[path]` file live in the
     // directory of its name, but a `#[path]` at its top level, or on an inline module, starts from the file's directory.
@@ -319,7 +315,7 @@ fn places(file: &Path, mod_rs: bool, decl: &ModDecl) -> Vec<PathBuf> {
         nested.extend(name_of_file);
         vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")]
     };
-    candidates.into_iter().map(|c| normalize(&c)).collect()
+    candidates.into_iter().map(|c| normalize(&c, files)).collect()
 }
 
 /// Whether `path` is in the tree of `root`.
@@ -405,7 +401,9 @@ impl ModTree {
         for (at, (package, on)) in packages.into_iter().enumerate() {
             for target in targets(package, files) {
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
-                let start = Inherited { attrs, test: target.test };
+                // Clippy looks at the path that cargo gives rustc, which starts at the workspace's root.
+                let test_code = target.root.strip_prefix(files.root()).is_ok_and(|p| p.starts_with("tests"));
+                let start = Inherited { attrs, test: target.test, test_code };
                 let view = View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, mod_rs: true };
                 // A target with `required-features` is built with them: `--all-features` does. Its files are judged so.
                 let mut conds: Vec<String> = target.needs.iter().map(|f| format!("feature={f:?}")).collect();
@@ -500,6 +498,7 @@ impl ModTree {
         here.attrs.extend(summary.inner.attrs.iter().cloned());
         let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
+        here.test_code |= summary.inner.test_code;
         around.push(file.to_path_buf());
         for decl in &summary.mods {
             let built = built && may_build(&decl.cfgs, here.test || decl.above.test);
@@ -511,7 +510,7 @@ impl ModTree {
             }
             for (path, cfg) in &decl.cfg_paths {
                 let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
-                let (place, found) = (places(file, mod_rs, &one), loads(file, mod_rs, &one, files));
+                let (place, found) = (places(file, mod_rs, &one, files), loads(file, mod_rs, &one, files));
                 let with: Vec<String> = has.iter().chain([cfg]).cloned().collect();
                 if found.is_none() && built {
                     self.lost(file, &one, &place, &with, files);
@@ -525,6 +524,7 @@ impl ModTree {
                         inherited.attrs.push(kept);
                     }
                     inherited.test |= decl.above.test;
+                    inherited.test_code |= decl.above.test_code;
                     let view = View { above: inherited, builds, of_root, private: private && !decl.public, mod_rs: true };
                     let built = built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test);
                     self.file(child, (package, view), (built, on, &with), (summaries, files), around);
@@ -533,7 +533,7 @@ impl ModTree {
                 self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)));
             }
             let Some(child) = loads(file, mod_rs, decl, files) else {
-                let places = places(file, mod_rs, decl);
+                let places = places(file, mod_rs, decl, files);
                 if built {
                     // Only the builds where no `cfg_attr` gives it a path look for the file of its name.
                     let off = decl.cfg_paths.iter().map(|(_, cfg)| format!("not({cfg})"));
@@ -547,6 +547,7 @@ impl ModTree {
             let mut inherited = here.clone();
             inherited.attrs.extend(decl.above.attrs.iter().cloned());
             inherited.test |= decl.above.test;
+            inherited.test_code |= decl.above.test_code;
             let mod_rs = modules_beside(decl, &child);
             let view = View { above: inherited, builds, of_root, private: private && !decl.public, mod_rs };
             self.file(&child, (package, view), (built, on, &has), (summaries, files), around);
@@ -653,12 +654,11 @@ mod tests {
     }
 
     #[test]
-    fn normalizing_keeps_a_leading_dot() {
-        assert_eq!(normalize(Path::new("./src/a/../b.rs")), Path::new("./src/b.rs"));
-        assert_eq!(normalize(Path::new("src/a/../b.rs")), Path::new("src/b.rs"));
-        assert_eq!(normalize(Path::new("./src/../../b.rs")), Path::new("../b.rs"));
-        assert_eq!(normalize(Path::new("src/../../../b.rs")), Path::new("../../b.rs"));
-        assert_eq!(normalize(Path::new("/a/../../b.rs")), Path::new("/b.rs"));
+    fn a_cfg_with_too_many_names_to_try_does_not_need_test() {
+        // 12 names, and `not(test)` is one more.
+        let names: String = (0..11).map(|i| format!("feature = \"{i}\", ")).collect();
+        assert!(!attrs_of(&format!("#![cfg(any({names}feature = \"test\"))]\n")).test);
+        assert!(attrs_of("#![cfg(all(unix, test))]\n").test);
     }
 
     /// A caller may give as many directories that can't be listed as the tree has links, and a crate may lack as many files.

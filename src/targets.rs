@@ -2,9 +2,8 @@
 //! `autobins = false` and the like turn those off.
 
 use crate::builds::Features;
-use crate::files::Files;
+use crate::files::{Files, lexical, normalize};
 use crate::manifest;
-use crate::modtree::normalize;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
@@ -80,9 +79,13 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<
     }
     let mut lost = Vec::new();
     let about = |key: &str| about.and_then(|t| t.get(key));
-    // An edition from the workspace is a table here. Cargo had no such thing when 2015 was the newest.
     let old = |edition: Option<&Value>| edition.is_none_or(|e| e.as_str() == Some("2015"));
-    let reader = Reader { package, files, manifest, edition_2015: old(about("edition")) };
+    // `edition.workspace = true` is a table.
+    let edition_2015 = match about("edition") {
+        Some(Value::Table(_)) => workspace_edition(package, manifest, files).is_some_and(|e| e == "2015"),
+        own => old(own),
+    };
+    let reader = Reader { package, files, manifest, edition_2015 };
     let auto = |key: &str| about(key).and_then(Value::as_bool);
     let mut out: Vec<Target> = Vec::new();
     // `cargo clippy --all-targets` builds a target with `cfg(test)` when it is tested or benchmarked, which its table
@@ -142,6 +145,22 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<
     (out, lost)
 }
 
+/// The edition that the workspace of `package` hands down: its own manifest's, that of the `workspace` it names, or
+/// that of the nearest directory above it with one. None when that isn't in the tree.
+fn workspace_edition(package: &Path, manifest: &Table, files: &dyn Files) -> Option<String> {
+    let read = |dir: &Path| -> Option<Table> { files.text(&normalize(&dir.join("Cargo.toml"), files))?.parse().ok() };
+    let named = manifest.get("package").and_then(|p| p.get("workspace")).and_then(Value::as_str);
+    let root = if manifest.contains_key("workspace") {
+        manifest.clone()
+    } else if let Some(dir) = named {
+        read(&package.join(dir))?
+    } else {
+        let above = package.ancestors().skip(1).take_while(|d| d.starts_with(files.root()));
+        above.filter_map(read).find(|m| m.contains_key("workspace"))?
+    };
+    Some(root.get("workspace")?.get("package")?.get("edition")?.as_str()?.to_string())
+}
+
 /// Where cargo looks for targets of the package in `package`, whose manifest is `doc`: the usual directories, and the paths
 /// that it names.
 pub(crate) fn places(package: &Path, doc: &Table) -> Vec<PathBuf> {
@@ -149,7 +168,7 @@ pub(crate) fn places(package: &Path, doc: &Table) -> Vec<PathBuf> {
     let tables = ["bin", "test", "bench", "example"].into_iter().filter_map(|kind| doc.get(kind)?.as_array()).flatten();
     let paths = tables.chain(doc.get("lib")).filter_map(|t| t.get("path")?.as_str());
     let script = doc.get("package").and_then(|p| p.get("build")).and_then(Value::as_str);
-    usual.chain(paths).chain(script).map(|p| normalize(&package.join(p))).collect()
+    usual.chain(paths).chain(script).map(|p| lexical(&package.join(p))).collect()
 }
 
 struct Reader<'a> {
@@ -161,7 +180,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn at(&self, path: &str) -> PathBuf {
-        normalize(&self.package.join(path))
+        normalize(&self.package.join(path), self.files)
     }
 
     /// The targets cargo finds in `dir` by themselves, by name: each `x.rs` and `x/main.rs`.
@@ -312,5 +331,28 @@ mod tests {
         assert_eq!(roots(manifest, &files), ["src/a.rs", "tests/t.rs*", "examples/e.rs"]);
         let on = manifest.replace("[[bin]]", "autotests = true\n[[bin]]");
         assert_eq!(roots(&on, &files), ["src/a.rs", "tests/t.rs*", "tests/u.rs*", "examples/e.rs"]);
+    }
+
+    #[test]
+    fn an_edition_comes_from_the_workspace() {
+        let old = |files: &[(&str, &str)], package: &str| {
+            let files = Memory::new(files.iter().map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
+            let found = targets(Path::new(package), &files);
+            assert_eq!(found.len(), 1);
+            found[0].edition_2015
+        };
+        let of = |edition: &str| format!("[workspace.package]\nedition = \"{edition}\"\n");
+        let member = "[package]\nname = \"a\"\nedition.workspace = true\n";
+        for (edition, want) in [("2015", true), ("2018", false)] {
+            let root = of(edition);
+            assert_eq!(old(&[("Cargo.toml", &root), ("x/a/Cargo.toml", member), ("x/a/src/lib.rs", "")], "x/a"), want);
+            assert_eq!(old(&[("Cargo.toml", &format!("{member}{root}")), ("src/lib.rs", "")], ""), want);
+            // Not the nearest one, when the package names another.
+            let named = member.replace("edition", "workspace = \"../w\"\nedition");
+            let files = [("Cargo.toml", of("2021")), ("w/Cargo.toml", root), ("a/Cargo.toml", named), ("a/src/lib.rs", String::new())];
+            assert_eq!(old(&files.each_ref().map(|(p, t)| (*p, t.as_str())), "a"), want);
+        }
+        // A workspace that isn't in the tree: no package there is taken for an old one.
+        assert!(!old(&[("a/Cargo.toml", member), ("a/src/lib.rs", "")], "a"));
     }
 }

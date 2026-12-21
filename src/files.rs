@@ -97,6 +97,72 @@ pub trait Files: Sync {
     fn text(&self, path: &Path) -> Option<String> {
         String::from_utf8(self.read(path)?).ok()
     }
+    /// What the symlink `path` holds; `None` when it isn't one.
+    fn link_to(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// How many symlinks one path goes through before it is taken for a loop, as Linux has it.
+const MOST_LINKS: usize = 40;
+
+/// `a/b/../c` as `a/c`, by the names alone: for paths that are compared and not opened, where no symlink is asked. A leading `.`
+/// stays: a tree listed from `.` names its files `./src/..`. What climbs out of where the path starts keeps its `..`.
+pub(crate) fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir if !out.as_os_str().is_empty() => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => drop(out.pop()),
+                Some(Component::CurDir) => out = PathBuf::from(".."),
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir) | None => out.push(".."),
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `path` as [`Files::paths`] names it: a `#[path]` may climb (`a/b/../c.rs`), and a tree's paths don't. Only what
+/// comes after the root is changed, since a root may climb itself (`../..`). As the file system does, a `..` leaves the
+/// directory that a symlink leads to and not the one it is in.
+pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
+    let root = files.root();
+    let Ok(inside) = path.strip_prefix(root) else { return path.to_path_buf() };
+    let climbs = inside.components().any(|c| c == Component::ParentDir);
+    let mut todo: Vec<PathBuf> = vec![inside.to_path_buf()];
+    let (mut out, mut links) = (PathBuf::new(), 0);
+    while let Some(next) = todo.pop() {
+        let mut parts = next.components();
+        let Some(part) = parts.next() else { continue };
+        let rest = parts.as_path().to_path_buf();
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            _ => out.push(part),
+        }
+        if !rest.as_os_str().is_empty() {
+            todo.push(rest);
+        }
+        // Only a climb asks the file system, and not for what the whole path names.
+        if climbs
+            && !todo.is_empty()
+            && links < MOST_LINKS
+            && matches!(part, Component::Normal(_))
+            && let Some(to) = files.link_to(&root.join(&out))
+        {
+            links += 1;
+            out.pop();
+            // An absolute one inside the root is the same as one from there.
+            let to = to.strip_prefix(root).ok().filter(|_| to.is_absolute()).map(Path::to_path_buf).unwrap_or(to);
+            todo.push(to);
+        }
+    }
+    root.join(out)
 }
 
 /// A directory on disk, listed once. What the listing leaves out is looked at when it is asked for.
@@ -201,6 +267,9 @@ impl Files for Dir {
         // What a doc comment includes from outside of the tree is read, and no link that leads there.
         let plain = self.set.contains(path) || !path.starts_with(&self.root);
         if plain || self.inside(path).is_some() { std::fs::read(path).ok() } else { None }
+    }
+    fn link_to(&self, path: &Path) -> Option<PathBuf> {
+        std::fs::read_link(path).ok()
     }
 }
 
@@ -339,6 +408,11 @@ impl<T> Store<T> {
         let links = Store::<T>::inside(&self.links, &real).filter(|p| listed_dir(p) && self.is_shown(&real.join(p)));
         Listing { paths, links: links.map(|p| dir.join(p)).collect(), ..Listing::default() }
     }
+
+    /// What the link `path` says, when it is one.
+    pub(crate) fn link(&self, path: &Path) -> Option<PathBuf> {
+        self.links.get(path).cloned()
+    }
 }
 
 /// Files held in memory, by their path from the tree's root (`crates/a/src/lib.rs`).
@@ -391,6 +465,9 @@ impl Files for Memory {
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         self.store.get(path).map(|(_, bytes)| bytes.clone())
+    }
+    fn link_to(&self, path: &Path) -> Option<PathBuf> {
+        self.store.link(path)
     }
 }
 
@@ -471,5 +548,76 @@ mod tests {
         let below = m.below(Path::new("src/plat"));
         assert_eq!(below.paths, [PathBuf::from("src/plat/in/a.rs"), PathBuf::from("src/plat/mod.rs")]);
         assert_eq!(below.links, [PathBuf::from("src/plat/b.rs")]);
+    }
+
+    /// No files under a root, and some symlinks.
+    struct Links(PathBuf, &'static [(&'static str, &'static str)]);
+
+    impl Files for Links {
+        fn root(&self) -> &Path {
+            &self.0
+        }
+        fn paths(&self) -> &[PathBuf] {
+            &[]
+        }
+        fn has(&self, _: &Path) -> bool {
+            false
+        }
+        fn read(&self, _: &Path) -> Option<Vec<u8>> {
+            None
+        }
+        fn link_to(&self, path: &Path) -> Option<PathBuf> {
+            self.1.iter().find(|(at, _)| Path::new(at) == path).map(|(_, to)| PathBuf::from(to))
+        }
+    }
+
+    #[test]
+    fn lexical_keeps_a_leading_dot_and_what_climbs_out() {
+        assert_eq!(lexical(Path::new("./src/a/../b.rs")), Path::new("./src/b.rs"));
+        assert_eq!(lexical(Path::new("src/a/../b.rs")), Path::new("src/b.rs"));
+        assert_eq!(lexical(Path::new("./src/../../b.rs")), Path::new("../b.rs"));
+        assert_eq!(lexical(Path::new("src/../../../b.rs")), Path::new("../../b.rs"));
+        assert_eq!(lexical(Path::new("/a/../../b.rs")), Path::new("/b.rs"));
+    }
+
+    #[test]
+    fn normalizing_keeps_the_root_as_it_is() {
+        for root in ["", ".", "..", "../..", "../../../pkg", "z/../a", "/abs/z/..", "/abs", "a/"] {
+            let files = Links(PathBuf::from(root), &[]);
+            let of = |path: &str| normalize(&files.root().join(path), &files);
+            let at = |path: &str| Path::new(root).join(path);
+            assert_eq!(of("src/a/../b.rs"), at("src/b.rs"), "{root}");
+            assert_eq!(of("src/./b.rs"), at("src/b.rs"), "{root}");
+            assert_eq!(of("../b.rs"), at("../b.rs"), "{root}");
+            assert_eq!(of("../../x/../b.rs"), at("../../b.rs"), "{root}");
+        }
+    }
+
+    #[test]
+    fn a_climb_out_of_a_symlink_leaves_where_it_leads() {
+        let links = &[
+            ("r/a", "other/deep"),
+            ("r/b", "/else/where"),
+            ("r/c", "/r/x"),
+            ("r/loop", "loop"),
+            ("r/other/deep/l", "../m"),
+            ("r/d", "a"),
+            ("r/e", "./d/"),
+            ("r/g", "other/../d"),
+        ];
+        let files = Links(PathBuf::from("r"), links);
+        let of = |path: &str| normalize(Path::new(path), &files);
+        assert_eq!(of("r/a/../f.rs"), Path::new("r/other/f.rs"));
+        assert_eq!(of("r/a/l/../f.rs"), Path::new("r/other/f.rs"));
+        // Links that lead to links.
+        assert_eq!(of("r/d/../f.rs"), Path::new("r/other/f.rs"));
+        assert_eq!(of("r/e/../f.rs"), Path::new("r/other/f.rs"));
+        assert_eq!(of("r/g/../f.rs"), Path::new("r/other/f.rs"));
+        assert_eq!(of("r/x/../d"), Path::new("r/d"));
+        assert_eq!(of("r/a/f.rs"), Path::new("r/a/f.rs"));
+        assert_eq!(of("r/b/../f.rs"), Path::new("/else/f.rs"));
+        let _ = of("r/loop/../f.rs");
+        let files = Links(PathBuf::from("/r"), &[("/r/c", "/r/x/y")]);
+        assert_eq!(normalize(Path::new("/r/c/../f.rs"), &files), Path::new("/r/x/f.rs"));
     }
 }

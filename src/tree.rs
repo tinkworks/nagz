@@ -302,6 +302,12 @@ fn test_file(path: &Path) -> bool {
     path.components().any(|c| c.as_os_str() == "tests") || path.file_name().is_some_and(|n| n == "tests.rs")
 }
 
+/// What a file inherits that no `mod` that nagz sees reaches: where it is says what it is for.
+fn unreached(path: &Path) -> Inherited {
+    let test = test_file(path);
+    Inherited { attrs: Vec::new(), test, test_code: test }
+}
+
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.
 pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
@@ -473,7 +479,7 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
             let in_crates = !crates.is_empty();
             if !in_crates {
                 // One that no target reaches is linted by itself.
-                let above = Inherited { attrs: Vec::new(), test: test_file(path.strip_prefix(root).unwrap_or(path)) };
+                let above = unreached(path.strip_prefix(root).unwrap_or(path));
                 let view = View { above, builds: Builds::Plain, of_root: None, private: true, mod_rs: true };
                 crates.push(Crates { config: &configs[*at], views: vec![view] });
             }
@@ -730,6 +736,8 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
     if let Some(found) = known.get(&key) {
         return Ok(Answer { key, found: found.to_vec(), hit: true, outline: None });
     }
+    // Also one that no `mod` nagz sees reaches: an `include!`, a macro's `mod` or a build script may, and a run that stays
+    // silent would say that the file was checked.
     let text = std::str::from_utf8(bytes).map_err(|_| Unchecked::Unreadable)?;
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree(text)?;

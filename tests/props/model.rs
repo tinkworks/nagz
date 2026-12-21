@@ -867,16 +867,10 @@ impl Package {
         // What the files of a target other than the library's can be told apart by.
         let own: &[ManifestLint] = if self.inherit { workspace } else { &self.lints };
         let tie = same_priority(own);
-        let in_member = !at.is_empty();
-        let allows_in_tests =
-            self.clippy_toml.iter().any(|o| matches!(o, ClippyOption::AllowUnwrapInTests | ClippyOption::AllowDbgInTests));
         let leak: &[&'static str] = if self.lib.inner.is_empty() { &["target:other"] } else { &["target:other", "lib-root-attrs"] };
         let mut root = |path: String, dir: String, r: &Root, main: bool, tags: &[&'static str], builds: (bool, bool)| {
             let mut tags = tags.to_vec();
             tags.extend(&tie);
-            if in_member && allows_in_tests && builds == (false, true) {
-                tags.push("member-tests-dir");
-            }
             if r.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
                 tags.push("cfg-attr-other");
             }

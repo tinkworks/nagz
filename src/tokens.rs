@@ -9,8 +9,10 @@ use crate::Lint;
 use crate::modtree::attr_text;
 use crate::nesting;
 use crate::source::{self, head_start};
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
+use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName};
+use ra_ap_syntax::{AstNode, Direction, Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// What `unwrap_used` says of a call of `method`, for the methods it covers.
@@ -26,24 +28,167 @@ pub(crate) const DBG: &str = "the `dbg!` macro is intended as a debugging tool";
 pub(crate) const TODO: &str = "`todo` should not be present in production code";
 pub(crate) const BYTE_CHARS: &str = "can be more succinctly written as a byte str";
 
-/// `Option::unwrap(x)`, `<Result<u8, u8>>::unwrap_err(x)` and `(Option::unwrap)(x)`: the method called by its path.
-pub(crate) fn unwrap_by_path(call: &ast::CallExpr) -> Option<&'static str> {
+/// `Option::unwrap(x)`, `<Result<u8, u8>>::unwrap_err(x)` and `(Option::unwrap)(x)`: the method called by its path, or
+/// by that of an alias of the file. `outer` is the macro call that the tree of `call` is the arguments of, if it is.
+pub(crate) fn unwrap_by_path(call: &ast::CallExpr, outer: Option<&SyntaxNode>, names: &Names) -> Option<&'static str> {
     let ast::Expr::PathExpr(function) = inside_parens(call.expr()?)? else { return None };
     let path = function.path()?;
-    let of = path.qualifier()?.segment()?;
-    let of = match of.type_anchor() {
+    let method = path.segment()?.name_ref()?;
+    let message = unwrap_message(method.text())?;
+    call.arg_list()?.args().next()?;
+    let of = path.qualifier()?;
+    let of = match of.segment()?.type_anchor() {
         // `<Option<u8>>`, and not `<Option<u8> as Trait>`.
         Some(anchor) if anchor.as_token().is_none() => match anchor.syntax().children().find_map(ast::Type::cast)? {
-            ast::Type::PathType(ty) => ty.path()?.segment()?.name_ref()?,
+            ast::Type::PathType(ty) => ty.path()?,
             _ => return None,
         },
-        _ => of.name_ref()?,
+        _ => of,
     };
-    let has_receiver = call.arg_list().is_some_and(|a| a.args().next().is_some());
-    if !has_receiver || !matches!(of.text(), "Option" | "Result") {
-        return None;
+    let err = method.text() == "unwrap_err";
+    let known = if is_option_or_result(&of) { can_panic(&of, err) } else { is_alias(of, call.syntax(), outer, err, names) };
+    known.then_some(message)
+}
+
+fn is_option_or_result(path: &ast::Path) -> bool {
+    path.segment().and_then(|s| s.name_ref()).is_some_and(|n| matches!(n.text(), "Option" | "Result"))
+}
+
+/// May the `Option` or `Result` that `path` is hold what the method panics at? Clippy is silent where it can't: a
+/// `Result` whose error, or for `unwrap_err` whose value, has a type without values.
+fn can_panic(path: &ast::Path, err: bool) -> bool {
+    !type_arguments(path).nth(usize::from(!err)).is_some_and(|t| is_never(&t))
+}
+
+/// How many aliases of aliases are followed.
+const MOST_ALIASES: usize = 8;
+
+/// Is `path`, read at `from`, an alias that the file gives `Option` or `Result`? `err` says the error is unwrapped.
+fn is_alias(mut path: ast::Path, from: &SyntaxNode, outer: Option<&SyntaxNode>, err: bool, names: &Names) -> bool {
+    let mut from = from.clone();
+    for _ in 0..MOST_ALIASES {
+        let Some(name) = single_name(&path) else { return false };
+        // Which of the alias's types it is for isn't looked at.
+        if type_arguments(&path).any(|t| is_never(&t)) {
+            return false;
+        }
+        let found = names.in_scope(&from, outer, name.text(), SyntaxKind::TYPE_ALIAS);
+        let aliases: Vec<ast::TypeAlias> = found.into_iter().filter_map(ast::TypeAlias::cast).collect();
+        // One for each `cfg`, perhaps: they must all say the same.
+        let mut types = aliases.iter().map(|a| match a.ty() {
+            Some(ast::Type::PathType(ty)) => ty.path(),
+            _ => None,
+        });
+        let Some(Some(next)) = types.next() else { return false };
+        if is_option_or_result(&next) {
+            let panics = |p: &ast::Path| is_option_or_result(p) && can_panic(p, err);
+            return panics(&next) && types.all(|p| p.as_ref().is_some_and(panics));
+        }
+        if aliases.len() > 1 {
+            return false;
+        }
+        from = aliases[0].syntax().clone();
+        path = next;
     }
-    unwrap_message(path.segment()?.name_ref()?.text())
+    false
+}
+
+/// The name that is all of `path`, generic arguments aside.
+fn single_name(path: &ast::Path) -> Option<ast::NameRef> {
+    let segment = path.segment().filter(|s| path.qualifier().is_none() && s.coloncolon_token().is_none())?;
+    segment.name_ref()
+}
+
+/// The types among the generic arguments of `path`'s last name.
+fn type_arguments(path: &ast::Path) -> impl Iterator<Item = ast::Type> {
+    let list = path.segment().and_then(|s| s.generic_arg_list());
+    list.into_iter().flat_map(|l| l.generic_args()).filter_map(|a| match a {
+        ast::GenericArg::TypeArg(t) => t.ty(),
+        _ => None,
+    })
+}
+
+/// Is `ty` one that has no values: `!` or `Infallible`?
+fn is_never(ty: &ast::Type) -> bool {
+    match ty {
+        ast::Type::NeverType(_) => true,
+        ast::Type::PathType(ty) => ty.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| n.text() == "Infallible"),
+        _ => false,
+    }
+}
+
+/// The names in each scope of a file and of its macros' arguments, each scope read once.
+#[derive(Default)]
+pub(crate) struct Names {
+    scopes: RefCell<HashMap<SyntaxNode, Rc<Inside>>>,
+}
+
+/// The items of a block, a module or a file.
+#[derive(Default)]
+struct Inside {
+    /// By name: the items with it, and each `use` that has it in it.
+    named: HashMap<String, Vec<SyntaxNode>>,
+    /// It has a `use super::*`.
+    sees_parent: bool,
+}
+
+impl Inside {
+    fn of(scope: &SyntaxNode) -> Inside {
+        let mut out = Inside::default();
+        for item in scope.children().filter_map(ast::Item::cast) {
+            let mut add = |name: &str| out.named.entry(name.to_string()).or_default().push(item.syntax().clone());
+            if let ast::Item::Use(u) = &item {
+                for tree in u.syntax().descendants().filter_map(ast::UseTree::cast) {
+                    if let Some(rename) = tree.rename() {
+                        rename.name().iter().for_each(|n| add(n.text()));
+                    } else {
+                        tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).iter().for_each(|n| add(n.text()));
+                    }
+                }
+                out.sees_parent |= u.use_tree().is_some_and(|t| t.syntax().text() == "super::*");
+            } else {
+                item.syntax().children().find_map(ast::Name::cast).iter().for_each(|n| add(n.text()));
+            }
+        }
+        out
+    }
+}
+
+impl Names {
+    fn inside(&self, scope: &SyntaxNode) -> Rc<Inside> {
+        self.scopes.borrow_mut().entry(scope.clone()).or_insert_with(|| Rc::new(Inside::of(scope))).clone()
+    }
+
+    /// The items that `name` is at `from`, when all that the file calls that there are of `kind`: none when something
+    /// else has the name, such as an import or a generic parameter, or nothing in sight has. `outer` is the macro call
+    /// that the tree of `from` is the arguments of, if it is.
+    fn in_scope(&self, from: &SyntaxNode, outer: Option<&SyntaxNode>, name: &str, kind: SyntaxKind) -> Vec<SyntaxNode> {
+        let of_the_file = from.ancestors().last().is_some_and(|root| outer.is_some_and(|o| o.ancestors().last() == Some(root)));
+        let outer = outer.filter(|_| !of_the_file);
+        for scope in from.ancestors() {
+            // The function around a macro's arguments isn't the file's.
+            if outer.is_some() && scope.kind() == SyntaxKind::SOURCE_FILE {
+                break;
+            }
+            if !matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
+                let generics = ast::AnyHasGenericParams::cast(scope).and_then(|s| s.generic_param_list());
+                let mut params = generics.iter().flat_map(ast::GenericParamList::generic_params);
+                if params.any(|p| p.syntax().children().find_map(ast::Name::cast).is_some_and(|n| n.text() == name)) {
+                    return Vec::new();
+                }
+                continue;
+            }
+            let inside = self.inside(&scope);
+            if let Some(found) = inside.named.get(name) {
+                return if found.iter().all(|item| item.kind() == kind) { found.clone() } else { Vec::new() };
+            }
+            // A module doesn't see what is around it without `use super::*`.
+            if scope.kind() == SyntaxKind::ITEM_LIST && !inside.sees_parent {
+                return Vec::new();
+            }
+        }
+        outer.map_or_else(Vec::new, |call| self.in_scope(call, None, name, kind))
+    }
 }
 
 /// Macros whose tokens never become the code they look like: they turn into text, or into tokens for another macro.
@@ -78,6 +223,7 @@ const BORROWS_ARGUMENTS: &[&str] = &[
     "format",
     "format_args",
     "info",
+    "log",
     "panic",
     "print",
     "println",
@@ -95,10 +241,17 @@ const BORROWS_ARGUMENTS: &[&str] = &[
 pub(crate) struct Scope {
     /// The attributes above it, outermost first, as [`attr_text`] gives them.
     pub(crate) attrs: Rc<Vec<String>>,
-    /// Only a test build compiles it.
-    pub(crate) test: bool,
     /// A constant is computed there ([`const_context`]).
-    constant: bool,
+    pub(crate) constant: bool,
+    /// What makes it one is in the arguments, so the macro may read it in its own way.
+    written: bool,
+}
+
+impl Scope {
+    /// The scope of `node`, which is in no macro's arguments.
+    pub(crate) fn outside(node: &SyntaxNode) -> Scope {
+        Scope { constant: in_const_context(node), ..Scope::default() }
+    }
 }
 
 /// A finding in a macro's arguments.
@@ -110,8 +263,8 @@ pub(crate) struct Found {
     pub(crate) scope: Scope,
 }
 
-/// The findings in the arguments of `call`, in source order.
-pub(crate) fn macro_arguments(call: &ast::MacroCall) -> Vec<Found> {
+/// The findings in the arguments of `call`, in source order; `names` are its file's.
+pub(crate) fn macro_arguments(call: &ast::MacroCall, names: &Names) -> Vec<Found> {
     let mut out = Vec::new();
     let Some(tree) = call.token_tree() else { return out };
     let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_default(|n| n.text().to_string());
@@ -124,14 +277,14 @@ pub(crate) fn macro_arguments(call: &ast::MacroCall) -> Vec<Found> {
     if candidates.is_empty() {
         return out;
     }
-    let scope = Scope { constant: in_const_context(call.syntax()), ..Scope::default() };
+    let scope = Scope::outside(call.syntax());
     // A list, and no recursion: each call's arguments are parsed by themselves.
     let mut todo = vec![(Apart { group: tree.syntax().clone(), name }, scope)];
     while let Some((Apart { group, name }, scope)) = todo.pop() {
         let range = group.text_range();
         let next = candidates.partition_point(|&at| at < range.start());
         if candidates.get(next).is_some_and(|&at| at < range.end()) {
-            Arguments::of(&group, name).lint(&scope, &mut out, &mut todo);
+            Arguments::of(&group, name).lint((call.syntax(), names), &scope, &mut out, &mut todo);
         }
     }
     out.sort_by_key(|f| f.start);
@@ -178,6 +331,102 @@ struct Arguments {
     static_ref: bool,
     /// A `gen`: a name in the editions before 2024, and in 2024 nothing stable.
     gen_name: bool,
+    /// The attributes, by where they start.
+    attrs: Vec<Attribute>,
+    /// The innermost attribute above what is being added.
+    above: Option<usize>,
+}
+
+/// An outer attribute among a macro's arguments and what it is on, by the tokens alone: the arguments may be no Rust,
+/// as in `#[test] name => { .. }`, where the parser's tree doesn't say.
+struct Attribute {
+    /// As [`attr_text`] gives it.
+    text: String,
+    /// Where it starts and where what it is on ends, in the text.
+    start: usize,
+    end: usize,
+    /// Where what it is on may end already: after a `{ .. }`, where an operator may also start what comes next.
+    doubt: usize,
+    /// The one above it.
+    above: Option<usize>,
+}
+
+/// What is read of one entry of a group: from one `,` or `;` to the next, or to the end of a `{ .. }`.
+#[derive(Default)]
+struct Entry {
+    /// The first attribute on it.
+    attr: Option<usize>,
+    /// Whether something came after its attributes.
+    begun: bool,
+    /// In its `fn`, where a comma is between generic parameters or in a `where`.
+    function: bool,
+    /// It is an item, which its `{ .. }` ends.
+    item: bool,
+    /// After its `:`, and how many `<` are open there.
+    typed: bool,
+    angles: usize,
+    /// Where it may have ended, in the text ([`Attribute::doubt`]).
+    doubt: Option<usize>,
+}
+
+impl Entry {
+    /// Read the group `inner`, which ends at `end` in the text, and say whether the entry ends with it.
+    fn group(&mut self, inner: &SyntaxNode, end: usize) -> bool {
+        let begun = std::mem::replace(&mut self.begun, true);
+        if inner.first_token().is_none_or(|t| t.kind() != SyntaxKind::L_CURLY) {
+            return false;
+        }
+        // `S { .. } => x`, `if a { .. } else { .. }`; and in cfg_if's `#[cfg(a)] { .. } else { .. }` the block alone.
+        let goes_on = |t: &SyntaxToken| match t.kind() {
+            SyntaxKind::DOT | SyntaxKind::QUESTION | SyntaxKind::EQ | SyntaxKind::ELSE_KW | SyntaxKind::AS_KW => true,
+            // `a => { 1 } + 2`, by the first character. After a statement's block or an arm's it may start the next one,
+            // which only the tree can say: see `doubt`.
+            SyntaxKind::PLUS
+            | SyntaxKind::MINUS
+            | SyntaxKind::STAR
+            | SyntaxKind::SLASH
+            | SyntaxKind::PERCENT
+            | SyntaxKind::CARET
+            | SyntaxKind::AMP
+            | SyntaxKind::PIPE
+            | SyntaxKind::L_ANGLE
+            | SyntaxKind::R_ANGLE => !self.item,
+            SyntaxKind::BANG => !self.item && t.next_token().is_some_and(|n| n.kind() == SyntaxKind::EQ),
+            _ => false,
+        };
+        let next =
+            std::iter::successors(inner.next_sibling_or_token(), SyntaxElement::next_sibling_or_token).find(|e| !e.kind().is_trivia());
+        let Some(next) = next.and_then(NodeOrToken::into_token).filter(|t| begun && goes_on(t)) else { return true };
+        // `..=1 => x` is an arm, and no statement or arm starts with the others.
+        let sure = match next.kind() {
+            SyntaxKind::QUESTION | SyntaxKind::EQ | SyntaxKind::ELSE_KW | SyntaxKind::AS_KW => true,
+            SyntaxKind::DOT => next.next_token().is_none_or(|n| n.kind() != SyntaxKind::DOT),
+            _ => false,
+        };
+        if !sure {
+            self.doubt.get_or_insert(end);
+        }
+        false
+    }
+
+    /// Read a token that comes after `last`, and say whether the entry ends with it.
+    fn token(&mut self, kind: SyntaxKind, last: Option<SyntaxKind>) -> bool {
+        self.begun = true;
+        match kind {
+            SyntaxKind::SEMICOLON => return true,
+            SyntaxKind::COMMA => return !self.function && self.angles == 0,
+            SyntaxKind::FN_KW if !self.typed => (self.function, self.item) = (true, true),
+            SyntaxKind::ENUM_KW | SyntaxKind::IMPL_KW | SyntaxKind::MOD_KW | SyntaxKind::STRUCT_KW | SyntaxKind::TRAIT_KW => {
+                self.item |= !self.typed;
+            }
+            SyntaxKind::COLON => self.typed = true,
+            SyntaxKind::EQ if self.angles == 0 => self.typed = false,
+            SyntaxKind::L_ANGLE if self.typed => self.angles += 1,
+            SyntaxKind::R_ANGLE if !matches!(last, Some(SyntaxKind::MINUS | SyntaxKind::EQ)) => self.angles = self.angles.saturating_sub(1),
+            _ => {}
+        }
+        false
+    }
 }
 
 impl Arguments {
@@ -215,23 +464,55 @@ impl Arguments {
         // The last tokens and groups before the current one, nearest first.
         let mut before: [Option<SyntaxToken>; 3] = [None, None, None];
         let mut angles = 0usize;
+        let (above, mut entry) = (self.above, Entry::default());
+        let borrows = depth == 0 && BORROWS_ARGUMENTS.contains(&self.name.as_str());
         for element in group.children_with_tokens() {
             let token = match element {
                 NodeOrToken::Node(inner) => {
+                    let attribute = entry.attr.is_some() && before[0].as_ref().is_some_and(|t| t.kind() == SyntaxKind::POUND);
                     self.group(&inner, depth + 1, &before);
                     before = [inner.first_token(), None, None];
+                    if attribute {
+                        entry.begun = false;
+                    } else if entry.group(&inner, self.text.len()) {
+                        self.end(&mut entry, above);
+                    }
                     continue;
                 }
                 NodeOrToken::Token(token) => token,
             };
             let kind = token.kind();
             let last = before[0].as_ref().map(SyntaxToken::kind);
+            // A logger's `target: "a", x = ?y`: without the `target:` and the `?`, which no call has, it is a call's
+            // arguments.
+            if borrows && !kind.is_trivia() {
+                let first = matches!(last, None | Some(SyntaxKind::COMMA));
+                if (first
+                    && (is_label(&token) || (kind == SyntaxKind::COLON && beside(&token, Direction::Prev).is_some_and(|t| is_label(&t)))))
+                    || ((first || last == Some(SyntaxKind::EQ)) && matches!(kind, SyntaxKind::QUESTION | SyntaxKind::PERCENT))
+                {
+                    continue;
+                }
+            }
             match kind {
                 SyntaxKind::WHITESPACE | SyntaxKind::COMMENT => {
                     self.push(token.text(), token.text_range().start());
                     continue;
                 }
                 kind if closer(kind).is_some() || is_closer(kind) => continue,
+                SyntaxKind::POUND => {
+                    if let Some(text) = attribute_after(&token) {
+                        entry.attr.get_or_insert(self.attrs.len());
+                        let start = self.text.len();
+                        self.attrs.push(Attribute {
+                            text,
+                            start,
+                            end: usize::MAX,
+                            doubt: usize::MAX,
+                            above: self.above.replace(self.attrs.len()),
+                        });
+                    }
+                }
                 SyntaxKind::REF_KW if last == Some(SyntaxKind::STATIC_KW) => {
                     self.static_ref = true;
                     continue;
@@ -257,9 +538,24 @@ impl Arguments {
                     self.push(token.text(), token.text_range().start());
                 }
             }
+            if kind != SyntaxKind::POUND && entry.token(kind, last) {
+                self.end(&mut entry, above);
+            }
             let [first, second, _] = before;
             before = [Some(token), first, second];
         }
+        self.end(&mut entry, above);
+    }
+
+    /// End an entry here, and with it what its attributes are on; `above` is the attribute above the group it is in.
+    fn end(&mut self, entry: &mut Entry, above: Option<usize>) {
+        if let Some(first) = entry.attr {
+            let end = self.text.len();
+            let doubt = entry.doubt.unwrap_or(end);
+            self.attrs[first..].iter_mut().for_each(|a| (a.end, a.doubt) = (a.end.min(end), a.doubt.min(doubt)));
+            self.above = above;
+        }
+        *entry = Entry::default();
     }
 
     /// Add the group `inner`, or only its delimiters when its contents are a macro's arguments, after the tokens `before`.
@@ -301,34 +597,69 @@ impl Arguments {
         u32::try_from(file + at.saturating_sub(start)).ok().map(TextSize::from)
     }
 
-    /// The arguments' tree, how long the text before them is, and whether they parsed as a call's, as a body or neither.
-    /// The parser gives a tree for any text, and one with errors still has the expressions it could make out.
-    /// `None` when they nest too deep.
-    fn parse(&self) -> Option<(SyntaxNode, usize, Parsed)> {
+    /// The arguments' tree. The parser gives one for any text, and one with errors still has the expressions it could make
+    /// out. `None` when they nest too deep.
+    fn parse(&self) -> Option<Tree> {
         let edition = if self.gen_name { Edition::Edition2021 } else { Edition::Edition2024 };
+        let parse = |text: String| {
+            let parse = nesting::parse(&text, edition)?;
+            let mut errors: Vec<TextSize> = parse.errors().iter().map(|e| e.range().start()).collect();
+            errors.sort_unstable();
+            Some((parse.syntax_node(), errors))
+        };
         if !self.statements && !takes_a_pattern(&self.name) {
-            let parse = nesting::parse(&format!("{AS_CALL}{}\n); }}", self.text), edition)?;
-            if parse.errors().is_empty() {
-                return Some((parse.syntax_node(), AS_CALL.len(), Parsed::Call));
+            let (root, errors) = parse(format!("{AS_CALL}{}\n); }}", self.text))?;
+            if errors.is_empty() {
+                return Some(Tree { root, shift: AS_CALL.len(), parsed: Parsed::Call, errors, known: OnceCell::new() });
             }
         }
-        let parse = nesting::parse(&format!("{AS_BODY}{}\n}}", self.text), edition)?;
-        let parsed = if parse.errors().is_empty() { Parsed::Body } else { Parsed::WithErrors };
-        Some((parse.syntax_node(), AS_BODY.len(), parsed))
+        let (root, errors) = parse(format!("{AS_BODY}{}\n}}", self.text))?;
+        let parsed = if errors.is_empty() { Parsed::Body } else { Parsed::WithErrors };
+        Some(Tree { root, shift: AS_BODY.len(), parsed, errors, known: OnceCell::new() })
     }
 
-    /// Add the findings here to `out`, and the arguments that were left out, each with its scope, to `todo`.
-    fn lint(mut self, outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
-        let Some((root, shift, parsed)) = self.parse() else { return };
+    /// The scope at `at` in the text, where the tree has the nodes `scopes` with scopes of their own around it: the
+    /// innermost one's, and the attributes there that the tree doesn't have above it.
+    fn scope_at(&self, at: usize, tree: &Tree, scopes: &[(SyntaxNode, Scope)], outer: &Scope) -> Scope {
+        let shift = tree.shift;
+        let mut scope = scopes.last().map_or(outer, |(_, s)| s).clone();
+        let innermost = self.attrs.partition_point(|a| a.start <= at).checked_sub(1);
+        let above = std::iter::successors(innermost, |&i| self.attrs[i].above).map(|i| &self.attrs[i]).filter(|a| at < a.end);
+        let mut missed: Vec<(usize, String)> = above.map(|a| (a.start, a.text.clone())).collect();
+        if missed.is_empty() {
+            return scope;
+        }
+        let in_tree = scopes.iter().flat_map(|(node, _)| source::own_attr_nodes(node));
+        let mut attrs: Vec<(usize, String)> =
+            in_tree.map(|a| (usize::from(a.syntax().text_range().start()).saturating_sub(shift), attr_text(&a))).collect();
+        missed.retain(|(start, _)| !attrs.iter().any(|(known, _)| known == start));
+        // Where the tokens leave it open and the tree doesn't, the tree is right that it isn't above.
+        missed.retain(|(start, _)| {
+            let i = self.attrs.partition_point(|a| a.start < *start);
+            at < self.attrs[i].doubt || !tree.knows(&self.attrs, i)
+        });
+        if !missed.is_empty() {
+            attrs.append(&mut missed);
+            attrs.sort_by_key(|(start, _)| *start);
+            scope.attrs = Rc::new(outer.attrs.iter().cloned().chain(attrs.into_iter().map(|(_, text)| text)).collect());
+        }
+        scope
+    }
+
+    /// Add the findings here to `out`, and the arguments that were left out, each with its scope, to `todo`. `call` is the
+    /// macro call in the file, with the file's names.
+    fn lint(mut self, (call, names): (&SyntaxNode, &Names), outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
+        let Some(tree) = self.parse() else { return };
+        let (shift, parsed) = (tree.shift, tree.parsed);
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
         let mut nested = std::mem::take(&mut self.nested).into_iter().peekable();
-        for event in root.preorder_with_tokens() {
+        for event in tree.root.preorder_with_tokens() {
             let node = match event {
                 WalkEvent::Enter(NodeOrToken::Node(node)) => node,
                 WalkEvent::Enter(NodeOrToken::Token(token)) => {
                     let at = usize::from(token.text_range().start());
-                    if let Some((_, inner)) = nested.next_if(|(open, _)| open + shift == at) {
-                        todo.push((inner, scopes.last().map_or(outer, |(_, s)| s).clone()));
+                    if let Some((open, inner)) = nested.next_if(|(open, _)| open + shift == at) {
+                        todo.push((inner, self.scope_at(open, &tree, &scopes, outer)));
                     }
                     continue;
                 }
@@ -346,20 +677,21 @@ impl Arguments {
             if let Some(scope) = self.scope_of(&node, scope) {
                 scopes.push((node.clone(), scope));
             }
-            let scope = scopes.last().map_or(outer, |(_, s)| s);
-            let Some((lint, start, message)) = finding(&node) else { continue };
-            let skipped = match lint {
-                Lint::UnwrapUsed => scope.constant,
-                Lint::ByteCharSlices => match parsed {
-                    Parsed::Call => BORROWS_ARGUMENTS.contains(&self.name.as_str()) && is_whole_argument(&node),
+            let Some((lint, start, message)) = finding(&node, call, names) else { continue };
+            let borrows = BORROWS_ARGUMENTS.contains(&self.name.as_str());
+            let skipped = lint == Lint::ByteCharSlices
+                && match parsed {
+                    Parsed::Call => borrows && is_whole_argument(&node),
                     Parsed::Body => false,
-                    Parsed::WithErrors => is_before_an_arrow(&node),
-                },
-                _ => false,
-            };
-            let start = usize::from(start).checked_sub(shift).and_then(|at| self.in_file(at));
-            if let Some(start) = start.filter(|_| !skipped) {
-                out.push(Found { lint, start, message, scope: scope.clone() });
+                    Parsed::WithErrors => is_before_an_arrow(&node) || (borrows && node.kind() == SyntaxKind::ARRAY_EXPR),
+                };
+            let Some(at) = usize::from(start).checked_sub(shift).filter(|_| !skipped) else { continue };
+            if let Some(start) = self.in_file(at) {
+                let mut scope = self.scope_at(at, &tree, &scopes, outer);
+                if lint == Lint::UnwrapUsed && scope.written && runs(&node, call, names) {
+                    scope.constant = false;
+                }
+                out.push(Found { lint, start, message, scope });
             }
         }
     }
@@ -368,30 +700,142 @@ impl Arguments {
     fn scope_of(&self, node: &SyntaxNode, around: &Scope) -> Option<Scope> {
         let constant = match const_context(node) {
             Some(true) if node.kind() == SyntaxKind::STATIC && (self.static_ref || runs_a_static(&self.name)) => Some(false),
+            // `field: T = x` in a struct is no stable Rust's, so it is the macro's own, which makes a `Default` of it or
+            // the like.
+            Some(true) if node.kind() == SyntaxKind::CONST_ARG && node.parent().is_some_and(|p| p.kind() == SyntaxKind::RECORD_FIELD) => {
+                None
+            }
             other => other,
         };
         let own: Vec<String> = source::own_attrs(node).collect();
-        if own.is_empty() && constant.is_none_or(|c| c == around.constant) {
+        if own.is_empty() && constant.is_none_or(|c| (c, c) == (around.constant, around.written)) {
             return None;
         }
         let mut scope = around.clone();
-        scope.constant = constant.unwrap_or(scope.constant);
-        scope.test |= own.iter().any(|a| source::is_test_attr(a));
+        if let Some(constant) = constant {
+            (scope.constant, scope.written) = (constant, constant);
+        }
         Rc::make_mut(&mut scope.attrs).extend(own);
         Some(scope)
     }
 }
 
 /// How a macro's arguments parsed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Parsed {
     Call,
     Body,
     WithErrors,
 }
 
-/// What a lint says of `node` itself, and where.
-fn finding(node: &SyntaxNode) -> Option<(Lint, TextSize, &'static str)> {
+/// The tree of a macro's arguments.
+struct Tree {
+    root: SyntaxNode,
+    /// How long the text before them is.
+    shift: usize,
+    parsed: Parsed,
+    /// Where the parser's errors are, in order.
+    errors: Vec<TextSize>,
+    /// What [`Tree::knows`] says of each attribute, once it is asked.
+    known: OnceCell<Vec<bool>>,
+}
+
+impl Tree {
+    /// Whether the tree says what the attribute `i` of the arguments' `attrs` is on: the `{ .. }` it is in, with statements,
+    /// arms or items, has no error. Other errors may be the macro's own syntax around it, as in `cfg_if!`'s `if #[cfg(a)]`.
+    fn knows(&self, attrs: &[Attribute], i: usize) -> bool {
+        self.known.get_or_init(|| self.known(attrs))[i]
+    }
+
+    /// That for each of `attrs`, in one walk.
+    fn known(&self, attrs: &[Attribute]) -> Vec<bool> {
+        let braced = |n: &SyntaxNode| {
+            matches!(
+                n.kind(),
+                SyntaxKind::ASSOC_ITEM_LIST
+                    | SyntaxKind::EXTERN_ITEM_LIST
+                    | SyntaxKind::ITEM_LIST
+                    | SyntaxKind::MATCH_ARM_LIST
+                    | SyntaxKind::STMT_LIST
+            )
+        };
+        let sound = |list: &SyntaxNode| {
+            let range = list.text_range();
+            // A call's arguments aren't in braces, but the function's that is put around them.
+            let own = usize::from(range.start()) >= self.shift;
+            let error = self.errors.get(self.errors.partition_point(|e| *e < range.start()));
+            (own || self.parsed != Parsed::Call) && error.is_none_or(|e| *e >= range.end())
+        };
+        // For each list around the token, the innermost last.
+        let (mut lists, mut out) = (Vec::new(), Vec::new());
+        for event in self.root.preorder_with_tokens() {
+            #[cfg(test)]
+            tests::STEPS.set(tests::STEPS.get() + 1);
+            match event {
+                WalkEvent::Enter(NodeOrToken::Node(n)) if braced(&n) => lists.push(sound(&n)),
+                WalkEvent::Leave(NodeOrToken::Node(n)) if braced(&n) => _ = lists.pop(),
+                WalkEvent::Enter(NodeOrToken::Token(t)) => {
+                    while attrs.get(out.len()).is_some_and(|a| a.start + self.shift < usize::from(t.text_range().end())) {
+                        out.push(lists.last() == Some(&true));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.resize(attrs.len(), false);
+        out
+    }
+}
+
+/// Does `node` hold a call that no constant can make, so that what looks like a constant in a macro's arguments is the
+/// macro's own syntax: of a function in the file that isn't `const`, or of a few of std's? `outer` is the macro call.
+fn runs(node: &SyntaxNode, outer: &SyntaxNode, names: &Names) -> bool {
+    let mut walk = node.preorder();
+    while let Some(event) = walk.next() {
+        let WalkEvent::Enter(node) = event else { continue };
+        // What is only written there may run later.
+        if matches!(node.kind(), SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN) {
+            walk.skip_subtree();
+            continue;
+        }
+        let by_path = || {
+            let ast::Expr::PathExpr(function) = ast::CallExpr::cast(node.clone())?.expr()? else { return None };
+            let path = function.path()?;
+            let name = path.segment()?.name_ref()?;
+            if let Some(single) = single_name(&path) {
+                let found = names.in_scope(&node, Some(outer), single.text(), SyntaxKind::FN);
+                return Some(!found.is_empty() && found.into_iter().filter_map(ast::Fn::cast).all(|f| f.const_token().is_none()));
+            }
+            let of = path.qualifier()?.segment()?.name_ref()?;
+            Some(NOT_CONST.contains(&(of.text(), name.text())))
+        };
+        let by_method = || {
+            let call = ast::MethodCallExpr::cast(node.clone())?;
+            let on_text = matches!(call.receiver()?, ast::Expr::Literal(l) if l.token().kind() == SyntaxKind::STRING);
+            let name = call.name_ref()?;
+            Some(matches!(name.text(), "collect" | "to_owned" | "to_string") || (on_text && name.text() == "parse"))
+        };
+        if by_path().or_else(by_method).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Functions of std's, and the usual one that returns a `Result`, that aren't `const`.
+const NOT_CONST: &[(&str, &str)] = &[
+    ("CString", "new"),
+    ("File", "open"),
+    ("Regex", "new"),
+    ("String", "from"),
+    ("String", "from_utf8"),
+    ("env", "var"),
+    ("fs", "read"),
+    ("fs", "read_to_string"),
+];
+
+/// What a lint says of `node` itself, and where. `call` is the macro call in the file.
+fn finding(node: &SyntaxNode, call: &SyntaxNode, names: &Names) -> Option<(Lint, TextSize, &'static str)> {
     match node.kind() {
         SyntaxKind::MACRO_CALL => {
             let (lint, message) = source::std_macro(&ast::MacroCall::cast(node.clone())?)?;
@@ -399,7 +843,7 @@ fn finding(node: &SyntaxNode) -> Option<(Lint, TextSize, &'static str)> {
             (!matches!(lint, Lint::PrintStdout | Lint::PrintStderr)).then(|| (lint, head_start(node), message))
         }
         SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-            let (lint, message) = source::expression(&ast::Expr::cast(node.clone())?)?;
+            let (lint, message) = source::expression(&ast::Expr::cast(node.clone())?, Some(call), names)?;
             Some((lint, expr_start(node), message))
         }
         _ => None,
@@ -418,6 +862,26 @@ fn closer(open: SyntaxKind) -> Option<&'static str> {
 
 fn is_closer(kind: SyntaxKind) -> bool {
     matches!(kind, SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY)
+}
+
+/// The token next to `token` on one side, past spaces and comments.
+fn beside(token: &SyntaxToken, side: Direction) -> Option<SyntaxToken> {
+    let step = |t: &SyntaxToken| if side == Direction::Next { t.next_token() } else { t.prev_token() };
+    std::iter::successors(step(token), step).find(|t| !t.kind().is_trivia())
+}
+
+/// Is `token` the name in `name: x`, and not in `name::x`?
+fn is_label(token: &SyntaxToken) -> bool {
+    let colon = |t: &SyntaxToken| t.kind() == SyntaxKind::COLON;
+    let after = beside(token, Direction::Next).filter(colon).and_then(|t| t.next_token());
+    (token.kind() == SyntaxKind::IDENT || token.kind().is_keyword(Edition::LATEST)) && after.is_some_and(|t| !colon(&t))
+}
+
+/// The attribute that starts at the `#` token, as [`attr_text`] gives it.
+fn attribute_after(pound: &SyntaxToken) -> Option<String> {
+    let open = beside(pound, Direction::Next).filter(|t| t.kind() == SyntaxKind::L_BRACK)?;
+    let text: String = open.parent()?.text().to_string().chars().filter(|c| !c.is_whitespace()).collect();
+    Some(text.strip_prefix('[')?.strip_suffix(']')?.to_string())
 }
 
 /// Is there an `in` directly in `group`?
@@ -532,6 +996,12 @@ pub(crate) fn expr_start(node: &SyntaxNode) -> TextSize {
 #[cfg(test)]
 mod tests {
     use crate::{Config, Level, Lint, lint_source};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The steps of [`super::Tree::known`]'s walks on this thread.
+        pub(super) static STEPS: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// Line and column (from 1) of what `lint` finds in a function of the statements `body`, which starts on line 2.
     fn found(lint: Lint, body: &str) -> Vec<(u32, u32)> {
@@ -539,6 +1009,22 @@ mod tests {
         config.set(lint, Level::Warn);
         let found = lint_source(&format!("fn f() {{\n{body}\n}}\n"), &config);
         found.iter().filter(|f| f.lint == lint).map(|f| (f.line, f.column)).collect()
+    }
+
+    #[test]
+    fn attributes_in_one_call_take_steps_by_their_number() {
+        for (start, each, end) in [
+            ("t! { k;", "#[allow(clippy::unwrap_used)] 0 => { 1 } -1 => { c.unwrap() }\n", "}"),
+            ("t! { fn f() {", "#[allow(clippy::unwrap_used)] if k { } *b = c.unwrap();\n", "} }"),
+        ] {
+            let steps = |n: usize| {
+                let before = STEPS.get();
+                let _ = found(Lint::UnwrapUsed, &format!("{start}{}{end}", each.repeat(n)));
+                STEPS.get() - before
+            };
+            let (some, more) = (steps(20), steps(200));
+            assert!(0 < some && more <= some * 11, "{each}: {some} for 20, {more} for 200");
+        }
     }
 
     // The places are clippy 0.1.100's (2026-12-19).
@@ -582,9 +1068,47 @@ mod tests {
             ("proptest! { #[test] fn t(a in 0..9u8, b in any::<u8>()) { Some(a).unwrap(); } }", 0),
             ("cfg_if! { if #[cfg(test)] { fn t() { Some(1u8).unwrap(); } } else { fn t() { Some(1u8).unwrap(); } } }", 1),
             ("id! { #[test] fn t() {} fn u() { Some(1u8).unwrap(); dbg!(1); } }", 2),
+            // What isn't an item, as clippy has it when the macro makes a function of each.
+            ("arrows! { #[test] a => { Some(1u8).unwrap(); dbg!(1); } b => { Some(1u8).unwrap(); } }", 1),
+            ("entries! { #[test] a: Some(1u8).unwrap(), b: Some(1u8).unwrap() }", 1),
+            ("entries! { #[test] a: V<u8, u8> = Some(1u8).unwrap(); b: u8 = Some(1u8).unwrap(); }", 1),
+            ("prop! { #[test] fn t<A, B>(a in 0..3) { Some(a).unwrap(); } fn u() { Some(1u8).unwrap(); } }", 1),
         ] {
             assert_eq!(lint_source(src, &config).len(), want, "{src}");
         }
+    }
+
+    /// Clippy 0.1.100 reports each (2026-12-20), with macros that pass the tokens on.
+    #[test]
+    fn an_attribute_on_a_block_does_not_reach_the_next_statement_or_arm() {
+        let allow = "#[allow(clippy::unwrap_used)]";
+        for (body, want) in [
+            (format!("cfg_if! {{ if #[cfg(unix)] {{ fn g() {{ {allow} if k {{ x.unwrap(); }}\n*b = c.unwrap(); }} }} else {{}} }}"), 3),
+            (format!("id! {{ {allow} if k {{ x.unwrap(); }}\n*b = c.unwrap(); }}"), 3),
+            (format!("id! {{ {allow} for _ in a {{}}\n-c.unwrap(); }}"), 3),
+            (format!("id! {{ {allow} {{}}\n*b = vec![\nc.unwrap()]; }}"), 4),
+            (format!("id!(match k {{ {allow} 0 => {{ x.unwrap() }}\n-1 => c.unwrap(), _ => 1 }});"), 3),
+            (format!("id!(match k {{ {allow} 0 => {{ x.unwrap() }}\n..=1 => c.unwrap(), _ => 1 }});"), 3),
+        ] {
+            assert_eq!(found(Lint::UnwrapUsed, &body).iter().map(|f| f.0).collect::<Vec<_>>(), [want], "{body}");
+        }
+        // It still goes on where the arguments are the macro's own syntax, or parse as one expression: `Lint::gap` says so.
+        for body in [format!("arms! {{ {allow} a => {{ 1 }}\n+ c.unwrap(), }}"), format!("id!({allow} for _ in a {{}}\n- c.unwrap());")] {
+            assert_eq!(found(Lint::UnwrapUsed, &body), [], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_constant_s_unwrap_counts_when_clippy_toml_says_so() {
+        let mut config = Config::default();
+        config.set(Lint::UnwrapUsed, Level::Warn);
+        let src = "const A: u8 = O.unwrap();\nid! { const B: u8 = O.unwrap(); }\nstatic C: [u8; O.unwrap()] = [O.unwrap()];\nid! { enum E { A = O.unwrap() } }\n";
+        let lines = |config: &Config| lint_source(src, config).iter().map(|f| f.line).collect::<Vec<_>>();
+        assert_eq!(lines(&config), [0; 0]);
+        config.apply_clippy_toml("allow-unwrap-in-consts = true\n").expect("valid");
+        assert_eq!(lines(&config), [0; 0]);
+        config.apply_clippy_toml("allow-unwrap-in-consts = false\n").expect("valid");
+        assert_eq!(lines(&config), [1, 2, 3, 3, 4]);
     }
 
     #[test]

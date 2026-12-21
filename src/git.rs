@@ -203,6 +203,9 @@ impl Files for Commit {
         }
         bytes
     }
+    fn link_to(&self, path: &Path) -> Option<PathBuf> {
+        self.store.link(path)
+    }
 }
 
 /// The working tree under a directory: the files git tracks and the untracked ones it doesn't ignore.
@@ -279,5 +282,8 @@ impl Files for Worktree {
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         let (real, ()) = self.store.get(path)?;
         std::fs::read(self.dir.join(real)).ok()
+    }
+    fn link_to(&self, path: &Path) -> Option<PathBuf> {
+        std::fs::read_link(self.dir.join(path)).ok()
     }
 }

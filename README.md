@@ -49,8 +49,10 @@ not as clippy would have: stderr names it and says why. That is one of:
   targets with `compile_error!`. When none does, such as `cfg(any())` or `cfg(not(debug_assertions))`, it is nothing;
 - a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
 - a file that nests too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax tree in each
-  other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, or text
-  that may be as deep. The deepest of 32,121 files from 760 crates of crates.io has 326, and none was refused (2026-12-20,
+  other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, more than 32
+  levels of `mod`s and of blocks with an item in them (what the cache keeps of a file for `missing_safety_doc` and
+  `duplicate_mod`; a nested `fn` counts its body, and so does an `if`, `loop` or `match` block with an item in it), or
+  text that may be as deep. The deepest of 32,121 files from 760 crates of crates.io has 326, and none was refused (2026-12-20,
   Apple M3 Max, `nesting::tree` on each);
 - a `Cargo.toml` or `clippy.toml` that cargo or clippy 1.100.1 refuses: no TOML, a level that isn't `allow`, `warn`,
   `deny` or `forbid`, `[lints] workspace = true` without a `[workspace.lints]` in the root, a member or a target's
@@ -84,11 +86,23 @@ And what to know of nagz itself before it gates anything:
 
 - A finding at `warn` exits 0 without `-D warnings`, which the steps below pass.
 - It reports code under a `cfg` that is off, which clippy skips.
+- `needless_range_loop` doesn't read macro arguments, so it can report a loop that clippy accepts because of what an
+  `assert_eq!` or `println!` in it names.
+- In a macro's arguments, an attribute on a `{ .. }` can count for what follows it: when an operator comes next, and the
+  arguments aren't Rust's own syntax or parse as one expression (`m!(#[allow(..)] for a in b {} -c.unwrap())`), nagz
+  takes both for one expression and misses a finding that clippy may report.
 - It doesn't expand macros. One with the name of one of std's is taken for std's when another crate gives it, by
   `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
   the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
   it can miss a finding there, and gives no false one.
 - A `cfg_attr` that depends on a feature or a target sets no level.
+- `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
+  top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
+  when both come from globs of modules and the first is seen to give the name in each build that has the other, and it
+  reports the rest too, which can be a finding too many. Nor does it take for a proof an import under way, a name from a
+  `cfg` it doesn't know, two `cfg`s that aren't known to be on together, another crate's name, or a name that a `cfg`
+  leaves out of some builds, and a crate that asks for more proofs than a bound of work per crate allows (`FUEL_BASE`) is
+  read without them.
 - Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`).
 
 From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
@@ -336,7 +350,7 @@ as a test's data, is only named on stderr.
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
 `RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
-`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`,
+`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests`,
 `check-private-items`, `excessive-nesting-threshold`, `lint-commented-code`, `standard-macro-braces`,
 `unreadable-literal-lint-fractions`, `allow-print-in-tests`, `allow-one-hash-in-raw-strings` and an `msrv` (before 1.17
 for `redundant_static_lifetimes`, before 1.81 for the two `allow_attributes` lints, and the Rust that `collapsible_if`,
@@ -349,26 +363,26 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-21 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 120 fixtures, 2319 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 120 fixtures, 2354 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::allow_attributes` | 321 | 1 | 11 |  |
-| `clippy::allow_attributes_without_reason` | 429 | 1 | 13 |  |
+| `clippy::allow_attributes` | 321 | 1 | 14 |  |
+| `clippy::allow_attributes_without_reason` | 429 | 1 | 16 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
 | `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::blanket_clippy_restriction_lints` | 11 | 0 | 0 | parity |
 | `clippy::block_scrutinee` | 8 | 0 | 0 | parity |
 | `clippy::blocks_in_conditions` | 22 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
-| `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
+| `clippy::byte_char_slices` | 26 | 0 | 0 | parity |
 | `clippy::chars_last_cmp` | 27 | 0 | 0 | parity |
 | `clippy::chars_next_cmp` | 22 | 0 | 0 | parity |
 | `clippy::cmp_null` | 33 | 0 | 0 | parity |
 | `clippy::collapsible_if` | 20 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 8 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 11 | 0 | 0 | parity |
 | `clippy::decimal_bitwise_operands` | 25 | 0 | 0 | parity |
 | `clippy::default_instead_of_iter_empty` | 22 | 0 | 0 | parity |
 | `clippy::deprecated_cfg_attr` | 8 | 0 | 0 | parity |
@@ -403,7 +417,7 @@ one find what the fixtures of the others hold.
 | `clippy::manual_take` | 8 | 0 | 0 | parity |
 | `clippy::match_single_binding` | 58 | 0 | 0 | parity |
 | `clippy::misrefactored_assign_op` | 22 | 0 | 0 | parity |
-| `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
+| `clippy::missing_safety_doc` | 45 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
 | `clippy::mixed_attributes_style` | 11 | 0 | 0 | parity |
 | `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
@@ -433,7 +447,7 @@ one find what the fixtures of the others hold.
 | `clippy::precedence` | 16 | 0 | 0 | parity |
 | `clippy::print_literal` | 76 | 0 | 0 | parity |
 | `clippy::print_stderr` | 28 | 0 | 0 | parity |
-| `clippy::print_stdout` | 354 | 0 | 3 |  |
+| `clippy::print_stdout` | 355 | 0 | 4 |  |
 | `clippy::print_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::println_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
@@ -463,7 +477,7 @@ one find what the fixtures of the others hold.
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unused_unit` | 34 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 42 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 61 | 0 | 0 | parity |
 | `clippy::useless_attribute` | 20 | 0 | 0 | parity |
 | `clippy::useless_concat` | 30 | 0 | 0 | parity |
 | `clippy::write_literal` | 78 | 0 | 0 | parity |
@@ -472,10 +486,10 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 18 | 0 | 0 | parity |
-| **all** | **3533** | **2** | **27** | |
+| **all** | **3569** | **2** | **34** | |
 
-The 27 findings that only clippy gives are attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
-`cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), two
+The 34 findings that only clippy gives are attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
+`cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), three
 `println!`s in other macros' arguments, which this leaves to std's macros, and a `use std::println as say` in a crate where
 another file has a `macro_rules!`, which may give the name. The 2 that only nagz gives are the `allow_attributes` lints on an
 item under `cfg(feature = "cargo-clippy")`, a feature that the fixtures' crate doesn't have: `Lint::gap` names both.
@@ -596,7 +610,8 @@ Licensed under the [Functional Source License, Version 1.1, ALv2 Future License]
 Run by hand on 2026-12-20, 4 vCPU and 15 GB (Intel Xeon @ 2.30GHz), toolchain 1.100.1, on a blobless clone of simee
 with its pull requests, `python3 -I scripts/scoreboard.py replay <clone> --prs --jobs 4`: 90 candidate commits up to
 the pin, 8 of them fix commits (all on pull requests; none on main), 3 skipped because a side didn't compile. About
-2 hours cold, 1.5 minutes again with the clippy answers cached.
+2 hours cold, 1.5 minutes again with the clippy answers cached. The run predates the merge with main in #24, so its
+counts aren't those of the nagz on main.
 
 | lint | ported | fixed | caught | missed | recall | extra (false positives) | fixed at the base |
 |---|---|--:|--:|--:|--:|--:|--:|

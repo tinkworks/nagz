@@ -116,12 +116,6 @@ const KNOWN: &[Known] = &[
         way: Way::NagzSilent,
         note: "Lint::gap: a `cfg_attr(test, warn(clippy::restriction))`, which clippy reads in the test build",
     },
-    Known {
-        tag: "member-tests-dir",
-        lints: &["clippy::unwrap_used", "clippy::dbg_macro"],
-        way: Way::NagzSilent,
-        note: "#42 (6): `allow-unwrap-in-tests` and `allow-dbg-in-tests` take a workspace member's `tests/` for test code",
-    },
     Known { tag: "cfg-off", lints: &[], way: Way::Either, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
 ];
 
@@ -290,22 +284,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
-            "member-tests-dir",
-            vec![
-                ("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"p0\"]\n".into()),
-                (
-                    "p0/Cargo.toml",
-                    format!("{MANIFEST_2021}[lints.clippy]\nunwrap_used = \"warn\"\n").replace("name = \"p\"", "name = \"p0\""),
-                ),
-                ("p0/clippy.toml", "allow-unwrap-in-tests = true\n".into()),
-                ("p0/src/lib.rs", String::new()),
-                (
-                    "p0/tests/it/main.rs",
-                    "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n#[test]\nfn t() {\n    Some(1).unwrap();\n}\n".into(),
-                ),
-            ],
-        ),
-        (
             "cfg-off",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
@@ -379,7 +357,6 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("cfg-attr-test", &[("src/lib.rs", 2, "clippy::duplicated_attributes")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("cfg-attr-test-raises", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
-    ("member-tests-dir", &[("p0/tests/it/main.rs", 2, "clippy::unwrap_used")], &[]),
     ("cfg-off", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[("src/lib.rs", 1, "clippy::duplicate_mod")]),
 ];
 

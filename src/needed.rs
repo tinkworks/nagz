@@ -10,9 +10,9 @@
 //!
 //! A file that is here only because of its name is linted when a crate has it, and forgotten otherwise.
 
-use crate::files::{Files, Listing, SKIPPED, named, skipped};
+use crate::files::{Files, Listing, SKIPPED, lexical, named, skipped};
 use crate::manifest::{self, path_dependencies};
-use crate::modtree::{inside, normalize};
+use crate::modtree::inside;
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
@@ -34,7 +34,7 @@ pub(crate) struct Members {
 /// The texts in the list `key` of the `[workspace]` in `doc`, as paths from `root`.
 fn listed(doc: &Table, key: &str, root: &Path) -> Vec<PathBuf> {
     let list = doc.get("workspace").and_then(|w| w.get(key)).and_then(Value::as_array);
-    list.into_iter().flatten().filter_map(Value::as_str).map(|p| normalize(&root.join(p))).collect()
+    list.into_iter().flatten().filter_map(Value::as_str).map(|p| lexical(&root.join(p))).collect()
 }
 
 fn is_pattern(part: Component<'_>) -> bool {
@@ -98,7 +98,7 @@ fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<PathBuf> {
 /// manifest in `root`.
 fn dependencies(doc: &Table, dir: &Path, of_root: &Table, root: &Path) -> Vec<(PathBuf, PathBuf)> {
     let from = |of_root: bool| if of_root { root } else { dir };
-    path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (normalize(&from(of_root).join(p)), dir.to_path_buf())).collect()
+    path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (lexical(&from(of_root).join(p)), dir.to_path_buf())).collect()
 }
 
 impl Members {
@@ -294,6 +294,9 @@ impl Files for Whole<'_> {
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         self.source.read(path)
+    }
+    fn link_to(&self, path: &Path) -> Option<PathBuf> {
+        self.source.link_to(path)
     }
 }
 

@@ -7,7 +7,7 @@ use crate::nesting;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 
 /// A line and a column, 1-based.
@@ -69,6 +69,9 @@ pub(crate) enum Item {
     Fn {
         name: String,
         vis: Vis,
+        /// The predicates of its `#[cfg(..)]`s.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
         undocumented: Option<Undocumented>,
     },
     Trait {
@@ -88,6 +91,9 @@ pub(crate) enum Item {
     Type {
         name: String,
         vis: Vis,
+        /// The predicates of its `#[cfg(..)]`s.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
         alias: Vec<String>,
     },
     /// A constant, a static, a foreign function or the constructor of a tuple or unit struct: a name that hides
@@ -95,6 +101,9 @@ pub(crate) enum Item {
     Value {
         name: String,
         vis: Vis,
+        /// The predicates of its `#[cfg(..)]`s.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cfg: Vec<String>,
     },
     /// A block with items, such as a function's body: a scope nothing outside it can name.
     Block {
@@ -124,6 +133,9 @@ pub(crate) struct Use {
     pub path: Vec<String>,
     /// The name it has here; `None` for a glob, empty for `_`.
     pub name: Option<String>,
+    /// The predicates of its `#[cfg(..)]`s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cfg: Vec<String>,
 }
 
 /// A file's items and what its inner attributes hand down.
@@ -131,6 +143,19 @@ pub(crate) struct Use {
 pub(crate) struct Outline {
     pub attrs: Attrs,
     pub items: Vec<Item>,
+}
+
+/// How many modules and bodies may hold each other in an [`Outline`]: the cache's parser allows 128 levels of JSON, of
+/// which each takes three. A file with more is refused as one that nests too deep ([`nesting::refuse`]).
+const MOST_NESTED: usize = 32;
+
+/// How many levels of modules and bodies there are in `items`.
+fn levels(items: &[Item]) -> usize {
+    let inside = items.iter().map(|item| match item {
+        Item::Block { items, .. } | Item::Mod(Mod { items: Some(items), .. }) => 1 + levels(items),
+        _ => 0,
+    });
+    inside.max().unwrap_or(0)
 }
 
 /// Can `text` hold something `missing_safety_doc` looks at? A scan, not a parse: it may say yes for nothing.
@@ -158,7 +183,7 @@ pub(crate) fn outline(text: &str) -> Outline {
     nesting::tree(text).map_or_default(|file| outline_of(text, &file))
 }
 
-/// [`outline`] of a text that is parsed already.
+/// [`outline`] of a text that is parsed already: empty, and refused, when its modules and bodies nest deeper than [`MOST_NESTED`].
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
@@ -166,6 +191,10 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let mut items = Vec::new();
     for item in file.items() {
         reader.item(&item, &mut items);
+    }
+    if levels(&items) > MOST_NESTED {
+        nesting::refuse();
+        return Outline::default();
     }
     Outline { attrs, items }
 }
@@ -213,7 +242,7 @@ pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
                 }
             }
             ast::AnyAttr::DocComment(d) => {
-                let tokens = d.syntax().children_with_tokens().filter_map(ra_ap_syntax::NodeOrToken::into_token);
+                let tokens = d.syntax().children_with_tokens().filter_map(NodeOrToken::into_token);
                 out.extend(tokens.filter_map(ast::AnyComment::cast).map(Meta::Doc));
             }
         }
@@ -272,13 +301,13 @@ fn vis(item: &impl HasVisibility) -> Vis {
 }
 
 /// The constructor of a struct that has one, with who can name it: those who can name all its fields.
-fn constructor(s: &ast::Struct) -> Option<Item> {
+fn constructor(s: &ast::Struct, cfg: &[String]) -> Option<Item> {
     let fields = match s.field_list() {
         Some(ast::FieldList::RecordFieldList(_)) => return None,
         Some(ast::FieldList::TupleFieldList(l)) => l.fields().map(|f| vis(&f)).min(),
         None => None,
     };
-    Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)) })
+    Some(Item::Value { name: name(s), vis: fields.unwrap_or(Vis::Public).min(vis(s)), cfg: cfg.to_vec() })
 }
 
 fn name(item: &impl HasName) -> String {
@@ -318,7 +347,7 @@ fn type_path(ty: Option<ast::Type>) -> Vec<String> {
     path.as_ref().and_then(segments).unwrap_or_default()
 }
 
-fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, out: &mut Vec<Item>) {
+fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, cfg: &[String], out: &mut Vec<Item>) {
     let mut path = above.to_vec();
     if let Some(p) = tree.path() {
         let Some(more) = segments(&p) else { return };
@@ -326,12 +355,12 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, out: &mut Vec<Item>) {
     }
     if let Some(list) = tree.use_tree_list() {
         for tree in list.use_trees() {
-            uses(&tree, &path, vis, out);
+            uses(&tree, &path, vis, cfg, out);
         }
         return;
     }
     if tree.star_token().is_some() {
-        out.push(Item::Use(Use { vis, path, name: None }));
+        out.push(Item::Use(Use { vis, path, name: None, cfg: cfg.to_vec() }));
         return;
     }
     // `a::{self}` is `a`.
@@ -342,7 +371,7 @@ fn uses(tree: &ast::UseTree, above: &[String], vis: Vis, out: &mut Vec<Item>) {
         Some(r) => name(&r),
         None => path.last().cloned().unwrap_or_default(),
     };
-    out.push(Item::Use(Use { vis, path, name: Some(name) }));
+    out.push(Item::Use(Use { vis, path, name: Some(name), cfg: cfg.to_vec() }));
 }
 
 struct Reader<'a> {
@@ -435,11 +464,11 @@ impl Reader<'_> {
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
-                    uses(&tree, &[], vis(u), out);
+                    uses(&tree, &[], vis(u), &attrs.cfg, out);
                 }
             }
             ast::Item::Fn(f) => {
-                out.push(Item::Fn { name: name(f), vis: vis(f), undocumented: self.function(f, &attrs) });
+                out.push(Item::Fn { name: name(f), vis: vis(f), cfg: attrs.cfg.clone(), undocumented: self.function(f, &attrs) });
                 self.block(node, &attrs, out);
             }
             ast::Item::Trait(t) => {
@@ -463,36 +492,37 @@ impl Reader<'_> {
                 }
             }
             ast::Item::Struct(s) => {
-                out.push(Item::Type { name: name(s), vis: vis(s), alias: Vec::new() });
-                out.extend(constructor(s));
+                out.push(Item::Type { name: name(s), vis: vis(s), cfg: attrs.cfg.clone(), alias: Vec::new() });
+                out.extend(constructor(s, &attrs.cfg));
             }
             ast::Item::ExternCrate(c) => {
                 let Some(of) = c.name_ref().map(|n| bare(n.text())) else { return };
                 let name = c.rename().map_or_else(|| of.clone(), |r| name(&r));
-                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name) }));
+                out.push(Item::Use(Use { vis: vis(c), path: vec![String::new(), of], name: Some(name), cfg: attrs.cfg }));
             }
             ast::Item::ExternBlock(b) => {
                 for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
-                    if attrs_of(metas(item.syntax())).is_none() {
-                        continue;
-                    }
+                    let Some(own) = attrs_of(metas(item.syntax())) else { continue };
+                    let cfg = attrs.then(&own).cfg;
                     match &item {
-                        ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f) }),
-                        ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s) }),
-                        ast::ExternItem::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), alias: Vec::new() }),
+                        ast::ExternItem::Fn(f) => out.push(Item::Value { name: name(f), vis: vis(f), cfg }),
+                        ast::ExternItem::Static(s) => out.push(Item::Value { name: name(s), vis: vis(s), cfg }),
+                        ast::ExternItem::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), cfg, alias: Vec::new() }),
                         ast::ExternItem::MacroCall(_) => {}
                     }
                 }
             }
-            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), vis: vis(e), alias: Vec::new() }),
-            ast::Item::Union(u) => out.push(Item::Type { name: name(u), vis: vis(u), alias: Vec::new() }),
-            ast::Item::TypeAlias(t) => out.push(Item::Type { name: name(t), vis: vis(t), alias: type_path(t.ty()) }),
+            ast::Item::Enum(e) => out.push(Item::Type { name: name(e), vis: vis(e), cfg: attrs.cfg.clone(), alias: Vec::new() }),
+            ast::Item::Union(u) => out.push(Item::Type { name: name(u), vis: vis(u), cfg: attrs.cfg.clone(), alias: Vec::new() }),
+            ast::Item::TypeAlias(t) => {
+                out.push(Item::Type { name: name(t), vis: vis(t), cfg: attrs.cfg.clone(), alias: type_path(t.ty()) });
+            }
             ast::Item::Const(c) => {
-                out.push(Item::Value { name: name(c), vis: vis(c) });
+                out.push(Item::Value { name: name(c), vis: vis(c), cfg: attrs.cfg.clone() });
                 self.block(node, &attrs, out);
             }
             ast::Item::Static(s) => {
-                out.push(Item::Value { name: name(s), vis: vis(s) });
+                out.push(Item::Value { name: name(s), vis: vis(s), cfg: attrs.cfg.clone() });
                 self.block(node, &attrs, out);
             }
             _ => {}
@@ -538,6 +568,16 @@ mod tests {
         assert_eq!(m.start, At { line: 2, column: 1 });
         assert_eq!(m.paths, [(Some("windows".to_string()), "win.rs".to_string()), (None, "a b.rs".to_string())]);
         assert!(m.vis == Vis::Public && m.items.is_none());
+    }
+
+    #[test]
+    fn a_predicate_has_one_spelling() {
+        let cfg = |text: &str| match outline(&format!("#[cfg({text})]\nuse a;\n")).items.as_slice() {
+            [Item::Use(u)] => u.cfg.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cfg("all(// for a, b\nunix, /* ) */ feature = \"a\")"), ["all(unix,feature=\"a\")"]);
+        assert_eq!(cfg("target_os = r#\"linux\"#"), ["target_os=\"linux\""]);
     }
 
     #[test]
