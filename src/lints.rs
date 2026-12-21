@@ -1218,8 +1218,11 @@ impl Lint {
                  the closure does"
             }
             Lint::UnusedUnit => {
-                "in edition 2024 a function that ends in a call or a macro of another crate, since clippy leaves alone one that never returns, \
-                 which only types tell; a `for` or `while` whose iterable or condition calls a function of another file that returns `!`"
+                "in edition 2024 a function that ends in a call or a macro of another crate, or in an `if` or a `match` whose branches \
+                 end in one, since clippy leaves alone one that never returns, which only types tell; a `for` or `while` whose iterable or \
+                 condition calls a macro other than std's that return, or a function or method named like one that returns `!` (std's \
+                 `abort`, `exit`, `panic_any`, `resume_unwind` and `unreachable_unchecked`, or one of the file written with `-> !`) \
+                 that returns, since nagz goes by the name; and one that calls a function of another file that returns `!`"
             }
             Lint::ApproxConstant
             | Lint::CharsLastCmp

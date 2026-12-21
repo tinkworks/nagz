@@ -845,7 +845,7 @@
     "clippy_only": 1
   },
   "clippy::unused_unit": {
-    "both": 34,
+    "both": 36,
     "nagz_only": 0,
     "clippy_only": 0
   },

@@ -147,3 +147,34 @@ fn gap_calls() -> () { //~ clippy::unused_unit
     for _ in std::iter::once(gap_id(1)) {}
 }
 fn gap_id(x: u8) -> u8 { x }
+
+// A loop whose condition or iterable has a macro that never returns is left alone for it (#63).
+fn gap_todo_condition() -> () {
+    while { todo!() } {}
+}
+fn gap_unreachable_operand(n: u8) -> () {
+    while n > { unreachable!() } {}
+}
+fn gap_panic_iterable() -> () {
+    for _ in std::iter::once({ panic!() as u8 }) {}
+}
+fn gap_macro_statement() -> () {
+    while { unimplemented!(); true } {}
+}
+macro_rules! gap_never {
+    () => {
+        panic!()
+    };
+}
+fn gap_own_macro() -> () {
+    for _ in std::iter::once(gap_never!()) {}
+}
+fn gap_qualified_macro() -> () {
+    while { std::todo!() } {}
+}
+fn gap_returning_macro() -> () { //~ clippy::unused_unit
+    while matches!(1, 2) {}
+}
+fn gap_macro_in_a_closure() -> () { //~ clippy::unused_unit
+    for _ in std::iter::once(|| -> u8 { todo!() }) {}
+}

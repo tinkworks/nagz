@@ -68,6 +68,13 @@ const RETURNING: &[&str] = &[
     "writeln",
 ];
 
+/// Is `m` one of the macros of std that return?
+fn returns(m: &ast::MacroExpr) -> bool {
+    m.macro_call()
+        .and_then(|c| c.path())
+        .is_some_and(|p| p.qualifier().is_none() && RETURNING.contains(&p.syntax().text().to_string().as_str()))
+}
+
 /// Does `e`, the end of a block, never get to its end? `Unknown` where only the type of a call says.
 fn diverges(e: &ast::Expr) -> Tri {
     diverges_inside(e, 0)
@@ -102,7 +109,7 @@ fn diverges_inside(e: &ast::Expr, depth: usize) -> Tri {
         E::ReturnExpr(_) | E::BreakExpr(_) | E::ContinueExpr(_) | E::BecomeExpr(_) | E::YeetExpr(_) => Tri::Yes,
         E::Literal(_) | E::PathExpr(_) | E::ClosureExpr(_) => Tri::No,
         E::CallExpr(_) | E::MethodCallExpr(_) | E::AwaitExpr(_) | E::TryExpr(_) | E::MacroExpr(_) => {
-            let known = matches!(e, E::MacroExpr(m) if m.macro_call().and_then(|c| c.path()).is_some_and(|p| p.qualifier().is_none() && RETURNING.contains(&p.syntax().text().to_string().as_str())));
+            let known = matches!(e, E::MacroExpr(m) if returns(m));
             let inside = any(kids(e));
             match inside {
                 Tri::Yes => Tri::Yes,
@@ -211,11 +218,14 @@ fn never_functions(root: &SyntaxNode) -> Rc<HashSet<String>> {
     })
 }
 
-/// The functions of std that return `!`, and the functions of the file that are written with `-> !`.
+/// The functions of std that return `!`, the functions of the file that are written with `-> !`, and a macro that isn't one
+/// of std's that return: `todo!()`, `panic!()` and a macro of another crate may never return, which only its expansion
+/// tells. Calls go by the name alone, so a method or a function of the file named `exit` or `abort` that returns counts too.
 fn calls_what_may_not_return(head: &SyntaxNode) -> bool {
     const NEVER: &[&str] = &["abort", "exit", "panic_any", "resume_unwind", "unreachable_unchecked"];
     head.descendants().filter(|n| n.ancestors().take_while(|a| a != head).all(|a| a.kind() != SyntaxKind::CLOSURE_EXPR)).any(|n| {
         let name = match ast::Expr::cast(n) {
+            Some(ast::Expr::MacroExpr(m)) => return !returns(&m),
             Some(ast::Expr::CallExpr(c)) => match c.expr() {
                 Some(ast::Expr::PathExpr(p)) => p.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()),
                 _ => None,
