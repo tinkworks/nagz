@@ -10,6 +10,7 @@ mod types;
 mod tests;
 
 use super::idioms::resolve::scopes;
+use super::non_expressive_names::under_a_cfg_that_a_target_decides;
 use super::{Place, Sink, bare};
 use crate::modtree::attr_text;
 use crate::source::{head_start, own_attrs};
@@ -22,6 +23,12 @@ use types::{Context, Exported};
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
+    let mut sink = |lint, at: &SyntaxNode, start, message| {
+        if !under_a_cfg_that_a_target_decides(at, config) {
+            sink(lint, at, start, message);
+        }
+    };
+    let sink: &mut Sink<'_> = &mut sink;
     match node.kind() {
         K::FN => {
             no_mangle(node, sink);

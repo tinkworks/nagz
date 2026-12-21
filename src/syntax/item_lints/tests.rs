@@ -179,3 +179,10 @@ fn a_name_that_a_parent_module_s_glob_gives_is_known_when_the_parent_is_in_the_f
     assert_eq!(places(Lint::BorrowedBox, &in_tests("struct Box<T>(T);")).len(), 0);
     assert_eq!(places(Lint::BorrowedBox, &in_tests("use other::*;")).len(), 0);
 }
+
+#[test]
+fn an_item_under_a_target_s_cfg_is_left() {
+    let text = "#[cfg(target_arch = \"aarch64\")]\nstruct S(u8);\n#[cfg(target_arch = \"aarch64\")]\nfn f() { S { 0: 1 }; }";
+    assert_eq!(numbered(text), []);
+    assert_eq!(numbered("struct S(u8);\n#[cfg(test)]\nfn f() { S { 0: 1 }; }"), [(3, 10)]);
+}

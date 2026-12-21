@@ -37,9 +37,24 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<
     // The body's own statements are in the function's scope: it is no block of its own.
     visitor.walk(body.syntax());
     visitor.many_single_char_names();
+    if visitor.found.is_empty() || under_a_cfg_that_a_target_decides(node, config) {
+        return;
+    }
     for (lint, at, message) in visitor.found {
         sink(lint, node, at, message.into());
     }
+}
+
+/// Is `node`, or what holds it (a file's `#![cfg]` too), under a `cfg` that the target or the build tool decides, which
+/// nagz doesn't know and clippy's one run does? The code may be one that clippy doesn't see: the lints of this family are
+/// silent there, and the item lints of [`super::item_lints`] with them.
+pub(super) fn under_a_cfg_that_a_target_decides(node: &SyntaxNode, config: &Config) -> bool {
+    node.ancestors().any(|n| {
+        own_attrs(&n).filter_map(|a| crate::source::predicate(&a).map(str::to_string)).any(|pred| {
+            let on = &config.features;
+            crate::cfg::holds_with(&pred, false, on).is_none() || crate::cfg::holds_with(&pred, true, on).is_none()
+        })
+    })
 }
 
 /// A name that has been seen, and what it may be similar to.
@@ -459,5 +474,16 @@ mod tests {
         assert_eq!(similar("fn f(first: u8) { let firsd = 2; }"), [(1, 23)]);
         // `self` is a name too.
         assert_eq!(similar("impl T { fn f(&self) { let sell = 1; } }"), [(1, 28)]);
+    }
+
+    #[test]
+    fn a_target_s_cfg_leaves_it_to_the_one_run_of_clippy() {
+        let body = "fn f() { let first = 1; let firsd = 2; }";
+        assert_eq!(similar(&format!("#[cfg(target_arch = \"aarch64\")]\n{body}")), []);
+        assert_eq!(similar(&format!("#![cfg(target_os = \"linux\")]\n{body}")), []);
+        assert_eq!(similar(&format!("#[cfg(unix)] mod m {{ {body} }}")), []);
+        // What no target decides is the engine's: a test build, or a feature.
+        assert_eq!(similar(&format!("#[cfg(test)]\n{body}")), [(2, 29)]);
+        assert_eq!(similar(&format!("#[cfg(not(test))]\n{body}")), [(2, 29)]);
     }
 }
