@@ -1,0 +1,263 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used, unsafe_code, clippy::elidable_lifetime_names)]
+#![warn(clippy::needless_lifetimes)]
+
+use std::cell::Ref;
+use std::fmt::{self, Debug, Display};
+
+pub struct Holder<'a>(&'a u8);
+pub struct Plain(u8);
+pub type Alias<'a> = Holder<'a>;
+pub type Simple = Plain;
+pub trait Lt<'a> {
+    fn get(&self) -> &'a u8;
+}
+pub trait NoLt {
+    fn id(&self) -> u8;
+}
+
+pub fn inputs_and_outputs() {}
+pub fn one_in_one_out<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn one_in_only<'a>(x: &'a u8) {} //~ clippy::needless_lifetimes
+pub fn other_inputs<'a>(x: &'a u8, y: u8, z: String) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn mut_ref<'a>(x: &'a mut u8) -> &'a mut u8 { x } //~ clippy::needless_lifetimes
+pub fn nested_ref<'a>(x: &'a Vec<u8>) -> Option<&'a u8> { x.first() } //~ clippy::needless_lifetimes
+pub fn in_tuple<'a>(x: (&'a u8, u8)) -> &'a u8 { &x.0 } //~ clippy::needless_lifetimes
+pub fn in_slice<'a>(x: &'a [u8]) -> &'a u8 { &x[0] } //~ clippy::needless_lifetimes
+pub fn in_array<'a>(x: [&'a u8; 2]) -> &'a u8 { x[0] } //~ clippy::needless_lifetimes
+pub fn in_result<'a>(x: &'a u8) -> Result<&'a u8, ()> { Ok(x) } //~ clippy::needless_lifetimes
+pub fn in_pointer<'a>(x: *const &'a u8) {} //~ clippy::needless_lifetimes
+pub fn in_box<'a>(x: Box<&'a u8>) {} //~ clippy::needless_lifetimes
+pub fn first_of_two<'a, 'b>(x: &'a u8, y: &'b u8) -> &'b u8 { y } //~ clippy::needless_lifetimes
+pub fn both_of_two<'a, 'b>(x: &'a u8, y: &'b u8) {} //~ clippy::needless_lifetimes
+pub fn only_second<'a, 'b>(x: &'a u8, y: &'b u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn of_three<'a, 'b, 'c>(x: &'a u8, y: &'b u8, z: &'c u8) -> &'c u8 { z } //~ clippy::needless_lifetimes
+pub fn used_twice<'a>(x: &'a u8, y: &'a u8) -> &'a u8 { x }
+pub fn used_in_two_types<'a>(x: &'a u8, y: Option<&'a u8>) {}
+pub fn two_inputs_one_output<'a>(x: &'a u8, y: &u8) -> &'a u8 { x }
+pub fn nested_twice<'a>(x: &'a &'a u8) {}
+pub fn nested_inner<'a, 'b>(x: &'a &'b u8) -> &'b u8 { x } //~ clippy::needless_lifetimes
+pub fn static_input<'a>(x: &'a u8, y: &'static u8) -> &'a u8 { x }
+pub fn static_output<'a>(x: &'a u8) -> &'static u8 { &0 } //~ clippy::needless_lifetimes
+pub fn only_output<'a>() -> &'a u8 { &0 }
+pub fn output_without_input<'a>(x: u8) -> &'a u8 { &0 }
+pub fn anonymous_input<'a>(x: &'a u8, y: &u8) {} //~ clippy::needless_lifetimes
+pub fn anonymous_input_and_output<'a>(x: &'a u8, y: &u8) -> &'a u8 { x }
+pub fn explicit_anonymous<'a>(x: &'a u8, y: &'_ u8) {} //~ clippy::needless_lifetimes
+pub fn in_both<'a>(x: &'a u8) -> (&'a u8, &'a u8) { (x, x) } //~ clippy::needless_lifetimes
+pub fn unsafe_fn<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub const fn const_fn<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub extern "C" fn extern_fn<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn generics<'a, T>(x: &'a T) -> &'a T { x } //~ clippy::needless_lifetimes
+pub fn generics_with_bound<'a, T: Display>(x: &'a T) -> &'a T { x } //~ clippy::needless_lifetimes
+pub fn generics_with_where<'a, T>(x: &'a T) -> &'a T where T: Display { x } //~ clippy::needless_lifetimes
+pub fn consts<'a, const N: usize>(x: &'a [u8; N]) -> &'a u8 { &x[0] } //~ clippy::needless_lifetimes
+pub fn assoc_type<'a, I: Iterator>(x: &'a I::Item) {} //~ clippy::needless_lifetimes
+pub fn assoc_type_output<'a, I: Iterator>(x: &'a I) -> Option<I::Item> { None } //~ clippy::needless_lifetimes
+pub fn qualified<'a, I: Iterator>(x: &'a <I as Iterator>::Item) {} //~ clippy::needless_lifetimes
+pub fn dyn_trait<'a>(x: &'a dyn NoLt) -> &'a u8 { &0 } //~ clippy::needless_lifetimes
+pub fn dyn_display<'a>(x: &'a Box<dyn Display>) {} //~ clippy::needless_lifetimes
+pub fn paren<'a>(x: (&'a u8)) -> &'a u8 { x } //~ clippy::needless_lifetimes
+
+// What a path may hide: `Ref<u8>` is `Ref<'_, u8>`, and `Holder` is `Holder<'_>`.
+pub fn plain_types<'a>(x: &'a Plain) -> &'a u8 { &x.0 } //~ clippy::needless_lifetimes
+pub fn std_types<'a>(x: &'a String, y: Vec<u8>, z: Option<u8>) -> &'a str { x } //~ clippy::needless_lifetimes
+pub fn alias_without_lifetimes<'a>(x: &'a u8, y: Simple) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn hidden_in_input<'a>(x: &'a Holder) -> &'a u8 { x.0 }
+pub fn hidden_in_alias<'a>(x: &'a Alias) -> &'a u8 { x.0 }
+pub fn hidden_second_input<'a>(x: &'a u8, y: Holder) -> &'a u8 { x }
+pub fn hidden_std<'a>(x: &'a u8, y: Ref<u8>) -> &'a u8 { x }
+pub fn hidden_in_an_option<'a>(x: &'a u8, y: Option<Holder>) -> &'a u8 { x }
+pub fn hidden_trait<'a>(x: &'a u8, y: &dyn Lt) -> &'a u8 { x }
+pub fn hidden_but_unused<'a>(x: &'a u8, y: Holder) {} //~ clippy::needless_lifetimes
+pub fn hidden_in_output<'a>(x: &'a u8) -> Holder { Holder(x) } //~ clippy::needless_lifetimes
+pub fn spelled<'a>(x: &'a u8, y: Holder<'_>) -> &'a u8 { x }
+pub fn spelled_hidden_formatter<'a>(x: &'a u8, f: &mut fmt::Formatter) -> &'a u8 { x }
+pub fn std_formatter<'a>(x: &'a u8, f: &mut fmt::Formatter<'_>) -> &'a u8 { x }
+
+// A lifetime that something else than a reference has is `elidable_lifetime_names`'s.
+pub fn in_path<'a>(x: Holder<'a>) -> u8 { 0 }
+pub fn in_path_and_ref<'a>(x: &'a u8, y: Holder<'a>) {}
+
+// `Fn(..)` and `fn(..)` are scopes of their own.
+pub fn fn_trait_object<'a>(x: &'a u8, f: Box<dyn Fn(&u8)>) {} //~ clippy::needless_lifetimes
+pub fn fn_trait_object_ref<'a>(x: &'a u8, f: &dyn Fn(&u8)) {}
+pub fn fn_trait_object_mut<'a>(x: &'a u8, f: &mut dyn FnMut(&u8) -> u8) {}
+pub fn fn_trait_generic<'a, F: Fn(&u8) -> u8>(x: &'a u8, f: F) {} //~ clippy::needless_lifetimes
+pub fn fn_trait_where<'a, F>(x: &'a u8, f: F) where F: Fn(&u8) -> u8 {} //~ clippy::needless_lifetimes
+pub fn fn_trait_impl<'a>(x: &'a u8, f: impl Fn(&u8) -> u8) {} //~ clippy::needless_lifetimes
+pub fn fn_trait_named<'a>(x: &'a u8, f: Box<dyn Fn(&'a u8)>) {}
+pub fn fn_trait_named_impl<'a>(x: &'a u8, f: impl Fn(&'a u8)) {}
+pub fn fn_trait_output<'a>(x: &'a u8, f: Box<dyn Fn(&u8) -> &u8>) {} //~ clippy::needless_lifetimes
+pub fn fn_trait_binder<'a>(x: &'a u8, f: Box<dyn for<'b> Fn(&'b u8)>) {} //~ clippy::needless_lifetimes
+pub fn fn_pointer<'a>(x: &'a u8, f: fn(&u8)) {} //~ clippy::needless_lifetimes
+pub fn fn_pointer_binder<'a>(x: &'a u8, f: for<'b> fn(&'b u8)) {} //~ clippy::needless_lifetimes
+pub fn fn_pointer_named<'a>(x: &'a u8, f: fn(&'a u8)) {}
+pub fn fn_pointer_output<'a>(x: &'a u8) -> fn(&u8) -> &u8 { |y| y } //~ clippy::needless_lifetimes
+pub fn fn_pointer_after_ref<'a>(x: &u8, f: fn(&u8), y: &'a u8) {}
+pub fn fn_trait_after_ref<'a>(x: &u8, f: &dyn Fn(&u8), y: &'a u8) {}
+pub fn fn_trait_after_hidden<'a>(x: Holder<'_>, f: Box<dyn Fn(&u8)>, y: &'a u8) {}
+
+// A trait object with a lifetime of its own.
+pub fn dyn_with_lifetime<'a>(x: &'a u8, y: Box<dyn NoLt + 'a>) {}
+pub fn dyn_with_static<'a>(x: &'a u8, y: Box<dyn NoLt + 'static>) {}
+pub fn dyn_with_anonymous<'a>(x: &'a u8, y: Box<dyn NoLt + '_>) {}
+pub fn dyn_in_output<'a>(x: &'a u8) -> Box<dyn NoLt + 'a> { todo!() }
+pub fn dyn_in_output_static<'a>(x: &'a u8) -> Box<dyn NoLt + 'static> { todo!() }
+pub fn dyn_without<'a>(x: &'a u8, y: Box<dyn NoLt>) {} //~ clippy::needless_lifetimes
+pub fn dyn_in_output_without<'a>(x: &'a u8) -> Box<dyn NoLt> { todo!() } //~ clippy::needless_lifetimes
+pub fn dyn_behind_ref<'a>(x: &'a (dyn NoLt + 'a)) {}
+pub fn dyn_iterator<'a>(x: &'a [u8]) -> Box<dyn Iterator<Item = &'a u8> + 'a> { Box::new(x.iter()) }
+pub fn dyn_iterator_item<'a>(x: &'a [u8]) -> Box<dyn Iterator<Item = &'a u8>> { todo!() } //~ clippy::needless_lifetimes
+
+// `impl Trait`: a parameter in an argument, a type in a return.
+pub fn impl_arg<'a>(x: &'a u8, y: impl Display) {} //~ clippy::needless_lifetimes
+pub fn impl_arg_item<'a>(x: &'a u8, y: impl Iterator<Item = u8>) {} //~ clippy::needless_lifetimes
+pub fn impl_arg_named<'a>(x: &'a u8, y: impl Iterator<Item = &'a u8>) {}
+pub fn impl_arg_static<'a>(x: &'a u8, y: impl Iterator<Item = &'static u8>) {} //~ clippy::needless_lifetimes
+pub fn impl_return<'a>(x: &'a [u8]) -> impl Iterator<Item = u8> { x.iter().copied() } //~ clippy::needless_lifetimes
+pub fn impl_return_item<'a>(x: &'a [u8]) -> impl Iterator<Item = &'a u8> { x.iter() } //~ clippy::needless_lifetimes
+pub fn impl_return_bound<'a>(x: &'a [u8]) -> impl Iterator<Item = u8> + 'a { x.iter().copied() }
+pub fn impl_return_bound_both<'a>(x: &'a [u8]) -> impl Iterator<Item = &'a u8> + 'a { x.iter() }
+
+// Bounds and where clauses with a lifetime stop it, except `'static` and the lifetimes of a `for<..>`.
+pub fn bound_outlives<'a, T: 'a>(x: &'a T) {}
+pub fn bound_static<'a, T: 'static>(x: &'a T) {} //~ clippy::needless_lifetimes
+pub fn bound_trait_lifetime<'a, T: Lt<'a>>(x: &'a T) {}
+pub fn bound_trait_static<'a, T: Lt<'static>>(x: &'a T) {} //~ clippy::needless_lifetimes
+pub fn bound_item<'a, T: Iterator<Item = &'a u8>>(x: &'a T) {}
+pub fn bound_binder<'a, T: for<'b> Lt<'b>>(x: &'a T) {}
+pub fn bound_fn_binder<'a, F: for<'b> Fn(&'b u8)>(x: &'a u8, f: F) {}
+pub fn where_outlives<'a, T>(x: &'a T) where T: 'a {}
+pub fn where_static<'a, T>(x: &'a T) where T: 'static {} //~ clippy::needless_lifetimes
+pub fn where_trait_lifetime<'a, T>(x: &'a T) where T: Lt<'a> {}
+pub fn where_binder<'a, T>(x: &'a T) where for<'b> T: Lt<'b> {} //~ clippy::needless_lifetimes
+pub fn where_binder_ref<'a, T>(x: &'a T) where for<'b> &'b T: Debug {}
+pub fn where_ref<'a, T>(x: &'a T) where &'static u8: Debug {}
+pub fn where_trait_binder<'a, T>(x: &'a T) where T: for<'b> Lt<'b> {}
+pub fn region_bound<'a, 'b: 'a>(x: &'a u8, y: &'b u8) {}
+pub fn region_where<'a, 'b>(x: &'a u8, y: &'b u8) where 'b: 'a {}
+pub fn where_other<'a, 'b, T>(x: &'a T) where T: Debug + 'b {}
+
+// `'a` named in the body.
+pub fn body_type<'a>(x: &'a u8) { let y: &'a u8 = x; }
+pub fn body_generic<'a>(x: &'a u8) { let y: Option<&'a u8> = None; }
+pub fn body_closure<'a>(x: &'a u8) { let f = |y: &'a u8| y; }
+pub fn body_static<'a>(x: &'a u8) { let y: &'static u8 = &0; } //~ clippy::needless_lifetimes
+pub fn body_anonymous<'a>(x: &'a u8) { let y: &'_ u8 = x; } //~ clippy::needless_lifetimes
+pub fn body_label<'a>(x: &'a u8) { 'outer: loop { break 'outer; } } //~ clippy::needless_lifetimes
+pub fn body_nested_fn<'a>(x: &'a u8) { fn inner<'b>(y: &'b u8) {} } //~ clippy::needless_lifetimes
+pub fn body_nested_struct<'a>(x: &'a u8) { struct S<'a>(&'a u8); } //~ clippy::needless_lifetimes
+pub fn body_nested_impl<'a>(x: &'a u8) { impl<'a> Holder<'a> { fn f(&self) {} } } //~ clippy::needless_lifetimes
+pub fn body_macro<'a>(x: &'a u8) { println!("{}", x); } //~ clippy::needless_lifetimes
+pub fn body_macro_lifetime<'a>(x: &'a u8) { let _: Vec<&'static str> = vec![]; } //~ clippy::needless_lifetimes
+
+// The lifetime of an outer item isn't the function's.
+pub struct Outer<'o>(&'o u8);
+impl<'o> Outer<'o> {
+    pub fn new(x: &'o u8) -> Self { Outer(x) }
+    pub fn get(&self) -> &'o u8 { self.0 }
+    pub fn mixed<'a>(&self, x: &'a u8, y: &'o u8) -> &'a u8 { x }
+    pub fn own<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+    pub fn own_with_outer<'a>(x: &'a u8, y: &'o u8) {}
+}
+
+// Methods: `self` takes the lifetime of the output.
+pub struct S;
+impl S {
+    pub fn by_ref<'a>(&'a self) -> &'a u8 { &0 } //~ clippy::needless_lifetimes
+    pub fn by_mut<'a>(&'a mut self) -> &'a mut u8 { todo!() } //~ clippy::needless_lifetimes
+    pub fn self_and_input<'a>(&'a self, x: &u8) -> &'a u8 { &0 }
+    pub fn self_and_named<'a>(&'a self, x: &'a u8) -> &'a u8 { &0 }
+    pub fn other_than_self<'a>(&self, x: &'a u8) -> &'a u8 { x }
+    pub fn other_than_self_unused<'a>(&self, x: &'a u8) {} //~ clippy::needless_lifetimes
+    pub fn where_self<'a>(&self, x: &'a u8) where Self: 'a {}
+    pub fn other_and_self<'a, 'b>(&'a self, x: &'b u8) -> &'a u8 { &0 } //~ clippy::needless_lifetimes
+    pub fn by_value<'a>(self, x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+    pub fn explicit<'a>(self: &'a Self) -> &'a u8 { &0 } //~ clippy::needless_lifetimes
+    pub fn explicit_with_input<'a>(self: &'a Self, x: &'a u8) {}
+    pub fn explicit_box<'a>(self: Box<Self>, x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+    pub fn explicit_rc<'a>(self: std::rc::Rc<Self>, x: &'a u8) {} //~ clippy::needless_lifetimes
+    pub fn function_in_method<'a>(&self, f: Box<dyn Fn(&u8)>, x: &'a u8) {}
+    pub fn function_in_function<'a>(f: Box<dyn Fn(&u8)>, x: &'a u8) {} //~ clippy::needless_lifetimes
+}
+#[clippy::msrv = "1.80"]
+impl S {
+    pub fn old_explicit<'a>(self: &'a Self) -> &'a u8 { &0 }
+    pub fn old_by_ref<'a>(&'a self) -> &'a u8 { &0 } //~ clippy::needless_lifetimes
+    pub fn old_explicit_by_value<'a>(self: Box<Self>, x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+}
+#[clippy::msrv = "1.81"]
+impl S {
+    pub fn new_explicit<'a>(self: &'a Self) -> &'a u8 { &0 } //~ clippy::needless_lifetimes
+}
+
+// Traits.
+pub trait Methods {
+    fn required<'a>(x: &'a u8) -> &'a u8; //~ clippy::needless_lifetimes
+    fn required_self<'a>(&'a self) -> &'a u8; //~ clippy::needless_lifetimes
+    fn required_two<'a>(&'a self, x: &'a u8) -> &'a u8;
+    fn provided<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+    fn provided_body<'a>(x: &'a u8) { let y: &'a u8 = x; }
+}
+impl Methods for S {
+    fn required<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+    fn required_self<'a>(&'a self) -> &'a u8 { &0 } //~ clippy::needless_lifetimes
+    fn required_two<'a>(&'a self, x: &'a u8) -> &'a u8 { x }
+}
+pub trait Gen<'t> {
+    fn from_trait(&self, x: &'t u8) -> &'t u8;
+    fn own<'a>(&self, x: &'a u8) -> &'a u8;
+}
+#[clippy::msrv = "1.80"]
+pub trait OldSelf {
+    fn required_explicit<'a>(self: &'a Self) -> &'a u8;
+    fn required_explicit_input<'a>(self: &'a Self, x: u8) -> &'a u8; //~ clippy::needless_lifetimes
+    fn provided_explicit<'a>(self: &'a Self) -> &'a u8 { &0 }
+    fn required_by_ref<'a>(&'a self) -> &'a u8; //~ clippy::needless_lifetimes
+}
+
+// Nested items and levels.
+pub fn nesting() {
+    fn inner<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+    struct Local;
+    impl Local { fn f<'a>(&'a self) -> &'a u8 { &0 } } //~ clippy::needless_lifetimes
+}
+pub mod inner_mod {
+    pub fn f<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+}
+#[allow(clippy::needless_lifetimes)]
+pub fn allowed<'a>(x: &'a u8) -> &'a u8 { x }
+#[allow(clippy::needless_lifetimes)]
+pub mod allowed_mod {
+    pub fn f<'a>(x: &'a u8) -> &'a u8 { x }
+}
+#[expect(clippy::needless_lifetimes)]
+pub fn expected<'a>(x: &'a u8) -> &'a u8 { x }
+#[cfg(test)]
+mod tests {
+    fn f<'a>(x: &'a u8) -> &'a u8 { x } //~ clippy::needless_lifetimes
+}
+pub fn multiline<
+    'a, //~ clippy::needless_lifetimes
+>(x: &'a u8) -> &'a u8 { x }
+pub fn multiline_params<'a>( //~ clippy::needless_lifetimes
+    x: &'a u8,
+    y: u8,
+) -> &'a u8 { x }
+
+// Names are looked up where they are in scope.
+pub mod types {
+    pub struct Inner<'a>(pub &'a u8);
+    pub struct Flat(pub u8);
+    pub fn inside<'a>(x: &'a u8, y: Flat) -> &'a u8 { x } //~ clippy::needless_lifetimes
+    pub fn inside_hidden<'a>(x: &'a u8, y: Inner) -> &'a u8 { x }
+}
+use types::{Flat as Renamed, Inner};
+pub fn imported<'a>(x: &'a u8, y: Renamed) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn imported_hidden<'a>(x: &'a u8, y: Inner) -> &'a u8 { x }
+pub fn by_path<'a>(x: &'a u8, y: types::Flat) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn by_path_hidden<'a>(x: &'a u8, y: self::types::Inner) -> &'a u8 { x }
+pub fn std_by_module<'a>(x: &'a u8, y: std::collections::HashMap<u8, u8>) -> &'a u8 { x } //~ clippy::needless_lifetimes
+pub fn std_hidden<'a>(x: &'a u8, y: std::str::Chars) -> &'a u8 { x }
+pub fn std_path<'a>(x: &'a u8, y: &dyn std::fmt::Display) {} //~ clippy::needless_lifetimes
