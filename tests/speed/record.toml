@@ -9,7 +9,7 @@ branches = { allocations = 5112, calls = 24620, lints = 2, why = "over the budge
 builtin_type_shadow = { allocations = 4, calls = 3, lints = 1 }
 casts_and_ranges = { allocations = 50, calls = 24620, lints = 2 }
 comparisons = { allocations = 1326, calls = 187, lints = 4 }
-crate_lints = { allocations = 25993, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate" }
+crate_lints = { allocations = 25661, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate" }
 docs = { allocations = 14864, calls = 24620, lints = 7, why = "over the budget when it was set (2026-12-21): joins the doc comments of each documented item and reads them as Markdown" }
 empty_lines = { allocations = 2236, calls = 234, lints = 2, why = "over the budget when it was set (2026-12-20): looks at the tokens before each item for blank lines and comments" }
 excessive_nesting = { allocations = 0, calls = 7, lints = 1 }
@@ -39,10 +39,10 @@ patterns = { allocations = 2366, calls = 1026, lints = 3 }
 print = { allocations = 34, calls = 2, lints = 6 }
 redundant_field_names = { allocations = 365, calls = 105, lints = 1 }
 redundant_static_lifetimes = { allocations = 30, calls = 5, lints = 1 }
-rest = { allocations = 56939, calls = 1, lints = 0 }
+rest = { allocations = 57419, calls = 1, lints = 0 }
 single_imports = { allocations = 1706, calls = 7, lints = 1, why = "over the budget when it was set (2026-12-20): reads each `use` of the file against the names it uses" }
 std_calls = { allocations = 13512, calls = 1277, lints = 2, why = "over the budget when it was set (2026-12-20): resolves the path of each call against the file's imports and bindings" }
-std_macro_arguments = { allocations = 7339, calls = 24150, lints = 0 }
+std_macro_arguments = { allocations = 7354, calls = 24150, lints = 0 }
 std_macros = { allocations = 450, calls = 90, lints = 2 }
 tabs_in_doc_comments = { allocations = 493, calls = 166, lints = 1 }
 type_complexity = { allocations = 11331, calls = 382, lints = 1, why = "over the budget when it was set (2026-12-20): scores every type in a signature, field, `let` and closure" }

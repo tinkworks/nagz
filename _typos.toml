@@ -10,3 +10,7 @@ secon = "secon"
 Secons = "Secons"
 caf = "caf"
 inself = "inself"
+# tests/cli.rs: a key of clippy.toml written wrong on purpose, which clippy refuses.
+treshold = "treshold"
+# src/cfg-of-targets.txt: QNX Neutrino's `target_os`, as rustc names it.
+nto = "nto"

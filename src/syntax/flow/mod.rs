@@ -319,9 +319,12 @@ mod tests {
             }),
             ("reserves after creations", |n| format!("fn f() {{ {} }}\n", "let mut v: Vec<u8> = Vec::new(); v.reserve(1); ".repeat(n))),
             ("one vector and many reserves", |n| format!("fn f() {{ let mut v: Vec<u8> = Vec::new(); {} }}\n", "v.reserve(1); ".repeat(n))),
-            ("nested blocks that are not too nested", |n| format!("fn f(a: bool) {{ {}{} }}\n", "if a { ".repeat(n), "} ".repeat(n))),
+            // A quarter as deep: 400 levels are past the limit on nesting, and the file isn't checked then.
+            ("nested blocks that are not too nested", |n| {
+                format!("fn f(a: bool) {{ {}{} }}\n", "if a { ".repeat(n / 4), "} ".repeat(n / 4))
+            }),
             ("single element loops, one in another", |n| {
-                format!("fn f(a: u8) {{ {} g(a); {} }}\n", "for _ in [a] { ".repeat(n), "} ".repeat(n))
+                format!("fn f(a: u8) {{ {} g(a); {} }}\n", "for _ in [a] { ".repeat(n / 4), "} ".repeat(n / 4))
             }),
             ("matches of one arm", |n| format!("fn f(x: u8) {{ {} }}\n", "match x { y => g(y) } ".repeat(n))),
             ("or-patterns of many numbers", |n| {
@@ -356,7 +359,10 @@ mod tests {
                         config.set(lint, Level::Warn);
                     }
                     config.flow.nesting_threshold = 3;
-                    lint_source(&text, &config).len()
+                    // Past the limit on nesting the file is refused, which is an answer: it isn't checked.
+                    let (found, refused) = crate::nesting::watch(|| crate::nesting::tree(&text).map(|_| lint_source(&text, &config).len()));
+                    assert_eq!(found.is_none(), refused);
+                    found
                 })
                 .expect("a thread")
                 .join()

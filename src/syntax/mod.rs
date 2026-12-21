@@ -144,7 +144,6 @@ pub(super) fn any_token(node: &SyntaxNode, wanted: impl Fn(u16, &str) -> bool) -
         match children.next() {
             Some(NodeOrToken::Node(child)) => stack.push(child.children()),
             Some(NodeOrToken::Token(token)) => {
-                crate::work::step(1);
                 if wanted(token.kind().0, token.text()) {
                     return true;
                 }

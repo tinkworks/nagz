@@ -29,6 +29,7 @@
 
 use crate::cfg;
 use crate::files::Files;
+use crate::manifest;
 use crate::targets::Builds;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -97,7 +98,7 @@ type Feature = (String, String);
 /// in it. A dependency under another name is followed where it is declared, and not in another package's `[features]`.
 pub(crate) fn enabled(files: &dyn Files) -> BTreeMap<PathBuf, Features> {
     let manifests = files.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml"));
-    let manifests: Vec<(&Path, Table)> = manifests.filter_map(|p| Some((p.parent()?, files.text(p)?.parse().ok()?))).collect();
+    let manifests: Vec<(&Path, Table)> = manifests.filter_map(|p| Some((p.parent()?, manifest::table(&files.text(p)?)))).collect();
     let name = |m: &Table| m.get("package")?.get("name")?.as_str().map(String::from);
     let table = |m: &Table| m.get("features").and_then(Value::as_table).cloned().unwrap_or_default();
     let features: BTreeMap<String, Table> = manifests.iter().filter_map(|(_, m)| Some((name(m)?, table(m)))).collect();

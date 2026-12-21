@@ -2,11 +2,12 @@
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
 use crate::cfg;
-use crate::modtree::squeeze;
+use crate::modtree::{module_name, squeeze};
+use crate::nesting;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 
 /// A line and a column, 1-based.
@@ -151,10 +152,10 @@ pub(crate) fn may_have_path(text: &str) -> bool {
     })
 }
 
-/// The [`Outline`] of a file's text.
+/// The [`Outline`] of a file's text: empty when it nests too deep, which [`nesting::watch`] hears of.
 #[must_use]
 pub(crate) fn outline(text: &str) -> Outline {
-    outline_of(text, &SourceFile::parse(text, Edition::Edition2024).tree())
+    nesting::tree(text).map_or_default(|file| outline_of(text, &file))
 }
 
 /// [`outline`] of a text that is parsed already.
@@ -430,7 +431,7 @@ impl Reader<'_> {
                 let comment = |k| matches!(k, SyntaxKind::COMMENT | SyntaxKind::WHITESPACE);
                 let first = node.children_with_tokens().find(|c| !comment(c.kind()));
                 let start = self.at(first.map_or(node.text_range().start(), |c| c.text_range().start()));
-                out.push(Item::Mod(Mod { name: name(m), vis: vis(m), attrs, start, paths, items }));
+                out.push(Item::Mod(Mod { name: module_name(m).unwrap_or_default(), vis: vis(m), attrs, start, paths, items }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {

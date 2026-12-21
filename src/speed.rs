@@ -2,7 +2,7 @@
 //!
 //! The work is the allocations in a lint, and apart from them its calls. rowan allocates each node and token that a walk
 //! visits, so a lint that looks at more of the tree counts more. A call that returns at once allocates nothing; the calls
-//! show a lint that is called on more nodes than before. It is counted on one thread, over the files of
+//! show a lint that is called on more nodes than before. It is counted on one worker, over the files of
 //! `tests/speed/corpus`, which no change edits.
 
 use allocation_counter::{measure, opt_out};
@@ -45,7 +45,39 @@ pub(crate) fn metered<R>(name: &'static str, check: impl FnOnce() -> R) -> R {
     out.expect("it ran")
 }
 
-/// The work of `run` on this thread, by meter.
+/// [`crate::work::counting`]: whether this thread counts.
+pub(crate) fn counting() -> bool {
+    ON.get()
+}
+
+/// [`crate::work::carry`]: on a worker of a thread that counts, the work of `run` there, rest included.
+pub(crate) fn carry<R>(counting: bool, run: impl FnOnce() -> R) -> (R, BTreeMap<&'static str, Work>) {
+    if !counting {
+        return (run(), BTreeMap::new());
+    }
+    let mut out = None;
+    let mut counted = counts(|| out = Some(run()));
+    // The worker's rest is the rest of the call that started it.
+    if let Some(rest) = counted.get_mut(REST) {
+        rest.calls = rest.calls.saturating_sub(1);
+    }
+    (out.expect("it ran"), counted)
+}
+
+/// [`crate::work::carried`]: add what a worker counted to this thread's counts.
+pub(crate) fn carried(counted: BTreeMap<&'static str, Work>) {
+    opt_out(|| {
+        COUNTS.with_borrow_mut(|counts| {
+            for (name, more) in counted {
+                let work = counts.entry(name).or_default();
+                work.allocations += more.allocations;
+                work.calls += more.calls;
+            }
+        });
+    });
+}
+
+/// The work of `run` on this thread and on the workers it starts, by meter.
 fn counts(run: impl FnOnce()) -> BTreeMap<&'static str, Work> {
     COUNTS.take();
     ON.set(true);

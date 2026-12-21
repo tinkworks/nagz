@@ -7,6 +7,12 @@ leak-timeout = { period = "500ms", result = "fail" }
 filter = "binary(doclinks)"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
+# Every lint on deep nesting and on each cut of the fixtures, in a debug build. The cuts take as long as there are lints and
+# fixtures: 99 s with 85 lints and 88 fixtures, 197 s with 111 and 114, on a 4 vCPU VM.
+[[profile.default.overrides]]
+filter = "test(nesting::) + binary(cuts)"
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 [profile.ci]
 fail-fast = false
 # No retries: a retry hides a real bug.
