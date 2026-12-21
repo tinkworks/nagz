@@ -507,6 +507,17 @@ mod tests {
         assert_eq!(lines(Lint::ManualNonExhaustive, text, &with("msrv = \"1.40\"")), [1]);
     }
 
+    /// A name under a `cfg` hides what the glob gives in the builds that have it: whether the struct is exported isn't
+    /// proven either way, so it has no finding (names.rs exports it, for `missing_safety_doc`).
+    #[test]
+    fn a_struct_that_a_name_under_a_cfg_may_hide_is_not_known_to_be_exported() {
+        let inner = "mod inner {\n    pub struct S {\n        pub a: u8,\n        _p: (),\n    }\n}\n";
+        let hidden = format!("{inner}pub mod outer {{\n    pub use super::inner::*;\n    #[cfg(unix)]\n    pub struct S;\n}}\n");
+        assert_eq!(lines(Lint::ManualNonExhaustive, &hidden, &Config::default()), [0; 0]);
+        let plain = format!("{inner}pub mod outer {{\n    pub use super::inner::*;\n}}\n");
+        assert_eq!(lines(Lint::ManualNonExhaustive, &plain, &Config::default()), [2]);
+    }
+
     #[test]
     fn a_variant_that_only_tests_build_is_not_built() {
         let head = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n";

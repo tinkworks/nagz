@@ -1,0 +1,126 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::mixed_attributes_style)]
+
+#[cfg(unix)] //~ clippy::mixed_attributes_style
+fn a_cfg_and_a_cfg() {
+    #![cfg(unix)]
+}
+
+#[inline]
+fn different_attributes() {
+    #![allow(unused)]
+}
+
+/// An outer doc, then an inner one.
+fn docs() { //~^ clippy::mixed_attributes_style
+    //! Inner.
+}
+
+mod only_inner_docs {
+    //! Inner.
+}
+
+/// Outer.
+mod a_module { //~^ clippy::mixed_attributes_style
+    //! Inner.
+}
+
+/** Outer. */
+mod block_docs { //~^ clippy::mixed_attributes_style
+    /*! Inner. */
+}
+
+#[must_use]
+#[cfg_attr(not(clippy), allow(unused))]
+#[allow(unused)] //~^^ clippy::mixed_attributes_style
+fn the_first_line_is_the_first_attribute() {
+    #![allow(dead_code)]
+}
+
+#[cfg_attr(clippy, inline)] //~ clippy::mixed_attributes_style
+fn cfg_attrs_either_way() {
+    #![cfg_attr(not(clippy), inline)]
+}
+
+#[cfg(unix)]
+mod cfg_and_cfg_attr {
+    #![cfg_attr(unix, allow(unused))]
+}
+
+struct S;
+
+#[allow(unused)] //~ clippy::mixed_attributes_style
+impl S {
+    #![allow(dead_code)]
+}
+
+#[allow(unused)] //~ clippy::mixed_attributes_style
+trait T {
+    #![allow(dead_code)]
+}
+
+#[allow(unused)] //~ clippy::mixed_attributes_style
+unsafe extern "C" {
+    #![allow(dead_code)]
+}
+
+#[unsafe(no_mangle)] //~ clippy::mixed_attributes_style
+extern "C" fn unsafe_attributes() {
+    #![unsafe(no_mangle)]
+}
+
+#[allow(unused)] //~ clippy::mixed_attributes_style
+fn same_name_other_arguments() {
+    #![allow(dead_code)]
+}
+
+#[inline]
+#[allow(unused)]
+fn only_outer() {}
+
+fn only_inner() {
+    #![allow(unused)]
+    #![allow(dead_code)]
+}
+
+#[allow(clippy::mixed_attributes_style)]
+#[inline]
+fn allowed() {
+    #![inline]
+}
+
+macro_rules! m {
+    () => {
+        #[inline]
+        fn from_a_macro() {
+            #![inline]
+        }
+    };
+}
+m!();
+
+#[cfg(any())]
+#[inline]
+fn taken_away() {
+    #![inline]
+}
+
+#[inline]
+fn doc_in_a_body() {
+    //! Inner.
+}
+
+fn not_items() {
+    #[allow(unused)]
+    {
+        #![allow(unused)]
+    }
+}
+
+trait Methods {
+    #[allow(unused)]
+    fn m(&self) {
+        #![allow(unused)]
+    }
+}

@@ -1,0 +1,64 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::should_panic_without_expect)]
+
+#[test]
+#[should_panic] //~ clippy::should_panic_without_expect
+fn bare() {}
+
+#[test]
+#[ should_panic ] //~ clippy::should_panic_without_expect
+fn spaced() {}
+
+#[should_panic] //~ clippy::should_panic_without_expect
+fn not_a_test() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[should_panic] //~ clippy::should_panic_without_expect
+    fn in_a_module() {}
+
+    #[test]
+    #[should_panic = "message"]
+    fn with_a_value() {}
+
+    #[test]
+    #[should_panic(expected = "message")]
+    fn with_expected() {}
+
+    #[test]
+    #[should_panic(expected = "message",)]
+    fn with_a_comma() {}
+
+    #[test]
+    #[should_panic( /* a */ expected /* b */ = /* c */ "message")]
+    fn with_comments() {}
+
+    #[test]
+    #[should_panic(expected = r#"a "quoted" message"#)]
+    fn with_a_raw_string() {}
+}
+
+fn in_a_body() {
+    #[should_panic] //~ clippy::should_panic_without_expect
+    let x = 1;
+}
+
+// Levels, and a name that rustc reads with the `r#` too.
+#[allow(clippy::should_panic_without_expect, reason = "the next attribute")]
+#[should_panic]
+fn allowed() {}
+
+#[allow(clippy::pedantic, reason = "the group")]
+#[should_panic]
+fn allowed_by_the_group() {}
+
+#[r#should_panic] //~ clippy::should_panic_without_expect
+fn raw_name() {}
+
+#[cfg_attr(not(test), should_panic)] //~ clippy::should_panic_without_expect
+fn in_cfg_attr() {}
+
+#[cfg_attr(docsrs, should_panic)]
+fn cfg_attr_off() {}

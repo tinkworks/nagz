@@ -1,0 +1,160 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::four_forward_slashes)]
+
+//// One line. //~ clippy::four_forward_slashes
+fn one() {}
+
+//// The first of two. //~ clippy::four_forward_slashes
+//// The second.
+fn two() {}
+
+//// Apart from the item. //~ clippy::four_forward_slashes
+
+fn apart() {}
+
+//// Over the docs. //~ clippy::four_forward_slashes
+/// Docs.
+fn over_docs() {}
+
+//// Over an attribute. //~ clippy::four_forward_slashes
+#[inline]
+fn over_an_attribute() {}
+
+/// Docs. //~ clippy::four_forward_slashes
+//// Under the docs.
+#[inline]
+fn under_docs() {}
+
+//// A bare one. //~ clippy::four_forward_slashes
+//// Next to a regular comment.
+// Regular.
+fn mixed_comments() {}
+
+    //// Indented. //~ clippy::four_forward_slashes
+fn indented() {}
+
+//// Over one that is not a mark, and the last three: //~ clippy::four_forward_slashes
+/////
+////!
+///// Five.
+fn marks() {}
+
+////
+fn bare() {} //~^ clippy::four_forward_slashes
+
+///// Five slashes.
+fn five() {}
+
+////! A bang.
+fn bang() {}
+
+// Regular.
+fn regular() {}
+
+//// Above a function that a `cfg` takes away.
+#[cfg(any())]
+fn taken_away() {}
+
+/// Not an item.
+fn first_of_two() {} //// Behind code.
+fn second_of_two() {}
+
+//// Over a constant. //~ clippy::four_forward_slashes
+const A: u8 = 1;
+fn after_code() {}
+
+//// Over an attribute on two lines.
+#[cfg_attr(
+    unix, inline)]
+fn two_line_attribute() {}
+
+//// Over a block comment.
+/* Block. */
+fn block_comment() {}
+
+//// Over a doc block.
+/** Docs. */
+fn doc_block() {}
+
+//// Struct. //~ clippy::four_forward_slashes
+struct S {
+    //// Field.
+    a: u8,
+}
+
+//// Enum. //~ clippy::four_forward_slashes
+enum E {
+    //// Variant.
+    A,
+}
+
+//// Union. //~ clippy::four_forward_slashes
+union U {
+    a: u8,
+}
+
+//// Trait. //~ clippy::four_forward_slashes
+trait T {
+    //// Method.
+    fn f();
+}
+
+//// Impl. //~ clippy::four_forward_slashes
+impl S {
+    //// Method.
+    fn m() {}
+}
+
+//// Module. //~ clippy::four_forward_slashes
+mod m {
+    //// In a module. //~ clippy::four_forward_slashes
+    pub fn f() {}
+}
+
+//// Use. //~ clippy::four_forward_slashes
+use std::fmt;
+
+//// Static. //~ clippy::four_forward_slashes
+static ST: u8 = 1;
+
+//// Alias. //~ clippy::four_forward_slashes
+type Alias = u8;
+
+//// Extern crate. //~ clippy::four_forward_slashes
+extern crate alloc;
+
+//// Extern block. //~ clippy::four_forward_slashes
+unsafe extern "C" {
+    //// Foreign function.
+    fn g();
+}
+
+//// Macro. //~ clippy::four_forward_slashes
+macro_rules! mr {
+    () => {};
+}
+
+fn in_a_body() {
+    //// Over a statement.
+    let a = 1;
+
+    //// Item in a body. //~ clippy::four_forward_slashes
+    fn nested() {}
+}
+
+#[allow(clippy::four_forward_slashes)]
+//// Allowed.
+fn allowed() {}
+
+//// Above the allow.
+#[allow(clippy::four_forward_slashes)]
+fn allowed_below() {}
+
+macro_rules! from_a_macro {
+    () => {
+        //// In a macro.
+        fn made() {}
+    };
+}
+from_a_macro!();

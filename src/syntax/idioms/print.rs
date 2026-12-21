@@ -60,6 +60,12 @@ pub(in crate::syntax) fn check(
     if is_argument(call, place.outside) {
         return;
     }
+    // Where a call is in another macro's arguments, these are the print lints' to say, as they are of its format string.
+    if place.outside.is_some()
+        && let Some((lint, message)) = crate::printing::of(name)
+    {
+        out(lint, call.text_range().start(), message.into());
+    }
     let Some(list) = wrapper.arg_list() else { return };
     let all: Vec<ast::Expr> = list.args().collect();
     // `writeln!(dst)` has no format string of its own to find.

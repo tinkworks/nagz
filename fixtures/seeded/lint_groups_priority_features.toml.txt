@@ -1,0 +1,18 @@
+# A bin that needs a feature that is off isn't built: clippy reads the levels of the lib, where `all` is allowed, and says
+# nothing. The bin's root, which raises `clippy::all`, is in the directory beside this file.
+[package]
+name = "manifest_features"
+version = "0.0.0"
+edition = "2024"
+
+[features]
+extra = []
+
+[[bin]]
+name = "manifest_features_bin"
+path = "src/main.rs"
+required-features = ["extra"]
+
+[lints.clippy]
+byte_char_slices = "warn"
+all = { level = "allow", priority = 0 }

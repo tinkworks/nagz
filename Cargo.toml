@@ -9,17 +9,54 @@ repository = "https://github.com/tinkworks/nagz"
 keywords = ["clippy", "lint", "rust-analyzer"]
 categories = ["development-tools"]
 
+[[test]]
+name = "doclinks"
+required-features = ["types"]
+
+[features]
+# `nagz --doc-links`: the lints that need name resolution, on rust-analyzer's `ra_ap_hir`. Off by default: it is most of a
+# rust-analyzer, minutes to build, and a run loads the whole workspace.
+types = [
+    "dep:ra_ap_cfg",
+    "dep:ra_ap_hir",
+    "dep:ra_ap_hir_def",
+    "dep:ra_ap_hir_expand",
+    "dep:ra_ap_ide_db",
+    "dep:ra_ap_load-cargo",
+    "dep:ra_ap_paths",
+    "dep:ra_ap_project_model",
+    "dep:ra_ap_vfs",
+]
+
+# The `ra_ap_*` crates have no stable API and pin each other exactly: every one moves in the same change.
 [dependencies]
-# The markdown parser of the pinned rustc, which clippy finds a `# Safety` heading with: the same version, so that
-# what is a heading is the same.
+# The markdown parser of the pinned rustc, the version in its lockfile: rustdoc parses docs with it, and clippy finds a
+# `# Safety` heading with it, so what is a link and what is a heading are the same.
 pulldown-cmark = { version = "=0.11.3", default-features = false }
-ra_ap_syntax = { version = "0.0.372", default-features = false }
+# The lexer that clippy tokenizes a doctest with (`needless_doctest_main`, `test_attr_in_doctest`); `ra_ap_syntax` has it
+# already, so no crate is added.
+ra-ap-rustc_lexer = { version = "0.180.0", default-features = false }
+ra_ap_cfg = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_hir = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_hir_def = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_hir_expand = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_ide_db = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_load-cargo = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_paths = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_project_model = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_syntax = { version = "=0.0.372", default-features = false }
+ra_ap_vfs = { version = "=0.0.372", default-features = false, optional = true }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# What `unicode_not_nfc` compares a string with: clippy's own crate for it, with no feature (it needs only `alloc`).
+unicode-normalization = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+# Counts the allocations of a lint for the speed record (src/speed.rs): the allocator around it is `unsafe`, which nagz has
+# none of. In the tests only.
+allocation-counter = { version = "0.8.1", default-features = false }
 # Property tests with shrinking and replay tokens (tests/props). Not on crates.io: pinned to a commit, as mek pins it.
 # A dev-dependency without a version is dropped when the crate is published.
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b", default-features = false }

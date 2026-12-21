@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 13;
+const ALGORITHM: u32 = 23;
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -117,4 +117,26 @@ impl Cache {
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("a map of strings to findings serializes")
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ALGORITHM;
+    use crate::summarize;
+
+    /// What the cache keeps of a file is pinned to `ALGORITHM`: a change to it that keeps the number would make a cache of
+    /// the build before answer for this one. 9035ffca and 57a40aa6 kept 17 for two summaries of an inline `cfg_attr` path.
+    #[test]
+    fn a_summary_of_another_shape_has_another_algorithm() {
+        let text =
+            "#![cfg(unix)]\n#[cfg_attr(unix, path = \"v\")]\nmod a {\n    #[cfg(test)]\n    mod b;\n}\n#[path = \"c.rs\"]\npub mod c;\n";
+        let summary = serde_json::to_string(&summarize(text)).expect("a summary serializes");
+        assert_eq!((ALGORITHM, summary.as_str()), (23, PINNED), "raise ALGORITHM, then pin the new summary");
+    }
+
+    const PINNED: &str = concat!(
+        r#"{"inner":{"attrs":[],"test":false,"test_code":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["unix","test"]},"#,
+        r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["not(unix)","test"]},"#,
+        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false},"public":true,"macro_use":false,"cfgs":[]}],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"has_rules":false}"#,
+    );
 }

@@ -1,0 +1,117 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+// The invisible characters in this file are a zero-width space, a soft hyphen and a word joiner.
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::invisible_characters)]
+
+const ZERO_WIDTH: &str = "a​b"; //~ clippy::invisible_characters
+const SOFT_HYPHEN: &str = "a­b"; //~ clippy::invisible_characters
+const WORD_JOINER: &str = "a⁠b"; //~ clippy::invisible_characters
+const RAW: &str = r"a​b"; //~ clippy::invisible_characters
+const RAW_HASHES: &str = r#"a​b"#; //~ clippy::invisible_characters
+const CHAR: char = '​'; //~ clippy::invisible_characters
+const TWO: &str = "a​b­c"; //~ clippy::invisible_characters
+const AFTER_NON_ASCII: &str = "é​"; //~ clippy::invisible_characters
+const NONE: &str = "abc é";
+const ESCAPED: &str = "a\u{200B}b";
+const BYTES: &[u8] = b"a";
+const C_STRING: &std::ffi::CStr = c"a​b";
+const OTHER: &str = "a\u{200B}​"; //~ clippy::invisible_characters
+static IN_A_STATIC: &str = "a​b"; //~ clippy::invisible_characters
+const MULTI: &str = "x\
+    ​y"; //~^ clippy::invisible_characters
+
+#[allow(clippy::invisible_characters)]
+const ALLOWED: &str = "a​b";
+
+#[doc = "a​b"]
+#[deprecated = "a​b"]
+#[cfg(feature = "a​b")]
+fn in_attributes() {}
+
+fn expressions(x: &str, y: i32, w: &mut String) {
+    let _ = "a​b".len(); //~ clippy::invisible_characters
+    let _ = Some("a​b"); //~ clippy::invisible_characters
+    let _ = if y == 1 { "a​b" } else { "" }; //~ clippy::invisible_characters
+    let _ = ["a​b", ""]; //~ clippy::invisible_characters
+    let _ = ("a​b", 'x'); //~ clippy::invisible_characters
+    let _: &[&str] = &["a​b"; 2]; //~ clippy::invisible_characters
+    let _ = x == "a​b"; //~ clippy::invisible_characters
+    let _ = Some("a​b").unwrap_or("c​d"); //~ clippy::invisible_characters
+    let _ = |a: &str| a == "a​b"; //~ clippy::invisible_characters
+    let _ = b'a';
+}
+
+fn patterns(x: &str) {
+    match x {
+        "a​b" => {}
+        _ => {}
+    }
+    if let "a​b" = x {}
+    let _ = matches!(x, "a​b");
+}
+
+fn format_strings(x: &str, w: &mut String) {
+    let _ = format!("a​b"); //~ clippy::invisible_characters
+    println!("a​"); //~ clippy::invisible_characters
+    println!("a​ {{"); //~ clippy::invisible_characters
+    println!("a​ {{}}"); //~ clippy::invisible_characters
+    println!(r"a​"); //~ clippy::invisible_characters
+    print!("a​"); //~ clippy::invisible_characters
+    eprintln!("a​"); //~ clippy::invisible_characters
+    eprint!("a​"); //~ clippy::invisible_characters
+    let _ = format_args!("a​"); //~ clippy::invisible_characters
+    let _ = std::format!("a​"); //~ clippy::invisible_characters
+    use std::fmt::Write;
+    writeln!(w, "a​").unwrap(); //~ clippy::invisible_characters
+    write!(w, "a​").unwrap(); //~ clippy::invisible_characters
+    writeln!(w, "a​ {}", 1).unwrap();
+    println!("a​ {}", 1);
+    println!("a​ {x}");
+    println!("a​ {x:?}");
+    println!("a​ {0}", x);
+    println!("a​ {a}", a = x);
+    println!(r"a​ {}", x);
+    println!("{}", "a​"); //~ clippy::invisible_characters
+    println!("b​ {}", "a​"); //~ clippy::invisible_characters
+    let _ = format_args!("a​ {}", x);
+    let _ = format!("a​ {}", x);
+    panic!("a​"); //~ clippy::invisible_characters
+    todo!("a​"); //~ clippy::invisible_characters
+    unimplemented!("a​"); //~ clippy::invisible_characters
+    unreachable!("a​"); //~ clippy::invisible_characters
+    unreachable!("a​ {}", x);
+    assert!(x == "a", "a​"); //~ clippy::invisible_characters
+    assert!(x == "a", "a​ {}", x);
+    assert!(x == "a​"); //~ clippy::invisible_characters
+    assert_eq!(x, "a​"); //~ clippy::invisible_characters
+    assert_eq!(x, "a", "a​"); //~ clippy::invisible_characters
+    assert_eq!(x, "a", "a​ {}", x);
+    assert_ne!(x, "a​"); //~ clippy::invisible_characters
+    debug_assert!(x == "a​"); //~ clippy::invisible_characters
+    let _ = vec!["a​"]; //~ clippy::invisible_characters
+    let _ = vec![format!("a​")]; //~ clippy::invisible_characters
+}
+
+fn other_macros(x: i32) {
+    let _ = concat!("a​b");
+    let _ = stringify!("a");
+    let _ = cfg!(feature = "a​b");
+    let _ = option_env!("a​b");
+    let _ = c"a​b";
+}
+
+fn dbg(x: i32) {
+    let _ = dbg!("a​b"); //~ clippy::invisible_characters
+    let _ = dbg!(x, "a​b"); //~ clippy::invisible_characters
+    let _ = dbg!(x.to_string().contains("a​b")); //~ clippy::invisible_characters
+    let _ = std::dbg!("a​b"); //~ clippy::invisible_characters
+    let _ = dbg!(x);
+    let _ = dbg!(
+        1,
+        "a​b", //~ clippy::invisible_characters
+    ); //~^^^ clippy::invisible_characters
+    let _ = dbg!(vec![
+        1,
+        2, "a​b".len() //~ clippy::invisible_characters
+    ]); //~^^^ clippy::invisible_characters
+}

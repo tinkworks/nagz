@@ -37,7 +37,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 }
 
 /// In an attribute, `name = literal` has an expression and the rest are tokens; what a `cfg_attr` holds may not be there.
-fn is_expression(literal: &SyntaxNode) -> bool {
+pub(super) fn is_expression(literal: &SyntaxNode) -> bool {
     let Some(meta) = literal.ancestors().find(|n| ast::Meta::can_cast(n.kind())) else { return true };
     meta.kind() == SyntaxKind::KEY_VALUE_META && meta.parent().is_some_and(|p| p.kind() == SyntaxKind::ATTR)
 }
@@ -72,6 +72,8 @@ fn octal_escapes(text: &str, mut found: impl FnMut(usize)) {
 }
 
 const INCONSISTENT: &str = "digits grouped inconsistently by underscores";
+const LARGE: &str = "digit groups should be smaller";
+const UNREADABLE: &str = "long literal lacking separators";
 const MISTYPED: &str = "mistyped literal suffix";
 const MIXED_CASE: &str = "inconsistent casing in hexadecimal literal";
 const UNUSUAL: &str = "digits of hex, binary or octal literal not in groups of equal size";
@@ -184,12 +186,12 @@ impl<'a> Number<'a> {
     fn grouping(&self, fractions: bool) -> Option<(Lint, &'static str)> {
         let integer = match self.group_size(self.integer.split('_'), true) {
             Ok(size) => size,
-            Err(lint) => return lint,
+            Err(lint) => return Some(lint),
         };
         let fraction = match self.fraction.map(|f| (f, self.group_size(f.rsplit('_'), fractions))) {
             None => return None,
             Some((text, Ok(size))) => (text, size),
-            Some((_, Err(lint))) => return lint,
+            Some((_, Err(lint))) => return Some(lint),
         };
         let consistent = match (integer, fraction.1) {
             (None, None) => true,
@@ -200,13 +202,9 @@ impl<'a> Number<'a> {
         (!consistent).then_some((Lint::InconsistentDigitGrouping, INCONSISTENT))
     }
 
-    /// How many digits a group has, if there are groups. An error ends the check: with what it found, or with a lint
-    /// of clippy's that isn't here (`large_digit_groups`, `unreadable_literal`), the second if `unreadable` says so.
-    fn group_size<'g>(
-        &self,
-        groups: impl Iterator<Item = &'g str>,
-        unreadable: bool,
-    ) -> Result<Option<usize>, Option<(Lint, &'static str)>> {
+    /// How many digits a group has, if there are groups. An error ends the check with what it found, `unreadable_literal`
+    /// only if `unreadable` says so.
+    fn group_size<'g>(&self, groups: impl Iterator<Item = &'g str>, unreadable: bool) -> Result<Option<usize>, (Lint, &'static str)> {
         let mut groups = groups.map(str::len);
         let first = groups.next().unwrap_or(0);
         // As in clippy, the second group of a number that isn't decimal is gone below.
@@ -214,15 +212,13 @@ impl<'a> Number<'a> {
             && let Some(second) = groups.next()
             && (!groups.all(|size| size == second) || first > second)
         {
-            return Err(Some((Lint::UnusualByteGroupings, UNUSUAL)));
+            return Err((Lint::UnusualByteGroupings, UNUSUAL));
         }
         match groups.next() {
-            Some(second) if !groups.all(|size| size == second) || first > second => {
-                Err(Some((Lint::InconsistentDigitGrouping, INCONSISTENT)))
-            }
-            Some(second) if second > 4 => Err(None),
+            Some(second) if !groups.all(|size| size == second) || first > second => Err((Lint::InconsistentDigitGrouping, INCONSISTENT)),
+            Some(second) if second > 4 => Err((Lint::LargeDigitGroups, LARGE)),
             Some(second) => Ok(Some(second)),
-            None if unreadable && first > 5 => Err(None),
+            None if unreadable && first > 5 => Err((Lint::UnreadableLiteral, UNREADABLE)),
             None => Ok(None),
         }
     }
@@ -232,7 +228,7 @@ impl<'a> Number<'a> {
 mod tests {
     use super::super::tests::{found, places};
     use super::octal_escapes;
-    use crate::{Config, Lint, lint_source};
+    use crate::{Config, Level, Lint, lint_source};
 
     #[test]
     fn an_escape_is_found_where_it_starts() {
@@ -268,6 +264,24 @@ mod tests {
         assert_eq!(count(&config), 0);
         config.apply_clippy_toml("unreadable-literal-lint-fractions = false").expect("valid");
         assert_eq!(count(&config), 1);
+    }
+
+    #[test]
+    fn a_long_number_is_unreadable_and_a_long_group_is_large() {
+        let mut config = Config::default();
+        config.set(Lint::UnreadableLiteral, Level::Warn);
+        config.set(Lint::LargeDigitGroups, Level::Warn);
+        let at = |text: &str, config: &Config| {
+            lint_source(&format!("const A: f64 = {text};"), config).iter().map(|f| (f.lint, f.message.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(at("123456", &config), [(Lint::UnreadableLiteral, "long literal lacking separators".into())]);
+        assert_eq!(at("12_34567", &config), [(Lint::LargeDigitGroups, "digit groups should be smaller".into())]);
+        assert_eq!(at("12345.5", &config), []);
+        // The option of clippy.toml: the digits after the point aren't looked at, and a long number there is no longer one.
+        assert_eq!(at("1.1234567", &config).len(), 1);
+        config.apply_clippy_toml("unreadable-literal-lint-fractions = false").expect("valid");
+        assert_eq!(at("1.1234567", &config), []);
+        assert_eq!(at("1234567.5", &config).len(), 1);
     }
 
     #[test]

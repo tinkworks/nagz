@@ -1,0 +1,127 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::non_minimal_cfg)]
+
+#[cfg(any(unix))] //~ clippy::non_minimal_cfg
+fn any_of_one() {}
+
+#[cfg(all(unix))] //~ clippy::non_minimal_cfg
+fn all_of_one() {}
+
+#[cfg(all())] //~ clippy::non_minimal_cfg
+fn all_of_none() {}
+
+#[cfg(any())]
+fn any_of_none() {}
+
+#[cfg(any(unix, windows))]
+fn any_of_two() {}
+
+#[cfg(all(any(unix)))] //~ clippy::non_minimal_cfg
+fn nested() {}
+
+#[cfg(not(any(unix)))]
+fn not_is_not_entered() {}
+
+#[cfg(any(all(unix), windows))] //~ clippy::non_minimal_cfg
+fn inside_two() {}
+
+#[cfg(all(unix, any(windows)))] //~ clippy::non_minimal_cfg
+fn beside_one() {}
+
+#[cfg(any(unix,))] //~ clippy::non_minimal_cfg
+fn trailing_comma() {}
+
+#[cfg(any(target_os = "linux"))] //~ clippy::non_minimal_cfg
+fn a_value() {}
+
+#[cfg_attr(any(unix), allow(dead_code))]
+fn a_cfg_attr_is_not_a_cfg() {}
+
+#[cfg_attr(unix, cfg(any(windows)))]
+fn a_cfg_in_a_cfg_attr() {}
+
+#[cfg(any(windows))] //~ clippy::non_minimal_cfg
+mod gone {
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    fn in_a_module_that_is_off() {}
+}
+
+fn in_a_body() {
+    #![cfg(any(unix))] //~ clippy::non_minimal_cfg
+
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    let a = 1;
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    {}
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    println!();
+    let _s = S {
+        #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+        a: 1,
+        b: 2,
+    };
+    match 1 {
+        #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+        1 => {}
+        _ => {}
+    }
+}
+
+struct S {
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    a: u8,
+    b: u8,
+}
+
+enum E {
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    A,
+    B,
+}
+
+fn with_param(#[cfg(any(unix))] a: u8) {} //~ clippy::non_minimal_cfg
+
+#[allow(clippy::non_minimal_cfg)]
+#[cfg(any(unix))]
+fn allowed() {}
+
+#[cfg(any(unix))]
+#[allow(clippy::non_minimal_cfg)]
+fn allowed_below() {}
+
+#[allow(clippy::non_minimal_cfg)]
+mod allowed_module {
+    #[cfg(any(unix))]
+    fn f() {}
+}
+
+macro_rules! m {
+    () => {
+        #[cfg(any(unix))]
+        fn from_a_macro() {}
+    };
+}
+m!();
+
+macro_rules! empty {
+    () => {};
+}
+
+#[cfg(any(unix))] //~ clippy::non_minimal_cfg
+empty!();
+
+trait T {
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    fn f();
+}
+
+impl T for S {
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    fn f() {}
+}
+
+unsafe extern "C" {
+    #[cfg(any(unix))] //~ clippy::non_minimal_cfg
+    fn g();
+}

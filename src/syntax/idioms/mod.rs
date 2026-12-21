@@ -14,6 +14,7 @@ mod std_calls;
 use super::arguments::{self, OwnMacros};
 use super::{Place, Sink, bare};
 use crate::source::own_attrs;
+use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
@@ -22,15 +23,15 @@ use std::borrow::Cow;
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if node.kind() == SyntaxKind::LITERAL {
-        approx_constant::check(node, config, outside, sink);
+        metered("approx_constant", || approx_constant::check(node, config, outside, sink));
     }
-    casts_and_ranges::check(node, config, outside, sink);
+    metered("casts_and_ranges", || casts_and_ranges::check(node, config, outside, sink));
     match node.kind() {
-        SyntaxKind::BIN_EXPR => comparisons::check(node, config, outside, sink),
-        SyntaxKind::CALL_EXPR => std_calls::check(node, config, outside, sink),
+        SyntaxKind::BIN_EXPR => metered("comparisons", || comparisons::check(node, config, outside, sink)),
+        SyntaxKind::CALL_EXPR => metered("std_calls", || std_calls::check(node, config, outside, sink)),
         SyntaxKind::METHOD_CALL_EXPR => {
-            print::explicit_write_method(node, outside, sink);
-            std_calls::check_method(node, config, outside, sink);
+            metered("explicit_write", || print::explicit_write_method(node, outside, sink));
+            metered("std_calls", || std_calls::check_method(node, config, outside, sink));
         }
         _ => {}
     }
@@ -105,7 +106,7 @@ fn in_const(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
 
 /// `node` and what is around it, innermost first. A macro's arguments are parsed apart: the nodes around its call go on
 /// from the last of those in the arguments.
-fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
+pub(in crate::syntax) fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
     let mut out: Vec<SyntaxNode> = node.ancestors().collect();
     let mut place = outside;
     while let Some(p) = place {
@@ -122,9 +123,9 @@ fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
 fn msrv_allows(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, since: u32) -> bool {
     let attribute = around(node, outside).iter().flat_map(|n| own_attrs(n).collect::<Vec<_>>()).find_map(|a| {
         let version = a.strip_prefix("clippy::msrv=\"")?.strip_suffix('"')?;
-        Some(crate::config::minor_of(version))
+        Some(crate::config::parse_version(version))
     });
-    attribute.unwrap_or(config.msrv).is_none_or(|msrv| msrv >= since)
+    attribute.unwrap_or_else(|| config.msrv()).is_none_or(|msrv| msrv >= (1, u64::from(since), 0))
 }
 
 /// Run the lints of this module that need only the name of a macro, on its call `call`: the one with `name` in the

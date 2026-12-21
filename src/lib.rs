@@ -7,11 +7,14 @@
 
 mod builds;
 mod cache;
+mod cargo_lints;
 mod cfg;
 mod change;
 mod complexity;
 mod config;
 mod crate_lints;
+#[cfg(feature = "types")]
+pub mod doclinks;
 mod duplicate_mod;
 mod files;
 mod gaps;
@@ -22,13 +25,19 @@ mod item_options;
 mod krate;
 mod lints;
 mod main_recursion;
+mod manifest;
 mod modtree;
 mod names;
+mod needed;
 mod needless;
+mod nesting;
 mod outline;
+mod printing;
 mod safety_doc;
 mod signatures;
 mod source;
+#[cfg(test)]
+mod speed;
 mod syntax;
 mod targets;
 mod tokens;
@@ -38,7 +47,7 @@ mod work;
 pub use cache::Cache;
 pub use change::{Added, Change, Located, items_at, lint_change, lint_located, subtract};
 pub use config::{Config, Level};
-pub use files::{Dir, Files, Memory};
+pub use files::{Dir, Files, Listing, Memory};
 pub use lints::Lint;
 pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};

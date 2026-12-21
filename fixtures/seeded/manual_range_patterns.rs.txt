@@ -1,0 +1,86 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::manual_range_patterns)]
+
+const ONE: u8 = 1;
+
+fn numbers(x: u8, y: i32, z: u128, c: char) {
+    match x {
+        1 | 2 | 3 => {} //~ clippy::manual_range_patterns
+        4 | 5 | 6 | 7 | 8 => {} //~ clippy::manual_range_patterns
+        9 | 11 | 10 => {} //~ clippy::manual_range_patterns
+        20..=25 | 26..=30 => {} //~ clippy::manual_range_patterns
+        31..=40 | 38..=50 | 51 => {} //~ clippy::manual_range_patterns
+        60..=70 | 71 => {} //~ clippy::manual_range_patterns
+        80..90 | 90 => {} //~ clippy::manual_range_patterns
+        100 | 101..=103 => {} //~ clippy::manual_range_patterns
+        110 | 111 | (112) => {} //~ clippy::manual_range_patterns
+        _ => {}
+    }
+    match y {
+        -3 | -2 | -1 | 0 => {} //~ clippy::manual_range_patterns
+        -10..=-5 | -4 => {} //~ clippy::manual_range_patterns
+        _ => {}
+    }
+    // Two numbers are as they should be.
+    match x {
+        1 | 2 => {}
+        3 | 5 => {}
+        _ => {}
+    }
+    // A gap.
+    match x {
+        1 | 2 | 4 => {}
+        10..=20 | 22..=30 => {}
+        40..=50 | 60 => {}
+        _ => {}
+    }
+    // A name, a character, a bound that is open or something else in the alternatives.
+    match x {
+        1 | 2 | ONE => {}
+        3 | 4 | 5 | _ if x > 6 => {}
+        0..=2 | ..=4 => {}
+        5..=7 | 8.. => {}
+        _ => {}
+    }
+    match c {
+        'a' | 'b' | 'c' => {}
+        'd'..='f' | 'g' => {}
+        _ => {}
+    }
+    match x {
+        1 | 2 | 3 if x > 2 => {} //~ clippy::manual_range_patterns
+        _ => {}
+    }
+    // Nested or-patterns are not looked into.
+    match Some(x) {
+        Some(1 | 2 | 3) => {} //~ clippy::manual_range_patterns
+        Some(4) | Some(5) | Some(6) => {}
+        _ => {}
+    }
+    match (x, y) {
+        (1 | 2 | 3, _) => {} //~ clippy::manual_range_patterns
+        _ => {}
+    }
+    if let 1 | 2 | 3 = x {} //~ clippy::manual_range_patterns
+    let (1 | 2 | 3) = 1u8 else { return }; //~ clippy::manual_range_patterns
+    matches!(x, 1 | 2 | 3); //~ clippy::manual_range_patterns
+    // Suffixes and underscores are numbers all the same.
+    match x {
+        1u8 | 2_u8 | 0x3 => {} //~ clippy::manual_range_patterns
+        _ => {}
+    }
+    match z {
+        0 | 1 | 2 => {} //~ clippy::manual_range_patterns
+        340282366920938463463374607431768211455 | 0 | 1 => {}
+        _ => {}
+    }
+}
+
+#[allow(clippy::manual_range_patterns)]
+fn allowed(x: u8) {
+    match x {
+        1 | 2 | 3 => {}
+        _ => {}
+    }
+}

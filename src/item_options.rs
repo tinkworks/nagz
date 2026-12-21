@@ -41,20 +41,13 @@ impl Default for ItemOptions {
 }
 
 impl ItemOptions {
-    /// Take the keys of a parsed `clippy.toml` that this family reads.
-    ///
-    /// # Errors
-    /// A key has the wrong type.
-    pub(crate) fn apply(&mut self, doc: &toml::Table) -> Result<(), String> {
-        let flag = |key: &str| -> Result<Option<bool>, String> {
-            doc.get(key).map(|v| v.as_bool().ok_or_else(|| format!("clippy.toml: {key} is not true or false"))).transpose()
-        };
-        if let Some(value) = doc.get("disallowed-names") {
-            let words = value.as_array().map(|a| a.iter().map(toml::Value::as_str).collect::<Option<Vec<_>>>());
-            let Some(Some(words)) = words else { return Err("clippy.toml: disallowed-names is not a list of strings".into()) };
+    /// Take the keys of a parsed `clippy.toml` that this family reads, whose types [`crate::manifest::clippy_toml`] checked.
+    pub(crate) fn apply(&mut self, doc: &toml::Table) {
+        let flag = |key: &str| doc.get(key).and_then(toml::Value::as_bool);
+        if let Some(words) = doc.get("disallowed-names").and_then(toml::Value::as_array) {
             // `".."` stands for the defaults, and a list without it replaces them.
             let mut names = Vec::new();
-            for word in words {
+            for word in words.iter().filter_map(toml::Value::as_str) {
                 if word == ".." {
                     names.extend(DEFAULT_DISALLOWED_NAMES.iter().map(ToString::to_string));
                 } else {
@@ -63,23 +56,21 @@ impl ItemOptions {
             }
             self.disallowed_names = names;
         }
-        if let Some(value) = doc.get("enum-variant-name-threshold") {
-            let count = value.as_integer().and_then(|i| u64::try_from(i).ok());
-            self.enum_variant_name_threshold = count.ok_or("clippy.toml: enum-variant-name-threshold is not a count")?;
+        if let Some(count) = doc.get("enum-variant-name-threshold").and_then(toml::Value::as_integer).and_then(|i| u64::try_from(i).ok()) {
+            self.enum_variant_name_threshold = count;
         }
-        if let Some(b) = flag("upper-case-acronyms-aggressive")? {
+        if let Some(b) = flag("upper-case-acronyms-aggressive") {
             self.upper_case_acronyms_aggressive = b;
         }
-        if let Some(b) = flag("avoid-breaking-exported-api")? {
+        if let Some(b) = flag("avoid-breaking-exported-api") {
             self.avoid_breaking_exported_api = b;
         }
-        if let Some(b) = flag("allow-private-module-inception")? {
+        if let Some(b) = flag("allow-private-module-inception") {
             self.allow_private_module_inception = b;
         }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.no_non_exhaustive = crate::config::is_before(version, 40);
         }
-        Ok(())
     }
 
     /// Note a level that a manifest sets, by the name it has there (`clippy::` included).
@@ -94,9 +85,11 @@ impl ItemOptions {
 mod tests {
     use super::*;
 
+    /// The options of `text`, or clippy's refusal of it.
     fn apply(text: &str) -> Result<ItemOptions, String> {
+        let (doc, _) = crate::manifest::clippy_toml(text)?;
         let mut options = ItemOptions::default();
-        options.apply(&text.parse::<toml::Table>().map_err(|e| e.to_string())?)?;
+        options.apply(&doc);
         Ok(options)
     }
 

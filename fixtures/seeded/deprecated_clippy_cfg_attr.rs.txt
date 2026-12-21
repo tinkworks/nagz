@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unexpected_cfgs, clippy::all)]
+#![warn(clippy::deprecated_clippy_cfg_attr)]
+#![cfg_attr(feature = "cargo-clippy", allow(dead_code))] //~ clippy::deprecated_clippy_cfg_attr
+
+#[cfg(feature = "cargo-clippy")] //~ clippy::deprecated_clippy_cfg_attr
+fn in_a_cfg() {}
+
+#[cfg_attr(feature = "cargo-clippy", allow(dead_code))] //~ clippy::deprecated_clippy_cfg_attr
+fn in_a_cfg_attr() {}
+
+#[cfg(not(feature = "cargo-clippy"))] //~ clippy::deprecated_clippy_cfg_attr
+fn under_not() {}
+
+#[cfg(all(unix, feature = "cargo-clippy"))] //~ clippy::deprecated_clippy_cfg_attr
+fn under_all() {}
+
+#[cfg(any(feature = "cargo-clippy", windows))] //~ clippy::deprecated_clippy_cfg_attr
+fn under_any() {}
+
+#[cfg(feature = "other")]
+fn another_feature() {}
+
+#[cfg(feature = "cargo-clippy-x")]
+fn a_longer_name() {}
+
+#[cfg(foo = "cargo-clippy")]
+fn another_key() {}
+
+#[cfg(feature)]
+fn no_value() {}
+
+#[cfg_attr(feature = "cargo-clippy", allow(dead_code), inline)]
+fn three_items() {}
+
+#[cfg_attr(all(feature = "cargo-clippy", unix), inline)] //~ clippy::deprecated_clippy_cfg_attr
+fn in_a_cfg_attr_predicate() {}
+
+#[cfg_attr(unix, cfg(feature = "cargo-clippy"))]
+fn in_a_cfg_attr_attribute() {}
+
+#[cfg_attr(unix, allow(dead_code))]
+fn unrelated() {}
+
+#[cfg(feature = r"cargo-clippy")] //~ clippy::deprecated_clippy_cfg_attr
+fn raw_value() {}
+
+#[allow(clippy::deprecated_clippy_cfg_attr)]
+#[cfg(feature = "cargo-clippy")]
+fn allowed() {}
+
+fn inner() {
+    #![cfg(feature = "cargo-clippy")] //~ clippy::deprecated_clippy_cfg_attr
+}
+
+struct S {
+    #[cfg(feature = "cargo-clippy")] //~ clippy::deprecated_clippy_cfg_attr
+    a: u8,
+}

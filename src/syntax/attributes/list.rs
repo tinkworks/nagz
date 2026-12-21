@@ -1,0 +1,195 @@
+//! The attributes of one node as clippy's later passes see them: after `cfg` and `cfg_attr` are settled and the
+//! attributes that are macros are gone.
+//!
+//! A `cfg` that holds stays as a trace of itself, and so does a `cfg_attr`, which gives what it holds in its place when
+//! its predicate does. What a predicate says is [`crate::cfg::known`]: what a clippy run settles on every target, and
+//! nothing for a feature or a target. An attribute under a predicate that isn't settled gives nothing here, so what is
+//! found from this list is a subset of what clippy finds.
+
+use super::meta::{Args, Attr, Inner, Meta};
+use crate::source;
+use crate::syntax::empty_lines::{self, Kind};
+use crate::work::counted;
+use ra_ap_syntax::ast::{self, AstNode};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextRange, TextSize};
+
+/// What a name is when clippy looks: [`empty_lines::kind`]'s answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::syntax) enum Class {
+    /// One of rustc's or of a tool's: it stays on the item.
+    Kept,
+    /// A macro of std's: it is gone.
+    Gone,
+    /// A macro, or a derive's helper.
+    Unknown,
+}
+
+/// One attribute of the list.
+#[derive(Clone, Debug)]
+pub(in crate::syntax) enum Entry {
+    /// A doc comment, as it is written.
+    Doc { inner: bool, block: bool, start: TextSize, range: TextRange, text: String },
+    /// An attribute. `start` is where its span starts: the `#`, or inside the `cfg_attr` that gave it.
+    Attr { inner: bool, start: TextSize, meta: Meta, class: Class },
+    /// A `cfg` that holds.
+    CfgTrace { inner: bool, start: TextSize },
+    /// A `cfg_attr`.
+    CfgAttrTrace { inner: bool, start: TextSize },
+}
+
+impl Entry {
+    pub(in crate::syntax) fn inner(&self) -> bool {
+        match self {
+            Entry::Doc { inner, .. } | Entry::Attr { inner, .. } | Entry::CfgTrace { inner, .. } | Entry::CfgAttrTrace { inner, .. } => {
+                *inner
+            }
+        }
+    }
+
+    pub(in crate::syntax) fn start(&self) -> TextSize {
+        match self {
+            Entry::Doc { start, .. } | Entry::Attr { start, .. } | Entry::CfgTrace { start, .. } | Entry::CfgAttrTrace { start, .. } => {
+                *start
+            }
+        }
+    }
+}
+
+/// The list of one node.
+#[derive(Debug, Default)]
+pub(in crate::syntax) struct List {
+    /// In order: those before the item, then those inside it.
+    pub(in crate::syntax) entries: Vec<Entry>,
+    /// A `cfg` that doesn't hold in a clippy run takes the node away.
+    pub(in crate::syntax) removed: bool,
+    /// Docs that this can't read: a `doc` that is no string, or one in a `cfg_attr` that is on in some builds.
+    pub(in crate::syntax) docs_unknown: bool,
+}
+
+impl List {
+    /// Where the first attribute that stays is.
+    pub(in crate::syntax) fn first(&self) -> Option<TextSize> {
+        self.entries.iter().find(|e| !matches!(e, Entry::Attr { class: Class::Gone, .. })).map(Entry::start)
+    }
+}
+
+/// The attributes written on `node` and, in the body of an item or block, inside it.
+pub(in crate::syntax) fn of(node: &SyntaxNode) -> List {
+    let mut list = List::default();
+    for child in written(node) {
+        let at = child.text_range().start();
+        if let Some(attr) = ast::Attr::cast(child.clone()) {
+            let parsed = Attr::of(&attr);
+            // A `doc` that is no string, such as `include_str!`, says something this can't read.
+            list.docs_unknown |= parsed.meta.is_none() && crate::modtree::attr_text(&attr).starts_with("doc");
+            expand(&parsed, &mut list);
+        } else if let Some(token) = child.first_token() {
+            let inner = token.kind() == SyntaxKind::INNER_DOC_COMMENT;
+            let text = token.text().trim_end_matches('\r').to_string();
+            list.entries.push(Entry::Doc { inner, block: text.starts_with("/*"), start: at, range: child.text_range(), text });
+        }
+    }
+    list
+}
+
+/// The attributes and doc comments of `node` in the order a parser gives them: its own, then those in its body.
+pub(in crate::syntax) fn written(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + use<> {
+    let leading = |n: &SyntaxNode| {
+        counted(n.children()).take_while(|c| matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT)).collect::<Vec<_>>()
+    };
+    let own = if ast::AnyHasAttrs::can_cast(node.kind()) { leading(node) } else { Vec::new() };
+    let body = match node.kind() {
+        SyntaxKind::FN => node.last_child().and_then(|b| b.first_child()).filter(|b| b.kind() == SyntaxKind::STMT_LIST),
+        // A block that is a statement or a value has its own; that of a function, a loop or a branch is theirs.
+        SyntaxKind::BLOCK_EXPR if node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::EXPR_STMT | SyntaxKind::LET_STMT)) => {
+            node.children().find(|b| b.kind() == SyntaxKind::STMT_LIST)
+        }
+        SyntaxKind::LOOP_EXPR | SyntaxKind::WHILE_EXPR | SyntaxKind::FOR_EXPR => {
+            let body = node.children().find(|b| b.kind() == SyntaxKind::BLOCK_EXPR);
+            body.and_then(|b| b.children().find(|b| b.kind() == SyntaxKind::STMT_LIST))
+        }
+        SyntaxKind::EXTERN_BLOCK | SyntaxKind::IMPL | SyntaxKind::MODULE | SyntaxKind::TRAIT => node.last_child(),
+        _ => None,
+    };
+    let inside = body.map_or_default(|b| leading(&b));
+    own.into_iter().chain(inside)
+}
+
+/// `meta` as the text that [`crate::modtree::attr_text`] makes of an attribute: no spaces.
+pub(in crate::syntax) fn render(meta: &Meta) -> String {
+    let mut out = meta.path.iter().map(|s| if s == "{{root}}" { "" } else { s.as_str() }).collect::<Vec<_>>().join("::");
+    match &meta.args {
+        Args::Word => {}
+        Args::Value(lit) => {
+            out.push('=');
+            out.push_str(&lit.text);
+        }
+        Args::List(items) => {
+            out.push('(');
+            let rendered: Vec<String> = items
+                .iter()
+                .map(|item| match item {
+                    Inner::Meta(m) => render(m),
+                    Inner::Lit(l) => l.text.clone(),
+                })
+                .collect();
+            out.push_str(&rendered.join(","));
+            out.push(')');
+        }
+    }
+    out
+}
+
+fn expand(attr: &Attr, list: &mut List) {
+    if let Some(meta) = &attr.meta {
+        add(meta, attr.inner, attr.range.start(), list);
+    }
+}
+
+fn add(meta: &Meta, inner: bool, start: TextSize, list: &mut List) {
+    if meta.has_name("cfg_attr") {
+        list.entries.push(Entry::CfgAttrTrace { inner, start });
+        let Some([predicate, attrs @ ..]) = meta.list() else { return };
+        let Inner::Meta(predicate) = predicate else { return };
+        match crate::cfg::known(&render(predicate)) {
+            Some(true) => {
+                for item in attrs.iter().filter_map(Inner::meta) {
+                    add(item, inner, item.range.start(), list);
+                }
+            }
+            Some(false) => {}
+            None => list.docs_unknown |= attrs.iter().filter_map(Inner::meta).any(mentions_doc),
+        }
+    } else if meta.has_name("cfg") {
+        let predicate = meta.list().and_then(|items| match items {
+            [Inner::Meta(predicate)] => Some(render(predicate)),
+            _ => None,
+        });
+        if predicate.is_some_and(|p| crate::cfg::known(&p) == Some(false)) {
+            list.removed = true;
+        } else {
+            list.entries.push(Entry::CfgTrace { inner, start });
+        }
+    } else {
+        let class = match empty_lines::kind(&render(meta)) {
+            Kind::Kept => Class::Kept,
+            Kind::Gone => Class::Gone,
+            Kind::Unknown | Kind::When { .. } => Class::Unknown,
+        };
+        list.entries.push(Entry::Attr { inner, start, meta: meta.clone(), class });
+    }
+}
+
+/// Does `meta` say `doc`, or a `cfg_attr` in it?
+fn mentions_doc(meta: &Meta) -> bool {
+    meta.has_name("doc") || (meta.has_name("cfg_attr") && meta.list().into_iter().flatten().filter_map(Inner::meta).any(mentions_doc))
+}
+
+/// Whether a `cfg` that doesn't hold in a clippy run is on `node` or on what is around it.
+pub(in crate::syntax) fn is_removed(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|n| {
+        source::own_attrs(&n).any(|text| {
+            text.strip_prefix("cfg(").and_then(|rest| rest.strip_suffix(')')).is_some_and(|p| crate::cfg::known(p) == Some(false))
+        })
+    })
+}

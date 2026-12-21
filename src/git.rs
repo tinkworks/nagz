@@ -1,8 +1,8 @@
 //! The two sides of a change in a git checkout: a commit's tree, read from the object store, and the working
 //! tree. Paths are relative to the directory git runs in, so a subdirectory of a repository works too.
 
-use crate::files::{Files, wanted};
-use std::collections::{HashMap, HashSet};
+use crate::files::{Files, Listing, Store, named};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -95,10 +95,16 @@ impl Drop for Batch {
     }
 }
 
+/// The modes that git gives a symbolic link and a submodule.
+const LINK: &str = "120000";
+const SUBMODULE: &str = "160000";
+
 /// A commit's tree under a directory, read from git's object store: nothing is checked out.
 pub struct Commit {
-    paths: Vec<PathBuf>,
-    blobs: HashMap<PathBuf, String>,
+    /// The object of each file.
+    store: Store<String>,
+    /// The submodules: git has no file of theirs.
+    unlisted: Vec<PathBuf>,
     batch: Mutex<Option<Batch>>,
     failed: AtomicUsize,
 }
@@ -110,25 +116,20 @@ impl Commit {
     /// When git can't list it.
     pub fn new(dir: &Path, commit: &str) -> Result<Commit, GitError> {
         let listing = git(dir, &["ls-tree", "-r", "-z", commit])?;
-        let mut blobs = HashMap::new();
-        let mut paths = Vec::new();
+        // Every file, also one that isn't listed: a `mod` or an `include_str!` may name it.
+        let (mut blobs, mut linked, mut unlisted) = (BTreeMap::new(), Vec::new(), Vec::new());
         for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
             let entry = String::from_utf8_lossy(entry);
             let Some((meta, path)) = entry.split_once('\t') else { continue };
             let mut meta = meta.split_whitespace();
-            // A symlink's blob is its target's path, not Rust: skipped, as `Dir` and `Worktree` skip it.
-            let (Some(mode), Some("blob"), Some(oid)) = (meta.next(), meta.next(), meta.next()) else { continue };
-            if mode == "120000" {
-                continue;
-            }
             let path = PathBuf::from(path);
-            if wanted(&path) {
-                paths.push(path.clone());
+            match (meta.next(), meta.next(), meta.next()) {
+                (Some(LINK), _, Some(oid)) => linked.push((path, oid.to_string())),
+                (Some(SUBMODULE), ..) => unlisted.push(path),
+                (_, Some("blob"), Some(oid)) => drop(blobs.insert(path, oid.to_string())),
+                _ => {}
             }
-            // Any other file can be read, as from a directory: an `include_str!` names one.
-            blobs.insert(path, oid.to_string());
         }
-        paths.sort();
         let child = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -138,8 +139,15 @@ impl Commit {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| GitError(format!("git cat-file: {e}")))?;
-        let batch = Batch::from_child(child);
-        Ok(Commit { paths, blobs, batch: Mutex::new(batch), failed: AtomicUsize::new(0) })
+        let mut batch = Batch::from_child(child);
+        // A link's blob is what it says.
+        let mut links = BTreeMap::new();
+        for (path, oid) in linked {
+            let to = batch.as_mut().and_then(|b| b.read(&oid));
+            let to = to.ok_or_else(|| GitError(format!("git cat-file couldn't give the link {}", path.display())))?;
+            links.insert(path, PathBuf::from(String::from_utf8_lossy(&to).into_owned()));
+        }
+        Ok(Commit { store: Store::new(blobs, links), unlisted, batch: Mutex::new(batch), failed: AtomicUsize::new(0) })
     }
 }
 
@@ -164,13 +172,28 @@ impl Files for Commit {
         Path::new("")
     }
     fn paths(&self) -> &[PathBuf] {
-        &self.paths
+        self.store.paths()
     }
     fn has(&self, path: &Path) -> bool {
-        wanted(path) && self.blobs.contains_key(path)
+        self.store.has(path)
+    }
+    fn unlisted(&self) -> &[PathBuf] {
+        &self.unlisted
+    }
+    fn links(&self) -> &[PathBuf] {
+        self.store.links()
+    }
+    fn real(&self, path: &Path) -> PathBuf {
+        self.store.real(path)
+    }
+    fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        self.store.dirs_in(dir)
+    }
+    fn below(&self, dir: &Path) -> Listing {
+        self.store.below(dir)
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        let oid = self.blobs.get(path)?;
+        let (_, oid) = self.store.get(path)?;
         let mut batch = self.batch.lock().ok()?;
         let bytes = batch.as_mut().and_then(|b| b.read(oid));
         if bytes.is_none() {
@@ -180,13 +203,16 @@ impl Files for Commit {
         }
         bytes
     }
+    fn link_to(&self, path: &Path) -> Option<PathBuf> {
+        self.store.link(path)
+    }
 }
 
 /// The working tree under a directory: the files git tracks and the untracked ones it doesn't ignore.
 pub struct Worktree {
     dir: PathBuf,
-    paths: Vec<PathBuf>,
-    set: HashSet<PathBuf>,
+    store: Store<()>,
+    unlisted: Vec<PathBuf>,
 }
 
 impl Worktree {
@@ -195,15 +221,33 @@ impl Worktree {
     /// # Errors
     /// When git can't list it.
     pub fn new(dir: &Path) -> Result<Worktree, GitError> {
-        let listed = git(dir, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."])?;
-        let mut paths: Vec<PathBuf> = nul_paths(&listed)
-            .into_iter()
-            .filter(|p| wanted(p) && std::fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.file_type().is_file()))
-            .collect();
-        paths.sort();
-        paths.dedup();
-        let set = paths.iter().cloned().collect();
-        Ok(Worktree { dir: dir.to_path_buf(), paths, set })
+        let tracked = git(dir, &["ls-files", "-z", "--stage", "--", "."])?;
+        let others = git(dir, &["ls-files", "-z", "--others", "--exclude-standard", "--", "."])?;
+        let staged = tracked.split(|&b| b == 0).filter_map(|entry| {
+            let entry = String::from_utf8_lossy(entry);
+            let (meta, path) = entry.split_once('\t')?;
+            Some((PathBuf::from(path), Some(meta.split(' ').next()?.to_string())))
+        });
+        let (mut files, mut links, mut unlisted) = (Vec::new(), BTreeMap::new(), Vec::new());
+        for (path, mode) in staged.chain(nul_paths(&others).into_iter().map(|p| (p, None))) {
+            let plain = mode.as_deref().is_some_and(|m| m != LINK && m != SUBMODULE);
+            if plain && !named(&path) {
+                // Nothing but a `#[path]` asks for it, and a file that is gone can't be read then.
+                files.push((path, ()));
+                continue;
+            }
+            let at = dir.join(&path);
+            let Ok(kind) = std::fs::symlink_metadata(&at).map(|m| m.file_type()) else { continue };
+            if kind.is_symlink() {
+                links.extend(std::fs::read_link(&at).ok().map(|to| (path, to)));
+            } else if kind.is_dir() {
+                // A submodule, or another checkout that git doesn't look into.
+                unlisted.push(path);
+            } else if kind.is_file() {
+                files.push((path, ()));
+            }
+        }
+        Ok(Worktree { dir: dir.to_path_buf(), store: Store::new(files.into_iter().collect(), links), unlisted })
     }
 }
 
@@ -212,12 +256,34 @@ impl Files for Worktree {
         Path::new("")
     }
     fn paths(&self) -> &[PathBuf] {
-        &self.paths
+        self.store.paths()
     }
     fn has(&self, path: &Path) -> bool {
-        self.set.contains(path)
+        self.store.has(path)
+    }
+    fn unlisted(&self) -> &[PathBuf] {
+        &self.unlisted
+    }
+    fn links(&self) -> &[PathBuf] {
+        self.store.links()
+    }
+    fn real(&self, path: &Path) -> PathBuf {
+        self.store.real(path)
+    }
+    fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        // The disk says what a link out of the tree leads to: cargo takes only a directory.
+        self.store.dirs_in(dir).into_iter().filter(|d| self.dir.join(d).is_dir()).collect()
+    }
+    fn below(&self, dir: &Path) -> Listing {
+        let listing = self.store.below(dir);
+        // A link to nothing is no directory, for cargo too.
+        if listing.outside.is_empty() || self.dir.join(dir).is_dir() { listing } else { Listing::default() }
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        std::fs::read(self.dir.join(path)).ok()
+        let (real, ()) = self.store.get(path)?;
+        std::fs::read(self.dir.join(real)).ok()
+    }
+    fn link_to(&self, path: &Path) -> Option<PathBuf> {
+        std::fs::read_link(self.dir.join(path)).ok()
     }
 }
