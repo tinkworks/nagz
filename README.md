@@ -96,6 +96,8 @@ And what to know of nagz itself before it gates anything:
   `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
   the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
   it can miss a finding there, and gives no false one.
+- In edition 2015, the argument of `try!(..)` is read as a macro's: only the lints that look in macros' arguments see what is
+  in it, and clippy reports every lint there. A crate's own `try!` is taken for std's.
 - A `cfg_attr` that depends on a feature or a target sets no level.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
   top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
