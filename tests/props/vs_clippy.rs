@@ -126,6 +126,40 @@ const KNOWN: &[Known] = &[
         way: Way::NagzSilent,
         note: "#42 (6): `allow-unwrap-in-tests` and `allow-dbg-in-tests` take a workspace member's `tests/` for test code",
     },
+    Known {
+        tag: "glob-in-module",
+        lints: &[
+            "clippy::borrowed_box",
+            "clippy::linkedlist",
+            "clippy::needless_lifetimes",
+            "clippy::elidable_lifetime_names",
+            "clippy::extra_unused_lifetimes",
+            "clippy::init_numbered_fields",
+            "clippy::legacy_numeric_constants",
+        ],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a name that a glob of another file may give is not taken for std's or the file's own",
+    },
+    Known {
+        tag: "cfg-target",
+        lints: &[
+            "clippy::borrowed_box",
+            "clippy::linkedlist",
+            "clippy::init_numbered_fields",
+            "clippy::pub_underscore_fields",
+            "clippy::no_mangle_with_rust_abi",
+            "clippy::similar_names",
+            "clippy::many_single_char_names",
+        ],
+        way: Way::NagzSilent,
+        note: "Lint::gap: code under a `cfg` that the target decides (`unix`, `windows`, `target_*`) isn't reported, as nagz can't know the target",
+    },
+    Known {
+        tag: "import",
+        lints: &["clippy::wildcard_imports", "clippy::enum_glob_use"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a glob of a module in another file, or what it gives, isn't known",
+    },
     Known { tag: "cfg-off", lints: &[], way: Way::Either, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
 ];
 
@@ -276,6 +310,29 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
+            "glob-in-module",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nborrowed_box = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs", "mod a;\npub use self::a::*;\npub fn f(x: &Box<u8>) -> u8 {\n    **x\n}\n".into()),
+                ("src/a.rs", "pub fn g() {}\n".into()),
+            ],
+        ),
+        (
+            "cfg-target",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nborrowed_box = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs", "#[cfg(unix)]\npub fn f(x: &Box<u8>) -> u8 {\n    **x\n}\n".into()),
+            ],
+        ),
+        (
+            "import",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nwildcard_imports = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs", "mod a;\nuse self::a::*;\npub fn f() -> u8 {\n    g()\n}\n".into()),
+                ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
+            ],
+        ),
+        (
             "cfg-off",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
@@ -347,6 +404,9 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("same-priority:restriction", &[], &[("src/lib.rs", 2, "clippy::unwrap_used")]),
     ("cfg-attr-other", &[("src/lib.rs", 3, "clippy::unwrap_used")], &[]),
     ("member-tests-dir", &[("p0/tests/it/main.rs", 2, "clippy::unwrap_used")], &[]),
+    ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
+    ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
+    ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("cfg-off", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[("src/lib.rs", 1, "clippy::duplicate_mod")]),
 ];
 

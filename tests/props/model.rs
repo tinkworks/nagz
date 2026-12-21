@@ -507,7 +507,7 @@ impl Kind {
             Kind::BoxNear => one(format!("pub fn {f}(x: &mut Box<u8>, y: &Box<[u8]>) -> usize {{\n    **x as usize + y.len()\n}}")),
             Kind::LinkedListType => one(format!("fn {f}(x: std::collections::LinkedList<u8>) -> usize {{\n    x.len()\n}}")),
             Kind::NumberedFields => vec![format!("pub struct {s}(pub u8, pub u8);").lines().map(str::to_string).collect(), format!("pub fn {f}() -> {s} {{\n    {s} {{ 0: 1, 1: 2 }}\n}}").lines().map(str::to_string).collect()],
-            Kind::NumberedFieldsNear => vec![format!("pub struct {s}(pub u8, pub u8);").lines().map(str::to_string).collect(), format!("pub fn {f}() -> {s} {{\n    {s} {{ 1: 1, 0: f1() }}\n}}\nfn f1() -> u8 {{\n    0\n}}").lines().map(str::to_string).collect()],
+            Kind::NumberedFieldsNear => vec![format!("pub struct {s}(pub u8, pub u8);").lines().map(str::to_string).collect(), format!("pub fn {f}() -> {s} {{\n    {s} {{ 1: 1, 0: h{n}() }}\n}}\nfn h{n}() -> u8 {{\n    0\n}}").lines().map(str::to_string).collect()],
             Kind::UnderscoreField => one(format!("pub struct {s} {{\n    pub _a: u8,\n}}")),
             Kind::UnderscoreFieldNear => one(format!("pub struct {s} {{\n    _a: u8,\n    pub(crate) _b: u8,\n}}")),
             Kind::NoMangleRust => one(format!("#[unsafe(no_mangle)]\npub fn {f}() {{}}")),
@@ -524,9 +524,9 @@ impl Kind {
             Kind::SimilarNames => one(format!("pub fn {f}() -> u8 {{\n    let hello = 1;\n    let hallo = 2;\n    hello + hallo\n}}")),
             Kind::SimilarNamesNear => one(format!("pub fn {f}() -> u8 {{\n    let first = 1;\n    let second = 2;\n    first + second\n}}")),
             Kind::SingleCharNames => one(format!("pub fn {f}(a: u8, b: u8, c: u8, d: u8, e: u8) -> u8 {{\n    a + b + c + d + e\n}}")),
-            Kind::WildcardModule => vec![format!("pub mod {m} {{\n    pub fn g{n}() -> u8 {{\n        1\n    }}\n}}").lines().map(str::to_string).collect(), format!("use self::{m}::*;\npub fn {f}() -> u8 {{\n    g{n}()\n}}").lines().map(str::to_string).collect()],
+            Kind::WildcardModule => vec![format!("pub mod {m} {{\n    pub fn g{n}() -> u8 {{\n        1\n    }}\n}}").lines().map(str::to_string).collect(), format!("pub fn {f}() -> u8 {{\n    use self::{m}::*;\n    g{n}()\n}}").lines().map(str::to_string).collect()],
             Kind::WildcardPub => vec![format!("pub mod {m} {{\n    pub fn g{n}() -> u8 {{\n        1\n    }}\n}}").lines().map(str::to_string).collect(), format!("pub use self::{m}::*;").lines().map(str::to_string).collect()],
-            Kind::EnumGlob => vec![format!("pub enum E{n} {{\n    A,\n    B,\n}}").lines().map(str::to_string).collect(), format!("use self::E{n}::*;\npub fn {f}() -> E{n} {{\n    A\n}}").lines().map(str::to_string).collect()],
+            Kind::EnumGlob => vec![format!("pub enum E{n} {{\n    A,\n    B,\n}}").lines().map(str::to_string).collect(), format!("pub fn {f}() -> E{n} {{\n    use self::E{n}::*;\n    A\n}}").lines().map(str::to_string).collect()],
         }
     }
 
@@ -759,6 +759,9 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
     }
+    if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
+        tags.push("cfg-target");
+    }
     if narrow(builds, attrs) == (false, false) {
         tags.push("cfg-off");
     }
@@ -778,6 +781,12 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
             }
         }
     }
+    // A glob of a module that is a file, which a lint of one file can't read, may give a name that the lint takes for another's.
+    let globbed = items.iter().any(|i| match i {
+        Item::Import { .. } => !children.is_empty(),
+        Item::Piece(p) => matches!(p.kind, Kind::WildcardModule | Kind::WildcardPub | Kind::EnumGlob),
+        Item::Mod(_) => false,
+    });
     let mut again: Vec<(&'static str, bool)> = Vec::new();
     let mut imported: Vec<String> = Vec::new();
     for item in items {
@@ -786,6 +795,9 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 let mut blocks = p.kind.items(p.id, place.edition);
                 let mut tags = place.tags.clone();
                 tags.push(p.kind.tag());
+                if globbed {
+                    tags.push("glob-in-module");
+                }
                 let last = blocks.pop().unwrap_or_default();
                 for block in blocks {
                     tree.text(file, &block.join("\n"), &tags);
