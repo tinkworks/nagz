@@ -143,9 +143,9 @@ fn is_item(node: &SyntaxNode) -> bool {
 fn msrv_allows(node: &SyntaxNode, config: &Config, since: u32) -> bool {
     let attribute = node.ancestors().flat_map(|n| own_attrs(&n).collect::<Vec<_>>()).find_map(|a| {
         let version = a.strip_prefix("clippy::msrv=\"")?.strip_suffix('"')?;
-        Some(crate::config::minor_of(version))
+        Some(crate::config::parse_version(version))
     });
-    attribute.unwrap_or(config.msrv).is_none_or(|msrv| msrv >= since)
+    attribute.unwrap_or_else(|| config.msrv()).is_none_or(|msrv| msrv >= (1, u64::from(since), 0))
 }
 
 /// What these lints get wrong, which [`Lint::gap`] says.

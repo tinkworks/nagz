@@ -1,4 +1,4 @@
-//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings]`
+//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //!
 //! Without `root`, the current directory.
@@ -7,7 +7,8 @@
 //! checkout: it lints only what the working tree's change since the merge base of `REV` and `HEAD`
 //! reaches, on both sides, and prints only the findings the change adds. `--force-warn`
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
-//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides.
+//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides. `-W`, `-A`, `-D` and
+//! `-F` set the level of a lint or a group (`-W clippy::pedantic`) after the manifest's and before attributes.
 //!
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
 //! the workspace's docs.
@@ -35,6 +36,8 @@ struct Args {
     doc_links: bool,
     private_items: bool,
     packages: Vec<String>,
+    /// A `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
+    levels: bool,
 }
 
 impl Args {
@@ -58,12 +61,22 @@ impl Args {
                         .push(Lint::from_name(&name).ok_or_else(|| format!("--force-warn {name}: not a lint nagz ports"))?);
                 }
                 "-Dwarnings" | "--deny=warnings" => out.config.deny_warnings = true,
-                "-D" | "--deny" => {
-                    let name = value("`warnings`")?;
-                    if name != "warnings" {
-                        return Err(format!("{arg} {name}: only `{arg} warnings` is known"));
+                "-D" | "--deny" | "-W" | "--warn" | "-A" | "--allow" | "-F" | "--forbid" => {
+                    let name = value("a lint or a group")?;
+                    refuse_unknown(&arg, &name)?;
+                    if matches!(arg.as_str(), "-D" | "--deny") && name == "warnings" {
+                        out.config.deny_warnings = true;
+                    } else {
+                        out.config.set_on_command_line(&name, command_line_level(&arg));
+                        out.levels = true;
                     }
-                    out.config.deny_warnings = true;
+                }
+                // `-Wclippy::pedantic`, as rustc takes it.
+                flag if flag.len() > 2 && flag.get(..2).is_some_and(|f| matches!(f, "-D" | "-W" | "-A" | "-F")) => {
+                    let (letter, name) = flag.split_at(2);
+                    refuse_unknown(letter, name)?;
+                    out.config.set_on_command_line(name, command_line_level(letter));
+                    out.levels = true;
                 }
                 "--base" => out.base = Some(value("a revision")?),
                 "--doc-links" => out.doc_links = true,
@@ -78,8 +91,10 @@ impl Args {
         if !out.root.is_dir() {
             return Err(format!("{}: not a directory", out.root.display()));
         }
-        if out.doc_links && (out.base.is_some() || out.cache_file.is_some() || !out.config.force_warn.is_empty()) {
-            return Err("--doc-links reads the whole workspace: it takes no --base, --cache or --force-warn".into());
+        if out.doc_links && (out.base.is_some() || out.cache_file.is_some() || !out.config.force_warn.is_empty() || out.levels) {
+            return Err(
+                "--doc-links reads the whole workspace: it takes no --base, --cache, --force-warn, -W, -A, -D or -F of a lint".into()
+            );
         }
         if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
             return Err("--document-private-items and --package go with --doc-links".into());
@@ -89,7 +104,7 @@ impl Args {
 }
 
 fn main() {
-    let Args { root, cache_file, threads, config, base, doc_links, private_items, packages } = Args::parse(std::env::args().skip(1))
+    let Args { root, cache_file, threads, config, base, doc_links, private_items, packages, .. } = Args::parse(std::env::args().skip(1))
         .unwrap_or_else(|why| {
             eprintln!("nagz: {why}");
             std::process::exit(2);
@@ -136,6 +151,21 @@ fn main() {
         eprintln!("cache not written: {e}");
     }
     std::process::exit(code);
+}
+
+/// A name that is no ported lint and no group is an error, as with `--force-warn`: a typo would pass in silence.
+fn refuse_unknown(flag: &str, name: &str) -> Result<(), String> {
+    if Config::knows(name) { Ok(()) } else { Err(format!("{flag} {name}: not a lint nagz ports, nor a group")) }
+}
+
+/// The level that `-W` and the like set.
+fn command_line_level(flag: &str) -> nagz::Level {
+    match flag {
+        "-A" | "--allow" => nagz::Level::Allow,
+        "-W" | "--warn" => nagz::Level::Warn,
+        "-F" | "--forbid" => nagz::Level::Forbid,
+        _ => nagz::Level::Deny,
+    }
 }
 
 /// Name what wasn't read and no crate uses, which is no error.

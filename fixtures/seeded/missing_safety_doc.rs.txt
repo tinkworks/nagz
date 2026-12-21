@@ -2,7 +2,7 @@
 // tilde, the lint's name; one caret per line up when a comment can't sit in the lint's span) is where real clippy fires; no other
 // line may have a finding from clippy.
 #![allow(dead_code, unused, unsafe_code)]
-#![allow(clippy::suspicious_doc_comments, clippy::empty_docs, clippy::mixed_attributes_style, clippy::tabs_in_doc_comments, clippy::doc_markdown)]
+#![allow(clippy::suspicious_doc_comments, clippy::empty_docs, clippy::mixed_attributes_style, clippy::tabs_in_doc_comments, clippy::doc_markdown, clippy::doc_link_with_quotes)]
 #![allow(hidden_glob_reexports, non_camel_case_types)]
 
 pub unsafe fn no_docs() {} //~ clippy::missing_safety_doc
@@ -254,6 +254,132 @@ mod has_a_public_one {
 use has_a_private_one::*;
 use has_a_public_one::*;
 pub use helper::helped;
+
+// Nor does it bring in a private name, so the other glob's is exported.
+pub mod private_beside {
+    mod traits {
+        pub trait Conv {
+            unsafe fn conv(); //~ clippy::missing_safety_doc
+        }
+    }
+    mod impls {
+        use super::traits::Conv;
+        impl Conv for u8 {
+            unsafe fn conv() {}
+        }
+        fn init() {}
+        use std::mem::swap as take;
+    }
+    mod functions {
+        pub unsafe fn init() {} //~ clippy::missing_safety_doc
+        pub unsafe fn take() {} //~ clippy::missing_safety_doc
+    }
+    pub use functions::*;
+    pub use impls::*;
+    pub use traits::*;
+}
+
+// Two globs, of which one build has the name from one.
+pub mod one_for_each_build {
+    mod functions {
+        #[cfg(any(unix, windows))]
+        pub unsafe fn split() {} //~ clippy::missing_safety_doc
+    }
+    mod foreign {
+        unsafe extern "C" {
+            #[cfg(not(any(unix, windows)))]
+            pub fn split();
+        }
+    }
+    pub use foreign::*;
+    pub use functions::*;
+}
+
+// An import that leads back to the globs that bring it in has no answer of its own, and is no rival of what they give.
+pub mod import_under_way {
+    pub mod type_with_a_method {
+        mod types {
+            pub use super::Error;
+        }
+        mod error {
+            pub enum Error {
+                A,
+            }
+            impl Error {
+                pub unsafe fn method() {} //~ clippy::missing_safety_doc
+            }
+        }
+        pub use error::*;
+        pub use types::*;
+    }
+    pub mod type_with_a_method_and_the_globs_the_other_way {
+        mod types {
+            pub use super::Error;
+        }
+        mod error {
+            pub enum Error {
+                A,
+            }
+            impl Error {
+                pub unsafe fn method() {} //~ clippy::missing_safety_doc
+            }
+        }
+        pub use types::*;
+        pub use error::*;
+    }
+    pub mod function_through_a_path_up_and_down {
+        mod functions {
+            pub unsafe fn f() {} //~ clippy::missing_safety_doc
+        }
+        mod reexports {
+            pub use super::super::function_through_a_path_up_and_down::f;
+        }
+        pub use functions::*;
+        pub use reexports::*;
+    }
+    pub mod function_through_super_and_the_globs_the_other_way {
+        mod functions {
+            pub unsafe fn f() {} //~ clippy::missing_safety_doc
+        }
+        mod reexports {
+            pub use super::f;
+        }
+        pub use reexports::*;
+        pub use functions::*;
+    }
+    // Two items of one name from two globs are ambiguous, and rustc exports the one of the glob that is first.
+    pub mod two_functions {
+        mod functions {
+            pub unsafe fn f() {} //~ clippy::missing_safety_doc
+        }
+        mod others {
+            pub unsafe fn f() {}
+        }
+        pub use functions::*;
+        pub use others::*;
+    }
+    pub mod two_functions_the_other_way {
+        mod functions {
+            pub unsafe fn f() {}
+        }
+        mod others {
+            pub unsafe fn f() {} //~ clippy::missing_safety_doc
+        }
+        pub use others::*;
+        pub use functions::*;
+    }
+}
+
+// A glob of a module that an import under a `cfg` names by another name.
+pub mod alias_under_a_cfg {
+    mod imp {
+        pub unsafe fn run() {} //~ clippy::missing_safety_doc
+    }
+    #[cfg(unix)]
+    use imp as run;
+    #[cfg(unix)]
+    pub use run::*;
+}
 
 // Each `_` is a name of its own.
 mod unnamed {

@@ -68,7 +68,7 @@ pub extern "system" fn nm_system() {}
 #[unsafe(export_name = "nm_exported")]
 pub fn nm_export_name() {}
 
-#[unsafe(link_section = ".nm")]
+#[unsafe(link_section = "__TEXT,__nm")]
 pub fn nm_link_section() {}
 
 pub struct NmType;

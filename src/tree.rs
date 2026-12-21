@@ -242,6 +242,8 @@ impl<'f> Packages<'f> {
         config.force_warn.clone_from(&self.workspace.force_warn);
         config.deny_warnings = self.workspace.deny_warnings;
         config.take_lints(&lints);
+        // After the manifest's levels, `warnings` among them.
+        config.command_line_from(&self.workspace);
         config.flow.apply_package(&doc, Some(&self.workspace_manifest));
         if doc.contains_key("package") {
             config.apply_package(&doc, &self.workspace);
@@ -298,6 +300,12 @@ struct Answer {
 /// for tests when no crate that nagz sees has it.
 fn test_file(path: &Path) -> bool {
     path.components().any(|c| c.as_os_str() == "tests") || path.file_name().is_some_and(|n| n == "tests.rs")
+}
+
+/// What a file inherits that no `mod` that nagz sees reaches: where it is says what it is for. It is test code to clippy
+/// only in the workspace's own `tests` directory, as a crate's root is ([`crate::modtree`]).
+fn unreached(path: &Path) -> Inherited {
+    Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests") }
 }
 
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.
@@ -471,7 +479,7 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
             let in_crates = !crates.is_empty();
             if !in_crates {
                 // One that no target reaches is linted by itself.
-                let above = Inherited { attrs: Vec::new(), test: test_file(path.strip_prefix(root).unwrap_or(path)) };
+                let above = unreached(path.strip_prefix(root).unwrap_or(path));
                 let view = View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true };
                 crates.push(Crates { config: &configs[*at], views: vec![view] });
             }
@@ -552,11 +560,44 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
         let used = places.get(path.as_path()).is_none_or(|&i| used(i));
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
-    if !crate_wide.is_empty() {
-        report.findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
-        report.findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
-    }
+    add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
     report
+}
+
+/// The findings of whole crates, in the order of the files', then those of the root manifest.
+fn add_crate_wide(
+    source: &Whole<'_>,
+    findings: &mut Vec<(String, Finding)>,
+    crate_wide: BTreeMap<String, Vec<Finding>>,
+    packages: &[crate_lints::Package<'_>],
+) {
+    if !crate_wide.is_empty() {
+        findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
+        findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
+    }
+    crate::cargo_lints::add(source, findings, || crate_levels(source, packages));
+}
+
+/// The levels of each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
+/// root, which are those of an example's or a test's too. A target that needs a feature that is off isn't built, and clippy
+/// reads nothing of it.
+fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<Config> {
+    packages
+        .iter()
+        .flat_map(|(dir, config)| {
+            let roots: Vec<Config> = targets(dir, source)
+                .iter()
+                .filter(|t| t.is_built(&config.features))
+                .filter_map(|t| source.text(&t.root))
+                .map(|text| {
+                    let mut own = config.without_crate_root();
+                    own.allow_from_crate_root(&text);
+                    own
+                })
+                .collect();
+            if roots.is_empty() { vec![(*config).clone()] } else { roots }
+        })
+        .collect()
 }
 
 /// The crates that have a file in one of `views`, by their package's configuration among `configs`.
@@ -590,12 +631,23 @@ fn names_in<'a>(files: impl Iterator<Item = &'a Summary>, uses: bool) -> BTreeSe
 /// have the file, or the macro's file, those are the package's.
 fn std_names(files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, packages: &Packages<'_>, tree: &ModTree) -> Vec<StdNames> {
     let named: Vec<&PathBuf> = summaries.iter().filter(|(_, s)| !s.macros.is_empty()).map(|(path, _)| path).collect();
-    if named.is_empty() {
-        return vec![StdNames::default(); files.len()];
-    }
     let owns: HashMap<&Path, usize> = packages.dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
     let own = |path: &Path| path.ancestors().skip(1).find_map(|d| owns.get(d).copied());
     let having = |path: &Path| tree.views(path).iter().map(|(package, _)| *package).chain(own(path)).collect::<BTreeSet<usize>>();
+    // How many files of each package have a `macro_rules!`.
+    let mut rules: HashMap<usize, usize> = HashMap::new();
+    for (path, _) in summaries.iter().filter(|(_, s)| s.has_rules) {
+        for package in having(path) {
+            *rules.entry(package).or_default() += 1;
+        }
+    }
+    let others = |path: &Path| {
+        let own_rules = usize::from(summaries.get(path).is_some_and(|s| s.has_rules));
+        having(path).iter().any(|package| rules.get(package).is_some_and(|&n| n > own_rules))
+    };
+    if named.is_empty() {
+        return files.iter().map(|(path, _)| StdNames { others: !rules.is_empty() && others(path), ..StdNames::default() }).collect();
+    }
     let hands_on = |s: &Summary| s.mods.iter().any(|m| m.macro_use);
     // The packages with such a macro: the names that all of each package has, and its crates with theirs.
     let mut known: HashMap<usize, (BTreeSet<String>, Vec<CrateNames>)> = HashMap::new();
@@ -628,7 +680,7 @@ fn std_names(files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, 
         }
         each.into_iter().reduce(|a, b| &a & &b).unwrap_or_default()
     };
-    files.iter().map(|(path, _)| StdNames { open: of(path), ..StdNames::default() }).collect()
+    files.iter().map(|(path, _)| StdNames { open: of(path), others: !rules.is_empty() && others(path), ..StdNames::default() }).collect()
 }
 
 /// The files of a crate and the names of std's macros that it gives to its own.
@@ -684,6 +736,8 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
     if let Some(found) = known.get(&key) {
         return Ok(Answer { key, found: found.to_vec(), hit: true, outline: None });
     }
+    // Also one that no `mod` nagz sees reaches: an `include!`, a macro's `mod` or a build script may, and a run that stays
+    // silent would say that the file was checked.
     let text = std::str::from_utf8(bytes).map_err(|_| Unchecked::Unreadable)?;
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree(text)?;

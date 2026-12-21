@@ -7,6 +7,7 @@
 
 mod builds;
 mod cache;
+mod cargo_lints;
 mod cfg;
 mod change;
 mod complexity;
@@ -16,9 +17,14 @@ mod crate_lints;
 pub mod doclinks;
 mod duplicate_mod;
 mod files;
+mod gaps;
+mod gated;
 pub mod git;
+mod item_names;
+mod item_options;
 mod krate;
 mod lints;
+mod main_recursion;
 mod manifest;
 mod modtree;
 mod names;
@@ -26,7 +32,9 @@ mod needed;
 mod needless;
 mod nesting;
 mod outline;
+mod printing;
 mod safety_doc;
+mod signatures;
 mod source;
 #[cfg(test)]
 mod speed;

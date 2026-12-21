@@ -1,0 +1,168 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all)]
+#![warn(clippy::box_collection)]
+
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
+use std::rc::Rc;
+
+struct Fields {
+    vec: Box<Vec<u8>>, //~ clippy::box_collection
+    string: Box<String>, //~ clippy::box_collection
+    map: Box<HashMap<u8, u8>>, //~ clippy::box_collection
+    set: Box<HashSet<u8>>, //~ clippy::box_collection
+    deque: Box<VecDeque<u8>>, //~ clippy::box_collection
+    list: Box<LinkedList<u8>>, //~ clippy::box_collection
+    btree_map: Box<BTreeMap<u8, u8>>, //~ clippy::box_collection
+    btree_set: Box<BTreeSet<u8>>, //~ clippy::box_collection
+    heap: Box<BinaryHeap<u8>>, //~ clippy::box_collection
+    qualified: Box<std::vec::Vec<u8>>, //~ clippy::box_collection
+    boxed: std::boxed::Box<Vec<u8>>, //~ clippy::box_collection
+    optional: Option<Box<Vec<u8>>>, //~ clippy::box_collection
+    result: Result<Box<String>, u8>, //~ clippy::box_collection
+    pair: (u8, Box<Vec<u8>>), //~ clippy::box_collection
+    array: [Box<Vec<u8>>; 2], //~ clippy::box_collection
+    slice: &'static [Box<Vec<u8>>], //~ clippy::box_collection
+    pointer: *const Box<Vec<u8>>, //~ clippy::box_collection
+    mutable: &'static mut Box<Vec<u8>>, //~ clippy::box_collection
+    map_of_boxes: HashMap<u8, Box<Vec<u8>>>, //~ clippy::box_collection
+    nested: Option<Option<u8>>,
+}
+
+struct Other {
+    rc: Rc<Box<Vec<u8>>>,
+    vec_of_boxes: Vec<Box<Vec<u8>>>,
+    boxed_box: Box<Box<Vec<u8>>>,
+    option_of_option: Option<Option<Box<Vec<u8>>>>,
+    shared: &'static Box<Vec<u8>>,
+    custom: Box<Custom>,
+    dynamic: Box<dyn Fn(u8)>,
+    boxed_array: Box<[u8; 4]>,
+    boxed_slice: Box<[u8]>,
+    cow: std::borrow::Cow<'static, Box<Vec<u8>>>, //~ clippy::box_collection
+}
+
+struct Custom;
+struct Wrapper<T>(T);
+type Alias = Vec<u8>;
+type BoxedAlias = Box<Vec<u8>>;
+
+struct Aliases {
+    alias: Box<Alias>,
+    wrapped: Wrapper<Box<Vec<u8>>>, //~ clippy::box_collection
+    in_a_box_of_an_alias: BoxedAlias,
+}
+
+enum Variants {
+    Tuple(Box<Vec<u8>>), //~ clippy::box_collection
+    Record { field: Box<String> }, //~ clippy::box_collection
+    Unit,
+}
+
+struct Tuple(Box<Vec<u8>>, pub Box<String>); //~ clippy::box_collection
+
+struct Locals {
+    #[allow(clippy::box_collection)]
+    allowed: Box<Vec<u8>>,
+}
+
+fn parameters(a: Box<Vec<u8>>, b: Box<String>) -> Box<HashMap<u8, u8>> { //~ clippy::box_collection
+    loop {}
+}
+
+fn nested_in_parameters(a: Option<Box<Vec<u8>>>, b: &Box<Vec<u8>>, c: &mut Box<Vec<u8>>) {} //~ clippy::box_collection
+
+fn locals() {
+    let a: Box<Vec<u8>> = Box::new(Vec::new());
+    let f = |x: Box<Vec<u8>>| x;
+    let g: fn(Box<Vec<u8>>) = |_| {};
+}
+
+const C: Option<Box<Vec<u8>>> = None; //~ clippy::box_collection
+static S: Option<Box<String>> = None; //~ clippy::box_collection
+const COMPLEX: Option<Box<Vec<u8>>> = None; //~ clippy::box_collection
+
+type Aliased = Box<Vec<u8>>;
+
+struct Complex {
+    very: HashMap<Vec<Vec<Vec<(u8, u16, u32, u64, i8, i16)>>>, HashMap<Vec<Vec<(u8, u8, u8, u8, u8, u8, u8)>>, Box<Vec<u8>>>>,
+}
+
+struct S1;
+
+impl S1 {
+    const ASSOC: Option<Box<Vec<u8>>> = None; //~ clippy::box_collection
+
+    fn method(&self, a: Box<Vec<u8>>) -> Box<String> { //~ clippy::box_collection
+        loop {}
+    }
+}
+
+trait Trait {
+    const ASSOC: Option<Box<Vec<u8>>>; //~ clippy::box_collection
+
+    fn required(a: Box<Vec<u8>>) -> Box<String>; //~ clippy::box_collection
+
+    fn provided(a: Box<Vec<u8>>) {} //~ clippy::box_collection
+}
+
+impl Trait for S1 {
+    const ASSOC: Option<Box<Vec<u8>>> = None;
+
+    fn required(a: Box<Vec<u8>>) -> Box<String> {
+        loop {}
+    }
+}
+
+pub struct Exported {
+    pub vec: Box<Vec<u8>>,
+    pub(crate) crate_vec: Box<Vec<u8>>, //~ clippy::box_collection
+    private: Box<Vec<u8>>, //~ clippy::box_collection
+}
+
+pub fn exported_function(a: Box<Vec<u8>>) {}
+
+pub(crate) fn crate_function(a: Box<Vec<u8>>) {} //~ clippy::box_collection
+
+pub const EXPORTED: Option<Box<Vec<u8>>> = None;
+
+pub trait ExportedTrait {
+    fn required(a: Box<Vec<u8>>);
+}
+
+pub enum ExportedEnum {
+    Variant(Box<Vec<u8>>),
+}
+
+impl Exported {
+    pub fn exported_method(&self, a: Box<Vec<u8>>) {}
+
+    fn private_method(&self, a: Box<Vec<u8>>) {} //~ clippy::box_collection
+
+    pub const ASSOC: Option<Box<Vec<u8>>> = None; //~ clippy::box_collection
+}
+
+mod private {
+    pub struct Hidden {
+        pub vec: Box<Vec<u8>>, //~ clippy::box_collection
+    }
+
+    pub fn hidden(a: Box<Vec<u8>>) {} //~ clippy::box_collection
+}
+
+fn boxed_in_a_body() {
+    struct Local {
+        field: Box<Vec<u8>>, //~ clippy::box_collection
+    }
+
+    fn inner(a: Box<Vec<u8>>) {} //~ clippy::box_collection
+}
+
+mod shadowed {
+    struct Box<T>(T);
+    struct Vec<T>(T);
+
+    struct Mine {
+        a: Box<std::vec::Vec<u8>>,
+        b: std::boxed::Box<Vec<u8>>,
+    }
+}

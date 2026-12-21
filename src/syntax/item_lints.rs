@@ -354,7 +354,7 @@ fn pub_underscore(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     let Some(vis) = field.visibility() else { return };
     // The struct: not an enum's variant or a union.
     let Some(structure) = node.parent().and_then(|l| l.parent()).and_then(ast::Struct::cast) else { return };
-    let all = config.items.all_pub_fields;
+    let all = config.item_lints.all_pub_fields;
     if !(all || vis.visibility_inner().is_none() && is_reachable_in_file(&structure)) {
         return;
     }
@@ -422,26 +422,15 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
 }
 
 /// The `clippy.toml` options of these lints.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Options {
-    /// `avoid-breaking-exported-api`: leave the types of what the crate exports as they are.
-    avoid_breaking_exported_api: bool,
     /// `pub-underscore-fields-behavior = "AllPubFields"`: any `pub` field, and not just what the crate exports.
     pub(crate) all_pub_fields: bool,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Options { avoid_breaking_exported_api: true, all_pub_fields: false }
-    }
 }
 
 impl Options {
     /// Read the options of this file from a parsed `clippy.toml`, with an error naming a key of the wrong type.
     pub(crate) fn apply(&mut self, doc: &toml::Table) -> Result<(), String> {
-        if let Some(value) = doc.get("avoid-breaking-exported-api") {
-            self.avoid_breaking_exported_api = value.as_bool().ok_or("clippy.toml: avoid-breaking-exported-api is not true or false")?;
-        }
         if let Some(value) = doc.get("pub-underscore-fields-behavior") {
             self.all_pub_fields = match value.as_str() {
                 Some("PubliclyExported") => false,

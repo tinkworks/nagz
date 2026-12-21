@@ -1,0 +1,162 @@
+//! What a file says about its own names, which is all the evidence of a type that this reads: the items it defines, the names
+//! it imports from outside std, the impls of each type, and the methods that take `&mut self`. Read once for a file, when a
+//! lint of this module first asks.
+
+use super::super::{Place, bare};
+use ra_ap_syntax::ast::{self, AstNode, HasName};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+#[derive(Default)]
+pub(super) struct Facts {
+    /// The items of the file of each name, at any depth.
+    pub(super) defs: HashMap<String, Vec<SyntaxNode>>,
+    /// The names that a `use` outside std brings in, as written after `as`.
+    pub(super) foreign: HashSet<String>,
+    /// The names of the generic parameters, which hide any type of the same name.
+    pub(super) generics: HashSet<String>,
+    /// The `impl`s of each type, by the last name of the type that they are for.
+    pub(super) impls: HashMap<String, Vec<ast::Impl>>,
+    /// The names of the methods that take `&mut self`, which a method of std's of the same name may not.
+    pub(super) mut_methods: HashSet<String>,
+    /// There is a glob import from outside std: any name may come from it.
+    pub(super) foreign_glob: bool,
+}
+
+impl Facts {
+    fn of(root: &SyntaxNode) -> Facts {
+        let mut out = Facts::default();
+        for node in crate::work::counted(root.descendants()) {
+            match node.kind() {
+                SyntaxKind::STRUCT
+                | SyntaxKind::ENUM
+                | SyntaxKind::UNION
+                | SyntaxKind::TRAIT
+                | SyntaxKind::TYPE_ALIAS
+                | SyntaxKind::FN
+                | SyntaxKind::CONST
+                | SyntaxKind::STATIC
+                | SyntaxKind::MODULE => {
+                    if let Some(name) = ast::AnyHasName::cast(node.clone()).and_then(|n| n.name()) {
+                        out.defs.entry(bare(name.text()).to_string()).or_default().push(node.clone());
+                    }
+                    if let Some(f) = ast::Fn::cast(node.clone())
+                        && f.param_list().and_then(|l| l.self_param()).is_some_and(|s| s.amp_token().is_some() && s.mut_token().is_some())
+                        && let Some(name) = f.name()
+                    {
+                        out.mut_methods.insert(bare(name.text()).to_string());
+                    }
+                }
+                SyntaxKind::TYPE_PARAM | SyntaxKind::CONST_PARAM => {
+                    if let Some(name) = ast::AnyHasName::cast(node.clone()).and_then(|n| n.name()) {
+                        out.generics.insert(bare(name.text()).to_string());
+                    }
+                }
+                SyntaxKind::USE => {
+                    if let Some(tree) = ast::Use::cast(node.clone()).and_then(|u| u.use_tree()) {
+                        out.imports(&tree, &mut Vec::new());
+                    }
+                }
+                SyntaxKind::EXTERN_CRATE => {
+                    if let Some(name) = ast::ExternCrate::cast(node.clone()).and_then(|c| c.rename().and_then(|r| r.name()).or(None)) {
+                        out.foreign.insert(bare(name.text()).to_string());
+                    }
+                }
+                SyntaxKind::IMPL => {
+                    if let Some(imp) = ast::Impl::cast(node.clone())
+                        && let Some(name) = imp.self_ty().and_then(|t| type_name(&t))
+                    {
+                        out.impls.entry(name).or_default().push(imp);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn imports(&mut self, tree: &ast::UseTree, prefix: &mut Vec<String>) {
+        let before = prefix.len();
+        if let Some(path) = tree.path() {
+            let mut segments: Vec<String> = std::iter::successors(Some(path), ast::Path::qualifier)
+                .filter_map(|p| p.segment().map(|s| s.syntax().text().to_string().replace(char::is_whitespace, "")))
+                .collect();
+            segments.reverse();
+            prefix.extend(segments);
+        }
+        let in_std = prefix.first().is_some_and(|f| matches!(f.as_str(), "std" | "core" | "alloc"));
+        if let Some(list) = tree.use_tree_list() {
+            for inner in list.use_trees() {
+                self.imports(&inner, prefix);
+            }
+        } else if tree.star_token().is_some() {
+            self.foreign_glob |= !in_std;
+        } else if !in_std {
+            let last = prefix.last().cloned().filter(|l| l != "self").or_else(|| prefix.iter().rev().nth(1).cloned());
+            let name = tree.rename().and_then(|r| r.name()).map(|n| bare(n.text()).to_string()).or(last);
+            if let Some(name) = name {
+                self.foreign.insert(name);
+            }
+        }
+        prefix.truncate(before);
+    }
+
+    /// Is `name` something this file, or an import of it from outside std, gives a meaning of its own?
+    pub(super) fn declares(&self, name: &str) -> bool {
+        self.defs.contains_key(name) || self.foreign.contains(name)
+    }
+
+    /// The one definition of `name` that is a `struct`, an `enum` or a `union`, when there is exactly one item of the name.
+    pub(super) fn adt(&self, name: &str) -> Option<&SyntaxNode> {
+        match self.defs.get(name)?.as_slice() {
+            [one] if matches!(one.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION) && !self.foreign.contains(name) => {
+                Some(one)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The last name of the type `ty` (a path), as a struct's impl names it.
+fn type_name(ty: &ast::Type) -> Option<String> {
+    match ty {
+        ast::Type::PathType(p) => Some(bare(p.path()?.segment()?.name_ref()?.text()).to_string()),
+        ast::Type::ParenType(p) => type_name(&p.ty()?),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Cache {
+    root: Option<SyntaxNode>,
+    facts: Option<Rc<Facts>>,
+}
+
+thread_local! {
+    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+}
+
+/// The tree of the file that `node` is in, which is the one the macro call around it is in when it is in a macro's arguments.
+pub(super) fn file_root(node: &SyntaxNode, outside: Option<&Place<'_>>) -> SyntaxNode {
+    let mut at = node.clone();
+    let mut place = outside;
+    while let Some(p) = place {
+        at = p.call.clone();
+        place = p.outside;
+    }
+    at.ancestors().last().unwrap_or(at)
+}
+
+/// What the file around `node` says of its names.
+pub(super) fn facts(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Rc<Facts> {
+    let root = file_root(node, outside);
+    CACHE.with_borrow_mut(|cache| {
+        if cache.root.as_ref() != Some(&root) || cache.facts.is_none() {
+            cache.facts = Some(Rc::new(Facts::of(&root)));
+            cache.root = Some(root);
+        }
+        cache.facts.clone().unwrap_or_default()
+    })
+}

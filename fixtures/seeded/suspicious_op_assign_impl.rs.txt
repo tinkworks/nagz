@@ -1,0 +1,150 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::suspicious_op_assign_impl)]
+
+use std::ops::{Add, AddAssign, BitAndAssign, BitOrAssign, BitXorAssign, DivAssign, MulAssign, RemAssign, ShlAssign, ShrAssign, SubAssign};
+
+#[derive(Clone, Copy)]
+pub struct N(pub u32);
+
+impl AddAssign for N {
+    fn add_assign(&mut self, other: N) {
+        self.0 -= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl SubAssign for N {
+    fn sub_assign(&mut self, other: N) {
+        self.0 = self.0 + other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl MulAssign for N {
+    fn mul_assign(&mut self, other: N) {
+        self.0 /= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl DivAssign for N {
+    fn div_assign(&mut self, other: N) {
+        self.0 %= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl RemAssign for N {
+    fn rem_assign(&mut self, other: N) {
+        self.0 *= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl BitAndAssign for N {
+    fn bitand_assign(&mut self, other: N) {
+        self.0 |= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl BitOrAssign for N {
+    fn bitor_assign(&mut self, other: N) {
+        self.0 ^= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl BitXorAssign for N {
+    fn bitxor_assign(&mut self, other: N) {
+        self.0 &= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl ShlAssign for N {
+    fn shl_assign(&mut self, other: N) {
+        self.0 >>= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+impl ShrAssign for N {
+    fn shr_assign(&mut self, other: N) {
+        self.0 <<= other.0; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+pub struct M(pub u32);
+
+impl std::ops::AddAssign<u32> for M {
+    fn add_assign(&mut self, other: u32) {
+        self.0 = self.0 - other; //~ clippy::suspicious_op_assign_impl
+    }
+}
+
+pub struct P(pub u32);
+
+impl AddAssign for P {
+    fn add_assign(&mut self, other: P) {
+        self.0 += other.0;
+    }
+}
+
+impl SubAssign for P {
+    fn sub_assign(&mut self, other: P) {
+        if self.0 > other.0 {
+            self.0 += other.0;
+        }
+    }
+}
+
+impl MulAssign for P {
+    fn mul_assign(&mut self, other: P) {
+        self.0 = self.0 * other.0;
+    }
+}
+
+impl DivAssign for P {
+    fn div_assign(&mut self, other: P) {
+        self.0 = self.0 / other.0 + 1;
+    }
+}
+
+impl RemAssign for P {
+    fn rem_assign(&mut self, other: P) {
+        assert!(other.0 > 0);
+        self.0 %= other.0;
+    }
+}
+
+impl Add for P {
+    type Output = P;
+
+    fn add(self, other: P) -> P {
+        P(self.0 - other.0)
+    }
+}
+
+pub trait Grow {
+    fn grow(&mut self, other: u32);
+}
+
+impl Grow for P {
+    fn grow(&mut self, other: u32) {
+        self.0 -= other;
+    }
+}
+
+mod shadowed {
+    pub trait AddAssign {
+        fn add_assign(&mut self, other: u32);
+    }
+
+    pub struct Q(pub u32);
+
+    impl AddAssign for Q {
+        fn add_assign(&mut self, other: u32) {
+            self.0 -= other;
+        }
+    }
+}
+
+#[allow(clippy::suspicious_op_assign_impl)]
+impl AddAssign<u8> for P {
+    fn add_assign(&mut self, other: u8) {
+        self.0 -= other as u32;
+    }
+}

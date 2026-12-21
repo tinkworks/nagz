@@ -1,0 +1,52 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"); where it points is the literal. A decimal
+// literal of two digits or more, that is no power of two nor one less than one, as an operand of `&`, `|` or `^` and their
+// assignments, seen through parentheses, a block's value, a cast, a unary operator and a reference.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::decimal_bitwise_operands)]
+
+fn a(x: u32, y: &mut u32) {
+    let _ = x & 100; //~ clippy::decimal_bitwise_operands
+    let _ = 100 & x; //~ clippy::decimal_bitwise_operands
+    let _ = x | 12; //~ clippy::decimal_bitwise_operands
+    let _ = x ^ 255;
+    let _ = x & 256;
+    let _ = x & 255;
+    let _ = x & 0xFF;
+    let _ = x & 9;
+    let _ = x & 10; //~ clippy::decimal_bitwise_operands
+    let _ = x & 1_000; //~ clippy::decimal_bitwise_operands
+    let _ = x & 1000u32; //~ clippy::decimal_bitwise_operands
+    let _ = x & (100); //~ clippy::decimal_bitwise_operands
+    let _ = x & { 100 }; //~ clippy::decimal_bitwise_operands
+    let _ = x & unsafe { 100 }; //~ clippy::decimal_bitwise_operands
+    let _ = x & (100 as u32); //~ clippy::decimal_bitwise_operands
+    let _ = x & !100; //~ clippy::decimal_bitwise_operands
+    let _ = x & -100i32 as u32; //~ clippy::decimal_bitwise_operands
+    let _ = x & &100; //~ clippy::decimal_bitwise_operands
+    let _ = x & *&100; //~ clippy::decimal_bitwise_operands
+    let _ = x & 07_7; //~ clippy::decimal_bitwise_operands
+    let _ = x & 100.0 as u32;
+    let _ = 12 & 14; //~ clippy::decimal_bitwise_operands
+    *y &= 100; //~ clippy::decimal_bitwise_operands
+    *y |= 100; //~ clippy::decimal_bitwise_operands
+    *y ^= 100; //~ clippy::decimal_bitwise_operands
+    *y += 100;
+    let _ = x + 100;
+    let _ = x << 100;
+    let _ = x & 0b1100;
+    let _ = x & 0o17;
+    let _ = x & 127;
+    let _ = x & 128;
+    let _ = x & 31;
+    let _ = x & 30; //~ clippy::decimal_bitwise_operands
+    let _ = x & 4294967295;
+    let _ = 18446744073709551615u64 & 3u64;
+    assert_eq!(x & 100, 0); //~ clippy::decimal_bitwise_operands
+    assert_eq!(x | 100, 7); //~ clippy::decimal_bitwise_operands
+    let _ = vec![x & 100]; //~ clippy::decimal_bitwise_operands
+    let _ = x & { let a = 3; 100 }; //~ clippy::decimal_bitwise_operands
+    let _ = x & if true { 100 } else { 3 };
+    let _ = true & false;
+    let _ = x & 1f32 as u32;
+}
+

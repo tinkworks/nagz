@@ -3,8 +3,7 @@
 //!
 //! [`crate::modtree`] keeps what a file inherits, once per file; here a file is a module each time one loads it.
 
-use crate::files::Files;
-use crate::modtree::normalize;
+use crate::files::{Files, normalize};
 use crate::outline::{At, Attrs, Item, Mod, Outline};
 use crate::targets::Builds;
 use std::collections::{BTreeSet, HashMap};
@@ -53,6 +52,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) edition_2015: bool,
     /// Those of its target.
     pub(crate) builds: Builds,
+    /// A program, which starts at the `main` of its root.
+    pub(crate) entry: bool,
 }
 
 /// Where a module's `mod x;`s are looked for: `dir`, or `dir/<stem>` without a `#[path]`.
@@ -170,7 +171,7 @@ impl<'a> Walk<'a, '_> {
             attrs.cfg.extend(when.cloned());
             if let Some(items) = &m.items {
                 let dir = match path {
-                    Some(path) => Dir { dir: normalize(&dir.dir.join(path)), stem: None },
+                    Some(path) => Dir { dir: normalize(&dir.dir.join(path), self.files), stem: None },
                     None => Dir { dir: dir.children().join(&m.name), stem: None },
                 };
                 children.push(self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, items, attrs, &dir));
@@ -189,12 +190,13 @@ impl<'a> Walk<'a, '_> {
     fn find(&self, name: &str, path: Option<&String>, dir: &Dir) -> Option<(PathBuf, Dir)> {
         let beside = |file: &Path, stem: Option<String>| Dir { dir: file.parent().unwrap_or(Path::new("")).to_path_buf(), stem };
         if let Some(path) = path {
-            let file = normalize(&dir.dir.join(path));
+            let file = normalize(&dir.dir.join(path), self.files);
             let inside = beside(&file, None);
             return self.files.has(&file).then_some((file, inside));
         }
         let base = dir.children();
-        let (flat, nested) = (normalize(&base.join(format!("{name}.rs"))), normalize(&base.join(name).join("mod.rs")));
+        let at = |file: PathBuf| normalize(&file, self.files);
+        let (flat, nested) = (at(base.join(format!("{name}.rs"))), at(base.join(name).join("mod.rs")));
         if self.files.has(&flat) {
             let inside = beside(&flat, Some(name.to_string()));
             return Some((flat, inside));

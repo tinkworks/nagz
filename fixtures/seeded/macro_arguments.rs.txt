@@ -55,3 +55,53 @@ tokens! {
         dbg!(1); //~ clippy::dbg_macro
     }
 }
+
+macro_rules! arrows {
+    ($($(#[$a:meta])* $n:ident($($p:ident: $t:ty),*) => $b:block)*) => {
+        $($(#[$a])* fn $n($($p: $t),*) $b)*
+    };
+}
+
+arrows! {
+    #[allow(clippy::dbg_macro)]
+    allowed_arrow(a: u8, b: Result<u8, u8>) => {
+        dbg!(a);
+        println!("{}", dbg!(1));
+    }
+    an_arrow(a: u8) => {
+        dbg!(a); //~ clippy::dbg_macro
+    }
+}
+
+macro_rules! when_unix {
+    (if #[cfg(unix)] { $($a:tt)* } else { $($b:tt)* }) => {
+        $($a)*
+    };
+}
+
+// An attribute on a statement's block or an arm's isn't on the next one, whatever that starts with.
+when_unix! {
+    if #[cfg(unix)] {
+        fn after_a_block(a: bool, b: &mut u8) {
+            #[allow(clippy::dbg_macro)]
+            if a {
+                dbg!(1);
+            }
+            *b = dbg!(2); //~ clippy::dbg_macro
+        }
+    } else {
+    }
+}
+
+tokens! {
+    fn after_an_arm(a: i8) -> i8 {
+        match a {
+            #[allow(clippy::dbg_macro)]
+            0 => {
+                dbg!(1)
+            }
+            -1 => dbg!(2), //~ clippy::dbg_macro
+            _ => 1,
+        }
+    }
+}

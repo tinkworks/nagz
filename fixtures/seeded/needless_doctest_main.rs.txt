@@ -1,0 +1,227 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::needless_doctest_main)]
+
+/// ```
+/// fn main() { //~ clippy::needless_doctest_main
+///     println!("a");
+/// }
+/// ```
+fn plain() {}
+
+/// ```rust
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn rust() {}
+
+/// ```
+/// fn main() -> () {} //~ clippy::needless_doctest_main
+/// ```
+fn unit() {}
+
+/// ```
+/// fn main() -> Result<(), ()> {
+///     Ok(())
+/// }
+/// ```
+fn returns_a_value() {}
+
+/// ```
+/// fn  main ( ) { //~ clippy::needless_doctest_main
+///     if true { let _ = "}"; }
+/// }
+/// ```
+fn spaces_and_braces() {}
+
+/// ```
+/// // A comment first.
+/// fn main() { //~ clippy::needless_doctest_main
+/// }
+/// // And one last.
+/// ```
+fn comments() {}
+
+/// ```
+/// use std::fmt;
+/// fn main() {}
+/// ```
+fn a_use_first() {}
+
+/// ```
+/// fn main() {}
+/// fn other() {}
+/// ```
+fn code_after() {}
+
+/// ```
+/// #![allow(unused)]
+/// fn main() {}
+/// ```
+fn an_attribute_first() {}
+
+/// ```
+/// # fn main() {
+/// let a = 1;
+/// # }
+/// ```
+fn hidden() {}
+
+/// ```
+/// fn main() {
+/// }
+/// let a = 1;
+/// ```
+fn a_statement_after() {}
+
+/// ```no_run
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn no_run() {}
+
+/// ```should_panic
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn should_panic() {}
+
+/// ```ignore
+/// fn main() {}
+/// ```
+fn ignore() {}
+
+/// ```compile_fail
+/// fn main() {}
+/// ```
+fn compile_fail() {}
+
+/// ```text
+/// fn main() {}
+/// ```
+fn text() {}
+
+/// ```c
+/// fn main() {}
+/// ```
+fn other_language() {}
+
+/// ```edition2021
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn edition() {}
+
+/// ```rust,no_run
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn two_tags() {}
+
+/// ```test_harness
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn test_harness() {}
+
+///     fn main() {}
+fn indented_block() {}
+
+/// Text.
+///
+///     fn main() {} //~ clippy::needless_doctest_main
+///
+/// More text.
+fn indented_block_between_text() {}
+
+/// - A list:
+///   ```
+///   fn main() {} //~ clippy::needless_doctest_main
+///   ```
+fn in_a_list() {}
+
+/// > ```
+/// > fn main() {} //~ clippy::needless_doctest_main
+/// > ```
+fn in_a_quote() {}
+
+/// Not code: `fn main() {}`.
+fn inline_code() {}
+
+/// ```
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+/// ```
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn two_blocks() {}
+
+/** ```
+ * fn main() {} //~ clippy::needless_doctest_main
+ * ```
+ */
+fn block_comment() {}
+
+#[doc = "```\nfn main() {}\n```"] //~ clippy::needless_doctest_main
+fn raw_attribute() {}
+
+#[doc = "```"]
+#[doc = "fn main() {}"] //~ clippy::needless_doctest_main
+#[doc = "```"]
+fn raw_lines() {}
+
+/// ```
+#[doc = "fn main() {}"] //~ clippy::needless_doctest_main
+/// ```
+fn mixed_docs() {}
+
+mod inner_docs {
+    //! ```
+    //! fn main() {} //~ clippy::needless_doctest_main
+    //! ```
+}
+
+/// ```
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+#[inline]
+/// ```
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn an_attribute_between() {}
+
+#[allow(clippy::needless_doctest_main)]
+/// ```
+/// fn main() {}
+/// ```
+fn allowed() {}
+
+/// ```
+/// fn main() {}
+/// ```
+#[doc(hidden)]
+fn hidden_doc() {}
+
+struct S {
+    /// ```
+    /// fn main() {} //~ clippy::needless_doctest_main
+    /// ```
+    a: u8,
+}
+
+impl S {
+    /// ```
+    /// fn main() {} //~ clippy::needless_doctest_main
+    /// ```
+    fn m() {}
+}
+
+/// An unbalanced tick ` in the text.
+///
+/// ```
+/// fn main() {}
+/// ```
+fn after_a_tick() {}
+
+/// A tick ` here.
+///
+/// And a paragraph.
+///
+/// ```
+/// fn main() {} //~ clippy::needless_doctest_main
+/// ```
+fn after_a_paragraph() {}

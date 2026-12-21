@@ -1,0 +1,40 @@
+# A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+[package]
+name = "manifest"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[workspace.lints.rust]
+unused = "warn" #~ clippy::lint_groups_priority
+dead_code = "allow"
+warnings = "deny"
+nonstandard_style = { level = "warn", priority = -1 }
+non_snake_case = "allow"
+rust_2018_idioms = { level = "allow" } #~ clippy::lint_groups_priority
+non_ascii_idents = { level = "deny" }
+future_incompatible = { level = "warn", priority = 1 }
+bad_style = "allow" #~ clippy::lint_groups_priority
+
+[workspace.lints.clippy]
+pedantic = "warn" #~ clippy::lint_groups_priority
+nursery = { level = "warn", priority = 0 } #~ clippy::lint_groups_priority
+cargo = { level = "warn", priority = 1 } #~ clippy::lint_groups_priority
+todo = "allow"
+dbg_macro = { level = "deny", priority = 1 }
+
+[lints.rust]
+unused = "allow"
+dead_code = "allow"
+
+[lints.clippy]
+lint_groups_priority = "warn"
+all = "warn" #~ clippy::lint_groups_priority
+default = "warn" #~ clippy::lint_groups_priority
+style = { level = "warn", priority = 0x0 } #~ clippy::lint_groups_priority
+restriction = "warn" #~ clippy::lint_groups_priority
+suspicious = { level = "warn", priority = 5 }
+todo = "warn"
+dbg_macro = "allow"
+unwrap_used = { level = "allow", priority = 7 }

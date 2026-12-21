@@ -67,6 +67,12 @@ pub(crate) fn watch<R>(work: impl FnOnce() -> R) -> (R, bool) {
     (answer, REFUSED.replace(before))
 }
 
+/// Refuse the text being worked on, which [`watch`] then hears of: a later step can't take how deep it nests, as with an
+/// outline that the cache couldn't read back.
+pub(crate) fn refuse() {
+    REFUSED.set(true);
+}
+
 /// Start `work` on a thread of `scope` that has room to parse most files where it is, or, when the system has no such
 /// stack to give, on a usual one.
 pub(crate) fn worker<'s, R: Send + 's>(
@@ -210,7 +216,7 @@ mod tests {
                         (config.edition, config.flow.edition, config.flow.nesting_threshold) = (edition, edition, 1);
                         let _ = lint_syntax(&text, &file, &[Crates { config: &config, views: vec![view.clone()] }], &StdNames::default());
                     }
-                    let _ = lint_alone(&text, &config, &Inherited::default());
+                    let _ = lint_alone(&text, &file, &config, &Inherited::default());
                 }
             });
             too_deep

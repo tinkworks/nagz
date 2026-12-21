@@ -11,7 +11,7 @@ mod imports;
 mod loops;
 mod matches;
 mod nesting;
-mod options;
+pub(crate) mod options;
 mod patterns;
 mod pure_macros;
 pub(in crate::syntax) mod spanless;

@@ -1,19 +1,44 @@
 #!/usr/bin/env bash
-# Run real clippy on fixtures/violations.rs.txt and compare where it fires with the marks in the
-# file (the lines the unit test expects of nagz). Needs cargo, clippy and python3.
+# Run real clippy on the fixtures in fixtures/*.rs.txt (not levels.rs.txt, and not those below fixtures/) and compare where
+# it fires with the marks in the files (the lines the unit test expects of nagz). Each fixture is a module of one crate;
+# one with a clippy.toml of its own (`<name>.clippy.toml`) is left to scoreboard.py fixtures. Needs cargo, clippy and python3.
 #   scripts/fidelity.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/src"
-printf '[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n' > "$work/Cargo.toml"
-cp "$here/fixtures/violations.rs.txt" "$work/src/lib.rs"
+printf '[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n[dependencies]\n' > "$work/Cargo.toml"
+# The crates the fixtures use.
+cat "$here/fixtures/dependencies.toml" >> "$work/Cargo.toml"
+: > "$work/src/lib.rs"
+for f in "$here"/fixtures/*.rs.txt; do
+    name=$(basename "$f" .rs.txt)
+    [ "$name" = levels ] && continue
+    # One with options of its own (`<name>.clippy.toml`) needs a crate of its own: scoreboard.py fixtures runs it.
+    [ -f "$here/fixtures/$name.clippy.toml" ] && continue
+    cp "$f" "$work/src/$name.rs"
+    # `single_component_path_imports` is looked for in a module that isn't `pub`.
+    if [ "$name" = violations ]; then
+        printf 'mod %s;\npub use %s::*;\n' "$name" "$name" >> "$work/src/lib.rs"
+    else
+        printf 'pub mod %s;\n' "$name" >> "$work/src/lib.rs"
+    fi
+done
 # The pinned toolchain's clippy, as the scoreboard uses: lints change between releases.
 cp "$here/rust-toolchain.toml" "$work/"
-(cd "$work" && cargo clippy --message-format=json --quiet > "$work/out.json" 2> "$work/err.txt") || { cat "$work/err.txt" >&2; exit 1; }
-python3 -I - "$work/out.json" "$work/src/lib.rs" <<'PY'
-import json, sys
+(cd "$work" && cargo clippy --all-targets --message-format=json --quiet > "$work/out.json" 2> "$work/err.txt") || { cat "$work/err.txt" >&2; exit 1; }
+python3 -I - "$work/out.json" "$work/src" <<'PY'
+import json, os, sys
+marks = set()
+for name in sorted(os.listdir(sys.argv[2])):
+    if name == "lib.rs":
+        continue
+    for i, l in enumerate(open(os.path.join(sys.argv[2], name)), 1):
+        if "//~" in l:
+            mark = l.split("//~", 1)[1]
+            up = len(mark) - len(mark.lstrip("^"))
+            marks.add((name, i - up, mark[up:].strip()))
 found = set()
 for line in open(sys.argv[1]):
     m = json.loads(line)
@@ -23,18 +48,16 @@ for line in open(sys.argv[1]):
     if not c or not (c["code"].startswith("clippy::") or c["code"] == "unsafe_code"):
         continue
     spans = [s for s in m["message"]["spans"] if s["is_primary"]]
-    found.add((spans[0]["line_start"], c["code"]))
-marks = set()
-for i, l in enumerate(open(sys.argv[2]), 1):
-    if "//~" in l:
-        mark = l.split("//~", 1)[1]
-        up = len(mark) - len(mark.lstrip("^"))
-        marks.add((i - up, mark[up:].strip()))
-wanted = {
+    found.add((os.path.basename(spans[0]["file_name"]), spans[0]["line_start"], c["code"]))
+# What a mark names is compared, and the lints this list names: clippy's other lints in a fixture are not this script's business.
+wanted = {m[2] for m in marks} | {
+    "clippy::allow_attributes",
+    "clippy::allow_attributes_without_reason",
     "clippy::almost_complete_range",
     "clippy::approx_constant",
     "clippy::blocks_in_conditions",
     "clippy::borrowed_box",
+    "clippy::box_collection",
     "clippy::builtin_type_shadow",
     "clippy::byte_char_slices",
     "clippy::chars_last_cmp",
@@ -44,8 +67,11 @@ wanted = {
     "clippy::collapsible_if",
     "clippy::crate_in_macro_def",
     "clippy::dbg_macro",
+    "clippy::decimal_bitwise_operands",
     "clippy::default_instead_of_iter_empty",
+    "clippy::disallowed_names",
     "clippy::doc_broken_link",
+    "clippy::doc_comment_double_space_linebreaks",
     "clippy::doc_lazy_continuation",
     "clippy::doc_link_with_quotes",
     "clippy::doc_markdown",
@@ -54,24 +80,32 @@ wanted = {
     "clippy::double_comparisons",
     "clippy::double_parens",
     "clippy::duplicate_mod",
+    "clippy::duplicate_underscore_argument",
     "clippy::elidable_lifetime_names",
     "clippy::empty_docs",
     "clippy::empty_line_after_doc_comments",
     "clippy::empty_line_after_outer_attr",
     "clippy::empty_loop",
     "clippy::enum_glob_use",
+    "clippy::enum_variant_names",
     "clippy::explicit_write",
     "clippy::extra_unused_lifetimes",
+    "clippy::extra_unused_type_parameters",
     "clippy::if_same_then_else",
+    "clippy::ignore_without_reason",
     "clippy::inconsistent_digit_grouping",
     "clippy::infallible_destructuring_match",
     "clippy::init_numbered_fields",
+    "clippy::inline_always",
     "clippy::int_plus_one",
+    "clippy::items_after_test_module",
     "clippy::just_underscores_and_digits",
+    "clippy::large_digit_groups",
     "clippy::legacy_numeric_constants",
     "clippy::let_with_type_underscore",
     "clippy::linkedlist",
     "clippy::manual_c_str_literals",
+    "clippy::manual_non_exhaustive",
     "clippy::manual_noop_waker",
     "clippy::manual_range_patterns",
     "clippy::manual_take",
@@ -81,9 +115,11 @@ wanted = {
     "clippy::missing_safety_doc",
     "clippy::mistyped_literal_suffixes",
     "clippy::mixed_case_hex_literals",
+    "clippy::module_inception",
     "clippy::modulo_one",
     "clippy::multi_assignments",
     "clippy::multiple_bound_locations",
+    "clippy::mut_from_ref",
     "clippy::needless_arbitrary_self_type",
     "clippy::needless_bool",
     "clippy::needless_bool_assign",
@@ -94,15 +130,21 @@ wanted = {
     "clippy::needless_parens_on_range_literals",
     "clippy::needless_pub_self",
     "clippy::needless_range_loop",
+    "clippy::needless_raw_string_hashes",
+    "clippy::needless_raw_strings",
     "clippy::needless_return",
     "clippy::no_mangle_with_rust_abi",
+    "clippy::non_ascii_literal",
     "clippy::nonstandard_macro_braces",
     "clippy::octal_escapes",
     "clippy::option_env_unwrap",
+    "clippy::partialeq_ne_impl",
     "clippy::possible_missing_comma",
     "clippy::possible_missing_else",
     "clippy::precedence",
     "clippy::print_literal",
+    "clippy::print_stderr",
+    "clippy::print_stdout",
     "clippy::print_with_newline",
     "clippy::println_empty_string",
     "clippy::pub_underscore_fields",
@@ -113,23 +155,32 @@ wanted = {
     "clippy::reserve_after_initialization",
     "clippy::same_functions_in_if_condition",
     "clippy::self_assignment",
+    "clippy::serde_api_misuse",
+    "clippy::should_panic_without_expect",
     "clippy::similar_names",
     "clippy::single_component_path_imports",
     "clippy::single_element_loop",
     "clippy::some_filter",
+    "clippy::suspicious_arithmetic_impl",
     "clippy::suspicious_assignment_formatting",
     "clippy::suspicious_else_formatting",
+    "clippy::suspicious_op_assign_impl",
     "clippy::suspicious_unary_op_formatting",
     "clippy::tabs_in_doc_comments",
+    "clippy::to_string_trait_impl",
     "clippy::todo",
     "clippy::too_many_arguments",
+    "clippy::toplevel_ref_arg",
     "clippy::type_complexity",
+    "clippy::unicode_not_nfc",
     "clippy::unneeded_wildcard_pattern",
     "clippy::unnested_or_patterns",
+    "clippy::unreadable_literal",
     "clippy::unsafe_removed_from_name",
     "clippy::unused_unit",
     "clippy::unusual_byte_groupings",
     "clippy::unwrap_used",
+    "clippy::upper_case_acronyms",
     "clippy::useless_concat",
     "clippy::verbose_bit_mask",
     "clippy::wildcard_imports",
@@ -140,7 +191,7 @@ wanted = {
     "clippy::zero_ptr",
     "unsafe_code",
 }
-found = {f for f in found if f[1] in wanted}
+found = {f for f in found if f[2] in wanted}
 for f in sorted(marks - found): print("marked, clippy silent:", f)
 for f in sorted(found - marks): print("clippy fires, unmarked:", f)
 print("agree" if found == marks else "DISAGREE", len(found), "findings by clippy,", len(marks), "marks")

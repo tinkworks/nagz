@@ -5,14 +5,24 @@
 //! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
 
 pub(crate) mod arguments;
+mod attributes;
+mod bindings;
+mod bit_masks;
+pub(crate) mod blocks;
+mod borrows;
 pub(crate) mod branches;
-pub(crate) mod docs;
+pub(crate) mod cognitive;
+pub(crate) mod declarations;
+mod doc_breaks;
+pub(crate) mod doc_markdown;
+mod docs;
 mod empty_lines;
 mod expressions;
 pub(crate) mod flow;
 mod formatting;
 mod idioms;
 pub(crate) mod imports;
+mod invisible;
 pub(crate) mod item_lints;
 mod items;
 pub(crate) mod lifetimes;
@@ -20,13 +30,26 @@ mod literals;
 mod macro_calls;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
+pub(crate) mod options;
 mod patterns;
+mod pedantic_attrs;
+pub(crate) mod raw_strings;
+pub(crate) mod scan;
+mod scope;
+pub(crate) use scope::{Name, resolve, segments};
+pub(crate) use std_items::{Std, which};
+pub(crate) mod shadows;
 pub(crate) mod single_imports;
+mod std_items;
+mod test_module;
+mod trait_impls;
 mod underscores;
+mod unicode;
+pub(crate) mod uses;
 
 use crate::tokens::Scope;
 use crate::work::metered;
-use crate::{Config, Lint, source};
+use crate::{Config, Lint};
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -56,41 +79,78 @@ pub(crate) fn lint(
     own: &arguments::OwnMacros<'_>,
     report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &Scope),
 ) {
+    if matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::FN) {
+        metered("pedantic_attributes", || {
+            pedantic_attrs::conditional(node, config, &mut |lint, start, message, cfg| {
+                let mut scope = Scope::default();
+                if let Some(cfg) = cfg {
+                    // A `cfg(test)` here says that it is test code, as one above an item does.
+                    scope.attrs = Rc::new(vec![cfg.to_string()]);
+                }
+                report(lint, node, start, message, &scope);
+            });
+        });
+    }
     let mut sink =
         |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
+    metered("attributes", || attributes::check(node, config, &mut sink));
     if node.kind() != SyntaxKind::MACRO_CALL {
-        check(node, config, None, &mut sink);
+        check(node, config, own, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
+        if name.text() == "dbg" {
+            metered("invisible_characters", || invisible::dbg_call(node, own, &mut sink));
+            metered("unicode", || unicode::dbg_call(node, own, &mut sink));
+        }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
-            let test = attrs.iter().any(|a| source::is_test_attr(a));
             let mut scope = Scope::default();
             scope.attrs = Rc::new(attrs);
-            scope.test = test;
             report(lint, node, start, message.into_owned(), &scope);
         });
     }
 }
 
 /// Run the lints on `node` itself. `outside` is the macro call whose arguments `node` is in.
-fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     metered("flow", || flow::check(node, config, outside, sink));
     idioms::check(node, config, outside, sink);
-    crate::work::metered("branches", || branches::check(node, config, outside, sink));
-    crate::work::metered("docs", || docs::check(node, config, outside, sink));
-    crate::work::metered("imports", || imports::check(node, config, outside, sink));
-    crate::work::metered("item_lints", || item_lints::check(node, config, outside, sink));
-    crate::work::metered("lifetimes", || lifetimes::check(node, config, outside, sink));
-    crate::work::metered("non_expressive_names", || non_expressive_names::check(node, config, outside, sink));
-    crate::work::metered("numbers", || numbers::check(node, config, outside, sink));
+    metered("branches", || branches::check(node, config, outside, sink));
+    metered("doc_markdown", || doc_markdown::check(node, config, outside, sink));
+    metered("imports", || imports::check(node, config, outside, sink));
+    metered("item_lints", || item_lints::check(node, config, outside, sink));
+    metered("lifetimes", || lifetimes::check(node, config, outside, sink));
+    metered("non_expressive_names", || non_expressive_names::check(node, config, outside, sink));
+    metered("numbers", || numbers::check(node, config, outside, sink));
+    options::check(node, config, outside, sink);
+    cognitive::check(node, config, own, outside, sink);
+    uses::check(node, config, outside, sink);
+    declarations::check(node, config, outside, sink);
+    blocks::check(node, config, own, outside, sink);
+    metered("bindings", || bindings::check(node, config, outside, sink));
+    metered("mut_from_ref", || borrows::check(node, outside, sink));
+    metered("items_after_test_module", || test_module::check(node, config, outside, sink));
+    metered("trait_impls", || trait_impls::check(node, outside, sink));
+    if outside.is_none() {
+        metered("exports", || crate::gated::direct(node, config, &mut |lint, at, start, message| sink(lint, at, start, message.into())));
+    }
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => metered("single_imports", || single_imports::check(node, sink)),
-        K::LITERAL => metered("literals", || literals::check(node, config, outside, sink)),
-        K::DOC_COMMENT => metered("tabs_in_doc_comments", || items::tabs(node, sink)),
+        K::ATTR => metered("pedantic_attributes", || pedantic_attrs::check(node, config, sink)),
+        K::LITERAL => {
+            metered("literals", || literals::check(node, config, outside, sink));
+            metered("raw_strings", || raw_strings::check(node, config, outside, sink));
+            metered("unicode", || unicode::check(node, outside, sink));
+            metered("invisible_characters", || invisible::check(node, outside, sink));
+        }
+        K::DOC_COMMENT => {
+            metered("tabs_in_doc_comments", || items::tabs(node, sink));
+            metered("doc_breaks", || doc_breaks::check(node, sink));
+        }
         K::CALL_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR => metered("expressions", || expressions::check(node, outside, sink)),
         K::ARRAY_EXPR => metered("formatting", || formatting::check(node, outside, sink)),
         K::BIN_EXPR | K::IF_EXPR => {
+            metered("bit_masks", || bit_masks::check(node, sink));
             metered("expressions", || expressions::check(node, outside, sink));
             metered("formatting", || formatting::check(node, outside, sink));
         }
@@ -216,6 +276,57 @@ mod tests {
     /// The places alone.
     pub(super) fn places(lint: Lint, text: &str) -> Vec<(u32, u32)> {
         found(lint, text).into_iter().map(|(line, column, _)| (line, column)).collect()
+    }
+
+    /// `lint`'s places in `text` with `config`, the other lints allowed.
+    fn places_with(lint: Lint, text: &str, mut config: Config) -> Vec<(u32, u32)> {
+        for &other in Lint::ALL {
+            config.set(other, Level::Allow);
+        }
+        config.set(lint, Level::Warn);
+        lint_source(text, &config).into_iter().map(|f| (f.line, f.column)).collect()
+    }
+
+    #[test]
+    fn an_attribute_that_nagz_does_not_know_is_not_a_test_for_the_levels() {
+        // A macro's attribute on a function, or on an `impl`: the crate's `cfg_attr(not(test), deny(..))` is what it is under.
+        let text = "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n#[instrument]\npub fn b(x: Option<u8>) -> u8 { x.unwrap() }\n#[instrument]\nimpl S {\n    pub fn m(x: Option<u8>) -> u8 { x.unwrap() }\n}\n";
+        let mut config = Config::default();
+        config.set(Lint::UnwrapUsed, Level::Warn);
+        let found: Vec<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.level)).collect();
+        assert_eq!(found, [(3, Level::Warn), (3, Level::Deny), (6, Level::Warn), (6, Level::Deny)]);
+    }
+
+    #[test]
+    fn only_an_unknown_attribute_on_a_function_may_make_a_test() {
+        let mut config = Config::default();
+        config.allow_unwrap_in_tests = true;
+        let unwrap = |text: &str| places_with(Lint::UnwrapUsed, text, config.clone());
+        // The function's own, which may be a macro that makes a test; not an `impl`'s, a module's or the crate's.
+        assert_eq!(unwrap("#[rstest]\nfn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+        assert_eq!(unwrap("#[instrument]\nimpl S {\n    fn m(x: Option<u8>) { x.unwrap(); }\n}\n"), [(3, 27)]);
+        assert_eq!(unwrap("#[instrument]\nmod m {\n    fn m(x: Option<u8>) { x.unwrap(); }\n}\n"), [(3, 27)]);
+        for attr in [
+            "recursion_limit = \"256\"",
+            "type_length_limit = \"256\"",
+            "windows_subsystem = \"windows\"",
+            "crate_type = \"lib\"",
+            "crate_name = \"a\"",
+        ] {
+            assert_eq!(unwrap(&format!("#![{attr}]\nfn f(x: Option<u8>) {{ x.unwrap(); }}\n")), [(2, 23)], "{attr}");
+        }
+        assert_eq!(unwrap("#[test]\nfn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+        assert_eq!(unwrap("#[tokio::test]\nasync fn f(x: Option<u8>) { x.unwrap(); }\n"), []);
+    }
+
+    #[test]
+    fn explicit_write_and_dbg_are_found_under_an_unknown_attribute_of_an_impl() {
+        let write = "#[instrument]\nimpl S {\n    fn m() { writeln!(std::io::stdout(), \"a\").unwrap(); }\n}\n";
+        assert_eq!(places_with(Lint::ExplicitWrite, write, Config::default()), [(3, 14)]);
+        let mut config = Config::default();
+        config.allow_dbg_in_tests = true;
+        let dbg = "#![recursion_limit = \"256\"]\n#[instrument]\nimpl S {\n    fn m() { dbg!(1); }\n}\n";
+        assert_eq!(places_with(Lint::DbgMacro, dbg, config).len(), 1);
     }
 
     #[test]

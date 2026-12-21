@@ -479,17 +479,23 @@ name = "nagz-hir-spike"
 version = "0.0.0"
 dependencies = [
  "pulldown-cmark",
+ "ra-ap-rustc_type_ir",
  "ra_ap_cfg",
  "ra_ap_hir",
  "ra_ap_hir_def",
+ "ra_ap_hir_expand",
+ "ra_ap_hir_ty",
  "ra_ap_ide_db",
- "ra_ap_intern",
  "ra_ap_load-cargo",
  "ra_ap_paths",
  "ra_ap_project_model",
  "ra_ap_syntax",
+ "ra_ap_test_fixture",
  "ra_ap_vfs",
+ "salsa",
  "serde_json",
+ "stats_alloc",
+ "tear-pbt",
 ]
 
 [[package]]
@@ -1020,8 +1026,6 @@ dependencies = [
 [[package]]
 name = "ra_ap_hir_ty"
 version = "0.0.372"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba4423c0edf576869a16b17cca4919617256b268619d2d06a4975790b004c42f"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1504,8 +1508,6 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "salsa"
 version = "0.28.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd5148601955971930fd37496e45eb2edc0be3e2281b9d8d63eead691ce8914b"
 dependencies = [
  "boxcar",
  "crossbeam-queue",
@@ -1653,6 +1655,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "stats_alloc"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1690,6 +1698,35 @@ name = "synstructure"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=74fd1de97271b8ad097bddf847905281b6650e6b#74fd1de97271b8ad097bddf847905281b6650e6b"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=74fd1de97271b8ad097bddf847905281b6650e6b#74fd1de97271b8ad097bddf847905281b6650e6b"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=74fd1de97271b8ad097bddf847905281b6650e6b#74fd1de97271b8ad097bddf847905281b6650e6b"
 dependencies = [
  "proc-macro2",
  "quote",

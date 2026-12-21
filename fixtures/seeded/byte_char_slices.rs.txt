@@ -106,3 +106,27 @@ tokens! {
 fn allowed() {
     let a = [b'h', b'i'];
 }
+
+// The shape of the log and tracing crates' macros.
+macro_rules! info {
+    (target: $t:expr, $($a:tt)+) => {{
+        let _ = $t;
+        println!($($a)+);
+    }};
+    ($n:ident = ?$v:expr, $($a:tt)+) => {{
+        println!("{:?}", $v);
+        println!($($a)+);
+    }};
+    ($($a:tt)+) => {
+        println!($($a)+)
+    };
+}
+
+fn logs() {
+    info!(target: "t", "{:?}", [b'a', b'b']);
+    info!(target: "t", "{:?} {n:?}", 1, n = [b'a', b'b']);
+    info!(target: "t", "{:?}", &[b'a', b'b']); //~ clippy::byte_char_slices
+    info!(target: "t", "{:?}", [b'a', b'b'].len()); //~ clippy::byte_char_slices
+    info!(bytes = ?[b'a', b'b'], "read");
+    info!("{:?}", [b'a', b'b']);
+}

@@ -3,6 +3,7 @@
 
 use nagz::{Cache, Config, Level, Lint, lint_source};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 const FIXTURE: &str = include_str!("../fixtures/violations.rs.txt");
 
@@ -14,36 +15,122 @@ fn all_warn() -> Config {
     c
 }
 
+/// `all_warn` with the options of the fixture's own `<name>.clippy.toml`, which the scoreboard gives clippy as well.
+fn fixture_config(name: &str) -> Config {
+    let mut c = all_warn();
+    let toml = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name.replace(".rs.txt", ".clippy.toml"));
+    c.apply_clippy_toml(&std::fs::read_to_string(toml).unwrap_or_default()).expect("the fixture's clippy.toml is valid");
+    c
+}
+
 fn marks() -> BTreeSet<(u32, String)> {
-    FIXTURE
-        .lines()
+    marks_in(FIXTURE, "//~")
+}
+
+/// The lines and lints that `text` marks with `mark`.
+fn marks_in(text: &str, mark: &str) -> BTreeSet<(u32, String)> {
+    text.lines()
         .enumerate()
         .filter_map(|(i, l)| {
             // `//~^^ lint` marks the line two above: a comment inside some lints' spans hides them.
-            let (_, mark) = l.split_once("//~")?;
-            let up = mark.chars().take_while(|&c| c == '^').count();
+            let (_, found) = l.split_once(mark)?;
+            let up = found.chars().take_while(|&c| c == '^').count();
             let line = u32::try_from(i + 1 - up).unwrap_or(0);
-            Some((line, mark[up..].trim().to_string()))
+            Some((line, found[up..].trim().to_string()))
         })
         .collect()
 }
 
+/// Every fixture file of `fixtures/` (not those below it, which the scoreboard compares with clippy alone) but
+/// `levels.rs.txt`: its name and its text.
+fn fixtures() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")).expect("fixtures/") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if name.ends_with(".rs.txt") && name != "levels.rs.txt" {
+            out.push((name, std::fs::read_to_string(&path).expect("a fixture")));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The lints that the files under `fixtures/seeded` mark: they have one each, and those that don't fit in the one file of
+/// `violations.rs.txt` or need a manifest are there alone.
+fn seeded_lints() -> BTreeSet<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded");
+    let mut named = BTreeSet::new();
+    for entry in std::fs::read_dir(dir).expect("the seeded fixtures") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        let mark = if name.ends_with(".rs.txt") {
+            "//~"
+        } else if name.ends_with(".toml.txt") {
+            "#~"
+        } else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&path).expect("a fixture");
+        named.extend(marks_in(&text, mark).into_iter().map(|(_, lint)| lint));
+    }
+    named
+}
+
 #[test]
 fn findings_are_the_marks() {
-    let found: BTreeSet<_> = lint_source(FIXTURE, &all_warn()).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
-    assert_eq!(found, marks());
+    for (name, text) in fixtures() {
+        let found: BTreeSet<_> =
+            lint_source(&text, &fixture_config(&name)).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
+        assert_eq!(found, marks_in(&text, "//~"), "{name}");
+    }
 }
 
 #[test]
 fn every_lint_is_in_the_fixture() {
-    let named: BTreeSet<_> = marks().into_iter().map(|(_, l)| l).collect();
+    // The lints that a file of fixtures/seeded marks have a fixture of their own: a manifest's lint (`lint_groups_priority`) has
+    // no Rust to be in.
+    let named: BTreeSet<_> = fixtures().iter().flat_map(|(_, text)| marks_in(text, "//~")).map(|(_, l)| l).chain(seeded_lints()).collect();
     // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
     // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
     // `macro_use_imports` needs the macros of another crate, and nagz says nothing without them.
-    let own_crate = [Lint::DuplicateMod, Lint::BlockScrutinee, Lint::ExcessiveNesting, Lint::MacroUseImports];
+    let own_crate = [Lint::BlockScrutinee, Lint::MacroUseImports];
     let one_file = Lint::ALL.iter().filter(|l| !own_crate.contains(l));
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
+}
+
+/// The lints of the attribute, doc and literal families, each with its seeded fixture, whose marks real clippy agrees with.
+const SEEDED: &[(Lint, &str)] = &[
+    (Lint::BlanketClippyRestrictionLints, include_str!("../fixtures/seeded/blanket_clippy_restriction_lints.rs.txt")),
+    (Lint::DeprecatedCfgAttr, include_str!("../fixtures/seeded/deprecated_cfg_attr.rs.txt")),
+    (Lint::DeprecatedClippyCfgAttr, include_str!("../fixtures/seeded/deprecated_clippy_cfg_attr.rs.txt")),
+    (Lint::DeprecatedSemver, include_str!("../fixtures/seeded/deprecated_semver.rs.txt")),
+    (Lint::DocSuspiciousFootnotes, include_str!("../fixtures/seeded/doc_suspicious_footnotes.rs.txt")),
+    (Lint::DuplicatedAttributes, include_str!("../fixtures/seeded/duplicated_attributes.rs.txt")),
+    (Lint::FourForwardSlashes, include_str!("../fixtures/seeded/four_forward_slashes.rs.txt")),
+    (Lint::InlineFnWithoutBody, include_str!("../fixtures/seeded/inline_fn_without_body.rs.txt")),
+    (Lint::InvisibleCharacters, include_str!("../fixtures/seeded/invisible_characters.rs.txt")),
+    (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
+    (Lint::NeedlessDoctestMain, include_str!("../fixtures/seeded/needless_doctest_main.rs.txt")),
+    (Lint::NonMinimalCfg, include_str!("../fixtures/seeded/non_minimal_cfg.rs.txt")),
+    (Lint::ReprPackedWithoutAbi, include_str!("../fixtures/seeded/repr_packed_without_abi.rs.txt")),
+    (Lint::SuspiciousDocComments, include_str!("../fixtures/seeded/suspicious_doc_comments.rs.txt")),
+    (Lint::TestAttrInDoctest, include_str!("../fixtures/seeded/test_attr_in_doctest.rs.txt")),
+    (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
+    (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
+];
+
+#[test]
+fn a_seeded_fixture_is_what_nagz_finds() {
+    for (lint, text) in SEEDED {
+        let mut config = Config::default();
+        config.set(*lint, Level::Warn);
+        let found: BTreeSet<_> =
+            lint_source(text, &config).into_iter().filter(|f| f.lint == *lint).map(|f| (f.line, f.lint.name().to_string())).collect();
+        let marked: BTreeSet<_> = marks_in(text, "//~").into_iter().filter(|(_, name)| name == lint.name()).collect();
+        assert_eq!(found, marked, "{}", lint.name());
+    }
 }
 
 #[test]
@@ -103,8 +190,9 @@ fn a_crate_root_allows_for_the_crate() {
     c.set(Lint::UnwrapUsed, Level::Warn);
     let root = "//! doc\n\n#![cfg_attr(test, allow(clippy::unwrap_used))]\n";
     let module = "#[cfg(test)]\nmod t { fn f(o: Option<u8>) { o.unwrap(); } }\nfn g(o: Option<u8>) { o.unwrap(); }\n";
-    assert_eq!(lint_source(module, &c).len(), 2);
+    let unwraps = |c: &Config| lint_source(module, c).into_iter().filter(|f| f.lint == Lint::UnwrapUsed).collect::<Vec<_>>();
+    assert_eq!(unwraps(&c).len(), 2);
     c.allow_from_crate_root(root);
-    let found = lint_source(module, &c);
+    let found = unwraps(&c);
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [3], "{found:?}");
 }

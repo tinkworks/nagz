@@ -659,7 +659,22 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(1));
     d.write("src/new.rs", "#![warn(warnings)]\npub fn loud(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
-    assert_eq!(d.nagz(&["-D", "clippy::todo"]).status.code(), Some(2));
+    // A lint or a group by name, as rustc takes it, and no name at all.
+    // A name that is no ported lint and no group is refused, as `--force-warn` does: a typo, a lint nagz doesn't port.
+    for name in ["clippy::unread_literal", "clippy::expect_used", "clippy::nursery", "clippy::cargo"] {
+        for args in [&["-D", name][..], &["-W", name], &["-A", name], &["-F", name]] {
+            assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
+        }
+        assert_eq!(d.nagz(&[&format!("-D{name}")]).status.code(), Some(2), "-D{name}");
+    }
+    assert_eq!(d.nagz(&["-D", "clippy::pedantic"]).status.code(), Some(0));
+    // `box_collection` is in `perf`.
+    assert_eq!(d.nagz(&["-D", "clippy::perf"]).status.code(), Some(0));
+    assert_eq!(d.nagz(&["-Wclippy::restriction"]).status.code(), Some(0));
+    assert_eq!(d.nagz(&["-Aclippy::all"]).status.code(), Some(0));
+    // `-é` has a character across its second byte.
+    assert_eq!(d.nagz(&["-é"]).status.code(), Some(2));
+    assert_eq!(d.nagz(&["-D", "clippy::unwrap_used"]).status.code(), Some(1));
     assert_eq!(d.nagz(&["-D"]).status.code(), Some(2));
 }
 
@@ -917,6 +932,16 @@ fn a_single_import_has_the_levels_of_the_crates_where_no_module_is_pub() {
 }
 
 #[test]
+fn the_old_name_of_disallowed_names_gives_its_list() {
+    let lib = "pub fn f() {\n    let foo = 1;\n    let bar = 2;\n    let _ = (foo, bar);\n}\n";
+    for (toml, want) in
+        [("blacklisted-names = [\"bar\"]\n", &["warning disallowed_names src/lib.rs:3"][..]), ("blacklisted-names = []\n", &[])]
+    {
+        same_as_clippy(&[("Cargo.toml", PACKAGE), ("clippy.toml", toml), ("src/lib.rs", lib)], &[], want, false);
+    }
+}
+
+#[test]
 fn a_file_of_another_package_has_the_levels_of_the_one_that_loads_it() {
     const ROOT: &str = "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"3\"\n";
     let b = PACKAGE.replace("\"a\"", "\"b\"");
@@ -1030,6 +1055,41 @@ fn a_module_named_tests_is_test_code_only_under_cfg_test() {
     same_as_clippy(&files, &[], &[], false);
 }
 
+const LINTS: &str = "[lints.clippy]\nunwrap_used = \"deny\"\ndbg_macro = \"deny\"\nprint_stdout = \"deny\"\n";
+const ALLOW_IN_TESTS: &str = "allow-unwrap-in-tests = true\nallow-dbg-in-tests = true\nallow-print-in-tests = true\n";
+const HELPER: &str = "fn helper(o: Option<u8>) -> u8 {\n    println!(\"x\");\n    dbg!(1);\n    o.unwrap()\n}\n";
+
+/// As clippy 1.100.1 finds them (2026-12-21): a `#[cfg(test)]` module that a `cfg_attr` gives a path is test code, in either
+/// order of the two attributes, and one whose `cfg_attr` never holds is not built at all.
+#[test]
+fn a_cfg_test_module_with_a_cfg_attr_path_is_test_code() {
+    let manifest = format!("{PACKAGE}{LINTS}");
+    for lib in [
+        "#[cfg(test)]\n#[cfg_attr(unix, path = \"t.rs\")]\nmod tests;\n",
+        "#[cfg_attr(unix, path = \"t.rs\")]\n#[cfg(test)]\nmod tests;\n",
+        "#[cfg_attr(test, path = \"t.rs\")]\n#[cfg(test)]\nmod tests;\n",
+        "#[cfg(test)]\n#[cfg_attr(any(), path = \"t.rs\")]\nmod tests;\n",
+    ] {
+        let files = [
+            ("Cargo.toml", manifest.as_str()),
+            ("clippy.toml", ALLOW_IN_TESTS),
+            ("src/lib.rs", lib),
+            ("src/t.rs", HELPER),
+            ("src/tests.rs", ""),
+        ];
+        same_as_clippy(&files, &[], &[], false);
+    }
+}
+
+#[test]
+fn a_module_with_a_cfg_attr_path_and_no_cfg_test_is_not_test_code() {
+    let manifest = format!("{PACKAGE}{LINTS}");
+    let lib = "#[cfg_attr(unix, path = \"t.rs\")]\nmod tests;\n";
+    let files = [("Cargo.toml", manifest.as_str()), ("clippy.toml", ALLOW_IN_TESTS), ("src/lib.rs", lib), ("src/t.rs", HELPER)];
+    let want = ["error dbg_macro src/t.rs:3", "error print_stdout src/t.rs:2", "error unwrap_used src/t.rs:4"];
+    same_as_clippy(&files, &[], &want, true);
+}
+
 #[test]
 fn the_root_s_own_path_makes_no_file_test_code() {
     let d = Dir::new();
@@ -1112,6 +1172,46 @@ fn a_directory_that_cannot_be_listed_is_an_error_only_where_a_crate_may_have_fil
     }
 }
 
+#[test]
+fn a_lint_group_with_the_priority_of_a_lint_is_a_finding_in_the_manifest() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n");
+    d.write("src/lib.rs", "pub fn f() {}\n");
+    let out = d.nagz(&[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("lint group `pedantic` has the same priority (0) as a lint"), "{stdout}");
+    assert!(stdout.contains("--> Cargo.toml:4:1"), "{stdout}");
+    assert!(stdout.starts_with("error:"), "a correctness lint is deny: {stdout}");
+    assert_eq!(out.status.code(), Some(1));
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\ntodo = \"allow\"\n");
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+    d.write(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\n[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\nlint_groups_priority = \"allow\"\n",
+    );
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+}
+
+#[test]
+fn restriction_in_the_manifest_is_a_finding_of_each_crate_at_the_top_of_its_root() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\nrestriction = { level = \"warn\", priority = -1 }\n");
+    d.write("src/lib.rs", "pub fn f() {}\n");
+    d.write("src/main.rs", "fn main() {}\n");
+    let stdout = String::from_utf8_lossy(&d.nagz(&[]).stdout).to_string();
+    assert!(stdout.contains("--> src/lib.rs:1:1") && stdout.contains("--> src/main.rs:1:1"), "{stdout}");
+    assert_eq!(stdout.matches("`clippy::restriction` is not meant to be enabled as a group").count(), 2, "{stdout}");
+    d.write(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\n[lints.clippy]\nrestriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\n",
+    );
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+    d.write("src/lib.rs", "#![allow(clippy::blanket_clippy_restriction_lints, reason = \"each crate says it once\")]\n");
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n[lints.clippy]\nrestriction = { level = \"warn\", priority = -1 }\n");
+    let stdout = String::from_utf8_lossy(&d.nagz(&[]).stdout).to_string();
+    assert!(!stdout.contains("src/lib.rs"), "{stdout}");
+}
+
 /// Runs nagz in `dir` with these arguments and no others.
 fn nagz_in(dir: &Dir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_nagz")).args(args).current_dir(&dir.0).output().expect("nagz runs")
@@ -1157,7 +1257,8 @@ fn a_wrong_argument_is_not_a_pass() {
         &[".", "-D"],
         &["-D", "."],
         &["-D", "--base", "main"],
-        &["-D", "clippy::todo"],
+        &["-D", "clippy::no_such_lint"],
+        &["-Wclippy::no_such_lint"],
         &["--deny=clippy::todo"],
         &["--document-private-items"],
         &["--package", "a"],
@@ -1171,6 +1272,11 @@ fn a_wrong_argument_is_not_a_pass() {
         &["--doc-links", "-D", "warnings", "--base", "main"],
         &["--doc-links", "--cache", "c"],
         &["--doc-links", "--force-warn", "clippy::todo"],
+        &["--doc-links", "-W", "clippy::todo"],
+        &["--doc-links", "-Aclippy::todo"],
+        &["--doc-links", "-D", "clippy::todo"],
+        &["--doc-links", "-F", "clippy::pedantic"],
+        &["--doc-links", "-W", "warnings"],
     ];
     for args in wrong {
         let out = nagz_in(&d, args);
@@ -1272,4 +1378,58 @@ fn a_no_std_crate_says_core() {
         let out = d.nagz(&[]);
         assert!(String::from_utf8_lossy(&out.stdout).contains(message), "{}", String::from_utf8_lossy(&out.stdout));
     }
+}
+
+#[test]
+fn nothing_on_the_command_line_lowers_a_forbid() {
+    // clippy 1.100.1 (2026-12-20): `-F` of a group, then `-A` or `-W` of a lint in it or of the group: an error all the same.
+    let lib = "pub fn f() -> u8 {\n    return 1;\n}\n";
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", lib)];
+    let error = ["error needless_return src/lib.rs:2"];
+    for later in
+        [&["-A", "clippy::needless_return"][..], &["-A", "clippy::style"], &["-W", "clippy::needless_return"], &["-W", "clippy::style"]]
+    {
+        let args: Vec<&str> = ["-F", "clippy::style"].iter().chain(later).copied().collect();
+        same_as_clippy(&files, &args, &error, true);
+    }
+    // The same from the manifest, which a lint of the command line comes after.
+    let manifest = format!("{PACKAGE}[lints.clippy]\nstyle = {{ level = \"forbid\", priority = -1 }}\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", lib)];
+    for later in [&["-A", "clippy::needless_return"][..], &["-W", "clippy::needless_return"], &["-A", "clippy::style"]] {
+        same_as_clippy(&files, later, &error, true);
+    }
+}
+
+#[test]
+fn the_command_line_sets_warnings_after_a_package_s_own_manifest() {
+    // clippy 1.100.1 (2026-12-20), `[lints.rust] warnings = "allow"` in the package.
+    let manifest = format!("{PACKAGE}[lints.rust]\nwarnings = \"allow\"\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", "pub fn f() -> u8 {\n    return 1;\n}\n")];
+    same_as_clippy(&files, &[], &[], false);
+    same_as_clippy(&files, &["-W", "warnings"], &["warning needless_return src/lib.rs:2"], false);
+    same_as_clippy(&files, &["-F", "warnings"], &["error needless_return src/lib.rs:2"], true);
+    same_as_clippy(&files, &["-D", "warnings"], &["error needless_return src/lib.rs:2"], true);
+}
+
+#[test]
+fn a_renamed_std_macro_is_left_alone_where_another_file_may_have_the_name() {
+    // clippy 1.100.1 (2026-12-20): `p!` is the textual macro of `mac.rs`, not std's.
+    let lib = "#[macro_use]\nmod mac;\n#[allow(unused_imports)]\nuse std::println as p;\npub fn f() {\n    p!(\"x\");\n}\n";
+    let mac = "macro_rules! p {\n    ($($t:tt)*) => {};\n}\n";
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", lib), ("src/mac.rs", mac)];
+    same_as_clippy(&files, &["-W", "clippy::print_stdout"], &[], false);
+    // With no macro of the package's, it is std's.
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "use std::println as p;\npub fn f() {\n    p!(\"x\");\n}\n")];
+    same_as_clippy(&files, &["-W", "clippy::print_stdout"], &["warning print_stdout src/lib.rs:3"], false);
+}
+
+#[test]
+fn restriction_on_the_command_line_is_a_finding_that_a_later_allow_keeps() {
+    // clippy 1.100.1 (2026-12-21): `-W clippy::restriction` warns of itself, and a later `-A clippy::restriction` doesn't
+    // take that back.
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "pub fn f() {}\n")];
+    let want = ["warning blanket_clippy_restriction_lints src/lib.rs:1"];
+    same_as_clippy(&files, &["-W", "clippy::restriction"], &want, false);
+    same_as_clippy(&files, &["-Wclippy::restriction", "-A", "clippy::restriction"], &want, false);
+    same_as_clippy(&files, &["-A", "clippy::restriction"], &[], false);
 }

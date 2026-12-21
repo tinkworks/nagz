@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 9] = [
+        let inputs: [(&str, Input); 15] = [
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -94,6 +94,12 @@ mod tests {
                 (0..n).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect()
             }),
             ("doc comments with a tab", |n| format!("{}fn f() {{}}\n", "/// a\tb\n".repeat(n))),
+            ("items on one line under a comment of four slashes", |n| format!("//// c\n{}\n", "fn f() {} ".repeat(n))),
+            ("attributes of one item", |n| format!("{}fn f() {{}}\n", "#[allow(dead_code)]\n#[inline]\n".repeat(n))),
+            ("footnotes in one doc", |n| format!("{}fn f() {{}}\n", "/// a[^1]\n".repeat(n))),
+            ("code blocks in one doc", |n| format!("{}fn f() {{}}\n", "/// ```\n/// fn main() {{}}\n/// ```\n".repeat(n))),
+            ("a cfg in a cfg", |n| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n))),
+            ("invisible characters in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", ", \"\u{200B}\"".repeat(n))),
         ];
         for (name, input) in inputs {
             let [small, large] = [100, 400].map(|n| {
@@ -107,10 +113,11 @@ mod tests {
 
     /// The issue's shape, `pub fn fN() -> () { for x in g(N) {} }` 8,000 times: the names of the file's `-> !` functions are
     /// found once, so the steps are about 22 for each function (measured 176,002), where each loop walking the file took 8,000 times that.
+    /// With the lints of batch 12 they are 48 for each (384,003, and 768,003 for 16,000 functions: they grow with the file).
     #[test]
     fn loops_in_unit_functions_do_not_walk_the_file_each() {
         let text: String = (0..8000).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect();
         let n = steps(|| drop(lint_source(&text, &Config::default())));
-        assert!(n < 8000 * 40, "{n} steps for 8000 functions");
+        assert!(n < 8000 * 60, "{n} steps for 8000 functions");
     }
 }

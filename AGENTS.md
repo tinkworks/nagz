@@ -6,6 +6,9 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
 
 - **2026-12-19 — keep iterating on nagz until it matches clippy, and trade no coverage for speed**
   (tinkworks/mek#363). Every change is measured against clippy by the scoreboard, not by argument.
+- **2026-12-20 — one `unsafe` call, in the patched `ra_ap_hir_ty` (`collect_garbage`), so that the type engine's memory
+  levels off over edits that differ in their types** (tinkworks/nagz#19, PR #59). nagz's own code stays without `unsafe`.
+  `spike/hir/patched/README.md` says why it is sound.
 
 ## Rules
 
@@ -46,9 +49,9 @@ template, so a bump is made there and copied out, never here.
 
 ## Map
 
-- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments),
-  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file;
-  `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`); `syntax/docs.rs` (the seven doc lints, on pulldown-cmark), `lifetimes.rs`, `imports.rs`, `non_expressive_names.rs`, `item_lints.rs`, `numbers.rs` and `branches.rs` are the families of batch 12, each with `check` on every node and `gap` for what it misses, `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
+- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments), `printing.rs` (the macros `print_stdout` and `print_stderr` look for),
+  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file; batch 1 of #61 is in `options/`, `cognitive/`, `uses/`, `declarations/` and `blocks/`, and `scan.rs` reads the names of a file once;
+  `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`); `syntax/doc_markdown.rs` (the seven doc lints of batch 12, on pulldown-cmark), `lifetimes.rs`, `imports.rs`, `non_expressive_names.rs`, `item_lints.rs`, `numbers.rs` and `branches.rs` are the families of batch 12, each with `check` on every node and `gap` for what it misses, `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
   `outline.rs` is what they need of a file, `krate.rs` the crate's modules, `names.rs` what their names mean and what is exported, `cfg.rs` its predicates),
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `needed.rs` (what a listing leaves out and a crate needs: links, members and modules in `vendor/` or `target/`), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
@@ -65,9 +68,13 @@ template, so a bump is made there and copied out, never here.
   seeded defect set per lint clippy reports on simee or nagz ports since; a directory beside one holds the files it loads.
 - `src/speed.rs`, `tests/speed/` — the speed guard: the work of each lint on a fixed corpus, and its record.
 - `scripts/speed.py` — times of two builds side by side, for a pull request; and the check that the record only rises with a reason.
-- `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
+- `scripts/fidelity.sh` — real clippy against the marks of `fixtures/*.rs.txt` (not `levels.rs.txt`, one with a `clippy.toml` of its own, or the
+  seeded ones, which `scoreboard.py fixtures` runs).
 - `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
   and the recommendation in its README.
+- `scripts/offline_registry.py` — the lints of batch 12 against clippy on the crates of a local cargo registry (README, batch 12).
+- `scripts/registry.py` — nagz against clippy on the most downloaded crates of crates.io, for some lints (README, batch 1); `classify` says which
+  of nagz's extra findings are code under a `cfg` that clippy's run didn't build.
 - `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README). `census.json` there says what each of
   clippy's lints needs and how often it fires on simee; `scripts/census.py` reads the first part from clippy's source.
 - `.github/workflows/release.yml`: releases main's newest green commit when dispatched; `green.yml` keeps the

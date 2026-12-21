@@ -1,0 +1,132 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::doc_markdown)]
+#![warn(clippy::doc_suspicious_footnotes)]
+
+/// A reference[^1] to nothing. //~ clippy::doc_suspicious_footnotes
+fn undefined() {}
+
+/// A reference[^1] to something.
+///
+/// [^1]: The definition.
+fn defined() {}
+
+/// A long number[^123] too. //~ clippy::doc_suspicious_footnotes
+fn long() {}
+
+/// Two[^1] on one[^2] line. //~ clippy::doc_suspicious_footnotes
+fn two() {}
+
+/// First line.
+/// Second[^1] line. //~ clippy::doc_suspicious_footnotes
+fn second_line() {}
+
+/// A name[^note] is no number.
+fn named() {}
+
+/// An empty[^] one.
+fn empty() {}
+
+/// A letter[^1a] after the number.
+fn letters() {}
+
+/// An escaped \[^1] one.
+fn escaped() {}
+
+/// A definition-like [^1]: here.
+fn colon() {}
+
+/// A `code[^1]` span.
+fn in_code() {}
+
+/// ```
+/// let a = [^1];
+/// ```
+fn in_a_block() {}
+
+/// A [link[^1]](https://example.com) text.
+fn in_a_web_link() {}
+
+/// A [link[^1]](example.md) text. //~ clippy::doc_suspicious_footnotes
+fn in_a_local_link() {}
+
+/// A [link](https://example.com) and a[^1] reference. //~ clippy::doc_suspicious_footnotes
+fn after_a_link() {}
+
+/// # Heading[^1] //~ clippy::doc_suspicious_footnotes
+fn in_a_heading() {}
+
+/// - Item[^1] //~ clippy::doc_suspicious_footnotes
+fn in_a_list() {}
+
+/// > Quote[^1] //~ clippy::doc_suspicious_footnotes
+fn in_a_quote() {}
+
+/// A tick ` is unbalanced, and a reference[^1] after it.
+fn unbalanced() {}
+
+/// A tick ` is unbalanced.
+///
+/// A reference[^1] in the next paragraph. //~ clippy::doc_suspicious_footnotes
+fn balanced_again() {}
+
+/** A reference[^1] in a block. //~ clippy::doc_suspicious_footnotes
+ */
+fn block() {}
+
+/**
+ * A reference[^1] in a block. //~ clippy::doc_suspicious_footnotes
+ */
+fn block_stars() {}
+
+#[doc = "A reference[^1] in an attribute."] //~ clippy::doc_suspicious_footnotes
+fn attribute() {}
+
+#[doc = "A reference[^1] in an attribute."] //~ clippy::doc_suspicious_footnotes
+#[doc = "And more."]
+fn attributes() {}
+
+/// A reference[^1] before an attribute. //~ clippy::doc_suspicious_footnotes
+#[inline]
+/// And more.
+fn between() {}
+
+mod inner_docs {
+    //! A reference[^1] in a module. //~ clippy::doc_suspicious_footnotes
+}
+
+struct S {
+    /// A reference[^1] on a field. //~ clippy::doc_suspicious_footnotes
+    a: u8,
+}
+
+#[allow(clippy::doc_suspicious_footnotes)]
+/// A reference[^1] allowed.
+fn allowed() {}
+
+/// A reference[^1] in hidden docs.
+#[doc(hidden)]
+fn hidden() {}
+
+#[doc = r#"A reference[^1] to nothing."#] //~ clippy::doc_suspicious_footnotes
+fn raw_one_hash() {}
+
+#[doc = r##"A reference[^1] to "# nothing."##] //~ clippy::doc_suspicious_footnotes
+fn raw_two_hashes() {}
+
+#[doc = r#"A reference[^1] to something.
+
+[^1]: The definition."#]
+fn raw_defined() {}
+
+/// Beside[^1] a slash. //~ clippy::doc_suspicious_footnotes
+#[doc = r#"And a raw one[^2]."#] //~ clippy::doc_suspicious_footnotes
+fn beside() {}
+
+#[doc = r#"First line.
+Second[^1] line."#] //~ clippy::doc_suspicious_footnotes
+fn raw_second_line() {}
+
+#[doc = r##"First line.
+Second "# line.
+Third[^1] line."##] //~ clippy::doc_suspicious_footnotes
+fn raw_third_line() {}

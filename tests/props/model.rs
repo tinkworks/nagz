@@ -23,6 +23,9 @@ pub(crate) const LINTS: &[&str] = &[
     "clippy::unwrap_used",
     "clippy::borrowed_box",
     "clippy::checked_conversions",
+    "clippy::cognitive_complexity",
+    "clippy::collapsible_else_if",
+    "clippy::disallowed_methods",
     "clippy::doc_broken_link",
     "clippy::doc_lazy_continuation",
     "clippy::doc_link_with_quotes",
@@ -33,17 +36,37 @@ pub(crate) const LINTS: &[&str] = &[
     "clippy::elidable_lifetime_names",
     "clippy::empty_docs",
     "clippy::enum_glob_use",
+    "clippy::exit",
     "clippy::extra_unused_lifetimes",
+    "clippy::fn_params_excessive_bools",
+    "clippy::if_not_else",
+    "clippy::ineffective_open_options",
     "clippy::init_numbered_fields",
+    "clippy::items_after_statements",
     "clippy::legacy_numeric_constants",
     "clippy::linkedlist",
+    "clippy::manual_assert",
     "clippy::many_single_char_names",
+    "clippy::map_unwrap_or",
     "clippy::needless_lifetimes",
     "clippy::no_mangle_with_rust_abi",
+    "clippy::nonsensical_open_options",
+    "clippy::option_option",
+    "clippy::permissions_set_readonly_false",
     "clippy::pub_underscore_fields",
+    "clippy::ref_option_ref",
     "clippy::same_functions_in_if_condition",
     "clippy::similar_names",
+    "clippy::struct_excessive_bools",
+    "clippy::struct_field_names",
+    "clippy::suspicious_open_options",
+    "clippy::too_many_lines",
+    "clippy::undocumented_unsafe_blocks",
+    "clippy::unnecessary_literal_bound",
     "clippy::unnested_or_patterns",
+    "clippy::unused_async",
+    "clippy::unused_async_trait_impl",
+    "clippy::unused_self",
     "clippy::verbose_bit_mask",
     "clippy::wildcard_imports",
     "clippy::all",
@@ -58,7 +81,7 @@ const TIES: [&str; 5] =
     ["same-priority:all", "same-priority:style", "same-priority:complexity", "same-priority:suspicious", "same-priority:restriction"];
 
 /// How many of [`LINTS`] are lints, not groups.
-const PORTED: usize = 38;
+const PORTED: usize = 61;
 
 fn lint_name(ix: u8) -> &'static str {
     LINTS[usize::from(ix) % LINTS.len()]
@@ -249,10 +272,39 @@ pub(crate) enum Kind {
     WildcardModule,
     WildcardPub,
     EnumGlob,
+    MapUnwrapOrOption,
+    MapUnwrapOrResult,
+    MapUnwrapOrUserType,
+    MapUnwrapOrIterator,
+    OpenOptionsCreate,
+    OpenOptionsNonsense,
+    OpenOptionsIneffective,
+    OpenOptionsNear,
+    ReadonlyFalse,
+    ExitCall,
+    UnusedAsyncFn,
+    AsyncWithAwait,
+    UnusedSelfMethod,
+    ItemAfterStatement,
+    IfNotElseNegated,
+    ManualAssertPanic,
+    CollapsibleElse,
+    StructBools,
+    FnBools,
+    OptionOptionPrivate,
+    RefOptionRefPrivate,
+    FieldNamesPrefix,
+    LiteralBound,
+    UnsafeUndocumented,
+    UnsafeDocumented,
+    LongFunction,
+    ComplexFunction,
+    TinyFunction,
 }
 
 impl Kind {
     /// The tag every line of this carries.
+    #[expect(clippy::too_many_lines, reason = "one arm for each kind")]
     fn tag(self) -> &'static str {
         match self {
             Kind::UnwrapOption => "unwrap:option",
@@ -350,6 +402,33 @@ impl Kind {
             Kind::WildcardModule => "import:wildcard",
             Kind::WildcardPub => "import:wildcard-pub",
             Kind::EnumGlob => "import:enum-glob",
+            Kind::MapUnwrapOrOption => "map-unwrap-or:option",
+            Kind::MapUnwrapOrResult => "map-unwrap-or:result",
+            Kind::MapUnwrapOrUserType | Kind::LiteralBound => "self:pub-method",
+            Kind::MapUnwrapOrIterator => "map-unwrap-or:unsettled",
+            Kind::OpenOptionsCreate => "open-options:create",
+            Kind::OpenOptionsNonsense => "open-options:nonsense",
+            Kind::OpenOptionsIneffective => "open-options:ineffective",
+            Kind::OpenOptionsNear => "open-options:near",
+            Kind::ReadonlyFalse => "permissions:readonly-false",
+            Kind::ExitCall => "exit:call",
+            Kind::UnusedAsyncFn => "async:unused",
+            Kind::AsyncWithAwait => "async:awaits",
+            Kind::UnusedSelfMethod => "self:unused",
+            Kind::ItemAfterStatement => "items-after:fn",
+            Kind::IfNotElseNegated => "if-not-else:negated",
+            Kind::ManualAssertPanic => "manual-assert:panic",
+            Kind::CollapsibleElse => "collapsible-else:if",
+            Kind::StructBools => "struct-bools:four",
+            Kind::FnBools => "fn-bools:four",
+            Kind::OptionOptionPrivate => "option-option:private",
+            Kind::RefOptionRefPrivate => "ref-option-ref:private",
+            Kind::FieldNamesPrefix => "field-names:prefix",
+            Kind::UnsafeUndocumented => "unsafe:undocumented",
+            Kind::UnsafeDocumented => "unsafe:documented",
+            Kind::LongFunction => "lines:long",
+            Kind::ComplexFunction => "cognitive:complex",
+            Kind::TinyFunction => "lines:near",
         }
     }
 
@@ -359,6 +438,7 @@ impl Kind {
     fn items(self, n: u32, edition: u16) -> Vec<Vec<String>> {
         let f = format!("f{n}");
         let s = format!("S{n}");
+        let s_l = format!("s{n}");
         let m = format!("m{n}");
         let one = |text: String| vec![text.lines().map(str::to_string).collect()];
         let func = |sig: &str, body: &str| one(format!("pub fn {f}({sig}) {{\n{body}\n}}"));
@@ -494,7 +574,8 @@ impl Kind {
             Kind::MacroWritesUnsafeFn => vec![
                 format!("macro_rules! {m} {{\n    () => {{\n        pub unsafe fn g{n}() {{}}\n    }};\n}}").lines().map(str::to_string).collect(),
                 format!("{m}!();").lines().map(str::to_string).collect(),
-            ],            Kind::DocMarkdown => one(format!("/// Calls foo_bar and more.\npub fn {f}() {{}}")),
+            ],
+            Kind::DocMarkdown => one(format!("/// Calls foo_bar and more.\npub fn {f}() {{}}")),
             Kind::DocMarkdownNear => one(format!("/// Calls `foo_bar`, [foo_bar] and FooBar.\npub fn {f}() {{}}")),
             Kind::DocLazy => one(format!("/// - an item\n/// continued lazily\npub fn {f}() {{}}")),
             Kind::DocLazyNear => one(format!("/// - an item\n///   continued\npub fn {f}() {{}}")),
@@ -527,6 +608,52 @@ impl Kind {
             Kind::WildcardModule => vec![format!("pub mod {m} {{\n    pub fn g{n}() -> u8 {{\n        1\n    }}\n}}").lines().map(str::to_string).collect(), format!("pub fn {f}() -> u8 {{\n    use self::{m}::*;\n    g{n}()\n}}").lines().map(str::to_string).collect()],
             Kind::WildcardPub => vec![format!("pub mod {m} {{\n    pub fn g{n}() -> u8 {{\n        1\n    }}\n}}").lines().map(str::to_string).collect(), format!("pub use self::{m}::*;").lines().map(str::to_string).collect()],
             Kind::EnumGlob => vec![format!("pub enum E{n} {{\n    A,\n    B,\n}}").lines().map(str::to_string).collect(), format!("pub fn {f}() -> E{n} {{\n    use self::E{n}::*;\n    A\n}}").lines().map(str::to_string).collect()],
+            Kind::MapUnwrapOrOption => ret(opt, "u8", "    o.map(|x| x + 1).unwrap_or(0)"),
+            Kind::MapUnwrapOrResult => ret("r: Result<u8, ()>", "u8", "    r.map(|x| x + 1).unwrap_or_else(|_| 0)"),
+            Kind::MapUnwrapOrUserType => vec![
+                format!("pub struct {s};\nimpl {s} {{\n    pub fn map(&self, _f: fn(u8) -> u8) -> {s} {{\n        {s}\n    }}\n    pub fn unwrap_or(&self, v: u8) -> u8 {{\n        v\n    }}\n}}").lines().map(str::to_string).collect(),
+                format!("pub fn {f}() -> u8 {{\n    {s}.map(|x| x + 1).unwrap_or(0)\n}}").lines().map(str::to_string).collect(),
+            ],
+            Kind::MapUnwrapOrIterator => ret("v: &[u8]", "u8", "    v.iter().next().map(|x| x + 1).unwrap_or(0)"),
+            Kind::OpenOptionsCreate => func("", "    let _ = std::fs::OpenOptions::new().create(true).open(\"x\");"),
+            Kind::OpenOptionsNonsense => func("", "    let _ = std::fs::OpenOptions::new().append(true).truncate(true).open(\"x\");"),
+            Kind::OpenOptionsIneffective => func("", "    let _ = std::fs::OpenOptions::new().append(true).write(true).open(\"x\");"),
+            Kind::OpenOptionsNear => func("", "    let _ = std::fs::OpenOptions::new().create(true).truncate(true).write(true).open(\"x\");"),
+            Kind::ReadonlyFalse => func("p: std::fs::Permissions", "    let mut p = p;\n    p.set_readonly(false);"),
+            Kind::ExitCall => func("", "    std::process::exit(1);"),
+            Kind::UnusedAsyncFn => one(format!("async fn {f}() {{}}")),
+            Kind::AsyncWithAwait => vec![
+                format!("async fn g{n}() {{}}").lines().map(str::to_string).collect(),
+                format!("async fn {f}() {{\n    g{n}().await;\n}}").lines().map(str::to_string).collect(),
+            ],
+            Kind::UnusedSelfMethod => vec![
+                format!("pub struct {s};").lines().map(str::to_string).collect(),
+                format!("impl {s} {{\n    fn m(&self) -> u8 {{\n        1\n    }}\n}}").lines().map(str::to_string).collect(),
+            ],
+            Kind::ItemAfterStatement => func("", "    let a = 1;\n    fn g() {}\n    let _ = a;\n    g();"),
+            Kind::IfNotElseNegated => ret("a: bool", "u8", "    if !a { 1 } else { 2 }"),
+            Kind::ManualAssertPanic => func("a: bool", "    if !a {\n        panic!(\"no\");\n    }"),
+            Kind::CollapsibleElse => ret("a: bool, b: bool", "u8", "    if a {\n        1\n    } else {\n        if b { 2 } else { 3 }\n    }"),
+            Kind::StructBools => one(format!("pub struct {s} {{\n    a: bool,\n    b: bool,\n    c: bool,\n    d: bool,\n}}")),
+            Kind::FnBools => func("a: bool, b: bool, c: bool, d: bool", "    let _ = (a, b, c, d);"),
+            Kind::OptionOptionPrivate => one(format!("fn {f}(a: Option<Option<u8>>) -> Option<Option<u8>> {{\n    a\n}}")),
+            Kind::RefOptionRefPrivate => one(format!("fn {f}(a: &Option<&u8>) -> bool {{\n    a.is_some()\n}}")),
+            Kind::FieldNamesPrefix => one(format!("struct {s} {{\n    {s_l}_a: u8,\n    {s_l}_b: u8,\n    {s_l}_c: u8,\n}}")),
+            Kind::LiteralBound => vec![
+                format!("pub struct {s};").lines().map(str::to_string).collect(),
+                format!("impl {s} {{\n    pub fn m(&self) -> &str {{\n        \"x\"\n    }}\n}}").lines().map(str::to_string).collect(),
+            ],
+            Kind::UnsafeUndocumented => func("", "    let _ = unsafe { 1u8 };"),
+            Kind::UnsafeDocumented => func("", "    // SAFETY: nothing to uphold.\n    let _ = unsafe { 1u8 };"),
+            Kind::LongFunction => {
+                let body: String = (0..105).map(|i| format!("    let _x{i} = {i};\n")).collect();
+                func("", body.trim_end())
+            },
+            Kind::ComplexFunction => {
+                let body: String = (0..26).map(|i| format!("    if a == {i} {{\n        return {i};\n    }}\n")).collect();
+                ret("a: u8", "u8", &format!("{body}    0"))
+            },
+            Kind::TinyFunction => func("", "    let _x = 1;"),
         }
     }
 
@@ -717,6 +844,16 @@ impl Tree {
 
     /// The tags of the lines around `line` (1-based) of `file`: that line, and none past the end.
     pub(crate) fn tags_at(&self, file: &str, line: u32) -> Vec<&'static str> {
+        // The one place that the crate's root has for a lint that is given outside its files (see `place` in vs_clippy.rs):
+        // it may be any root's first line.
+        if file == "(the crate's root)" {
+            let firsts = self
+                .files
+                .iter()
+                .filter(|(path, _)| std::path::Path::new(path).extension().is_some_and(|e| e == "rs"))
+                .filter_map(|(_, lines)| lines.first());
+            return firsts.flat_map(|l| l.tags.clone()).collect();
+        }
         let at = usize::try_from(line).unwrap_or(0).wrapping_sub(1);
         self.files.get(file).and_then(|lines| lines.get(at)).map_or_else(Vec::new, |l| l.tags.clone())
     }
@@ -761,6 +898,9 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     }
     if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
         tags.push("cfg-target");
+    }
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+        tags.push("cfg-attr-test");
     }
     if narrow(builds, attrs) == (false, false) {
         tags.push("cfg-off");
@@ -903,7 +1043,13 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
         if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
             t.push("cfg-attr-test-raises");
         }
-        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-target", "glob-in-module"] {
+        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+            t.push("cfg-attr-test");
+        }
+        if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
+            t.push("mod-attr-and-inner");
+        }
+        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "glob-in-module"] {
             if tags.contains(&inherited) && !t.contains(&inherited) {
                 t.push(inherited);
             }
@@ -983,21 +1129,18 @@ impl Package {
         // What the files of a target other than the library's can be told apart by.
         let own: &[ManifestLint] = if self.inherit { workspace } else { &self.lints };
         let tie = same_priority(own);
-        let in_member = !at.is_empty();
-        let allows_in_tests =
-            self.clippy_toml.iter().any(|o| matches!(o, ClippyOption::AllowUnwrapInTests | ClippyOption::AllowDbgInTests));
         let leak: &[&'static str] = if self.lib.inner.is_empty() { &["target:other"] } else { &["target:other", "lib-root-attrs"] };
         let mut root = |path: String, dir: String, r: &Root, main: bool, tags: &[&'static str], builds: (bool, bool)| {
             let mut tags = tags.to_vec();
             tags.extend(&tie);
-            if in_member && allows_in_tests && builds == (false, true) {
-                tags.push("member-tests-dir");
-            }
             if r.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
                 tags.push("cfg-attr-other");
             }
             if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
                 tags.push("cfg-attr-test-raises");
+            }
+            if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+                tags.push("cfg-attr-test");
             }
             attr_lines(tree, &path, &r.inner, true, &tags);
             tree.files.entry(path.clone()).or_default();

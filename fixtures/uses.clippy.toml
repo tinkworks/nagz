@@ -1,0 +1,19 @@
+# The options that the fixtures need, for nagz (tests/fixture.rs) and for clippy (scripts/scoreboard.py).
+
+# fixtures/uses.rs.txt: a string, a table with a reason, one with a replacement, and one that names nothing.
+disallowed-methods = [
+    "std::env::var_os",
+    { path = "std::process::abort", reason = "no aborting" },
+    { path = "std::time::Instant::now", reason = "use the clock", replacement = "crate::clock::now" },
+    { path = "std::fs::NoSuchThing", allow-invalid = true },
+    "std::vec::Vec::leak",
+    "std::mem::forget",
+    "std::thread::sleep",
+    "std::collections::HashMap::with_capacity",
+    "alloc::string::String::with_capacity",
+    "core::time::Duration::from_micros",
+    "std::option::Option::take",
+    "str::trim_matches",
+    "std::borrow::ToOwned::to_owned",
+    "std::path::PathBuf::push",
+]

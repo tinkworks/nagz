@@ -216,10 +216,13 @@ fn a_crate_root_s_forbid_beats_an_allow_on_an_item() {
 #[test]
 fn a_group_in_the_manifest_sets_its_lints_in_priority_order() {
     // clippy::restriction holds unwrap_used: the group turns it on, and the lint's own entry, later by priority, off.
-    let d = one_package("restriction = { level = \"warn\", priority = -1 }\n");
+    // clippy tells of the group on the command line too, once for each crate: `blanket_clippy_restriction_lints` is allowed.
+    let d = one_package("restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\n");
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), [("a/src/lib.rs".to_string(), Lint::UnwrapUsed)]);
-    let d = one_package("restriction = { level = \"warn\", priority = -1 }\nunwrap_used = \"allow\"\n");
+    let d = one_package(
+        "restriction = { level = \"warn\", priority = -1 }\nblanket_clippy_restriction_lints = \"allow\"\nunwrap_used = \"allow\"\n",
+    );
     d.write("a/src/lib.rs", UNWRAP);
     assert_eq!(found(&d), []);
 }
@@ -363,4 +366,56 @@ fn the_inner_docs_of_a_file_that_a_hidden_module_loads_are_not_read() {
     assert_eq!(found_in("pub mod a;").len(), 2);
     assert_eq!(found_in("#[doc(hidden)]\npub mod a;").len(), 1);
     assert_eq!(found_in("#[cfg_attr(docsrs, doc(hidden))]\npub mod a;").len(), 1);
+}
+
+/// Whether `repr_packed_without_abi`, which clippy gives only from 1.74 on, is found in the member `m`, with the
+/// workspace's `rust-version` `1.70` and the member's `[package]` lines `package`.
+fn packed_found(package: &str, inherits_lints: bool) -> bool {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nmembers = [\"m\"]\n[workspace.package]\nrust-version = \"1.70\"\n[workspace.lints.clippy]\nrepr_packed_without_abi = \"warn\"\n");
+    let lints = if inherits_lints { "[lints]\nworkspace = true\n" } else { "[lints.clippy]\nrepr_packed_without_abi = \"warn\"\n" };
+    d.write("m/Cargo.toml", &format!("[package]\nname = \"m\"\n{package}{lints}"));
+    d.write("m/src/lib.rs", "#[repr(packed)]\npub struct S(u8);\n");
+    found(&d).iter().any(|(_, lint)| *lint == Lint::ReprPackedWithoutAbi)
+}
+
+#[test]
+fn the_rust_version_is_the_members_own_or_the_workspaces_only_when_it_says_so() {
+    for inherits_lints in [true, false] {
+        // Its own version counts, though the workspace has another.
+        assert!(packed_found("rust-version = \"1.80\"\n", inherits_lints), "own, inherits {inherits_lints}");
+        assert!(!packed_found("rust-version = \"1.60\"\n", inherits_lints), "own old, inherits {inherits_lints}");
+        // `rust-version.workspace = true` takes the workspace's 1.70.
+        assert!(!packed_found("rust-version.workspace = true\n", inherits_lints), "shared, inherits {inherits_lints}");
+        // None says none, not the workspace's.
+        assert!(packed_found("", inherits_lints), "none, inherits {inherits_lints}");
+    }
+}
+
+#[test]
+fn lint_groups_priority_is_a_finding_of_each_crate_with_the_attributes_of_its_own_root() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n[lints.clippy]\nbyte_char_slices = \"warn\"\nall = { level = \"allow\", priority = 0 }\n");
+    d.write("src/lib.rs", "");
+    // The group allows the lint in the only crate: nothing is said.
+    assert!(found(&d).is_empty(), "{:?}", found(&d));
+    // An example that raises `clippy::all` is a crate where it is said.
+    d.write("examples/ex/main.rs", "#![warn(clippy::all)]\nfn main() {}\n");
+    assert_eq!(found(&d), [("Cargo.toml".to_string(), Lint::LintGroupsPriority)]);
+}
+
+#[test]
+fn a_target_that_needs_a_feature_that_is_off_is_not_a_crate_for_lint_groups_priority() {
+    let d = Dir::new();
+    let manifest = |default: &str| {
+        format!(
+            "[package]\nname = \"a\"\nedition = \"2021\"\n[features]\nextra = []\ndefault = [{default}]\n[[bin]]\nname = \"b\"\npath = \"src/main.rs\"\nrequired-features = [\"extra\"]\n[lints.clippy]\nbyte_char_slices = \"warn\"\nall = {{ level = \"allow\", priority = 0 }}\n"
+        )
+    };
+    d.write("src/lib.rs", "");
+    d.write("src/main.rs", "#![warn(clippy::all)]\nfn main() {}\n");
+    d.write("Cargo.toml", &manifest(""));
+    assert!(found(&d).is_empty(), "{:?}", found(&d));
+    d.write("Cargo.toml", &manifest("\"extra\""));
+    assert_eq!(found(&d), [("Cargo.toml".to_string(), Lint::LintGroupsPriority)]);
 }
