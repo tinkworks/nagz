@@ -255,7 +255,7 @@
     "clippy_only": 0
   },
   "clippy::items_after_statements": {
-    "both": 26,
+    "both": 33,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -290,7 +290,7 @@
     "clippy_only": 0
   },
   "clippy::manual_assert": {
-    "both": 8,
+    "both": 9,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -475,7 +475,7 @@
     "clippy_only": 0
   },
   "clippy::option_option": {
-    "both": 30,
+    "both": 32,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -680,7 +680,7 @@
     "clippy_only": 0
   },
   "clippy::undocumented_unsafe_blocks": {
-    "both": 47,
+    "both": 78,
     "nagz_only": 0,
     "clippy_only": 3
   },
@@ -715,9 +715,9 @@
     "clippy_only": 0
   },
   "clippy::unused_async": {
-    "both": 13,
+    "both": 15,
     "nagz_only": 0,
-    "clippy_only": 0
+    "clippy_only": 3
   },
   "clippy::unused_async_trait_impl": {
     "both": 2,
@@ -725,7 +725,7 @@
     "clippy_only": 0
   },
   "clippy::unused_self": {
-    "both": 38,
+    "both": 48,
     "nagz_only": 0,
     "clippy_only": 1
   },
