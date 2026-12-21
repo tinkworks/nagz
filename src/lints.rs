@@ -237,6 +237,7 @@ impl Lint {
 
     /// The name in an attribute and in `Cargo.toml`: `clippy::todo`, or rustc's lint against unsafe code.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn name(self) -> &'static str {
         match self {
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
@@ -363,6 +364,7 @@ impl Lint {
     /// The level when nothing sets one: deny for clippy's `correctness`, warn for its other default groups, allow for
     /// the rest.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn default_level(self) -> Level {
         match self {
             Lint::DbgMacro
@@ -480,6 +482,7 @@ impl Lint {
     }
 
     /// The groups an `#[allow]` can name instead of the lint.
+    #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub(crate) fn groups(self) -> &'static [&'static str] {
         match self {
             Lint::DoubleParens
