@@ -1,0 +1,369 @@
+//! What a listing of a tree leaves out and a crate needs.
+//!
+//! [`Files::paths`] has no symbolic link and nothing in `target/`, `vendor/`, `node_modules/` or a hidden directory: such a
+//! directory may hold a hundred thousand files that are none of the workspace's. Cargo and rustc know no such rule. So
+//! each place where they look is asked for by its path, and nothing else in there is listed:
+//!
+//! - a member of the workspace, which a pattern in `members` or a path dependency names, wherever it is;
+//! - a link with a Rust file's name, and a package's `tests` and the like when that is a link or `tests/vendor/main.rs`;
+//! - the file of a `mod`, a `#[path]` or a target, which [`crate::tree`] asks for as it finds them.
+//!
+//! A file that is here only because of its name is linted when a crate has it, and forgotten otherwise.
+
+use crate::files::{Files, Listing, SKIPPED, lexical, named, skipped};
+use crate::manifest::{self, path_dependencies};
+use crate::modtree::inside;
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Bound;
+use std::path::{Component, Path, PathBuf};
+use toml::{Table, Value};
+
+/// The packages that `cargo --workspace` checks from the root of a tree.
+#[derive(Debug, Default)]
+pub(crate) struct Members {
+    /// The root has no manifest, or a broken one: any package may be one that counts.
+    any: bool,
+    dirs: BTreeSet<PathBuf>,
+    /// The entries of `members`, from the root.
+    patterns: Vec<PathBuf>,
+    excluded: Vec<PathBuf>,
+    /// The manifests that name a package which cargo refuses as a member, and why: it fails then.
+    pub(crate) wrong: Vec<(PathBuf, String)>,
+}
+
+/// The texts in the list `key` of the `[workspace]` in `doc`, as paths from `root`.
+fn listed(doc: &Table, key: &str, root: &Path) -> Vec<PathBuf> {
+    let list = doc.get("workspace").and_then(|w| w.get(key)).and_then(Value::as_array);
+    list.into_iter().flatten().filter_map(Value::as_str).map(|p| lexical(&root.join(p))).collect()
+}
+
+fn is_pattern(part: Component<'_>) -> bool {
+    part.as_os_str().to_string_lossy().contains(['*', '?', '['])
+}
+
+/// Whether the name `text` matches `pattern`, with its `*`, `?` and `[a-z]`.
+fn matches(pattern: &[char], text: &[char]) -> bool {
+    match (pattern, text) {
+        ([], []) => true,
+        (['*', rest @ ..], _) => matches(rest, text) || (!text.is_empty() && matches(pattern, &text[1..])),
+        (['?', rest @ ..], [_, more @ ..]) => matches(rest, more),
+        (['[', class @ ..], [c, more @ ..]) => {
+            let (not, class) = if let ['!', class @ ..] = class { (true, class) } else { (false, class) };
+            let Some(end) = class.iter().skip(1).position(|&c| c == ']').map(|i| i + 1) else { return false };
+            let (mut set, mut found) = (&class[..end], false);
+            while let [first, more @ ..] = set {
+                (set, found) = match more {
+                    ['-', last, more @ ..] => (more, found || (first <= c && c <= last)),
+                    _ => (more, found || first == c),
+                };
+            }
+            found != not && matches(&class[end + 1..], more)
+        }
+        ([p, rest @ ..], [c, more @ ..]) => p == c && matches(rest, more),
+        _ => false,
+    }
+}
+
+/// The directories that `pattern` names, as cargo's glob finds them. A `**` isn't followed into a directory that a listing
+/// leaves out or a link.
+fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<PathBuf> {
+    let chars = |s: &std::ffi::OsStr| s.to_string_lossy().chars().collect::<Vec<char>>();
+    let mut dirs = vec![root.to_path_buf()];
+    let links: HashSet<&PathBuf> = files.links().iter().collect();
+    for part in pattern.strip_prefix(root).unwrap_or(pattern).components() {
+        if part.as_os_str() == "**" {
+            let mut at = 0;
+            while let Some(dir) = dirs.get(at).cloned() {
+                let into = files.dirs_in(&dir).into_iter().filter(|d| !links.contains(d) && !d.file_name().is_some_and(skipped));
+                dirs.extend(into);
+                at += 1;
+            }
+        } else if is_pattern(part) {
+            let wanted = chars(part.as_os_str());
+            let fits = |d: &PathBuf| d.file_name().is_some_and(|name| matches(&wanted, &chars(name)));
+            dirs = dirs.iter().flat_map(|dir| files.dirs_in(dir)).filter(fits).collect();
+        } else {
+            // What isn't there matches nothing.
+            dirs = dirs
+                .iter()
+                .map(|dir| dir.join(part))
+                .filter(|dir| dir.parent().is_some_and(|up| files.dirs_in(up).contains(dir)))
+                .collect();
+        }
+    }
+    dirs
+}
+
+/// The directories that the path dependencies of `doc`, the manifest in `dir`, name, each with `dir`. `of_root` is the
+/// manifest in `root`.
+fn dependencies(doc: &Table, dir: &Path, of_root: &Table, root: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let from = |of_root: bool| if of_root { root } else { dir };
+    path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (lexical(&from(of_root).join(p)), dir.to_path_buf())).collect()
+}
+
+impl Members {
+    fn find(files: &dyn Files) -> Members {
+        let root = files.root();
+        let doc = files.text(&root.join("Cargo.toml")).and_then(|text| manifest::manifest(&text).ok());
+        let Some(doc) = doc else { return Members { any: true, ..Members::default() } };
+        let mut out = Members { dirs: BTreeSet::from([root.to_path_buf()]), ..Members::default() };
+        if !doc.contains_key("workspace") {
+            return out;
+        }
+        out.patterns = listed(&doc, "members", root);
+        out.excluded = listed(&doc, "exclude", root);
+        let mut todo: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for pattern in &out.patterns {
+            if pattern.components().any(is_pattern) {
+                // Cargo takes every directory that a pattern matches as a member, and fails on one with no manifest.
+                todo.extend(expand(pattern, root, files).into_iter().map(|dir| (dir, root.to_path_buf())));
+            } else {
+                todo.push((pattern.clone(), root.to_path_buf()));
+            }
+        }
+        todo.extend(dependencies(&doc, root, &doc, root));
+        while let Some((dir, from)) = todo.pop() {
+            if !inside(root, &dir) || out.excludes(&dir) || out.dirs.contains(&dir) {
+                continue;
+            }
+            let manifest = dir.join("Cargo.toml");
+            let shown = dir.strip_prefix(root).unwrap_or(&dir).display().to_string();
+            let there = files.has(&manifest);
+            let found = files.text(&manifest).map_or_default(|text| manifest::table(&text));
+            if found.contains_key("workspace") {
+                let why = format!("it has a workspace's root as a member, `{shown}`");
+                out.wrong.push((from.join("Cargo.toml"), why));
+                continue;
+            }
+            if !there {
+                out.wrong.push((from.join("Cargo.toml"), format!("it names the package in `{shown}`, and the tree has none there")));
+            }
+            todo.extend(dependencies(&found, &dir, &doc, root));
+            out.dirs.insert(dir);
+        }
+        out
+    }
+
+    /// Whether cargo leaves the package in `dir` out of the workspace because of `exclude`.
+    pub(crate) fn excludes(&self, dir: &Path) -> bool {
+        self.excluded.iter().any(|e| dir.starts_with(e)) && !self.patterns.iter().any(|m| dir.starts_with(m))
+    }
+
+    /// Whether cargo checks the package in `dir`.
+    pub(crate) fn has(&self, dir: &Path) -> bool {
+        self.any || self.dirs.contains(dir)
+    }
+
+    /// Whether `dir`, which couldn't be listed, may be a member or hold one.
+    pub(crate) fn may_be_in(&self, dir: &Path) -> bool {
+        let fits = |pattern: &Path| {
+            let mut dir = dir.components();
+            for part in pattern.components() {
+                match dir.next() {
+                    Some(_) if part.as_os_str() == "**" => return true,
+                    Some(at) if at == part || is_pattern(part) => {}
+                    Some(_) => return false,
+                    None => return true,
+                }
+            }
+            dir.next().is_none()
+        };
+        any_in(&self.dirs, dir) || self.patterns.iter().any(|p| fits(p))
+    }
+}
+
+/// Whether one of `paths` is `dir` or in it. What is in a directory follows it, so this looks at one.
+pub(crate) fn any_in(paths: &BTreeSet<PathBuf>, dir: &Path) -> bool {
+    crate::work::step(1);
+    paths.range::<Path, _>((Bound::Included(dir), Bound::Unbounded)).next().is_some_and(|p| p.starts_with(dir))
+}
+
+/// The files of a tree with those that a listing leaves out and a crate may need.
+pub(crate) struct Whole<'f> {
+    source: &'f dyn Files,
+    paths: Vec<PathBuf>,
+    set: HashSet<PathBuf>,
+    unlisted: Vec<PathBuf>,
+    /// Those of `paths` that count only when a crate has them.
+    optional: HashSet<PathBuf>,
+    /// The members and the places of targets that are links out of the tree or to nothing: cargo reads them, nagz can't.
+    pub(crate) outside: BTreeSet<PathBuf>,
+    pub(crate) members: Members,
+}
+
+impl<'f> Whole<'f> {
+    pub(crate) fn new(source: &'f dyn Files) -> Whole<'f> {
+        let mut whole = Whole {
+            source,
+            paths: source.paths().to_vec(),
+            set: source.paths().iter().cloned().collect(),
+            unlisted: source.unlisted().to_vec(),
+            optional: HashSet::new(),
+            outside: BTreeSet::new(),
+            members: Members::find(source),
+        };
+        let mut links: HashSet<PathBuf> = HashSet::new();
+        whole.link(source.links(), &mut links);
+        let left_out: Vec<PathBuf> = whole.members.dirs.iter().filter(|d| !whole.lists(&d.join("Cargo.toml"))).cloned().collect();
+        for dir in left_out {
+            let Listing { paths, links: more, unlisted, outside } = source.below(&dir);
+            for path in paths {
+                whole.add(path, false);
+            }
+            whole.link(&more, &mut links);
+            whole.unlisted.extend(unlisted);
+            whole.outside.extend(outside);
+        }
+        let packages: Vec<PathBuf> =
+            whole.paths.iter().filter(|p| p.ends_with("Cargo.toml")).filter_map(|p| p.parent()).map(Path::to_path_buf).collect();
+        for package in packages {
+            for place in ["src/bin", "tests", "benches", "examples"] {
+                let dir = package.join(place);
+                if dir.ancestors().take_while(|d| *d != package).any(|d| links.contains(d)) {
+                    let Listing { paths, outside, .. } = source.below(&dir);
+                    for path in paths {
+                        whole.add(path, true);
+                    }
+                    if !outside.is_empty() {
+                        // Nothing in it can be read.
+                        whole.outside.extend(outside);
+                        continue;
+                    }
+                }
+                for name in SKIPPED {
+                    let main = dir.join(name).join("main.rs");
+                    // Cargo takes one that is a file: no link to nothing.
+                    if source.has(&main) && source.read(&main).is_some() {
+                        whole.add(main, true);
+                    }
+                }
+            }
+        }
+        whole.paths.sort();
+        whole
+    }
+
+    fn add(&mut self, path: PathBuf, optional: bool) {
+        if self.set.insert(path.clone()) {
+            if optional {
+                self.optional.insert(path.clone());
+            }
+            self.paths.push(path);
+        }
+    }
+
+    /// Add `found`, the links of a listing: those with the name of a file.
+    fn link(&mut self, found: &[PathBuf], links: &mut HashSet<PathBuf>) {
+        for link in found {
+            if named(link) && self.source.has(link) {
+                self.add(link.clone(), link.extension().is_some_and(|e| e == "rs"));
+            }
+            links.insert(link.clone());
+        }
+    }
+
+    /// Whether `path` is one of [`Files::paths`]: a manifest that isn't makes no package.
+    pub(crate) fn lists(&self, path: &Path) -> bool {
+        self.set.contains(path)
+    }
+
+    /// Whether `path` counts only when a crate has it.
+    pub(crate) fn is_optional(&self, path: &Path) -> bool {
+        self.optional.contains(path)
+    }
+}
+
+impl Files for Whole<'_> {
+    fn root(&self) -> &Path {
+        self.source.root()
+    }
+    fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+    fn has(&self, path: &Path) -> bool {
+        self.set.contains(path) || self.source.has(path)
+    }
+    fn unlisted(&self) -> &[PathBuf] {
+        &self.unlisted
+    }
+    fn links(&self) -> &[PathBuf] {
+        self.source.links()
+    }
+    fn real(&self, path: &Path) -> PathBuf {
+        self.source.real(path)
+    }
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        self.source.read(path)
+    }
+    fn link_to(&self, path: &Path) -> Option<PathBuf> {
+        self.source.link_to(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Memory;
+
+    #[test]
+    fn a_pattern_matches_a_name() {
+        let chars = |s: &str| s.chars().collect::<Vec<char>>();
+        for (pattern, yes, no) in [
+            ("*", "a", "\0"),
+            ("a*", "abc", "ca"),
+            ("*-sys", "z-sys", "z-sy"),
+            ("a?c", "abc", "ac"),
+            ("[a-c]x", "bx", "dx"),
+            ("[!a]x", "bx", "ax"),
+            ("[]a]", "]", "b"),
+        ] {
+            assert!(matches(&chars(pattern), &chars(yes)), "{pattern} {yes}");
+            assert!(no == "\0" || !matches(&chars(pattern), &chars(no)), "{pattern} {no}");
+        }
+    }
+
+    /// As `cargo metadata --no-deps` 1.100.1 has them (2026-12-20).
+    #[test]
+    fn the_members_are_those_of_cargo() {
+        let package = |more: &str| format!("[package]\nname = \"x\"\n{more}");
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"a\", \"crates/*\", \"off/on\"]\nexclude = [\"off\", \"crates/no\"]\n\
+                 [workspace.dependencies]\nshared = { path = \"vendor/shared\" }\n"
+                    .to_string(),
+            ),
+            ("a/Cargo.toml", package("[dependencies]\nb = { path = \"../b\" }\nshared.workspace = true\n")),
+            ("b/Cargo.toml", package("[target.'cfg(unix)'.build-dependencies]\nc = { path = \"deep/c\" }\n")),
+            ("b/deep/c/Cargo.toml", package("[dependencies]\no = { path = \"../../../off/o\" }\n")),
+            ("crates/d/Cargo.toml", package("")),
+            ("crates/no/Cargo.toml", package("")),
+            ("off/on/Cargo.toml", package("")),
+            ("off/o/Cargo.toml", package("")),
+            ("w/Cargo.toml", package("[workspace]\n")),
+            ("vendor/shared/Cargo.toml", package("")),
+            ("vendor/other/Cargo.toml", package("")),
+            ("loose/Cargo.toml", package("")),
+        ];
+        let memory = Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.into_bytes())));
+        let members = Members::find(&memory);
+        let dirs: Vec<_> = members.dirs.iter().map(|d| d.to_string_lossy()).collect();
+        assert_eq!(dirs, ["", "a", "b", "b/deep/c", "crates/d", "off/on", "vendor/shared"]);
+        assert_eq!(members.wrong, []);
+        let whole = Whole::new(&memory);
+        assert!(whole.lists(Path::new("vendor/shared/Cargo.toml")) && !whole.lists(Path::new("vendor/other/Cargo.toml")));
+    }
+
+    #[test]
+    fn a_member_that_is_not_there_or_is_a_workspace_is_wrong() {
+        let files = [
+            ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"gone\"]\n"),
+            ("a/Cargo.toml", "[package]\nname = \"a\"\n[dependencies]\nw = { path = \"../w\" }\nfar = { path = \"../../far\" }\n"),
+            ("w/Cargo.toml", "[workspace]\n"),
+        ];
+        let members = Members::find(&Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()))));
+        let mut wrong: Vec<_> = members.wrong.iter().map(|(p, _)| p.to_string_lossy()).collect();
+        wrong.sort();
+        assert_eq!(wrong, ["Cargo.toml", "a/Cargo.toml"]);
+    }
+}

@@ -1,0 +1,159 @@
+//! `items_after_test_module`, ported from clippy 1.100.1's file of that name: an inline `#[cfg(test)] mod` with items after
+//! it, in a module or a file, when none of them is a module.
+//!
+//! clippy sees the items of a build that has `cfg(test)`, where the test module is: an item after it that is left out
+//! of that build isn't one. An item that a macro may write after it is, to this, a reason to say nothing: whether it
+//! writes one is what clippy knows.
+
+use super::empty_lines::{Kind, kind};
+use super::{Place, Sink};
+use crate::source::{head_start, own_attrs};
+use crate::{Config, Level, Lint};
+use ra_ap_syntax::ast::{self, HasModuleItem};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
+
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    if outside.is_some() {
+        return;
+    }
+    let items: Vec<ast::Item> = match node.kind() {
+        SyntaxKind::SOURCE_FILE => ast::SourceFile::cast(node.clone()).map_or_default(|f| f.items().collect()),
+        SyntaxKind::MODULE => ast::Module::cast(node.clone()).and_then(|m| m.item_list()).map_or_default(|l| l.items().collect()),
+        _ => return,
+    };
+    let Some(at) = items.iter().position(is_test_module) else { return };
+    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i)).collect();
+    if after.is_empty() || after.iter().any(|i| says_nothing(i)) || after.iter().any(|i| allowed(i, config)) {
+        return;
+    }
+    let test_module = items[at].syntax();
+    sink(Lint::ItemsAfterTestModule, test_module, head_start(test_module), "items after a test module".into());
+}
+
+/// `#[cfg(test)] mod tests { .. }`: written in this file, with the attribute itself.
+fn is_test_module(item: &ast::Item) -> bool {
+    matches!(item, ast::Item::Module(m) if m.item_list().is_some()) && own_attrs(item.syntax()).any(|a| a == "cfg(test)")
+}
+
+/// An item after the test module that makes clippy say nothing: a module, or what may be written by a macro (its own
+/// items are of the expansion, which clippy leaves alone). A derive and a test make items, a macro's call or an
+/// attribute that may be one writes what isn't known, and an `unsafe extern` block doesn't look as clippy's check of
+/// where an item comes from expects, so it takes it for one a macro wrote.
+fn says_nothing(item: &ast::Item) -> bool {
+    match item {
+        ast::Item::Module(_) | ast::Item::MacroCall(_) => true,
+        ast::Item::ExternBlock(b) if b.unsafe_token().is_some() => true,
+        _ => own_attrs(item.syntax()).any(|a| may_write(&a)),
+    }
+}
+
+/// May the attribute `text` write an item in a build that has `cfg(test)`? Every one but those that stay (a level,
+/// `inline`) may: std's derives and tests write items, and a macro writes what isn't known. A `cfg_attr` may when its
+/// predicate may hold in such a build and it gives one that may; one that holds only on some targets is taken to.
+fn may_write(text: &str) -> bool {
+    match crate::source::cfg_attr(text) {
+        Some((when, given)) => crate::builds::may_have(when, true, &crate::builds::Features::new()) && given.into_iter().any(may_write),
+        None => kind(text) != Kind::Kept,
+    }
+}
+
+/// Is `item` not in a build that has `cfg(test)`?
+fn left_out(item: &ast::Item) -> bool {
+    own_attrs(item.syntax())
+        .filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string))
+        .any(|cfg| !crate::builds::may_have(&cfg, true, &crate::builds::Features::new()))
+}
+
+/// Is the lint allowed (or expected) at `item`, by what is around it in its file? clippy takes the lint to be
+/// allowed when it is at any of the items after the test module.
+fn allowed(item: &ast::Item, config: &Config) -> bool {
+    let chain: Vec<SyntaxNode> = item.syntax().ancestors().collect();
+    let attrs: Vec<String> = chain.iter().rev().flat_map(own_attrs).collect();
+    config.level_at(Lint::ItemsAfterTestModule, true, attrs.iter().map(String::as_str)) == Level::Allow
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::places;
+    use crate::Lint;
+
+    fn at(text: &str) -> Vec<(u32, u32)> {
+        places(Lint::ItemsAfterTestModule, text)
+    }
+
+    #[test]
+    fn an_item_after_the_inline_test_module_is_a_finding_at_the_module() {
+        assert_eq!(at("fn a() {}\n#[cfg(test)]\nmod tests {}\nfn b() {}\n"), [(3, 1)]);
+        assert_eq!(at("#[cfg(test)]\npub mod tests {}\nconst C: u8 = 1;\n"), [(2, 1)]);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests;\nfn b() {}\n"), []);
+        assert_eq!(at("mod m {\n    fn a() {}\n    #[cfg(test)]\n    mod tests {}\n    use std::fmt;\n}\n"), [(4, 5)]);
+    }
+
+    #[test]
+    fn a_module_or_a_macro_after_it_says_nothing() {
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\nmod other {}\nfn b() {}\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\nm!();\nfn b() {}\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\nmacro_rules! m { () => {} }\n"), [(2, 1)]);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[derive(Debug)]\nstruct S;\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[test]\nfn t() {}\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[inline]\nfn t() {}\n"), [(2, 1)]);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[tokio::main]\nfn t() {}\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\nunsafe extern \"C\" { fn g(); }\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\nextern \"C\" { fn g(); }\n"), [(2, 1)]);
+    }
+
+    #[test]
+    fn a_cfg_attr_that_gives_what_stays_says_nothing_of_items() {
+        let after = |attr: &str| at(&format!("#[cfg(test)]\nmod tests {{}}\n{attr}\npub fn f() {{}}\n"));
+        assert_eq!(after("#[cfg_attr(test, allow(clippy::byte_char_slices))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(any(test, windows), warn(clippy::complexity))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(test, inline, allow(dead_code))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(unix, cfg_attr(test, allow(dead_code)))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(test, allow(dead_code), instrument)]"), []);
+        assert_eq!(after("#[cfg_attr(not(test), instrument)]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(not(test), inline)]"), [(2, 1)]);
+    }
+
+    /// What std's derives and tests write in a build with `cfg(test)` is of the expansion, as a plain `#[derive]` is: clippy
+    /// 1.100.1 says nothing of any of these (`cargo clippy --all-targets`, 2026-12-21), and reports those under `not(test)`.
+    #[test]
+    fn a_cfg_attr_that_gives_a_derive_or_a_test_with_tests_says_nothing() {
+        let after = |attr: &str, item: &str| at(&format!("#[cfg(test)]\nmod tests {{}}\n{attr}\n{item}\n"));
+        assert_eq!(after("#[cfg_attr(test, derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(test, derive(Clone, Copy))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(test, derive(PartialEq))]", "pub enum E { A }"), []);
+        assert_eq!(after("#[cfg_attr(test, derive(serde::Serialize))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(any(test, unix), derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(all(test, unix), derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(unix, cfg_attr(test, derive(Debug)))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(test, allow(dead_code), derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(test, test)]", "fn t() {}"), []);
+        // clippy on Unix reports it, and on Windows says nothing.
+        assert_eq!(after("#[cfg_attr(windows, derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(not(test), derive(Debug))]", "pub struct S;"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(not(test), test)]", "fn t() {}"), [(2, 1)]);
+    }
+
+    #[test]
+    fn only_a_plain_cfg_test_is_a_test_module() {
+        assert_eq!(at("#[cfg(all(test, unix))]\nmod tests {}\nfn b() {}\n"), []);
+        assert_eq!(at("#[cfg(not(test))]\nmod tests {}\nfn b() {}\n"), []);
+        assert_eq!(at("#[test]\nmod tests {}\nfn b() {}\n"), []);
+    }
+
+    #[test]
+    fn what_a_build_with_tests_has_not_is_not_after() {
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[cfg(not(test))]\nfn b() {}\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[cfg(test)]\nfn b() {}\n"), [(2, 1)]);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[cfg(feature = \"a\")]\nfn b() {}\n"), [(2, 1)]);
+    }
+
+    #[test]
+    fn an_allow_on_the_module_or_on_an_item_after_it_silences_it() {
+        assert_eq!(at("#[allow(clippy::items_after_test_module)]\n#[cfg(test)]\nmod tests {}\nfn b() {}\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\nfn a() {}\n#[allow(clippy::style)]\nfn b() {}\n"), []);
+        assert_eq!(at("#![allow(clippy::items_after_test_module)]\n#[cfg(test)]\nmod tests {}\nfn b() {}\n"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[expect(clippy::items_after_test_module)]\nfn b() {}\n"), []);
+    }
+}

@@ -1,0 +1,91 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::module_inception)]
+
+mod a {
+    mod a {} //~ clippy::module_inception
+}
+
+pub mod b {
+    pub mod b {} //~ clippy::module_inception
+}
+
+mod c {
+    mod d {
+        mod d {} //~ clippy::module_inception
+    }
+
+    mod e {
+        mod c {}
+    }
+}
+
+mod from_file;
+pub mod inner_file;
+
+mod module_inception {} //~ clippy::module_inception
+
+pub mod same {
+    pub mod same { //~ clippy::module_inception
+        pub mod same {} //~ clippy::module_inception
+    }
+}
+
+mod different {
+    mod name {}
+}
+
+#[allow(clippy::module_inception)]
+mod allowed_inner {
+    mod allowed_inner {}
+}
+
+mod allowed_outer {
+    #[allow(clippy::module_inception)]
+    mod allowed_outer {}
+}
+
+#[allow(clippy::module_inception)]
+mod allowed_above {
+    mod allowed_above {
+        mod allowed_above {}
+    }
+}
+
+pub fn in_a_function() {
+    mod in_body {
+        mod in_body {} //~ clippy::module_inception
+    }
+}
+
+fn before_a_module() {}
+
+mod r#type {
+    mod r#type {} //~ clippy::module_inception
+}
+
+mod cfg_off {
+    #[cfg(any())]
+    mod cfg_off {}
+}
+
+mod cfg_test {
+    #[cfg(test)]
+    mod cfg_test {} //~ clippy::module_inception
+}
+
+mod with_items {
+    fn f() {}
+
+    mod with_items { //~ clippy::module_inception
+        fn g() {}
+    }
+}
+
+macro_rules! make {
+    () => {
+        mod made {
+            mod made {}
+        }
+    };
+}

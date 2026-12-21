@@ -1,0 +1,56 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::ignore_without_reason)]
+
+#[test]
+#[ignore] //~ clippy::ignore_without_reason
+fn bare() {}
+
+#[test]
+#[ ignore ] //~ clippy::ignore_without_reason
+fn spaced() {}
+
+#[ignore] //~ clippy::ignore_without_reason
+fn not_a_test() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore] //~ clippy::ignore_without_reason
+    fn in_a_module() {}
+
+    #[test]
+    #[ignore = "a reason"]
+    fn with_a_reason() {}
+
+    #[test]
+    #[ignore = ""]
+    fn with_an_empty_reason() {}
+
+    #[test]
+    #[ignore /* a */ = /* b */ "a reason"]
+    fn with_comments() {}
+}
+
+fn in_a_body() {
+    #[ignore] //~ clippy::ignore_without_reason
+    let x = 1;
+}
+
+// Levels, and a name that rustc reads with the `r#` too.
+#[allow(clippy::ignore_without_reason, reason = "the next attribute")]
+#[ignore]
+fn allowed() {}
+
+#[allow(clippy::pedantic, reason = "the group")]
+#[ignore]
+fn allowed_by_the_group() {}
+
+#[r#ignore] //~ clippy::ignore_without_reason
+fn raw_name() {}
+
+#[cfg_attr(not(test), ignore)] //~ clippy::ignore_without_reason
+fn in_cfg_attr() {}
+
+#[cfg_attr(docsrs, ignore)]
+fn cfg_attr_off() {}

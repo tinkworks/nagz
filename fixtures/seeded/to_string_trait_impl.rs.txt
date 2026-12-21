@@ -1,0 +1,92 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::to_string_trait_impl)]
+
+use std::fmt;
+use std::string::ToString as Stringy;
+
+pub struct A;
+pub struct B;
+pub struct C;
+pub struct D;
+pub struct E;
+pub struct F;
+pub struct G<T>(T);
+
+impl ToString for A { //~ clippy::to_string_trait_impl
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+impl std::string::ToString for B { //~ clippy::to_string_trait_impl
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+impl Stringy for C { //~ clippy::to_string_trait_impl
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+#[doc = "docs"]
+impl<T> ToString for G<T> { //~ clippy::to_string_trait_impl
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+pub fn in_a_function() {
+    struct Local;
+
+    impl ToString for Local { //~ clippy::to_string_trait_impl
+        fn to_string(&self) -> String {
+            String::new()
+        }
+    }
+}
+
+mod inner {
+    extern crate alloc;
+
+    impl alloc::string::ToString for super::D { //~ clippy::to_string_trait_impl
+        fn to_string(&self) -> String {
+            String::new()
+        }
+    }
+}
+
+impl fmt::Display for E {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl A {
+    pub fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+mod shadowed {
+    pub trait ToString {
+        fn to_string(&self) -> String;
+    }
+
+    pub struct H;
+
+    impl ToString for H {
+        fn to_string(&self) -> String {
+            String::new()
+        }
+    }
+}
+
+#[allow(clippy::to_string_trait_impl)]
+impl ToString for F {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}

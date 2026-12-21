@@ -1,0 +1,61 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::blanket_clippy_restriction_lints)]
+
+#[warn(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+const _: () = ();
+
+#[deny(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+const _: () = ();
+
+#[forbid(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+const _: () = ();
+
+#[expect(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+const _: () = ();
+
+#[allow(clippy::restriction)]
+const _: () = ();
+
+#[warn(clippy::pedantic)]
+const _: () = ();
+
+#[warn(clippy::todo, clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+const _: () = ();
+
+#[warn(restriction)]
+const _: () = ();
+
+#[warn(rustc::restriction)]
+const _: () = ();
+
+#[warn(clippy::a::restriction)]
+const _: () = ();
+
+#[warn(clippy::restriction, reason = "x")] //~ clippy::blanket_clippy_restriction_lints
+const _: () = ();
+
+#[cfg_attr(clippy, warn(clippy::restriction))] //~ clippy::blanket_clippy_restriction_lints
+const _: () = ();
+
+#[cfg_attr(not(clippy), warn(clippy::restriction))]
+const _: () = ();
+
+#[expect(clippy::blanket_clippy_restriction_lints, reason = "x")]
+#[warn(clippy::restriction)]
+const _: () = ();
+
+mod inner {
+    #![expect(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+}
+
+fn in_a_body() {
+    #![expect(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+    #[expect(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+    let a = 1;
+}
+
+struct S {
+    #[expect(clippy::restriction)] //~ clippy::blanket_clippy_restriction_lints
+    a: u8,
+}

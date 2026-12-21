@@ -2,6 +2,7 @@ name: Scoreboard
 
 # nagz against clippy on public repositories, each at the commit in scoreboard/<name>.pin. Too heavy for every
 # pull request (it builds all of their dependencies), so it runs weekly and by hand. The result is the run's summary.
+# The `props` job is the weekly sweep of the property tests, which a pull request runs with fewer cases.
 on:
   schedule:
     - cron: "17 5 * * 1"
@@ -58,3 +59,24 @@ jobs:
           cargo build --locked --release --bin nagz
           NAGZ=target/release/nagz python3 -I scripts/scoreboard.py replay "$RUNNER_TEMP/simee-replay" --prs --jobs 4 --check \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The many-case runs that pull requests run in few (README, "Property tests"), each at a random seed: a failure
+  # prints it, and PBT_SEED=<seed> replays it. The change test goes through cargo test, as nextest's 30 s would kill it.
+  props:
+    runs-on: ubuntu-latest
+    # About 12 minutes for the properties and one for the change test on 4 vCPU (README), and the build.
+    timeout-minutes: 60
+    steps:
+      - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
+        id: setup
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Change test, 4,000 cases
+        env:
+          NAGZ_PROPS: weekly
+        run: cargo test --locked --profile ci --test change -- --nocapture
+      - name: Property tests
+        env:
+          NAGZ_PROPS: weekly
+        run: cargo nextest run --locked --cargo-profile ci --profile ci --test props

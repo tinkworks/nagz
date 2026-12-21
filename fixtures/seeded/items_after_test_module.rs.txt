@@ -1,0 +1,141 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::items_after_test_module)]
+
+pub fn before() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_test() {}
+}
+
+pub fn after() {}
+
+pub mod nested {
+    pub fn before() {}
+
+    #[cfg(test)]
+    pub mod tests { //~ clippy::items_after_test_module
+        #[test]
+        fn a_test() {}
+    }
+
+    pub struct After;
+}
+
+pub mod only_cfg_test {
+    #[cfg(test)]
+    mod tests {} //~ clippy::items_after_test_module
+
+    #[cfg(test)]
+    fn helper() {}
+}
+
+pub mod not_in_tests {
+    #[cfg(test)]
+    mod tests {}
+
+    #[cfg(not(test))]
+    fn gone_in_tests() {}
+}
+
+pub mod none_after {
+    pub fn before() {}
+
+    #[cfg(test)]
+    mod tests {}
+}
+
+pub mod a_module_after {
+    #[cfg(test)]
+    mod tests {}
+
+    mod other {}
+
+    fn after() {}
+}
+
+pub mod a_second_test_module {
+    #[cfg(test)]
+    mod tests {}
+
+    #[cfg(test)]
+    mod more_tests {}
+}
+
+pub mod only_use {
+    #[cfg(test)]
+    mod tests {} //~ clippy::items_after_test_module
+
+    use std::fmt;
+}
+
+pub mod all_cfg {
+    #[cfg(all(test, unix))]
+    mod tests {}
+
+    fn after() {}
+}
+
+pub mod allowed_above {
+    #[allow(clippy::items_after_test_module)]
+    #[cfg(test)]
+    mod tests {}
+
+    fn after() {}
+}
+
+#[allow(clippy::items_after_test_module)]
+pub mod allowed_module {
+    #[cfg(test)]
+    mod tests {}
+
+    fn after() {}
+}
+
+pub mod allowed_on_an_item {
+    #[cfg(test)]
+    mod tests {}
+
+    fn after() {}
+
+    #[allow(clippy::items_after_test_module)]
+    fn allowed() {}
+}
+
+pub mod a_macro_after {
+    #[cfg(test)]
+    mod tests {} //~ clippy::items_after_test_module
+
+    macro_rules! m {
+        () => {};
+    }
+}
+
+pub mod attributes {
+    #[cfg(test)]
+    #[allow(unused)]
+    mod tests {}
+
+    #[derive(Debug)]
+    struct After;
+}
+
+pub mod file_module {
+    #[cfg(test)]
+    mod tests;
+
+    fn after() {}
+}
+
+pub mod many {
+    #[cfg(test)]
+    mod tests {} //~ clippy::items_after_test_module
+
+    fn one() {}
+    fn two() {}
+    struct Three;
+    impl Three {}
+    const FOUR: u8 = 4;
+}

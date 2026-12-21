@@ -1,0 +1,285 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::manual_non_exhaustive)]
+
+pub struct Record { //~ clippy::manual_non_exhaustive
+    pub a: u8,
+    _private: (),
+}
+
+pub struct Tuple(pub u8, ()); //~ clippy::manual_non_exhaustive
+
+pub struct Many { //~ clippy::manual_non_exhaustive
+    pub a: u8,
+    pub b: u8,
+    pub(crate) c: (),
+    pub d: u8,
+}
+
+#[non_exhaustive]
+pub struct Already { //~ clippy::manual_non_exhaustive
+    pub a: u8,
+    _private: (),
+}
+
+pub struct Generic<T> { //~ clippy::manual_non_exhaustive
+    pub a: T,
+    _private: (),
+}
+
+pub struct OnlyUnit {
+    _private: (),
+}
+
+pub struct TwoPrivate {
+    pub a: u8,
+    _b: (),
+    _c: (),
+}
+
+pub struct PrivateOther {
+    pub a: u8,
+    b: u8,
+}
+
+pub struct PubUnit {
+    pub a: u8,
+    pub b: (),
+}
+
+pub struct Wrapped {
+    pub a: u8,
+    _private: ((),),
+}
+
+pub struct Unit;
+
+pub struct Empty {}
+
+struct NotExported {
+    pub a: u8,
+    _private: (),
+}
+
+pub(crate) struct CrateOnly {
+    pub a: u8,
+    _private: (),
+}
+
+pub mod public {
+    pub struct Inside { //~ clippy::manual_non_exhaustive
+        pub a: u8,
+        _private: (),
+    }
+}
+
+mod private {
+    pub struct Hidden {
+        pub a: u8,
+        _private: (),
+    }
+
+    pub struct Reexported { //~ clippy::manual_non_exhaustive
+        pub a: u8,
+        _private: (),
+    }
+}
+
+pub use private::Reexported;
+
+#[allow(clippy::manual_non_exhaustive)]
+pub struct Allowed {
+    pub a: u8,
+    _private: (),
+}
+
+pub fn in_a_function() {
+    pub struct Local {
+        pub a: u8,
+        _private: (),
+    }
+}
+
+pub enum Plain { //~ clippy::manual_non_exhaustive
+    A,
+    B,
+    #[doc(hidden)]
+    __Plain,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Derived { //~ clippy::manual_non_exhaustive
+    A,
+    B,
+    #[doc(hidden)]
+    __Derived,
+}
+
+#[derive(Clone)]
+pub enum Cloned {
+    A,
+    B,
+    #[doc(hidden)]
+    __Cloned,
+}
+
+#[derive(Clone, Copy)]
+pub enum Copied { //~ clippy::manual_non_exhaustive
+    A,
+    B,
+    #[doc(hidden)]
+    __Copied,
+}
+
+#[derive(Default)]
+pub enum Defaulted { //~ clippy::manual_non_exhaustive
+    #[default]
+    A,
+    B,
+    #[doc(hidden)]
+    __Defaulted,
+}
+
+pub enum Built {
+    A,
+    B,
+    #[doc(hidden)]
+    __Built,
+}
+
+pub fn make() -> Built {
+    Built::__Built
+}
+
+pub enum Matched { //~ clippy::manual_non_exhaustive
+    A,
+    B,
+    #[doc(hidden)]
+    __Matched,
+}
+
+pub fn matcher(m: Matched) -> u8 {
+    match m {
+        Matched::A => 1,
+        Matched::B => 2,
+        Matched::__Matched => 3,
+    }
+}
+
+#[non_exhaustive]
+pub enum Attributed {
+    A,
+    B,
+    #[doc(hidden)]
+    __Attributed,
+}
+
+pub enum Two {
+    A,
+    #[doc(hidden)]
+    B,
+    #[doc(hidden)]
+    __Two,
+}
+
+pub enum TupleVariant {
+    A,
+    #[doc(hidden)]
+    __TupleVariant(u8),
+}
+
+pub enum Single {
+    #[doc(hidden)]
+    __Single,
+}
+
+enum Private {
+    A,
+    #[doc(hidden)]
+    __Private,
+}
+
+pub enum Imported {
+    A,
+    #[doc(hidden)]
+    __Imported,
+}
+
+use Imported::*;
+
+pub fn imported() -> Imported {
+    __Imported
+}
+
+pub enum SelfBuilt { //~ clippy::manual_non_exhaustive
+    A,
+    #[doc(hidden)]
+    __SelfBuilt,
+}
+
+impl SelfBuilt {
+    pub fn hidden() -> Self {
+        Self::__SelfBuilt
+    }
+}
+
+pub enum InTypeAlias { //~ clippy::manual_non_exhaustive
+    A,
+    #[doc(hidden)]
+    __InTypeAlias,
+}
+
+type Alias = InTypeAlias;
+
+pub fn aliased() -> Alias {
+    Alias::__InTypeAlias
+}
+
+pub enum Renamed {
+    A,
+    #[doc(hidden)]
+    __Renamed,
+}
+
+use Renamed::__Renamed as Hidden;
+
+pub fn renamed() -> Renamed {
+    Hidden
+}
+
+pub enum AllowedVariant { //~ clippy::manual_non_exhaustive
+    A,
+    #[doc(hidden)]
+    #[allow(clippy::manual_non_exhaustive)]
+    __AllowedVariant,
+}
+
+#[allow(clippy::manual_non_exhaustive)]
+pub enum AllowedEnum {
+    A,
+    #[doc(hidden)]
+    __AllowedEnum,
+}
+
+pub enum Documented { //~ clippy::manual_non_exhaustive
+    A,
+    #[doc = "hidden"]
+    #[doc(hidden)]
+    __Documented,
+}
+
+mod unexported {
+    pub enum Unexported {
+        A,
+        #[doc(hidden)]
+        __Documented,
+    }
+
+    pub enum Exported { //~ clippy::manual_non_exhaustive
+        A,
+        #[doc(hidden)]
+        __Documented,
+    }
+}
+
+pub use unexported::Exported;

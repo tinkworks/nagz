@@ -1,0 +1,118 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::test_attr_in_doctest)]
+
+/// ```
+/// #[test] //~ clippy::test_attr_in_doctest
+/// fn t() {}
+/// ```
+fn plain() {}
+
+/// ```rust
+/// #[test] //~ clippy::test_attr_in_doctest
+/// fn t() {}
+/// ```
+fn rust() {}
+
+/// ```
+/// # [ test ]
+/// fn t() {}
+/// ```
+fn spaced() {}
+
+/// ```
+/// #[ test]
+/// fn t() {}
+/// ```
+fn space_inside() {}
+
+/// ```
+/// #[test] //~ clippy::test_attr_in_doctest
+/// fn a() {}
+/// #[test]
+/// fn b() {}
+/// ```
+fn two() {}
+
+/// ```no_run
+/// #[test]
+/// fn t() {}
+/// ```
+fn no_run() {}
+
+/// ```test_harness
+/// #[test]
+/// fn t() {}
+/// ```
+fn test_harness() {}
+
+/// ```ignore
+/// #[test]
+/// fn t() {}
+/// ```
+fn ignore() {}
+
+/// ```compile_fail
+/// #[test]
+/// fn t() {}
+/// ```
+fn compile_fail() {}
+
+/// ```text
+/// #[test]
+/// fn t() {}
+/// ```
+fn text() {}
+
+/// ```should_panic
+/// #[test] //~ clippy::test_attr_in_doctest
+/// fn t() {}
+/// ```
+fn should_panic() {}
+
+/// ```
+/// #[tests]
+/// #[test(a)]
+/// #[cfg(test)]
+/// fn t() {}
+/// ```
+fn not_the_attribute() {}
+
+/// Not code: `#[test]`.
+fn inline_code() {}
+
+///     #[test]
+///     fn t() {}
+fn indented_block() {}
+
+/** ```
+ * #[test] //~ clippy::test_attr_in_doctest
+ * fn t() {}
+ * ```
+ */
+fn block_comment() {}
+
+#[doc = "```\n#[test]\nfn t() {}\n```"] //~ clippy::test_attr_in_doctest
+fn raw_attribute() {}
+
+mod inner_docs {
+    //! ```
+    //! #[test] //~ clippy::test_attr_in_doctest
+    //! fn t() {}
+    //! ```
+}
+
+#[allow(clippy::test_attr_in_doctest)]
+/// ```
+/// #[test]
+/// fn t() {}
+/// ```
+fn allowed() {}
+
+struct S {
+    /// ```
+    /// #[test] //~ clippy::test_attr_in_doctest
+    /// fn t() {}
+    /// ```
+    a: u8,
+}

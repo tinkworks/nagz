@@ -1,0 +1,106 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::deprecated_semver)]
+
+#[deprecated(since = "forever")] //~ clippy::deprecated_semver
+fn not_a_version() {}
+
+#[deprecated(since = "1")] //~ clippy::deprecated_semver
+fn one_number() {}
+
+#[deprecated(since = "1.2")] //~ clippy::deprecated_semver
+fn two_numbers() {}
+
+#[deprecated(since = "1.2.3")]
+fn three_numbers() {}
+
+#[deprecated(since = "1.2.3-rc.1+build.5")]
+fn pre_release_and_build() {}
+
+#[deprecated(since = "1.2.3-01")] //~ clippy::deprecated_semver
+fn leading_zero_in_a_pre_release() {}
+
+#[deprecated(since = "01.2.3")] //~ clippy::deprecated_semver
+fn leading_zero() {}
+
+#[deprecated(since = "0.0.0")]
+fn zeros() {}
+
+#[deprecated(since = "v1.2.3")] //~ clippy::deprecated_semver
+fn v_prefix() {}
+
+#[deprecated(since = " 1.2.3")] //~ clippy::deprecated_semver
+fn space() {}
+
+#[deprecated(since = "1.2.3-")] //~ clippy::deprecated_semver
+fn empty_pre_release() {}
+
+#[deprecated(since = "1.2.3+")] //~ clippy::deprecated_semver
+fn empty_build() {}
+
+#[deprecated(since = "")] //~ clippy::deprecated_semver
+fn empty() {}
+
+#[deprecated(since = "TBD")]
+fn to_be_deprecated() {}
+
+#[deprecated(since = "tbd")] //~ clippy::deprecated_semver
+fn lower_case() {}
+
+#[deprecated(since = "CURRENT_RUSTC_VERSION")]
+fn placeholder() {}
+
+#[deprecated(note = "x", since = "forever")] //~ clippy::deprecated_semver
+fn after_a_note() {}
+
+#[deprecated(since = "1.0.0", note = "x")]
+fn a_version_and_a_note() {}
+
+#[deprecated(since = r"1.2.3")]
+fn raw() {}
+
+#[deprecated(since = "1.2.\x33")]
+fn escape() {}
+
+#[deprecated = "a message"]
+fn a_message() {}
+
+#[deprecated]
+fn nothing() {}
+
+#[deprecated()]
+fn empty_list() {}
+
+#[deprecated(note = "x")]
+fn no_since() {}
+
+#[allow(clippy::deprecated_semver)]
+#[deprecated(since = "forever")]
+fn allowed() {}
+
+#[cfg_attr(clippy, deprecated(since = "forever"))] //~ clippy::deprecated_semver
+fn in_a_cfg_attr() {}
+
+struct S {
+    #[deprecated(since = "forever")] //~ clippy::deprecated_semver
+    a: u8,
+}
+
+impl S {
+    #[deprecated(since = "forever")] //~ clippy::deprecated_semver
+    fn f() {}
+}
+
+enum E {
+    #[deprecated(since = "forever")] //~ clippy::deprecated_semver
+    A,
+}
+
+#[deprecated(since = r#"forever"#)] //~ clippy::deprecated_semver
+fn raw_not_a_version() {}
+
+#[deprecated(since = r#"1.2.3"#)]
+fn raw_a_version() {}
+
+#[deprecated(since = r##"1.2"##)] //~ clippy::deprecated_semver
+fn raw_two_numbers() {}

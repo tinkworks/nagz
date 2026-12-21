@@ -1,0 +1,121 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). An outer `allow` without a reason is
+// `allow_attributes`' too, which `allow_attributes.rs.txt` marks; here it is `expect` and inner attributes, and where
+// an `allow` shows both, the line is marked with this lint's.
+#![allow(dead_code, unused, clippy::all, reason = "x")]
+#![warn(clippy::allow_attributes_without_reason)]
+
+#[expect(dead_code)] //~ clippy::allow_attributes_without_reason
+fn plain() {}
+
+#[ expect (dead_code)] //~ clippy::allow_attributes_without_reason
+fn spaced() {}
+
+#[expect(dead_code, /* a comment */ unused)] //~ clippy::allow_attributes_without_reason
+fn comment() {}
+
+#[expect(dead_code,)] //~ clippy::allow_attributes_without_reason
+fn comma() {}
+
+#[expect()] //~ clippy::allow_attributes_without_reason
+fn empty() {}
+
+#[allow(dead_code)] //~ clippy::allow_attributes_without_reason
+fn allow_too() {}
+
+#[allow(dead_code, reason = "x")]
+#[expect(dead_code, reason = "x")]
+#[expect(dead_code, reason = r"x")]
+#[expect(dead_code, reason = r#"x"#,)]
+fn with_reasons() {}
+
+/// A doc comment before.
+#[expect(dead_code)] //~ clippy::allow_attributes_without_reason
+#[derive(Debug)]
+struct Derived;
+
+struct Field {
+    #[expect(dead_code)] //~ clippy::allow_attributes_without_reason
+    a: u8,
+}
+
+fn statements() {
+    #[expect(unused)] //~ clippy::allow_attributes_without_reason
+    let x = 1;
+    #[expect(unused)] //~ clippy::allow_attributes_without_reason
+    { 1 };
+    let _closure = |#[expect(unused)] x: u8| 1; //~ clippy::allow_attributes_without_reason
+}
+
+fn in_macros() {
+    assert!({
+        #[expect(unused)] //~ clippy::allow_attributes_without_reason
+        let _y = 1;
+        true
+    });
+}
+
+// An inner attribute is one too.
+mod inner {
+    #![allow(dead_code)] //~ clippy::allow_attributes_without_reason
+}
+
+mod expected {
+    #![expect(dead_code)] //~ clippy::allow_attributes_without_reason
+    fn f() {}
+}
+
+// Not these.
+#[warn(clippy::pedantic)]
+fn warned() {}
+
+#[deny(clippy::pedantic)]
+fn denied() {}
+
+#[r#expect(dead_code)]
+fn raw_name() {}
+
+#[cfg_attr(test, expect(dead_code))] //~ clippy::allow_attributes_without_reason
+fn cfg_attr_in_tests() {}
+
+#[cfg_attr(not(test), expect(dead_code))] //~ clippy::allow_attributes_without_reason
+fn cfg_attr_not_in_tests() {}
+
+#[cfg_attr(docsrs, expect(dead_code))]
+#[cfg_attr(feature = "not_a_feature", expect(dead_code))]
+fn cfg_attr_off() {}
+
+macro_rules! unused_macro {
+    () => {
+        #[expect(dead_code)]
+        fn never_written() {}
+    };
+}
+
+fn on_calls() {
+    #[expect(unused)]
+    println!("x");
+}
+
+// Levels.
+#[allow(clippy::allow_attributes_without_reason, reason = "the next attribute")]
+#[expect(dead_code)]
+fn allowed_by_the_one_before() {}
+
+#[allow(clippy::allow_attributes_without_reason, reason = "everything in it")]
+mod allowed {
+    #[expect(dead_code)]
+    fn f() {}
+}
+
+// `reason` came with Rust 1.81.
+#[clippy::msrv = "1.80"]
+mod old_rust {
+    #[expect(dead_code)]
+    fn f() {}
+}
+
+#[clippy::msrv = "1.81"]
+mod new_rust {
+    #[expect(dead_code)] //~ clippy::allow_attributes_without_reason
+    fn f() {}
+}

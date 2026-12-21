@@ -106,7 +106,7 @@ fn in_const(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
 
 /// `node` and what is around it, innermost first. A macro's arguments are parsed apart: the nodes around its call go on
 /// from the last of those in the arguments.
-fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
+pub(in crate::syntax) fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
     let mut out: Vec<SyntaxNode> = node.ancestors().collect();
     let mut place = outside;
     while let Some(p) = place {
@@ -123,9 +123,9 @@ fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
 fn msrv_allows(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, since: u32) -> bool {
     let attribute = around(node, outside).iter().flat_map(|n| own_attrs(n).collect::<Vec<_>>()).find_map(|a| {
         let version = a.strip_prefix("clippy::msrv=\"")?.strip_suffix('"')?;
-        Some(crate::config::minor_of(version))
+        Some(crate::config::parse_version(version))
     });
-    attribute.unwrap_or(config.msrv).is_none_or(|msrv| msrv >= since)
+    attribute.unwrap_or_else(|| config.msrv()).is_none_or(|msrv| msrv >= (1, u64::from(since), 0))
 }
 
 /// Run the lints of this module that need only the name of a macro, on its call `call`: the one with `name` in the

@@ -1,0 +1,264 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::enum_variant_names)]
+
+use std::io;
+
+enum Prefix { //~ clippy::enum_variant_names
+    FooAlpha,
+    FooBeta,
+    FooGamma,
+}
+
+enum Postfix { //~ clippy::enum_variant_names
+    AlphaFoo,
+    BetaFoo,
+    GammaFoo,
+}
+
+enum Long { //~ clippy::enum_variant_names
+    ThingOneAlpha,
+    ThingOneBeta,
+    ThingOneGamma,
+    ThingOneDelta,
+}
+
+enum Color {
+    ColorRed, //~ clippy::enum_variant_names
+    Blue,
+    Green,
+}
+
+enum Shape {
+    Round,
+    Square,
+    TriangleShape, //~ clippy::enum_variant_names
+}
+
+enum Both {
+    BothLeft, //~ clippy::enum_variant_names
+    BothRight, //~ clippy::enum_variant_names
+    Middle,
+}
+
+enum Underscore { //~ clippy::enum_variant_names
+    A_Alpha,
+    A_Beta,
+    A_Gamma,
+}
+
+enum Fields { //~ clippy::enum_variant_names
+    FieldAlpha(u8),
+    FieldBeta { x: u8 },
+    FieldGamma,
+}
+
+enum Few {
+    FewAlpha,
+    FewBeta,
+}
+
+enum Mixed {
+    FooAlpha,
+    FooBeta,
+    Other,
+}
+
+enum Single {
+    OnlyAlpha,
+    OnlyBeta,
+    Whole,
+}
+
+enum Lower {
+    Loweruppercase,
+    Lowerother,
+    Lowerthird,
+}
+
+enum Digits {
+    Digits1,
+    Digits2,
+    Digits3,
+}
+
+enum Error {
+    Error(io::Error),
+    Other(u8),
+    Third,
+}
+
+enum Wrapped {
+    Wrapped(Box<Wrapped>), //~ clippy::enum_variant_names
+    WrappedOther(u8), //~ clippy::enum_variant_names
+    Third,
+}
+
+enum Path {
+    Path(std::path::PathBuf), //~ clippy::enum_variant_names
+    PathTwo(u8), //~ clippy::enum_variant_names
+    Third,
+}
+
+enum Raw { //~ clippy::enum_variant_names
+    r#TypeAlpha,
+    r#TypeBeta,
+    r#TypeGamma,
+}
+
+enum AllSame {
+    Same,
+    Same2,
+    Same3,
+}
+
+enum Shared { //~ clippy::enum_variant_names
+    XAlpha,
+    XBeta,
+    XGamma,
+}
+
+#[allow(clippy::enum_variant_names)]
+enum AllowedEnum {
+    AllowedAlpha,
+    AllowedBeta,
+    AllowedGamma,
+}
+
+enum AllowedVariant {
+    #[allow(clippy::enum_variant_names)]
+    AllowedVariantAlpha,
+    AllowedVariantBeta, //~ clippy::enum_variant_names
+    Other,
+}
+
+pub enum Exported {
+    ExportedAlpha,
+    ExportedBeta,
+    ExportedGamma,
+}
+
+pub(crate) enum Crate { //~ clippy::enum_variant_names
+    CrateAlpha, //~ clippy::enum_variant_names
+    CrateBeta, //~ clippy::enum_variant_names
+    CrateGamma, //~ clippy::enum_variant_names
+}
+
+mod private {
+    pub enum Hidden { //~ clippy::enum_variant_names
+        HiddenAlpha, //~ clippy::enum_variant_names
+        HiddenBeta, //~ clippy::enum_variant_names
+        HiddenGamma, //~ clippy::enum_variant_names
+    }
+
+    pub enum Shown { //~ clippy::enum_variant_names
+        ShownAlpha, //~ clippy::enum_variant_names
+        ShownBeta, //~ clippy::enum_variant_names
+        ShownGamma, //~ clippy::enum_variant_names
+    }
+
+    pub enum Reexported {
+        ReexportedAlpha,
+        ReexportedBeta,
+        ReexportedGamma,
+    }
+}
+
+pub use private::Reexported;
+
+pub fn in_a_function() {
+    enum Local { //~ clippy::enum_variant_names
+        LocalAlpha, //~ clippy::enum_variant_names
+        LocalBeta, //~ clippy::enum_variant_names
+        LocalGamma, //~ clippy::enum_variant_names
+    }
+
+    pub enum PubLocal { //~ clippy::enum_variant_names
+        PubLocalAlpha, //~ clippy::enum_variant_names
+        PubLocalBeta, //~ clippy::enum_variant_names
+        PubLocalGamma, //~ clippy::enum_variant_names
+    }
+}
+
+pub mod public {
+    pub enum Inside {
+        InsideAlpha,
+        InsideBeta,
+        InsideGamma,
+    }
+
+    enum Private { //~ clippy::enum_variant_names
+        PrivateAlpha, //~ clippy::enum_variant_names
+        PrivateBeta, //~ clippy::enum_variant_names
+        PrivateGamma, //~ clippy::enum_variant_names
+    }
+}
+
+// A macro writes the `pub use` that exports it.
+macro_rules! reexport {
+    ($path:path) => {
+        pub use $path;
+    };
+}
+
+mod hidden_by_a_macro {
+    pub enum Event {
+        EventOne,
+        EventTwo,
+    }
+}
+
+reexport!(hidden_by_a_macro::Event);
+
+// A macro that names a module without a `use` exports nothing.
+macro_rules! show {
+    ($t:ty) => {
+        impl $t {}
+    };
+}
+
+mod shown {
+    pub enum Kind { //~ clippy::enum_variant_names
+        KindOne, //~ clippy::enum_variant_names
+        KindTwo, //~ clippy::enum_variant_names
+        KindThree, //~ clippy::enum_variant_names
+    }
+}
+
+show!(shown::Kind);
+
+// A `use` in a macro's arguments exports what it names.
+macro_rules! wrap {
+    ($($item:item)*) => {
+        $($item)*
+    };
+}
+
+mod wrapped {
+    pub enum Pick {
+        PickOne,
+        PickTwo,
+        PickThree,
+    }
+}
+
+wrap! {
+    pub use wrapped::Pick;
+}
+
+// A macro that hands its arguments to the one that writes the `use`.
+macro_rules! forward {
+    ($path:path) => {
+        reexport!($path);
+    };
+}
+
+mod forwarded {
+    pub enum Way {
+        WayOne,
+        WayTwo,
+        WayThree,
+    }
+}
+
+forward!(forwarded::Way);

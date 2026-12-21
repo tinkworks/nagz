@@ -1,0 +1,226 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). Where it points is the `#` of the attribute.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::inline_always)]
+
+#[inline(always)] //~ clippy::inline_always
+fn with_a_let() {
+    let x = 1;
+}
+
+#[ inline (always) ] //~ clippy::inline_always
+fn spaced() {
+    1;
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn returns_a_value() -> u8 {
+    return 1;
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn todo_is_work() {
+    todo!()
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn unimplemented_is_work() {
+    unimplemented!()
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn prints_then_panics() {
+    println!();
+    panic!()
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn asserts() {
+    assert!(false)
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn a_loop(x: bool) {
+    loop {
+        if x {
+            break;
+        }
+    }
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn a_closure() {
+    let _ = || 1;
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn async_block_is_a_closure() {
+    async { panic!() };
+}
+
+#[inline(always)] //~ clippy::inline_always
+const fn a_const_fn() {
+    1;
+}
+
+#[inline(always)] //~ clippy::inline_always
+async fn an_async_fn() {
+    1;
+}
+
+#[inline(always)] //~ clippy::inline_always
+fn returns_todo() {
+    return todo!();
+}
+
+#[inline(always)] //~ clippy::inline_always
+#[inline]
+fn two_attributes() {
+    1;
+}
+
+struct S;
+
+impl S {
+    #[inline(always)] //~ clippy::inline_always
+    fn method(&self) {
+        1;
+    }
+}
+
+trait T {
+    #[allow(clippy::inline_fn_without_body, reason = "a trait method with no body is what is looked at")]
+    #[inline(always)] //~ clippy::inline_always
+    fn required(&self);
+
+    #[inline(always)] //~ clippy::inline_always
+    fn provided(&self) {
+        1;
+    }
+}
+
+impl T for S {
+    #[inline(always)] //~ clippy::inline_always
+    fn required(&self) {
+        1;
+    }
+}
+
+fn nested() {
+    #[inline(always)] //~ clippy::inline_always
+    fn inner() {
+        1;
+    }
+}
+
+// A body that only panics, returns nothing or breaks is no work.
+#[inline(always)]
+fn panics() {
+    panic!("x")
+}
+
+#[inline(always)]
+fn panics_with_a_semicolon() {
+    panic!("x");
+}
+
+#[inline(always)]
+fn empty() {}
+
+#[inline(always)]
+fn unreachable_body() {
+    unreachable!()
+}
+
+#[inline(always)]
+fn returns_nothing() {
+    return;
+}
+
+#[inline(always)]
+fn std_panic() {
+    std::panic!("x")
+}
+
+#[inline(always)]
+fn a_block_that_panics() {
+    {
+        panic!()
+    }
+}
+
+#[inline(always)]
+fn an_unsafe_block_that_panics() {
+    unsafe { panic!() }
+}
+
+#[inline(always)]
+fn parenthesized() {
+    (panic!())
+}
+
+#[inline(always)]
+fn labeled() {
+    'a: {
+        panic!()
+    }
+}
+
+#[inline(always)]
+fn returns_a_panic() {
+    return panic!();
+}
+
+#[inline(always)]
+fn only_an_item() {
+    fn inner() {}
+}
+
+#[cfg_attr(not(test), inline(always))] //~ clippy::inline_always
+fn in_cfg_attr() {
+    1;
+}
+
+#[cfg_attr(docsrs, inline(always))]
+fn cfg_attr_off() {
+    1;
+}
+
+// Not `always`, or not the first `inline`.
+#[inline]
+fn hint() {
+    1;
+}
+
+#[inline(never)]
+fn never() {
+    1;
+}
+
+#[inline]
+#[inline(always)]
+fn the_first_is_read() {
+    1;
+}
+
+// Levels.
+#[allow(clippy::inline_always, reason = "the function")]
+#[inline(always)]
+fn allowed() {
+    1;
+}
+
+#[allow(clippy::pedantic, reason = "the group")]
+#[inline(always)]
+fn allowed_by_the_group() {
+    1;
+}
+
+// A macro writes it where it is written, once it is called: not seen here.
+macro_rules! unused_macro {
+    () => {
+        #[inline(always)]
+        fn never_written() {
+            1;
+        }
+    };
+}

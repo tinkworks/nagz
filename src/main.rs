@@ -1,4 +1,4 @@
-//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings]`
+//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //!
 //! Without `root`, the current directory.
@@ -7,15 +7,19 @@
 //! checkout: it lints only what the working tree's change since the merge base of `REV` and `HEAD`
 //! reaches, on both sides, and prints only the findings the change adds. `--force-warn`
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
-//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides.
+//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides. `-W`, `-A`, `-D` and
+//! `-F` set the level of a lint or a group (`-W clippy::pedantic`) after the manifest's and before attributes.
 //!
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
 //! the workspace's docs.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file is one), 3 git couldn't
-//! answer, 4 nothing at deny, but a file of a crate wasn't checked, or not in every way that its crates have it. With
-//! `--doc-links`: 0, 1, 2 (a build without the feature too), 4 the workspace can't be loaded, so nothing was checked, 5 part
-//! of it can't be resolved, so the findings printed may not be right or all, whatever their level.
+//! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
+//! nests too deep or is outside of the tree, a `mod` with no file, or a `Cargo.toml` or `clippy.toml` that cargo or clippy
+//! refuses. What they only
+//! warn about is a warning on stderr. With `--doc-links`: 0, 1, 2 (a build without the feature too), 4 the workspace can't be
+//! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
+//! their level.
 
 use nagz::{Cache, Config, Lint, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
@@ -32,6 +36,8 @@ struct Args {
     doc_links: bool,
     private_items: bool,
     packages: Vec<String>,
+    /// A `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
+    levels: bool,
 }
 
 impl Args {
@@ -55,12 +61,22 @@ impl Args {
                         .push(Lint::from_name(&name).ok_or_else(|| format!("--force-warn {name}: not a lint nagz ports"))?);
                 }
                 "-Dwarnings" | "--deny=warnings" => out.config.deny_warnings = true,
-                "-D" | "--deny" => {
-                    let name = value("`warnings`")?;
-                    if name != "warnings" {
-                        return Err(format!("{arg} {name}: only `{arg} warnings` is known"));
+                "-D" | "--deny" | "-W" | "--warn" | "-A" | "--allow" | "-F" | "--forbid" => {
+                    let name = value("a lint or a group")?;
+                    refuse_unknown(&arg, &name)?;
+                    if matches!(arg.as_str(), "-D" | "--deny") && name == "warnings" {
+                        out.config.deny_warnings = true;
+                    } else {
+                        out.config.set_on_command_line(&name, command_line_level(&arg));
+                        out.levels = true;
                     }
-                    out.config.deny_warnings = true;
+                }
+                // `-Wclippy::pedantic`, as rustc takes it.
+                flag if flag.len() > 2 && flag.get(..2).is_some_and(|f| matches!(f, "-D" | "-W" | "-A" | "-F")) => {
+                    let (letter, name) = flag.split_at(2);
+                    refuse_unknown(letter, name)?;
+                    out.config.set_on_command_line(name, command_line_level(letter));
+                    out.levels = true;
                 }
                 "--base" => out.base = Some(value("a revision")?),
                 "--doc-links" => out.doc_links = true,
@@ -75,8 +91,10 @@ impl Args {
         if !out.root.is_dir() {
             return Err(format!("{}: not a directory", out.root.display()));
         }
-        if out.doc_links && (out.base.is_some() || out.cache_file.is_some() || !out.config.force_warn.is_empty()) {
-            return Err("--doc-links reads the whole workspace: it takes no --base, --cache or --force-warn".into());
+        if out.doc_links && (out.base.is_some() || out.cache_file.is_some() || !out.config.force_warn.is_empty() || out.levels) {
+            return Err(
+                "--doc-links reads the whole workspace: it takes no --base, --cache, --force-warn, -W, -A, -D or -F of a lint".into()
+            );
         }
         if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
             return Err("--document-private-items and --package go with --doc-links".into());
@@ -86,7 +104,7 @@ impl Args {
 }
 
 fn main() {
-    let Args { root, cache_file, threads, config, base, doc_links, private_items, packages } = Args::parse(std::env::args().skip(1))
+    let Args { root, cache_file, threads, config, base, doc_links, private_items, packages, .. } = Args::parse(std::env::args().skip(1))
         .unwrap_or_else(|why| {
             eprintln!("nagz: {why}");
             std::process::exit(2);
@@ -109,7 +127,8 @@ fn main() {
             std::process::exit(2);
         }
         let report = lint_tree(&root, &config, &mut cache, threads);
-        if report.files == 0 && report.unlisted.is_empty() {
+        let unchecked = report.unchecked();
+        if report.files == 0 && unchecked.is_empty() {
             eprintln!("{}: no Rust file to check", root.display());
             std::process::exit(2);
         }
@@ -125,10 +144,8 @@ fn main() {
             started.elapsed().as_millis()
         );
         note_skipped(&report.skipped);
-        exit_code(
-            report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny),
-            &[(&report.unreadable, UNREADABLE), (&report.unlisted, UNLISTED), (&report.cut, CUT)],
-        )
+        warn(&report.warnings);
+        exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &unchecked, &[])
     };
     if let Some(Err(e)) = cache_file.as_ref().map(|path| std::fs::write(path, cache.to_bytes())) {
         eprintln!("cache not written: {e}");
@@ -136,27 +153,44 @@ fn main() {
     std::process::exit(code);
 }
 
-const UNREADABLE: &str = "wasn't checked: it can't be read as UTF-8 text";
-const UNLISTED: &str = "wasn't checked: the directory can't be listed, and may hold a crate's files";
-const CUT: &str = "wasn't checked in every way that its crates have it: more than 64 differ, or it is below more than 64 other files";
-const UNREADABLE_BASE: &str = "wasn't checked at the base, where it can't be read as UTF-8 text: what it had already counts as added";
-const CUT_BASE: &str = "wasn't checked at the base in every way that its crates have it: what it had already may count as added";
+/// A name that is no ported lint and no group is an error, as with `--force-warn`: a typo would pass in silence.
+fn refuse_unknown(flag: &str, name: &str) -> Result<(), String> {
+    if Config::knows(name) { Ok(()) } else { Err(format!("{flag} {name}: not a lint nagz ports, nor a group")) }
+}
+
+/// The level that `-W` and the like set.
+fn command_line_level(flag: &str) -> nagz::Level {
+    match flag {
+        "-A" | "--allow" => nagz::Level::Allow,
+        "-W" | "--warn" => nagz::Level::Warn,
+        "-F" | "--forbid" => nagz::Level::Forbid,
+        _ => nagz::Level::Deny,
+    }
+}
 
 /// Name what wasn't read and no crate uses, which is no error.
 fn note_skipped(paths: &[String]) {
     for path in paths {
-        eprintln!("note: {path} wasn't checked: it can't be read, and no crate uses it");
+        eprintln!("note: {path} wasn't checked: it can't be read or nests too deep, and no crate uses it");
     }
 }
 
-/// The code to exit with, after naming the files that weren't checked, each list with what is said of them.
-fn exit_code(denied: bool, unchecked: &[(&[String], &str)]) -> i32 {
-    for (paths, what) in unchecked {
-        for path in *paths {
-            eprintln!("error: {path} {what}");
-        }
+/// Say what cargo or clippy would warn about.
+fn warn(warnings: &[(String, String)]) {
+    for (path, why) in warnings {
+        eprintln!("warning: {path}: {why}");
     }
-    if denied { 1 } else { 4 * i32::from(unchecked.iter().any(|(paths, _)| !paths.is_empty())) }
+}
+
+/// The code to exit with, after naming what wasn't checked, at the head and at the base.
+fn exit_code(denied: bool, unchecked: &[(String, String)], at_base: &[(String, String)]) -> i32 {
+    for (path, why) in unchecked {
+        eprintln!("error: {path} wasn't checked: {why}");
+    }
+    for (path, why) in at_base {
+        eprintln!("error: {path} wasn't checked at the base, so what it had already may count as added: {why}");
+    }
+    if denied { 1 } else { 4 * i32::from(!(unchecked.is_empty() && at_base.is_empty())) }
 }
 
 /// `--base`: print what the change adds; the code to exit with.
@@ -194,9 +228,9 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         started.elapsed().as_millis()
     );
     note_skipped(&found.skipped);
-    let unchecked: [(&[String], &str); 4] =
-        [(&found.unreadable, UNREADABLE), (&found.cut, CUT), (&found.unreadable_base, UNREADABLE_BASE), (&found.cut_base, CUT_BASE)];
-    Ok(exit_code(found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny), &unchecked))
+    warn(&found.warnings);
+    let denied = found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny);
+    Ok(exit_code(denied, &found.unchecked, &found.unchecked_base))
 }
 
 /// `--doc-links`: print rustdoc's findings on the links in the docs; the exit code.
