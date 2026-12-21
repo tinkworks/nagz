@@ -1,9 +1,12 @@
 //! A file that stops in the middle, as one that is being written or was cut off does: every lint runs on it, and none
-//! panics. The fixtures are cut wherever a token may end, the cases here at every character. A pull request cuts within a
-//! fixed budget, so the test takes as long however the fixtures grow; `NAGZ_PROPS=weekly` cuts at every place, weekly in
+//! panics. The fixtures are cut wherever a token may end, the cases here at every character. A pull request cuts each way
+//! a cut of the fixtures can end (its last 2, 3 and 4 tokens) once, at its shortest, and the rest within a fixed budget,
+//! so the test takes as long however the fixtures grow; `NAGZ_PROPS=weekly` cuts at every place, weekly in
 //! `scoreboard.yml`.
 
 use nagz::{Cache, Config, Level, Lint, Memory, items_at, lint_files, lint_source, summarize};
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 
@@ -40,33 +43,51 @@ fn pieces() -> Vec<String> {
 }
 
 /// What a pull request may lint, in bytes: the sum of the lengths of its cuts. A cut costs about its length (each lints
-/// it whole). On 2026-12-21 the fixtures (598 KB, 2,810 pieces) had 159 million bytes of cuts, 548 s of an M-series Mac's
-/// cores in the `ci` build (`NAGZ_PROPS=weekly cargo test --profile ci --test cuts`); within this budget, a quarter of
-/// that, the shards took 157 s in all (`cargo nextest run --cargo-profile ci --profile ci -E 'binary(cuts)'`), where main's
-/// fixtures before batch 1 of #61 took 203 s.
-const BUDGET: u64 = 40_000_000;
+/// it whole). On 2026-12-21 the fixtures (598 KB, 2,813 pieces) had 159 million bytes of cuts, 548 s of an M-series Mac's
+/// cores in the `ci` build (`NAGZ_PROPS=weekly cargo test --profile ci --test cuts`). Within this budget, an eighth of
+/// that, 3.4 million of which cut every ending at its shortest (`endings`), the shards took 84 s in all (`cargo nextest
+/// run --cargo-profile ci --profile ci -E 'binary(cuts)'`), where main's fixtures before batch 1 of #61, cut at every
+/// place, took 203 s.
+const BUDGET: u64 = 20_000_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
-/// test says so rather than cut them ever more thinly.
-const FLOOR: usize = 100;
+/// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a
+/// warning; the budget left the longest pieces 61 cuts each on 2026-12-21.
+const FLOOR: usize = 50;
+
+/// The endings a pull request cuts at every one of, wherever in the fixtures it is: the last 2, 3 and 4 tokens before a
+/// cut (`endings`).
+const ENDINGS: std::ops::RangeInclusive<usize> = 2..=4;
 
 /// Whether to cut at every place, as the weekly run does.
 fn weekly() -> bool {
     std::env::var("NAGZ_PROPS").is_ok_and(|v| v == "weekly")
 }
 
-/// Where each piece is cut. Every piece is cut at every place but the longest, which are each cut at the same number of
-/// places, as many as the budget allows: one in each of that many equal runs of their places, picked by a hash of the
-/// piece and the run. The hash is fixed, so a failure is the same on every run, and a cut never falls on the same token
-/// of each line of a fixture that repeats a line, as one every so many places would.
+/// Where each piece is cut. Every piece is cut at every place but the longest. Those are cut first where an ending
+/// (`ENDINGS`) is cut at its shortest, so every ending any fixture has is cut somewhere, as on main where every place
+/// was; then each at the same number of further places, as many as the budget allows: one in each of that many equal
+/// runs of their places, picked by a hash of the piece's text and the run. The hash is fixed, so a failure is the same
+/// on every run and stays when other fixtures change, and a cut never falls on the same token of each line of a fixture
+/// that repeats a line, as one every so many places would.
 fn plan(pieces: &[String]) -> Vec<Vec<usize>> {
     let ends: Vec<Vec<usize>> = pieces.iter().map(|p| places(p)).collect();
     let longest = ends.iter().map(Vec::len).max().unwrap_or(0);
-    // The places of each piece with at most `most` cuts a piece, and what they cost.
+    let cover = shortest_of_each_ending(pieces, &ends);
+    // The places of each piece with at most `most` cuts a piece besides its endings, and what they cost.
     let with = |most: usize| -> Vec<Vec<usize>> {
         ends.iter()
             .enumerate()
-            .map(|(piece, e)| if MORE.contains(&pieces[piece].as_str()) { e.clone() } else { pick(piece, e, most) })
+            .map(|(piece, e)| {
+                if MORE.contains(&pieces[piece].as_str()) || e.len() <= most {
+                    return e.clone();
+                }
+                let mut cuts: Vec<usize> = pick(&pieces[piece], e, most);
+                cuts.extend(&cover[piece]);
+                cuts.sort_unstable();
+                cuts.dedup();
+                cuts
+            })
             .collect()
     };
     let cost = |plan: &[Vec<usize>]| plan.iter().flatten().map(|&at| at as u64).sum::<u64>();
@@ -89,15 +110,218 @@ fn plan(pieces: &[String]) -> Vec<Vec<usize>> {
     fits
 }
 
-/// At most `most` of the places `ends` of the piece numbered `piece`: all of them, or one in each of `most` equal runs.
-fn pick(piece: usize, ends: &[usize], most: usize) -> Vec<usize> {
+/// For each piece, its places where an ending (`endings`) is cut at its shortest among all the pieces.
+fn shortest_of_each_ending(pieces: &[String], ends: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut best: HashMap<Ending, (usize, usize), BuildHasherDefault<Mixer>> = HashMap::default();
+    for (piece, e) in ends.iter().enumerate() {
+        for (at, ending) in endings(&pieces[piece], e) {
+            let mine = best.entry(ending).or_insert((at, piece));
+            *mine = (*mine).min((at, piece));
+        }
+    }
+    let mut cover = vec![Vec::new(); pieces.len()];
+    for (at, piece) in best.into_values() {
+        cover[piece].push(at);
+    }
+    for cuts in &mut cover {
+        cuts.sort_unstable();
+        cuts.dedup();
+    }
+    cover
+}
+
+/// How a cut of `piece` at each of `ats`, in order, ends, for each length in `ENDINGS`: its last tokens, a name as `a`,
+/// a number as `0` and a keyword as itself, every other character a token of its own, and then whether a space or a line
+/// ends it. Two cuts that end alike take a lint down the same path more often than two that don't, so a pull request
+/// cuts at each ending at least once.
+fn endings(piece: &str, ats: &[usize]) -> Vec<(usize, Ending)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let class = |w: &str| {
+        if w.starts_with(|c: char| c.is_ascii_digit()) {
+            Token::Number
+        } else {
+            KEYWORDS.iter().position(|&k| k == w).map_or(Token::Name, Token::Keyword)
+        }
+    };
+    // The tokens that aren't space, each with where it ends.
+    let mut tokens: Vec<(usize, Token)> = Vec::new();
+    let mut chars = piece.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if word(c) {
+            let mut end = at + c.len_utf8();
+            while let Some((next, d)) = chars.next_if(|&(_, d)| word(d)) {
+                end = next + d.len_utf8();
+            }
+            tokens.push((end, class(&piece[at..end])));
+        } else if !c.is_whitespace() {
+            tokens.push((at + c.len_utf8(), Token::Char(c)));
+        }
+    }
+    assert!(ats.is_sorted(), "cuts in order");
+    let mut out = Vec::with_capacity(ats.len() * ENDINGS.clone().count());
+    let mut done = 0;
+    for &at in ats {
+        while done < tokens.len() && tokens[done].0 <= at {
+            done += 1;
+        }
+        // After the last whole token: space, or a word that the cut ends in the middle of (in `MORE`).
+        let gap = &piece[tokens.get(done.wrapping_sub(1)).map_or(0, |t| t.0)..at];
+        let part = gap.trim_start();
+        let (space, part) = match (part, gap) {
+            ("", "") => (0, None),
+            ("", gap) if gap.contains('\n') => (2, None),
+            ("", _) => (1, None),
+            (part, _) => (0, Some(class(part))),
+        };
+        let last = tokens[..done].iter().map(|t| t.1).rev();
+        let last: Vec<Token> = part.into_iter().chain(last).take(*ENDINGS.end()).collect();
+        for k in ENDINGS {
+            let mut ending = Ending { tokens: [Token::Name; LONGEST], len: 0, space };
+            for (slot, &token) in ending.tokens.iter_mut().zip(last.iter().take(k).rev()) {
+                *slot = token;
+                ending.len += 1;
+            }
+            out.push((at, ending));
+        }
+    }
+    out
+}
+
+/// A hasher for the endings: with std's default one, hashing was most of the plan's time in the unoptimized build
+/// the tests run in.
+#[derive(Default)]
+struct Mixer(u64);
+
+impl Hasher for Mixer {
+    fn finish(&self) -> u64 {
+        mix(self.0)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_isize(&mut self, n: isize) {
+        self.write_usize(n.cast_unsigned());
+    }
+}
+
+/// The most tokens an ending has.
+const LONGEST: usize = *ENDINGS.end();
+
+/// The last tokens of a cut, the first `len` of `tokens`, and whether a space (1) or a line (2) follows them (`endings`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Ending {
+    tokens: [Token; LONGEST],
+    len: u8,
+    space: u8,
+}
+
+/// A token of an ending (`endings`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Token {
+    Char(char),
+    Keyword(usize),
+    Name,
+    Number,
+}
+
+impl std::fmt::Debug for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for token in &self.tokens[..usize::from(self.len)] {
+            match token {
+                Token::Char(c) => write!(f, "{c}")?,
+                Token::Keyword(k) => write!(f, "{} ", KEYWORDS[*k])?,
+                Token::Name => write!(f, "a ")?,
+                Token::Number => write!(f, "0 ")?,
+            }
+        }
+        f.write_str(["", "␠", "⏎"][usize::from(self.space)])
+    }
+}
+
+/// Rust's keywords, strict, reserved and weak: a cut after one is not a cut after a name.
+const KEYWORDS: &[&str] = &[
+    "Self",
+    "abstract",
+    "as",
+    "async",
+    "await",
+    "become",
+    "box",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "do",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "final",
+    "fn",
+    "for",
+    "gen",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "macro",
+    "macro_rules",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "override",
+    "priv",
+    "pub",
+    "raw",
+    "ref",
+    "return",
+    "safe",
+    "self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "union",
+    "unsafe",
+    "unsized",
+    "use",
+    "virtual",
+    "where",
+    "while",
+    "yield",
+];
+
+/// At most `most` of the places `ends` of `piece`: all of them, or one in each of `most` equal runs.
+fn pick(piece: &str, ends: &[usize], most: usize) -> Vec<usize> {
     if ends.len() <= most {
         return ends.to_vec();
     }
+    let text = piece.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3));
     (0..most)
         .map(|run| {
             let (from, to) = (run * ends.len() / most, (run + 1) * ends.len() / most);
-            let hash = mix(((piece as u64) << 32) | run as u64);
+            let hash = mix(text ^ run as u64);
             ends[from + usize::try_from(hash % (to - from) as u64).expect("below a usize")]
         })
         .collect()
@@ -224,6 +448,25 @@ fn the_cuts_are_within_the_budget() {
             all.len()
         );
         assert!(!cuts.is_empty() || all.is_empty(), "{piece:?} is never cut");
+    }
+}
+
+/// Every ending a fixture has is cut in a pull request, as on main where every place was cut: a lint that panics only
+/// on a file that ends so would otherwise pass the pull request and fail the weekly run after the merge.
+#[test]
+fn every_ending_of_the_fixtures_is_cut() {
+    let pieces = pieces();
+    let plan = plan(&pieces);
+    let set = |cuts: &mut dyn Iterator<Item = (&String, Vec<usize>)>| -> HashSet<Ending> {
+        cuts.flat_map(|(piece, ats)| endings(piece, &ats)).map(|(_, e)| e).collect()
+    };
+    let cut = set(&mut pieces.iter().zip(plan));
+    let all = set(&mut pieces.iter().map(|p| (p, places(p))));
+    for k in ENDINGS {
+        let mut missed: Vec<&Ending> = all.difference(&cut).filter(|e| usize::from(e.len) == k).collect();
+        missed.sort();
+        let of = all.iter().filter(|e| usize::from(e.len) == k).count();
+        assert!(missed.is_empty(), "{} of the {of} {k}-token endings are never cut: {missed:?}", missed.len());
     }
 }
 
