@@ -39,7 +39,8 @@ fn every_lint_is_in_the_fixture() {
     let named: BTreeSet<_> = marks().into_iter().map(|(_, l)| l).collect();
     // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
     // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
-    let own_crate = [Lint::DuplicateMod, Lint::BlockScrutinee, Lint::ExcessiveNesting];
+    // `macro_use_imports` needs the macros of another crate, and nagz says nothing without them.
+    let own_crate = [Lint::DuplicateMod, Lint::BlockScrutinee, Lint::ExcessiveNesting, Lint::MacroUseImports];
     let one_file = Lint::ALL.iter().filter(|l| !own_crate.contains(l));
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);

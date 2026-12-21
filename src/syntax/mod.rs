@@ -77,13 +77,13 @@ fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
     use SyntaxKind as K;
     metered("flow", || flow::check(node, config, outside, sink));
     idioms::check(node, config, outside, sink);
-    branches::check(node, config, outside, sink);
-    docs::check(node, config, outside, sink);
-    imports::check(node, config, outside, sink);
-    item_lints::check(node, config, outside, sink);
-    lifetimes::check(node, config, outside, sink);
-    non_expressive_names::check(node, config, outside, sink);
-    numbers::check(node, config, outside, sink);
+    crate::work::metered("branches", || branches::check(node, config, outside, sink));
+    crate::work::metered("docs", || docs::check(node, config, outside, sink));
+    crate::work::metered("imports", || imports::check(node, config, outside, sink));
+    crate::work::metered("item_lints", || item_lints::check(node, config, outside, sink));
+    crate::work::metered("lifetimes", || lifetimes::check(node, config, outside, sink));
+    crate::work::metered("non_expressive_names", || non_expressive_names::check(node, config, outside, sink));
+    crate::work::metered("numbers", || numbers::check(node, config, outside, sink));
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => metered("single_imports", || single_imports::check(node, sink)),
         K::LITERAL => metered("literals", || literals::check(node, config, outside, sink)),
