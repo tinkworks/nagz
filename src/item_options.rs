@@ -44,7 +44,9 @@ impl ItemOptions {
     /// Take the keys of a parsed `clippy.toml` that this family reads, whose types [`crate::manifest::clippy_toml`] checked.
     pub(crate) fn apply(&mut self, doc: &toml::Table) {
         let flag = |key: &str| doc.get(key).and_then(toml::Value::as_bool);
-        if let Some(words) = doc.get("disallowed-names").and_then(toml::Value::as_array) {
+        // clippy reads the old name `blacklisted-names` as this one, and refuses the two together.
+        let names = doc.get("disallowed-names").or_else(|| doc.get("blacklisted-names"));
+        if let Some(words) = names.and_then(toml::Value::as_array) {
             // `".."` stands for the defaults, and a list without it replaces them.
             let mut names = Vec::new();
             for word in words.iter().filter_map(toml::Value::as_str) {
@@ -100,6 +102,19 @@ mod tests {
         assert_eq!(apply("disallowed-names = []").unwrap().disallowed_names, [""; 0]);
         assert!(apply("disallowed-names = \"a\"").is_err());
         assert!(apply("disallowed-names = [1]").is_err());
+    }
+
+    /// clippy 1.100.1 (2026-12-21) warns of `blacklisted-names` and reads it as `disallowed-names`, `..` and all: with
+    /// `["bar"]` it reports `bar` and not `foo`, with `[]` neither, and it refuses a list of numbers and the two keys together.
+    #[test]
+    fn the_old_name_of_the_disallowed_names_is_read_as_the_new_one() {
+        assert_eq!(apply("blacklisted-names = [\"bar\"]").unwrap().disallowed_names, ["bar"]);
+        assert_eq!(apply("blacklisted-names = [\"bar\", \"..\"]").unwrap().disallowed_names, ["bar", "foo", "baz", "quux"]);
+        assert_eq!(apply("blacklisted-names = []").unwrap().disallowed_names, [""; 0]);
+        assert!(apply("blacklisted-names = [1]").is_err());
+        assert!(apply("blacklisted-names = \"bar\"").is_err());
+        assert!(apply("disallowed-names = [\"qux\"]\nblacklisted-names = [\"bar\"]").is_err());
+        assert!(apply("blacklisted-names = [\"bar\"]\ndisallowed-names = [\"qux\"]").is_err());
     }
 
     #[test]

@@ -9,7 +9,9 @@ macro_rules! exports {
          call of a `macro_rules!` that writes a `use` or a `mod`, or calls one that does, counts all its words the same, even \
          when the macro is never called or writes `pub(crate) use`; an item that a macro exports in another way is reported as \
          not exported: a proc macro's, a `macro_rules!` of another crate of the workspace, one imported under another name \
-         (`use ex as ey`), or a file that `include!` loads"
+         (`use ex as ey`), or a file that `include!` loads; an item that a glob exports beside a name under a `cfg` that \
+         shadows it in some builds (`pub use inner::*;` and `#[cfg(windows)] struct E;`) has no finding, though the builds \
+         without that name export it"
     };
 }
 
@@ -49,7 +51,8 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         }
         Lint::ItemsAfterTestModule => {
             "an item that a macro writes after the module, which clippy takes for a reason to say nothing (a macro call there makes this say \
-             nothing too, whatever it writes); an item under a `cfg` that decides by a feature or a target"
+             nothing too, whatever it writes); an item under a `cfg` that decides by a feature or a target, and a `cfg_attr` that gives a derive or a test \
+             under a target's predicate (`cfg_attr(windows, derive(Debug))`), which makes this say nothing on every target"
         }
         Lint::MainRecursion => {
             "a program whose root says `no_std` or `no_main` under a `cfg_attr` that settles it either way; an alias of `main` that a \

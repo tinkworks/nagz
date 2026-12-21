@@ -932,6 +932,16 @@ fn a_single_import_has_the_levels_of_the_crates_where_no_module_is_pub() {
 }
 
 #[test]
+fn the_old_name_of_disallowed_names_gives_its_list() {
+    let lib = "pub fn f() {\n    let foo = 1;\n    let bar = 2;\n    let _ = (foo, bar);\n}\n";
+    for (toml, want) in
+        [("blacklisted-names = [\"bar\"]\n", &["warning disallowed_names src/lib.rs:3"][..]), ("blacklisted-names = []\n", &[])]
+    {
+        same_as_clippy(&[("Cargo.toml", PACKAGE), ("clippy.toml", toml), ("src/lib.rs", lib)], &[], want, false);
+    }
+}
+
+#[test]
 fn a_file_of_another_package_has_the_levels_of_the_one_that_loads_it() {
     const ROOT: &str = "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"3\"\n";
     let b = PACKAGE.replace("\"a\"", "\"b\"");

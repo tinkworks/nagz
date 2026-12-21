@@ -319,8 +319,11 @@ pub(crate) fn clippy_toml(text: &str) -> Result<(Table, Vec<String>), String> {
             return Err(format!("`{key}` is not {what}"));
         }
     }
-    if doc.get("disallowed-names").and_then(Value::as_array).is_some_and(|names| !names.iter().all(Value::is_str)) {
-        return Err("`disallowed-names` is not a list of texts".into());
+    // The old name is read as the new one: its list holds texts too.
+    for key in ["disallowed-names", "blacklisted-names"] {
+        if doc.get(key).and_then(Value::as_array).is_some_and(|names| !names.iter().all(Value::is_str)) {
+            return Err(format!("`{key}` is not a list of texts"));
+        }
     }
     for entry in doc.get("standard-macro-braces").and_then(Value::as_array).into_iter().flatten() {
         let right = entry.as_table().is_some_and(|t| {

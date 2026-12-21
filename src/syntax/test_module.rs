@@ -43,18 +43,18 @@ fn says_nothing(item: &ast::Item) -> bool {
     match item {
         ast::Item::Module(_) | ast::Item::MacroCall(_) => true,
         ast::Item::ExternBlock(b) if b.unsafe_token().is_some() => true,
-        _ => own_attrs(item.syntax()).any(|a| match kind(&a) {
-            Kind::Kept | Kind::When { gives: Some(false), a_macro: false } => false,
-            // What a `cfg_attr` gives that the compiler keeps (a level, `inline`) writes no item.
-            Kind::When { .. } if gives_only_kept(&a) => false,
-            Kind::Gone | Kind::Unknown | Kind::When { .. } => true,
-        }),
+        _ => own_attrs(item.syntax()).any(|a| may_write(&a)),
     }
 }
 
-/// Does the `cfg_attr` `text` give attributes that stay, and no macro's?
-fn gives_only_kept(text: &str) -> bool {
-    crate::source::cfg_attr(text).is_some_and(|(_, given)| given.into_iter().all(|a| kind(a) == Kind::Kept || gives_only_kept(a)))
+/// May the attribute `text` write an item in a build that has `cfg(test)`? Every one but those that stay (a level,
+/// `inline`) may: std's derives and tests write items, and a macro writes what isn't known. A `cfg_attr` may when its
+/// predicate may hold in such a build and it gives one that may; one that holds only on some targets is taken to.
+fn may_write(text: &str) -> bool {
+    match crate::source::cfg_attr(text) {
+        Some((when, given)) => crate::builds::may_have(when, true, &crate::builds::Features::new()) && given.into_iter().any(may_write),
+        None => kind(text) != Kind::Kept,
+    }
 }
 
 /// Is `item` not in a build that has `cfg(test)`?
@@ -111,6 +111,28 @@ mod tests {
         assert_eq!(after("#[cfg_attr(test, inline, allow(dead_code))]"), [(2, 1)]);
         assert_eq!(after("#[cfg_attr(unix, cfg_attr(test, allow(dead_code)))]"), [(2, 1)]);
         assert_eq!(after("#[cfg_attr(test, allow(dead_code), instrument)]"), []);
+        assert_eq!(after("#[cfg_attr(not(test), instrument)]"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(not(test), inline)]"), [(2, 1)]);
+    }
+
+    /// What std's derives and tests write in a build with `cfg(test)` is of the expansion, as a plain `#[derive]` is: clippy
+    /// 1.100.1 says nothing of any of these (`cargo clippy --all-targets`, 2026-12-21), and reports those under `not(test)`.
+    #[test]
+    fn a_cfg_attr_that_gives_a_derive_or_a_test_with_tests_says_nothing() {
+        let after = |attr: &str, item: &str| at(&format!("#[cfg(test)]\nmod tests {{}}\n{attr}\n{item}\n"));
+        assert_eq!(after("#[cfg_attr(test, derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(test, derive(Clone, Copy))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(test, derive(PartialEq))]", "pub enum E { A }"), []);
+        assert_eq!(after("#[cfg_attr(test, derive(serde::Serialize))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(any(test, unix), derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(all(test, unix), derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(unix, cfg_attr(test, derive(Debug)))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(test, allow(dead_code), derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(test, test)]", "fn t() {}"), []);
+        // clippy on Unix reports it, and on Windows says nothing.
+        assert_eq!(after("#[cfg_attr(windows, derive(Debug))]", "pub struct S;"), []);
+        assert_eq!(after("#[cfg_attr(not(test), derive(Debug))]", "pub struct S;"), [(2, 1)]);
+        assert_eq!(after("#[cfg_attr(not(test), test)]", "fn t() {}"), [(2, 1)]);
     }
 
     #[test]
