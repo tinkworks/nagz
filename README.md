@@ -120,7 +120,7 @@ can't give is an error (exit 3), and a module that git ignores isn't seen. The b
 count under that key rose. A renamed file is a deleted one and a new one. `lint_change` does the same on any two
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
 equals a full run on the head minus a full run on the base, over random workspaces and edits, four edits in a row on
-each; `NAGZ_PROPS=weekly` runs 25 times the cases at a random seed ("Property tests"). It doesn't when a crate of
+each; `NAGZ_PROPS=weekly` runs 25 times the cases at a random seed, weekly in `scoreboard.yml` ("Property tests"). It doesn't when a crate of
 another package, which the change doesn't reach, loads a changed file by a `#[path]`: `--base` doesn't look for such a crate.
 
 Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),

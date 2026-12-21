@@ -222,6 +222,8 @@ const CHAIN: usize = 4;
 #[test]
 fn a_change_adds_exactly_what_the_full_runs_differ_by() {
     let (cases, seed) = cases_and_seed();
+    // Shown when a lint panics too, where no assert message carries it: `PBT_SEED={seed}` replays the run.
+    eprintln!("change test: {cases} cases, PBT_SEED={seed}");
     let mut rng = Rng(seed);
     let config = Config::default();
     let mut last: Option<(BTreeMap<PathBuf, String>, Vec<_>)> = None;
@@ -272,6 +274,27 @@ fn moving_a_finding_down_adds_nothing_and_a_new_one_is_added() {
     let got: Vec<_> = change.added.iter().map(|a| (a.at.item.as_str(), a.at.finding.line)).collect();
     assert_eq!(got, [("n", 4)]);
     assert_eq!((change.base_files, change.head_files), (1, 1), "src/lib.rs is read for the module tree, not linted");
+}
+
+#[test]
+fn a_mod_dropped_from_the_head_is_found_by_the_base_side_s_walk() {
+    // Only the base's `mod y;` leads, by a `#[path]` out of its package, to b/src/y.rs, and its allow covered the file.
+    // The head's walk from a/src/x.rs doesn't reach it, nothing under a does: only a walk of the base finds the file.
+    let member = "[package]\nname = \"N\"\n[lints]\nworkspace = true\n";
+    let base = BTreeMap::from([
+        (PathBuf::from("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\ntodo = \"warn\"\n".to_string()),
+        (PathBuf::from("a/Cargo.toml"), member.replace('N', "a")),
+        (PathBuf::from("b/Cargo.toml"), member.replace('N', "b")),
+        (PathBuf::from("a/src/lib.rs"), "mod x;\n".to_string()),
+        (PathBuf::from("a/src/x.rs"), "#[allow(clippy::todo)]\n#[path = \"../../b/src/y.rs\"]\nmod y;\n".to_string()),
+        (PathBuf::from("b/src/lib.rs"), "\n".to_string()),
+        (PathBuf::from("b/src/y.rs"), BODIES[1].to_string()),
+    ]);
+    let mut head = base.clone();
+    head.insert(PathBuf::from("a/src/x.rs"), "\n".to_string());
+    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("a/src/x.rs")], &Config::default(), &mut Cache::default(), 1);
+    let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
+    assert_eq!(got, [("b/src/y.rs", "g")]);
 }
 
 #[test]
