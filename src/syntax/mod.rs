@@ -134,6 +134,20 @@ fn item(node: &SyntaxNode, sink: &mut Sink<'_>) {
     metered("empty_lines", || empty_lines::check(node, sink));
 }
 
+/// Is `lint` one of the doc lints, which read the docs of a node and its attributes together?
+pub(crate) fn is_doc_lint(lint: Lint) -> bool {
+    matches!(
+        lint,
+        Lint::DocMarkdown
+            | Lint::DocLazyContinuation
+            | Lint::DocOverindentedListItems
+            | Lint::DocNestedRefdefs
+            | Lint::DocLinkWithQuotes
+            | Lint::DocBrokenLink
+            | Lint::EmptyDocs
+    )
+}
+
 /// Does a token of `node` satisfy `wanted`, given its kind as a number (`SyntaxKind::X as u16`) and its text? It looks in the
 /// green tree, which allocates nothing: a lint that has something to say only where a word or a sign is written asks here
 /// first, and the walk that would make a tree of nodes is for the few places that have it.

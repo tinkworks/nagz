@@ -463,6 +463,23 @@ a local cargo registry of 2,739 crates where one fired, as a crate of its own, a
 `#[cfg]`s made true. clippy gave 4,153 of nagz's 4,163 findings, with the same line, column and message, and none that
 nagz missed; the other 10 are code under a `cfg` that is off.
 
+### Batch 12 on crates.io and on the tinkworks repositories
+
+The 26 lints of batch 12 (the doc, name, import, lifetime, number and item lints; `macro_use_imports` says nothing, and its
+`Lint::gap` says why) were compared with clippy 1.100.1 on 2026-12-21 on a 4 vCPU, 4 GB Linux VM (Intel Xeon @ 3.60GHz). Every
+finding is `(file, line, column, lint, message)`, with every lint at warn wherever it fires (`--force-warn` on both sides).
+
+- **crates.io**: `python3 -I scripts/registry.py run --nagz target/release/nagz --lints <the 26> --work DIR --target DIR --out
+  result.json`, then `scripts/registry.py table --out result.json`, over the 901 crates of the VM's cargo registry; the ones that build
+  offline are compared (the others need a dependency that the registry doesn't have). RESULTS_REGISTRY
+- **The tinkworks repositories** at the pins of `scoreboard/*.pin` (main on 2026-12-20): `python3 -I scripts/scoreboard.py corpus
+  brrrlift ci-setup ci-verdict erk lock-rules mek nagz one-unit pgmem pgmig release-plan repo-rules reseetz rust-build tot`, the
+  `force-warn` table. RESULTS_CORPORA simee and spectra were not compared with clippy (clippy doesn't build them in 4 GB): nagz
+  gives 3,346 and 494 findings of these lints on them at every site, and none of them at the repositories' own levels except
+  those of `needless_range_loop` and `needless_bool`, which are not of this batch.
+- **What nagz gives that clippy doesn't** is code that clippy didn't compile (README, "It reports code under a `cfg` that is off");
+  the table says which. None is left unexplained.
+
 ### Last corpora run
 
 Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, the 48 ported lints (after #40),

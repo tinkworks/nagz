@@ -349,3 +349,18 @@ fn a_pub_underscore_field_is_reported_only_in_a_file_that_every_module_above_mak
     assert_eq!(found_in("mod a;"), 0);
     assert_eq!(found_in("pub(crate) mod a;"), 0);
 }
+
+/// clippy 1.100.1 reads a module's attributes and its file's inner docs as one list, and skips it when `#[doc(hidden)]` is in it.
+#[test]
+fn the_inner_docs_of_a_file_that_a_hidden_module_loads_are_not_read() {
+    let found_in = |decl: &str| {
+        let d = one_package("doc_markdown = \"warn\"\n");
+        d.write("a/src/lib.rs", &format!("{decl}\npub mod b;\n"));
+        d.write("a/src/a.rs", "//! Calls foo_bar.\n");
+        d.write("a/src/b.rs", "//! Calls foo_bar.\n");
+        found(&d).into_iter().filter(|(_, l)| *l == Lint::DocMarkdown).map(|(p, _)| p).collect::<Vec<_>>()
+    };
+    assert_eq!(found_in("pub mod a;").len(), 2);
+    assert_eq!(found_in("#[doc(hidden)]\npub mod a;").len(), 1);
+    assert_eq!(found_in("#[cfg_attr(docsrs, doc(hidden))]\npub mod a;").len(), 1);
+}

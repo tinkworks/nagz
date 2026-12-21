@@ -196,8 +196,15 @@ mod tests {
             let ((), too_deep) = watch(|| {
                 let _ = (summarize(&text), items_at(&text, &[(1, 1)]));
                 if let Some(file) = tree(&text) {
-                    let view =
-                        View { above: Inherited::default(), builds: Builds::Both, of_root: None, private: true, open: false, mod_rs: true };
+                    let view = View {
+                        above: Inherited::default(),
+                        builds: Builds::Both,
+                        of_root: None,
+                        private: true,
+                        open: false,
+                        hidden: false,
+                        mod_rs: true,
+                    };
                     // Some lints are for an older edition, and one is off without a threshold.
                     for edition in [2024, 2021] {
                         (config.edition, config.flow.edition, config.flow.nesting_threshold) = (edition, edition, 1);

@@ -135,8 +135,8 @@ mod tests {
     }
 
     const PINNED: &str = concat!(
-        r#"{"inner":{"attrs":[],"test":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true},"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false},"#,
-        r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true},"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false},"#,
-        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false},"public":true,"macro_use":false,"cfgs":[],"open":true}],"macros":{"open":[],"by_attribute":[],"exported":false}}"#,
+        r#"{"inner":{"attrs":[],"test":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true},"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false,"hidden":false},"#,
+        r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true},"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false,"hidden":false},"#,
+        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false},"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"macros":{"open":[],"by_attribute":[],"exported":false}}"#,
     );
 }

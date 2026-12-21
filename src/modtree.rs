@@ -175,6 +175,10 @@ pub struct ModDecl {
     /// a module of this file.
     #[serde(default)]
     pub open: bool,
+    /// The declaration has `#[doc(hidden)]`, or a `cfg_attr` that may give it: clippy reads the declaration's attributes and the
+    /// file's inner docs as one list, and skips the docs of what is hidden.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// What other files need of one file: its kept inner attributes, its `mod name;`s and the names of std's macros that it
@@ -253,6 +257,7 @@ fn collect(
         let public = around[0] || matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
         let texts: Vec<String> = module.attrs().map(|a| attr_text(&a)).collect();
         let open = around[2] && (matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)) || handed_on.contains(&name));
+        let hidden = texts.iter().any(|t| t == "doc(hidden)" || (t.starts_with("cfg_attr(") && t.contains("doc(hidden)")));
         let macro_use = around[1] || texts.iter().any(|t| t.contains("macro_use"));
         let mut here = above.clone();
         kept_texts(&texts, &mut here);
@@ -293,6 +298,7 @@ fn collect(
                 macro_use,
                 cfgs: on,
                 open,
+                hidden,
             });
         }
     }
@@ -369,6 +375,8 @@ pub(crate) struct View {
     /// Every module above it is `pub` (or handed on by a `pub use`), so what is `pub` in it is reachable from outside the crate
     /// unless a module of the file hides it: `false` where that isn't known.
     pub(crate) open: bool,
+    /// Its `mod` is `#[doc(hidden)]`: its inner docs are hidden with it.
+    pub(crate) hidden: bool,
     /// The modules of the file live beside it, as those of a crate root do, and not in the directory of its name.
     pub(crate) mod_rs: bool,
 }
@@ -416,8 +424,15 @@ impl ModTree {
             for target in targets(package, files) {
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
                 let start = Inherited { attrs, test: target.test };
-                let view =
-                    View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, open: true, mod_rs: true };
+                let view = View {
+                    above: start,
+                    builds: target.builds,
+                    of_root: None,
+                    private: !target.edition_2015,
+                    open: true,
+                    hidden: false,
+                    mod_rs: true,
+                };
                 // A target with `required-features` is built with them: `--all-features` does. Its files are judged so.
                 let mut conds: Vec<String> = target.needs.iter().map(|f| format!("feature={f:?}")).collect();
                 if target.test {
@@ -507,7 +522,7 @@ impl ModTree {
             let tests: &[bool] = if test { &[true] } else { &[false, true] };
             tests.iter().any(|&test| summary.cfgs.iter().chain(cfgs).all(|cfg| may_have(cfg, test, on)))
         };
-        let View { above: mut here, builds, of_root, private, open, mod_rs } = view;
+        let View { above: mut here, builds, of_root, private, open, mod_rs, .. } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
         let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
@@ -536,8 +551,15 @@ impl ModTree {
                         inherited.attrs.push(kept);
                     }
                     inherited.test |= decl.above.test;
-                    let view =
-                        View { above: inherited, builds, of_root, private: private && !decl.public, open: open && decl.open, mod_rs: true };
+                    let view = View {
+                        above: inherited,
+                        builds,
+                        of_root,
+                        private: private && !decl.public,
+                        open: open && decl.open,
+                        hidden: decl.hidden,
+                        mod_rs: true,
+                    };
                     let built = built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test);
                     self.file(child, (package, view), (built, on, &with), (summaries, files), around);
                 }
@@ -560,7 +582,15 @@ impl ModTree {
             inherited.attrs.extend(decl.above.attrs.iter().cloned());
             inherited.test |= decl.above.test;
             let mod_rs = modules_beside(decl, &child);
-            let view = View { above: inherited, builds, of_root, private: private && !decl.public, open: open && decl.open, mod_rs };
+            let view = View {
+                above: inherited,
+                builds,
+                of_root,
+                private: private && !decl.public,
+                open: open && decl.open,
+                hidden: decl.hidden,
+                mod_rs,
+            };
             self.file(&child, (package, view), (built, on, &has), (summaries, files), around);
         }
         around.pop();

@@ -549,7 +549,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::WildcardImports => {
             "reports a glob only of a `mod` of the same file (by `self`, `super` or a name) whose names it knows, when one of them is \
              used: a glob of std, another crate or another file says nothing, as does a `pub(crate)` use, a name that only a `cfg`, a \
-             macro or a glob it can't see gives or that is used only in a macro's tokens, and a use in test-only code"
+             macro or a glob it can't see gives or that is used only in a macro's tokens, a use in code that only the build with \
+             `cfg(test)` has (clippy skips that build), and a glob of a module that has a `use .. as _;` when the scope has a method \
+             call, which clippy counts as a use of `_` and then leaves"
         }
         Lint::EnumGlobUse => {
             "reports only a glob of an enum of the same file, or of one in a table of std's, when one of its variants is used: a path \
