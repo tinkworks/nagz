@@ -23,6 +23,7 @@ nagz [root] --base <rev>                   # only the findings the working tree'
 nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
 nagz [root] -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
+nagz --version                             # prints `nagz <version>` and checks nothing (alone, or -V)
 ```
 
 `root` is a directory, the current one when left out; it and the options go in any order.

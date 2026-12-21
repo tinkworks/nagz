@@ -1,5 +1,6 @@
 //! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
+//! `nagz --version`
 //!
 //! Without `root`, the current directory.
 //! Lints every Rust file under `root` at the levels of its root `Cargo.toml` and prints what it
@@ -104,6 +105,13 @@ impl Args {
 }
 
 fn main() {
+    // `--version` alone prints the version and checks nothing; with anything else it is an unknown argument, as before.
+    if let [only] = std::env::args().skip(1).collect::<Vec<_>>().as_slice()
+        && matches!(only.as_str(), "--version" | "-V")
+    {
+        println!("nagz {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let Args { root, cache_file, threads, config, base, doc_links, private_items, packages, .. } = Args::parse(std::env::args().skip(1))
         .unwrap_or_else(|why| {
             eprintln!("nagz: {why}");

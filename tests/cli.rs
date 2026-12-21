@@ -94,6 +94,18 @@ fn base_with_no_change_adds_nothing() {
 }
 
 #[test]
+fn version_alone_prints_the_version() {
+    for flag in ["--version", "-V"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(flag).output().expect("nagz runs");
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("nagz {}\n", env!("CARGO_PKG_VERSION")), "{flag}");
+    }
+    // With anything else it is still an unknown argument: nagz never checks something it wasn't asked to.
+    let d = repo();
+    assert_eq!(d.nagz(&["--version"]).status.code(), Some(2));
+}
+
+#[test]
 fn an_unknown_revision_and_a_missing_one_are_errors_of_their_own() {
     let d = repo();
     assert_eq!(d.nagz(&["--base", "no-such-rev"]).status.code(), Some(3));
