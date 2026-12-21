@@ -505,17 +505,34 @@ didn't compile (`simee`'s `mod ios` is `cfg(target_os = "macos")`, `spectra`'s `
 them `map_unwrap_or` (receivers that the syntax doesn't settle), 42 `disallowed_methods` (method calls on receivers of unwritten type), 16
 `cognitive_complexity` (functions with a macro that nagz can't see into), and 18 more in 4 lints.
 
-**Time**, `nagz <checkout> --threads 4`, the `total_ms` it prints, release build, five runs each alternating, the 2026-12-20 VM above;
-before is main at 05c0866, after is this branch:
+**Time**, `python3 -I scripts/speed.py table --before <main's release nagz> --after <this branch's> --large <simee at its pin> --small <tot at its pin> --reps 7 --threads 4`
+(main at 212905f, this branch at its merge with it), the 2026-12-20 VM above, findings the same:
 
-| repository | files | no cache, before | no cache, after | cached, before | cached, after |
-|---|--:|--:|--:|--:|--:|
-| simee at its pin | 1,632 | 2.14 to 2.33 s | 2.55 to 2.69 s | 0.40 to 0.46 s | 0.42 to 0.46 s |
-| tot at its pin | 73 | 71 to 87 ms | 88 to 109 ms | 22 to 27 ms | 21 to 23 ms |
+| | build | time, ms | processor, ms | peak, MB |
+|---|---|---|---|---|
+| large (1833 files), no cache, 4 threads | before | 2096 (2032 to 2508) | 7341 (7161 to 8869) | 120 (117 to 123) |
+|  | after | 2408 (2345 to 2802), +14.9% | 8596 (8410 to 10058), +17.1% | 123 (116 to 126), +2.6% |
+| large (1833 files), no cache, 1 thread | before | 6353 (6269 to 6416) | 7710 (7620 to 7757) | 81.3 (80.8 to 81.9) |
+|  | after | 7756 (7629 to 8162), +22.1% | 8987 (8873 to 9167), +16.6% | 81.9 (81.1 to 82.2), +0.8% |
+| large (1833 files), cached, 4 threads | before | 447 (410 to 479) | 836 (769 to 905) | 73.7 (73.2 to 74.3) |
+|  | after | 449 (433 to 472), +0.6% | 858 (793 to 895), +2.6% | 73.8 (72.5 to 73.9), +0.1% |
+| large (1833 files), one file changed, 4 threads | before | 618 (566 to 652) | 751 (709 to 802) | 24.8 (24.8 to 24.9) |
+|  | after | 609 (571 to 673), -1.5% | 754 (696 to 822), +0.5% | 24.9 (24.8 to 24.9), +0.2% |
+| small (73 files), no cache, 4 threads | before | 65.2 (62.4 to 71.7) | 181 (174 to 204) | 20.7 (20.7 to 20.8) |
+|  | after | 81.3 (80.3 to 91.4), +24.7% | 243 (241 to 272), +34.3% | 21.3 (21.3 to 21.5), +3.1% |
+| small (73 files), no cache, 1 thread | before | 207 (157 to 214) | 229 (193 to 232) | 16.7 (16.7 to 17.1) |
+|  | after | 228 (211 to 238), +10.2% | 250 (235 to 262), +9.1% | 16.7 (16.7 to 16.7), +0.0% |
+| small (73 files), cached, 4 threads | before | 26.8 (25.3 to 40.2) | 38.9 (37.9 to 54.4) | 16.7 (16.7 to 16.7) |
+|  | after | 28.3 (26.7 to 63.0), +5.8% | 41.8 (40.1 to 75.3), +7.6% | 16.7 (16.7 to 16.7), +0.0% |
+| small (73 files), one file changed, 4 threads | before | 126 (121 to 132) | 134 (130 to 142) | 16.7 (16.7 to 16.7) |
+|  | after | 135 (126 to 139), +7.5% | 144 (135 to 149), +7.2% | 16.7 (16.7 to 16.7), +0.0% |
 
-The first build of the branch took 5.9 s on simee (+95%): `cognitive_complexity` walked every function and `exit` looked every call up. Now a
-function is walked only when its tokens can score over the threshold, `exit`, `Option` and the attribute are asked of the file's tokens once, and
-a lint that needs a block's items looks at blocks that have one. Findings are the same before and after on the 260 crates and the 17 repositories.
+Median of 7 runs of each build in turn (fastest to slowest) on 2026-12-20: Intel(R) Xeon(R) Processor @ 3.60GHz, 4 cores, 4 GB, Linux 6.1.189; load 1.4 before, 1.7 after. Commands: `nagz DIR --threads N`, with `--cache FILE` and with `--base HEAD`. Findings: the same.
+
+The first build of the branch took 5.9 s on simee with 4 threads (+95%): `cognitive_complexity` walked every function and `exit` looked every call up.
+Now a function is walked only when its tokens can score over the threshold, `exit`, `Option` and the attribute are asked of the file's tokens once,
+and a lint that needs a block's items looks at blocks that have one. The nagz-only findings on the 260 crates and the 17 repositories were the same
+before and after those changes (54,718 lines of output compared).
 
 ### Last corpora run
 
