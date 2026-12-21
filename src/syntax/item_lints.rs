@@ -374,6 +374,8 @@ fn is_reachable_in_file(structure: &ast::Struct) -> bool {
 
 /// What these lints get wrong, which [`Lint::gap`] says.
 pub(crate) fn gap(lint: Lint) -> &'static str {
+    // Every item of these lints is left under a `cfg` that a target decides (`target_*`, `unix`, `windows`), which clippy's
+    // one run may not see, and in a module that another file declares under one.
     match lint {
         Lint::BorrowedBox => {
             "what is in a macro call's arguments; a `Box` or an `Any` that neither std's prelude nor the file's own `use`s give (a \

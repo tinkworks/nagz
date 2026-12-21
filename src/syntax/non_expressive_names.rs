@@ -322,7 +322,8 @@ fn levenstein_not_1(a_name: &str, b_name: &str) -> bool {
 /// What these lints get wrong, which [`Lint::gap`] says.
 pub(crate) fn gap(_lint: Lint) -> &'static str {
     "a binding that a macro brings: in a macro call's arguments (`matches!`, `vec![..]`, a macro of the code's own) or in what a \
-     `macro_rules!` expands to; a statement or an arm under its own `cfg` is left out"
+     `macro_rules!` expands to; a statement or an arm under its own `cfg` is left out, and so is a function under a `cfg` that a \
+     target decides (`target_*`, `unix`, `windows`), which clippy's one run may not see"
 }
 
 /// The `clippy.toml` options of these lints.
