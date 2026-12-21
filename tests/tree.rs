@@ -334,3 +334,18 @@ fn a_file_that_crates_share_has_the_levels_of_each() {
         }
     }
 }
+
+/// `pub_underscore_fields` reports a `pub` field of a struct that the crate exports: clippy 1.100.1 is silent on one in a
+/// file that a private module loads, and nagz can only know that from the module tree.
+#[test]
+fn a_pub_underscore_field_is_reported_only_in_a_file_that_every_module_above_makes_pub() {
+    let found_in = |decl: &str| {
+        let d = one_package("pub_underscore_fields = \"warn\"\n");
+        d.write("a/src/lib.rs", &format!("{decl}\n"));
+        d.write("a/src/a.rs", "pub struct S {\n    pub _a: u8,\n}\n");
+        found(&d).into_iter().filter(|(_, l)| *l == Lint::PubUnderscoreFields).count()
+    };
+    assert_eq!(found_in("pub mod a;"), 1);
+    assert_eq!(found_in("mod a;"), 0);
+    assert_eq!(found_in("pub(crate) mod a;"), 0);
+}

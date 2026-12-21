@@ -135,6 +135,9 @@ pub struct ModDecl {
     pub public: bool,
     /// It or an inline module around it has a `#[macro_use]`: the file's macros reach what follows it.
     pub macro_use: bool,
+    /// It and every inline module around it is plain `pub`: nothing in it is private to a module of this file.
+    #[serde(default)]
+    pub open: bool,
 }
 
 /// What other files need of one file: its kept inner attributes, its `mod name;`s and the names of std's macros that it
@@ -157,7 +160,7 @@ pub fn summarize(text: &str) -> Summary {
     let mut summary = Summary::default();
     if modules {
         kept(source.attrs(), &mut summary.inner);
-        collect(source.items(), &mut Vec::new(), &Inherited::default(), [false; 2], &mut summary.mods);
+        collect(source.items(), &mut Vec::new(), &Inherited::default(), [false, false, true], &mut summary.mods);
     }
     if macros {
         summary.macros = arguments::std_names(text, source.syntax());
@@ -165,11 +168,12 @@ pub fn summarize(text: &str) -> Summary {
     summary
 }
 
-fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, above: &Inherited, around: [bool; 2], out: &mut Vec<ModDecl>) {
+fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, above: &Inherited, around: [bool; 3], out: &mut Vec<ModDecl>) {
     for item in items {
         let ast::Item::Module(module) = item else { continue };
         let Some(name) = module.name().map(|n| n.text().to_string()) else { continue };
         let public = around[0] || matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
+        let open = around[2] && matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
         let macro_use = around[1] || module.attrs().any(|a| attr_text(&a).contains("macro_use"));
         let mut here = above.clone();
         kept(module.attrs(), &mut here);
@@ -177,10 +181,10 @@ fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, abo
             // An inline module's own `#![..]` sit in its item list.
             kept(list.attrs(), &mut here);
             inline.push(name);
-            collect(list.items(), inline, &here, [public, macro_use], out);
+            collect(list.items(), inline, &here, [public, macro_use, open], out);
             inline.pop();
         } else {
-            out.push(ModDecl { inline: inline.clone(), name, path: path_attr(&module), above: here, public, macro_use });
+            out.push(ModDecl { inline: inline.clone(), name, path: path_attr(&module), above: here, public, macro_use, open });
         }
     }
 }
@@ -238,6 +242,9 @@ pub(crate) struct View {
     /// No module above it is `pub` and its crate is of edition 2018 or later: where clippy looks for
     /// `single_component_path_imports`.
     pub(crate) private: bool,
+    /// Every module above it is plain `pub`, so what is `pub` in it is reachable from outside the crate unless a module of the
+    /// file hides it: `false` where that isn't known.
+    pub(crate) open: bool,
     /// The modules of the file live beside it, as those of a crate root do, and not in the directory of its name.
     pub(crate) mod_rs: bool,
 }
@@ -275,7 +282,8 @@ impl ModTree {
             for target in targets(package, files) {
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
                 let start = Inherited { attrs, test: target.test };
-                let view = View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, mod_rs: true };
+                let view =
+                    View { above: start, builds: target.builds, of_root: None, private: !target.edition_2015, open: true, mod_rs: true };
                 tree.file(&target.root, (at, view), summaries, files, &mut Vec::new());
             }
         }
@@ -327,7 +335,7 @@ impl ModTree {
         }
         known.push((package, view.clone()));
         let Some(summary) = summaries.get(file) else { return };
-        let View { above: mut here, builds, of_root, private, mod_rs } = view;
+        let View { above: mut here, builds, of_root, private, open, mod_rs } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
         let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
@@ -341,7 +349,7 @@ impl ModTree {
             inherited.attrs.extend(decl.above.attrs.iter().cloned());
             inherited.test |= decl.above.test;
             let mod_rs = modules_beside(decl, &child);
-            let view = View { above: inherited, builds, of_root, private: private && !decl.public, mod_rs };
+            let view = View { above: inherited, builds, of_root, private: private && !decl.public, open: open && decl.open, mod_rs };
             self.file(&child, (package, view), summaries, files, around);
         }
         around.pop();

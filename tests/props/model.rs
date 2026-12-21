@@ -903,7 +903,7 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
         if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
             t.push("cfg-attr-test-raises");
         }
-        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises"] {
+        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-target", "glob-in-module"] {
             if tags.contains(&inherited) && !t.contains(&inherited) {
                 t.push(inherited);
             }

@@ -44,7 +44,7 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
     // A library's file, as far as anything says.
-    let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, mod_rs: true };
+    let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, open: true, mod_rs: true };
     let crates = [Crates { config, views: vec![view] }];
     let mut out = lint_syntax(text, &SourceFile::parse(text, Edition::Edition2024).tree(), &crates, &StdNames::default());
     let crate_wide = crate::crate_lints::lint_alone(text, config, above);
@@ -422,7 +422,10 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     let mut levels = BTreeSet::new();
     for view in &crates[at].views {
-        if (only_tests(view) && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
+        if (only_tests(view) && in_tests_allowed)
+            || (lint == Lint::SingleComponentPathImports && !view.private)
+            || (lint == Lint::PubUnderscoreFields && !view.open && !crates[at].config.items.all_pub_fields)
+        {
             continue;
         }
         let having = having(&crates[at], view);

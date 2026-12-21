@@ -395,8 +395,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::NoMangleWithRustAbi => "`no_mangle` under a `cfg_attr` isn't read; a function in a macro call's arguments",
         _ => {
-            "with the default `pub-underscore-fields-behavior`, a struct that is `pub` in modules that are `pub` is taken to be \
-             reachable, whether or not its file is, and one in a private module that is re-exported is not"
+            "with the default `pub-underscore-fields-behavior`, a struct that is `pub` in modules that are plain `pub`, in a file \
+             that every `mod` above makes plain `pub`, is taken to be reachable; one in a private module that a `pub use` \
+             makes reachable is missed, and a file whose crate nagz doesn't know says nothing"
         }
     }
 }
@@ -407,7 +408,7 @@ pub(crate) struct Options {
     /// `avoid-breaking-exported-api`: leave the types of what the crate exports as they are.
     avoid_breaking_exported_api: bool,
     /// `pub-underscore-fields-behavior = "AllPubFields"`: any `pub` field, and not just what the crate exports.
-    all_pub_fields: bool,
+    pub(crate) all_pub_fields: bool,
 }
 
 impl Default for Options {
