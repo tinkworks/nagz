@@ -275,6 +275,13 @@ mod tests {
         let unit = "fn f() -> () { g() }\nfn h() -> () { 1 + 1; }\n";
         assert_eq!(places(Lint::UnusedUnit, unit), [(2, 7)]);
         assert_eq!(places_with(Lint::UnusedUnit, unit, |c| c.flow.edition = 2021), [(1, 7), (2, 7)]);
+        // So may a macro in a loop's head, unless it is one of std's that return (#63).
+        let heads = "fn a() -> () { while { todo!() } {} }\nfn b(n: u8) -> () { while n > { unreachable!() } {} }\n\
+                     fn c() -> () { for _ in once({ panic!() as u8 }) {} }\nfn d() -> () { while matches!(1, 2) {} }\n\
+                     fn e() -> () { for _ in once(|| -> u8 { todo!() }) {} }\nfn f() -> () { while ::std::matches!(cfg!(x), true) {} }\n\
+                     fn g() -> () { while { let _ = async { todo!() }; false } {} }\nfn h() -> () { while std::todo!() {} }\n\
+                     fn i() -> () { while matches!(todo!(), 1) {} }\nfn j() -> () { for _ in vec![line!()] {} }\n";
+        assert_eq!(places(Lint::UnusedUnit, heads), [(4, 7), (5, 7), (6, 7), (7, 7), (10, 7)]);
     }
 
     #[test]

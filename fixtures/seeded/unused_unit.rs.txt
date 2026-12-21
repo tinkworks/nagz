@@ -147,3 +147,87 @@ fn gap_calls() -> () { //~ clippy::unused_unit
     for _ in std::iter::once(gap_id(1)) {}
 }
 fn gap_id(x: u8) -> u8 { x }
+
+// A loop whose condition or iterable has a macro that never returns is left alone for it (#63).
+fn gap_todo_condition() -> () {
+    while { todo!() } {}
+}
+fn gap_unreachable_operand(n: u8) -> () {
+    while n > { unreachable!() } {}
+}
+fn gap_panic_iterable() -> () {
+    for _ in std::iter::once({ panic!() as u8 }) {}
+}
+fn gap_macro_statement() -> () {
+    while { unimplemented!(); true } {}
+}
+macro_rules! gap_never {
+    () => {
+        panic!()
+    };
+}
+fn gap_own_macro() -> () {
+    for _ in std::iter::once(gap_never!()) {}
+}
+fn gap_qualified_macro() -> () {
+    while { std::todo!() } {}
+}
+fn gap_returning_macro() -> () { //~ clippy::unused_unit
+    while matches!(1, 2) {}
+}
+fn gap_macro_in_a_closure() -> () { //~ clippy::unused_unit
+    for _ in std::iter::once(|| -> u8 { todo!() }) {}
+}
+
+// Std's macros that return, written by any path, and what a closure, an `async` block or an item in the head holds, don't.
+fn gap_cfg() -> () { //~ clippy::unused_unit
+    while cfg!(test) {}
+}
+fn gap_line() -> () { //~ clippy::unused_unit
+    while { line!() } > 3 {}
+}
+fn gap_include_str() -> () { //~ clippy::unused_unit
+    for _ in include_str!("lib.rs").lines() {}
+}
+fn gap_stringify() -> () { //~ clippy::unused_unit
+    for _ in stringify!(a).chars() {}
+}
+fn gap_concat() -> () { //~ clippy::unused_unit
+    while concat!("a", "b").is_empty() {}
+}
+fn gap_format_args() -> () { //~ clippy::unused_unit
+    for _ in std::iter::once(format_args!("{}", 1).as_str()) {}
+}
+fn gap_env() -> () { //~ clippy::unused_unit
+    for _ in std::iter::once(env!("CARGO_PKG_NAME")) {}
+}
+fn gap_std_matches() -> () { //~ clippy::unused_unit
+    while std::matches!(1, 2) {}
+}
+fn gap_assert_matches() -> () { //~ clippy::unused_unit
+    while { std::assert_matches!(1, 1); core::debug_assert_matches!(1, 1); false } {}
+}
+fn gap_std_println() -> () { //~ clippy::unused_unit
+    while { std::println!(); false } {}
+}
+fn gap_root_core() -> () { //~ clippy::unused_unit
+    while ::core::matches!(column!(), 1) || file!().is_empty() || module_path!().is_empty() {}
+}
+fn gap_module_macro(x: u8) -> () { //~ clippy::unused_unit
+    while std::ptr::addr_of!(x).is_null() || option_env!("A").is_some() {}
+}
+fn gap_async_block() -> () { //~ clippy::unused_unit
+    while { let _ = async { todo!() }; false } {}
+}
+fn gap_nested_item() -> () { //~ clippy::unused_unit
+    while { fn z() { todo!() } false } {}
+}
+fn gap_macro_in_arguments() -> () {
+    while matches!(todo!(), 1) {}
+}
+fn gap_returning_in_arguments() -> () { //~ clippy::unused_unit
+    for _ in vec![line!()] {}
+}
+fn gap_closure_in_arguments() -> () { //~ clippy::unused_unit
+    for _ in vec![|| -> u8 { todo!() }] {}
+}

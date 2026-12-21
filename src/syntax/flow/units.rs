@@ -48,25 +48,86 @@ enum Tri {
     Unknown,
 }
 
-/// The macros of std that return and have no `!` among their arguments' values.
+/// The macros of std, core and alloc that return and have no `!` among their arguments' values, by their path in std (1.100).
+/// Left out: `panic`, `todo`, `unimplemented` and `unreachable`, which never return; `include`, `cfg_select` and `asm`, which
+/// may be anything; `compile_error`, which builds nothing.
 const RETURNING: &[&str] = &[
+    "arch::is_aarch64_feature_detected",
+    "arch::is_loongarch_feature_detected",
+    "arch::is_riscv_feature_detected",
+    "arch::is_s390x_feature_detected",
+    "arch::is_x86_feature_detected",
     "assert",
     "assert_eq",
+    "assert_matches",
     "assert_ne",
+    "cfg",
+    "column",
+    "concat",
     "dbg",
     "debug_assert",
     "debug_assert_eq",
+    "debug_assert_matches",
     "debug_assert_ne",
+    "env",
     "eprint",
     "eprintln",
+    "file",
     "format",
+    "format_args",
+    "include_bytes",
+    "include_str",
+    "line",
     "matches",
+    "mem::offset_of",
+    "module_path",
+    "option_env",
+    "pin::pin",
     "print",
     "println",
+    "ptr::addr_of",
+    "ptr::addr_of_mut",
+    "stringify",
+    "task::ready",
     "vec",
     "write",
     "writeln",
 ];
+
+/// Is `m` one of the macros of std that return? Its path in std, after `std::`, `core::` or `alloc::` (`::` first or not), or
+/// the last name of one, which a `use` may bring in. A `macro_rules!` of the file of the same name counts as std's. One whose
+/// arguments call another macro may not: `matches!(todo!(), 1)`.
+fn returns(m: &ast::MacroExpr) -> bool {
+    let Some(call) = m.macro_call() else { return false };
+    let Some(path) = call.path() else { return false };
+    let names: Option<Vec<String>> = path.segments().map(|s| s.name_ref().map(|n| n.text().to_string())).collect();
+    let Some(names) = names else { return false };
+    let rest = match names.split_first() {
+        Some((first, rest)) if !rest.is_empty() && matches!(first.as_str(), "std" | "core" | "alloc") => rest,
+        _ => &names[..],
+    };
+    returning(&rest.join("::")) && !call.token_tree().is_some_and(|t| calls_another_macro(&t))
+}
+
+/// Is `path`, after `std::`, one of std's macros that return, or the last name of one?
+fn returning(path: &str) -> bool {
+    RETURNING.iter().any(|known| *known == path || (!path.contains(':') && known.rsplit("::").next() == Some(path)))
+}
+
+/// Do the arguments `tt` call a macro by a name that isn't one of std's that return? Not where a `|`, `fn` or `async`
+/// among them may make a closure or an item, whose body the call doesn't run.
+fn calls_another_macro(tt: &ast::TokenTree) -> bool {
+    let parts: Vec<_> = tt.syntax().descendants_with_tokens().skip(1).filter(|e| !e.kind().is_trivia()).collect();
+    if parts.iter().any(|e| matches!(e.kind(), SyntaxKind::PIPE | SyntaxKind::PIPE2 | SyntaxKind::FN_KW | SyntaxKind::ASYNC_KW)) {
+        return false;
+    }
+    parts.windows(3).any(|w| {
+        w[0].kind() == SyntaxKind::IDENT
+            && w[1].kind() == SyntaxKind::BANG
+            && w[2].kind() == SyntaxKind::TOKEN_TREE
+            && w[0].as_token().is_some_and(|name| !returning(name.text()))
+    })
+}
 
 /// Does `e`, the end of a block, never get to its end? `Unknown` where only the type of a call says.
 fn diverges(e: &ast::Expr) -> Tri {
@@ -102,7 +163,7 @@ fn diverges_inside(e: &ast::Expr, depth: usize) -> Tri {
         E::ReturnExpr(_) | E::BreakExpr(_) | E::ContinueExpr(_) | E::BecomeExpr(_) | E::YeetExpr(_) => Tri::Yes,
         E::Literal(_) | E::PathExpr(_) | E::ClosureExpr(_) => Tri::No,
         E::CallExpr(_) | E::MethodCallExpr(_) | E::AwaitExpr(_) | E::TryExpr(_) | E::MacroExpr(_) => {
-            let known = matches!(e, E::MacroExpr(m) if m.macro_call().and_then(|c| c.path()).is_some_and(|p| p.qualifier().is_none() && RETURNING.contains(&p.syntax().text().to_string().as_str())));
+            let known = matches!(e, E::MacroExpr(m) if returns(m));
             let inside = any(kids(e));
             match inside {
                 Tri::Yes => Tri::Yes,
@@ -211,11 +272,15 @@ fn never_functions(root: &SyntaxNode) -> Rc<HashSet<String>> {
     })
 }
 
-/// The functions of std that return `!`, and the functions of the file that are written with `-> !`.
+/// The functions of std that return `!`, the functions of the file that are written with `-> !`, and a macro that isn't one
+/// of std's that return: `todo!()`, `panic!()` and a macro of another crate may never return, which only its expansion
+/// tells. Calls go by the name alone, so a method or a function of the file named `exit` or `abort` that returns counts too.
+/// What a closure, an `async` block or an item in the head holds doesn't count: the head doesn't run it.
 fn calls_what_may_not_return(head: &SyntaxNode) -> bool {
     const NEVER: &[&str] = &["abort", "exit", "panic_any", "resume_unwind", "unreachable_unchecked"];
-    head.descendants().filter(|n| n.ancestors().take_while(|a| a != head).all(|a| a.kind() != SyntaxKind::CLOSURE_EXPR)).any(|n| {
+    head.descendants().filter(|n| n.ancestors().take_while(|a| a != head).all(|a| !runs_later(&a))).any(|n| {
         let name = match ast::Expr::cast(n) {
+            Some(ast::Expr::MacroExpr(m)) => return !returns(&m),
             Some(ast::Expr::CallExpr(c)) => match c.expr() {
                 Some(ast::Expr::PathExpr(p)) => p.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()),
                 _ => None,
@@ -230,6 +295,21 @@ fn calls_what_may_not_return(head: &SyntaxNode) -> bool {
             }
         })
     })
+}
+
+/// Is `n` a closure, an `async` block or an item, whose body the expression around it doesn't run?
+fn runs_later(n: &SyntaxNode) -> bool {
+    match n.kind() {
+        SyntaxKind::CLOSURE_EXPR
+        | SyntaxKind::FN
+        | SyntaxKind::IMPL
+        | SyntaxKind::TRAIT
+        | SyntaxKind::CONST
+        | SyntaxKind::STATIC
+        | SyntaxKind::MODULE => true,
+        SyntaxKind::BLOCK_EXPR => ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some()),
+        _ => false,
+    }
 }
 
 /// Does a `break` of the loop `l`, which has the label `label`, come in it? One in a closure, an `async` block or an item
