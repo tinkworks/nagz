@@ -60,7 +60,8 @@ fn is_else_clause(node: &SyntaxNode) -> bool {
 /// same without a call is `ifs_same_cond`'s.
 fn same_functions_in_if_condition(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(first) = ast::IfExpr::cast(node.clone()) else { return };
-    if is_else_clause(node) {
+    // Two conditions or more.
+    if is_else_clause(node) || !matches!(first.else_branch(), Some(ast::ElseBranch::IfExpr(_))) {
         return;
     }
     let mut conds = Vec::new();

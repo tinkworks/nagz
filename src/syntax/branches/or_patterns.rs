@@ -5,7 +5,7 @@
 
 use super::super::idioms::msrv_allows;
 use super::super::numbers::spanless::text;
-use super::super::{Place, Sink, bare};
+use super::super::{Place, Sink, any_token, bare};
 use super::OR_PATTERNS;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasAttrs, HasName};
@@ -57,6 +57,10 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         _ => None,
     };
     let Some(pat) = pat else { return };
+    // Nothing to join where no `|` is written.
+    if !any_token(pat.syntax(), |kind, _| kind == SyntaxKind::PIPE as u16) {
+        return;
+    }
     // The leaves, which have nothing to join.
     if matches!(
         pat,

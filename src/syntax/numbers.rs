@@ -5,11 +5,11 @@ pub(super) mod spanless;
 use super::flow::spanless::Eq;
 use super::idioms::resolve::{Ns, std_path};
 use super::idioms::{in_const, msrv_allows};
-use super::{Place, Sink};
+use super::{Place, Sink, any_token};
 use crate::tokens::expr_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, ArithOp, AstNode, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use spanless::peel;
 
 /// The first Rust that has `TryFrom` (`checked_conversions`).
@@ -19,16 +19,22 @@ const NUMERIC_ASSOCIATED_CONSTANTS: u32 = 43;
 
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    use SyntaxKind as K;
+    // What these lints look at is written with a sign or a name: where it isn't, there is nothing to find.
+    let ident = |wanted: fn(&str) -> bool| any_token(node, |kind, text| kind == K::IDENT as u16 && wanted(text));
     match node.kind() {
-        SyntaxKind::BIN_EXPR => {
-            if let Some(binary) = ast::BinExpr::cast(node.clone()) {
+        K::BIN_EXPR => {
+            let compares = node.green().children().any(|c| {
+                matches!(c, NodeOrToken::Token(t) if [K::AMP2, K::PIPE2, K::EQ2, K::NEQ, K::L_ANGLE, K::R_ANGLE, K::LTEQ, K::GTEQ].iter().any(|&k| k as u16 == t.kind().0))
+            });
+            if let Some(binary) = ast::BinExpr::cast(node.clone()).filter(|_| compares) {
                 double_comparisons(&binary, sink);
                 verbose_bit_mask(&binary, config, sink);
                 checked_conversions(&binary, config, outside, sink);
             }
         }
-        SyntaxKind::CALL_EXPR => legacy_method(node, config, outside, sink),
-        SyntaxKind::PATH_EXPR => legacy_constant(node, config, outside, sink),
+        K::CALL_EXPR if ident(|text| matches!(text, "max_value" | "min_value")) => legacy_method(node, config, outside, sink),
+        K::PATH_EXPR if ident(is_legacy_name) => legacy_constant(node, config, outside, sink),
         SyntaxKind::USE => legacy_import(node, config, outside, sink),
         _ => {}
     }

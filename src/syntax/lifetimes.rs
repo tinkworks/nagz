@@ -13,20 +13,35 @@ mod refs;
 use super::{Place, Sink};
 use crate::source::own_attrs;
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, AstNode};
+use ra_ap_syntax::ast::{self, AstNode, HasGenericParams};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if outside.is_some() || !matches!(node.kind(), SyntaxKind::FN | SyntaxKind::IMPL | SyntaxKind::TYPE_BOUND) || rewritten(node) {
+    if outside.is_some() || !declares_a_lifetime(node) || rewritten(node) {
         return;
     }
     match node.kind() {
         SyntaxKind::FN => function::check(node, config, sink),
         SyntaxKind::IMPL => implementation::check(node, sink),
         _ => unused_binder_lifetimes(node, sink),
+    }
+}
+
+/// Does `node` declare a lifetime of its own, which every one of these lints is about: a function or an `impl` with one among
+/// its generics, or a bound with a `for<'a>`? Where it doesn't, none of them has anything to say, and the rest of the checks
+/// are not needed.
+fn declares_a_lifetime(node: &SyntaxNode) -> bool {
+    let among = |list: Option<ast::GenericParamList>| list.is_some_and(|l| l.lifetime_params().next().is_some());
+    match node.kind() {
+        SyntaxKind::FN => ast::Fn::cast(node.clone()).is_some_and(|f| among(f.generic_param_list())),
+        SyntaxKind::IMPL => ast::Impl::cast(node.clone()).is_some_and(|i| among(i.generic_param_list())),
+        SyntaxKind::TYPE_BOUND => {
+            ast::TypeBound::cast(node.clone()).and_then(|b| b.for_binder()).is_some_and(|b| among(b.generic_param_list()))
+        }
+        _ => false,
     }
 }
 

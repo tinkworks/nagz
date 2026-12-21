@@ -11,13 +11,14 @@ mod tests;
 
 use super::idioms::resolve::scopes;
 use super::non_expressive_names::under_a_cfg_that_a_target_decides;
-use super::{Place, Sink, bare};
+use super::{Place, Sink, any_token, bare};
 use crate::modtree::attr_text;
 use crate::source::{head_start, own_attrs};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasName, HasVisibility, RangeItem};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use std::cell::Cell;
 use types::{Context, Exported};
 
 /// Run the lints of this file on `node`.
@@ -29,11 +30,29 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         }
     };
     let sink: &mut Sink<'_> = &mut sink;
+    // What these lints look at is written with a word or a number: where the file doesn't have it, there is nothing to find. A
+    // type that is imported under another name is still named once, in the `use`.
+    thread_local! {
+        /// Does the file being linted write `Box` or `LinkedList`, which it does before any item that names them under a
+        /// name of its own?
+        static TYPES: Cell<bool> = const { Cell::new(true) };
+    }
+    if node.kind() == K::SOURCE_FILE && outside.is_none() {
+        TYPES.set(any_token(node, |k, text| k == K::IDENT as u16 && matches!(text, "Box" | "LinkedList")));
+    }
+    let types = TYPES.get();
     match node.kind() {
         K::FN => {
-            no_mangle(node, sink);
-            signature(node, config, outside, sink);
+            if any_token(node, |k, text| k == K::IDENT as u16 && text == "no_mangle") {
+                no_mangle(node, sink);
+            }
+            if types {
+                signature(node, config, outside, sink);
+            }
         }
+        K::CONST | K::STATIC | K::TYPE_ALIAS | K::LET_STMT | K::CLOSURE_EXPR if !types => {}
+        K::RECORD_FIELD | K::TUPLE_FIELD if !types && !any_token(node, |k, text| k == K::IDENT as u16 && text.starts_with('_')) => {}
+        K::RECORD_EXPR if !any_token(node, |k, _| k == K::INT_NUMBER as u16) => {}
         K::CONST | K::STATIC => item_type(node, config, outside, sink),
         K::TYPE_ALIAS => default_type(node, config, outside, sink),
         K::RECORD_FIELD | K::TUPLE_FIELD => {

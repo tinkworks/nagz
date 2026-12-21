@@ -134,6 +134,29 @@ fn item(node: &SyntaxNode, sink: &mut Sink<'_>) {
     metered("empty_lines", || empty_lines::check(node, sink));
 }
 
+/// Does a token of `node` satisfy `wanted`, given its kind as a number (`SyntaxKind::X as u16`) and its text? It looks in the
+/// green tree, which allocates nothing: a lint that has something to say only where a word or a sign is written asks here
+/// first, and the walk that would make a tree of nodes is for the few places that have it.
+pub(super) fn any_token(node: &SyntaxNode, wanted: impl Fn(u16, &str) -> bool) -> bool {
+    let green = node.green();
+    let mut stack = vec![green.children()];
+    while let Some(children) = stack.last_mut() {
+        match children.next() {
+            Some(NodeOrToken::Node(child)) => stack.push(child.children()),
+            Some(NodeOrToken::Token(token)) => {
+                crate::work::step(1);
+                if wanted(token.kind().0, token.text()) {
+                    return true;
+                }
+            }
+            None => {
+                stack.pop();
+            }
+        }
+    }
+    false
+}
+
 /// The first token before `node` that is no whitespace.
 fn before(node: &SyntaxNode) -> Option<SyntaxToken> {
     std::iter::successors(node.first_token()?.prev_token(), SyntaxToken::prev_token).find(|t| t.kind() != SyntaxKind::WHITESPACE)

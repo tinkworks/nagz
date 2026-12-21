@@ -168,12 +168,34 @@ pub fn summarize(text: &str) -> Summary {
     summary
 }
 
+/// The modules among `items` that a `pub use name::*;` or `pub use self::name::*;` among them hands on: what is `pub` in them is
+/// reachable, whatever they are themselves.
+fn reexported(items: &[ast::Item]) -> Vec<String> {
+    let globs = items.iter().filter_map(|item| match item {
+        ast::Item::Use(u) if matches!(u.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)) => u.use_tree(),
+        _ => None,
+    });
+    let mut names = Vec::new();
+    for tree in globs.filter(|t| t.star_token().is_some() && t.use_tree_list().is_none() && t.rename().is_none()) {
+        let Some(path) = tree.path() else { continue };
+        let segments: Vec<String> =
+            std::iter::successors(Some(path), ast::Path::qualifier).filter_map(|p| Some(p.segment()?.to_string())).collect();
+        match segments.as_slice() {
+            [name] | [name, _] if segments.last().is_none_or(|last| last == "self") || segments.len() == 1 => names.push(name.clone()),
+            _ => {}
+        }
+    }
+    names
+}
+
 fn collect(items: impl Iterator<Item = ast::Item>, inline: &mut Vec<String>, above: &Inherited, around: [bool; 3], out: &mut Vec<ModDecl>) {
+    let items: Vec<ast::Item> = items.collect();
+    let handed_on = reexported(&items);
     for item in items {
         let ast::Item::Module(module) = item else { continue };
         let Some(name) = module.name().map(|n| n.text().to_string()) else { continue };
         let public = around[0] || matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
-        let open = around[2] && matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
+        let open = around[2] && (matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)) || handed_on.contains(&name));
         let macro_use = around[1] || module.attrs().any(|a| attr_text(&a).contains("macro_use"));
         let mut here = above.clone();
         kept(module.attrs(), &mut here);

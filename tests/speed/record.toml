@@ -5,7 +5,7 @@ budget = 1000
 [meters]
 almost_complete_range = { allocations = 54, calls = 5, lints = 1 }
 approx_constant = { allocations = 418, calls = 418, lints = 1 }
-branches = { allocations = 30638, calls = 24620, lints = 2, why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
+branches = { allocations = 5112, calls = 24620, lints = 2, why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
 builtin_type_shadow = { allocations = 4, calls = 3, lints = 1 }
 casts_and_ranges = { allocations = 50, calls = 24620, lints = 2 }
 comparisons = { allocations = 1326, calls = 187, lints = 4 }
@@ -19,9 +19,9 @@ flow = { allocations = 40287, calls = 24620, lints = 19, why = "over the budget 
 formatting = { allocations = 1201, calls = 319, lints = 5 }
 functions = { allocations = 3712, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
 imports = { allocations = 4163, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): resolves the path of each glob `use` against the file's modules, enums and std's table, and the names the file uses" }
-item_lints = { allocations = 40397, calls = 24620, lints = 5, why = "over the budget when it was set (2026-12-21): reads the signature, fields and types of each item for `Box`, `LinkedList`, numbered fields, `no_mangle` and underscore fields" }
+item_lints = { allocations = 1154, calls = 24620, lints = 5, why = "over the budget when it was set (2026-12-21): reads the signature, fields and types of each item for `Box`, `LinkedList`, numbered fields, `no_mangle` and underscore fields" }
 let_with_type_underscore = { allocations = 610, calls = 275, lints = 1 }
-lifetimes = { allocations = 124678, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): reads the lifetimes of each function, `impl` and bound against what the signature names, which elision rules decide" }
+lifetimes = { allocations = 27562, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): reads the lifetimes of each function, `impl` and bound against what the signature names, which elision rules decide" }
 literals = { allocations = 419, calls = 418, lints = 6 }
 macro_arguments = { allocations = 2127, calls = 90, lints = 0 }
 macro_definitions = { allocations = 38, calls = 1, lints = 1 }
@@ -33,15 +33,15 @@ needless_range_loop = { allocations = 330, calls = 38, lints = 1 }
 needless_return = { allocations = 1703, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): looks into the last statement of each function, through its blocks and branches" }
 non_expressive_names = { allocations = 29074, calls = 24620, lints = 2, why = "over the budget when it was set (2026-12-21): collects the bindings of each function body and compares their names" }
 nonstandard_macro_braces = { allocations = 92, calls = 90, lints = 1 }
-numbers = { allocations = 14082, calls = 24620, lints = 4, why = "over the budget when it was set (2026-12-21): compares the two sides of each binary expression, and looks at the paths of calls and constants for the legacy ones" }
+numbers = { allocations = 9963, calls = 24620, lints = 4, why = "over the budget when it was set (2026-12-21): compares the two sides of each binary expression, and looks at the paths of calls and constants for the legacy ones" }
 own_macros = { allocations = 2179, calls = 5, lints = 0 }
 patterns = { allocations = 2366, calls = 1026, lints = 3 }
 print = { allocations = 34, calls = 2, lints = 6 }
 redundant_field_names = { allocations = 365, calls = 105, lints = 1 }
 redundant_static_lifetimes = { allocations = 30, calls = 5, lints = 1 }
-rest = { allocations = 56913, calls = 1, lints = 0 }
+rest = { allocations = 56939, calls = 1, lints = 0 }
 single_imports = { allocations = 1706, calls = 7, lints = 1, why = "over the budget when it was set (2026-12-20): reads each `use` of the file against the names it uses" }
-std_calls = { allocations = 8308, calls = 1277, lints = 2, why = "over the budget when it was set (2026-12-20): resolves the path of each call against the file's imports and bindings" }
+std_calls = { allocations = 13512, calls = 1277, lints = 2, why = "over the budget when it was set (2026-12-20): resolves the path of each call against the file's imports and bindings" }
 std_macro_arguments = { allocations = 7339, calls = 24150, lints = 0 }
 std_macros = { allocations = 450, calls = 90, lints = 2 }
 tabs_in_doc_comments = { allocations = 493, calls = 166, lints = 1 }
