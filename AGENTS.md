@@ -21,6 +21,10 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
   the pull request. A lint at parity with clippy stays there; `--update` rewrites `scoreboard/fixtures.json`
   only when a number improves. A lint that is ported gets a fixture under `fixtures/` with `//~` marks that
   real clippy agrees with; a lint clippy reports on the simee corpus gets a seeded one, ported or not.
+- A lint pull request shows what its lints cost: the work table that CI prints in the run's summary (the test `speed`), and
+  the table of `scripts/speed.py table` with main's release build as `--before`. A lint is called through
+  `work::metered`, has its line in `tests/speed/record.toml` and stays in the budget there, or says `why` (README, "Speed").
+  A lint looks at the node it is called on before anything else; it never walks the file.
 - The simee corpus is pinned (`scoreboard/simee.pin`); moving the pin is its own pull request, with the
   new table.
 - Unit tests live in the module. `tests/cli.rs` runs the built binary. Tests write only under
@@ -42,12 +46,13 @@ template, so a bump is made there and copied out, never here.
 
 ## Map
 
-- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments),
-  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
+- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments), `printing.rs` (the macros `print_stdout` and `print_stderr` look for),
+  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file;
+  `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
   `outline.rs` is what they need of a file, `krate.rs` the crate's modules, `names.rs` what their names mean and what is exported, `cfg.rs` its predicates),
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
-  passes), `depth.rs` (how deep a text may nest, and a stack with room for that: every parse is inside it), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
-  `config.rs` (levels from `Cargo.toml`), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
+  passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `needed.rs` (what a listing leaves out and a crate needs: links, members and modules in `vendor/` or `target/`), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
+  `config.rs` (levels from `Cargo.toml`), `manifest.rs` (what cargo and clippy refuse or warn about in `Cargo.toml` and `clippy.toml`), `nesting.rs` (the only place that parses a file to lint: the limit on nesting), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
 - `src/doclinks/` — `--doc-links` (README, "Doc links"), only with the `types` feature: `load.rs` (the workspace as a doc build
   sees it, or an error), `profile.rs` (which crates have `debug_assertions`), `items.rs` (whose docs rustdoc reads), `bodies.rs` (the impls in
@@ -58,6 +63,8 @@ template, so a bump is made there and copied out, never here.
   properties that need no clippy (README, "Property tests"). `NAGZ_PROPS=weekly` runs many cases at a random seed.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee or nagz ports since; a directory beside one holds the files it loads.
+- `src/speed.rs`, `tests/speed/` — the speed guard: the work of each lint on a fixed corpus, and its record.
+- `scripts/speed.py` — times of two builds side by side, for a pull request; and the check that the record only rises with a reason.
 - `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
 - `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
   and the recommendation in its README.

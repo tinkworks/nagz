@@ -1,8 +1,10 @@
 //! `cfg` predicates, as [`crate::modtree::attr_text`] writes them (no spaces): what a clippy run settles whatever
 //! the target, and whether several can hold in one build.
 
+use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// Predicates with more names than this are too many to try: 2^12 cases.
 const MAX_ATOMS: usize = 12;
@@ -88,7 +90,7 @@ fn eval(cfg: &Cfg<'_>, value: &dyn Fn(&str) -> Option<bool>) -> Option<bool> {
 /// Whether the predicate holds in a build with or without `cfg(test)`, when that is the same for every target and
 /// feature.
 pub(crate) fn holds(text: &str, test: bool) -> Option<bool> {
-    eval(&parse(text), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
+    eval(&parse(&read(text)), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
 }
 
 /// [`holds`] when the features `on` are the ones that are on, and no tool or build script sets a name of its own. What a
@@ -101,12 +103,12 @@ pub(crate) fn holds_with(text: &str, test: bool, on: &BTreeSet<String>) -> Optio
         None if matches!(atom, "unix" | "windows" | "debug_assertions") => None,
         None => Some(settled(atom) == Some(true)),
     };
-    eval(&parse(text), &value)
+    eval(&parse(&read(text)), &value)
 }
 
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.
 pub(crate) fn known(text: &str) -> Option<bool> {
-    eval(&parse(text), &settled)
+    eval(&parse(&read(text)), &settled)
 }
 
 fn atoms<'a>(cfg: &Cfg<'a>, out: &mut BTreeSet<&'a str>) {
@@ -191,7 +193,8 @@ pub(crate) fn spend(fuel: &Cell<usize>, cases: usize) -> bool {
 /// Can one build of clippy's have every predicate in `texts`? `None` when there are too many names to try, or `fuel`
 /// (one for each case tried) has too little left: which answer is then the safe one, the caller knows.
 pub(crate) fn together_within<'a>(texts: impl IntoIterator<Item = &'a str>, fuel: &Cell<usize>) -> Option<bool> {
-    let all = Cfg::All(texts.into_iter().map(parse).collect());
+    let read: Vec<Cow<'_, str>> = texts.into_iter().map(read).collect();
+    let all = Cfg::All(read.iter().map(|t| parse(t)).collect());
     let mut names = BTreeSet::new();
     atoms(&all, &mut names);
     let names: Vec<&str> = names.into_iter().collect();
@@ -214,8 +217,10 @@ pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<b
 /// yes: too many names to try, too little `fuel`, or one build that has the one and lacks the other, say no. A name that
 /// isn't known is one that a build may or may not have, so it implies only itself.
 pub(crate) fn implies(premise: &[&str], conclusion: &[&str], fuel: &Cell<usize>) -> bool {
+    let (premise, conclusion): (Vec<Cow<'_, str>>, Vec<Cow<'_, str>>) =
+        (premise.iter().copied().map(read).collect(), conclusion.iter().copied().map(read).collect());
     let (premise, conclusion) =
-        (Cfg::All(premise.iter().copied().map(parse).collect()), Cfg::All(conclusion.iter().copied().map(parse).collect()));
+        (Cfg::All(premise.iter().map(|t| parse(t)).collect()), Cfg::All(conclusion.iter().map(|t| parse(t)).collect()));
     let mut names = BTreeSet::new();
     atoms(&premise, &mut names);
     atoms(&conclusion, &mut names);
@@ -230,9 +235,259 @@ pub(crate) fn implies(premise: &[&str], conclusion: &[&str], fuel: &Cell<usize>)
     })
 }
 
+/// What `rustc --print cfg --target <t>` 1.100.1 says of every target it knows, made by `scripts/target-cfgs.sh`.
+const TARGETS: &str = include_str!("cfg-of-targets.txt");
+
+/// [`TARGETS`] read: each target with its names, and every key that one of them has (`target_os` of `target_os="linux"`,
+/// `unix` of `unix`).
+struct Table {
+    targets: Vec<(&'static str, HashSet<&'static str>)>,
+    keys: HashSet<&'static str>,
+}
+
+fn key(atom: &str) -> &str {
+    atom.split_once('=').map_or(atom, |(key, _)| key)
+}
+
+fn table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let lines = TARGETS.lines().filter(|l| !l.starts_with('#') && !l.is_empty());
+        let targets: Vec<(&str, HashSet<&str>)> = lines
+            .filter_map(|line| {
+                let mut words = line.split(' ');
+                Some((words.next()?, words.collect()))
+            })
+            .collect();
+        let keys = targets.iter().flat_map(|(_, names)| names.iter().map(|n| key(n))).collect();
+        Table { targets, keys }
+    })
+}
+
+/// What the build being linted says of a name on every target: cargo's dev profile, which `cargo clippy` builds, turns
+/// `debug_assertions` and `overflow_checks` on.
+fn of_the_profile(atom: &str) -> Option<bool> {
+    matches!(atom, "debug_assertions" | "overflow_checks").then_some(true)
+}
+
+/// Which of the targets rustc knows have a build with every predicate in `texts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Targets {
+    None,
+    /// Some, but not all: how many, and the first of them.
+    Some(usize, &'static str),
+    All,
+}
+
+/// Which targets have a build, of some features and with `cfg(test)` or without, in which every predicate in `texts`
+/// holds. A name that [`TARGETS`] doesn't know, and that no clippy run or profile settles, may be either on every
+/// target. With more such names than can be tried, every target has one: the answer that fails closed.
+pub(crate) fn targets_with<'a>(texts: impl IntoIterator<Item = &'a str>) -> Targets {
+    let plain: Vec<String> = texts.into_iter().map(plain).collect();
+    let all = Cfg::All(plain.iter().map(|t| parse(t)).collect());
+    let mut names = BTreeSet::new();
+    atoms(&all, &mut names);
+    let table = table();
+    let free: Vec<&str> = names.into_iter().filter(|n| of_the_profile(n).is_none() && !table.keys.contains(key(n))).collect();
+    if free.len() > MAX_ATOMS {
+        return Targets::All;
+    }
+    // Targets that agree on every name of the table here agree on the answer: each such kind is judged once.
+    let named: Vec<&str> = names_in(&all).into_iter().filter(|n| table.keys.contains(key(n)) && of_the_profile(n).is_none()).collect();
+    if named.is_empty() {
+        // Every target is of one kind.
+        let any = (0u32..1 << free.len()).any(|case| {
+            let value = |atom: &str| {
+                let chosen = free.iter().position(|n| *n == atom).map(|i| case >> i & 1 == 1);
+                // No name of the table is here.
+                settled(atom).or_else(|| of_the_profile(atom)).or(chosen).or(Some(false))
+            };
+            eval(&all, &value) == Some(true)
+        });
+        return if any { Targets::All } else { Targets::None };
+    }
+    let mut judged: HashMap<Vec<bool>, bool> = HashMap::new();
+    let mut having = table.targets.iter().filter(|(_, on)| {
+        let kind: Vec<bool> = named.iter().map(|n| on.contains(n)).collect();
+        *judged.entry(kind).or_insert_with(|| {
+            (0u32..1 << free.len()).any(|case| {
+                let value = |atom: &str| {
+                    let chosen = free.iter().position(|n| *n == atom).map(|i| case >> i & 1 == 1);
+                    settled(atom).or_else(|| of_the_profile(atom)).or(chosen).or_else(|| Some(on.contains(atom)))
+                };
+                eval(&all, &value) == Some(true)
+            })
+        })
+    });
+    let Some((first, _)) = having.next() else { return Targets::None };
+    match 1 + having.count() {
+        n if n == table.targets.len() => Targets::All,
+        n => Targets::Some(n, first),
+    }
+}
+
+/// The names that are not settled in `cfg`.
+fn names_in<'a>(cfg: &Cfg<'a>) -> BTreeSet<&'a str> {
+    let mut names = BTreeSet::new();
+    atoms(cfg, &mut names);
+    names
+}
+
+/// `text` as [`plain`] writes it, without a copy when every string in it is plain already: no escape, no raw string.
+fn read(text: &str) -> Cow<'_, str> {
+    let simple = !text.contains('\\') && !["=r", "=b", "=c"].iter().any(|p| text.contains(p));
+    if simple { Cow::Borrowed(text) } else { Cow::Owned(plain(text)) }
+}
+
+/// The value of `text`, a whole string literal, as rustc reads it: `x.rs` of `r"x.rs"`.
+pub(crate) fn string(text: &str) -> Option<String> {
+    literal(text).filter(|(_, used)| *used == text.len()).map(|(value, _)| value)
+}
+
+/// `text` with each string literal written as `"value"`, as rustc reads it: a raw string, or one with escapes, says the
+/// same as the plain one. A literal that can't be read so, such as a byte string, becomes a name of its own that no table
+/// knows, which may be on anywhere.
+pub(crate) fn plain(text: &str) -> String {
+    let (mut out, mut rest, mut unreadable) = (String::new(), text, 0);
+    while let Some(at) = rest.find('=') {
+        out.push_str(&rest[..=at]);
+        rest = &rest[at + 1..];
+        let end = rest.find([',', ')']).unwrap_or(rest.len());
+        if let Some((value, used)) = literal(rest) {
+            out.push_str(&format!("{value:?}"));
+            rest = &rest[used..];
+        } else {
+            // The `key=` before it goes too: what is left is a name.
+            out.truncate(out.len() - 1);
+            let start = out.rfind(['(', ',']).map_or(0, |s| s + 1);
+            out.truncate(start);
+            out.push_str(&format!("unreadable#{unreadable}"));
+            unreadable += 1;
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The value of the string literal that `text` starts with, and how many bytes it takes.
+fn literal(text: &str) -> Option<(String, usize)> {
+    if let Some(raw) = text.strip_prefix('r') {
+        let hashes = raw.bytes().take_while(|b| *b == b'#').count();
+        let body = raw[hashes..].strip_prefix('"')?;
+        let close = format!("\"{}", "#".repeat(hashes));
+        let end = body.find(&close)?;
+        return Some((body[..end].to_string(), 1 + hashes + 1 + end + close.len()));
+    }
+    let body = text.strip_prefix('"')?;
+    let (mut value, mut chars) = (String::new(), body.char_indices());
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((value, i + 2)),
+            '\\' => match chars.next()?.1 {
+                'n' => value.push('\n'),
+                't' => value.push('\t'),
+                'r' => value.push('\r'),
+                '0' => value.push('\0'),
+                c @ ('\\' | '"' | '\'') => value.push(c),
+                'x' => {
+                    let hex: String = [chars.next()?.1, chars.next()?.1].iter().collect();
+                    let byte = u8::from_str_radix(&hex, 16).ok().filter(u8::is_ascii)?;
+                    value.push(char::from(byte));
+                }
+                'u' => {
+                    let mut hex = String::new();
+                    if chars.next()?.1 != '{' {
+                        return None;
+                    }
+                    loop {
+                        match chars.next()?.1 {
+                            '}' => break,
+                            '_' => {}
+                            c => hex.push(c),
+                        }
+                    }
+                    value.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                _ => return None,
+            },
+            c => value.push(c),
+        }
+    }
+    None
+}
+
+/// How many targets [`TARGETS`] has.
+pub(crate) fn target_count() -> usize {
+    table().targets.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_reading_of_a_predicate_reads_its_strings_as_rustc_does() {
+        let on = BTreeSet::from(["x".to_string()]);
+        for value in [r#""x""#, r#"r"x""#, r##"r#"x"#"##, r#""\x78""#] {
+            let text = format!("feature={value}");
+            assert_eq!(holds_with(&text, false, &on), Some(true), "{text}");
+            assert_eq!(holds_with(&format!("any(not(test),{text})"), true, &on), Some(true), "{text}");
+            assert_eq!(together([text.as_str(), r#"feature="x""#]), Some(true), "{text}");
+            assert!(implies(&[text.as_str()], &[r#"feature="x""#], &Cell::new(usize::MAX)), "{text}");
+        }
+        assert_eq!(known(r#"not(any(docsrs,feature=r"x"))"#), None);
+        assert_eq!(string(r#"r"u.rs""#).as_deref(), Some("u.rs"));
+        assert_eq!(string(r#""u.rs"x"#), None);
+    }
+
+    #[test]
+    fn a_string_says_what_rustc_reads_in_it() {
+        for (text, want) in [
+            (r#"target_os="linux""#, r#"target_os="linux""#),
+            (r#"any(target_os=r"linux",unix)"#, r#"any(target_os="linux",unix)"#),
+            (r##"target_os=r#"li"nux"#"##, r#"target_os="li\"nux""#),
+            (r#"all(target_os="\x6cinux",target_arch="\u{61}arch64")"#, r#"all(target_os="linux",target_arch="aarch64")"#),
+            (r#"any(target_os=b"linux",unix)"#, "any(unreadable#0,unix)"),
+            (r#"all(target_os="\q",feature="x")"#, r#"all(unreadable#0,feature="x")"#),
+        ] {
+            assert_eq!(plain(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_targets_of_a_build_are_those_of_rustc_s_table() {
+        let some = |texts: &[&str]| matches!(targets_with(texts.iter().copied()), Targets::Some(..));
+        assert_eq!(target_count(), 332);
+        for texts in [
+            &[][..],
+            &["feature=\"x\""],
+            &["test", "not(feature=\"x\")"],
+            &["debug_assertions"],
+            &["not(not(overflow_checks))"],
+            &["any(unix,not(unix))"],
+            &["any(windows,feature=\"x\")"],
+            &["any(target_pointer_width=\"16\",target_pointer_width=\"32\",target_pointer_width=\"64\")"],
+            &["any(target_endian=\"little\",target_endian=\"big\")"],
+            &["foo"],
+            &["target_foo=\"x\""],
+            &["not(docsrs)"],
+        ] {
+            assert_eq!(targets_with(texts.iter().copied()), Targets::All, "{texts:?}");
+        }
+        for texts in [
+            &["not(unix)", "not(windows)"][..],
+            &["windows"],
+            &["all(unix,feature=\"x\")"],
+            &["any(panic=\"unwind\",panic=\"abort\")", "target_os=\"linux\""],
+        ] {
+            assert!(some(texts), "{texts:?}");
+        }
+        assert!(matches!(targets_with(["windows"]), Targets::Some(_, "aarch64-pc-windows-gnullvm")));
+        for texts in [&["not(debug_assertions)"][..], &["any()"], &["docsrs"], &["all(unix,windows)"], &["target_os=\"nothing\""]] {
+            assert_eq!(targets_with(texts.iter().copied()), Targets::None, "{texts:?}");
+        }
+    }
 
     #[test]
     fn a_clippy_run_settles_what_other_tools_set() {
@@ -307,5 +562,141 @@ mod tests {
         assert!(super::implies(&["feature=\"a\""], &["feature=\"a\""], &little));
         assert_eq!(little.get(), 98);
         assert_eq!(together_within(["feature=\"a\""], &Cell::new(1)), None);
+    }
+}
+
+/// Generated predicates, judged again from the table by a second reading of it: what [`targets_with`] says is what the
+/// targets' own names say.
+#[cfg(test)]
+mod props {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    /// Names a predicate is made of, with what decides each: the table, the profile, every clippy run, or nothing.
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Table,
+        Fixed(bool),
+        Free,
+    }
+
+    const NAMES: &[(&str, Kind)] = &[
+        ("unix", Kind::Table),
+        ("windows", Kind::Table),
+        ("target_os=\"linux\"", Kind::Table),
+        ("target_os=\"none\"", Kind::Table),
+        ("target_family=\"wasm\"", Kind::Table),
+        ("target_arch=\"x86_64\"", Kind::Table),
+        ("target_pointer_width=\"16\"", Kind::Table),
+        ("target_pointer_width=\"32\"", Kind::Table),
+        ("target_pointer_width=\"64\"", Kind::Table),
+        ("target_endian=\"big\"", Kind::Table),
+        ("panic=\"abort\"", Kind::Table),
+        ("target_has_atomic=\"64\"", Kind::Table),
+        ("target_feature=\"sse2\"", Kind::Table),
+        ("debug_assertions", Kind::Fixed(true)),
+        ("overflow_checks", Kind::Fixed(true)),
+        ("clippy", Kind::Fixed(true)),
+        ("miri", Kind::Fixed(false)),
+        ("test", Kind::Free),
+        ("feature=\"x\"", Kind::Free),
+        ("foo", Kind::Free),
+        ("target_foo=\"z\"", Kind::Free),
+    ];
+
+    #[derive(Clone, Debug)]
+    enum P {
+        Name(usize),
+        Not(Box<P>),
+        All(Vec<P>),
+        Any(Vec<P>),
+    }
+
+    impl P {
+        fn text(&self) -> String {
+            let list = |of: &[P]| of.iter().map(P::text).collect::<Vec<_>>().join(",");
+            match self {
+                P::Name(i) => NAMES[*i].0.to_string(),
+                P::Not(of) => format!("not({})", of.text()),
+                P::All(of) => format!("all({})", list(of)),
+                P::Any(of) => format!("any({})", list(of)),
+            }
+        }
+
+        fn holds(&self, value: &dyn Fn(usize) -> bool) -> bool {
+            match self {
+                P::Name(i) => value(*i),
+                P::Not(of) => !of.holds(value),
+                P::All(of) => of.iter().all(|p| p.holds(value)),
+                P::Any(of) => of.iter().any(|p| p.holds(value)),
+            }
+        }
+
+        fn names(&self, out: &mut BTreeSet<usize>) {
+            match self {
+                P::Name(i) => {
+                    out.insert(*i);
+                }
+                P::Not(of) => of.names(out),
+                P::All(of) | P::Any(of) => {
+                    for p in of {
+                        p.names(out);
+                    }
+                }
+            }
+        }
+    }
+
+    fn predicate() -> Gen<P> {
+        let last = u8::try_from(NAMES.len() - 1).unwrap_or(0);
+        let name = gens::u8_range(0..=last).map(|i| P::Name(usize::from(i)));
+        gens::recursive_with_depth(name, 3, |inner| {
+            gens::one_of([
+                inner.clone().map(|p| P::Not(Box::new(p))),
+                gens::vec(inner.clone(), 0..=3).map(P::All),
+                gens::vec(inner, 0..=3).map(P::Any),
+            ])
+        })
+    }
+
+    /// The answer from the table itself: each target's line, every choice of the free names.
+    fn by_the_table(all: &[P]) -> Targets {
+        let mut free = BTreeSet::new();
+        for p in all {
+            p.names(&mut free);
+        }
+        let free: Vec<usize> = free.into_iter().filter(|i| matches!(NAMES[*i].1, Kind::Free)).collect();
+        let lines = TARGETS.lines().filter(|l| !l.starts_with('#'));
+        let having: Vec<&str> = lines
+            .filter(|line| {
+                let words: Vec<&str> = line.split(' ').collect();
+                (0u32..1 << free.len()).any(|case| {
+                    let value = |i: usize| match NAMES[i].1 {
+                        Kind::Table => words[1..].contains(&NAMES[i].0),
+                        Kind::Fixed(on) => on,
+                        Kind::Free => free.iter().position(|f| *f == i).is_some_and(|at| case >> at & 1 == 1),
+                    };
+                    all.iter().all(|p| p.holds(&value))
+                })
+            })
+            .map(|line| line.split(' ').next().unwrap_or(""))
+            .collect();
+        match having.len() {
+            0 => Targets::None,
+            n if n == TARGETS.lines().filter(|l| !l.starts_with('#')).count() => Targets::All,
+            n => Targets::Some(n, having[0]),
+        }
+    }
+
+    #[test]
+    fn the_targets_of_a_build_are_what_the_table_says() {
+        property(gens::vec(predicate(), 1..=3), |_cx, all: Vec<P>| {
+            let texts: Vec<String> = all.iter().map(P::text).collect();
+            prop_assert_eq!(targets_with(texts.iter().map(String::as_str)), by_the_table(&all), "{texts:?}");
+        })
+        .runs(300)
+        .seed(20_261_220)
+        .failure_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tear-failures").to_string_lossy().into_owned())
+        .check();
     }
 }

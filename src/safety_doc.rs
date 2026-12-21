@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 /// How a piece of documentation is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Kind {
+pub(crate) enum Kind {
     Line,
     Block,
     /// `#[doc = ".."]`
@@ -133,7 +133,7 @@ fn string(e: &ast::Expr) -> Option<String> {
 }
 
 /// rustc's `attrs_to_doc_fragments` and `add_doc_fragment`: the pieces as one markdown text.
-fn markdown(mut pieces: Vec<(Kind, String)>) -> String {
+pub(crate) fn markdown(mut pieces: Vec<(Kind, String)>) -> String {
     for (kind, text) in &mut pieces {
         if let Some(clean) = beautify(text, *kind == Kind::Block) {
             *text = clean;
@@ -170,7 +170,7 @@ fn markdown(mut pieces: Vec<(Kind, String)>) -> String {
 }
 
 /// rustc's `beautify_doc_string`: a comment of several lines without its frame of stars. `None` for no change.
-fn beautify(text: &str, block: bool) -> Option<String> {
+pub(crate) fn beautify(text: &str, block: bool) -> Option<String> {
     if !text.contains('\n') {
         return None;
     }

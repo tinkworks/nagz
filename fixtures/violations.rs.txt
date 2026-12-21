@@ -2,11 +2,17 @@
 // ending in a tilde mark (two slashes, a tilde, the lint's name) is where that lint fires; no other
 // line may have a finding. The test compares the tool with the marks, and the fidelity script
 // compares real clippy with them.
-#![allow(dead_code, unused)]
+#![allow(dead_code, unused, reason = "a fixture")]
 #![warn(clippy::dbg_macro, clippy::todo, clippy::unwrap_used, clippy::needless_return)]
 #![warn(clippy::redundant_field_names, clippy::too_many_arguments, clippy::type_complexity)]
 #![warn(unsafe_code)]
+#![warn(clippy::allow_attributes, clippy::allow_attributes_without_reason, clippy::decimal_bitwise_operands)]
+#![warn(clippy::doc_comment_double_space_linebreaks, clippy::ignore_without_reason, clippy::inline_always)]
+#![warn(clippy::large_digit_groups, clippy::needless_raw_string_hashes, clippy::needless_raw_strings, clippy::non_ascii_literal)]
+#![warn(clippy::print_stderr, clippy::print_stdout, clippy::should_panic_without_expect, clippy::unicode_not_nfc)]
+#![warn(clippy::unreadable_literal)]
 #![warn(clippy::mistyped_literal_suffixes, clippy::option_env_unwrap, clippy::possible_missing_comma)]
+#![warn(clippy::self_assignment)]
 #![warn(clippy::approx_constant, clippy::modulo_one)]
 
 pub struct P {
@@ -31,7 +37,7 @@ pub fn bytes() -> &'static [u8] {
     &[b'h', b'i'] //~ clippy::byte_char_slices
 }
 
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, reason = "fixture")] //~ clippy::allow_attributes
 pub fn unwrap_allowed(o: Option<u8>) -> u8 {
     o.unwrap()
 }
@@ -242,6 +248,150 @@ pub fn spaces(a: bool, b: bool) {
     }
 }
 
+pub fn prints() {
+    println!("to stdout"); //~ clippy::print_stdout
+    eprintln!("to stderr"); //~ clippy::print_stderr
+}
+
+#[expect(clippy::unwrap_used)] //~ clippy::allow_attributes_without_reason
+pub fn expected_without_a_reason() {}
+
+#[should_panic] //~ clippy::should_panic_without_expect
+pub fn panics() {}
+
+#[ignore] //~ clippy::ignore_without_reason
+pub fn ignored() {}
+
+#[inline(always)] //~ clippy::inline_always
+pub fn hot() {
+    let _x = 1;
+}
+
+pub const UNREADABLE: u64 = 1234567; //~ clippy::unreadable_literal
+pub const LARGE: u64 = 1_23456; //~ clippy::large_digit_groups
+
+pub fn masks(x: u32) -> u32 {
+    x & 100 //~ clippy::decimal_bitwise_operands
+}
+
+pub const RAW_HASHES: &str = r##"a "quoted" word"##; //~ clippy::needless_raw_string_hashes
+pub const RAW_NEEDLESS: &str = r"plain"; //~ clippy::needless_raw_strings
+pub const NON_ASCII: &str = "é"; //~ clippy::non_ascii_literal
+
+mod decomposed {
+    #![allow(clippy::non_ascii_literal, reason = "unicode_not_nfc looks only where it is allowed")]
+    pub const E_ACUTE: &str = "é"; //~ clippy::unicode_not_nfc
+}
+
+/// A line that ends in two spaces  
+/// is a hard break.
+pub fn documented() {} //~^^ clippy::doc_comment_double_space_linebreaks
+pub fn nested_ifs(a: bool, b: bool) {
+    if a {
+        if b {
+            tabbed();
+        }
+    } //~^^^^ clippy::collapsible_if
+}
+
+pub fn same_blocks(a: bool) {
+    if a {
+        tabbed();
+    }
+    else {
+        tabbed();
+    } //~^^^^^ clippy::if_same_then_else
+}
+
+pub fn empty_if(a: bool) {
+    if a {} //~ clippy::needless_ifs
+    tabbed();
+}
+
+pub fn assigned_bools(a: bool, mut flag: bool) {
+    if a {
+        flag = true;
+    } else {
+        flag = false;
+    } //~^^^^ clippy::needless_bool_assign
+}
+
+pub fn braces_in_a_condition(a: bool) {
+    if { a } { //~ clippy::blocks_in_conditions
+        tabbed();
+    }
+}
+
+pub fn spinning() {
+    loop {} //~ clippy::empty_loop
+}
+
+pub fn once(x: u8) {
+    for _ in [x] { //~ clippy::single_element_loop
+        tabbed();
+    }
+}
+
+pub fn reserving() -> Vec<u8> {
+    let mut w: Vec<u8> = Vec::new();
+    w.reserve(2);
+    w.push(1);
+    w
+} //~^^^^ clippy::reserve_after_initialization
+
+pub fn taking(mut flag: bool) -> bool {
+    if flag {
+        flag = false;
+        true
+    } else {
+        false
+    } //~^^^^^ clippy::manual_take
+}
+
+pub fn filtered(x: u8, a: bool) -> Option<u8> {
+    Some(x).filter(|_| a) //~ clippy::some_filter
+}
+
+pub struct Wrap(pub u8);
+
+pub fn destructured(w: Wrap) -> u8 {
+    let y = match w { Wrap(n) => n }; //~ clippy::infallible_destructuring_match
+    y
+}
+
+pub fn single_arm(x: u8) -> u8 {
+    let z = match x { y => y + 1 }; //~ clippy::match_single_binding
+    z
+}
+
+pub fn ranges(x: u8) {
+    match x {
+        1 | 2 | 3 => tabbed(), //~ clippy::manual_range_patterns
+        _ => {}
+    }
+}
+
+pub fn borrowed(x: &u8) -> u8 {
+    let &ref r = x; //~ clippy::needless_borrowed_reference
+    *r
+}
+
+pub fn assigned_to_itself(mut x: u8) -> u8 {
+    x = x; //~ clippy::self_assignment
+    x += x + 1; //~ clippy::misrefactored_assign_op
+    x
+}
+
+pub struct Waker;
+
+impl std::task::Wake for Waker { //~ clippy::manual_noop_waker
+    fn wake(self: std::sync::Arc<Self>) {}
+}
+
+pub fn unit() -> () { //~ clippy::unused_unit
+    tabbed();
+}
+
 pub fn idioms(p: *const u8, s: &str, mut out: String) {
     use std::fmt::Write;
     let a = 3.14159; //~ clippy::approx_constant
@@ -255,8 +405,11 @@ pub fn idioms(p: *const u8, s: &str, mut out: String) {
     let g = 5u8 % 1; //~ clippy::modulo_one
     for h in (0)..2 {} //~ clippy::needless_parens_on_range_literals
     println!("{}", "h"); //~ clippy::print_literal
+    //~^ clippy::print_stdout
     print!("i\n"); //~ clippy::print_with_newline
+    //~^ clippy::print_stdout
     println!(""); //~ clippy::println_empty_string
+    //~^ clippy::print_stdout
     let j = concat!("j"); //~ clippy::useless_concat
     let _ = writeln!(out, "{}", "k"); //~ clippy::write_literal
     let _ = write!(out, "l\n"); //~ clippy::write_with_newline

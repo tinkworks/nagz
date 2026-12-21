@@ -7,6 +7,18 @@ leak-timeout = { period = "500ms", result = "fail" }
 filter = "binary(doclinks)"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
+# It cuts the fixtures on up to four threads of its own, and nextest counts them: on CI's 4 vCPUs it runs alone. Counted
+# as one, it took all four from the tests beside it, and a_change_adds_exactly_what_the_full_runs_differ_by, 12 s alone
+# there, timed out at 30 s (run 50753028977 of 108ac6a; alone: run 50762049292).
+[[profile.default.overrides]]
+filter = "binary(cuts) & test(=no_file_that_is_cut_off_makes_a_lint_panic)"
+threads-required = 4
+
+# Every lint on deep nesting and on each cut of the fixtures, in a debug build.
+[[profile.default.overrides]]
+filter = "test(nesting::) + binary(cuts)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [profile.ci]
 fail-fast = false
 # No retries: a retry hides a real bug.

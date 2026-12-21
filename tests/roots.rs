@@ -216,7 +216,10 @@ fn a_file_that_nests_too_deep_is_not_checked_and_the_run_says_so() {
     std::fs::write(d.0.join("tests/data/x.rs"), b"// \xff\n").expect("a file");
     let out = d.nagz(".", &["."]);
     assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("note: tests/data/x.rs wasn't checked: it can't be read, and no crate uses it"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("note: tests/data/x.rs wasn't checked: it can't be read or nests too deep, and no crate uses it")
+    );
     std::fs::write(d.0.join("src/deep.rs"), b"// \xff\npub fn f() {}\n").expect("a file");
     d.write("src/lib.rs", "#![deny(clippy::unwrap_used)]\nmod deep;\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
     assert_eq!(d.nagz(".", &["."]).status.code(), Some(1));
@@ -279,11 +282,11 @@ fn a_chain_of_symlinks_is_followed() {
 fn a_long_chain_is_checked() {
     let d = Dir::new();
     d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
-    // Each more than the stack of a thread had room for, in a macro's arguments too.
+    // Each nearly as deep as what is checked (1,000 nodes of the tree in each other), in a macro's arguments too.
     for (text, want) in [
-        (format!("fn f() {{\n{}x.unwrap(); }}\n", "!".repeat(4_000)), "src/lib.rs:2:4001"),
-        (format!("fn f() {{ id!(\n{}x.unwrap()); }}\n", "!".repeat(4_000)), "src/lib.rs:2:4001"),
-        (format!("fn f() {{\na{}.unwrap(); }}\n", ".b()".repeat(2_000)), "src/lib.rs:2:1"),
+        (format!("fn f() {{\n{}x.unwrap(); }}\n", "!".repeat(900)), "src/lib.rs:2:901"),
+        (format!("fn f() {{ id!(\n{}x.unwrap()); }}\n", "!".repeat(900)), "src/lib.rs:2:901"),
+        (format!("fn f() {{\na{}.unwrap(); }}\n", ".b()".repeat(900)), "src/lib.rs:2:1"),
     ] {
         d.write("src/lib.rs", &text);
         let out = d.nagz(".", &["."]);

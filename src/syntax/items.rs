@@ -194,7 +194,7 @@ pub(super) fn tabs(node: &SyntaxNode, sink: &mut Sink<'_>) {
 }
 
 /// Is `node` a macro's call, perhaps as a statement, whose docs are gone when it is expanded?
-fn is_a_macro_s(node: &SyntaxNode) -> bool {
+pub(super) fn is_a_macro_s(node: &SyntaxNode) -> bool {
     let is_call = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR);
     is_call(node) || (node.kind() == SyntaxKind::EXPR_STMT && node.children().any(|n| is_call(&n)))
 }

@@ -1,0 +1,87 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A number of more than five digits
+// in one group is `unreadable_literal`'s; a group of more than four after the first is `large_digit_groups`'. The
+// option `unreadable-literal-lint-fractions` of clippy.toml is a unit test. The digits after the point are a number too: more than five are one.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::unreadable_literal)]
+
+fn integers() {
+    let _: u64 = 123456; //~ clippy::unreadable_literal
+    let _: u64 = 1234567890123; //~ clippy::unreadable_literal
+    let _: u64 = 123456_u64; //~ clippy::unreadable_literal
+    let _: u64 = 1234567u64; //~ clippy::unreadable_literal
+    let _: u32 = 0x123456; //~ clippy::unreadable_literal
+    let _: u32 = 0xABCDEF; //~ clippy::unreadable_literal
+    let _: u32 = 0b101010101010; //~ clippy::unreadable_literal
+    let _: u32 = 0o123456; //~ clippy::unreadable_literal
+    let _: u32 = 0xDEAD_BEEF;
+    let _: u32 = 0xDEADBEEF; //~ clippy::unreadable_literal
+    let _: u64 = 12345;
+    let _: u64 = 12_345;
+    let _: u64 = 123_456;
+    let _: u64 = 1_234_567_890;
+    let _: u64 = 0;
+    let _: u64 = 5;
+}
+
+fn floats() {
+    let _: f64 = 123456.0; //~ clippy::unreadable_literal
+    let _: f64 = 1234567.5_f64; //~ clippy::unreadable_literal
+    let _: f64 = 123456f32 as f64; //~ clippy::unreadable_literal
+    let _: f64 = 1_234.1234567; //~ clippy::unreadable_literal
+    let _: f64 = 0.123456; //~ clippy::unreadable_literal
+    let _: f64 = 0.1234567; //~ clippy::unreadable_literal
+    let _: f64 = 12345.5;
+    let _: f64 = 1e123;
+    let _: f64 = 1234567e1; //~ clippy::unreadable_literal
+}
+
+fn places() {
+    match 1234567_u64 { //~ clippy::unreadable_literal
+        1234567 => {} //~ clippy::unreadable_literal
+        _ => {}
+    }
+    let _ = [0u8; 1234567]; //~ clippy::unreadable_literal
+    let _ = -1234567_i64; //~ clippy::unreadable_literal
+    let _ = (1234567_u64,); //~ clippy::unreadable_literal
+}
+
+const A: u64 = 12345678; //~ clippy::unreadable_literal
+static B: u32 = 1000000; //~ clippy::unreadable_literal
+
+#[doc = "12345678"]
+fn doc() {}
+
+#[repr(u32)]
+enum E {
+    A = 1000000, //~ clippy::unreadable_literal
+}
+
+fn in_macros() {
+    assert_eq!(1234567_u64, 7654321); //~ clippy::unreadable_literal
+    println!("{}", 1234567); //~ clippy::unreadable_literal
+    let _ = vec![1234567_u64]; //~ clippy::unreadable_literal
+    let _ = stringify!(1234567);
+    let s = "1234567";
+}
+
+macro_rules! numbers {
+    () => {
+        1234567
+    };
+}
+
+// Levels.
+#[allow(clippy::unreadable_literal, reason = "the function")]
+fn allowed() -> u64 {
+    1234567
+}
+
+#[allow(clippy::pedantic, reason = "the group")]
+fn allowed_by_the_group() -> u64 {
+    1234567
+}
+
+#[expect(clippy::unreadable_literal, reason = "the function")]
+fn expected() -> u64 {
+    1234567
+}

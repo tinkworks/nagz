@@ -1,0 +1,74 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::needless_ifs)]
+
+fn check() -> bool {
+    true
+}
+
+fn empty(a: bool, b: u8, o: Option<u8>) {
+    if a {} //~ clippy::needless_ifs
+    if a { } //~ clippy::needless_ifs
+    if a {
+    } //~^ clippy::needless_ifs
+    if check() {} //~ clippy::needless_ifs
+    if a && check() {} //~ clippy::needless_ifs
+    if let Some(x) = o {}
+    if a && let Some(x) = o {}
+    if b == 1 {};
+    if { a } {} //~ clippy::needless_ifs
+    if (a) {} //~ clippy::needless_ifs
+    #[allow(unused_must_use)]
+    if a {} //~ clippy::needless_ifs
+    unsafe {
+        if a {}
+    }
+    let c = || {
+        if a {} //~ clippy::needless_ifs
+        1
+    };
+    for _ in 0..1 {
+        if a {}
+    }
+    matches!(a, true if { if a {} true }); //~ clippy::needless_ifs
+    println!("{}", { if a {} 1 }); //~ clippy::needless_ifs
+}
+
+fn not_empty(a: bool, b: u8) {
+    // A branch with something in it, comments, or an `else`.
+    if a { check(); }
+    if a {
+        // nothing to do
+    }
+    if a { /* nothing */ }
+    if a {} else {}
+    if a {} else if b == 1 {}
+    if a {
+        ;
+    }
+    if a {
+        ()
+    }
+    if a {
+        {}
+    }
+    if a {
+        #[cfg(all())]
+        check();
+    }
+    // The last in a block is its value, not a statement.
+    if a {}
+}
+
+fn value(a: bool) {
+    let x = if a {};
+    let y = { if a {} };
+    let z = {
+        if a {}
+    };
+}
+
+#[allow(clippy::needless_ifs)]
+fn allowed(a: bool) {
+    if a {}
+}

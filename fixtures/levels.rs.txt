@@ -55,7 +55,8 @@ mod forbidden_by_group {
 
 #[forbid(warnings)]
 mod forbidden_warnings {
-    #[allow(clippy::needless_return)]
+    // An inner attribute: `allow_attributes`, which `forbid(warnings)` makes unavoidable, only looks at outer ones.
+    #![allow(clippy::needless_return, reason = "what the fixture is for")]
     fn quiet() -> u8 {
         return 9;
     }

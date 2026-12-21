@@ -1,0 +1,159 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A mark is on the last line of the
+// `if`, so that no comment is inside its blocks.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::needless_bool_assign)]
+
+struct S {
+    flag: bool,
+    inner: (bool, [bool; 2]),
+}
+
+fn f() -> bool {
+    true
+}
+
+fn assigns(a: bool, b: u8, mut x: bool, mut y: bool, mut s: S, mut v: Vec<bool>) {
+    if a {
+        x = true;
+    } else {
+        x = false;
+    } //~^^^^ clippy::needless_bool_assign
+    if a {
+        x = false;
+    } else {
+        x = true;
+    } //~^^^^ clippy::needless_bool_assign
+    if a {
+        x = true;
+    } else {
+        x = true;
+    } //~^^^^ clippy::needless_bool_assign
+    if a { x = false } else { x = false } //~ clippy::needless_bool_assign
+    if a { x = true; } else { x = false; } //~ clippy::needless_bool_assign
+    if b == 1 && a {
+        s.flag = true;
+    } else {
+        s.flag = false;
+    } //~^^^^ clippy::needless_bool_assign
+    if a {
+        s.inner.1[0] = true;
+    } else {
+        s.inner.1[0] = false;
+    } //~^^^^ clippy::needless_bool_assign
+    if a {
+        v[0] = true;
+    } else {
+        v[0] = false;
+    } //~^^^^ clippy::needless_bool_assign
+    if a {
+        {
+            x = true;
+        }
+    } else {
+        {
+            x = false
+        }
+    } //~^^^^^^^^ clippy::needless_bool_assign
+    if a {
+        (x) = true;
+    } else {
+        x = (false);
+    } //~^^^^ clippy::needless_bool_assign
+    if a {
+        x = true;
+    } else if f() {
+        x = false;
+    } else {
+        x = false;
+    } //~^^^^ clippy::needless_bool_assign
+    let u = if a { x = true } else { x = false }; //~ clippy::needless_bool_assign
+    if f() {
+        *(&mut x) = true;
+    } else {
+        *(&mut x) = false;
+    } //~^^^^ clippy::needless_bool_assign
+}
+
+fn not_this(a: bool, b: u8, mut x: bool, mut y: bool, mut s: S, mut v: Vec<bool>, mut o: Option<u8>) {
+    // Two places.
+    if a {
+        x = true;
+    } else {
+        y = false;
+    }
+    if a {
+        s.flag = true;
+    } else {
+        x = false;
+    }
+    if a {
+        v[0] = true;
+    } else {
+        v[1] = false;
+    }
+    // Not a literal, or an operation.
+    if a {
+        x = a;
+    } else {
+        x = false;
+    }
+    if a {
+        x = true;
+    } else {
+        x |= false;
+    }
+    if a {
+        x = true;
+    } else {
+        x = !a;
+    }
+    // More than the assignment.
+    if a {
+        x = true;
+        y = true;
+    } else {
+        x = false;
+    }
+    if a {
+        f();
+        x = true;
+    } else {
+        x = false;
+    }
+    // A comment.
+    if a {
+        // true
+        x = true;
+    } else {
+        x = false;
+    }
+    // A `let` in the condition, or no `else`.
+    if let Some(_) = o {
+        x = true;
+    } else {
+        x = false;
+    }
+    if a && let Some(_) = o {
+        x = true;
+    } else {
+        x = false;
+    }
+    if a {
+        x = true;
+    }
+    // An `else if` last.
+    if a {
+        x = true;
+    } else if y {
+        x = false;
+    }
+}
+
+#[allow(clippy::needless_bool_assign)]
+fn allowed(a: bool, mut x: bool) {
+    if a {
+        x = true;
+    } else {
+        x = false;
+    }
+}

@@ -1,0 +1,88 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). Comments in and around what the lints
+// look at: some of the lints are silent where a fix would delete one, and some don't look.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(
+    clippy::blocks_in_conditions,
+    clippy::infallible_destructuring_match,
+    clippy::manual_take,
+    clippy::match_single_binding,
+    clippy::needless_bool_assign,
+    clippy::needless_ifs,
+    clippy::reserve_after_initialization,
+    clippy::self_assignment,
+    clippy::single_element_loop,
+    clippy::some_filter,
+    clippy::unused_unit
+)]
+
+struct W(u8);
+
+fn g(_: u8) {}
+
+fn comments(a: bool, x: u8, mut y: u8, w: W, mut flag: bool) {
+    if { /* c */ a } { g(1); } //~ clippy::blocks_in_conditions
+    if {
+        // c
+        a
+    } { g(1); } //~^^^ clippy::blocks_in_conditions
+    if { let z = a; /* c */ z } { g(1); } //~ clippy::blocks_in_conditions
+    let v = match w { // c
+        W(n) => n,
+    }; //~^^ clippy::infallible_destructuring_match
+    let v2 = match w {
+        W(n) => n, // c
+    }; //~^^ clippy::infallible_destructuring_match
+    let t = if flag {
+        flag = false; // c
+        true
+    } else {
+        false // c
+    }; //~^^^^^ clippy::manual_take
+    match x { /* c */ z => g(z) } //~ clippy::match_single_binding
+    match x { z => /* c */ g(z) } //~ clippy::match_single_binding
+    match x {
+        // c
+        z => g(z),
+    } //~^^^ clippy::match_single_binding
+    if a {
+        flag = true; // c
+    } else {
+        flag = false;
+    }
+    if a {
+        flag = true;
+    } else {
+        flag = false; /* c */
+    }
+    if a { /* c */ } else { g(1); }
+    if a { // c
+    }
+    if a {} // c //~ clippy::needless_ifs
+    if a /* c */ {} //~ clippy::needless_ifs
+    if /* c */ a {} //~ clippy::needless_ifs
+    let mut w2: Vec<u8> = Vec::new();
+    // c
+    w2.reserve(1); //~^^ clippy::reserve_after_initialization
+    w2.push(1);
+    y /* c */ = /* d */ y; //~ clippy::self_assignment
+    y = y; // c //~ clippy::self_assignment
+    for z in [y /* c */] { g(z); } //~ clippy::single_element_loop
+    for z in /* c */ [y] { g(z); } //~ clippy::single_element_loop
+    let _ = Some(y) /* c */ .filter(|_| a); //~ clippy::some_filter
+    let _ = Some(y).filter(/* c */ |_| a); //~ clippy::some_filter
+}
+
+fn units() -> /* c */ () { //~ clippy::unused_unit
+    g(1);
+}
+
+fn units2()
+    // c
+    -> () //~^ clippy::unused_unit
+{
+    g(1);
+}
+
+fn units3() -> () /* c */ { //~ clippy::unused_unit
+    g(1);
+}

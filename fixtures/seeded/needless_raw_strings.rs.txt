@@ -1,0 +1,51 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). Where `needless_raw_strings`
+// fires, `needless_raw_string_hashes` doesn't look at the string.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::needless_raw_strings)]
+
+fn needless() {
+    let _ = r"abc"; //~ clippy::needless_raw_strings
+    let _ = r#"abc"#; //~ clippy::needless_raw_strings
+    let _ = r####"abc"####; //~ clippy::needless_raw_strings
+    let _ = br"abc"; //~ clippy::needless_raw_strings
+    let _ = cr#"abc"#; //~ clippy::needless_raw_strings
+    let _ = r""; //~ clippy::needless_raw_strings
+    let _ = r#""#; //~ clippy::needless_raw_strings
+    let _ = r"a'b"; //~ clippy::needless_raw_strings
+    let _ = r"a{b}"; //~ clippy::needless_raw_strings
+}
+
+fn needed() {
+    let _ = r#"a "b" c"#;
+    let _ = r"a\b";
+    let _ = br#"a "b" c"#;
+    let _ = r"a
+b\";
+}
+
+fn in_macros() {
+    println!(r"abc"); //~ clippy::needless_raw_strings
+    let _ = format!(r#"abc"#); //~ clippy::needless_raw_strings
+    assert_eq!(r"abc", "xyz"); //~ clippy::needless_raw_strings
+    let _ = vec![r"abc"]; //~ clippy::needless_raw_strings
+}
+
+fn in_patterns_and_attributes(s: &str) {
+    match s {
+        r"abc" => {} //~ clippy::needless_raw_strings
+        _ => {}
+    }
+    #[doc = r"abc"] //~ clippy::needless_raw_strings
+    fn f() {}
+}
+
+// Levels.
+#[allow(clippy::needless_raw_strings, reason = "the function")]
+fn allowed() -> &'static str {
+    r"abc"
+}
+
+#[allow(clippy::restriction, reason = "the group")]
+fn allowed_by_the_group() -> &'static str {
+    r"abc"
+}

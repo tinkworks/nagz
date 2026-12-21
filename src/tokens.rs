@@ -6,13 +6,11 @@
 //! can't: where an expression starts, what is a pattern, and which attributes are above a place.
 
 use crate::Lint;
-use crate::depth;
 use crate::modtree::attr_text;
+use crate::nesting;
 use crate::source::{self, head_start};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName};
-use ra_ap_syntax::{
-    AstNode, Direction, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent,
-};
+use ra_ap_syntax::{AstNode, Direction, Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -280,7 +278,7 @@ pub(crate) fn macro_arguments(call: &ast::MacroCall, names: &Names) -> Vec<Found
         return out;
     }
     let scope = Scope::outside(call.syntax());
-    // A list, and no recursion: macro calls nest as deep as the file says.
+    // A list, and no recursion: each call's arguments are parsed by themselves.
     let mut todo = vec![(Apart { group: tree.syntax().clone(), name }, scope)];
     while let Some((Apart { group, name }, scope)) = todo.pop() {
         let range = group.text_range();
@@ -600,26 +598,24 @@ impl Arguments {
     }
 
     /// The arguments' tree. The parser gives one for any text, and one with errors still has the expressions it could make
-    /// out.
-    fn parse(&self) -> Tree {
+    /// out. `None` when they nest too deep.
+    fn parse(&self) -> Option<Tree> {
         let edition = if self.gen_name { Edition::Edition2021 } else { Edition::Edition2024 };
         let parse = |text: String| {
-            let parse = SourceFile::parse(&text, edition);
+            let parse = nesting::parse(&text, edition)?;
             let mut errors: Vec<TextSize> = parse.errors().iter().map(|e| e.range().start()).collect();
             errors.sort_unstable();
-            let out = (parse.syntax_node(), errors);
-            depth::done_with(parse);
-            out
+            Some((parse.syntax_node(), errors))
         };
         if !self.statements && !takes_a_pattern(&self.name) {
-            let (root, errors) = parse(format!("{AS_CALL}{}\n); }}", self.text));
+            let (root, errors) = parse(format!("{AS_CALL}{}\n); }}", self.text))?;
             if errors.is_empty() {
-                return Tree { root, shift: AS_CALL.len(), parsed: Parsed::Call, errors, known: OnceCell::new() };
+                return Some(Tree { root, shift: AS_CALL.len(), parsed: Parsed::Call, errors, known: OnceCell::new() });
             }
         }
-        let (root, errors) = parse(format!("{AS_BODY}{}\n}}", self.text));
+        let (root, errors) = parse(format!("{AS_BODY}{}\n}}", self.text))?;
         let parsed = if errors.is_empty() { Parsed::Body } else { Parsed::WithErrors };
-        Tree { root, shift: AS_BODY.len(), parsed, errors, known: OnceCell::new() }
+        Some(Tree { root, shift: AS_BODY.len(), parsed, errors, known: OnceCell::new() })
     }
 
     /// The scope at `at` in the text, where the tree has the nodes `scopes` with scopes of their own around it: the
@@ -653,7 +649,7 @@ impl Arguments {
     /// Add the findings here to `out`, and the arguments that were left out, each with its scope, to `todo`. `call` is the
     /// macro call in the file, with the file's names.
     fn lint(mut self, (call, names): (&SyntaxNode, &Names), outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
-        let tree = self.parse();
+        let Some(tree) = self.parse() else { return };
         let (shift, parsed) = (tree.shift, tree.parsed);
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
         let mut nested = std::mem::take(&mut self.nested).into_iter().peekable();
@@ -843,7 +839,8 @@ fn finding(node: &SyntaxNode, call: &SyntaxNode, names: &Names) -> Option<(Lint,
     match node.kind() {
         SyntaxKind::MACRO_CALL => {
             let (lint, message) = source::std_macro(&ast::MacroCall::cast(node.clone())?)?;
-            Some((lint, head_start(node), message))
+            // The prints are `syntax::idioms::print`'s there: clippy doesn't see one that another macro passes on whole.
+            (!matches!(lint, Lint::PrintStdout | Lint::PrintStderr)).then(|| (lint, head_start(node), message))
         }
         SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
             let (lint, message) = source::expression(&ast::Expr::cast(node.clone())?, Some(call), names)?;

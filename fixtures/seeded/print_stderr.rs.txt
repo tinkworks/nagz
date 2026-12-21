@@ -1,0 +1,78 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"); where it points is the start of the
+// macro's path. `allow-print-in-tests` in clippy.toml silences tests, which a fixture can't set (it is a unit test).
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::print_stderr)]
+
+fn calls() {
+    eprintln!("x"); //~ clippy::print_stderr
+    eprint!("x"); //~ clippy::print_stderr
+    std::eprintln!("x"); //~ clippy::print_stderr
+    ::std::eprint!("x"); //~ clippy::print_stderr
+    println!("x");
+    print!("x");
+    let _ = { eprintln!("in a block"); }; //~ clippy::print_stderr
+    eprintln!("{}", { eprintln!("nested"); 1 }); //~ clippy::print_stderr
+}
+
+fn in_std_macros() {
+    assert!({ eprintln!("in assert"); true }); //~ clippy::print_stderr
+    let _ = vec![{ eprintln!("in vec"); 1 }]; //~ clippy::print_stderr
+    let _ = format!("{}", { eprint!("in format"); 1 }); //~ clippy::print_stderr
+    assert_eq!(1, { eprintln!("in assert_eq"); 1 }); //~ clippy::print_stderr
+}
+
+macro_rules! prints {
+    () => {
+        eprintln!("in a macro")
+    };
+}
+
+// A call in another macro's arguments is clippy's to see where the macro keeps it: not known here. One a `macro_rules!` writes
+// is where it is written, and not at the call.
+fn through_macros() {
+    prints!();
+}
+
+fn not_prints() {
+    use std::io::Write;
+    write!(std::io::stderr(), "x");
+    writeln!(std::io::stderr(), "x");
+    dbg!(1);
+    format!("x");
+    let s = stringify!(eprintln!("x"));
+    let _ = "eprintln!";
+}
+
+// Levels.
+#[allow(clippy::print_stderr, reason = "the function")]
+fn allowed() {
+    eprintln!("x");
+}
+
+#[allow(clippy::restriction, reason = "the group")]
+fn allowed_by_the_group() {
+    eprintln!("x");
+}
+
+#[expect(clippy::print_stderr, reason = "the statement")]
+fn expected() {
+    eprintln!("x");
+}
+
+// An attribute on a macro call goes with the call when it expands: it allows nothing.
+fn an_attribute_on_a_call_allows_nothing() {
+    #[allow(clippy::print_stderr, reason = "the statement")]
+    eprintln!("x"); //~ clippy::print_stderr
+}
+
+#[test]
+fn a_test() {
+    eprintln!("x"); //~ clippy::print_stderr
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper() {
+        eprintln!("x"); //~ clippy::print_stderr
+    }
+}

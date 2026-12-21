@@ -98,6 +98,24 @@ const KNOWN: &[Known] = &[
         way: Way::Either,
         note: "#42 (4): a `cfg_attr` that turns a lint on under a condition about a feature or the platform is not read",
     },
+    Known {
+        tag: "cfg-attr-test",
+        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: an attribute that a `cfg_attr(test, ..)` gives, which clippy sees in the test build: one that repeats another, or `restriction` as a group",
+    },
+    Known {
+        tag: "mod-attr-and-inner",
+        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
+        way: Way::Either,
+        note: "Lint::gap: an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file",
+    },
+    Known {
+        tag: "cfg-attr-test-raises",
+        lints: &["clippy::blanket_clippy_restriction_lints"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a `cfg_attr(test, warn(clippy::restriction))`, which clippy reads in the test build",
+    },
     Known { tag: "cfg-off", lints: &[], way: Way::Either, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
 ];
 
@@ -144,11 +162,7 @@ fn clippy(root: &Path) -> Result<BTreeSet<Found>, String> {
                     let spans = msg["spans"].as_array().cloned().unwrap_or_default();
                     if let Some(s) = spans.iter().find(|s| s["is_primary"] == true) {
                         let file = s["file_name"].as_str().unwrap_or("");
-                        found.insert((
-                            file.to_string(),
-                            u32::try_from(s["line_start"].as_u64().unwrap_or(0)).unwrap_or(0),
-                            code.to_string(),
-                        ));
+                        found.insert(place(file, u32::try_from(s["line_start"].as_u64().unwrap_or(0)).unwrap_or(0), code));
                     }
                 } else if level == "error" && !text.starts_with("aborting due to") && !text.starts_with("could not compile") {
                     // A lint at deny is an error too, with its lint's name as the code.
@@ -174,8 +188,21 @@ pub(crate) fn nagz(root: &Path) -> BTreeSet<Found> {
         .findings
         .iter()
         .filter(|(_, f)| f.level > Level::Allow)
-        .map(|(path, f)| (path.replace('\\', "/"), f.line, f.lint.name().to_string()))
+        .map(|(path, f)| place(&path.replace('\\', "/"), f.line, f.lint.name()))
         .collect()
+}
+
+/// Where a finding is, as the two compare it. `restriction` given as a group outside the crate's own files (the manifest, or
+/// the command line) is one finding of the crate: clippy puts it at line 0 or 1 of `clippy.toml` (by its path from the
+/// root, however deep), nagz at line 1 of each crate root, of each member. All of those are one place.
+fn place(file: &str, line: u32, code: &str) -> Found {
+    let config = file == "clippy.toml" || file.ends_with("/clippy.toml");
+    if code == "clippy::blanket_clippy_restriction_lints"
+        && ((config && line <= 1) || (line == 1 && Path::new(file).extension().is_some_and(|e| e == "rs")))
+    {
+        return ("(the crate's root)".to_string(), 1, code.to_string());
+    }
+    (file.to_string(), line, code.to_string())
 }
 
 /// The differences with the tags of their lines: `(who has it, finding, tags)`.
@@ -229,6 +256,31 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
                 ("src/lib.rs", "#[cfg_attr(unix, warn(clippy::unwrap_used))]\npub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n".into()),
+            ],
+        ),
+        (
+            "cfg-attr-test",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                (
+                    "src/lib.rs",
+                    "#[cfg_attr(test, allow(clippy::byte_char_slices))]\n#[allow(clippy::byte_char_slices)]\npub fn f() {}\n".into(),
+                ),
+            ],
+        ),
+        (
+            "mod-attr-and-inner",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                ("src/lib.rs", "#[allow(clippy::byte_char_slices)]\nmod a;\n".into()),
+                ("src/a.rs", "#![allow(clippy::byte_char_slices)]\n".into()),
+            ],
+        ),
+        (
+            "cfg-attr-test-raises",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                ("src/lib.rs", "#[cfg_attr(test, warn(clippy::restriction))]\nmod a {}\n".into()),
             ],
         ),
         (
@@ -297,11 +349,14 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("unwrap:gen-ident", &[("src/lib.rs", 2, "clippy::unwrap_used")], &[]),
     ("same-priority:all", &[], &[("src/lib.rs", 2, "clippy::needless_return")]),
-    ("same-priority:style", &[("src/lib.rs", 2, "clippy::needless_return")], &[]),
-    ("same-priority:complexity", &[], &[("src/lib.rs", 2, "clippy::needless_bool")]),
-    ("same-priority:suspicious", &[("src/lib.rs", 1, "clippy::duplicate_mod")], &[]),
-    ("same-priority:restriction", &[], &[("src/lib.rs", 2, "clippy::unwrap_used")]),
+    ("same-priority:style", &[("Cargo.toml", 7, "clippy::lint_groups_priority"), ("src/lib.rs", 2, "clippy::needless_return")], &[("Cargo.toml", 7, "clippy::lint_groups_priority")]),
+    ("same-priority:complexity", &[("Cargo.toml", 7, "clippy::lint_groups_priority")], &[("Cargo.toml", 7, "clippy::lint_groups_priority"), ("src/lib.rs", 2, "clippy::needless_bool")]),
+    ("same-priority:suspicious", &[("Cargo.toml", 7, "clippy::lint_groups_priority"), ("src/lib.rs", 1, "clippy::duplicate_mod")], &[("Cargo.toml", 7, "clippy::lint_groups_priority")]),
+    ("same-priority:restriction", &[("Cargo.toml", 7, "clippy::lint_groups_priority")], &[("Cargo.toml", 7, "clippy::lint_groups_priority"), ("src/lib.rs", 2, "clippy::unwrap_used")]),
     ("cfg-attr-other", &[("src/lib.rs", 3, "clippy::unwrap_used")], &[]),
+    ("cfg-attr-test", &[("src/lib.rs", 2, "clippy::duplicated_attributes")], &[]),
+    ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
+    ("cfg-attr-test-raises", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
     ("cfg-off", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[("src/lib.rs", 1, "clippy::duplicate_mod")]),
 ];
 

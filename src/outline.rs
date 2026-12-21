@@ -2,8 +2,8 @@
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
 use crate::cfg;
-use crate::depth;
-use crate::modtree::squeeze;
+use crate::modtree::{module_name, squeeze};
+use crate::nesting;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
@@ -143,12 +143,10 @@ pub(crate) struct Use {
 pub(crate) struct Outline {
     pub attrs: Attrs,
     pub items: Vec<Item>,
-    /// The file nests too deep to be read, so this says nothing of it.
-    pub too_deep: bool,
 }
 
 /// How many modules and bodies may hold each other in an [`Outline`]: the cache's parser allows 128 levels of JSON, of
-/// which each takes three.
+/// which each takes three. A file with more is refused as one that nests too deep ([`nesting::refuse`]).
 const MOST_NESTED: usize = 32;
 
 /// How many levels of modules and bodies there are in `items`.
@@ -179,14 +177,13 @@ pub(crate) fn may_have_path(text: &str) -> bool {
     })
 }
 
-/// The [`Outline`] of a file's text.
+/// The [`Outline`] of a file's text: empty when it nests too deep, which [`nesting::watch`] hears of.
 #[must_use]
 pub(crate) fn outline(text: &str) -> Outline {
-    let outline = depth::within(text, || outline_of(text, &depth::tree(text)));
-    outline.unwrap_or(Outline { too_deep: true, ..Outline::default() })
+    nesting::tree(text).map_or_default(|file| outline_of(text, &file))
 }
 
-/// [`outline`] of a text that is parsed already, inside a [`depth::within`].
+/// [`outline`] of a text that is parsed already: empty, and refused, when its modules and bodies nest deeper than [`MOST_NESTED`].
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
@@ -196,9 +193,10 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
         reader.item(&item, &mut items);
     }
     if levels(&items) > MOST_NESTED {
-        return Outline { too_deep: true, ..Outline::default() };
+        nesting::refuse();
+        return Outline::default();
     }
-    Outline { attrs, items, too_deep: false }
+    Outline { attrs, items }
 }
 
 /// An attribute that applies to `node`, with the predicate of the `cfg_attr` around it when a clippy run doesn't
@@ -462,7 +460,7 @@ impl Reader<'_> {
                 let comment = |k| matches!(k, SyntaxKind::COMMENT | SyntaxKind::WHITESPACE);
                 let first = node.children_with_tokens().find(|c| !comment(c.kind()));
                 let start = self.at(first.map_or(node.text_range().start(), |c| c.text_range().start()));
-                out.push(Item::Mod(Mod { name: name(m), vis: vis(m), attrs, start, paths, items }));
+                out.push(Item::Mod(Mod { name: module_name(m).unwrap_or_default(), vis: vis(m), attrs, start, paths, items }));
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
