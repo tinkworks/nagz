@@ -2,7 +2,8 @@
 
 mod or_patterns;
 
-use super::numbers::spanless::{Spanless, peel};
+use super::flow::spanless::Eq;
+use super::numbers::spanless::peel;
 use super::{Place, Sink};
 use crate::tokens::expr_start;
 use crate::{Config, Lint};
@@ -72,7 +73,11 @@ fn same_functions_in_if_condition(node: &SyntaxNode, sink: &mut Sink<'_>) {
             _ => None,
         };
     }
-    let eq = |l: &ast::Expr, r: &ast::Expr| Spanless::new(true).expr(l, r) && !Spanless::new(false).expr(l, r);
+    let eq = |l: &ast::Expr, r: &ast::Expr| Eq::new(true).expr(l, r) && !Eq::new(false).expr(l, r);
+    // A condition with no call or other side effect is no pair of `eq`, which needs one: dropping it first keeps a long chain
+    // of plain conditions from being compared with each other.
+    // A macro call is left alone too: clippy compares what it expands to, which this can't see.
+    conds.retain(|c| !Eq::new(false).expr(c, c) && !c.syntax().descendants().any(|n| n.kind() == SyntaxKind::MACRO_CALL));
     for group in same_ones(&conds, eq) {
         let message = "these `if` branches have the same function call";
         sink(Lint::SameFunctionsInIfCondition, node, expr_start(group[0].syntax()), message.into());

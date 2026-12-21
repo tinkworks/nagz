@@ -14,7 +14,7 @@ mod nesting;
 mod options;
 mod patterns;
 mod pure_macros;
-mod spanless;
+pub(in crate::syntax) mod spanless;
 mod units;
 
 pub(crate) use options::Flow;

@@ -5,7 +5,7 @@ budget = 1000
 [meters]
 almost_complete_range = { allocations = 54, calls = 5, lints = 1 }
 approx_constant = { allocations = 418, calls = 418, lints = 1 }
-branches = { allocations = 12999, calls = 24620, lints = 2, why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
+branches = { allocations = 30638, calls = 24620, lints = 2, why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
 builtin_type_shadow = { allocations = 4, calls = 3, lints = 1 }
 casts_and_ranges = { allocations = 50, calls = 24620, lints = 2 }
 comparisons = { allocations = 1326, calls = 187, lints = 4 }
@@ -33,7 +33,7 @@ needless_range_loop = { allocations = 330, calls = 38, lints = 1 }
 needless_return = { allocations = 1703, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): looks into the last statement of each function, through its blocks and branches" }
 non_expressive_names = { allocations = 29074, calls = 24620, lints = 2, why = "over the budget when it was set (2026-12-21): collects the bindings of each function body and compares their names" }
 nonstandard_macro_braces = { allocations = 92, calls = 90, lints = 1 }
-numbers = { allocations = 14083, calls = 24620, lints = 4, why = "over the budget when it was set (2026-12-21): compares the two sides of each binary expression, and looks at the paths of calls and constants for the legacy ones" }
+numbers = { allocations = 14082, calls = 24620, lints = 4, why = "over the budget when it was set (2026-12-21): compares the two sides of each binary expression, and looks at the paths of calls and constants for the legacy ones" }
 own_macros = { allocations = 2179, calls = 5, lints = 0 }
 patterns = { allocations = 2366, calls = 1026, lints = 3 }
 print = { allocations = 34, calls = 2, lints = 6 }

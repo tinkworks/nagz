@@ -2,6 +2,7 @@
 
 pub(super) mod spanless;
 
+use super::flow::spanless::Eq;
 use super::idioms::resolve::{Ns, std_path};
 use super::idioms::{in_const, msrv_allows};
 use super::{Place, Sink};
@@ -9,7 +10,7 @@ use crate::tokens::expr_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, ArithOp, AstNode, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
-use spanless::{Spanless, peel};
+use spanless::peel;
 
 /// The first Rust that has `TryFrom` (`checked_conversions`).
 const TRY_FROM: u32 = 34;
@@ -149,7 +150,7 @@ fn double_comparisons(binary: &ast::BinExpr, sink: &mut Sink<'_>) {
     let (Some(l_rel), Some(r_rel)) = (left.op_kind().and_then(relation), right.op_kind().and_then(relation)) else { return };
     let (Some(ll), Some(lr), Some(rl), Some(rr)) = (left.lhs(), left.rhs(), right.lhs(), right.rhs()) else { return };
     // Each is a comparison of its own, which has no side effect to be the same twice.
-    if !(Spanless::new(false).expr(&ll, &rl) && Spanless::new(false).expr(&lr, &rr)) {
+    if !(Eq::new(false).expr(&ll, &rl) && Eq::new(false).expr(&lr, &rr)) {
         return;
     }
     let simpler = matches!(
@@ -226,7 +227,7 @@ impl Bound {
     /// when both say one.
     fn matches(&self, other: &Bound) -> bool {
         self.kind == other.kind
-            && Spanless::new(true).expr(&self.cast, &other.cast)
+            && Eq::new(true).expr(&self.cast, &other.cast)
             && match (self.to, other.to) {
                 (Some(l), Some(r)) => l == r,
                 _ => true,

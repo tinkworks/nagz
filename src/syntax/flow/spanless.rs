@@ -35,7 +35,7 @@ impl Scope {
 }
 
 /// Two expressions, blocks or patterns being compared.
-pub(super) struct Eq {
+pub(in crate::syntax) struct Eq {
     /// `false` for what clippy calls `deny_side_effects`: an assignment, a call or a method call is never equal.
     side_effects: bool,
     left: Scope,
@@ -46,7 +46,7 @@ pub(super) struct Eq {
 }
 
 impl Eq {
-    pub(super) fn new(side_effects: bool) -> Eq {
+    pub(in crate::syntax) fn new(side_effects: bool) -> Eq {
         Eq { side_effects, left: Scope::default(), right: Scope::default(), next: 0, depth: 0 }
     }
 
@@ -65,7 +65,7 @@ impl Eq {
 
     // ---- expressions
 
-    pub(super) fn expr(&mut self, left: &ast::Expr, right: &ast::Expr) -> bool {
+    pub(in crate::syntax) fn expr(&mut self, left: &ast::Expr, right: &ast::Expr) -> bool {
         if self.depth >= DEEPEST {
             return false;
         }
