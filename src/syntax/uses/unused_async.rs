@@ -1,29 +1,40 @@
 //! `unused_async` and `unused_async_trait_impl`: an `async fn` with no `.await` in it.
+//!
+//! clippy reports a free function after the crate's pass, unless a path anywhere in the crate names it without calling
+//! it (`async_fns_as_value`); it has no exemption for an exported one. One that only its file can name is answered here;
+//! one that another file may name is a [`Candidate`] that waits for the crate ([`named_as_values`]).
 
 use super::super::{Sink, bare};
 use super::{is_rewritten, is_stub};
 use crate::Lint;
+use crate::gated::{Candidate, Via, When};
+use crate::krate::Crate;
 use crate::source::head_start;
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+
+const MESSAGE: &str = "unused `async` for function with no await statements";
+
+/// An `async fn` with a body that clippy looks at and no `.await` of its own in it, with the trait or `impl` it is in.
+fn without_await(node: &SyntaxNode) -> Option<(ast::Fn, ast::BlockExpr, Option<SyntaxNode>)> {
+    let function = ast::Fn::cast(node.clone())?;
+    function.async_token()?;
+    let body = function.body()?;
+    let container = node.parent().filter(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST).and_then(|p| p.parent());
+    // A provided method of a trait is skipped, and one of an impl of a trait has a lint of its own.
+    let in_trait = container.as_ref().is_some_and(|c| c.kind() == SyntaxKind::TRAIT);
+    (!in_trait && !is_rewritten(node) && !is_stub(&body) && !awaits(body.syntax())).then_some((function, body, container))
+}
 
 /// Run the lints on a function `node`.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
-    let Some(function) = ast::Fn::cast(node.clone()) else { return };
-    if function.async_token().is_none() {
-        return;
-    }
-    let Some(body) = function.body() else { return };
-    let container = node.parent().filter(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST).and_then(|p| p.parent());
-    let in_trait = container.as_ref().is_some_and(|c| c.kind() == SyntaxKind::TRAIT);
+    let Some((function, body, container)) = without_await(node) else { return };
     let trait_impl = container.as_ref().and_then(|c| ast::Impl::cast(c.clone())).is_some_and(|i| i.trait_().is_some());
-    // A provided method of a trait is skipped, and one of an impl of a trait has a lint of its own.
-    if in_trait || is_rewritten(node) || is_stub(&body) || awaits(body.syntax()) {
-        return;
-    }
     let start = head_start(node);
     if !trait_impl && (container.is_some() || is_local_and_unnamed_as_a_value(&function)) {
-        sink(Lint::UnusedAsync, node, start, "unused `async` for function with no await statements".into());
+        sink(Lint::UnusedAsync, node, start, MESSAGE.into());
     }
     // Inherent methods too: clippy's pass looks at every item of an impl.
     if container.as_ref().is_some_and(|c| c.kind() == SyntaxKind::IMPL) && tail_is_returned(&body) && !has_uninhabited_param(&function) {
@@ -126,20 +137,154 @@ fn has_uninhabited_param(function: &ast::Fn) -> bool {
 /// `use`), as its `async` may be needed for what that is passed to. This reads the file for such a path, and where another
 /// file could have one it says no: a function that isn't private to the module, or a module with files of its own.
 fn is_local_and_unnamed_as_a_value(function: &ast::Fn) -> bool {
+    matches!(scope(function), Some((false, name)) if !super::facts::of(function.syntax()).value_names.contains(&name))
+}
+
+/// A free function's name, and whether a file other than its own may name it: it isn't private to a module of the file,
+/// or the module has files of its own. A function in a block can be named in that block only.
+fn scope(function: &ast::Fn) -> Option<(bool, String)> {
     let node = function.syntax();
-    let Some(name) = function.name().map(|n| bare(n.text()).to_string()) else { return false };
-    let Some(scope) = node.parent() else { return false };
+    let name = function.name().map(|n| bare(n.text()).to_string())?;
+    let scope = node.parent()?;
     match scope.kind() {
-        // A function in a block can be named in that block only.
-        SyntaxKind::STMT_LIST => {}
+        SyntaxKind::STMT_LIST => Some((false, name)),
         SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST => {
-            if function.visibility().is_some() || super::facts::of(node).out_of_line_scopes.contains(&scope.text_range()) {
-                return false;
+            Some((function.visibility().is_some() || super::facts::of(node).out_of_line_scopes.contains(&scope.text_range()), name))
+        }
+        _ => None,
+    }
+}
+
+/// The finding of a free function `item` that another file may name as a value, which waits for the crate: the crate's
+/// pass reads every file of it, this one too, for a use of the name as a value.
+pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
+    if item.kind() != SyntaxKind::FN {
+        return;
+    }
+    let Some((function, _, None)) = without_await(item) else { return };
+    let Some((true, name)) = scope(&function) else { return };
+    out.push(Candidate {
+        lint: Lint::UnusedAsync,
+        node: item.clone(),
+        start: head_start(item),
+        message: MESSAGE.into(),
+        when: When::Always,
+        via: Via::Unnamed(name),
+        traits: Vec::new(),
+        hides: Vec::new(),
+        unbuilt: None,
+        spare: true,
+    });
+}
+
+/// The names of the crate's candidates ([`candidates`]) that some file of `krate` may use as a value ([`is_value_use`]),
+/// or `None` when that can't be told: a `mod name;` has no file, a file it loads can't be read, is missing or is cut, or one
+/// has an `include!`, whose file may name anything. Only the files that have one of the names in their text are lexed.
+///
+/// A `mod name;` in the tokens of a macro (`cfg_if! { mod unix; }`) loads a file that the crate's walk doesn't follow: it is
+/// read too, from where the module's own `mod`s are. It can't be told when that file isn't there or has a `mod name;` of its
+/// own, when the macro has a `#[path]` or a `mod $name;`, or when a `macro_rules!` writes a `mod name;`.
+pub(crate) fn named_as_values(krate: &Crate<'_>, read: &dyn Fn(&Path) -> Option<String>) -> Option<HashSet<String>> {
+    use crate::outline::{Item, Mod};
+    let unloaded = |m: &crate::krate::Module<'_>| {
+        m.items.iter().enumerate().any(|(i, item)| match item {
+            Item::Mod(Mod { items: None, .. }) => m.children.get(&i).is_none_or(Vec::is_empty),
+            Item::MacroDef { mods, .. } => *mods,
+            Item::Macro { mods, words, .. } => !mods.is_empty() && words.iter().any(|w| w == "path"),
+            _ => false,
+        })
+    };
+    if !krate.missing.is_empty() || !krate.cut.is_empty() || krate.modules.iter().any(unloaded) {
+        return None;
+    }
+    let wanted: HashSet<&str> = krate
+        .modules
+        .iter()
+        .flat_map(|m| m.items)
+        .filter_map(|item| match item {
+            Item::Gated(p) => match &p.gate {
+                crate::gated::Gate::Unnamed(name) => Some(name.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let mut named = HashSet::new();
+    // A file with an `include!` may name anything.
+    let mut scan = |text: &str| {
+        if wanted.iter().any(|name| text.contains(name)) {
+            values_in(text, &wanted, &mut named);
+        }
+        !text.contains("include!")
+    };
+    for m in &krate.modules {
+        for name in m.items.iter().flat_map(|item| match item {
+            Item::Macro { mods, .. } => mods.as_slice(),
+            _ => &[],
+        }) {
+            let text = [m.dir.join(format!("{name}.rs")), m.dir.join(name).join("mod.rs")].iter().find_map(|f| read(f))?;
+            if declares_a_file_module(&text) || !scan(&text) {
+                return None;
             }
         }
-        _ => return false,
     }
-    !super::facts::of(node).value_names.contains(&name)
+    let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
+    for file in files {
+        if !scan(&read(file)?) {
+            return None;
+        }
+    }
+    Some(named)
+}
+
+/// Does `text` have a `mod` followed by a word and `;`, in a macro's tokens too: a module of a file of its own?
+fn declares_a_file_module(text: &str) -> bool {
+    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
+    let mut at = 0usize;
+    let mut last: [(TokenKind, &str); 2] = [(TokenKind::Whitespace, ""); 2];
+    for token in tokenize(text, FrontmatterAllowed::No) {
+        let start = at;
+        at = at.saturating_add(token.len as usize);
+        if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
+            continue;
+        }
+        if token.kind == TokenKind::Semi
+            && last[0] == (TokenKind::Ident, "mod")
+            && matches!(last[1].0, TokenKind::Ident | TokenKind::RawIdent)
+        {
+            return true;
+        }
+        last = [last[1], (token.kind, text.get(start..at).unwrap_or_default())];
+    }
+    false
+}
+
+/// Put in `named` the words of `wanted` that `text` may use as a value. As in the tokens of a macro ([`is_value_use`]), a
+/// word is a call when `(` follows it, and a method or the function's own name when `.` or `fn` is before it; anything
+/// else counts, a turbofish too. The lexer keeps comments and strings out, and allocates nothing.
+fn values_in(text: &str, wanted: &HashSet<&str>, named: &mut HashSet<String>) {
+    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
+    let (mut at, mut before_is_dot_or_fn, mut waiting) = (0usize, false, None);
+    for token in tokenize(text, FrontmatterAllowed::No) {
+        let start = at;
+        at = at.saturating_add(token.len as usize);
+        if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
+            continue;
+        }
+        let word = text.get(start..at).unwrap_or_default();
+        if let Some(name) = waiting.take()
+            && token.kind != TokenKind::OpenParen
+        {
+            named.insert(String::from(name));
+        }
+        if matches!(token.kind, TokenKind::Ident | TokenKind::RawIdent) && !before_is_dot_or_fn {
+            waiting = wanted.get(bare(word)).copied();
+        }
+        before_is_dot_or_fn = token.kind == TokenKind::Dot || (token.kind == TokenKind::Ident && word == "fn");
+    }
+    if let Some(name) = waiting {
+        named.insert(String::from(name));
+    }
 }
 
 /// Is `token` a name `name` that something may use as a value: any mention but a call of the path, and the function's own
@@ -250,12 +395,77 @@ mod tests {
     }
 
     #[test]
-    fn a_function_that_other_files_may_name_is_left_alone() {
-        assert_eq!(unused("pub async fn f() {}\n").len(), 0);
-        assert_eq!(unused("pub(crate) async fn f() {}\n").len(), 0);
+    fn a_function_that_other_files_may_name_waits_for_the_crate() {
+        // A file by itself is a crate: clippy has no exemption for what it exports.
+        assert_eq!(unused("pub async fn f() {}\n"), [(1, 1)]);
+        assert_eq!(unused("pub(crate) async fn f() {}\n"), [(1, 1)]);
+        assert_eq!(unused("pub mod m {\n    pub async fn f() {}\n}\n"), [(2, 5)]);
+        assert_eq!(unused("pub async fn f() {}\nfn g() { spawn(f); }\n").len(), 0);
+        assert_eq!(unused("pub async fn f() {}\npub use self::f as h;\n").len(), 0);
+        assert_eq!(unused("pub async fn f() {}\nfn g() { f(); }\n").len(), 1);
+        assert_eq!(unused("#[allow(clippy::unused_async)]\npub async fn f() {}\n").len(), 0);
+        assert_eq!(unused("pub async fn f() -> u8 { todo!() }\n").len(), 0);
+        // A module that isn't there may name it.
         assert_eq!(unused("async fn f() {}\nmod other;\n").len(), 0);
+        assert_eq!(unused("pub async fn f() {}\nmod other;\n").len(), 0);
         assert_eq!(unused("mod m { async fn f() {} mod other; }\n").len(), 0);
         assert_eq!(unused("mod m { async fn f() {} }\nmod other;\n").len(), 1);
+    }
+
+    #[test]
+    fn a_function_named_as_a_value_in_another_file_is_left_alone() {
+        let lib = "#![warn(clippy::unused_async)]\npub mod a;\nmod b;\npub async fn f() {}\npub async fn called() {}\n";
+        let of = |b: &str| {
+            crate::crate_lints::tests::found(
+                &[("src/lib.rs", lib), ("src/a.rs", "pub async fn g() {}\n"), ("src/b.rs", b)],
+                Lint::UnusedAsync,
+            )
+        };
+        assert_eq!(of(""), ["src/a.rs:1", "src/lib.rs:4", "src/lib.rs:5"]);
+        assert_eq!(of("fn h() { let _ = crate::called(); let _ = crate::a::g(); }\n"), ["src/a.rs:1", "src/lib.rs:4", "src/lib.rs:5"]);
+        assert_eq!(of("fn h() { takes(crate::f); takes(crate::a::g); }\n"), ["src/lib.rs:5"]);
+        assert_eq!(of("use crate::a::g as _;\nfn h() { m!(crate::f); }\n"), ["src/lib.rs:5"]);
+        assert_eq!(of("fn h() { let _ = crate::a::g::<u8>; }\n"), ["src/lib.rs:4", "src/lib.rs:5"]);
+        // A method has no such exemption: clippy's paths are those of free functions.
+        assert_eq!(of("fn h() { let _ = S::f; }\n"), ["src/a.rs:1", "src/lib.rs:5"], "a word is a word");
+        assert_eq!(of("include!(\"x.rs\");\n").len(), 0);
+    }
+
+    #[test]
+    fn a_module_that_a_macro_declares_is_read_too() {
+        // As tokio's `cfg_rt! { pub mod runtime; }` and `cfg_if! { mod unix; }`: the crate's walk doesn't load the file.
+        let lib = "#![warn(clippy::unused_async)]\nmacro_rules! cfg_rt { ($($i:item)*) => { $( #[cfg(all())] $i )* } }\n\
+                   cfg_rt! { pub mod rt; }\npub async fn named() {}\npub mod inline { pub async fn named_too() {} }\n\
+                   async fn private_named() {}\nasync fn private() {}\npub async fn exported() {}\n";
+        let rt = "pub fn h() { crate::spawn(crate::named); crate::spawn(crate::inline::named_too); crate::spawn(crate::private_named); }\n";
+        let of = |files: &[(&str, &str)]| crate::crate_lints::tests::found(&[&[("src/lib.rs", lib)], files].concat(), Lint::UnusedAsync);
+        assert_eq!(of(&[("src/rt.rs", rt)]), ["src/lib.rs:7", "src/lib.rs:8"]);
+        assert_eq!(of(&[("src/rt/mod.rs", rt)]), ["src/lib.rs:7", "src/lib.rs:8"]);
+        // Where it can't be read, or loads files of its own, nothing is told.
+        assert_eq!(of(&[]), [""; 0]);
+        assert_eq!(of(&[("src/rt.rs", &format!("{rt}mod deeper;\n")), ("src/rt/deeper.rs", "")]), [""; 0]);
+        let at = |text: &str| crate::crate_lints::tests::found(&[("src/lib.rs", text), ("src/rt.rs", rt)], Lint::UnusedAsync);
+        assert_eq!(at("#![warn(clippy::unused_async)]\nm! { #[path = \"rt.rs\"] mod other; }\npub async fn f() {}\n"), [""; 0]);
+        assert_eq!(
+            at("#![warn(clippy::unused_async)]\nmacro_rules! m { ($n:ident) => { mod $n; } }\nm!(rt);\npub async fn f() {}\n"),
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_private_function_beside_a_module_that_a_macro_declares_waits_for_the_crate() {
+        assert_eq!(unused("async fn f() {}\ncfg_if! { if #[cfg(unix)] { mod unix; } }\n").len(), 0);
+        assert_eq!(unused("async fn f() {}\nmacro_rules! m { ($n:ident) => { mod $n; } }\nm!(other);\n").len(), 0);
+        assert_eq!(unused("async fn f() {}\nm! { mod inline {} }\n").len(), 1);
+        let lib = "#![warn(clippy::unused_async)]\nhide! { mod hidden; }\nasync fn named() {}\nasync fn not_named() {}\n";
+        let files = [("src/lib.rs", lib), ("src/hidden.rs", "fn h() { takes(crate::named); }\n")];
+        assert_eq!(crate::crate_lints::tests::found(&files, Lint::UnusedAsync), ["src/lib.rs:4"]);
+    }
+
+    #[test]
+    fn a_crate_with_a_file_that_is_not_there_is_silent() {
+        let lib = "#![warn(clippy::unused_async)]\nmod gone;\npub async fn f() {}\n";
+        assert_eq!(crate::crate_lints::tests::found(&[("src/lib.rs", lib)], Lint::UnusedAsync), [""; 0]);
     }
 
     #[test]

@@ -1,0 +1,61 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unused_async)]
+
+// clippy has no exemption for what a crate exports: it is silent only when a path of the crate names the function
+// without calling it. `values.rs` is another file that names some of these.
+mod values;
+
+pub async fn ua_exported() {} //~ clippy::unused_async
+pub(crate) async fn ua_in_the_crate() -> u8 { 1 } //~ clippy::unused_async
+pub async fn ua_called_elsewhere() {} //~ clippy::unused_async
+pub async fn ua_passed_elsewhere() {}
+pub async fn ua_used_elsewhere() {}
+pub async fn ua_in_a_macro_elsewhere() {}
+pub async fn ua_turbofish_elsewhere<T>() {}
+// Private, in a module with a file of its own, which may name it.
+async fn ua_private() {} //~ clippy::unused_async
+async fn ua_private_named_below() {}
+
+pub mod ua_inner {
+    pub async fn ua_nested() {} //~ clippy::unused_async
+}
+
+pub async fn ua_awaits() {
+    ua_exported().await;
+}
+
+pub async fn ua_awaits_in_every_build() {
+    #[cfg(all())]
+    ua_exported().await;
+}
+
+pub async fn ua_stub() -> u8 {
+    todo!()
+}
+
+#[allow(clippy::unused_async)]
+pub async fn ua_allowed() {}
+
+pub struct UaS;
+
+impl UaS {
+    // A method has no exemption: clippy's paths are those of free functions.
+    pub async fn ua_method(&self) {} //~ clippy::unused_async
+}
+
+pub trait UaT {
+    fn ua_required(&self) -> impl Future<Output = ()>;
+}
+
+impl UaT for UaS {
+    async fn ua_required(&self) {}
+}
+
+// What a macro writes is clippy's expansion, which it skips.
+macro_rules! ua_make {
+    ($name:ident) => {
+        pub async fn $name() {}
+    };
+}
+ua_make!(ua_made);

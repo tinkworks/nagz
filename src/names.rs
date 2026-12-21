@@ -77,7 +77,7 @@ fn macro_words<'a>(krate: &Crate<'a>) -> HashSet<&'a str> {
     let mut words = HashSet::new();
     for item in items() {
         match item {
-            Item::Macro { name, in_use, words: all } => {
+            Item::Macro { name, in_use, words: all, .. } => {
                 words.extend(in_use.iter().map(String::as_str));
                 if writers.contains(name.as_str()) {
                     words.extend(all.iter().map(String::as_str));

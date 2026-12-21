@@ -368,13 +368,13 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-21 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 169 fixtures, 3784 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 171 fixtures, 3794 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::allow_attributes` | 396 | 1 | 14 |  |
-| `clippy::allow_attributes_without_reason` | 550 | 1 | 16 |  |
+| `clippy::allow_attributes` | 397 | 1 | 14 |  |
+| `clippy::allow_attributes_without_reason` | 553 | 1 | 16 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
 | `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::blanket_clippy_restriction_lints` | 11 | 0 | 0 | parity |
@@ -526,7 +526,7 @@ one find what the fixtures of the others hold.
 | `clippy::tabs_in_doc_comments` | 10 | 0 | 0 | parity |
 | `clippy::test_attr_in_doctest` | 8 | 0 | 0 | parity |
 | `clippy::to_string_trait_impl` | 7 | 0 | 0 | parity |
-| `clippy::todo` | 4 | 0 | 0 | parity |
+| `clippy::todo` | 5 | 0 | 0 | parity |
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::too_many_lines` | 21 | 0 | 0 | parity |
 | `clippy::toplevel_ref_arg` | 13 | 0 | 0 | parity |
@@ -539,7 +539,7 @@ one find what the fixtures of the others hold.
 | `clippy::unnested_or_patterns` | 42 | 0 | 0 | parity |
 | `clippy::unreadable_literal` | 39 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
-| `clippy::unused_async` | 15 | 0 | 6 |  |
+| `clippy::unused_async` | 29 | 0 | 0 | parity |
 | `clippy::unused_async_trait_impl` | 2 | 0 | 0 | parity |
 | `clippy::unused_self` | 50 | 0 | 1 |  |
 | `clippy::unused_unit` | 34 | 0 | 0 | parity |
@@ -556,15 +556,15 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 18 | 0 | 0 | parity |
-| **all** | **5586** | **2** | **59** | |
+| **all** | **5605** | **2** | **53** | |
 
-The 59 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
+The 53 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
 `cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), three
 `println!`s in other macros' arguments, which this leaves to std's macros, and a `use std::println as say` in a crate where
 another file has a `macro_rules!`, which may give the name. The 2 that only nagz gives are the `allow_attributes` lints on an
 item under `cfg(feature = "cargo-clippy")`, a feature that the fixtures' crate doesn't have: `Lint::gap` names both. The other
-25 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3, `unused_async` 6 and `unused_self` 1, below) and of
+19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
 batch 12 (`enum_glob_use` 4 and `wildcard_imports` 11: a glob of another file, or one a file can't tell is of its own module,
 which `Lint::gap` says).
 
@@ -660,16 +660,13 @@ merge with batch 12, `python3 -I scripts/scoreboard.py fixtures --check` (the 23
 | `clippy::too_many_lines` | 21 | 0 | 0 | parity |
 | `clippy::undocumented_unsafe_blocks` | 79 | 0 | 3 |  |
 | `clippy::unnecessary_literal_bound` | 19 | 0 | 0 | parity |
-| `clippy::unused_async` | 15 | 0 | 6 |  |
+| `clippy::unused_async` | 29 | 0 | 0 | parity |
 | `clippy::unused_async_trait_impl` | 2 | 0 | 0 | parity |
 | `clippy::unused_self` | 50 | 0 | 1 |  |
-| **the 23** | **524** | **0** | **10** | |
+| **the 23** | **536** | **0** | **4** | |
 
-The ten misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
-(`fixtures/seeded/excessive_nesting.rs.txt:198` and `:199`, `fixtures/seeded/manual_c_str_literals.rs.txt:125`); `unused_async` on
-six `pub async fn`s at the top of a file (`fixtures/seeded/disallowed_names.rs.txt:20`, `fixtures/seeded/mut_from_ref.rs.txt:141`,
-`fixtures/seeded/toplevel_ref_arg.rs.txt:14`, and batch 12's `fixtures/seeded/elidable_lifetime_names.rs.txt:63` and
-`fixtures/seeded/extra_unused_lifetimes.rs.txt:43` and `:44`), which nagz leaves because another file may name them as a value (`Lint::gap`);
+The four misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
+(`fixtures/seeded/excessive_nesting.rs.txt:198` and `:199`, `fixtures/seeded/manual_c_str_literals.rs.txt:125`),
 and `unused_self` on a `pub` method of a `pub` type in a private module that nothing re-exports
 (`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported).
 

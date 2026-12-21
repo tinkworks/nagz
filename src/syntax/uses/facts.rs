@@ -45,6 +45,12 @@ pub(super) fn of(node: &SyntaxNode) -> Rc<Facts> {
 
 fn read(root: &SyntaxNode) -> Facts {
     let mut facts = Facts::default();
+    // A `macro_rules!` that writes a `mod name;` puts it where a macro is called, after it.
+    let mut rules_write_mods = false;
+    let out_of_line = |facts: &mut Facts, n: &SyntaxNode| {
+        facts.any_out_of_line = true;
+        facts.out_of_line_scopes.extend(n.ancestors().skip(1).map(|a| a.text_range()));
+    };
     for element in crate::work::counted(root.descendants_with_tokens()) {
         match element {
             NodeOrToken::Token(t) => {
@@ -53,10 +59,12 @@ fn read(root: &SyntaxNode) -> Facts {
                 }
             }
             NodeOrToken::Node(n) => match n.kind() {
-                SyntaxKind::MODULE if ast::Module::cast(n.clone()).is_some_and(|m| m.item_list().is_none()) => {
-                    facts.any_out_of_line = true;
-                    facts.out_of_line_scopes.extend(n.ancestors().skip(1).map(|a| a.text_range()));
+                SyntaxKind::MODULE if ast::Module::cast(n.clone()).is_some_and(|m| m.item_list().is_none()) => out_of_line(&mut facts, &n),
+                // `cfg_if! { mod unix; }` loads a file too.
+                SyntaxKind::MACRO_CALL if rules_write_mods || !crate::outline::out_of_line_mods(&n).is_empty() => {
+                    out_of_line(&mut facts, &n);
                 }
+                SyntaxKind::MACRO_RULES if !crate::outline::out_of_line_mods(&n).is_empty() => rules_write_mods = true,
                 SyntaxKind::ENUM => {
                     if let Some(e) = ast::Enum::cast(n.clone()).filter(|e| e.variant_list().is_none_or(|l| l.variants().next().is_none())) {
                         facts.empty_enums.extend(e.name().map(|n| bare(n.text()).to_string()));

@@ -1,0 +1,5 @@
+pub fn uses_them() {
+    super::uam_takes(super::uam_named);
+    super::uam_takes(super::uam_inline::uam_named_too);
+    super::uam_takes(super::uam_private_named);
+}
