@@ -212,7 +212,8 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
-    let reader = Reader { text, lines: LineIndex::new(text), bodies: may_need_safety_docs(text), calls_main };
+    let reader =
+        Reader { text, lines: LineIndex::new(text), bodies: may_need_safety_docs(text), calls_main, has_async: text.contains("async") };
     let mut items = Vec::new();
     for item in file.items() {
         reader.item(&item, &mut items);
@@ -406,6 +407,8 @@ struct Reader<'a> {
     bodies: bool,
     /// Whether the file may call `main`, or a name that a `use` gives it: it has the text of a call or of a rename.
     calls_main: bool,
+    /// Whether the file may have an `async fn`, which `unused_async` may leave to the crate.
+    has_async: bool,
 }
 
 impl Reader<'_> {
@@ -487,12 +490,16 @@ impl Reader<'_> {
         if self.calls_main {
             crate::main_recursion::candidates(node, &mut candidates);
         }
+        if self.has_async {
+            crate::syntax::uses::unused_async::candidates(node, &mut candidates);
+        }
         for c in candidates {
             // What can't be exported has been reported by the file.
             let gate = match &c.via {
                 Via::Item if exportable && out.len() > before => Gate::Item { back: out.len() - before },
                 Via::Method(of) if gated::exportable_method(&c.node) => Gate::Type(of.clone()),
                 Via::Entry(path) => Gate::Entry(path.clone()),
+                Via::Unnamed(name) => Gate::Unnamed(name.clone()),
                 // What nothing exports waits for its traits, if it has any.
                 _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,
                 _ => continue,

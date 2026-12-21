@@ -1,6 +1,6 @@
 //! The lints whose finding depends on what the crate exports: `enum_variant_names`, `upper_case_acronyms`,
 //! `manual_non_exhaustive` and `module_inception`, and the lints of `signatures` that clippy spares in an exported item
-//! (`avoid-breaking-exported-api`).
+//! (`avoid-breaking-exported-api`), and `unused_async` on a function that another file may name as a value.
 //!
 //! Whether an item is exported is for [`crate::names`] to say, from every file of the crate. So a file's candidates,
 //! the findings it would have if the item were not exported, are made as the file is read and kept in its outline
@@ -53,6 +53,8 @@ pub(crate) enum Gate {
     Never,
     /// A call, by the path it names (from the module it is in): it waits for the crate's entry point.
     Entry(Vec<String>),
+    /// A function, by its name: no code of the crate may name it as a value ([`crate::syntax::uses::unused_async`]).
+    Unnamed(String),
 }
 
 /// How a candidate is exported.
@@ -66,6 +68,8 @@ pub(crate) enum Via {
     Never,
     /// A call of the crate's entry point, by its path.
     Entry(Vec<String>),
+    /// A function that another file may name as a value, by its name: a finding when no file of the crate does.
+    Unnamed(String),
 }
 
 /// A finding that waits for the exports.
@@ -151,6 +155,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         let waits = match &c.via {
             Via::Item => exportable,
             Via::Method(_) => exportable_method(&c.node),
+            Via::Unnamed(_) => true,
             Via::Never | Via::Entry(_) => false,
         };
         if !waits && c.traits.is_empty() && c.hides.is_empty() && c.spare && !matches!(c.via, Via::Entry(_)) && c.when.holds(config) {
@@ -173,6 +178,8 @@ fn may_export_member(method: &SyntaxNode) -> bool {
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> Option<String>, out: &mut Vec<(PathBuf, Finding)>) {
     let names = std::cell::OnceCell::new();
     let names = || names.get_or_init(|| Names::new(krate));
+    let values = std::cell::OnceCell::new();
+    let values = || values.get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, read));
     for (m, module) in krate.modules.iter().enumerate() {
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
@@ -184,10 +191,16 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
             {
                 continue;
             }
+            // A name that some file may use as a value, or a crate whose files can't all be read, keeps it from being a finding.
+            if let Gate::Unnamed(name) = &p.gate
+                && values().as_ref().is_none_or(|v| v.contains(name))
+            {
+                continue;
+            }
             let reach = match &p.gate {
                 Gate::Item { back } => names().reach(m, i - back),
                 Gate::Type(of) => names().reach_of(&names().types(m, of)),
-                Gate::Never | Gate::Entry(_) => Reach::Private,
+                Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
                 && crate::item_names::is_built(krate, enumeration, variant, read)

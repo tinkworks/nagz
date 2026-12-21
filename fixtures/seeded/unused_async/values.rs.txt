@@ -1,0 +1,19 @@
+use super::ua_used_elsewhere as _;
+
+pub fn takes<F: Fn() -> Fut, Fut: Future>(_: F) {}
+
+macro_rules! ua_name_it {
+    ($e:expr) => {
+        let _ = $e;
+    };
+}
+
+pub async fn uses_them(s: &super::UaS) {
+    super::ua_called_elsewhere().await;
+    takes(super::ua_passed_elsewhere);
+    ua_name_it!(super::ua_in_a_macro_elsewhere);
+    let _ = super::ua_turbofish_elsewhere::<u8>;
+    takes(super::ua_private_named_below);
+    let _ = super::UaS::ua_method;
+    s.ua_method().await;
+}

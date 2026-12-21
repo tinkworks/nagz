@@ -1,11 +1,11 @@
 {
   "clippy::allow_attributes": {
-    "both": 396,
+    "both": 397,
     "nagz_only": 1,
     "clippy_only": 14
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 550,
+    "both": 552,
     "nagz_only": 1,
     "clippy_only": 16
   },
@@ -765,7 +765,7 @@
     "clippy_only": 0
   },
   "clippy::todo": {
-    "both": 4,
+    "both": 5,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -830,9 +830,9 @@
     "clippy_only": 0
   },
   "clippy::unused_async": {
-    "both": 15,
+    "both": 27,
     "nagz_only": 0,
-    "clippy_only": 6
+    "clippy_only": 0
   },
   "clippy::unused_async_trait_impl": {
     "both": 2,

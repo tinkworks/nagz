@@ -7,7 +7,7 @@ mod disallowed;
 mod exit;
 mod facts;
 mod paths;
-mod unused_async;
+pub(crate) mod unused_async;
 mod unused_self;
 
 use super::{Place, Sink};
@@ -135,9 +135,10 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "a call in code that a macro writes, such as the body of a `macro_rules!`, and a path through a type alias or a glob that isn't std's"
         }
         Lint::UnusedAsync => {
-            "a public function, or one in a module with out-of-line modules, which another file may name as a value (clippy says \
-             nothing only when one does); a function that a macro or an attribute such as `#[tokio::main]` rewrites; the `.await` in the tokens of a \
-             macro counts, wherever the macro puts it"
+            "a function that another file may name: any word of its name that is no call in a file of the crate counts as a use \
+             as a value (clippy asks what each path resolves to), and so does a word in code that no build has; a crate with an \
+             `include!` or a file that can't be read is silent; a function that a macro or an attribute such as `#[tokio::main]` \
+             rewrites; the `.await` in the tokens of a macro counts, wherever the macro puts it"
         }
         Lint::UnusedAsyncTraitImpl => {
             "a parameter of an uninhabited type that isn't written as `!` or `Infallible` or an empty `enum` of the file; a function \
