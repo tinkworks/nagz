@@ -471,10 +471,42 @@ finding is `(file, line, column, lint, message)`, with every lint at warn wherev
 
 - **crates.io**: `python3 -I scripts/registry.py run --nagz target/release/nagz --lints <the 26> --work DIR --target DIR --out
   result.json`, then `scripts/registry.py table --out result.json`, over the 901 crates of the VM's cargo registry; the ones that build
-  offline are compared (the others need a dependency that the registry doesn't have). RESULTS_REGISTRY
+  offline are compared (the others need a dependency that the registry doesn't have). The registry has 1043 crates, 438 built offline, 5366 files read. Findings as both / nagz only / clippy only, by lint:
+
+| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |
+|---|--:|--:|--:|--:|--:|--:|
+| `checked_conversions` | 13 | 3 | 0 | 0 | 0 | 3 |
+| `doc_lazy_continuation` | 549 | 1 | 0 | 112 | 0 | 2 |
+| `doc_link_with_quotes` | 5 | 3 | 0 | 1 | 0 | 0 |
+| `doc_markdown` | 6398 | 279 | 195 | 444 | 3 | 2266 |
+| `doc_overindented_list_items` | 96 | 10 | 0 | 0 | 0 | 0 |
+| `double_comparisons` | 0 | 0 | 1 | 0 | 0 | 0 |
+| `elidable_lifetime_names` | 960 | 280 | 13 | 67 | 0 | 10 |
+| `empty_docs` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `enum_glob_use` | 247 | 9 | 0 | 9 | 0 | 122 |
+| `extra_unused_lifetimes` | 1 | 0 | 0 | 0 | 0 | 0 |
+| `legacy_numeric_constants` | 93 | 6 | 6 | 0 | 0 | 44 |
+| `linkedlist` | 0 | 0 | 0 | 2 | 0 | 0 |
+| `many_single_char_names` | 383 | 22 | 44 | 1 | 0 | 44 |
+| `needless_lifetimes` | 226 | 7 | 0 | 17 | 0 | 0 |
+| `pub_underscore_fields` | 336 | 0 | 0 | 5385 | 0 | 1926 |
+| `similar_names` | 35527 | 15 | 50 | 42 | 0 | 28 |
+| `unnested_or_patterns` | 62 | 2 | 0 | 2 | 0 | 9 |
+| `verbose_bit_mask` | 41 | 0 | 0 | 1 | 0 | 2 |
+| `wildcard_imports` | 22 | 15 | 0 | 1 | 0 | 417 |
+
+  What only nagz gives is code that clippy didn't compile on this host (README, "It reports code under a `cfg` that is off"):
+  under a `cfg` or a feature that is off, in a module that is `#[cfg(test)]` (the test build needs dev-dependencies that the
+  registry may lack), or in a file that no `mod` of the build loads. The three left are in code a `cfg` leaves out (rustix's
+  `timespec` module, mio's `net`), which `-Zunpretty=expanded` shows is not compiled. What only clippy gives is code of a macro
+  (the lints do not read what a macro writes or the arguments of a macro that isn't std's), docs by `#[doc = ..]` or
+  `include_str!`, a glob into another file or another crate, and, for `pub_underscore_fields`, a type that a `pub use` makes
+  reachable or a feature that clippy was given and nagz's default doesn't have.
 - **The tinkworks repositories** at the pins of `scoreboard/*.pin` (main on 2026-12-20): `python3 -I scripts/scoreboard.py corpus
   brrrlift ci-setup ci-verdict erk lock-rules mek nagz one-unit pgmem pgmig release-plan repo-rules reseetz rust-build tot`, the
-  `force-warn` table. RESULTS_CORPORA simee and spectra were not compared with clippy (clippy doesn't build them in 4 GB): nagz
+  `force-warn` table. At `abbf4fb`: 15 repositories, 0 findings that clippy doesn't give. Both give `doc_markdown` 198, `many_single_char_names`
+  46, `similar_names` 80, `unnested_or_patterns` 4 and `elidable_lifetime_names` 2; only clippy gives `enum_glob_use` 11 (globs
+  of another file or crate) and one each of `doc_markdown`, `many_single_char_names` and `similar_names`. simee and spectra were not compared with clippy (clippy doesn't build them in 4 GB): nagz
   gives 3,346 and 494 findings of these lints on them at every site, and none of them at the repositories' own levels except
   those of `needless_range_loop` and `needless_bool`, which are not of this batch.
 - **What nagz gives that clippy doesn't** is code that clippy didn't compile (README, "It reports code under a `cfg` that is off");
@@ -565,6 +597,20 @@ each build in turn; medians; instructions from `/usr/bin/time -l`), main at 5864
 
 Without a cache the lints are 55% of the instructions on the large workspace, 0.39 G each on average (each meter turned
 off in turn, three runs). The counts are the same in every run on one machine; instructions vary by up to 0.6%.
+
+Batch 12 adds 26 lints to the 85 of main (06c7d63). Measured on 2026-12-21, Intel Xeon @ 3.60GHz, 4 vCPU, 4 GB, Linux 6.1, release
+builds, `scripts/speed.py table --before <main's target/release/nagz> --after target/release/nagz --large <simee at its pin> --small
+<one-unit at its pin> --reps 7` (medians of 7; the instructions are not read on Linux):
+
+| workspace | no cache, 4 threads | no cache, 1 thread | cached | one file changed (`--base HEAD`) | peak memory, no cache |
+|---|--:|--:|--:|--:|--:|
+| large (1,833 files) | 2301 to 2919 ms (+27%) | 7674 to 10166 ms (+33%) | 622 to 634 ms (+2%) | 904 to 938 ms (+4%) | 128 to 149 MB |
+| small (21 files) | 113 to 139 ms (+23%) | 195 to 238 ms (+22%) | 55.5 to 56.7 ms (+2%) | 188 to 192 ms (+2%) | 16.4 to 16.4 MB |
+
+The findings of the two builds are the same at the default levels. The work is 206 k allocations on the speed corpus before and 301 k
+after: the lints that look at every node first read the green tree for the word or the sign they need (`any_token`, which
+allocates nothing), and those of the doc lints and the lifetime lints that read a whole item do so only for items that have docs or
+declare a lifetime.
 
 ## License
 

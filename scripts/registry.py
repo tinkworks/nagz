@@ -166,9 +166,8 @@ def explained_by(lines, line):
         return "cfg"
     # The attributes after the docs, before the item.
     j = line
-    while j < len(lines) and j - line < 30 and (lines[j].lstrip().startswith(("///", "//!", "#[")) or not lines[j].strip()):
-        m = re.match(r"\s*#\[cfg\((.*)\)\]", lines[j])
-        if m and m.group(1).strip() != "test":
+    while j < len(lines) and j - line < 400 and (lines[j].lstrip().startswith(("///", "//!", "#[")) or not lines[j].strip()):
+        if re.match(r"\s*#\[cfg\(", lines[j]) and not re.match(r"\s*#\[cfg\(test\)\]", lines[j]):
             return "cfg"
         j += 1
     # The items around it, outermost last, and the attributes above each header.
@@ -189,9 +188,8 @@ def explained_by(lines, line):
             head -= 1
         k = head - 1
         while k >= 0 and lines[k].lstrip().startswith(("#[", "//", "#![")):
-            m = re.match(r"\s*#\[cfg\((.*)\)\]", lines[k])
-            if m:
-                return "test" if m.group(1).strip() == "test" else "cfg"
+            if re.match(r"\s*#\[cfg\(", lines[k]):
+                return "test" if re.match(r"\s*#\[cfg\(test\)\]", lines[k]) else "cfg"
             if re.match(r"\s*#\[test\]", lines[k]):
                 return "test"
             k -= 1
@@ -216,9 +214,8 @@ def declared_under(crate, rel, depth=0):
             if by_path or re.match(r"\s*(pub(\([^)]*\))?\s+)?mod\s+" + re.escape(name) + r"\s*;", text):
                 k = at - 1
                 while k >= 0 and lines[k].lstrip().startswith(("#[", "//")):
-                    m = re.match(r"\s*#\[cfg\((.*)\)\]", lines[k])
-                    if m:
-                        return "test" if m.group(1).strip() == "test" else "cfg"
+                    if re.match(r"\s*#\[cfg\(", lines[k]):
+                        return "test" if re.match(r"\s*#\[cfg\(test\)\]", lines[k]) else "cfg"
                     k -= 1
                 return declared_under(crate, above, depth + 1)
     return None
