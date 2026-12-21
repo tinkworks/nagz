@@ -5,9 +5,10 @@ use crate::config::{Set, sets_a_level};
 use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::targets::Builds;
-use crate::{Config, Level, Lint, tokens, work};
+use crate::work::metered;
+use crate::{Config, Level, Lint, nesting, tokens, work};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -26,12 +27,18 @@ pub struct Finding {
 }
 
 /// Lint `text`, the contents of a Rust file in `edition` 2024. Findings are in source order.
+///
+/// # Panics
+/// As [`lint_source_with`] does.
 #[must_use]
 pub fn lint_source(text: &str, config: &Config) -> Vec<Finding> {
     lint_source_in(text, config, false)
 }
 
 /// [`lint_source`], where `in_test_file` says the whole file is compiled only for tests.
+///
+/// # Panics
+/// As [`lint_source_with`] does.
 #[must_use]
 pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Finding> {
     lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: in_test_file })
@@ -40,13 +47,20 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 /// [`lint_source`] for a file that inherits `above` from the modules that declare it: their
 /// `allow`s apply, and a `#[cfg(test)]` among them makes the whole file test code. The lints that need the file's
 /// crate see a crate with this one file.
+///
+/// # Panics
+/// When the code nests too deep to be checked ([`Report::too_deep`](crate::Report::too_deep)): no findings would look like
+/// a clean file.
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
     // A library's file, as far as anything says.
     let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, mod_rs: true };
     let crates = [Crates { config, views: vec![view] }];
-    let mut out = lint_syntax(text, &SourceFile::parse(text, Edition::Edition2024).tree(), &crates, &StdNames::default());
-    let crate_wide = crate::crate_lints::lint_alone(text, config, above);
+    let (found, too_deep) = nesting::watch(|| {
+        let file = nesting::tree(text)?;
+        Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, config, above)))
+    });
+    let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else { panic!("the code nests too deep to be checked") };
     if !crate_wide.is_empty() {
         out.extend(crate_wide);
         out.sort_by_key(|f| (f.line, f.column));
@@ -67,7 +81,7 @@ pub(crate) struct Crates<'a> {
 pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], macros: &StdNames) -> Vec<Finding> {
     let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
-    let own = OwnMacros::new(file.syntax(), macros);
+    let own = OwnMacros::new(text, file.syntax(), macros);
     let mut out: Vec<Finding> = (0..crates.len()).flat_map(|at| lint_for(text, file, crates, at, (&lines, &attrs, &own))).collect();
     // One node can have a finding after those of the nodes in it.
     out.sort_by_key(|f| (f.line, f.column));
@@ -109,12 +123,11 @@ fn lint_for(
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    if let Some((lint, message)) =
-                        std_macro(&call).filter(|_| !own.defines(&call)).or_else(|| own.alias(&call).and_then(std_named))
-                    {
+                    let std = metered("std_macros", || std_macro(&call)).filter(|_| !own.defines(&call));
+                    if let Some((lint, message)) = std.or_else(|| metered("renamed_std_macros", || own.alias(&call).and_then(std_named))) {
                         at(lint, &node, message.into());
                     }
-                    let found = tokens::macro_arguments(&call).into_iter();
+                    let found = metered("macro_arguments", || tokens::macro_arguments(&call)).into_iter();
                     let is_own = |found: &tokens::Found| match found.lint {
                         Lint::DbgMacro => own.has("dbg"),
                         Lint::Todo => own.has("todo"),
@@ -126,7 +139,7 @@ fn lint_for(
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e))
+                if let Some((lint, message)) = metered("unwrap_and_bytes", || ast::Expr::cast(node.clone()).and_then(|e| expression(&e)))
                     && !(lint == Lint::UnwrapUsed && tokens::in_const_context(&node))
                 {
                     report(lint, &node, tokens::expr_start(&node), message.into(), &outside);
@@ -134,45 +147,57 @@ fn lint_for(
             }
             SyntaxKind::CLOSURE_EXPR => {
                 if let Some(c) = ast::ClosureExpr::cast(node.clone()) {
-                    signature_types(c.param_list(), c.ret_type(), config, &mut at);
+                    metered("type_complexity", || signature_types(c.param_list(), c.ret_type(), config, &mut at));
                 }
             }
             SyntaxKind::FN => {
                 if let Some(f) = ast::Fn::cast(node.clone()) {
-                    fn_lints(&f, config, &mut at);
+                    metered("functions", || fn_lints(&f, config, &mut at));
                 }
             }
             SyntaxKind::IF_EXPR => {
                 if let Some(i) = ast::IfExpr::cast(node.clone()) {
-                    crate::needless::needless_bool_if(&i, &mut at);
+                    metered("needless_bool", || crate::needless::needless_bool_if(&i, &mut at));
                 }
             }
             SyntaxKind::STMT_LIST => {
                 if let Some(list) = ast::StmtList::cast(node.clone()) {
-                    crate::needless::needless_bool_guard(&list, &mut at);
+                    metered("needless_bool", || crate::needless::needless_bool_guard(&list, &mut at));
                 }
             }
             SyntaxKind::FOR_EXPR => {
                 if let Some(f) = ast::ForExpr::cast(node.clone()) {
-                    crate::needless::needless_range_loop(&f, own, &mut at);
+                    metered("needless_range_loop", || crate::needless::needless_range_loop(&f, own, &mut at));
                 }
             }
             SyntaxKind::RECORD_EXPR_FIELD => {
                 if let Some(f) = ast::RecordExprField::cast(node.clone()) {
-                    redundant_field(&f, &node, &mut at);
+                    metered("redundant_field_names", || redundant_field(&f, &node, &mut at));
                 }
             }
             SyntaxKind::RECORD_FIELD | SyntaxKind::TUPLE_FIELD | SyntaxKind::STATIC | SyntaxKind::CONST | SyntaxKind::LET_STMT => {
                 if let Some(ty) = node.children().find_map(ast::Type::cast).filter(|_| !in_trait_impl(&node) && !in_extern_block(&node)) {
-                    complexity(&ty, false, config, &mut at);
+                    metered("type_complexity", || complexity(&ty, false, config, &mut at));
                 }
             }
             _ => {}
         }
-        if let Some((start, message)) = unsafe_code(&node, own) {
+        if let Some((start, message)) = metered("unsafe_code", || unsafe_code(&node, own)) {
             report(Lint::UnsafeCode, &node, start, message, &outside);
         }
-        crate::syntax::lint(&node, config, own, &mut report);
+        metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, &mut report));
+    }
+    // `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
+    if config.restriction_on_command_line {
+        let roots: Vec<Crates<'_>> = crates
+            .iter()
+            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_root.is_none()).cloned().collect() })
+            .collect();
+        let root = file.syntax();
+        for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, &roots, at) {
+            let message = "`clippy::restriction` is not meant to be enabled as a group".to_string();
+            out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message });
+        }
     }
     crate::syntax::shadows::drop_shadowed(&mut out);
     out
@@ -279,11 +304,13 @@ fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
     if !in_trait_impl {
         // An `async fn`'s type is one the compiler wrote (`impl Future<Output = ..>`), which clippy leaves alone.
         let written = f.ret_type().filter(|_| f.async_token().is_none());
-        signature_types(f.param_list(), written, config, at);
+        metered("type_complexity", || signature_types(f.param_list(), written, config, at));
     }
-    if let Some(stmts) = f.body().and_then(|b| b.stmt_list()) {
-        needless_return_in(&stmts, at);
-    }
+    metered("needless_return", || {
+        if let Some(stmts) = f.body().and_then(|b| b.stmt_list()) {
+            needless_return_in(&stmts, at);
+        }
+    });
 }
 
 /// `return x;` as the last statement, or `return x` as the tail, of a function's body, or in the
@@ -590,15 +617,14 @@ impl LineIndex {
     }
 }
 
-/// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them.
-pub(crate) fn crate_levels(text: &str) -> Vec<String> {
-    let file = SourceFile::parse(text, Edition::Edition2024).tree();
-    file.attrs().map(|a| attr_text(&a)).filter(|a| sets_a_level(a)).collect()
-}
-
-/// Does the crate root `text` have `#![no_std]`?
-pub(crate) fn is_no_std(text: &str) -> bool {
-    SourceFile::parse(text, Edition::Edition2024).tree().attrs().any(|a| attr_text(&a) == "no_std")
+/// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them, and whether
+/// it has `#![no_std]`.
+pub(crate) fn crate_attrs(text: &str) -> (Vec<String>, bool) {
+    // One that nests too deep is refused where it is linted.
+    let Some(file) = nesting::tree(text) else { return (Vec::new(), false) };
+    let attrs: Vec<String> = file.attrs().map(|a| attr_text(&a)).collect();
+    let no_std = attrs.iter().any(|a| a == "no_std");
+    (attrs.into_iter().filter(|a| sets_a_level(a)).collect(), no_std)
 }
 
 #[cfg(test)]

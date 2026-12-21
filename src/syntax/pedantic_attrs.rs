@@ -31,10 +31,38 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
         return;
     }
     if let Some(meta) = attr.meta().filter(|m| !matches!(m, ast::Meta::CfgAttrMeta(_))) {
+        let mut found = Vec::new();
         judge(&meta, attr.excl_token().is_none(), node.text_range().start(), node, config, &mut |lint, start, message| {
-            sink(lint, node, start, message.into());
+            found.push((lint, start, message));
         });
+        // clippy looks after `cfg`s are applied: what one takes away has no finding. Asked only for a finding.
+        if !found.is_empty() && !removed(node) {
+            for (lint, start, message) in found {
+                sink(lint, node, start, message.into());
+            }
+        }
     }
+}
+
+thread_local! {
+    /// The last item asked of by [`removed`], and the answer: the attributes of one item are looked at one after another,
+    /// and each would read all of them again.
+    static LAST: std::cell::RefCell<Option<(SyntaxNode, bool)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether a `cfg` that doesn't hold in a clippy run is on `node` (an attribute's item, or a function) or on what is around
+/// it.
+fn removed(node: &SyntaxNode) -> bool {
+    let item = if node.kind() == SyntaxKind::ATTR { node.parent() } else { Some(node.clone()) };
+    let Some(item) = item else { return false };
+    LAST.with_borrow_mut(|last| match last {
+        Some((known, answer)) if *known == item => *answer,
+        _ => {
+            let answer = super::attributes::list::is_removed(&item);
+            *last = Some((item, answer));
+            answer
+        }
+    })
 }
 
 /// Is the attribute `node` on a macro call, which takes it along?
@@ -50,14 +78,25 @@ pub(super) fn conditional(node: &SyntaxNode, config: &Config, report: &mut dyn F
             return;
         }
         let outer = attr.excl_token().is_none();
-        for leaf in leaves(attr.meta(), Vec::new(), None) {
+        let mut found = Vec::new();
+        for leaf in leaves(attr.meta(), None) {
             let Some(cfg) = builds(&leaf.when) else { continue };
             let cfg = cfg.cfg();
-            let found = &mut |lint, start, message| report(lint, start, message, cfg);
-            judge(&leaf.meta, outer, leaf.start, node, config, found);
+            judge(&leaf.meta, outer, leaf.start, node, config, &mut |lint, start, message| found.push((lint, start, message, cfg)));
+        }
+        if !found.is_empty() && !removed(node) {
+            for (lint, start, message, cfg) in found {
+                report(lint, start, message, cfg);
+            }
         }
     } else if let Some(function) = ast::Fn::cast(node.clone()) {
-        inline_always(&function, report);
+        let mut found = Vec::new();
+        inline_always(&function, &mut |lint, start, message, cfg| found.push((lint, start, message, cfg)));
+        if !found.is_empty() && !removed(node) {
+            for (lint, start, message, cfg) in found {
+                report(lint, start, message, cfg);
+            }
+        }
     }
 }
 
@@ -69,20 +108,26 @@ struct Leaf {
     start: TextSize,
 }
 
-/// The attributes that `meta` is or holds, in order. `start` is where the attribute they are in starts, if they are all of it.
-fn leaves(meta: Option<ast::Meta>, when: Vec<String>, start: Option<TextSize>) -> Vec<Leaf> {
-    match meta {
-        Some(ast::Meta::CfgAttrMeta(m)) => {
-            let predicate: String = m.cfg_predicate().map_or_default(|p| p.syntax().text().to_string().split_whitespace().collect());
-            let when: Vec<String> = when.into_iter().chain(Some(predicate)).collect();
-            counted(m.metas()).flat_map(|inner| leaves(Some(inner), when.clone(), None)).collect()
+/// The attributes that `meta` is or holds, in order. `start` is where the attribute they are in starts, if they are all of
+/// it. A loop and not a recursion: `cfg_attr`s in each other may be as deep as the parser lets them.
+fn leaves(meta: Option<ast::Meta>, start: Option<TextSize>) -> Vec<Leaf> {
+    let mut out = Vec::new();
+    // The predicates of the `cfg_attr`s around what is looked at, outermost first.
+    let mut when: Vec<String> = Vec::new();
+    // What is left to look at, the next last: a meta and how many `cfg_attr`s are around it.
+    let mut left: Vec<(ast::Meta, usize)> = meta.into_iter().map(|m| (m, 0)).collect();
+    while let Some((meta, depth)) = left.pop() {
+        when.truncate(depth);
+        if let ast::Meta::CfgAttrMeta(m) = &meta {
+            when.push(m.cfg_predicate().map_or_default(|p| p.syntax().text().to_string().split_whitespace().collect()));
+            let inner: Vec<ast::Meta> = counted(m.metas()).collect();
+            left.extend(inner.into_iter().rev().map(|i| (i, depth + 1)));
+        } else {
+            let start = start.filter(|_| depth == 0).unwrap_or_else(|| meta.syntax().text_range().start());
+            out.push(Leaf { meta, when: when.clone(), start });
         }
-        Some(meta) => {
-            let start = start.unwrap_or_else(|| meta.syntax().text_range().start());
-            vec![Leaf { meta, when, start }]
-        }
-        None => Vec::new(),
     }
+    out
 }
 
 /// The builds that an attribute is in.
@@ -195,11 +240,8 @@ fn inline_always(function: &ast::Fn, report: &mut dyn FnMut(Lint, TextSize, Stri
     if !function.attrs().any(|a| meta_text(a.syntax()).contains("inline")) {
         return;
     }
-    let leaves: Vec<Leaf> = function
-        .attrs()
-        .flat_map(|a| leaves(a.meta(), Vec::new(), Some(a.syntax().text_range().start())))
-        .filter(|l| is_inline(&l.meta))
-        .collect();
+    let leaves: Vec<Leaf> =
+        function.attrs().flat_map(|a| leaves(a.meta(), Some(a.syntax().text_range().start()))).filter(|l| is_inline(&l.meta)).collect();
     // The first `inline` that holds in a build is the one it has.
     let mut always = [None; 2];
     for (test, hit) in always.iter_mut().enumerate() {

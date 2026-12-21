@@ -35,9 +35,15 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&super::
     }
 }
 
-/// Is `text`, a string's token, a raw string?
-pub(super) fn is_raw(text: &str) -> bool {
-    text.starts_with(['r', 'b', 'c']) && text.trim_start_matches(['b', 'c']).starts_with('r')
+/// Is `text`, a string's token, a raw string that one of the two lints may report: one that needs no raw string, or has
+/// more hashes than it needs? Most raw strings need what they have.
+pub(super) fn may_report(text: &str) -> bool {
+    let Some(rest) = text.trim_start_matches(['b', 'c']).strip_prefix('r').filter(|_| text.starts_with(['r', 'b', 'c'])) else {
+        return false;
+    };
+    let max = rest.bytes().take_while(|&b| b == b'#').count();
+    let Some(content) = rest.get(max + 1..rest.len().saturating_sub(max + 1)) else { return false };
+    !content.contains(['\\', '"']) || hashes_needed(content, max) < max
 }
 
 /// How many `#` the raw string with `max` of them and `content` needs, as clippy counts: the longest run of a quote and
@@ -106,6 +112,16 @@ mod tests {
         assert_eq!(lints(&config), [Lint::NeedlessRawStringHashes]);
         config.set(Lint::NeedlessRawStrings, Level::Warn);
         assert_eq!(lints(&config), [Lint::NeedlessRawStrings]);
+    }
+
+    #[test]
+    fn a_raw_string_that_needs_what_it_has_is_not_worth_a_parse_of_arguments() {
+        for text in [r#"r"a""#, r##"r#"a"#"##, r###"r##"a "b" c"##"###, r#"br"a""#, r#"cr"a""#] {
+            assert!(super::may_report(text), "{text}");
+        }
+        for text in [r#""a""#, r#"r"\d""#, r##"r#"a "b" c"#"##, r#"b"a""#, "'r'"] {
+            assert!(!super::may_report(text), "{text}");
+        }
     }
 
     #[test]

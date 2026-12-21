@@ -14,6 +14,7 @@ mod std_calls;
 use super::arguments::{self, OwnMacros};
 use super::{Place, Sink, bare};
 use crate::source::own_attrs;
+use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
@@ -22,15 +23,15 @@ use std::borrow::Cow;
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if node.kind() == SyntaxKind::LITERAL {
-        approx_constant::check(node, config, outside, sink);
+        metered("approx_constant", || approx_constant::check(node, config, outside, sink));
     }
-    casts_and_ranges::check(node, config, outside, sink);
+    metered("casts_and_ranges", || casts_and_ranges::check(node, config, outside, sink));
     match node.kind() {
-        SyntaxKind::BIN_EXPR => comparisons::check(node, config, outside, sink),
-        SyntaxKind::CALL_EXPR => std_calls::check(node, config, outside, sink),
+        SyntaxKind::BIN_EXPR => metered("comparisons", || comparisons::check(node, config, outside, sink)),
+        SyntaxKind::CALL_EXPR => metered("std_calls", || std_calls::check(node, config, outside, sink)),
         SyntaxKind::METHOD_CALL_EXPR => {
-            print::explicit_write_method(node, outside, sink);
-            std_calls::check_method(node, config, outside, sink);
+            metered("explicit_write", || print::explicit_write_method(node, outside, sink));
+            metered("std_calls", || std_calls::check_method(node, config, outside, sink));
         }
         _ => {}
     }

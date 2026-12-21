@@ -6,6 +6,7 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::Lint;
+use crate::source::head_start;
 
 /// Can the literal `token` text have a finding?
 pub(super) fn is_odd(text: &str) -> bool {
@@ -32,6 +33,23 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
     sink(Lint::NonAsciiLiteral, node, start, "literal non-ASCII character detected".into());
     if text.chars().zip(text.nfc()).any(|(a, b)| a != b) && !super::shadows::is_expected(node, outside, Lint::NonAsciiLiteral) {
         sink(Lint::UnicodeNotNfc, node, start, "non-NFC Unicode sequence detected".into());
+    }
+}
+
+/// A call of std's `dbg!` with a character that isn't ASCII anywhere in it: the literal that `dbg!` makes of its argument's
+/// text has the call's span, and clippy reads the text of that span (found by running clippy on it, as for
+/// `invisible_characters`).
+pub(super) fn dbg_call(call: &SyntaxNode, own: &arguments::OwnMacros, sink: &mut Sink<'_>) {
+    let Some(macro_call) = ast::MacroCall::cast(call.clone()) else { return };
+    let is_std_dbg = crate::source::std_macro(&macro_call).is_some_and(|(lint, _)| lint == Lint::DbgMacro) && !own.defines(&macro_call);
+    if !is_std_dbg || call.text().try_for_each_chunk(|chunk| if chunk.is_ascii() { Ok(()) } else { Err(()) }).is_ok() {
+        return;
+    }
+    let start = head_start(call);
+    sink(Lint::NonAsciiLiteral, call, start, "literal non-ASCII character detected".into());
+    let text = call.text().to_string();
+    if text.chars().zip(text.nfc()).any(|(a, b)| a != b) && !super::shadows::is_expected(call, None, Lint::NonAsciiLiteral) {
+        sink(Lint::UnicodeNotNfc, call, start, "non-NFC Unicode sequence detected".into());
     }
 }
 

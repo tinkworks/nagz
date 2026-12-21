@@ -31,10 +31,16 @@ fn body_list(item: &SyntaxNode) -> Option<SyntaxNode> {
     }
 }
 
-/// Is `node`, a doc comment, the first of its list, with attributes before it and nothing else?
-fn is_first(node: &SyntaxNode) -> bool {
+/// Does `node`, a doc comment, have a line that ends in two spaces or tabs? Few have, and this asks only its own text.
+fn has_blanks(node: &SyntaxNode) -> bool {
+    node.text().to_string().split(['\n', '\r']).any(ends_in_blanks)
+}
+
+/// Is `node`, a doc comment, the first of its list that [`has_blanks`], with attributes and doc comments before it?
+fn is_first_with_blanks(node: &SyntaxNode) -> bool {
     let before = std::iter::successors(node.prev_sibling(), SyntaxNode::prev_sibling);
-    counted(before).find(|n| n.kind() != SyntaxKind::ATTR).is_none_or(|n| n.kind() != SyntaxKind::DOC_COMMENT)
+    let mut docs = counted(before).take_while(|n| matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
+    has_blanks(node) && docs.all(|n| n.kind() != SyntaxKind::DOC_COMMENT || !has_blanks(&n))
 }
 
 /// Is the attribute `text`, as [`attr_text`] gives it, `doc = ..` or `doc(hidden)`, or a `cfg_attr` with one of them? The
@@ -62,7 +68,7 @@ fn ends_in_blanks(line: &str) -> bool {
 
 /// Look for the break in the docs of the item that the doc comment `node` is the first of.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
-    let Some(of) = node.parent().filter(|_| is_first(node)) else { return };
+    let Some(of) = node.parent().filter(|_| is_first_with_blanks(node)) else { return };
     let item = match of.kind() {
         SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST => of.parent(),
         SyntaxKind::STMT_LIST => of.parent().and_then(|b| b.parent()).filter(|f| f.kind() == SyntaxKind::FN),
@@ -72,8 +78,8 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let mut nodes: Vec<SyntaxNode> = leading(&of).collect();
     let outer = nodes.len();
     nodes.extend(body_list(&of).iter().flat_map(leading));
-    // The first doc comment is the one that looks, once for the docs of the item.
-    if nodes.iter().find(|n| n.kind() == SyntaxKind::DOC_COMMENT) != Some(node) {
+    // The first doc comment with such a line is the one that looks, once for the docs of the item.
+    if nodes.iter().find(|n| n.kind() == SyntaxKind::DOC_COMMENT && has_blanks(n)) != Some(node) {
         return;
     }
     let (mut comments, mut mixed) = (Vec::new(), false);

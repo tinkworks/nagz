@@ -2,13 +2,15 @@
 
 use crate::builds::{Features, enabled};
 use crate::files::{Dir, Files};
-use crate::modtree::{Inherited, ModTree, Summary, View, files_below, summarize};
+use crate::manifest::{self, Lints};
+use crate::modtree::{Inherited, ModTree, Summary, View, files_below, inside, summarize};
+use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline_of};
 use crate::source::{Crates, lint_syntax};
 use crate::syntax::arguments::StdNames;
-use crate::targets::{Builds, may_hold_members, may_hold_targets, targets};
-use crate::{Cache, Config, Finding, Lint, crate_lints};
-use ra_ap_syntax::{Edition, SourceFile};
+use crate::targets::{Builds, look, places, targets};
+use crate::work::metered;
+use crate::{Cache, Config, Finding, Lint, crate_lints, nesting};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -20,64 +22,154 @@ pub struct Report {
     pub files: usize,
     /// Files answered from the cache.
     pub hits: usize,
-    /// The files of a crate that couldn't be read as UTF-8 text, relative to the root. A run with one, or with one of
-    /// [`Report::cut`] or [`Report::unlisted`], has no whole answer: what such a file says to others, such as an `allow` for
-    /// its modules, is missing too.
+    /// The files of a crate that couldn't be read as UTF-8 text, relative to the root: a symbolic link that leads out of the
+    /// tree is one. A run with any has no whole answer, as with what [`Report::unchecked`] gives: what such a file says to
+    /// others, such as an `allow` for its modules, is missing too.
     pub unreadable: Vec<String>,
     /// The directories that couldn't be listed and may hold a crate's files, relative to the root.
     pub unlisted: Vec<String>,
-    /// The files that couldn't be read as UTF-8 text and the directories that couldn't be listed that no crate uses, such as
-    /// a test's data: clippy doesn't read them either.
+    /// The files that couldn't be read as UTF-8 text or nest too deep and the directories that couldn't be listed that no
+    /// crate uses, such as a test's data: clippy doesn't read them either.
     pub skipped: Vec<String>,
     /// The files that a crate has in more ways than nagz follows, or below more modules, relative to the root: they and the
     /// files that they load may lack findings.
     pub cut: Vec<String>,
+    /// The files of a crate that nest too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax
+    /// tree in each other, or 128 blocks and modules, or text that may be as deep.
+    pub too_deep: Vec<String>,
+    /// The files that a crate loads from outside of the tree, and the members and directories of targets that are links out
+    /// of it or to nothing.
+    pub outside: Vec<String>,
+    /// Each `Cargo.toml` and `clippy.toml` that cargo or clippy refuses, and why. The files under it were checked at the
+    /// levels that could be read: the defaults for a file that doesn't parse. Each file with a `mod` that a build of every
+    /// target may have and that has no file in the tree is here too: rustc refuses its crate. One that only some targets
+    /// lack is in [`Report::warnings`].
+    pub refused: Vec<(String, String)>,
+    /// The others with something that cargo or clippy warns about, and what.
+    pub warnings: Vec<(String, String)>,
     /// Path (relative to the root) and finding, in path then source order.
     pub findings: Vec<(String, Finding)>,
+}
+
+const UNREADABLE: &str = "it can't be read as UTF-8 text, or is a link that leads out of the tree";
+const UNLISTED: &str = "the directory can't be listed, and may hold a crate's files";
+const TOO_DEEP: &str = "its code nests too deep";
+const OUTSIDE: &str = "a crate loads it, and it is outside of the tree";
+const CUT: &str = "not in every way that its crates have it: more than 64 differ, or it is below more than 64 files or 128 modules";
+
+impl Report {
+    /// Each path that wasn't checked, or not as clippy would have, and why. While there is one, no finding is not a clean
+    /// answer.
+    #[must_use]
+    pub fn unchecked(&self) -> Vec<(String, String)> {
+        let lists = [
+            (&self.unreadable, UNREADABLE),
+            (&self.unlisted, UNLISTED),
+            (&self.too_deep, TOO_DEEP),
+            (&self.outside, OUTSIDE),
+            (&self.cut, CUT),
+        ];
+        let all = lists.into_iter().flat_map(|(paths, why)| paths.iter().map(move |p| (p.clone(), why.to_string())));
+        all.chain(self.refused.iter().cloned()).collect()
+    }
 }
 
 /// Which lint levels apply to each directory: those of the nearest `Cargo.toml` above it, as
 /// cargo resolves them (`[lints] workspace = true` takes the root's table; no `[lints]` takes
 /// clippy's defaults). A directory in another workspace, or one the root excludes, has none.
 struct Packages<'f> {
-    files: &'f dyn Files,
+    files: &'f Whole<'f>,
     root: PathBuf,
     workspace: Config,
-    /// `[workspace.package] rust-version` of the root.
-    rust_version: Option<String>,
-    excluded: Vec<PathBuf>,
+    /// The lints of the root's `[workspace.lints]`.
+    shared: Option<Lints>,
+    /// The root's `Cargo.toml`, for the edition and the Rust version that a package takes from it.
+    workspace_manifest: toml::Table,
     configs: Vec<Config>,
     by_dir: HashMap<PathBuf, Option<usize>>,
     /// The features that are on, by package directory.
     features: BTreeMap<PathBuf, Features>,
     /// Every package directory found, for the module tree.
     dirs: Vec<PathBuf>,
+    /// Where cargo looks for their targets.
+    places: BTreeSet<PathBuf>,
+    /// Each `clippy.toml` that was read, as it was judged.
+    clippy: HashMap<PathBuf, toml::Table>,
+    /// See [`Report::refused`] and [`Report::warnings`].
+    refused: BTreeSet<(PathBuf, String)>,
+    warnings: BTreeSet<(PathBuf, String)>,
+    /// The targets that are outside of the tree.
+    outside: BTreeSet<PathBuf>,
 }
 
 impl<'f> Packages<'f> {
-    fn new(files: &'f dyn Files, base: &Config) -> Packages<'f> {
-        let root = files.root();
-        let mut workspace = base.clone();
-        let mut excluded = Vec::new();
-        let mut rust_version = None;
-        if let Some(text) = files.text(&root.join("Cargo.toml")) {
-            // A manifest that doesn't parse leaves the defaults; cargo would refuse it first.
-            let _ = workspace.apply_manifest(&text, true);
-            let doc = text.parse::<toml::Table>().unwrap_or_default();
-            let names = doc.get("workspace").and_then(|w| w.get("exclude")).and_then(toml::Value::as_array);
-            rust_version = doc.get("workspace").and_then(|w| w.get("package")?.get("rust-version")?.as_str()).map(String::from);
-            excluded = names.into_iter().flatten().filter_map(toml::Value::as_str).map(|d| root.join(d)).collect();
-        }
-        Packages {
+    fn new(files: &'f Whole<'f>, base: &Config) -> Packages<'f> {
+        let root = files.root().to_path_buf();
+        let mut packages = Packages {
             files,
-            root: root.to_path_buf(),
-            workspace,
-            rust_version,
-            excluded,
+            workspace: base.clone(),
+            shared: None,
+            workspace_manifest: toml::Table::new(),
             configs: Vec::new(),
             by_dir: HashMap::new(),
             features: enabled(files),
             dirs: Vec::new(),
+            places: BTreeSet::new(),
+            clippy: HashMap::new(),
+            refused: files.members.wrong.iter().cloned().collect(),
+            warnings: BTreeSet::new(),
+            outside: BTreeSet::new(),
+            root,
+        };
+        let manifest = packages.root.join("Cargo.toml");
+        if files.lists(&manifest) {
+            let doc = packages.manifest(&manifest, true);
+            packages.shared = packages.lints(&manifest, &doc, true);
+            if let Some(shared) = &packages.shared {
+                packages.workspace.take_lints(shared);
+            }
+            packages.workspace.take_workspace_package(&doc);
+            packages.workspace_manifest = doc;
+        }
+        packages
+    }
+
+    /// Note `why` cargo or clippy refuses the file `path`. One that no member uses is none of cargo's.
+    fn refuse(&mut self, path: &Path, why: String, used: bool) {
+        if used {
+            self.refused.insert((path.to_path_buf(), why));
+        } else {
+            self.warnings.insert((path.to_path_buf(), format!("cargo would refuse it, and no member of the workspace uses it: {why}")));
+        }
+    }
+
+    /// The manifest at `path`; what can be had of it when cargo refuses it.
+    fn manifest(&mut self, path: &Path, used: bool) -> toml::Table {
+        let Some(text) = self.files.text(path) else {
+            self.refuse(path, "it can't be read as UTF-8 text".into(), used);
+            return toml::Table::new();
+        };
+        manifest::manifest(&text).unwrap_or_else(|why| {
+            self.refuse(path, why, used);
+            manifest::table(&text)
+        })
+    }
+
+    /// The lints in the manifest `doc` at `path`: the workspace's, or the package's own.
+    fn lints(&mut self, path: &Path, doc: &toml::Table, of_workspace: bool) -> Option<Lints> {
+        let used = of_workspace || path.parent().is_some_and(|dir| self.files.members.has(dir));
+        match manifest::lints(doc, of_workspace) {
+            Ok(Some(lints)) => {
+                if used {
+                    self.warnings.extend(lints.warnings.iter().map(|w| (path.to_path_buf(), w.clone())));
+                }
+                Some(lints)
+            }
+            Ok(None) => None,
+            Err(why) => {
+                self.refuse(path, why, used);
+                None
+            }
         }
     }
 
@@ -97,73 +189,101 @@ impl<'f> Packages<'f> {
         ModTree::walk(packages, summaries, self.files)
     }
 
-    /// The `clippy.toml` (or `.clippy.toml`) clippy reads for the package in `dir`: the nearest one from `dir` up
-    /// to the root.
-    fn clippy_toml(&self, dir: &Path) -> Option<String> {
-        let mut at = Some(dir);
-        while let Some(d) = at {
-            for name in ["clippy.toml", ".clippy.toml"] {
-                if let Some(text) = self.files.text(&d.join(name)) {
-                    return Some(text);
+    /// Take the `.clippy.toml` or `clippy.toml` that clippy reads for the package in `dir`: the nearest one from `dir` up to
+    /// the root. `used` says whether cargo checks the package.
+    fn take_clippy_toml(&mut self, dir: &Path, used: bool, config: &mut Config) {
+        let dirs = dir.ancestors().take_while(|d| d.starts_with(&self.root));
+        let found = dirs.map(|d| [".clippy.toml", "clippy.toml"].map(|name| d.join(name))).find_map(|[first, second]| {
+            let (one, two) = (self.files.has(&first), self.files.has(&second));
+            let other = (one && two).then(|| second.clone());
+            one.then_some(first).or_else(|| two.then_some(second)).map(|path| (path, other))
+        });
+        let Some((path, other)) = found else { return };
+        if !self.clippy.contains_key(&path) {
+            if let Some(other) = other {
+                self.warnings.insert((other, "clippy reads the `.clippy.toml` beside it, and not this one".into()));
+            }
+            let text = self.files.text(&path).ok_or_else(|| "it can't be read as UTF-8 text".to_string());
+            let doc = match text.and_then(|text| manifest::clippy_toml(&text)) {
+                Ok((doc, warnings)) => {
+                    self.warnings.extend(warnings.into_iter().map(|w| (path.clone(), w)));
+                    doc
                 }
-            }
-            if d == self.root {
-                break;
-            }
-            at = d.parent();
+                Err(why) => {
+                    self.refuse(&path, why, used);
+                    toml::Table::new()
+                }
+            };
+            self.clippy.insert(path.clone(), doc);
         }
-        None
+        config.take_clippy_toml(&self.clippy[&path]);
     }
 
     fn resolve(&mut self, dir: &Path) -> Option<usize> {
-        if self.excluded.iter().any(|e| dir.starts_with(e)) {
+        if self.files.members.excludes(dir) {
             return None;
         }
         let manifest = dir.join("Cargo.toml");
-        if let Some(text) = self.files.text(&manifest) {
-            let doc = text.parse::<toml::Table>().unwrap_or_default();
-            let own_workspace = dir != self.root && doc.contains_key("workspace");
-            if own_workspace {
-                return None;
-            }
-            let inherits = doc.get("lints").and_then(|l| l.get("workspace")).and_then(toml::Value::as_bool) == Some(true);
-            // Cargo gives a package the workspace's lints only when it says `[lints] workspace = true`; a root
-            // package that doesn't has its own `[lints]`. A virtual manifest's directory holds no package: what is
-            // under it alone gets the workspace's.
-            let package = doc.contains_key("package");
-            let mut config = if inherits || (dir == self.root && !package) { self.workspace.clone() } else { Config::default() };
-            config.force_warn.clone_from(&self.workspace.force_warn);
-            config.set_rust_version(&doc, self.rust_version.as_deref());
-            config.deny_warnings = self.workspace.deny_warnings;
-            if !inherits && (dir != self.root || package) {
-                let _ = config.apply_manifest(&text, false);
-            }
-            // After the manifest's levels, `warnings` among them.
-            config.command_line_from(&self.workspace);
-            if package {
-                config.apply_package(&doc, &self.workspace);
-            }
-            if let Some(clippy) = self.clippy_toml(dir) {
-                // One that doesn't parse leaves the defaults; clippy would refuse it first.
-                let _ = config.apply_clippy_toml(&clippy);
-            }
-            for root_file in ["src/lib.rs", "src/main.rs"] {
-                if let Some(source) = self.files.text(&dir.join(root_file)) {
-                    config.allow_from_crate_root(&source);
+        // One that a listing leaves out, such as a vendored crate's, is no package of the workspace.
+        if !self.files.lists(&manifest) {
+            return if dir == self.root { Some(0) } else { self.of(dir.parent()?) };
+        }
+        let used = self.files.members.has(dir);
+        let doc = self.manifest(&manifest, used);
+        if dir != self.root && doc.contains_key("workspace") {
+            return None;
+        }
+        let lints = self.lints(&manifest, &doc, false).unwrap_or_default();
+        // Cargo gives a package the workspace's lints only when it says `[lints] workspace = true`; a root
+        // package that doesn't has its own `[lints]`. A virtual manifest's directory holds no package: what is
+        // under it alone gets the workspace's.
+        let takes_shared = lints.inherits || (dir == self.root && !doc.contains_key("package"));
+        let mut config = if takes_shared { self.workspace.clone() } else { Config::default() };
+        config.force_warn.clone_from(&self.workspace.force_warn);
+        config.deny_warnings = self.workspace.deny_warnings;
+        config.take_lints(&lints);
+        // After the manifest's levels, `warnings` among them.
+        config.command_line_from(&self.workspace);
+        config.flow.apply_package(&doc, Some(&self.workspace_manifest));
+        if doc.contains_key("package") {
+            config.apply_package(&doc, &self.workspace);
+        }
+        let in_use = if lints.inherits { self.shared.as_ref() } else { Some(&lints) };
+        let why = match in_use {
+            Some(Lints { no_tool: Some(tool), .. }) => Some(format!("rustc knows no tool `{tool}` with lints")),
+            None => Some("it takes its lints from a workspace, and the root of this tree has no `[workspace.lints]`".into()),
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            self.refuse(&manifest, why, used);
+        }
+        let (found, lost) = look(dir, &doc, self.files);
+        if found.is_empty() && lost.is_empty() && doc.contains_key("package") {
+            self.refuse(&manifest, "the package has no target, such as a `src/lib.rs` or a `src/main.rs`".into(), used);
+        }
+        for lost in lost {
+            match lost.path {
+                Some(path) if used && !inside(&self.root, &path) => drop(self.outside.insert(path)),
+                Some(path) => {
+                    let path = path.strip_prefix(&self.root).unwrap_or(&path).display();
+                    self.refuse(&manifest, format!("its target `{}` is `{path}`, and the tree has no such file", lost.target), used);
                 }
+                None => self.refuse(&manifest, format!("its target `{}` has no `path` and no file in the usual places", lost.target), used),
             }
-            config.features = self.features.get(dir).cloned().unwrap_or_default();
-            self.dirs.push(dir.to_path_buf());
-            let at = self.configs.iter().position(|c| *c == config).unwrap_or_else(|| {
-                self.configs.push(config);
-                self.configs.len() - 1
-            });
-            return Some(at);
         }
-        if dir == self.root {
-            return Some(0);
+        self.take_clippy_toml(dir, used, &mut config);
+        for root_file in ["src/lib.rs", "src/main.rs"] {
+            if let Some(source) = self.files.text(&dir.join(root_file)) {
+                config.allow_from_crate_root(&source);
+            }
         }
-        self.of(dir.parent()?)
+        config.features = self.features.get(dir).cloned().unwrap_or_default();
+        self.dirs.push(dir.to_path_buf());
+        self.places.extend(places(dir, &doc));
+        Some(self.configs.iter().position(|c| *c == config).unwrap_or_else(|| {
+            self.configs.push(config);
+            self.configs.len() - 1
+        }))
     }
 }
 
@@ -185,29 +305,57 @@ fn test_file(path: &Path) -> bool {
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.
 pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
+    let counting = crate::work::counting();
+    let one = || {
+        crate::work::carry(counting, || {
+            let mut mine = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                mine.push((i, work(item)));
+            }
+            mine
+        })
+    };
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.max(1))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(i) else { break };
-                        mine.push((i, work(item)));
-                    }
-                    mine
-                })
-            })
-            .collect();
+        let workers: Vec<_> = (0..threads.max(1)).map(|_| nesting::worker(scope, one)).collect();
         // A worker that panicked took its answers with it: without them the run would look clean.
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        let joined = workers.into_iter().map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        joined
+            .flat_map(|(mine, counted)| {
+                crate::work::carried(counted);
+                mine
+            })
+            .collect()
     });
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, r)| r).collect()
 }
 
-/// A file read in pass 1: its bytes, their hash, its module summary and whether that is new.
-type Read = (Vec<u8>, String, Summary, bool);
+/// A file read in pass 1.
+struct Read {
+    bytes: Vec<u8>,
+    /// Their hash.
+    key: String,
+    summary: Summary,
+    /// The cache hasn't the summary.
+    new: bool,
+    /// The file nests too deep for a summary.
+    too_deep: bool,
+}
+
+/// Read `files`, with the summaries that the cache doesn't have.
+fn read_files(files: &[(PathBuf, usize)], source: &dyn Files, known: &Cache, threads: usize) -> Vec<Option<Read>> {
+    on_threads(files, threads, |(path, _)| {
+        let bytes = source.read(path)?;
+        let key = Cache::bytes_key(&bytes);
+        if let Some(summary) = known.summary(&key) {
+            return Some(Read { bytes, key, summary: summary.clone(), new: false, too_deep: false });
+        }
+        let (summary, too_deep) = nesting::watch(|| summarize(std::str::from_utf8(&bytes).unwrap_or("")));
+        Some(Read { bytes, key, summary, new: true, too_deep })
+    })
+}
 
 /// Lint every Rust file under `root` with `threads` workers, reading and filling `cache`. The
 /// levels are those of each file's package; `base` is what a manifest's tables are applied to.
@@ -223,7 +371,7 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
 /// [`lint_tree`] on any [`Files`]: a directory, or files held in memory ([`crate::Memory`]).
 #[must_use]
 pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Report {
-    lint_scoped(source, base, cache, threads, None)
+    lint_scoped(&Whole::new(source), base, cache, threads, None)
 }
 
 /// Which files a scoped run reads and which of them it lints.
@@ -236,7 +384,7 @@ pub(crate) struct Scope {
 
 /// The packages of `source`, with the workspace's configuration last, and the Rust files that `in_scope` names with their
 /// configuration's place.
-fn files_of<'a>(source: &'a dyn Files, base: &Config, in_scope: &dyn Fn(&PathBuf) -> bool) -> (Packages<'a>, Vec<(PathBuf, usize)>) {
+fn files_of<'a>(source: &'a Whole<'a>, base: &Config, in_scope: &dyn Fn(&PathBuf) -> bool) -> (Packages<'a>, Vec<(PathBuf, usize)>) {
     let found_files: Vec<PathBuf> =
         source.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs") && in_scope(p)).cloned().collect();
     let mut packages = Packages::new(source, base);
@@ -251,32 +399,68 @@ fn files_of<'a>(source: &'a dyn Files, base: &Config, in_scope: &dyn Fn(&PathBuf
     (packages, files)
 }
 
+/// A tree's files, read, and the crates that have them.
+struct Walked<'a> {
+    packages: Packages<'a>,
+    files: Vec<(PathBuf, usize)>,
+    /// Those of `files`, in their order.
+    read: Vec<Option<Read>>,
+    summaries: HashMap<PathBuf, Summary>,
+    tree: ModTree,
+}
+
+/// Read the files that `in_scope` names and those that their crates load from elsewhere.
+fn walk_crates<'a>(source: &'a Whole<'a>, base: &Config, known: &Cache, threads: usize, in_scope: &dyn Fn(&PathBuf) -> bool) -> Walked<'a> {
+    let (mut packages, mut files) = files_of(source, base, in_scope);
+    let mut read = read_files(&files, source, known, threads);
+    let mut listed: HashSet<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
+    let mut summaries: HashMap<PathBuf, Summary> = HashMap::new();
+    let mut tree;
+    let mut from = 0;
+    // What a listing leaves out is read when a crate turns out to have it, which is rare: most trees are walked once.
+    loop {
+        let new = files[from..].iter().zip(&read[from..]).filter_map(|((path, _), r)| Some((path, r.as_ref()?)));
+        summaries.extend(new.filter(|(_, r)| r.summary != Summary::default()).map(|(path, r)| (path.clone(), r.summary.clone())));
+        from = files.len();
+        tree = packages.module_tree(&summaries);
+        let mut more: Vec<PathBuf> = tree.reached(&summaries, source).into_iter().filter(|p| !listed.contains(p)).collect();
+        if more.is_empty() {
+            break;
+        }
+        more.sort();
+        listed.extend(more.iter().cloned());
+        files.extend(more.into_iter().map(|path| {
+            // The configuration is for one that no crate has: one under an excluded directory gets the root's.
+            let at = path.parent().and_then(|d| packages.of(d)).unwrap_or(0);
+            (path, at)
+        }));
+        read.extend(read_files(&files[from..], source, known, threads));
+    }
+    Walked { packages, files, read, summaries, tree }
+}
+
+/// Put the summaries that are new in `cache`.
+fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
+    for r in read.iter().flatten() {
+        // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
+        if r.new && (!r.summary.mods.is_empty() || !r.summary.macros.is_empty()) {
+            cache.insert_summary(r.key.clone(), r.summary.clone());
+        }
+    }
+}
+
 /// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
 /// and holds only the linted files.
-pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize, scope: Option<&Scope>) -> Report {
+pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, threads: usize, scope: Option<&Scope>) -> Report {
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let linted = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p));
-    let (packages, files) = files_of(source, base, &in_scope);
     let known = &*cache;
-    let read: Vec<Option<Read>> = on_threads(&files, threads, |(path, _)| {
-        let bytes = source.read(path)?;
-        let key = Cache::bytes_key(&bytes);
-        let (summary, new) = match known.summary(&key) {
-            Some(s) => (s.clone(), false),
-            None => (summarize(std::str::from_utf8(&bytes).unwrap_or("")), true),
-        };
-        Some((bytes, key, summary, new))
-    });
-    let summaries: HashMap<PathBuf, Summary> = files
-        .iter()
-        .zip(&read)
-        .filter_map(|((path, _), r)| {
-            r.as_ref().filter(|(_, _, s, _)| *s != Summary::default()).map(|(_, _, s, _)| (path.clone(), s.clone()))
-        })
-        .collect();
+    let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, known, threads, &in_scope);
+    let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty();
+    summaries.retain(|path, _| !forgotten(path));
+    let linted = |p: &PathBuf| linted(p) && !forgotten(p);
     let configs = &packages.configs;
-    let tree = packages.module_tree(&summaries);
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
     let names = std_names(&files, &summaries, &packages, &tree);
@@ -296,13 +480,13 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }
         })
         .collect();
-    let mut done: Vec<Option<Option<Answer>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, known)));
+    let mut done: Vec<Option<Result<Answer, Unchecked>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, known)));
     let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
     let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(&read) {
-        let outline = answer.as_mut().and_then(Option::as_mut).and_then(|a| a.outline.take());
-        if let (Some(outline), Some((_, key, _, _))) = (outline, r) {
-            outlines.insert(key.as_str(), outline);
+        let outline = answer.as_mut().and_then(|a| a.as_mut().ok()).and_then(|a| a.outline.take());
+        if let (Some(outline), Some(r)) = (outline, r) {
+            outlines.insert(r.key.as_str(), outline);
         }
     }
     let package_levels: Vec<crate_lints::Package<'_>> =
@@ -311,42 +495,52 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
         .iter()
         .zip(&read)
         .filter_map(|((path, _), r)| {
-            let (bytes, key, summary, _) = r.as_ref()?;
+            let Read { bytes, key, summary, .. } = r.as_ref()?;
             Some(crate_lints::Source { path, bytes, key, mods: &summary.mods })
         })
         .collect();
     // The module tree says which of its files are in a `pub` module; one it doesn't have may still be loaded, such as by a
     // `#[path]` in a `cfg_attr`.
     let alone = files.iter().zip(&done).zip(&in_crates).filter(|(_, known)| !**known);
-    let singles = alone.filter(|((_, a), _)| a.as_ref().and_then(Option::as_ref).is_some_and(has_single));
+    let singles = alone.filter(|((_, a), _)| a.as_ref().and_then(|a| a.as_ref().ok()).is_some_and(has_single));
     let singles: Vec<&Path> = singles.map(|(((path, _), _), _)| path.as_path()).collect();
-    let private = crate_lints::not_in_pub_modules(&singles, &package_levels, &sources, &outlines, source, cache, threads);
+    let (private, deep) = crate_lints::not_in_pub_modules(&singles, &package_levels, &sources, &outlines, source, cache, threads);
     let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
     // Every one in the packages read, not only in the files linted: a change to one file can be a finding in another.
     let mut crate_wide: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
-    let (found, cut) = crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads);
+    // Those of the first pass, of a file that isn't linted, and of one that is only read for the lints of its crate.
+    let mut too_deep: BTreeSet<PathBuf> = deep.into_iter().collect();
+    too_deep.extend(files.iter().zip(&read).filter(|(_, r)| r.as_ref().is_some_and(|r| r.too_deep)).map(|((path, _), _)| path.clone()));
+    let (found, cut) =
+        metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep));
     for (path, f) in found {
         crate_wide.entry(shown(&path)).or_default().push(f);
     }
     let cut: BTreeSet<String> = cut.iter().chain(tree.cut()).map(|p| shown(p)).collect();
     let (unlisted, skipped): (Vec<_>, Vec<_>) = source.unlisted().iter().partition(|dir| may_hold_a_crate_s(dir, &packages, &tree));
     let [unlisted, skipped] = [unlisted, skipped].map(|dirs| dirs.into_iter().map(|p| shown(p)).collect());
-    let mut report = Report { cut: cut.into_iter().collect(), unlisted, skipped, ..Report::default() };
-    for r in &read {
-        // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
-        if let Some((_, key, summary, true)) = r.as_ref().filter(|(_, _, s, _)| !s.mods.is_empty() || !s.macros.is_empty()) {
-            cache.insert_summary(key.clone(), summary.clone());
-        }
-    }
+    let outside = tree.outside().iter().chain(&packages.outside).chain(&source.outside).collect::<BTreeSet<_>>();
+    let outside = outside.into_iter().map(|p| shown(p)).collect();
+    let refused = packages.refused.iter().chain(tree.missing()).map(|(p, why)| (shown(p), why.clone())).collect();
+    let warnings = packages.warnings.iter().chain(tree.lacking()).map(|(p, why)| (shown(p), why.clone())).collect();
+    let mut report = Report { cut: cut.into_iter().collect(), unlisted, skipped, outside, refused, warnings, ..Report::default() };
+    keep_summaries(&read, cache);
+    // Without any crate, every file is linted by itself.
+    let used = |i: usize| in_crates[i] || tree.is_empty();
     for (i, answer) in done.into_iter().enumerate() {
         let Some(answer) = answer else { continue };
         report.files += 1;
         let path = shown(&files[i].0);
-        let Some(Answer { key, found, hit, .. }) = answer else {
-            // Without any crate, every file is linted by itself.
-            let used = in_crates[i] || tree.is_empty();
-            if used { &mut report.unreadable } else { &mut report.skipped }.push(path);
-            continue;
+        let Answer { key, found, hit, .. } = match answer {
+            Ok(answer) => answer,
+            Err(Unchecked::Unreadable) => {
+                if used(i) { &mut report.unreadable } else { &mut report.skipped }.push(path);
+                continue;
+            }
+            Err(Unchecked::TooDeep) => {
+                too_deep.insert(files[i].0.clone());
+                continue;
+            }
         };
         report.hits += usize::from(hit);
         let stays = |f: &&Finding| f.lint != Lint::SingleComponentPathImports || in_crates[i] || private.contains(&files[i].0);
@@ -355,11 +549,49 @@ pub(crate) fn lint_scoped(source: &dyn Files, base: &Config, cache: &mut Cache, 
             cache.insert(key, found);
         }
     }
-    if !crate_wide.is_empty() {
-        report.findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
-        report.findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
+    let places: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, (path, _))| (path.as_path(), i)).collect();
+    for path in too_deep.iter().filter(|p| !forgotten(p)) {
+        let used = places.get(path.as_path()).is_none_or(|&i| used(i));
+        if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
+    add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
     report
+}
+
+/// The findings of whole crates, in the order of the files', then those of the root manifest.
+fn add_crate_wide(
+    source: &Whole<'_>,
+    findings: &mut Vec<(String, Finding)>,
+    crate_wide: BTreeMap<String, Vec<Finding>>,
+    packages: &[crate_lints::Package<'_>],
+) {
+    if !crate_wide.is_empty() {
+        findings.extend(crate_wide.into_iter().flat_map(|(path, found)| found.into_iter().map(move |f| (path.clone(), f))));
+        findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
+    }
+    crate::cargo_lints::add(source, findings, || crate_levels(source, packages));
+}
+
+/// The levels of each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
+/// root, which are those of an example's or a test's too. A target that needs a feature that is off isn't built, and clippy
+/// reads nothing of it.
+fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<Config> {
+    packages
+        .iter()
+        .flat_map(|(dir, config)| {
+            let roots: Vec<Config> = targets(dir, source)
+                .iter()
+                .filter(|t| t.is_built(&config.features))
+                .filter_map(|t| source.text(&t.root))
+                .map(|text| {
+                    let mut own = config.without_crate_root();
+                    own.allow_from_crate_root(&text);
+                    own
+                })
+                .collect();
+            if roots.is_empty() { vec![(*config).clone()] } else { roots }
+        })
+        .collect()
 }
 
 /// The crates that have a file in one of `views`, by their package's configuration among `configs`.
@@ -454,12 +686,7 @@ struct CrateNames {
 /// Whether `dir`, a directory that couldn't be listed, may hold a file of a crate: one that a `mod` looks for there, a
 /// target, or a package of the workspace.
 fn may_hold_a_crate_s(dir: &Path, packages: &Packages<'_>, tree: &ModTree) -> bool {
-    let members = || packages.files.text(&packages.root.join("Cargo.toml")).unwrap_or_default();
-    let from_root = dir.strip_prefix(&packages.root).unwrap_or(dir);
-    tree.is_empty()
-        || tree.lacks(dir)
-        || packages.dirs.iter().any(|package| may_hold_targets(package, dir, packages.files))
-        || may_hold_members(&members(), from_root)
+    tree.is_empty() || tree.lacks(dir) || any_in(&packages.places, dir) || packages.files.members.may_be_in(dir)
 }
 
 /// Whether a file has a `single_component_path_imports`, if a module of its path isn't `pub`.
@@ -480,9 +707,17 @@ struct Work<'a> {
     lint: bool,
 }
 
-/// One file's findings, from the cache when it knows them; `None` when it couldn't be read as UTF-8.
-fn lint_one(work: &Work<'_>, known: &Cache) -> Option<Answer> {
-    let (bytes, bytes_key, _, _) = work.read?;
+/// Why a file has no answer.
+enum Unchecked {
+    /// It can't be read as UTF-8 text.
+    Unreadable,
+    /// It, or the arguments of a macro in it, nests too deep.
+    TooDeep,
+}
+
+/// One file's findings, from the cache when it knows them.
+fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
+    let Read { bytes, key: bytes_key, .. } = work.read.ok_or(Unchecked::Unreadable)?;
     // What a file inherits (its test-ness, the allows above it) in each crate that has it is part of the answer, so
     // of the key, and so is each crate's configuration.
     let mut key = String::new();
@@ -493,18 +728,56 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Option<Answer> {
         let _ = write!(key, "{:?}", work.macros);
     }
     if let Some(found) = known.get(&key) {
-        return Some(Answer { key, found: found.to_vec(), hit: true, outline: None });
+        return Ok(Answer { key, found: found.to_vec(), hit: true, outline: None });
     }
-    let text = std::str::from_utf8(bytes).ok()?;
-    let file = SourceFile::parse(text, Edition::Edition2024).tree();
-    // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
-    let outline = known.outline(bytes_key).is_none().then(|| outline_of(text, &file));
-    Some(Answer { key, found: lint_syntax(text, &file, &work.crates, &work.macros), hit: false, outline })
+    let text = std::str::from_utf8(bytes).map_err(|_| Unchecked::Unreadable)?;
+    let (found, too_deep) = nesting::watch(|| {
+        let file = nesting::tree(text)?;
+        // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
+        let outline = known.outline(bytes_key).is_none().then(|| metered("crate_lints", || outline_of(text, &file)));
+        Some((lint_syntax(text, &file, &work.crates, &work.macros), outline))
+    });
+    let (found, outline) = found.filter(|_| !too_deep).ok_or(Unchecked::TooDeep)?;
+    Ok(Answer { key, found, hit: false, outline })
 }
 
 #[cfg(test)]
 mod tests {
     use super::on_threads;
+    use crate::{Cache, Config, Memory, lint_files};
+    use std::path::PathBuf;
+
+    /// What the binary says of a tree on disk, said of one in memory: a `mod` with no file, a pattern in `members` that
+    /// matches a directory with no manifest, and a member that is a link out of the tree.
+    #[test]
+    fn a_tree_in_memory_has_what_was_not_checked() {
+        let package = "[package]\nname = \"a\"\n";
+        for (files, links, unchecked) in [
+            (vec![("Cargo.toml", package), ("src/lib.rs", "mod m;\n")], vec![], "src/lib.rs"),
+            (
+                vec![
+                    ("Cargo.toml", "[workspace]\nmembers = [\"c/*\"]\n"),
+                    ("c/a/Cargo.toml", package),
+                    ("c/a/src/lib.rs", ""),
+                    ("c/d/x.md", ""),
+                ],
+                vec![],
+                "Cargo.toml",
+            ),
+            (
+                vec![("Cargo.toml", "[workspace]\nmembers = [\"c/*\"]\n"), ("c/a/Cargo.toml", package), ("c/a/src/lib.rs", "")],
+                vec![("c/o", "../../out")],
+                "c/o",
+            ),
+            (vec![("Cargo.toml", package), ("src/lib.rs", "")], vec![("tests", "/out/t")], "tests"),
+        ] {
+            let bytes = files.iter().map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()));
+            let memory = Memory::with_links(bytes, links.iter().map(|(p, to)| (PathBuf::from(p), PathBuf::from(to))));
+            let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+            let paths: Vec<String> = report.unchecked().into_iter().map(|(p, _)| p).collect();
+            assert_eq!(paths, [unchecked], "{files:?} {links:?}");
+        }
+    }
 
     /// The answers of a worker that panicked were dropped, and what was left looked like a clean run.
     #[test]

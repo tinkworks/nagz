@@ -1,0 +1,79 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::self_assignment)]
+
+struct S {
+    a: u8,
+    b: (u8, u8),
+    c: [u8; 2],
+}
+
+fn f() -> u8 {
+    1
+}
+
+fn same(mut a: u8, mut s: S, mut v: Vec<u8>, r: &mut u8, mut t: (u8, u8)) {
+    a = a; //~ clippy::self_assignment
+    s.a = s.a; //~ clippy::self_assignment
+    s.b.0 = s.b.0; //~ clippy::self_assignment
+    s.c[1] = s.c[1]; //~ clippy::self_assignment
+    v[0] = v[0]; //~ clippy::self_assignment
+    *r = *r; //~ clippy::self_assignment
+    (a) = a; //~ clippy::self_assignment
+    a = (a); //~ clippy::self_assignment
+    t.0 = t.0; //~ clippy::self_assignment
+    s.c[a as usize] = s.c[a as usize]; //~ clippy::self_assignment
+    v[1 + 1] = v[2]; //~ clippy::self_assignment
+    s . a = s .
+        a; //~^ clippy::self_assignment
+    let mut x = 1;
+    x = x; //~ clippy::self_assignment
+    {
+        let mut x = 2;
+        x = x; //~ clippy::self_assignment
+    }
+    unsafe { a = a }; //~ clippy::self_assignment
+    let u = (); // The assignment is a value.
+    let w = { a = a }; //~ clippy::self_assignment
+    if true { a = a; } //~ clippy::self_assignment
+    let _ = || a = a; //~ clippy::self_assignment
+    println!("{}", { a = a; 1 }); //~ clippy::self_assignment
+}
+
+fn not_the_same(mut a: u8, mut b: u8, mut s: S, mut v: Vec<u8>, mut t: (u8, u8)) {
+    a = b;
+    s.a = a;
+    s.b.0 = s.b.1;
+    s.c[0] = s.c[1];
+    v[0] = v[1];
+    t = (t.1, t.0);
+    // A call, a method call, or an assignment, anywhere in the places.
+    v[f() as usize] = v[f() as usize];
+    v[a as usize] = v[a as usize + 1];
+    a = f();
+    a = { a };
+    a = a + 0;
+    a = !a;
+    let mut o = Some(1);
+    o = o.take();
+    s.a = { s.a };
+    // Another variable of the same name.
+    let mut a = 1;
+    {
+        let a = 2;
+        let mut b = a;
+        b = a;
+    }
+    // Not an assignment.
+    a += a;
+    a == a;
+    // A pattern on the left of a destructuring assignment.
+    (a, b) = (a, b);
+    [a, b] = [a, b];
+    let _ = (); _ = a;
+}
+
+#[allow(clippy::self_assignment)]
+fn allowed(mut a: u8) {
+    a = a;
+}

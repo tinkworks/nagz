@@ -1,0 +1,201 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). The threshold is 2, in the
+// `clippy.toml` beside this file.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::dbg_macro, clippy::todo, clippy::unwrap_used)]
+#![warn(clippy::excessive_nesting)]
+
+fn blocks(c: bool, o: Option<u8>) {
+    if c {
+        if c {
+            let a = 1;
+        } //~^^ clippy::excessive_nesting
+    }
+    if c {
+        if c {
+            if c {
+                let b = 1;
+            }
+        } //~^^^^ clippy::excessive_nesting
+    }
+    if c {
+        if c {
+            loop {
+                break;
+            }
+            let d = {
+                1
+            };
+        } //~^^^^^^^ clippy::excessive_nesting
+    }
+    for _ in 0..1 {
+        while c {
+            match o {
+                Some(_) => {
+                    let e = 1;
+                }
+                None => {}
+            }
+            let f = |x: u8| {
+                x
+            };
+            let g = |x: u8| x;
+            if let Some(_) = o {
+                return;
+            } else {
+                return;
+            }
+        } //~^^^^^^^^^^^^^^^^ clippy::excessive_nesting
+    }
+    {
+        {
+            {
+                let h = 1;
+            }
+        } //~^^^^ clippy::excessive_nesting
+    }
+}
+
+fn not_looked_at(c: bool) {
+    // `unsafe` and a label: not blocks that start with a brace, and nothing inside is looked at.
+    if c {
+        unsafe {
+            if c {
+                if c {
+                    let a = 1;
+                }
+            }
+        }
+        'l: {
+            if c {
+                if c {
+                    let b = 1;
+                }
+            }
+        }
+    }
+    // The first of the blocks that are too nested is reported, not those in it.
+    if c {
+        if c {
+            if c {
+                if c {
+                    let d = 1;
+                }
+            }
+        } //~^^^^^^ clippy::excessive_nesting
+    }
+}
+
+mod outer {
+    fn f(c: bool) {
+        if c {
+            let a = 1;
+        } //~^^ clippy::excessive_nesting
+    }
+
+    mod inner {
+        fn g() {
+            let b = 1;
+        } //~^^ clippy::excessive_nesting
+    }
+
+    trait T {
+        fn h() {
+            let c = 1;
+        } //~^^ clippy::excessive_nesting
+    }
+}
+
+struct S;
+
+impl S {
+    fn q(c: bool) {
+        if c {
+            let a = 1;
+        } //~^^ clippy::excessive_nesting
+    }
+}
+
+trait T {
+    fn p() {
+        let z = 1;
+    }
+}
+
+fn async_and_const(c: bool) {
+    if c {
+        async {
+            let a = 1;
+        }; //~^^ clippy::excessive_nesting
+        const {
+            1
+        }; //~^^ clippy::excessive_nesting
+        async move {
+            let b = 1;
+        }; //~^^ clippy::excessive_nesting
+    }
+}
+
+#[allow(clippy::excessive_nesting)]
+fn allowed(c: bool) {
+    if c {
+        if c {
+            if c {
+                let a = 1;
+            }
+        }
+    }
+}
+
+fn item_in_block(c: bool) {
+    if c {
+        fn inner() {
+            let a = 1;
+        } //~^^ clippy::excessive_nesting
+    }
+}
+
+use std::io::Write as _;
+
+// What a macro writes in a block of its own, clippy doesn't look into: `println!` and the others that print and format, and
+// the message of `assert!`. The arguments of the macros that are not in one are blocks as written, and as deep as the call.
+fn in_macros(a: bool, x: u8) {
+    if a {
+        if a {
+            println!("{}", { 1 });
+            print!("{}", { 1 });
+            eprintln!("{}", { 1 });
+            eprint!("{}", { 1 });
+            let _ = format!("{}", { 1 });
+            let _ = format!("{}", if a { 1 } else { 2 });
+            assert!(a, "{}", { 1 });
+            assert_eq!(x, { 1 });
+            assert_ne!(x, { 1 });
+            debug_assert!({ true });
+            debug_assert_eq!(x, { 1 });
+        } //~^^^^^^^^^^^^ clippy::excessive_nesting
+    }
+    if a {
+        write!(std::io::stdout(), "{}", { 1 }).unwrap(); //~ clippy::excessive_nesting
+        writeln!(std::io::stdout(), "{}", { 1 }).unwrap(); //~ clippy::excessive_nesting
+        if a { panic!("{}", { 1 }); } //~ clippy::excessive_nesting
+        assert!({ true }); //~ clippy::excessive_nesting
+        let _ = vec![{ 1 }]; //~ clippy::excessive_nesting
+        let _ = vec![{ 1 }; 2]; //~ clippy::excessive_nesting
+        let _ = dbg!({ 1 }); //~ clippy::excessive_nesting
+        let _ = matches!(x, 1 if { true }); //~ clippy::excessive_nesting
+        if a { unreachable!("{}", { 1 }); } //~ clippy::excessive_nesting
+        if a { todo!("{}", { 1 }); } //~ clippy::excessive_nesting
+        if a { unimplemented!("{}", { 1 }); } //~ clippy::excessive_nesting
+        let _ = format_args!("{}", { 1 }).to_string(); //~ clippy::excessive_nesting
+        let _ = vec![vec![{ 1 }]]; //~ clippy::excessive_nesting
+        println!("{}", vec![{ 1 }].len());
+        assert!({ true }, "{}", { 1 }); //~ clippy::excessive_nesting
+        let _ = format!("{}", { 1 }).len();
+    }
+    println!("{}", if a { if a { 1 } else { 2 } } else { 3 });
+    write!(std::io::stdout(), "{}", { if a { 1 } else { 2 } }).unwrap(); //~ clippy::excessive_nesting
+    write!(std::io::stdout(), "{}", { if a { if a { 1 } else { 2 } } else { 3 } }).unwrap(); //~ clippy::excessive_nesting
+    if a {
+        write!(std::io::stdout(), "{}", unsafe { if a { 1 } else { 2 } }).unwrap();
+        write!(std::io::stdout(), "{}", { unsafe { if a { 1 } else { 2 } } }).unwrap(); //~ clippy::excessive_nesting
+    }
+}

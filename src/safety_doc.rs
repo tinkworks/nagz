@@ -170,7 +170,7 @@ pub(crate) fn markdown(mut pieces: Vec<(Kind, String)>) -> String {
 }
 
 /// rustc's `beautify_doc_string`: a comment of several lines without its frame of stars. `None` for no change.
-fn beautify(text: &str, block: bool) -> Option<String> {
+pub(crate) fn beautify(text: &str, block: bool) -> Option<String> {
     if !text.contains('\n') {
         return None;
     }

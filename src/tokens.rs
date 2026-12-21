@@ -7,9 +7,10 @@
 
 use crate::Lint;
 use crate::modtree::attr_text;
+use crate::nesting;
 use crate::source::{self, head_start};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
+use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
 use std::rc::Rc;
 
 /// What `unwrap_used` says of a call of `method`, for the methods it covers.
@@ -124,7 +125,7 @@ pub(crate) fn macro_arguments(call: &ast::MacroCall) -> Vec<Found> {
         return out;
     }
     let scope = Scope { constant: in_const_context(call.syntax()), ..Scope::default() };
-    // A list, and no recursion: macro calls nest as deep as the file says.
+    // A list, and no recursion: each call's arguments are parsed by themselves.
     let mut todo = vec![(Apart { group: tree.syntax().clone(), name }, scope)];
     while let Some((Apart { group, name }, scope)) = todo.pop() {
         let range = group.text_range();
@@ -302,22 +303,23 @@ impl Arguments {
 
     /// The arguments' tree, how long the text before them is, and whether they parsed as a call's, as a body or neither.
     /// The parser gives a tree for any text, and one with errors still has the expressions it could make out.
-    fn parse(&self) -> (SyntaxNode, usize, Parsed) {
+    /// `None` when they nest too deep.
+    fn parse(&self) -> Option<(SyntaxNode, usize, Parsed)> {
         let edition = if self.gen_name { Edition::Edition2021 } else { Edition::Edition2024 };
         if !self.statements && !takes_a_pattern(&self.name) {
-            let parse = SourceFile::parse(&format!("{AS_CALL}{}\n); }}", self.text), edition);
+            let parse = nesting::parse(&format!("{AS_CALL}{}\n); }}", self.text), edition)?;
             if parse.errors().is_empty() {
-                return (parse.syntax_node(), AS_CALL.len(), Parsed::Call);
+                return Some((parse.syntax_node(), AS_CALL.len(), Parsed::Call));
             }
         }
-        let parse = SourceFile::parse(&format!("{AS_BODY}{}\n}}", self.text), edition);
+        let parse = nesting::parse(&format!("{AS_BODY}{}\n}}", self.text), edition)?;
         let parsed = if parse.errors().is_empty() { Parsed::Body } else { Parsed::WithErrors };
-        (parse.syntax_node(), AS_BODY.len(), parsed)
+        Some((parse.syntax_node(), AS_BODY.len(), parsed))
     }
 
     /// Add the findings here to `out`, and the arguments that were left out, each with its scope, to `todo`.
     fn lint(mut self, outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
-        let (root, shift, parsed) = self.parse();
+        let Some((root, shift, parsed)) = self.parse() else { return };
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
         let mut nested = std::mem::take(&mut self.nested).into_iter().peekable();
         for event in root.preorder_with_tokens() {

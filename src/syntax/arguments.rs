@@ -6,11 +6,12 @@
 //! next as in the file. Arguments that don't parse as that are left alone.
 
 use super::{Place, bare};
+use crate::nesting;
 use crate::source::own_attrs;
-use crate::work::{counted, step};
+use crate::work::{counted, metered, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
-use ra_ap_syntax::{Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+use ra_ap_syntax::{Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -109,6 +110,24 @@ pub(crate) fn may_rename_std(text: &str) -> bool {
     })
 }
 
+/// Whether `text` may have `use std::println as p;` or the like: an `as` after the name of a macro of std's that a lint
+/// looks for (`dbg`, `todo` and the four prints), with spaces or a comment between. Found in the text, so that a file with
+/// none parses no imports for it.
+fn may_rename_a_lint_s_macro(text: &str) -> bool {
+    let in_word = |c: char| c == '_' || c.is_alphanumeric();
+    text.match_indices("as").any(|(at, _)| {
+        if text[..at].ends_with(in_word) || text[at + 2..].starts_with(in_word) {
+            return false;
+        }
+        let before = text[..at].trim_end();
+        if before.ends_with("*/") {
+            return true;
+        }
+        let word = before.rsplit(|c: char| !in_word(c)).next().unwrap_or("");
+        matches!(word, "dbg" | "todo" | "print" | "println" | "eprint" | "eprintln")
+    })
+}
+
 fn is_std_name(name: &str) -> bool {
     takes(name).is_some() || OTHERS.contains(&name)
 }
@@ -140,9 +159,9 @@ impl StdNames {
     }
 }
 
-/// [`StdNames`] of the file.
-pub(crate) fn std_names(file: &SyntaxNode) -> StdNames {
-    let names: BTreeSet<String> = Found::of(file).rules.into_iter().filter(|n| is_std_name(n)).collect();
+/// [`StdNames`] of `file`, whose text is `text`.
+pub(crate) fn std_names(text: &str, file: &SyntaxNode) -> StdNames {
+    let names: BTreeSet<String> = Found::of(text, file).rules.into_iter().filter(|n| is_std_name(n)).collect();
     // Something hands every macro here on: an attribute, a file below, another macro that has the definition.
     let mut open = false;
     let mut exported = false;
@@ -167,38 +186,40 @@ pub(crate) fn std_names(file: &SyntaxNode) -> StdNames {
 /// The names that a file gives to macros of its own or of another crate, by a definition or an import by name. Looked
 /// for when a call of one of std's names is found, and only then.
 pub(crate) struct OwnMacros<'a> {
+    text: &'a str,
     file: SyntaxNode,
     /// Those that a `macro_rules!` in a file of the package has: which of the two a call here is of may not be known.
     package: &'a StdNames,
     found: OnceCell<Found>,
+    /// [`may_rename_a_lint_s_macro`] of the text, which is asked before the tree.
+    renames: OnceCell<bool>,
+    /// A `use` of another crate's than std's has a `*`.
+    globs: OnceCell<bool>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Found {
-    names: HashSet<String>,
+    /// The names, and how many times the file gives each: a rename of std's macro is an alias only where it is the one.
+    names: HashMap<String, usize>,
     /// Those of `names` that a `macro_rules!` has.
     rules: HashSet<String>,
     /// The std macros that `use std::name as alias;` gives another name, by that name.
     aliases: HashMap<String, String>,
-    /// A `use` of another crate's has a `*`: any name may be one of its macros.
-    glob: bool,
-    /// How many times the file gives each of `names`: a rename of std's macro is an alias only where it is the one.
-    bound: HashMap<String, usize>,
     /// The words in the `macro_rules!` of each outermost function, which can name a variable, by where it starts.
     local: HashMap<TextSize, HashSet<String>>,
 }
 
 impl<'a> OwnMacros<'a> {
-    pub(crate) fn new(file: &SyntaxNode, package: &'a StdNames) -> OwnMacros<'a> {
-        OwnMacros { file: file.clone(), package, found: OnceCell::new() }
+    pub(crate) fn new(text: &'a str, file: &SyntaxNode, package: &'a StdNames) -> OwnMacros<'a> {
+        OwnMacros { text, file: file.clone(), package, found: OnceCell::new(), renames: OnceCell::new(), globs: OnceCell::new() }
     }
 
     fn found(&self) -> &Found {
-        self.found.get_or_init(|| Found::of(&self.file))
+        self.found.get_or_init(|| metered("own_macros", || Found::of(self.text, &self.file)))
     }
 
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.package.open.contains(name) || self.found().names.contains(name)
+        self.package.open.contains(name) || self.found().names.contains_key(name)
     }
 
     /// Is `call` by a name alone, one that the file gives?
@@ -209,14 +230,23 @@ impl<'a> OwnMacros<'a> {
 
     /// The std macro that `call`, by a name alone, is an import of std's under another name (`use std::println as p;`).
     pub(crate) fn alias(&self, call: &ast::MacroCall) -> Option<&str> {
+        if !*self.renames.get_or_init(|| may_rename_a_lint_s_macro(self.text)) {
+            return None;
+        }
         let path = call.path().filter(|p| p.qualifier().is_none())?;
         let name = path.segment()?.name_ref()?;
         let found = self.found();
-        if found.glob || self.package.others {
+        if self.package.others {
             return None;
         }
         let name = bare(name.text());
-        found.aliases.get(name).filter(|_| found.bound.get(name) == Some(&1)).map(String::as_str)
+        let alias = found.aliases.get(name).filter(|_| found.names.get(name) == Some(&1))?;
+        // A `use` of another crate's with a `*` may give any name to one of its macros. Asked last: it walks the imports.
+        let globs = || {
+            tokens_of(self.text, &self.file, "use")
+                .any(|t| t.parent().and_then(ast::Use::cast).and_then(|u| u.use_tree()).is_some_and(|t| foreign_glob(&t, None)))
+        };
+        (!*self.globs.get_or_init(globs)).then_some(alias.as_str())
     }
 
     /// Is one of `names` a word in a `macro_rules!` of the function around `node`?
@@ -240,40 +270,47 @@ pub(crate) fn words(node: &SyntaxNode) -> impl Iterator<Item = String> + use<> {
     })
 }
 
+/// The tokens of `file`, whose text is `text`, that are `word` and nothing else. Found in the text: a walk over every
+/// token takes longer than most lints.
+fn tokens_of<'a>(text: &'a str, file: &'a SyntaxNode, word: &'a str) -> impl Iterator<Item = SyntaxToken> + 'a {
+    let in_word = |c: char| c == '_' || c.is_alphanumeric();
+    text.match_indices(word).filter_map(move |(at, _)| {
+        if text[..at].ends_with(in_word) || text[at + word.len()..].starts_with(in_word) {
+            return None;
+        }
+        let range = TextRange::at(TextSize::try_from(at).ok()?, TextSize::of(word));
+        file.covering_element(range).into_token().filter(|t| t.text_range() == range)
+    })
+}
+
 impl Found {
-    fn of(file: &SyntaxNode) -> Found {
+    fn of(text: &str, file: &SyntaxNode) -> Found {
         let mut out = Found::default();
-        // The two tokens before: `macro_rules! name` can be in another macro's arguments too.
-        let mut before = [false; 2];
-        for element in file.descendants_with_tokens() {
-            match element {
-                NodeOrToken::Node(node) => match node.kind() {
-                    SyntaxKind::MACRO_RULES => {
-                        if let Some(function) = function(&node) {
-                            out.local.entry(function).or_default().extend(words(&node));
-                        }
-                    }
-                    SyntaxKind::MACRO_DEF => {
-                        let name = ast::MacroDef::cast(node).and_then(|m| m.name());
-                        if let Some(n) = name {
-                            out.bind(bare(n.text()));
-                        }
-                    }
-                    SyntaxKind::USE => {
-                        if let Some(tree) = ast::Use::cast(node).and_then(|u| u.use_tree()) {
-                            out.imports(&tree, None);
-                        }
-                    }
-                    _ => {}
-                },
-                NodeOrToken::Token(token) if token.kind().is_trivia() => {}
-                NodeOrToken::Token(token) => {
-                    if before[1] {
-                        out.bind(bare(token.text()));
-                        out.rules.insert(bare(token.text()).to_string());
-                    }
-                    before = [token.text() == "macro_rules", before[0] && token.kind() == SyntaxKind::BANG];
-                }
+        let parent = |token: &SyntaxToken, kind| token.parent().filter(|p| p.kind() == kind);
+        for token in tokens_of(text, file, "macro_rules") {
+            if let Some(node) = parent(&token, SyntaxKind::MACRO_RULES)
+                && let Some(function) = function(&node)
+            {
+                out.local.entry(function).or_default().extend(words(&node));
+            }
+            // `macro_rules! name` can be in another macro's arguments too.
+            let mut after = std::iter::successors(token.next_token(), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia());
+            if after.next().is_some_and(|t| t.kind() == SyntaxKind::BANG)
+                && let Some(name) = after.next()
+            {
+                out.bind(bare(name.text()));
+                out.rules.insert(bare(name.text()).to_string());
+            }
+        }
+        for token in tokens_of(text, file, "macro") {
+            let name = parent(&token, SyntaxKind::MACRO_DEF).and_then(ast::MacroDef::cast).and_then(|m| m.name());
+            if let Some(n) = name {
+                out.bind(bare(n.text()));
+            }
+        }
+        for token in tokens_of(text, file, "use") {
+            if let Some(tree) = parent(&token, SyntaxKind::USE).and_then(ast::Use::cast).and_then(|u| u.use_tree()) {
+                out.imports(&tree, None);
             }
         }
         out
@@ -281,8 +318,7 @@ impl Found {
 
     /// The file gives `name` to a macro.
     fn bind(&mut self, name: &str) {
-        self.names.insert(name.to_string());
-        *self.bound.entry(name.to_string()).or_default() += 1;
+        *self.names.entry(name.to_string()).or_default() += 1;
     }
 
     /// The names that `tree` brings in from other crates than std, or under a new name. `root` is where its path starts,
@@ -294,22 +330,33 @@ impl Found {
         if let Some(inner) = tree.use_tree_list() {
             inner.use_trees().for_each(|t| self.imports(&t, root));
         } else if let Some(new) = tree.rename() {
-            let alias = new.name().map(|n| bare(n.text()).to_string());
-            let own = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map(|n| bare(n.text()).to_string());
-            if let (Some(alias), Some(own), Some("std" | "core")) = (alias.clone(), own, root) {
-                self.aliases.insert(alias, own);
+            let Some(alias) = new.name() else { return };
+            let alias = bare(alias.text());
+            if matches!(root, Some("std" | "core"))
+                && let Some(own) = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref())
+            {
+                self.aliases.insert(alias.to_string(), bare(own.text()).to_string());
             }
-            if let Some(a) = &alias {
-                self.bind(a);
-            }
+            self.bind(alias);
         } else if root.is_none_or(|r| !LIKE_STD.contains(&r)) {
-            self.glob |= tree.star_token().is_some();
             let name = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
             if let Some(n) = name {
                 self.bind(bare(n.text()));
             }
         }
     }
+}
+
+/// Whether `tree`, in a `use` whose path starts at `root` when it is in a tree around it, has a `*` of another crate's
+/// than std's, as [`Found::imports`] reads the roots.
+fn foreign_glob(tree: &ast::UseTree, root: Option<&str>) -> bool {
+    let first = tree.path().and_then(|p| std::iter::successors(Some(p), ast::Path::qualifier).last());
+    let first = first.map(|p| p.syntax().text().to_string().trim_start_matches("::").to_string());
+    let root = root.or(first.as_deref());
+    if let Some(inner) = tree.use_tree_list() {
+        return inner.use_trees().any(|t| foreign_glob(&t, root));
+    }
+    tree.rename().is_none() && root.is_none_or(|r| !LIKE_STD.contains(&r)) && tree.star_token().is_some()
 }
 
 /// The expressions that a macro of std's evaluates.
@@ -391,10 +438,12 @@ pub(super) fn check(
     sink: &mut Inner<'_>,
 ) {
     let depth = outside.map_or(0, |p| p.depth + 1);
-    super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
+    metered("useless_concat", || {
+        super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
+    });
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
-    let walk = may_find(tree);
+    let walk = may_find(tree) || super::flow::may_find(name.text(), tree, config);
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
@@ -405,10 +454,12 @@ pub(super) fn check(
     let in_file = |at: TextSize| Some(opens + at.checked_sub(shift)?);
     if printing && let Some(wrapper) = root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast) {
         let name = bare(name.text());
-        super::idioms::print::check(call, name, &wrapper, &place, &in_file, &mut |lint, start, message| {
-            // The attributes around the call, inside these arguments, are those of the print lints.
-            let above = if matches!(lint, Lint::PrintStdout | Lint::PrintStderr) { attrs(call) } else { Vec::new() };
-            sink(lint, start, message, above);
+        metered("print", || {
+            super::idioms::print::check(call, name, &wrapper, &place, &in_file, &mut |lint, start, message| {
+                // The attributes around the call, inside these arguments, are those of the print lints.
+                let above = if matches!(lint, Lint::PrintStdout | Lint::PrintStderr) { attrs(call) } else { Vec::new() };
+                sink(lint, start, message, above);
+            });
         });
     }
     if !walk {
@@ -441,8 +492,13 @@ fn attrs(node: &SyntaxNode) -> Vec<String> {
     chain.iter().flat_map(own_attrs).collect()
 }
 
-/// The arguments' tree, and how far a token's place in it is from its place after `tree`'s start.
+/// The arguments' tree, and how far a token's place in it is from its place after `tree`'s start. `None` for a `tree`
+/// that nothing closes, as in a file that is cut off: what its last byte is isn't known.
 fn parse(tree: &SyntaxNode, takes: Takes) -> Option<(SyntaxNode, TextSize)> {
+    use SyntaxKind as K;
+    if !matches!(tree.last_child_or_token()?.kind(), K::R_PAREN | K::R_BRACK | K::R_CURLY) {
+        return None;
+    }
     let text = tree.text().to_string();
     let inside = text.get(1..text.len().checked_sub(1)?)?;
     // The same column as in the file, which a lint compares with that of a later line: a long line of calls doesn't
@@ -467,7 +523,7 @@ fn parse(tree: &SyntaxNode, takes: Takes) -> Option<(SyntaxNode, TextSize)> {
         }
     };
     let shift = TextSize::of(before.as_str()) - TextSize::from(1);
-    let parse = SourceFile::parse(&format!("{before}{inside}{after}"), Edition::Edition2024);
+    let parse = nesting::parse(&format!("{before}{inside}{after}"), Edition::Edition2024)?;
     parse.errors().is_empty().then(|| (parse.syntax_node(), shift))
 }
 
@@ -509,6 +565,9 @@ fn may_find(tree: &SyntaxNode) -> bool {
         let (kind, text) = (token.kind(), token.text());
         // A `&`, `*` or `-` after a value is an operator of two sides.
         let infix = is_value_s_end(solid);
+        // `^`, `&=` and the like, and a `&` or a `|` between two values that the token after it doesn't double.
+        masks |=
+            matches!(kind, K::CARET | K::AMPEQ | K::PIPEEQ | K::CARETEQ) || (counted && matches!(last, K::AMP | K::PIPE) && kind != last);
         let found = match kind {
             K::INT_NUMBER | K::FLOAT_NUMBER => {
                 one |= text.trim_start_matches(['0', 'x', '_', 'b', 'o']).starts_with('1');
@@ -516,13 +575,14 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 super::literals::is_odd(text) || super::idioms::may_matter(&token)
             }
             K::STRING | K::BYTE_STRING | K::C_STRING => {
-                super::raw_strings::is_raw(text)
+                super::raw_strings::may_report(text)
                     || (kind == K::STRING && super::unicode::is_odd(text))
                     || text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2))
+                    || super::invisible::has_one(text)
             }
             // `'a'..'z'`, and `('a')..('z')`.
-            K::CHAR => rest || super::unicode::is_odd(text) || super::idioms::may_matter(&token),
-            K::BYTE => rest || super::idioms::may_matter(&token),
+            K::CHAR => rest || super::unicode::is_odd(text) || super::invisible::has_one(text) || super::idioms::may_matter(&token),
+            K::BYTE => rest || super::invisible::has_one(text) || super::idioms::may_matter(&token),
             K::L_PAREN if solid == K::L_PAREN => token.parent().is_some_and(|t| closes(&t) == Some(K::R_PAREN)),
             // An `else` that is empty or ends its line, and an `if` or a block on the line where another ended.
             K::L_CURLY if solid == K::ELSE_KW => next_solid(&token) == Some(K::R_CURLY),
@@ -538,7 +598,6 @@ fn may_find(tree: &SyntaxNode) -> bool {
             _ => {
                 binds |= kind == K::LET_KW;
                 wild |= kind == K::UNDERSCORE;
-                masks |= matches!(kind, K::AMP | K::PIPE | K::CARET | K::AMPEQ | K::PIPEEQ | K::CARETEQ);
                 rest |= kind == K::DOT2 || (kind == K::DOT && last == K::DOT);
                 at_least |= matches!(kind, K::LTEQ | K::GTEQ) || (kind == K::EQ && matches!(last, K::L_ANGLE | K::R_ANGLE));
                 match kind {
@@ -614,7 +673,87 @@ fn is_operator(kind: SyntaxKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::tests::places;
+    use super::{Found, bare, function, words};
     use crate::{Config, Level, Lint, lint_source};
+    use ra_ap_syntax::ast::{self, AstNode, HasName};
+    use ra_ap_syntax::{Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode};
+
+    /// [`Found::of`] by a look at every token.
+    fn found_by_a_walk(file: &SyntaxNode) -> Found {
+        let mut out = Found::default();
+        let mut before = [false; 2];
+        for element in file.descendants_with_tokens() {
+            match element {
+                NodeOrToken::Node(node) => match node.kind() {
+                    SyntaxKind::MACRO_RULES => {
+                        if let Some(function) = function(&node) {
+                            out.local.entry(function).or_default().extend(words(&node));
+                        }
+                    }
+                    SyntaxKind::MACRO_DEF => {
+                        let name = ast::MacroDef::cast(node).and_then(|m| m.name());
+                        if let Some(n) = name {
+                            out.bind(bare(n.text()));
+                        }
+                    }
+                    SyntaxKind::USE => {
+                        if let Some(tree) = ast::Use::cast(node).and_then(|u| u.use_tree()) {
+                            out.imports(&tree, None);
+                        }
+                    }
+                    _ => {}
+                },
+                NodeOrToken::Token(token) if token.kind().is_trivia() => {}
+                NodeOrToken::Token(token) => {
+                    if before[1] {
+                        out.bind(bare(token.text()));
+                        out.rules.insert(bare(token.text()).to_string());
+                    }
+                    before = [token.text() == "macro_rules", before[0] && token.kind() == SyntaxKind::BANG];
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_rename_of_a_lint_s_macro_is_found_in_the_text() {
+        for text in ["use std::println as p;", "use std::{dbg as d, todo};", "use std::eprint\n    as e;", "use std::r#todo /* t */ as t;"]
+        {
+            assert!(super::may_rename_a_lint_s_macro(text), "{text}");
+        }
+        for text in ["let x = 1 as u8;", "use std::vec as v;", "use std::println;", "fn has() {} // println has"] {
+            assert!(!super::may_rename_a_lint_s_macro(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_names_found_in_the_text_are_those_of_a_walk() {
+        let mut texts: Vec<String> = [
+            "use a::b; use a::{c as d, std::e, f::*}; pub(crate) use g; fn f() { use h::vec; }",
+            "macro_rules! a { () => {} } macro_rules /* b */ ! r#c { () => {} } macro d() {} pub macro e { () => {} }",
+            "m! { macro_rules! a { () => { use b::c; macro d() {} } } } // use x::y; macro_rules! z",
+            "fn f() { macro_rules! a { (b) => { \"c {d}\" } } } fn r#use() { let (é_use, useé, macro_rules) = 1; r#macro!(); }",
+            "macro_rules! ; use ; macro ; macro_rules",
+            "\u{feff}use a::é;\r\nconst S: &str = \"use b; macro_rules! c\"use; #[macro_use(use)] mod d;",
+            "use a::b use c::d macro_rules! e",
+        ]
+        .map(String::from)
+        .to_vec();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for dir in ["fixtures", "fixtures/seeded", "src", "src/syntax", "src/syntax/idioms", "tests/props", "tests/speed/corpus"] {
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_file() {
+                    texts.push(std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        for text in texts {
+            let file = SourceFile::parse(&text, Edition::Edition2024).tree();
+            assert_eq!(Found::of(&text, file.syntax()), found_by_a_walk(file.syntax()), "{text}");
+        }
+    }
 
     #[test]
     fn a_place_in_arguments_is_the_file_s() {

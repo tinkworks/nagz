@@ -1,7 +1,7 @@
 //! Lint levels, read from the `[workspace.lints]` and `[lints]` tables of a `Cargo.toml`.
 
-use crate::Lint;
 use crate::builds::Features;
+use crate::{Lint, manifest};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +17,7 @@ pub enum Level {
 }
 
 impl Level {
-    fn parse(word: &str) -> Option<Level> {
+    pub(crate) fn parse(word: &str) -> Option<Level> {
         match word {
             "allow" => Some(Level::Allow),
             "warn" => Some(Level::Warn),
@@ -91,11 +91,11 @@ pub struct Config {
     pub elides_no_static: bool,
     /// `allow-one-hash-in-raw-strings` in clippy.toml: `r#""#` is no more hashes than `needless_raw_string_hashes` needs.
     pub allow_one_hash_in_raw_strings: bool,
-    /// `msrv` in clippy.toml, which wins over `rust-version` in Cargo.toml.
-    msrv_clippy_toml: Option<Version>,
-    msrv_cargo: Option<Version>,
     /// What `-W`, `-A`, `-D` and `-F` name on the command line, in order: they come after the manifest's levels.
     command_line: Vec<(String, Level)>,
+    /// `restriction` has a level above allow in a manifest's `[lints.clippy]`, which cargo hands to clippy on the command
+    /// line.
+    pub restriction_on_command_line: bool,
     /// The crate root's level attributes (`warn(..)`, `cfg_attr(test,allow(..))`), in order, for every file of the
     /// crate.
     crate_levels: Vec<String>,
@@ -105,6 +105,8 @@ pub struct Config {
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
     pub deny_warnings: bool,
+    /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
+    pub(crate) flow: crate::syntax::flow::Flow,
 }
 
 impl Default for Config {
@@ -128,33 +130,36 @@ impl Default for Config {
             macro_braces: Vec::new(),
             elides_no_static: false,
             allow_one_hash_in_raw_strings: false,
-            msrv_clippy_toml: None,
-            msrv_cargo: None,
             command_line: Vec::new(),
+            restriction_on_command_line: false,
             crate_levels: Vec::new(),
             features: Features::new(),
             force_warn: Vec::new(),
             deny_warnings: false,
+            flow: crate::syntax::flow::Flow::default(),
         }
     }
 }
 
 /// A Rust version: major, minor and patch.
-pub(crate) type Version = (u64, u64, u64);
+pub(crate) use crate::syntax::flow::options::Version;
 
-/// `1.70` and `1.70.0` as a version.
-pub(crate) fn parse_version(text: &str) -> Option<Version> {
-    let mut parts = text.trim().split('.').map(str::parse::<u64>);
-    let major = parts.next()?.ok()?;
-    let minor = parts.next()?.ok()?;
-    let patch = parts.next().transpose().ok()?.unwrap_or(0);
-    parts.next().is_none().then_some((major, minor, patch))
-}
+/// `1.70`, `1.70.0` or `1.70.0-nightly` as a version: the one reading of a Rust version, that of the lints of control
+/// flow too.
+pub(crate) use crate::syntax::flow::options::version as parse_version;
 
 /// Whether the Rust `version` ("1.16" or "1.16.0") is before 1.`minor`.
 pub(crate) fn is_before(version: &str, minor: u32) -> bool {
     let mut parts = version.split('.').map(str::parse::<u32>);
     parts.next() == Some(Ok(1)) && parts.next().is_some_and(|m| m.is_ok_and(|m| m < minor))
+}
+
+impl Config {
+    /// Whether the Rust version that the crate says it needs is before 1.`minor`.
+    #[must_use]
+    pub fn msrv_before(&self, minor: u32) -> bool {
+        self.msrv().is_some_and(|m| m < (1, u64::from(minor), 0))
+    }
 }
 
 /// The edition that `Cargo.toml`'s `edition` is, as a year.
@@ -194,6 +199,10 @@ impl Config {
         if name == WARNINGS && self.warnings != Level::Forbid {
             self.warnings = level;
         }
+        // clippy looks at each `-W` of the group as it is given: a later `-A` of it doesn't take that back.
+        if name == "clippy::restriction" && level > Level::Allow {
+            self.restriction_on_command_line = true;
+        }
         self.command_line.push((name.to_string(), level));
     }
 
@@ -205,21 +214,10 @@ impl Config {
         }
     }
 
-    /// Take the `rust-version` of a package's manifest (`manifest`) as the `msrv` that `clippy.toml` doesn't give.
-    /// `workspace` is the root's `[workspace.package] rust-version`, for a package that says `rust-version.workspace`.
-    pub(crate) fn set_rust_version(&mut self, manifest: &toml::Table, workspace: Option<&str>) {
-        let own = manifest.get("package").and_then(|p| p.get("rust-version"));
-        let text = match own {
-            Some(toml::Value::String(version)) => Some(version.as_str()),
-            Some(toml::Value::Table(_)) => workspace,
-            _ => None,
-        };
-        self.msrv_cargo = text.and_then(parse_version);
-    }
-
-    /// The Rust version the crate must build with: `msrv` in clippy.toml, else `rust-version` in Cargo.toml.
+    /// The Rust version the crate must build with: `msrv` in clippy.toml, else `rust-version` in Cargo.toml (its own or
+    /// the workspace's), as the lints of control flow read it.
     pub(crate) fn msrv(&self) -> Option<Version> {
-        self.msrv_clippy_toml.or(self.msrv_cargo)
+        self.flow.msrv
     }
 
     /// Set the level of `lint`.
@@ -230,8 +228,9 @@ impl Config {
     /// Take the crate root's level attributes (`#![allow(..)]`, `#![warn(..)]`, `#![cfg_attr(test, allow(..))]`) as
     /// applying to every file of the crate: a file doesn't see the root's attributes by itself.
     pub fn allow_from_crate_root(&mut self, root_source: &str) {
-        self.crate_levels.extend(crate::source::crate_levels(root_source));
-        self.no_std |= crate::source::is_no_std(root_source);
+        let (levels, no_std) = crate::source::crate_attrs(root_source);
+        self.crate_levels.extend(levels);
+        self.no_std |= no_std;
     }
 
     /// This without the levels [`Config::allow_from_crate_root`] added: what a walk from a crate's root, which reads
@@ -287,41 +286,33 @@ impl Config {
         levels.filter(|&l| l != Level::Allow).collect()
     }
 
-    /// Apply a `clippy.toml`: the thresholds and `allow-*-in-tests` options the ported lints read. Other keys are
-    /// clippy's business and ignored.
+    /// Apply a `clippy.toml`: the thresholds and `allow-*-in-tests` options the ported lints read. Other keys that clippy
+    /// has are its business.
     ///
     /// # Errors
-    /// The file isn't TOML, or a key this reads has the wrong type.
+    /// Clippy refuses the file: it isn't TOML, or a key is unknown or has a value of the wrong type.
     pub fn apply_clippy_toml(&mut self, text: &str) -> Result<(), String> {
-        let doc: toml::Table = text.parse().map_err(|e| format!("clippy.toml: {e}"))?;
-        let int = |key: &str| -> Result<Option<u64>, String> {
-            doc.get(key)
-                .map(|v| v.as_integer().and_then(|i| u64::try_from(i).ok()).ok_or_else(|| format!("clippy.toml: {key} is not a count")))
-                .transpose()
-        };
-        let flag = |key: &str| -> Result<Option<bool>, String> {
-            doc.get(key).map(|v| v.as_bool().ok_or_else(|| format!("clippy.toml: {key} is not true or false"))).transpose()
-        };
-        if let Some(n) = int("too-many-arguments-threshold")? {
+        let (doc, _) = manifest::clippy_toml(text).map_err(|e| format!("clippy.toml: {e}"))?;
+        self.take_clippy_toml(&doc);
+        Ok(())
+    }
+
+    /// [`Config::apply_clippy_toml`] from what [`manifest::clippy_toml`] read.
+    pub(crate) fn take_clippy_toml(&mut self, doc: &toml::Table) {
+        let count = |key: &str| doc.get(key).and_then(toml::Value::as_integer).and_then(|n| u64::try_from(n).ok());
+        if let Some(n) = count("too-many-arguments-threshold") {
             self.too_many_arguments_threshold = usize::try_from(n).unwrap_or(usize::MAX);
         }
-        if let Some(n) = int("type-complexity-threshold")? {
-            self.type_complexity_threshold = n;
-        }
-        if let Some(b) = flag("allow-unwrap-in-tests")? {
-            self.allow_unwrap_in_tests = b;
-        }
-        if let Some(b) = flag("allow-dbg-in-tests")? {
-            self.allow_dbg_in_tests = b;
-        }
-        if let Some(b) = flag("allow-print-in-tests")? {
-            self.allow_print_in_tests = b;
-        }
-        if let Some(b) = flag("unreadable-literal-lint-fractions")? {
-            self.lint_fractions = b;
-        }
-        if let Some(b) = flag("check-private-items")? {
-            self.check_private_items = b;
+        self.type_complexity_threshold = count("type-complexity-threshold").unwrap_or(self.type_complexity_threshold);
+        for (key, flag) in [
+            ("allow-unwrap-in-tests", &mut self.allow_unwrap_in_tests),
+            ("allow-dbg-in-tests", &mut self.allow_dbg_in_tests),
+            ("allow-one-hash-in-raw-strings", &mut self.allow_one_hash_in_raw_strings),
+            ("allow-print-in-tests", &mut self.allow_print_in_tests),
+            ("unreadable-literal-lint-fractions", &mut self.lint_fractions),
+            ("check-private-items", &mut self.check_private_items),
+        ] {
+            *flag = doc.get(key).and_then(toml::Value::as_bool).unwrap_or(*flag);
         }
         for entry in doc.get("standard-macro-braces").and_then(toml::Value::as_array).into_iter().flatten() {
             let text = |key: &str| entry.get(key).and_then(toml::Value::as_str);
@@ -329,18 +320,14 @@ impl Config {
                 self.macro_braces.push((name.to_string(), brace));
             }
         }
-        if let Some(b) = flag("allow-one-hash-in-raw-strings")? {
-            self.allow_one_hash_in_raw_strings = b;
-        }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.elides_no_static = is_before(version, 17);
-            self.msrv_clippy_toml = parse_version(version);
         }
-        Ok(())
+        self.flow.take_clippy_toml(doc);
     }
 
     /// Take the edition and `rust-version` of the package that the manifest `doc` describes: its own, or those of the
-    /// root's `[workspace.package]` (`workspace`, which has been through [`Config::apply_manifest`]) when it says
+    /// root's `[workspace.package]` (`workspace`, which has been through [`Config::take_workspace_package`]) when it says
     /// `.workspace = true`. A package with no edition is in 2015.
     pub(crate) fn apply_package(&mut self, doc: &toml::Table, workspace: &Config) {
         let package = doc.get("package").and_then(toml::Value::as_table);
@@ -355,48 +342,47 @@ impl Config {
     /// root's. A lint this tool doesn't port is ignored; a malformed entry is an error naming it.
     ///
     /// # Errors
-    /// The manifest isn't TOML, or a lint's level isn't `allow`, `warn`, `deny` or `forbid`.
+    /// The manifest isn't TOML, or cargo refuses its lints, such as one whose level isn't `allow`, `warn`, `deny` or
+    /// `forbid`.
     pub fn apply_manifest(&mut self, text: &str, workspace: bool) -> Result<(), String> {
-        let doc: toml::Table = text.parse().map_err(|e| format!("manifest: {e}"))?;
-        let root = if workspace { doc.get("workspace").and_then(toml::Value::as_table) } else { Some(&doc) };
-        if let Some(package) = root.filter(|_| workspace).and_then(|w| w.get("package")).and_then(toml::Value::as_table) {
+        let doc = manifest::toml(text)?;
+        let lints = manifest::lints(&doc, workspace)?.unwrap_or_default();
+        if let Some(tool) = lints.no_tool.as_ref().filter(|_| !workspace) {
+            return Err(format!("rustc knows no tool `{tool}` with lints"));
+        }
+        if workspace {
+            self.take_workspace_package(&doc);
+        }
+        self.take_lints(&lints);
+        Ok(())
+    }
+
+    /// Keep the edition in `[workspace.package]` of the root's manifest `doc`, for [`Config::apply_package`]; its
+    /// `rust-version` is read by [`crate::syntax::flow::Flow::apply_package`].
+    pub(crate) fn take_workspace_package(&mut self, doc: &toml::Table) {
+        if let Some(package) = doc.get("workspace").and_then(|w| w.get("package")).and_then(toml::Value::as_table) {
             self.workspace_package = package.get("edition").and_then(year_of);
         }
-        let Some(lints) = root.and_then(|r| r.get("lints")).and_then(toml::Value::as_table) else {
-            return Ok(());
-        };
-        // Cargo passes the entries lowest `priority` first, by name within a priority; a group's name sets every
-        // lint in it.
-        let mut entries = Vec::new();
-        for (tool, prefix) in [("rust", ""), ("clippy", "clippy::")] {
-            let Some(table) = lints.get(tool).and_then(toml::Value::as_table) else { continue };
-            for (name, value) in table {
-                let (word, priority) = match value {
-                    toml::Value::String(s) => (s.as_str(), 0),
-                    toml::Value::Table(t) => (
-                        t.get("level").and_then(toml::Value::as_str).unwrap_or(""),
-                        t.get("priority").and_then(toml::Value::as_integer).unwrap_or(0),
-                    ),
-                    _ => ("", 0),
-                };
-                let level = Level::parse(word).ok_or_else(|| format!("lint {tool}::{name}: level {word:?}"))?;
-                entries.push((priority, format!("{prefix}{name}"), level));
-            }
-        }
-        entries.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        for (_, name, level) in entries {
+    }
+
+    /// Set the levels that a manifest gives. A group's name sets every lint in it.
+    pub(crate) fn take_lints(&mut self, lints: &manifest::Lints) {
+        for (name, level) in &lints.levels {
+            let level = *level;
             if name == WARNINGS {
                 self.warnings = level;
             }
+            if name == "clippy::restriction" && level > Level::Allow {
+                self.restriction_on_command_line = true;
+            }
             for &lint in Lint::ALL {
-                if let Some(by_group) = names(lint, &name)
+                if let Some(by_group) = names(lint, name)
                     && self.level(lint) != Level::Forbid
                 {
                     self.levels.insert(lint, Set { level, by_group });
                 }
             }
         }
-        Ok(())
     }
 }
 

@@ -21,6 +21,47 @@ pub(crate) fn counted<I: Iterator>(items: I) -> impl Iterator<Item = I::Item> {
     items.inspect(|_| step(1))
 }
 
+/// Run `check`, one lint's or that of a few that look together, so that the speed guard can say what `name` costs
+/// (`src/speed.rs`). Every call of a lint goes through here.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn metered<R>(_name: &'static str, check: impl FnOnce() -> R) -> R {
+    check()
+}
+
+#[cfg(test)]
+pub(crate) use crate::speed::metered;
+
+/// Run `run` on a worker that the thread `counting` says counts, so that the speed guard can add what it counted
+/// there to that thread's counts ([`carried`]): its counter is per thread.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn carry<R>(_counting: Counting, run: impl FnOnce() -> R) -> (R, Carried) {
+    (run(), Carried)
+}
+
+/// Whether this thread counts the work of the speed guard.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn counting() -> Counting {
+    Counting
+}
+
+/// What a worker counted, added here.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn carried(_counted: Carried) {}
+
+#[cfg(not(test))]
+#[derive(Clone, Copy)]
+pub(crate) struct Counting;
+
+#[cfg(not(test))]
+pub(crate) struct Carried;
+
+#[cfg(test)]
+pub(crate) use crate::speed::{carried, carry, counting};
+
 /// The steps that `work` takes on this thread.
 #[cfg(test)]
 pub(crate) fn steps(work: impl FnOnce()) -> usize {
@@ -39,7 +80,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 8] = [
+        let inputs: [(&str, Input); 15] = [
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -49,7 +90,16 @@ mod tests {
             ("loops beside macros in one function", |n| {
                 format!("fn f() {{ {} }}\n", "macro_rules! q { () => {} } for i in 0..3 { q!(); println!(\"{}\", a[i]); } ".repeat(n))
             }),
+            ("loops over calls in functions that return unit", |n| {
+                (0..n).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect()
+            }),
             ("doc comments with a tab", |n| format!("{}fn f() {{}}\n", "/// a\tb\n".repeat(n))),
+            ("items on one line under a comment of four slashes", |n| format!("//// c\n{}\n", "fn f() {} ".repeat(n))),
+            ("attributes of one item", |n| format!("{}fn f() {{}}\n", "#[allow(dead_code)]\n#[inline]\n".repeat(n))),
+            ("footnotes in one doc", |n| format!("{}fn f() {{}}\n", "/// a[^1]\n".repeat(n))),
+            ("code blocks in one doc", |n| format!("{}fn f() {{}}\n", "/// ```\n/// fn main() {{}}\n/// ```\n".repeat(n))),
+            ("a cfg in a cfg", |n| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n))),
+            ("invisible characters in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", ", \"\u{200B}\"".repeat(n))),
         ];
         for (name, input) in inputs {
             let [small, large] = [100, 400].map(|n| {
@@ -59,5 +109,14 @@ mod tests {
             assert!(small > 0, "{name}: nothing is counted");
             assert!(large < small * 6, "{name}: {small} steps, then {large}");
         }
+    }
+
+    /// The issue's shape, `pub fn fN() -> () { for x in g(N) {} }` 8,000 times: the names of the file's `-> !` functions are
+    /// found once, so the steps are about 22 for each function (measured 176,002), where each loop walking the file took 8,000 times that.
+    #[test]
+    fn loops_in_unit_functions_do_not_walk_the_file_each() {
+        let text: String = (0..8000).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect();
+        let n = steps(|| drop(lint_source(&text, &Config::default())));
+        assert!(n < 8000 * 40, "{n} steps for 8000 functions");
     }
 }

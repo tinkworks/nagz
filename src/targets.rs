@@ -3,8 +3,9 @@
 
 use crate::builds::Features;
 use crate::files::Files;
+use crate::manifest;
 use crate::modtree::normalize;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 /// The builds of a crate that `cargo clippy --all-targets` lints.
@@ -60,15 +61,28 @@ impl Target {
 /// The targets of the package in `package`: none when its `Cargo.toml` has no package. A target that needs a feature
 /// is one of them.
 pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
-    let manifest: Table = files.text(&package.join("Cargo.toml")).and_then(|t| t.parse().ok()).unwrap_or_default();
+    look(package, &files.text(&package.join("Cargo.toml")).map_or_default(|t| manifest::table(&t)), files).0
+}
+
+/// A target that a manifest names and whose file the tree doesn't have.
+pub(crate) struct Lost {
+    /// `[[bin]] a`.
+    pub(crate) target: String,
+    /// Where the manifest says it is; `None` when it says nothing, and it is in none of the usual places.
+    pub(crate) path: Option<PathBuf>,
+}
+
+/// [`targets`] by the package's manifest, with those that it names and that aren't there: cargo fails for one.
+pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<Target>, Vec<Lost>) {
     let about = manifest.get("package").and_then(Value::as_table);
     if about.is_none() && manifest.contains_key("workspace") {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
+    let mut lost = Vec::new();
     let about = |key: &str| about.and_then(|t| t.get(key));
     // An edition from the workspace is a table here. Cargo had no such thing when 2015 was the newest.
     let old = |edition: Option<&Value>| edition.is_none_or(|e| e.as_str() == Some("2015"));
-    let reader = Reader { package, files, manifest: &manifest, edition_2015: old(about("edition")) };
+    let reader = Reader { package, files, manifest, edition_2015: old(about("edition")) };
     let auto = |key: &str| about(key).and_then(Value::as_bool);
     let mut out: Vec<Target> = Vec::new();
     // `cargo clippy --all-targets` builds a target with `cfg(test)` when it is tested or benchmarked, which its table
@@ -101,50 +115,41 @@ pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
     let has_lib = (lib.is_some() || auto("autolib") != Some(false)) && files.has(&lib_path);
     if has_lib {
         add(vec![(lib_path, lib)], false, Builds::Both);
+    } else if lib.is_some() {
+        lost.push(Lost { target: "[lib]".into(), path: Some(lib_path) });
     }
     let name = about("name").and_then(Value::as_str).unwrap_or_default();
     let main = Some(package.join("src/main.rs")).filter(|p| files.has(p)).map(|p| (name.to_string(), p));
     let bins = main.into_iter().chain(reader.inferred("src/bin")).collect();
-    add(reader.of_kind("bin", bins, auto("autobins")), false, Builds::Both);
+    add(reader.of_kind("bin", bins, auto("autobins"), &mut lost), false, Builds::Both);
     let scripts = match about("build") {
         Some(Value::Boolean(false)) => Vec::new(),
         Some(Value::String(path)) => vec![path.as_str()],
         Some(Value::Array(paths)) => paths.iter().filter_map(Value::as_str).collect(),
         _ => vec!["build.rs"],
     };
+    if about("build").is_some() {
+        let gone = scripts.iter().map(|p| reader.at(p)).filter(|p| !files.has(p));
+        lost.extend(gone.map(|path| Lost { target: "build script".into(), path: Some(path) }));
+    }
     add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false, Builds::Script);
-    add(reader.of_kind("test", reader.inferred("tests"), auto("autotests")), true, Builds::Test);
-    add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches")), false, Builds::Test);
-    add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples")), false, Builds::Plain);
+    add(reader.of_kind("test", reader.inferred("tests"), auto("autotests"), &mut lost), true, Builds::Test);
+    add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches"), &mut lost), false, Builds::Test);
+    add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples"), &mut lost), false, Builds::Plain);
     if let Some(first) = out.first_mut() {
         first.lib = has_lib;
     }
-    out
+    (out, lost)
 }
 
-/// Whether `dir`, which can't be listed, may hold what cargo looks for in the package in `package`: the directories where it
-/// finds targets, and the paths that the manifest names.
-pub(crate) fn may_hold_targets(package: &Path, dir: &Path, files: &dyn Files) -> bool {
-    let usual = ["", "src", "src/bin", "tests", "benches", "examples"];
-    if usual.iter().any(|d| normalize(&package.join(d)) == normalize(dir)) {
-        return true;
-    }
-    let manifest: Table = files.text(&package.join("Cargo.toml")).and_then(|t| t.parse().ok()).unwrap_or_default();
-    let tables = ["bin", "test", "bench", "example"].into_iter().filter_map(|kind| manifest.get(kind)?.as_array()).flatten();
-    let paths = tables.chain(manifest.get("lib")).filter_map(|t| t.get("path")?.as_str());
-    let script = manifest.get("package").and_then(|p| p.get("build")).and_then(Value::as_str);
-    paths.chain(script).any(|p| normalize(&package.join(p)).starts_with(normalize(dir)))
-}
-
-/// Whether `dir`, from the workspace's root, may be a member by the `[workspace]` table in `manifest`, or hold one.
-pub(crate) fn may_hold_members(manifest: &str, dir: &Path) -> bool {
-    let manifest: Table = manifest.parse().unwrap_or_default();
-    let members = manifest.get("workspace").and_then(|w| w.get("members")).and_then(Value::as_array);
-    members.into_iter().flatten().filter_map(Value::as_str).any(|member| {
-        let member = normalize(Path::new(member));
-        let same = |(a, b): (Component<'_>, Component<'_>)| a == b || a.as_os_str().to_string_lossy().contains(['*', '?', '[']);
-        dir.components().count() <= member.components().count() && member.components().zip(dir.components()).all(same)
-    })
+/// Where cargo looks for targets of the package in `package`, whose manifest is `doc`: the usual directories, and the paths
+/// that it names.
+pub(crate) fn places(package: &Path, doc: &Table) -> Vec<PathBuf> {
+    let usual = ["", "src", "src/bin", "tests", "benches", "examples"].into_iter();
+    let tables = ["bin", "test", "bench", "example"].into_iter().filter_map(|kind| doc.get(kind)?.as_array()).flatten();
+    let paths = tables.chain(doc.get("lib")).filter_map(|t| t.get("path")?.as_str());
+    let script = doc.get("package").and_then(|p| p.get("build")).and_then(Value::as_str);
+    usual.chain(paths).chain(script).map(|p| normalize(&package.join(p))).collect()
 }
 
 struct Reader<'a> {
@@ -178,8 +183,14 @@ impl<'a> Reader<'a> {
     }
 
     /// The targets of one kind: the manifest's `[[kind]]`s, and those of `inferred` that none of them is, by name or
-    /// by path. `auto` is the manifest's `auto<kind>s`; in edition 2015 a `[[kind]]` turns the others off by itself.
-    fn of_kind(&self, kind: &str, inferred: Vec<(String, PathBuf)>, auto: Option<bool>) -> Vec<(PathBuf, Option<&'a Table>)> {
+    /// by path; `lost` gets the former that aren't there. `auto` is the manifest's `auto<kind>s`; in edition 2015 a `[[kind]]` turns the others off by itself.
+    fn of_kind(
+        &self,
+        kind: &str,
+        inferred: Vec<(String, PathBuf)>,
+        auto: Option<bool>,
+        lost: &mut Vec<Lost>,
+    ) -> Vec<(PathBuf, Option<&'a Table>)> {
         let tables = self.manifest.get(kind).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_table);
         let mut named = Vec::new();
         let mut out = Vec::new();
@@ -194,6 +205,9 @@ impl<'a> Reader<'a> {
                     places.into_iter().find(|p| old && self.files.has(p))
                 }),
             };
+            if !path.as_ref().is_some_and(|p| self.files.has(p)) {
+                lost.push(Lost { target: format!("[[{kind}]] {name}"), path: path.clone() });
+            }
             named.push(name);
             out.extend(path.map(|path| (path, Some(table))));
         }
