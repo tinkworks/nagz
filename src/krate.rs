@@ -46,7 +46,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) loads: Vec<Load>,
     /// Files it loads that weren't in the outlines: it is whole when there are none.
     pub(crate) missing: BTreeSet<PathBuf>,
-    /// Files it loads that are in more files than a walk follows: it lacks them.
+    /// Files it loads that are in more files than a walk follows, which it lacks, and files whose modules are in more
+    /// modules, which it lacks.
     pub(crate) cut: BTreeSet<PathBuf>,
     /// Edition 2015, where the path of a `use` starts at the root.
     pub(crate) edition_2015: bool,
@@ -70,6 +71,9 @@ impl Dir {
 /// How many files a file may be in, as in [`crate::modtree`].
 const DEEPEST: usize = 64;
 
+/// How many modules and blocks a module may be in, over all the files around it: the walk recurses for each.
+const DEEPEST_MODULE: usize = 128;
+
 impl<'a> Crate<'a> {
     /// The crate of `root`, whose modules inherit `above`, from the outlines of its files.
     pub(crate) fn walk(root: &'a Path, above: &Attrs, outlines: &'a HashMap<PathBuf, Outline>, files: &dyn Files) -> Crate<'a> {
@@ -79,7 +83,7 @@ impl<'a> Crate<'a> {
             return out;
         };
         let dir = Dir { dir: root.parent().unwrap_or(Path::new("")).to_path_buf(), stem: None };
-        let mut walk = Walk { outlines, files, out, active: vec![root] };
+        let mut walk = Walk { outlines, files, out, active: vec![root], around: 0 };
         walk.module(Place { file: root, name: "", parent: None, block: false }, &outline.items, above.then(&outline.attrs), &dir);
         walk.out
     }
@@ -121,6 +125,8 @@ struct Walk<'a, 'f> {
     out: Crate<'a>,
     /// The files being loaded: rustc refuses one that loads itself.
     active: Vec<&'a Path>,
+    /// How many modules and blocks the one being walked is in.
+    around: usize,
 }
 
 impl<'a> Walk<'a, '_> {
@@ -128,6 +134,13 @@ impl<'a> Walk<'a, '_> {
         let Place { file, name, parent, block } = place;
         let me = self.out.modules.len();
         self.out.modules.push(Module { file, name, items, attrs: attrs.clone(), parent, end: 0, block, children: HashMap::new() });
+        let deeper = items.iter().any(|item| matches!(item, Item::Block { .. } | Item::Mod(_)));
+        if deeper && self.around >= DEEPEST_MODULE {
+            self.out.cut.insert(file.to_path_buf());
+            self.out.modules[me].end = self.out.modules.len();
+            return me;
+        }
+        self.around += 1;
         for (i, item) in items.iter().enumerate() {
             match item {
                 Item::Block { attrs: own, items } => {
@@ -140,6 +153,7 @@ impl<'a> Walk<'a, '_> {
                 _ => {}
             }
         }
+        self.around -= 1;
         self.out.modules[me].end = self.out.modules.len();
         me
     }

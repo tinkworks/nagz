@@ -32,6 +32,36 @@ pub(crate) fn metered<R>(_name: &'static str, check: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 pub(crate) use crate::speed::metered;
 
+/// Run `run` on a worker that the thread `counting` says counts, so that the speed guard can add what it counted
+/// there to that thread's counts ([`carried`]): its counter is per thread.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn carry<R>(_counting: Counting, run: impl FnOnce() -> R) -> (R, Carried) {
+    (run(), Carried)
+}
+
+/// Whether this thread counts the work of the speed guard.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn counting() -> Counting {
+    Counting
+}
+
+/// What a worker counted, added here.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn carried(_counted: Carried) {}
+
+#[cfg(not(test))]
+#[derive(Clone, Copy)]
+pub(crate) struct Counting;
+
+#[cfg(not(test))]
+pub(crate) struct Carried;
+
+#[cfg(test)]
+pub(crate) use crate::speed::{carried, carry, counting};
+
 /// The steps that `work` takes on this thread.
 #[cfg(test)]
 pub(crate) fn steps(work: impl FnOnce()) -> usize {

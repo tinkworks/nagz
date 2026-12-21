@@ -12,7 +12,7 @@ use crate::safety_doc::Site;
 use crate::source::predicate;
 use crate::targets::{Target, targets};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, safety_doc};
+use crate::{Cache, Config, Finding, duplicate_mod, nesting, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -33,7 +33,7 @@ pub(crate) struct Source<'a> {
 
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
 /// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
-/// the cache gets the ones that are used. With them, the files that a crate has below more modules than a walk follows.
+/// the cache gets the ones that are used, and `too_deep` the files that nest too deep for one. With the findings, the files that a crate has below more modules than a walk follows.
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
@@ -41,6 +41,7 @@ pub(crate) fn lint_packages(
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
+    too_deep: &mut BTreeSet<PathBuf>,
 ) -> (Vec<(PathBuf, Finding)>, BTreeSet<PathBuf>) {
     let scans = on_threads(sources, threads, |s| {
         std::str::from_utf8(s.bytes).map_or((false, false), |text| (may_need_safety_docs(text), may_have_path(text)))
@@ -51,7 +52,7 @@ pub(crate) fn lint_packages(
     let mut outlines = HashMap::new();
     let looked_at = sources.iter().zip(&scans).filter(|(_, scan)| scan.0 || scan.1).map(|(s, _)| s.path.to_path_buf());
     let mut load = |paths: Vec<PathBuf>, outlines: &mut HashMap<PathBuf, Outline>| {
-        load(paths, &by_path, &made, files, cache, threads, outlines);
+        too_deep.extend(load(paths, &by_path, &made, files, cache, threads, outlines));
     };
     load(looked_at.collect(), &mut outlines);
     let mut chosen = may_load_twice(sources, &outlines, &package_of);
@@ -109,7 +110,7 @@ pub(crate) fn lint_packages(
 }
 
 /// Which of `candidates` are loaded by a crate of edition 2018 or later without a `pub mod` on the way: those where
-/// clippy looks for `single_component_path_imports`.
+/// clippy looks for `single_component_path_imports`. With them, the files that nest too deep to tell.
 pub(crate) fn not_in_pub_modules(
     candidates: &[&Path],
     packages: &[Package<'_>],
@@ -118,19 +119,19 @@ pub(crate) fn not_in_pub_modules(
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
-) -> HashSet<PathBuf> {
+) -> (HashSet<PathBuf>, Vec<PathBuf>) {
     let dirs: HashSet<&Path> = packages.iter().map(|(dir, _)| *dir).collect();
     let of: BTreeSet<&Path> = candidates.iter().filter_map(|f| f.ancestors().skip(1).find(|d| dirs.contains(d))).collect();
     let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
     let roots: Vec<Target> = of.into_iter().flat_map(|dir| targets(dir, files)).filter(|t| !t.edition_2015).collect();
-    let mut outlines = HashMap::new();
+    let (mut outlines, mut too_deep) = (HashMap::new(), Vec::new());
     loop {
         let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &Attrs::default(), &outlines, files)).collect();
         let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
         if missing.is_empty() {
-            return crates.iter().flat_map(private_files).collect();
+            return (crates.iter().flat_map(private_files).collect(), too_deep);
         }
-        load(missing.into_iter().collect(), &by_path, made, files, cache, threads, &mut outlines);
+        too_deep.extend(load(missing.into_iter().collect(), &by_path, made, files, cache, threads, &mut outlines));
     }
 }
 
@@ -275,7 +276,8 @@ fn any_undocumented(items: &[Item], private: bool) -> bool {
     })
 }
 
-/// Put the outlines of `paths` in `outlines`, from the cache, `made` or a parse. A file that can't be read has an empty one.
+/// Put the outlines of `paths` in `outlines`, from the cache, `made` or a parse. A file that can't be read has an empty one,
+/// and so has one that nests too deep: the answer is which those are.
 fn load(
     paths: Vec<PathBuf>,
     sources: &HashMap<&Path, &Source<'_>>,
@@ -284,7 +286,7 @@ fn load(
     cache: &mut Cache,
     threads: usize,
     outlines: &mut HashMap<PathBuf, Outline>,
-) {
+) -> Vec<PathBuf> {
     let known = &*cache;
     let read = on_threads(&paths, threads, |path| {
         let (bytes, key) = if let Some(s) = sources.get(path.as_path()) {
@@ -294,20 +296,24 @@ fn load(
             let key = Cache::bytes_key(&bytes);
             (Cow::Owned(bytes), key)
         };
-        let (outline, new) = match (known.outline(&key), made.get(key.as_str())) {
+        let ((outline, new), too_deep) = nesting::watch(|| match (known.outline(&key), made.get(key.as_str())) {
             (Some(o), _) => (o.clone(), false),
             (None, Some(o)) => (o.clone(), true),
             (None, None) => (outline(std::str::from_utf8(&bytes).unwrap_or("")), true),
-        };
-        Some((key, outline, new))
+        });
+        Some((key, outline, new, too_deep))
     });
+    let mut refused = Vec::new();
     for (path, r) in paths.into_iter().zip(read) {
-        let (key, outline, new) = r.unwrap_or_default();
-        if new {
+        let (key, outline, new, too_deep) = r.unwrap_or_default();
+        if too_deep {
+            refused.push(path.clone());
+        } else if new {
             cache.insert_outline(key, outline.clone());
         }
         outlines.insert(path, outline);
     }
+    refused
 }
 
 #[cfg(test)]
