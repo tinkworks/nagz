@@ -2,15 +2,17 @@
 slow-timeout = { period = "10s", terminate-after = 3 }
 leak-timeout = { period = "500ms", result = "fail" }
 
-# 400 random changes, each linted in full and in scope: a debug build on four cores takes 35 to 40 s, so the default profile gives it three periods of 30 s; ci keeps the 10 s periods.
-[[profile.default.overrides]]
-filter = 'test(=a_change_adds_exactly_what_the_full_runs_differ_by)'
-slow-timeout = { period = "30s", terminate-after = 3 }
-
 # Real `cargo doc` and `cargo check` on a small workspace, several times, in a debug build.
 [[profile.default.overrides]]
 filter = "binary(doclinks)"
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# It cuts the fixtures on up to four threads of its own, and nextest counts them: on CI's 4 vCPUs it runs alone. Counted
+# as one, it took all four from the tests beside it, and a_change_adds_exactly_what_the_full_runs_differ_by, 12 s alone
+# there, timed out at 30 s (run 50753028977 of 108ac6a; alone: run 50762049292).
+[[profile.default.overrides]]
+filter = "binary(cuts) & test(=no_file_that_is_cut_off_makes_a_lint_panic)"
+threads-required = 4
 
 # Every lint on deep nesting and on each cut of the fixtures, in a debug build.
 [[profile.default.overrides]]
@@ -27,7 +29,3 @@ failure-output = "immediate-final"
 [[profile.default.overrides]]
 filter = 'binary(props)'
 slow-timeout = { period = "60s", terminate-after = 120 }
-
-[[profile.ci.overrides]]
-filter = 'test(=a_change_adds_exactly_what_the_full_runs_differ_by)'
-slow-timeout = { period = "10s", terminate-after = 3 }

@@ -201,12 +201,38 @@ fn sorted(mut added: Vec<Added>) -> Vec<(String, u32, u32, String, String, usize
     out
 }
 
+/// The cases and the seed: on a pull request 160 at a fixed seed; with `NAGZ_PROPS=weekly`, 4,000 at a random one, as
+/// the weekly property tests (`tests/props`). `PBT_SEED` sets the seed, to replay a failure.
+fn cases_and_seed() -> (usize, u64) {
+    let weekly = std::env::var("NAGZ_PROPS").is_ok_and(|v| v == "weekly");
+    let fixed = std::env::var("PBT_SEED").ok().and_then(|s| s.parse().ok());
+    let random = || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        u64::try_from(now.as_nanos() & u128::from(u64::MAX)).unwrap_or(1)
+    };
+    // xorshift never leaves 0.
+    let seed = fixed.unwrap_or_else(|| if weekly { random() } else { 0x9E37_79B9_7F4A_7C15 }).max(1);
+    (if weekly { 4_000 } else { 160 }, seed)
+}
+
+/// An edit of an edited workspace, this many times before a new one: the head's full run is the next base's, and the
+/// changes pile up into workspaces that one edit doesn't make.
+const CHAIN: usize = 4;
+
 #[test]
 fn a_change_adds_exactly_what_the_full_runs_differ_by() {
-    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let (cases, seed) = cases_and_seed();
+    let mut rng = Rng(seed);
     let config = Config::default();
-    for case in 0..400 {
-        let before = workspace(&mut rng);
+    let mut last: Option<(BTreeMap<PathBuf, String>, Vec<_>)> = None;
+    for case in 0..cases {
+        // A full run with a cache of its own, which nothing else reads: the head's is the next case's base's.
+        let full_run = |files: &Memory| lint_located(files, &config, &mut Cache::default(), 1);
+        let (before, full_before) = last.take().filter(|_| case % CHAIN != 0).unwrap_or_else(|| {
+            let before = workspace(&mut rng);
+            let full = full_run(&memory(&before));
+            (before, full)
+        });
         let after = edit(&mut rng, &before);
         let changed: Vec<PathBuf> = before
             .keys()
@@ -217,14 +243,16 @@ fn a_change_adds_exactly_what_the_full_runs_differ_by() {
             .into_iter()
             .collect();
         let (base, head) = (memory(&before), memory(&after));
-        let full =
-            subtract(&lint_located(&base, &config, &mut Cache::default(), 1), &lint_located(&head, &config, &mut Cache::default(), 1));
+        let full_after = full_run(&head);
+        let full = subtract(&full_before, &full_after);
         let mut cache = Cache::default();
         let scoped = lint_change(&base, &head, &changed, &config, &mut cache, 2);
-        assert_eq!(sorted(scoped.added), sorted(full), "case {case}: changed {changed:?}\nbase {before:#?}\nhead {after:#?}");
+        let at = format!("seed {seed}, case {case}");
+        assert_eq!(sorted(scoped.added), sorted(full), "{at}: changed {changed:?}\nbase {before:#?}\nhead {after:#?}");
         // A second run answers from the cache and agrees.
         let again = lint_change(&base, &head, &changed, &config, &mut cache, 2);
-        assert_eq!(again.hits, again.base_files + again.head_files, "case {case}");
+        assert_eq!(again.hits, again.base_files + again.head_files, "{at}");
+        last = Some((after, full_after));
     }
 }
 
