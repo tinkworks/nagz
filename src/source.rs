@@ -5,6 +5,7 @@ use crate::config::{Set, sets_a_level};
 use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::targets::Builds;
+use crate::work::metered;
 use crate::{Config, Level, Lint, tokens, work};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
@@ -67,7 +68,7 @@ pub(crate) struct Crates<'a> {
 pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], macros: &StdNames) -> Vec<Finding> {
     let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
-    let own = OwnMacros::new(file.syntax(), macros);
+    let own = OwnMacros::new(text, file.syntax(), macros);
     let mut out: Vec<Finding> = (0..crates.len()).flat_map(|at| lint_for(text, file, crates, at, (&lines, &attrs, &own))).collect();
     // One node can have a finding after those of the nodes in it.
     out.sort_by_key(|f| (f.line, f.column));
@@ -109,12 +110,12 @@ fn lint_for(
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    if let Some((lint, message)) = std_macro(&call)
+                    if let Some((lint, message)) = metered("std_macros", || std_macro(&call))
                         && !own.defines(&call)
                     {
                         at(lint, &node, message.into());
                     }
-                    let found = tokens::macro_arguments(&call).into_iter();
+                    let found = metered("macro_arguments", || tokens::macro_arguments(&call)).into_iter();
                     let is_own = |lint| match lint {
                         Lint::DbgMacro => own.has("dbg"),
                         Lint::Todo => own.has("todo"),
@@ -126,7 +127,7 @@ fn lint_for(
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-                if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e))
+                if let Some((lint, message)) = metered("unwrap_and_bytes", || ast::Expr::cast(node.clone()).and_then(|e| expression(&e)))
                     && !(lint == Lint::UnwrapUsed && tokens::in_const_context(&node))
                 {
                     report(lint, &node, tokens::expr_start(&node), message.into(), &outside);
@@ -134,45 +135,45 @@ fn lint_for(
             }
             SyntaxKind::CLOSURE_EXPR => {
                 if let Some(c) = ast::ClosureExpr::cast(node.clone()) {
-                    signature_types(c.param_list(), c.ret_type(), config, &mut at);
+                    metered("type_complexity", || signature_types(c.param_list(), c.ret_type(), config, &mut at));
                 }
             }
             SyntaxKind::FN => {
                 if let Some(f) = ast::Fn::cast(node.clone()) {
-                    fn_lints(&f, config, &mut at);
+                    metered("functions", || fn_lints(&f, config, &mut at));
                 }
             }
             SyntaxKind::IF_EXPR => {
                 if let Some(i) = ast::IfExpr::cast(node.clone()) {
-                    crate::needless::needless_bool_if(&i, &mut at);
+                    metered("needless_bool", || crate::needless::needless_bool_if(&i, &mut at));
                 }
             }
             SyntaxKind::STMT_LIST => {
                 if let Some(list) = ast::StmtList::cast(node.clone()) {
-                    crate::needless::needless_bool_guard(&list, &mut at);
+                    metered("needless_bool", || crate::needless::needless_bool_guard(&list, &mut at));
                 }
             }
             SyntaxKind::FOR_EXPR => {
                 if let Some(f) = ast::ForExpr::cast(node.clone()) {
-                    crate::needless::needless_range_loop(&f, own, &mut at);
+                    metered("needless_range_loop", || crate::needless::needless_range_loop(&f, own, &mut at));
                 }
             }
             SyntaxKind::RECORD_EXPR_FIELD => {
                 if let Some(f) = ast::RecordExprField::cast(node.clone()) {
-                    redundant_field(&f, &node, &mut at);
+                    metered("redundant_field_names", || redundant_field(&f, &node, &mut at));
                 }
             }
             SyntaxKind::RECORD_FIELD | SyntaxKind::TUPLE_FIELD | SyntaxKind::STATIC | SyntaxKind::CONST | SyntaxKind::LET_STMT => {
                 if let Some(ty) = node.children().find_map(ast::Type::cast).filter(|_| !in_trait_impl(&node) && !in_extern_block(&node)) {
-                    complexity(&ty, false, config, &mut at);
+                    metered("type_complexity", || complexity(&ty, false, config, &mut at));
                 }
             }
             _ => {}
         }
-        if let Some((start, message)) = unsafe_code(&node, own) {
+        if let Some((start, message)) = metered("unsafe_code", || unsafe_code(&node, own)) {
             report(Lint::UnsafeCode, &node, start, message, &outside);
         }
-        crate::syntax::lint(&node, config, own, &mut report);
+        metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, &mut report));
     }
     out
 }
@@ -273,11 +274,13 @@ fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
     if !in_trait_impl {
         // An `async fn`'s type is one the compiler wrote (`impl Future<Output = ..>`), which clippy leaves alone.
         let written = f.ret_type().filter(|_| f.async_token().is_none());
-        signature_types(f.param_list(), written, config, at);
+        metered("type_complexity", || signature_types(f.param_list(), written, config, at));
     }
-    if let Some(stmts) = f.body().and_then(|b| b.stmt_list()) {
-        needless_return_in(&stmts, at);
-    }
+    metered("needless_return", || {
+        if let Some(stmts) = f.body().and_then(|b| b.stmt_list()) {
+            needless_return_in(&stmts, at);
+        }
+    });
 }
 
 /// `return x;` as the last statement, or `return x` as the tail, of a function's body, or in the
