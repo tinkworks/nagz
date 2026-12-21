@@ -147,7 +147,7 @@ impl Default for Config {
     }
 }
 
-/// What clippy would refuse in the keys of the lints of batch 12: a list that isn't of names, a behaviour that it doesn't have.
+/// What clippy would refuse in the keys of the lints of batch 12: a list that isn't of names, a way of behaving that it hasn't.
 pub(crate) fn check_options(doc: &toml::Table) -> Result<(), String> {
     let strip = |e: String| e.trim_start_matches("clippy.toml: ").to_string();
     crate::syntax::docs::Options::default().apply(doc).map_err(strip)?;
