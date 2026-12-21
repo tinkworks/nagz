@@ -1,0 +1,188 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::unnested_or_patterns)]
+
+pub struct S {
+    pub a: i32,
+    pub b: i32,
+}
+
+pub enum E {
+    A(i32),
+    B(i32),
+    C(i32, i32),
+    D { x: i32, y: i32 },
+    F,
+}
+
+fn foo() -> Option<i32> {
+    None
+}
+
+pub fn constructors(o: Option<Option<i32>>, e: E, t: (i32, i32), s: S, v: Vec<i32>, r: &mut i32, x: Option<i32>) {
+    match x {
+        Some(0) | Some(2) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match o {
+        Some(Some(1)) | Some(Some(2)) => {} //~ clippy::unnested_or_patterns
+        Some(Some(3)) | Some(Some(4)) | Some(None) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match e {
+        E::A(1) | E::A(2) | E::B(3) | E::A(4) => {} //~ clippy::unnested_or_patterns
+        E::C(1, 2) | E::C(1, 3) => {} //~ clippy::unnested_or_patterns
+        E::C(1, 2) | E::C(2, 2) => {} //~ clippy::unnested_or_patterns
+        E::C(1, 2) | E::C(3, 4) | E::C(1, 5) => {} //~ clippy::unnested_or_patterns
+        E::D { x: 1, y: 2 } | E::D { x: 1, y: 3 } => {} //~ clippy::unnested_or_patterns
+        E::D { x, y: 2 } | E::D { x, y: 3 } => {} //~ clippy::unnested_or_patterns
+        E::D { y: 4, x: 1 } | E::D { x: 1, y: 5 } => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match t {
+        (1, 2) | (1, 3) => {} //~ clippy::unnested_or_patterns
+        (1, _) | (2, _) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match s {
+        S { a: 1, b: 2 } | S { a: 1, b: 3 } => {} //~ clippy::unnested_or_patterns
+        S { a: 5, .. } | S { a: 6, .. } => {}
+        _ => {}
+    }
+    match v.as_slice() {
+        [1, 2] | [1, 3] => {} //~ clippy::unnested_or_patterns
+        [4, ..] | [5, ..] => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match x {
+        a @ Some(1) | a @ Some(2) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match r {
+        &mut 1 | &mut 2 => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match (x, 1) {
+        (Some(1), 1) | (Some(2), 1) => {} //~ clippy::unnested_or_patterns
+        (Some(1), 1) | (None, 1) | (Some(3), 1) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match x {
+        Some(1) | None | Some(2) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    match x {
+        Some(1) | Some(2) if v.len() > 1 => {} //~ clippy::unnested_or_patterns
+        | Some(3) | Some(4) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+}
+
+pub fn statements(x: Option<i32>, y: (Option<i32>, i32)) -> Option<()> {
+    while let Some(1) | Some(2) = foo() {} //~ clippy::unnested_or_patterns
+    if let Some(1) | Some(2) = foo() {} //~ clippy::unnested_or_patterns
+    if let | Some(1) | Some(2) = foo() {} //~ clippy::unnested_or_patterns
+    if let Some(3) | Some(4) = foo() && true {} //~ clippy::unnested_or_patterns
+    let (Some(1) | Some(2)) = foo() else { return None }; //~ clippy::unnested_or_patterns
+    let f = |((1, _) | (_, _)): (i32, i32)| 1; //~ clippy::unnested_or_patterns
+    let (Some(a) | Some(a), 1 | 2) = (foo(), 1) else { return None }; //~ clippy::unnested_or_patterns
+    let ((1, 2) | (1, 3)) = (1, 2) else { return None }; //~ clippy::unnested_or_patterns
+    let _ = matches!(foo(), Some(1) | Some(2)); //~ clippy::unnested_or_patterns
+    let _ = matches!(foo(), Some(1) | Some(2) if true); //~ clippy::unnested_or_patterns
+    assert!(matches!(foo(), Some(1) | Some(2))); //~ clippy::unnested_or_patterns
+    fn g(((1, 2) | (_, _)): (i32, i32)) {}
+    None
+}
+
+pub fn left_alone(x: Option<i32>, o: Option<Option<i32>>, e: E, t: (i32, i32), s: S, v: Vec<i32>, r: &i32) {
+    match x {
+        Some(1 | 2) => {}
+        Some(0) => {}
+        None | Some(5) => {}
+        _ => {}
+    }
+    match o {
+        None | Some(None) => {}
+        Some(Some(1 | 2)) => {}
+        _ => {}
+    }
+    match e {
+        E::A(1) | E::B(1) => {}
+        E::C(1, 2) | E::C(3, 4) => {}
+        E::D { x: 1, y: 2 } | E::D { x: 2, y: 3 } => {}
+        E::D { x, .. } | E::D { x, .. } => {}
+        E::F | E::A(7) => {}
+        _ => {}
+    }
+    match t {
+        (1, 2) | (3, 4) => {}
+        _ => {}
+    }
+    match s {
+        S { a: 1, .. } | S { a: 2, b: 3 } => {}
+        _ => {}
+    }
+    match v.as_slice() {
+        [x, ..] | [x, 1] => {}
+        [1, 2] | [1, 2, 3] => {}
+        _ => {}
+    }
+    match x {
+        _ => {}
+    }
+    match r {
+        &1 | &2 => {}
+        _ => {}
+    }
+    match x {
+        Some(x) | Some(x) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+    for ((1, _) | (_, _)) in vec![(1, 1)] {}
+    let Some(a) = foo() else { return };
+    let x = foo();
+}
+
+#[clippy::msrv = "1.52"]
+pub fn old(x: Option<i32>) {
+    match x {
+        Some(0) | Some(2) => {}
+        _ => {}
+    }
+}
+
+#[clippy::msrv = "1.53"]
+pub fn newer(x: Option<i32>) {
+    match x {
+        Some(0) | Some(2) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+}
+
+#[allow(clippy::unnested_or_patterns)]
+pub fn allowed(x: Option<i32>) {
+    match x {
+        Some(0) | Some(2) => {}
+        _ => {}
+    }
+}
+
+pub fn allowed_arm(x: Option<i32>) {
+    match x {
+        #[allow(clippy::unnested_or_patterns)]
+        Some(0) | Some(2) => {}
+        Some(3) | Some(4) => {} //~ clippy::unnested_or_patterns
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        match Some(1) {
+            Some(0) | Some(2) => {} //~ clippy::unnested_or_patterns
+            _ => {}
+        }
+    }
+}

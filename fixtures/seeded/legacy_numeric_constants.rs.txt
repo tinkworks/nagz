@@ -1,0 +1,214 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code, deprecated)]
+#![warn(clippy::legacy_numeric_constants)]
+
+pub mod imports {
+    pub mod module {
+        use std::u32; //~ clippy::legacy_numeric_constants
+    }
+    pub mod module_public {
+        pub use core::u8; //~ clippy::legacy_numeric_constants
+    }
+    pub mod constant {
+        use std::u32::MAX; //~ clippy::legacy_numeric_constants
+        pub fn f() -> u32 {
+            MAX //~ clippy::legacy_numeric_constants
+        }
+    }
+    pub mod renamed {
+        use std::u32 as foo; //~ clippy::legacy_numeric_constants
+        use std::u16::MAX as M; //~ clippy::legacy_numeric_constants
+        pub fn f() -> u32 {
+            foo::MAX //~ clippy::legacy_numeric_constants
+        }
+    }
+    pub mod underscore {
+        use std::u32 as _; //~ clippy::legacy_numeric_constants
+    }
+    pub mod glob {
+        use std::u32::*; //~ clippy::legacy_numeric_constants
+        pub fn f() -> u32 {
+            MAX //~ clippy::legacy_numeric_constants
+        }
+    }
+    pub mod nested {
+        use std::{u32, f64::EPSILON, i8::{self, MIN}}; //~ clippy::legacy_numeric_constants
+        use std::u64::{self}; //~ clippy::legacy_numeric_constants
+        use std::f32::{EPSILON as E, MAX}; //~ clippy::legacy_numeric_constants
+    }
+    pub mod in_a_block {
+        pub fn f() -> i64 {
+            use std::i64::MIN; //~ clippy::legacy_numeric_constants
+            let a = MIN; //~ clippy::legacy_numeric_constants
+            let b = i64::MIN;
+            a
+        }
+    }
+    pub mod global {
+        use ::std::u32 as bar; //~ clippy::legacy_numeric_constants
+        use core::u128; //~ clippy::legacy_numeric_constants
+    }
+    pub mod alone {
+        use std::f64;
+        use std::f32::consts;
+        use core::f64::consts::PI;
+        use std::f32;
+        use std::u32::{self as s}; //~ clippy::legacy_numeric_constants
+    }
+}
+
+pub mod paths {
+    pub fn constants() {
+        let a = std::u32::MAX; //~ clippy::legacy_numeric_constants
+        let b = core::u32::MAX; //~ clippy::legacy_numeric_constants
+        let c = ::std::u32::MIN; //~ clippy::legacy_numeric_constants
+        let d = std::f64::EPSILON; //~ clippy::legacy_numeric_constants
+        let e = std::f32::NAN; //~ clippy::legacy_numeric_constants
+        let ff = std::f64::INFINITY; //~ clippy::legacy_numeric_constants
+        let gg = std::f64::NEG_INFINITY; //~ clippy::legacy_numeric_constants
+        let h = std::f32::MIN_POSITIVE; //~ clippy::legacy_numeric_constants
+        let i = std::usize::MAX; //~ clippy::legacy_numeric_constants
+        let j = std::i128::MIN; //~ clippy::legacy_numeric_constants
+        let k = std::f64::MANTISSA_DIGITS; //~ clippy::legacy_numeric_constants
+        let l = (std::u8::MAX); //~ clippy::legacy_numeric_constants
+        let m = std::u8::MAX as u32; //~ clippy::legacy_numeric_constants
+        let n = [std::u8::MAX; 2]; //~ clippy::legacy_numeric_constants
+        let o = f(std::u8::MAX); //~ clippy::legacy_numeric_constants
+        let p = if std::i8::MAX > 0 { 1 } else { 2 }; //~ clippy::legacy_numeric_constants
+    }
+
+    pub fn methods() {
+        let a = u32::max_value(); //~ clippy::legacy_numeric_constants
+        let b = i8::min_value(); //~ clippy::legacy_numeric_constants
+        let c = <u64>::max_value(); //~ clippy::legacy_numeric_constants
+        let d = (usize::max_value)(); //~ clippy::legacy_numeric_constants
+        let e = u128::max_value(); //~ clippy::legacy_numeric_constants
+        let ff = isize::min_value() + 1; //~ clippy::legacy_numeric_constants
+        let g = u8::max_value() as u32; //~ clippy::legacy_numeric_constants
+        let h = [u8::max_value(); 2]; //~ clippy::legacy_numeric_constants
+    }
+
+    pub fn left_alone() {
+        let a = u32::MAX;
+        let b = std::f64::consts::PI;
+        let c = f64::EPSILON;
+        let d = std::f64::consts::E;
+        let e = u32::max_value;
+        let ff = u32::BITS;
+        let h = u32::from_str_radix("1", 10);
+        let i = std::mem::size_of::<u32>();
+        let j = core::primitive::u32::MAX;
+        let k = Wrapper::max_value();
+        let l = Wrapper::MAX;
+        let n = <Wrapper>::max_value();
+    }
+
+    pub fn f(x: u8) -> u8 {
+        x
+    }
+
+    pub struct Wrapper;
+
+    impl Wrapper {
+        pub const MAX: u32 = 1;
+        pub fn max_value() -> u32 {
+            1
+        }
+    }
+
+    pub fn const_context() -> u32 {
+        const A: u32 = std::u32::MAX; //~ clippy::legacy_numeric_constants
+        static B: u32 = u32::max_value(); //~ clippy::legacy_numeric_constants
+        const fn c() -> u32 {
+            std::u32::MIN //~ clippy::legacy_numeric_constants
+        }
+        let a = [0u8; std::u8::MAX as usize]; //~ clippy::legacy_numeric_constants
+        A
+    }
+
+    pub fn in_macros(x: u32) {
+        assert!(x < std::u32::MAX); //~ clippy::legacy_numeric_constants
+        assert_eq!(x, std::u32::MAX); //~ clippy::legacy_numeric_constants
+        println!("{}", std::u32::MAX); //~ clippy::legacy_numeric_constants
+        println!("{}", u32::max_value()); //~ clippy::legacy_numeric_constants
+        let _ = vec![std::u32::MAX]; //~ clippy::legacy_numeric_constants
+        let _ = matches!(x, std::u32::MAX);
+        let _ = format!("{}", std::f64::EPSILON); //~ clippy::legacy_numeric_constants
+    }
+}
+
+pub mod local_names {
+    pub mod own_module {
+        mod u32 {
+            pub const MAX: u32 = 1;
+        }
+        pub fn f() -> u32 {
+            u32::MAX
+        }
+    }
+
+    pub mod own_constant {
+        const MAX: u32 = 1;
+        pub fn f() -> u32 {
+            MAX
+        }
+    }
+
+    pub mod own_variable {
+        pub fn f(MIN: u32) -> u32 {
+            MIN
+        }
+    }
+
+    pub mod own_type {
+        pub struct u16;
+        pub fn f() -> u16 {
+            u16
+        }
+    }
+
+    pub mod imports_the_module {
+        use std::u32; //~ clippy::legacy_numeric_constants
+        pub fn f() -> u32 {
+            u32::MAX
+        }
+        pub fn g() -> u32 {
+            u32::max_value() //~ clippy::legacy_numeric_constants
+        }
+    }
+}
+
+pub mod msrv {
+    #[clippy::msrv = "1.42"]
+    pub fn old() -> u32 {
+        std::u32::MAX + u32::max_value()
+    }
+
+    #[clippy::msrv = "1.43"]
+    pub fn newer() -> u32 {
+        std::u32::MAX + u32::max_value() //~ clippy::legacy_numeric_constants
+    }
+
+    #[clippy::msrv = "1.42"]
+    pub mod old_use {
+        use std::u32;
+    }
+}
+
+#[allow(clippy::legacy_numeric_constants)]
+pub mod allowed {
+    use std::u32;
+    pub fn f() -> u32 {
+        std::u32::MAX
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::i16; //~ clippy::legacy_numeric_constants
+    #[test]
+    fn t() {
+        let _ = std::u32::MAX; //~ clippy::legacy_numeric_constants
+        let _ = u32::max_value(); //~ clippy::legacy_numeric_constants
+    }
+}

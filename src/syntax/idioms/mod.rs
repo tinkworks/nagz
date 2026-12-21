@@ -41,6 +41,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 pub(super) fn may_matter(token: &SyntaxToken) -> bool {
     use SyntaxKind as K;
     let text = token.text();
+    if super::numbers::may_matter(token) || super::branches::may_matter(token) {
+        return true;
+    }
     match token.kind() {
         K::INT_NUMBER | K::FLOAT_NUMBER => {
             approx_constant::is_known(text) || casts_and_ranges::is_zero_cast(token) || casts_and_ranges::is_parenthesized_bound(token)
@@ -83,7 +86,7 @@ fn peel_parens(mut expr: ast::Expr) -> Option<ast::Expr> {
 }
 
 /// Is `node` in a place where a constant is computed: a constant, a `const fn`, a `const` block, an array's length?
-fn in_const(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+pub(super) fn in_const(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     use SyntaxKind as K;
     for n in around(node, outside) {
         match n.kind() {
@@ -119,7 +122,7 @@ fn around(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Vec<SyntaxNode> {
 
 /// Does the crate's `msrv` allow what Rust 1.`since` added? The innermost `#[clippy::msrv = ".."]` decides, then the
 /// crate's.
-fn msrv_allows(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, since: u32) -> bool {
+pub(super) fn msrv_allows(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, since: u32) -> bool {
     let attribute = around(node, outside).iter().flat_map(|n| own_attrs(n).collect::<Vec<_>>()).find_map(|a| {
         let version = a.strip_prefix("clippy::msrv=\"")?.strip_suffix('"')?;
         Some(crate::config::minor_of(version))

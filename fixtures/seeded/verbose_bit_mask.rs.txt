@@ -1,0 +1,72 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::verbose_bit_mask)]
+
+pub fn masks(x: u32, y: u8, z: i64) {
+    let _ = x & 0b11 == 0; //~ clippy::verbose_bit_mask
+    let _ = (x & 0b11) == 0; //~ clippy::verbose_bit_mask
+    let _ = x & (0b11) == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 0b111 == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 0xF == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 0xFF == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 0o7 == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 7 == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 1_5 == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 0xFFFF_FFFF == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 0xFFFF_FFFF == 0u32; //~ clippy::verbose_bit_mask
+    let _ = y & 0x7 == 0; //~ clippy::verbose_bit_mask
+    let _ = y & 3_u8 == 0; //~ clippy::verbose_bit_mask
+    let _ = z & 0xF == 0; //~ clippy::verbose_bit_mask
+    let _ = (x + 1) & 0xF == 0; //~ clippy::verbose_bit_mask
+    let _ = x & 0xF == 0 && y == 1; //~ clippy::verbose_bit_mask
+    let _ = if x & 0xF == 0 { 1 } else { 2 }; //~ clippy::verbose_bit_mask
+}
+
+pub fn left_alone(x: u32, y: u8, z: f64) {
+    let _ = x & 0b1 == 0;
+    let _ = x & 1 == 0;
+    let _ = x & 0 == 0;
+    let _ = x & 0b101 == 0;
+    let _ = x & 0b110 == 0;
+    let _ = x & 0xF0 == 0;
+    let _ = x & 0xF != 0;
+    let _ = x & 0xF == 1;
+    let _ = x & 0xF == 0x10;
+    let _ = 0 == x & 0xF;
+    let _ = x & 0xF <= 0;
+    let _ = x | 0xF == 0;
+    let _ = x ^ 0xF == 0;
+    let _ = x & y as u32 == 0;
+    let _ = x & MASK == 0;
+    let _ = x & (0xF + 0) == 0;
+    let _ = x & !0xF == 0;
+    let _ = x & 0xF == ZERO;
+    let _ = (x & 0xF) + 1 == 0;
+    let _ = x & 3 == 0 + 0;
+    let _ = x & 3.0e0 as u32 == 0;
+}
+
+const MASK: u32 = 0xF;
+const ZERO: u32 = 0;
+
+pub fn in_macros(x: u32) {
+    assert!(x & 0xF == 0); //~ clippy::verbose_bit_mask
+    assert_eq!(x & 0xF == 0, true); //~ clippy::verbose_bit_mask
+    println!("{}", x & 0xF == 0); //~ clippy::verbose_bit_mask
+    let _ = vec![x & 0xF == 0]; //~ clippy::verbose_bit_mask
+    let _ = matches!(x & 0xF == 0, true); //~ clippy::verbose_bit_mask
+}
+
+#[allow(clippy::verbose_bit_mask)]
+pub fn allowed(x: u32) {
+    let _ = x & 0xF == 0;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        let x = 16u32;
+        let _ = x & 0xF == 0; //~ clippy::verbose_bit_mask
+    }
+}

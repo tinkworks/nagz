@@ -1,0 +1,144 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, clippy::dbg_macro, clippy::unwrap_used, unsafe_code)]
+#![warn(clippy::same_functions_in_if_condition)]
+
+macro_rules! m {
+    ($e:expr) => {
+        $e == 1
+    };
+}
+
+fn foo() -> Option<i32> {
+    None
+}
+
+fn bar(x: i32) -> bool {
+    true
+}
+
+pub struct S {
+    pub v: Vec<u8>,
+    pub n: i32,
+}
+
+pub fn same(s: &S, v: Vec<u8>, o: Option<i32>) -> Option<()> {
+    if foo() == Some(1) { //~ clippy::same_functions_in_if_condition
+    } else if foo() == Some(1) {
+    }
+    if bar(1) { //~ clippy::same_functions_in_if_condition
+    } else if bar(1) {
+    } else if bar(2) {
+    }
+    if foo().is_some() { //~ clippy::same_functions_in_if_condition
+    } else if foo().is_some() {
+    } else if foo().is_none() {
+    } else if foo().is_some() {
+    }
+    if v.len() > 1 { //~ clippy::same_functions_in_if_condition
+    } else if v.len() > 1 {
+    }
+    if s.v.len() > s.n as usize { //~ clippy::same_functions_in_if_condition
+    } else if s.v.len() > s.n as usize {
+    }
+    if (bar(1)) { //~ clippy::same_functions_in_if_condition
+    } else if (bar(1)) {
+    }
+    if bar(1) { } else if bar(2) { } else if bar(1) { } else if bar(2) { } //~ clippy::same_functions_in_if_condition
+    if bar(1) { } else if bar(1) { } else if bar(1) { } //~ clippy::same_functions_in_if_condition
+    if !bar(1) { } else if !bar(1) { } //~ clippy::same_functions_in_if_condition
+    if bar(1) && bar(2) { } else if bar(1) && bar(2) { } //~ clippy::same_functions_in_if_condition
+    if foo().unwrap() == 1 || bar(3) { } else if foo().unwrap() == 1 || bar(3) { } //~ clippy::same_functions_in_if_condition
+    if foo()? == 1 { } else if foo()? == 1 { } //~ clippy::same_functions_in_if_condition
+    if v.iter().any(|x| *x > 1) { } else if v.iter().len() > 1 { }
+    if v.len() > 1 { } else if v.len() > 1 { } else if 1 < v.len() { } //~ clippy::same_functions_in_if_condition
+    if v.get(0).is_some() { } else if v.get(0).is_some() { } //~ clippy::same_functions_in_if_condition
+    if v.len() as i32 > 1 { } else if v.len() as i32 > 1 { } //~ clippy::same_functions_in_if_condition
+    if s.v.is_empty() { } else if s.v.is_empty() { } //~ clippy::same_functions_in_if_condition
+    if Some(bar(1)).is_some() { } else if Some(bar(1)).is_some() { } //~ clippy::same_functions_in_if_condition
+    if [bar(1)][0] { } else if [bar(1)][0] { } //~ clippy::same_functions_in_if_condition
+    if (bar(1), 2).0 { } else if (bar(1), 2).0 { } //~ clippy::same_functions_in_if_condition
+    if bar(1) { } else { if bar(1) { } else if bar(1) { } } //~ clippy::same_functions_in_if_condition
+    None
+}
+
+pub fn swapped(v: Vec<u8>, a: i32) {
+    if v.len() > 1 { } else if 1 < v.len() { } //~ clippy::same_functions_in_if_condition
+    if bar(1) && bar(2) { } else if bar(2) && bar(1) { } //~ clippy::same_functions_in_if_condition
+    if bar(1) || bar(2) { } else if bar(2) || bar(1) { } //~ clippy::same_functions_in_if_condition
+    if v.len() >= 2 { } else if 2 <= v.len() { } //~ clippy::same_functions_in_if_condition
+    if v.len() == 2 { } else if 2 == v.len() { } //~ clippy::same_functions_in_if_condition
+    if 1 + a == bar_i() { } else if bar_i() == a + 1 { } //~ clippy::same_functions_in_if_condition
+}
+
+fn bar_i() -> i32 {
+    1
+}
+
+pub fn patterns(o: Option<i32>, x: i32) {
+    if let Some(x) = foo() { //~ clippy::same_functions_in_if_condition
+    } else if let Some(y) = foo() {
+    }
+    if let Some(1) = foo() { } else if let Some(1) = foo() { } //~ clippy::same_functions_in_if_condition
+    if let Some(_) = foo() { } else if let Some(_) = foo() { } //~ clippy::same_functions_in_if_condition
+    if let Some(x) = foo() && bar(x) { } else if let Some(y) = foo() && bar(y) { } //~ clippy::same_functions_in_if_condition
+    if let Some(x) = foo() && bar(x) { } else if let Some(y) = foo() && bar(x) { }
+    if let Some(_) = foo() && bar(1) { } else if let Some(_) = foo() && bar(1) { } //~ clippy::same_functions_in_if_condition
+    if let Some(ref x) = foo() { } else if let Some(x) = foo() { }
+    if let Some(x) = foo() { } else if let None = foo() { }
+    if let Some(1 | 2) = foo() { } else if let Some(1 | 2) = foo() { }
+    if let Some(x) = o { } else if let Some(y) = o { }
+    if let (Some(a), Some(b)) = (foo(), foo()) { } else if let (Some(c), Some(d)) = (foo(), foo()) { } //~ clippy::same_functions_in_if_condition
+}
+
+pub fn left_alone(v: Vec<u8>, o: Option<i32>, a: i32, s: &S) {
+    if bar(1) { }
+    if bar(1) { } else if bar(2) { }
+    if bar(1) { } else if bar(2) { } else if bar(3) { }
+    if foo() == Some(1) { } else if foo() == Some(2) { }
+    if foo().is_some() { } else if foo().is_none() { }
+    if a == 1 { } else if a == 1 { }
+    if o.is_some() { } else if o.is_some() { } //~ clippy::same_functions_in_if_condition
+    if s.n > 1 { } else if s.n > 1 { }
+    if v.len() > 1 { } else if v.len() > 2 { }
+    if v.len() > 1 { } else if v.len() < 1 { }
+    if v.len() > 1 { } else if 2 < v.len() { }
+    if bar(1) { } else if bar(2) { }
+    if bar(a) { } else if bar(a + 1) { }
+    if bar(1) && bar(2) { } else if bar(1) && bar(3) { }
+    if v.iter().any(|x| *x > 1) { } else if v.iter().any(|x| *x > 1) { }
+    if { bar(1) } { } else if { bar(2) } { }
+    if bar(1) { } else if if bar(1) { true } else { false } { }
+    if bar(1) { bar(1); } else { bar(1); }
+    if bar(1) { } else { if bar(1) { } }
+    if bar(1) { } else { }
+    if a + 1 == bar_i() { } else if bar_i() == 2 + a { }
+    if a + 1 == bar_i() { } else if bar_i() == a + 2 { }
+    if m!(1) { } else if m!(1) { }
+    if let Some(x) = foo() { } else if let Some(x) = foo() { bar(x); } //~ clippy::same_functions_in_if_condition
+}
+
+pub fn in_macros() {
+    assert!(if bar(1) { true } else if bar(1) { false } else { true }); //~ clippy::same_functions_in_if_condition
+    println!("{}", if bar(1) { 1 } else if bar(1) { 2 } else { 3 }); //~ clippy::same_functions_in_if_condition
+    let _ = vec![if bar(1) { 1 } else if bar(1) { 2 } else { 3 }]; //~ clippy::same_functions_in_if_condition
+}
+
+#[allow(clippy::same_functions_in_if_condition)]
+pub fn allowed() {
+    if bar(1) { } else if bar(1) { }
+}
+
+pub fn allowed_if() {
+    #[allow(clippy::same_functions_in_if_condition)]
+    if bar(1) { } else if bar(1) { }
+    if bar(1) { } else if bar(1) { } //~ clippy::same_functions_in_if_condition
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bar;
+    #[test]
+    fn t() {
+        if bar(1) { } else if bar(1) { } //~ clippy::same_functions_in_if_condition
+    }
+}
