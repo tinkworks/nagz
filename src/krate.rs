@@ -24,6 +24,8 @@ pub(crate) struct Module<'a> {
     pub(crate) block: bool,
     /// The module each `mod` item is, by the item's index; several when a `cfg_attr` picks the file.
     pub(crate) children: HashMap<usize, Vec<usize>>,
+    /// Where its `mod name;`s without a `#[path]` are looked for.
+    pub(crate) dir: PathBuf,
 }
 
 /// A file loaded as a module.
@@ -134,7 +136,9 @@ impl<'a> Walk<'a, '_> {
     fn module(&mut self, place: Place<'a>, items: &'a [Item], attrs: Attrs, dir: &Dir) -> usize {
         let Place { file, name, parent, block } = place;
         let me = self.out.modules.len();
-        self.out.modules.push(Module { file, name, items, attrs: attrs.clone(), parent, end: 0, block, children: HashMap::new() });
+        let module =
+            Module { file, name, items, attrs: attrs.clone(), parent, end: 0, block, children: HashMap::new(), dir: dir.children() };
+        self.out.modules.push(module);
         let deeper = items.iter().any(|item| matches!(item, Item::Block { .. } | Item::Mod(_)));
         if deeper && self.around >= DEEPEST_MODULE {
             self.out.cut.insert(file.to_path_buf());

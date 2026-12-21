@@ -119,6 +119,9 @@ pub(crate) enum Item {
         in_use: Vec<String>,
         /// All its words.
         words: Vec<String>,
+        /// The names of the modules of files of their own (`mod name;`) in its tokens, as written: `$name` too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mods: Vec<String>,
     },
     /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
     MacroDef {
@@ -128,6 +131,9 @@ pub(crate) enum Item {
         writes: bool,
         /// The macros that its body calls, by their last name.
         calls: Vec<String>,
+        /// Whether its body has a module of a file of its own (`mod name;`), which a call puts where it is.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mods: bool,
     },
     /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
     /// the crate exports.
@@ -612,26 +618,29 @@ impl Reader<'_> {
             ast::Item::MacroCall(call) => crate::work::metered("exports", || {
                 let (in_use, words) = macro_words(call.syntax());
                 let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
-                out.push(Item::Macro { name, in_use, words });
+                out.push(Item::Macro { name, in_use, words, mods: out_of_line_mods(call.syntax()) });
             }),
-            ast::Item::MacroRules(rules) => crate::work::metered("exports", || {
-                let (in_use, _) = macro_words(rules.syntax());
-                let tokens: Vec<_> = rules.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).collect();
-                let writes = tokens.iter().any(|t| matches!(t.text(), "use" | "mod"));
-                let mut calls: Vec<String> = tokens
-                    .windows(2)
-                    .filter(|w| w[0].kind() == SyntaxKind::IDENT && w[1].kind() == SyntaxKind::BANG)
-                    .map(|w| bare(w[0].text()))
-                    .collect();
-                calls.sort_unstable();
-                calls.dedup();
-                if let (true, Some(name)) = (writes || !calls.is_empty(), rules.name()) {
-                    out.push(Item::MacroDef { name: bare(name.text()), in_use, writes, calls });
-                }
-            }),
+            ast::Item::MacroRules(rules) => crate::work::metered("exports", || out.extend(macro_def(rules))),
             _ => {}
         }
     }
+}
+
+/// The [`Item::MacroDef`] of a `macro_rules!`, when its body writes a `use` or a `mod`, or calls a macro.
+fn macro_def(rules: &ast::MacroRules) -> Option<Item> {
+    let (in_use, _) = macro_words(rules.syntax());
+    let tokens: Vec<_> = rules.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).collect();
+    let writes = tokens.iter().any(|t| matches!(t.text(), "use" | "mod"));
+    let mut calls: Vec<String> = tokens
+        .windows(2)
+        .filter(|w| w[0].kind() == SyntaxKind::IDENT && w[1].kind() == SyntaxKind::BANG)
+        .map(|w| bare(w[0].text()))
+        .collect();
+    calls.sort_unstable();
+    calls.dedup();
+    let name = rules.name().filter(|_| writes || !calls.is_empty())?;
+    let mods = !out_of_line_mods(rules.syntax()).is_empty();
+    Some(Item::MacroDef { name: bare(name.text()), in_use, writes, calls, mods })
 }
 
 /// The words in the tokens of a macro: those after a `use` (up to its `;`) or a `mod`, and all of them.
@@ -659,6 +668,34 @@ fn macro_words(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
         list.dedup();
     }
     (in_use, all)
+}
+
+/// The names of the modules of files of their own that the tokens of a macro may declare: a `mod` whose name (a word, or
+/// `$` and a word) is followed by `;`.
+pub(crate) fn out_of_line_mods(node: &SyntaxNode) -> Vec<String> {
+    let mut mods = Vec::new();
+    // What follows the last `mod`: `$`, then the name.
+    let (mut after_mod, mut dollar, mut name) = (false, false, None::<String>);
+    for token in node.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia()) {
+        match (after_mod, name.take()) {
+            (true, Some(word)) => {
+                if token.kind() == SyntaxKind::SEMICOLON {
+                    mods.push(word);
+                }
+                after_mod = false;
+            }
+            (true, None) if token.kind() == SyntaxKind::DOLLAR && !dollar => dollar = true,
+            (true, None) => {
+                let word = bare(token.text());
+                name = Some(if std::mem::take(&mut dollar) { format!("${word}") } else { word });
+            }
+            (false, _) => {}
+        }
+        if token.text() == "mod" {
+            (after_mod, dollar, name) = (true, false, None);
+        }
+    }
+    mods
 }
 
 /// The file a `path = ".."` names, and when.

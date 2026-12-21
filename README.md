@@ -368,13 +368,13 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-21 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 170 fixtures, 3792 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 171 fixtures, 3794 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
 | `clippy::allow_attributes` | 397 | 1 | 14 |  |
-| `clippy::allow_attributes_without_reason` | 552 | 1 | 16 |  |
+| `clippy::allow_attributes_without_reason` | 553 | 1 | 16 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
 | `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::blanket_clippy_restriction_lints` | 11 | 0 | 0 | parity |
@@ -539,7 +539,7 @@ one find what the fixtures of the others hold.
 | `clippy::unnested_or_patterns` | 42 | 0 | 0 | parity |
 | `clippy::unreadable_literal` | 39 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
-| `clippy::unused_async` | 27 | 0 | 0 | parity |
+| `clippy::unused_async` | 29 | 0 | 0 | parity |
 | `clippy::unused_async_trait_impl` | 2 | 0 | 0 | parity |
 | `clippy::unused_self` | 50 | 0 | 1 |  |
 | `clippy::unused_unit` | 34 | 0 | 0 | parity |
@@ -556,7 +556,7 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 18 | 0 | 0 | parity |
-| **all** | **5602** | **2** | **53** | |
+| **all** | **5605** | **2** | **53** | |
 
 The 53 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
@@ -660,7 +660,7 @@ merge with batch 12, `python3 -I scripts/scoreboard.py fixtures --check` (the 23
 | `clippy::too_many_lines` | 21 | 0 | 0 | parity |
 | `clippy::undocumented_unsafe_blocks` | 79 | 0 | 3 |  |
 | `clippy::unnecessary_literal_bound` | 19 | 0 | 0 | parity |
-| `clippy::unused_async` | 27 | 0 | 0 | parity |
+| `clippy::unused_async` | 29 | 0 | 0 | parity |
 | `clippy::unused_async_trait_impl` | 2 | 0 | 0 | parity |
 | `clippy::unused_self` | 50 | 0 | 1 |  |
 | **the 23** | **536** | **0** | **4** | |

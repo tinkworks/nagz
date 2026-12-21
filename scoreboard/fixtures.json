@@ -5,7 +5,7 @@
     "clippy_only": 14
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 552,
+    "both": 553,
     "nagz_only": 1,
     "clippy_only": 16
   },
@@ -830,7 +830,7 @@
     "clippy_only": 0
   },
   "clippy::unused_async": {
-    "both": 27,
+    "both": 29,
     "nagz_only": 0,
     "clippy_only": 0
   },

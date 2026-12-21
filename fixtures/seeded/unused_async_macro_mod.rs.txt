@@ -1,0 +1,26 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unused_async)]
+
+// A module that a macro declares, as tokio's `cfg_rt! { pub mod runtime; }` or `cfg_if! { mod unix; }`, is a file the
+// crate names these in: `uam_hidden.rs`.
+macro_rules! uam_cfg {
+    ($($i:item)*) => {
+        $( #[cfg(all())] $i )*
+    };
+}
+
+uam_cfg! {
+    mod uam_hidden;
+}
+
+pub fn uam_takes<T>(_: T) {}
+
+pub async fn uam_named() {}
+pub mod uam_inline {
+    pub async fn uam_named_too() {}
+}
+// Private, in a file whose only module of a file of its own is in a macro.
+async fn uam_private_named() {}
+async fn uam_private_not_named() {} //~ clippy::unused_async
+pub async fn uam_not_named() {} //~ clippy::unused_async
