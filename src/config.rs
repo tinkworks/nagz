@@ -614,6 +614,22 @@ mod tests {
         assert_eq!(within("feature = \"a\""), [Warn, Deny]);
     }
 
+    /// #42 (3): within a priority cargo passes the lints by name, backwards, so of `style` and `needless_return` the group
+    /// comes last and wins; clippy 1.100.1 (2026-12-21) reports `return 1;` with the first manifest and not the second.
+    #[test]
+    fn a_group_and_a_lint_at_one_priority_go_by_name_backwards() {
+        let level = |manifest: &str| {
+            let mut config = Config::default();
+            config.apply_manifest(manifest, false).expect("valid");
+            config.level(Lint::NeedlessReturn)
+        };
+        assert_eq!(level("[lints.clippy]\nneedless_return = \"warn\"\nstyle = { level = \"allow\", priority = 0 }\n"), Level::Warn);
+        assert_eq!(level("[lints.clippy]\nneedless_return = \"allow\"\nstyle = { level = \"warn\", priority = 0 }\n"), Level::Allow);
+        // `all`, the first by name, is the last given, and a lower priority is what puts it first.
+        assert_eq!(level("[lints.clippy]\nall = \"allow\"\nneedless_return = \"deny\"\n"), Level::Allow);
+        assert_eq!(level("[lints.clippy]\nall = { level = \"allow\", priority = -1 }\nneedless_return = \"deny\"\n"), Level::Deny);
+    }
+
     #[test]
     fn warnings_in_a_manifest_and_on_the_command_line() {
         let with = |level: &str, deny_warnings: bool| {

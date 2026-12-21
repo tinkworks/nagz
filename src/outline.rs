@@ -207,10 +207,10 @@ pub(crate) fn may_have_path(text: &str) -> bool {
     })
 }
 
-/// The [`Outline`] of a file's text: empty when it nests too deep, which [`nesting::watch`] hears of.
+/// The [`Outline`] of a file's text in the edition `year`: empty when it nests too deep, which [`nesting::watch`] hears of.
 #[must_use]
-pub(crate) fn outline(text: &str) -> Outline {
-    nesting::tree(text).map_or_default(|file| outline_of(text, &file))
+pub(crate) fn outline(text: &str, year: u16) -> Outline {
+    nesting::tree_in(text, year).map_or_default(|file| outline_of(text, &file))
 }
 
 /// [`outline`] of a text that is parsed already: empty, and refused, when its modules and bodies nest deeper than [`MOST_NESTED`].
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn a_use_is_one_entry_per_name() {
-        let items = outline("pub use a::{self, b as c, d::{e, f::*}};\nuse ::g;\n").items;
+        let items = outline("pub use a::{self, b as c, d::{e, f::*}};\nuse ::g;\n", 2024).items;
         let got: Vec<_> = items
             .iter()
             .filter_map(|i| if let Item::Use(u) = i { Some((u.vis == Vis::Public, u.path.join("::"), u.name.as_deref())) } else { None })
@@ -731,7 +731,7 @@ mod tests {
     #[test]
     fn a_module_keeps_its_paths_and_starts_at_its_attributes() {
         let text = "fn f() {}\n/// docs\n#[cfg_attr(windows, path = \"win.rs\")]\n#[path = \"a b.rs\"]\npub mod m;\n";
-        let items = outline(text).items;
+        let items = outline(text, 2024).items;
         let Some(Item::Mod(m)) = items.last() else { panic!("{items:?}") };
         assert_eq!(m.start, At { line: 2, column: 1 });
         assert_eq!(m.paths, [(Some("windows".to_string()), "win.rs".to_string()), (None, "a b.rs".to_string())]);
@@ -740,7 +740,7 @@ mod tests {
 
     #[test]
     fn a_predicate_has_one_spelling() {
-        let cfg = |text: &str| match outline(&format!("#[cfg({text})]\nuse a;\n")).items.as_slice() {
+        let cfg = |text: &str| match outline(&format!("#[cfg({text})]\nuse a;\n"), 2024).items.as_slice() {
             [Item::Use(u)] => u.cfg.clone(),
             other => panic!("{other:?}"),
         };
@@ -750,8 +750,8 @@ mod tests {
 
     #[test]
     fn an_item_whose_cfg_is_off_in_every_clippy_run_is_gone() {
-        assert_eq!(outline("#[cfg(docsrs)]\nmod a;\n#[cfg(any())]\nfn f() {}\n").items, []);
-        assert_eq!(outline("#![cfg(miri)]\nfn f() {}\n"), Outline::default());
+        assert_eq!(outline("#[cfg(docsrs)]\nmod a;\n#[cfg(any())]\nfn f() {}\n", 2024).items, []);
+        assert_eq!(outline("#![cfg(miri)]\nfn f() {}\n", 2024), Outline::default());
     }
 
     #[test]

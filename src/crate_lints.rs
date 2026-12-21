@@ -51,8 +51,9 @@ pub(crate) fn lint_packages(
     let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
     let mut outlines = HashMap::new();
     let looked_at = sources.iter().zip(&scans).filter(|(_, scan)| scan.0 || scan.1).map(|(s, _)| s.path.to_path_buf());
+    let year_of = |file: &Path| package_of(file).map_or(2024, |p| packages[p].1.edition);
     let mut load = |paths: Vec<PathBuf>, outlines: &mut HashMap<PathBuf, Outline>| {
-        too_deep.extend(load(paths, &by_path, &made, files, cache, threads, outlines));
+        too_deep.extend(load(paths, &by_path, &made, &year_of, files, cache, threads, outlines));
     };
     load(looked_at.collect(), &mut outlines);
     let mut chosen = may_load_twice(sources, &outlines, files, &package_of);
@@ -128,13 +129,17 @@ pub(crate) fn not_in_pub_modules(
     let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
     let roots: Vec<Target> = of.into_iter().flat_map(|dir| targets(dir, files)).filter(|t| !t.edition_2015).collect();
     let (mut outlines, mut too_deep) = (HashMap::new(), Vec::new());
+    let year_of = |file: &Path| {
+        let dir = file.ancestors().skip(1).find(|d| dirs.contains(d));
+        dir.and_then(|d| packages.iter().find(|(p, _)| *p == d)).map_or(2024, |(_, config)| config.edition)
+    };
     loop {
         let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &Attrs::default(), &outlines, files)).collect();
         let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
         if missing.is_empty() {
             return (crates.iter().flat_map(private_files).collect(), too_deep);
         }
-        too_deep.extend(load(missing.into_iter().collect(), &by_path, made, files, cache, threads, &mut outlines));
+        too_deep.extend(load(missing.into_iter().collect(), &by_path, made, &year_of, files, cache, threads, &mut outlines));
     }
 }
 
@@ -299,10 +304,12 @@ fn any_undocumented(items: &[Item], private: bool) -> bool {
 
 /// Put the outlines of `paths` in `outlines`, from the cache, `made` or a parse. A file that can't be read has an empty one,
 /// and so has one that nests too deep: the answer is which those are.
+#[expect(clippy::too_many_arguments, reason = "what the two callers share")]
 fn load(
     paths: Vec<PathBuf>,
     sources: &HashMap<&Path, &Source<'_>>,
     made: &HashMap<&str, Outline>,
+    year_of: &(dyn Fn(&Path) -> u16 + Sync),
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
@@ -310,17 +317,25 @@ fn load(
 ) -> Vec<PathBuf> {
     let known = &*cache;
     let read = on_threads(&paths, threads, |path| {
-        let (bytes, key) = if let Some(s) = sources.get(path.as_path()) {
+        let (bytes, mut key) = if let Some(s) = sources.get(path.as_path()) {
             (Cow::Borrowed(s.bytes), s.key.to_string())
         } else {
             let bytes = files.read(path)?;
             let key = Cache::bytes_key(&bytes);
             (Cow::Owned(bytes), key)
         };
-        let ((outline, new), too_deep) = nesting::watch(|| match (known.outline(&key), made.get(key.as_str())) {
+        let text = std::str::from_utf8(&bytes).unwrap_or("");
+        // In the edition of its package. The outline of an edition that reads the text as 2024 does is kept under the bytes'
+        // key, as the lints of one file make it ([`crate::tree`]); another is kept apart.
+        let year = year_of(path);
+        let as_2024 = nesting::parses_as_2024(text, year);
+        if !as_2024 {
+            key = format!("{key}@{year}");
+        }
+        let ((outline, new), too_deep) = nesting::watch(|| match (known.outline(&key), made.get(key.as_str()).filter(|_| as_2024)) {
             (Some(o), _) => (o.clone(), false),
             (None, Some(o)) => (o.clone(), true),
-            (None, None) => (outline(std::str::from_utf8(&bytes).unwrap_or("")), true),
+            (None, None) => (outline(text, year), true),
         });
         Some((key, outline, new, too_deep))
     });

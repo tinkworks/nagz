@@ -96,6 +96,8 @@ And what to know of nagz itself before it gates anything:
   `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
   the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
   it can miss a finding there, and gives no false one.
+- In edition 2015, the argument of `try!(..)` is read as a macro's: only the lints that look in macros' arguments see what is
+  in it, and clippy reports every lint there. A crate's own `try!` is taken for std's.
 - A `cfg_attr` that depends on a feature or a target sets no level.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
   top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
@@ -248,7 +250,7 @@ times are from before that change.
 
 `tests/props` runs [tear](https://github.com/anomalyco/tear) (`tear-pbt`, a dev-dependency pinned by commit: it isn't on
 crates.io) over generated crates. A crate is one package or two in a workspace, with a library and up to three more
-targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
+targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers 66 of the 184 ported lints (the 23 of batch 1 (#61) too, in 31 more kinds of code: `cognitive_complexity`, `map_unwrap_or`, `unused_async` and the rest), `blanket_clippy_restriction_lints`, `byte_char_slices`, `dbg_macro`, `duplicate_mod`,

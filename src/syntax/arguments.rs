@@ -11,7 +11,7 @@ use crate::source::own_attrs;
 use crate::work::{counted, metered, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, HasName};
-use ra_ap_syntax::{Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
+use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -32,7 +32,8 @@ enum Takes {
 
 fn takes(name: &str) -> Option<Takes> {
     Some(match name {
-        "dbg" => Takes::Values(None),
+        // `try!` before edition 2018, and `r#try!` after it.
+        "dbg" | "try" => Takes::Values(None),
         "eprint" | "eprintln" | "format" | "format_args" | "panic" | "print" | "println" | "todo" | "unimplemented" | "unreachable" => {
             Takes::Values(Some(0))
         }
@@ -82,13 +83,15 @@ pub(super) fn name_and_tree(call: &SyntaxNode) -> Option<(SyntaxToken, SyntaxNod
     Some((before.next().filter(|t| t.kind() == SyntaxKind::IDENT)?, tree))
 }
 
-/// Is `call` of std's macro of that name, as far as its path and the file say?
+/// Is `call` of std's macro of that name, as far as its path and the file say? A crate's own `try!` in edition 2015 is taken
+/// for std's: it is written to do the same with another error (lewton 0.10.2), and clippy sees its argument in it.
 pub(super) fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
     let Some(path) = call.path() else { return false };
-    match path.qualifier() {
-        Some(q) => matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core"),
-        None => !own.defines(call),
+    if let Some(q) = path.qualifier() {
+        return matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core");
     }
+    let is_try = || path.segment().and_then(|s| s.name_ref()).is_some_and(|n| bare(n.text()) == "try");
+    !own.defines(call) || (own.year < 2018 && is_try())
 }
 
 /// Crates with macros that have the names of some of std's and take the same arguments, beside std's own.
@@ -186,6 +189,8 @@ pub(crate) fn std_names(text: &str, file: &SyntaxNode) -> StdNames {
 /// The names that a file gives to macros of its own or of another crate, by a definition or an import by name. Looked
 /// for when a call of one of std's names is found, and only then.
 pub(crate) struct OwnMacros<'a> {
+    /// The edition that the file is parsed in, a year, which its macros' arguments are parsed in too.
+    pub(crate) year: u16,
     text: &'a str,
     file: SyntaxNode,
     /// Those that a `macro_rules!` in a file of the package has: which of the two a call here is of may not be known.
@@ -210,8 +215,8 @@ struct Found {
 }
 
 impl<'a> OwnMacros<'a> {
-    pub(crate) fn new(text: &'a str, file: &SyntaxNode, package: &'a StdNames) -> OwnMacros<'a> {
-        OwnMacros { text, file: file.clone(), package, found: OnceCell::new(), renames: OnceCell::new(), globs: OnceCell::new() }
+    pub(crate) fn new(text: &'a str, file: &SyntaxNode, package: &'a StdNames, year: u16) -> OwnMacros<'a> {
+        OwnMacros { year, text, file: file.clone(), package, found: OnceCell::new(), renames: OnceCell::new(), globs: OnceCell::new() }
     }
 
     fn found(&self) -> &Found {
@@ -378,7 +383,7 @@ pub(crate) fn values(call: &ast::MacroCall, own: &OwnMacros<'_>) -> Option<Value
         return Some(out);
     }
     let takes = takes(bare(name.text()))?;
-    let (root, _) = parse(&tree, takes)?;
+    let (root, _) = parse(&tree, takes, own.year)?;
     let Takes::Values(format) = takes else {
         out.nodes.push(root);
         return Some(out);
@@ -447,7 +452,7 @@ pub(super) fn check(
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
-    let Some((root, shift)) = parse(tree, takes) else { return };
+    let Some((root, shift)) = parse(tree, takes, own.year) else { return };
     let format = if let Takes::Values(format) = takes { format } else { None };
     let place = Place { call, outside, format, depth };
     let opens = tree.text_range().start();
@@ -492,9 +497,9 @@ fn attrs(node: &SyntaxNode) -> Vec<String> {
     chain.iter().flat_map(own_attrs).collect()
 }
 
-/// The arguments' tree, and how far a token's place in it is from its place after `tree`'s start. `None` for a `tree`
+/// The arguments' tree in the edition `year`, and how far a token's place in it is from its place after `tree`'s start. `None` for a `tree`
 /// that nothing closes, as in a file that is cut off: what its last byte is isn't known.
-fn parse(tree: &SyntaxNode, takes: Takes) -> Option<(SyntaxNode, TextSize)> {
+fn parse(tree: &SyntaxNode, takes: Takes, year: u16) -> Option<(SyntaxNode, TextSize)> {
     use SyntaxKind as K;
     if !matches!(tree.last_child_or_token()?.kind(), K::R_PAREN | K::R_BRACK | K::R_CURLY) {
         return None;
@@ -523,7 +528,7 @@ fn parse(tree: &SyntaxNode, takes: Takes) -> Option<(SyntaxNode, TextSize)> {
         }
     };
     let shift = TextSize::of(before.as_str()) - TextSize::from(1);
-    let parse = nesting::parse(&format!("{before}{inside}{after}"), Edition::Edition2024)?;
+    let parse = nesting::parse(&format!("{before}{inside}{after}"), nesting::edition(year))?;
     parse.errors().is_empty().then(|| (parse.syntax_node(), shift))
 }
 
@@ -801,6 +806,66 @@ mod tests {
         config.set(Lint::ZeroPrefixedLiteral, Level::Warn);
         let text = "fn f() { assert!({ #[allow(clippy::complexity)] let a = vec![01]; let b = vec![01]; a == b }); }";
         assert_eq!(lint_source(text, &config).into_iter().filter(|f| f.lint == Lint::ZeroPrefixedLiteral).count(), 1);
+    }
+
+    /// #42 (2): a macro's arguments are read in the file's edition, where `gen` is a name before 2024, and `async`, `await`,
+    /// `dyn` and `try` are before 2018. Clippy 1.100.1 has each of these at these places (2026-12-21).
+    #[test]
+    fn arguments_are_read_in_the_edition_of_the_file() {
+        let at = |edition: u16, lint: Lint, body: &str| {
+            let mut config = Config::default();
+            config.edition = edition;
+            config.set(lint, Level::Warn);
+            let found = lint_source(&format!("fn f() {{\n{body}\n}}\n"), &config);
+            found.iter().filter(|f| f.lint == lint).map(|f| (f.line, f.column)).collect::<Vec<_>>()
+        };
+        for (edition, names) in [
+            (2015, &["gen", "async", "await", "dyn", "try", "x"][..]),
+            (2018, &["gen", "x"]),
+            (2021, &["gen", "x"]),
+            (2024, &["r#gen", "x"]),
+        ] {
+            for name in names {
+                for (before, after) in [
+                    ("assert!(", " == 1);"),
+                    ("assert_eq!(", ", 1);"),
+                    ("println!(\"{}\", ", ");"),
+                    ("eprintln!(\"{}\", ", ");"),
+                    ("let _ = vec![", "];"),
+                    ("let _ = dbg!(", ");"),
+                    ("let _ = matches!(", ", 1);"),
+                ] {
+                    let column = u32::try_from(before.len()).unwrap() + 1;
+                    for value in [format!("{name}.unwrap()"), format!("{name}::a().unwrap()"), format!("s.{name}.unwrap()")] {
+                        let body = format!("{before}{value}{after}");
+                        assert_eq!(at(edition, Lint::UnwrapUsed, &body), [(2, column)], "{edition}: {body}");
+                    }
+                    // A lint of the other reader of arguments.
+                    let body = format!("{before}{{ {name}; 01 }}{after}");
+                    assert_eq!(at(edition, Lint::ZeroPrefixedLiteral, &body).len(), 1, "{edition}: {body}");
+                }
+            }
+        }
+    }
+
+    /// `try!(x)`, a macro in 2015 and `r#try!` after it, has `x` where it is, also where a crate of 2015 writes a `try!` of its own.
+    #[test]
+    fn what_is_in_a_try_is_linted() {
+        for (edition, name) in [(2015, "try"), (2015, "r#try"), (2021, "r#try")] {
+            let own = "macro_rules! try { ($e:expr) => { match $e { Ok(v) => v, Err(e) => return Err(e) } } }";
+            for rules in ["", own] {
+                let mut config = Config::default();
+                config.edition = edition;
+                config.set(Lint::NeedlessRawStrings, Level::Warn);
+                let rules = rules.replace("try", name);
+                let text = format!("{rules}\nfn f() -> R {{\n{name}!(writeln!(d, r\"x\"));\nOk(())\n}}\n");
+                let column = u32::try_from(name.len()).unwrap() + 15;
+                let found: Vec<_> = lint_source(&text, &config).iter().map(|f| (f.lint, f.line, f.column)).collect();
+                // Later one of the crate's own is any macro.
+                let want = if rules.is_empty() || edition < 2018 { &[(Lint::NeedlessRawStrings, 3, column)][..] } else { &[] };
+                assert_eq!(found, want, "{edition} {text}");
+            }
+        }
     }
 
     #[test]

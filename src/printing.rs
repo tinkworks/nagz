@@ -37,6 +37,7 @@ pub(crate) fn keeps_arguments(name: &str) -> bool {
             | "print"
             | "println"
             | "todo"
+            | "try"
             | "unimplemented"
             | "unreachable"
             | "vec"

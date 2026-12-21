@@ -440,6 +440,8 @@ fn std_macro(call: &ast::MacroCall, name: &str, own: &OwnMacros<'_>) -> Option<K
         "debug_assert" | "debug_assert_eq" | "debug_assert_ne" => (2, true),
         "dbg" | "eprint" | "eprintln" | "format" | "format_args" | "panic" | "print" | "println" | "todo" | "unimplemented"
         | "unreachable" | "vec" | "write" | "writeln" => (0, true),
+        // `match e { Ok(v) => v, Err(e) => return Err(From::from(e)) }`, as a `?`.
+        "try" => return Some(Known { adds: 1, returns: 1, walks: true }),
         "column" | "compile_error" | "concat" | "env" | "file" | "include_bytes" | "include_str" | "line" | "module_path"
         | "option_env" | "stringify" | "thread_local" | "cfg" => (0, false),
         _ => return None,

@@ -77,6 +77,7 @@ const EXPANDING: &[&str] = &[
     "print",
     "println",
     "todo",
+    "try",
     "unimplemented",
     "unreachable",
     "vec",

@@ -974,7 +974,8 @@ impl Lint {
 
     /// What this port gets wrong because it has no types or expansion: the doc's fidelity table. In a macro's arguments
     /// only `byte_char_slices`, `dbg_macro`, `todo`, `unwrap_used` and the lints of `src/syntax/` look (the last in std's macros
-    /// alone), and clippy reports every lint there.
+    /// alone), and clippy reports every lint there. That holds for the `try!(..)` of edition 2015 too, whose argument is code
+    /// like any other: the lints that don't look in arguments miss what is in it.
     ///
     /// For every lint: a crate of another workspace that loads a file by a `#[path]` isn't seen, and with `--base` neither is
     /// one of a package that the change doesn't reach. A file that a crate has in more than 64 ways, or below more than
@@ -1103,7 +1104,7 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::UpperCaseAcronyms => crate::gaps::of(self),
             Lint::AllowAttributes | Lint::AllowAttributesWithoutReason | Lint::IgnoreWithoutReason | Lint::ShouldPanicWithoutExpect => {
-                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item that a `cfg` of a feature or a target takes away, which is reported"
+                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item that a `cfg` of a feature or a target takes away, which is reported; an attribute on a `mod` declaration at the level that the `#![..]`s of the module's file set"
             }
             Lint::DecimalBitwiseOperands => "an operator in the arguments of a macro that isn't std's",
             Lint::DocCommentDoubleSpaceLinebreaks => {

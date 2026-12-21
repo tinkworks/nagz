@@ -120,8 +120,10 @@ pub(crate) fn lints(doc: &Table, of_workspace: bool) -> Result<Option<Lints>, St
         out.inherits = true;
         return Ok(Some(out));
     }
-    // Cargo passes those of the lowest `priority` first, by name within a priority.
-    let mut entries: Vec<(i8, String, Level)> = Vec::new();
+    // Cargo passes those of the lowest `priority` first, and within a priority by the name as written, backwards, then by
+    // the flag it gives (`lints_to_rustflags` in cargo's `src/workspace/parser/mod.rs`, the toolchain's cargo):
+    // `needless_return` before `style`, of which the group then wins.
+    let mut entries: Vec<(i8, std::cmp::Reverse<String>, String, String, Level)> = Vec::new();
     for (tool, lints) in tools {
         let lints = lints.as_table().ok_or_else(|| format!("`{place}.{tool}` is no table"))?;
         let prefix = TOOLS.iter().find(|(name, _)| name == tool).map(|(_, prefix)| *prefix);
@@ -147,13 +149,20 @@ pub(crate) fn lints(doc: &Table, of_workspace: bool) -> Result<Option<Lints>, St
                 continue;
             }
             if let Some(prefix) = prefix {
-                entries.push((priority, format!("{prefix}{bare}"), level));
+                let flag = match level {
+                    Level::Allow => "--allow",
+                    Level::Warn => "--warn",
+                    Level::Deny => "--deny",
+                    Level::Forbid => "--forbid",
+                };
+                let option = if tool == "rust" { format!("{flag}={name}") } else { format!("{flag}={tool}::{name}") };
+                entries.push((priority, std::cmp::Reverse(name.clone()), option, format!("{prefix}{bare}"), level));
             }
             seen.push(bare);
         }
     }
-    entries.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    out.levels = entries.into_iter().map(|(_, name, level)| (name, level)).collect();
+    entries.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
+    out.levels = entries.into_iter().map(|(.., name, level)| (name, level)).collect();
     Ok(Some(out))
 }
 

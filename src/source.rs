@@ -57,7 +57,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, open: true, hidden: false, mod_rs: true };
     let crates = [Crates { config, views: vec![view] }];
     let (found, too_deep) = nesting::watch(|| {
-        let file = nesting::tree(text)?;
+        let file = nesting::tree_in(text, config.edition)?;
         Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, &file, config, above)))
     });
     let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else { panic!("the code nests too deep to be checked") };
@@ -81,7 +81,9 @@ pub(crate) struct Crates<'a> {
 pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], macros: &StdNames) -> Vec<Finding> {
     let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
-    let own = OwnMacros::new(text, file.syntax(), macros);
+    // The one that `file` was parsed in: the first crate's.
+    let year = crates.first().map_or(2024, |c| c.config.edition);
+    let own = OwnMacros::new(text, file.syntax(), macros, year);
     let mut out: Vec<Finding> = (0..crates.len()).flat_map(|at| lint_for(text, file, crates, at, (&lines, &attrs, &own))).collect();
     // One node can have a finding after those of the nodes in it.
     out.sort_by_key(|f| (f.line, f.column));
@@ -123,7 +125,7 @@ fn lint_for(
     };
     let outside = tokens::Scope::default();
     crate::work::metered("names_scan", || crate::syntax::scan::enter(file.syntax()));
-    let names = tokens::Names::default();
+    let names = tokens::Names::new(own.year);
     for node in file.syntax().descendants() {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
         match node.kind() {

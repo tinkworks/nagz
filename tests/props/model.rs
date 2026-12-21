@@ -197,6 +197,9 @@ pub(crate) enum Kind {
     UnwrapInTestFn,
     UnwrapInTestMod,
     UnwrapGenIdent,
+    UnwrapGenInMacros,
+    UnwrapOldNamesInMacros,
+    UnwrapInTry,
     TodoBare,
     TodoMessage,
     UnimplementedNear,
@@ -327,6 +330,9 @@ impl Kind {
             Kind::UnwrapInTestFn => "unwrap:in-test-fn",
             Kind::UnwrapInTestMod => "unwrap:in-test-mod",
             Kind::UnwrapGenIdent => "unwrap:gen-ident",
+            Kind::UnwrapGenInMacros => "unwrap:gen-in-macros",
+            Kind::UnwrapOldNamesInMacros => "unwrap:old-names-in-macros",
+            Kind::UnwrapInTry => "unwrap:in-try",
             Kind::TodoBare => "todo:bare",
             Kind::TodoMessage => "todo:message",
             Kind::UnimplementedNear => "todo:unimplemented-near",
@@ -496,6 +502,33 @@ impl Kind {
                     ret("r#gen: Option<u8>", "u8", "    r#gen.unwrap()")
                 }
             }
+            Kind::UnwrapGenInMacros => {
+                let gen_name = if edition < 2024 { "gen" } else { "r#gen" };
+                let body = [
+                    "    assert!(gen.unwrap() == 1);",
+                    "    println!(\"{}\", gen.unwrap());",
+                    "    let v = vec![gen.unwrap()];",
+                    "    dbg!(gen.unwrap());",
+                    "    assert_eq!(v[0], gen.unwrap());",
+                ];
+                func(&format!("{gen_name}: Option<u8>"), &body.join("\n").replace("gen", gen_name))
+            }
+            Kind::UnwrapOldNamesInMacros => {
+                // Names in 2015 alone.
+                let raw = if edition < 2018 { "" } else { "r#" };
+                let sig = ["async", "await", "dyn", "try"].map(|name| format!("{raw}{name}: Option<u8>"));
+                let body = [
+                    format!("    assert!({raw}async.unwrap() == 1);"),
+                    format!("    println!(\"{{}}\", {raw}await.unwrap());"),
+                    format!("    let _ = vec![{raw}dyn.unwrap()];"),
+                    format!("    dbg!({raw}try.unwrap());"),
+                ];
+                func(&sig.join(", "), &body.join("\n"))
+            }
+            Kind::UnwrapInTry => {
+                let name = if edition < 2018 { "try" } else { "r#try" };
+                one(format!("#[allow(deprecated)]\npub fn {f}(o: Option<Result<u8, u8>>) -> Result<u8, u8> {{\n    let v = {name}!(o.unwrap());\n    Ok(v)\n}}"))
+            }
             Kind::TodoBare => ret("", "u8", "    todo!()"),
             Kind::TodoMessage => ret("", "u8", "    todo!(\"later {}\", 1)"),
             Kind::UnimplementedNear => ret("", "u8", "    unimplemented!()"),
@@ -621,6 +654,8 @@ impl Kind {
             Kind::OpenOptionsNear => func("", "    let _ = std::fs::OpenOptions::new().create(true).truncate(true).write(true).open(\"x\");"),
             Kind::ReadonlyFalse => func("p: std::fs::Permissions", "    let mut p = p;\n    p.set_readonly(false);"),
             Kind::ExitCall => func("", "    std::process::exit(1);"),
+            // An `async fn` is an error in 2015.
+            Kind::UnusedAsyncFn | Kind::AsyncWithAwait if edition < 2018 => one(format!("fn {f}() {{}}")),
             Kind::UnusedAsyncFn => one(format!("async fn {f}() {{}}")),
             Kind::AsyncWithAwait => vec![
                 format!("async fn g{n}() {{}}").lines().map(str::to_string).collect(),
@@ -1029,6 +1064,9 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
     }
     let mut tags = place.tags.clone();
     tags.push(form.tag());
+    // The levels that the module's file sets hold for the attributes of its `mod` too.
+    let both = (form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty()).then_some("mod-attr-and-inner");
+    tags.extend(both);
     let tags = with_cfg(&tags, &c.attrs, place.builds);
     attr_lines(tree, file, &c.attrs, false, &tags);
     let child_tags = {
@@ -1046,9 +1084,7 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
         if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
             t.push("cfg-attr-test");
         }
-        if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
-            t.push("mod-attr-and-inner");
-        }
+        t.extend(both);
         for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "glob-in-module"] {
             if tags.contains(&inherited) && !t.contains(&inherited) {
                 t.push(inherited);
@@ -1373,7 +1409,7 @@ fn clippy_toml() -> Gen<Vec<ClippyOption>> {
 }
 
 fn package(depth: u8) -> Gen<Package> {
-    let edition = gens::one_of(vec![gens::constant(2018u16), gens::constant(2021), gens::constant(2024)]);
+    let edition = gens::one_of(vec![gens::constant(2015u16), gens::constant(2018), gens::constant(2021), gens::constant(2024)]);
     let extra = |d: u8| gens::frequency([(2, gens::constant(None)), (1, root(d).map(Some))]);
     gens::tuple((
         edition,
