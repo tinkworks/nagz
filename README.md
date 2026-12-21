@@ -119,7 +119,8 @@ can't give is an error (exit 3), and a module that git ignores isn't seen. The b
 (`impl Foo::bar`), not by line, so a finding that an edit above it moved isn't new; a finding is printed when its
 count under that key rose. A renamed file is a deleted one and a new one. `lint_change` does the same on any two
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
-equals a full run on the head minus a full run on the base, over random workspaces and edits. It doesn't when a crate of
+equals a full run on the head minus a full run on the base, over random workspaces and edits, four edits in a row on
+each; `NAGZ_PROPS=weekly` runs 25 times the cases at a random seed, weekly in `scoreboard.yml` ("Property tests"). It doesn't when a crate of
 another package, which the change doesn't reach, loads a changed file by a `#[path]`: `--base` doesn't look for such a crate.
 
 Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
@@ -255,6 +256,7 @@ and a `PBT_REPLAY=tpbt2_...` line.
 ```bash
 cargo nextest run --test props                                   # a pull request: fixed seed, few cases
 NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
+NAGZ_PROPS=weekly cargo test --profile ci --test change          # 4,000 changes at a random seed, which PBT_SEED= replays
 PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
 ```
 
