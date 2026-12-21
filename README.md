@@ -422,7 +422,7 @@ one find what the fixtures of the others hold.
 | `clippy::enum_variant_names` | 45 | 0 | 0 | parity |
 | `clippy::excessive_nesting` | 32 | 0 | 0 | parity |
 | `clippy::exit` | 9 | 0 | 0 | parity |
-| `clippy::explicit_write` | 30 | 0 | 0 | parity |
+| `clippy::explicit_write` | 32 | 0 | 0 | parity |
 | `clippy::extra_unused_lifetimes` | 31 | 0 | 0 | parity |
 | `clippy::extra_unused_type_parameters` | 41 | 0 | 0 | parity |
 | `clippy::fn_params_excessive_bools` | 10 | 0 | 0 | parity |
@@ -556,7 +556,7 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 18 | 0 | 0 | parity |
-| **all** | **5584** | **2** | **59** | |
+| **all** | **5586** | **2** | **59** | |
 
 The 59 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,

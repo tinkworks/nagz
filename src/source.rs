@@ -460,14 +460,14 @@ fn levels(
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
         // Never in tests, whatever the options say: clippy's `is_in_test`.
-        Lint::DisallowedNames => true,
+        Lint::DisallowedNames | Lint::ExplicitWrite => true,
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
             config.allow_print_in_tests
         }
         _ => false,
     };
     // clippy skips a crate that is built for tests: not its code, but the builds that have `cfg(test)`.
-    let skips_test_builds = matches!(lint, Lint::ExplicitWrite | Lint::WildcardImports | Lint::EnumGlobUse);
+    let skips_test_builds = matches!(lint, Lint::WildcardImports | Lint::EnumGlobUse);
     let inner_test = inner.attrs.iter().any(|a| needs_test(a));
     let only_tests = |view: &View| view.above.test || inner_test || *test;
     let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();

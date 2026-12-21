@@ -133,3 +133,16 @@ mod parent_imports {
         pub fn f() { writeln!(stderr(), "x").unwrap(); } //~ clippy::explicit_write
     }
 }
+
+// clippy's `is_in_test` knows `#[test]` and a parent with exactly `cfg(test)`; `all(test, ..)` and
+// `any(test, ..)` are not that, and a build for tests does not hide them.
+#[cfg(any(test, feature = "x"))]
+pub mod any_test {
+    use std::io::{self, Write};
+    pub fn f() { writeln!(io::stderr(), "x").unwrap(); } //~ clippy::explicit_write
+}
+#[cfg(all(test, not(feature = "x")))]
+pub mod all_test {
+    use std::io::{self, Write};
+    pub fn f() { writeln!(io::stderr(), "x").unwrap(); } //~ clippy::explicit_write
+}

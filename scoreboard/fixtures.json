@@ -245,7 +245,7 @@
     "clippy_only": 0
   },
   "clippy::explicit_write": {
-    "both": 30,
+    "both": 32,
     "nagz_only": 0,
     "clippy_only": 0
   },
