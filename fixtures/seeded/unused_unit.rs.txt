@@ -204,6 +204,9 @@ fn gap_env() -> () { //~ clippy::unused_unit
 fn gap_std_matches() -> () { //~ clippy::unused_unit
     while std::matches!(1, 2) {}
 }
+fn gap_assert_matches() -> () { //~ clippy::unused_unit
+    while { std::assert_matches!(1, 1); core::debug_assert_matches!(1, 1); false } {}
+}
 fn gap_std_println() -> () { //~ clippy::unused_unit
     while { std::println!(); false } {}
 }

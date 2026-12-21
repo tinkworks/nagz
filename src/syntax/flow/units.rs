@@ -53,9 +53,13 @@ enum Tri {
 /// may be anything; `compile_error`, which builds nothing.
 const RETURNING: &[&str] = &[
     "arch::is_aarch64_feature_detected",
+    "arch::is_loongarch_feature_detected",
+    "arch::is_riscv_feature_detected",
+    "arch::is_s390x_feature_detected",
     "arch::is_x86_feature_detected",
     "assert",
     "assert_eq",
+    "assert_matches",
     "assert_ne",
     "cfg",
     "column",
@@ -63,6 +67,7 @@ const RETURNING: &[&str] = &[
     "dbg",
     "debug_assert",
     "debug_assert_eq",
+    "debug_assert_matches",
     "debug_assert_ne",
     "env",
     "eprint",
