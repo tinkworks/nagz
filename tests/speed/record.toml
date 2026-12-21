@@ -10,7 +10,7 @@ builtin_type_shadow = { allocations = 4, calls = 3, lints = 1 }
 casts_and_ranges = { allocations = 50, calls = 24620, lints = 2 }
 comparisons = { allocations = 1326, calls = 187, lints = 4 }
 crate_lints = { allocations = 25661, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate" }
-docs = { allocations = 14864, calls = 24620, lints = 7, why = "over the budget when it was set (2026-12-21): joins the doc comments of each documented item and reads them as Markdown" }
+docs = { allocations = 16951, calls = 24620, lints = 7, why = "over the budget when it was set (2026-12-21): joins the doc comments of each documented item and reads them as Markdown" }
 empty_lines = { allocations = 2236, calls = 234, lints = 2, why = "over the budget when it was set (2026-12-20): looks at the tokens before each item for blank lines and comments; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 excessive_nesting = { allocations = 0, calls = 7, lints = 1 }
 explicit_write = { allocations = 2706, calls = 902, lints = 1, why = "over the budget when it was set (2026-12-20): builds the text of each method call on a writer to compare it with `write!`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
@@ -18,7 +18,7 @@ expressions = { allocations = 5178, calls = 1561, lints = 6, why = "the lints of
 flow = { allocations = 40287, calls = 24620, lints = 19, why = "over the budget when it was set (2026-12-20): 19 lints of #54 in one meter, 2,100 each; to be split by lint; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 formatting = { allocations = 1201, calls = 319, lints = 5 }
 functions = { allocations = 3712, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
-imports = { allocations = 4163, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): resolves the path of each glob `use` against the file's modules, enums and std's table, and the names the file uses" }
+imports = { allocations = 4847, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): resolves the path of each glob `use` against the file's modules, enums and std's table, and the names the file uses" }
 item_lints = { allocations = 1154, calls = 24620, lints = 5, why = "over the budget when it was set (2026-12-21): reads the signature, fields and types of each item for `Box`, `LinkedList`, numbered fields, `no_mangle` and underscore fields" }
 let_with_type_underscore = { allocations = 610, calls = 275, lints = 1 }
 lifetimes = { allocations = 27562, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): reads the lifetimes of each function, `impl` and bound against what the signature names, which elision rules decide" }

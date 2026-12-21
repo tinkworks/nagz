@@ -91,11 +91,17 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         return;
     }
     // An attribute macro may take the docs away, or give others.
-    if node.ancestors().any(|n| may_be_rewritten(&n)) {
+    if node.ancestors().any(|n| may_be_rewritten(&n, false)) {
         return;
     }
+    // The two lints that look at the lines of a list say nothing of what any attribute macro, one that keeps the docs too
+    // (`#[tracing::instrument]`), has made again: clippy 1.100.1.
+    let by_lines = node.ancestors().any(|n| may_be_rewritten(&n, true));
     let Some(docs) = Docs::read(node) else { return };
     let mut report = |lint: Lint, at: usize, message: &'static str| {
+        if by_lines && matches!(lint, Lint::DocLazyContinuation | Lint::DocOverindentedListItems) {
+            return;
+        }
         if let Ok(at) = u32::try_from(at) {
             sink(lint, node, TextSize::from(at), message.into());
         }
@@ -159,7 +165,7 @@ const KEEPING: &[&str] =
 /// Whether an attribute of `node` (an item) can be a macro that gets its tokens, and so rewrite the docs: as
 /// [`may_be_rewritten`](super::items::may_be_rewritten), but an attribute that is a helper of a derive on the same item is
 /// not, nor is one of the macros that keep the docs.
-fn may_be_rewritten(node: &SyntaxNode) -> bool {
+fn may_be_rewritten(node: &SyntaxNode, even_if_kept: bool) -> bool {
     if !ast::Item::can_cast(node.kind()) {
         return false;
     }
@@ -174,7 +180,8 @@ fn may_be_rewritten(node: &SyntaxNode) -> bool {
     };
     let keeps = |text: &str| {
         let name = text.split(['(', '=', '[', '{', ')']).next().unwrap_or("");
-        derived(name) || KEEPING.contains(&name.rsplit("::").next().unwrap_or(name))
+        let last = name.rsplit("::").next().unwrap_or(name);
+        derived(name) || name == "test" || (!even_if_kept && KEEPING.contains(&last))
     };
     attrs.iter().any(|a| match cfg_attr(a) {
         Some((when, inner)) => {
@@ -731,6 +738,20 @@ mod tests {
         let text = "/// a foo_bar\n#[inline]\n// plain\n/// - b\n/// lazy_x\nfn f() {}\n/**\n * - a\n * lazy\n */\nfn g() {}\n";
         assert_eq!(places(Lint::DocMarkdown, text), [(1, 7), (5, 5)]);
         assert_eq!(places(Lint::DocLazyContinuation, text), [(5, 5), (9, 4)]);
+    }
+
+    /// clippy 1.100.1 (2026-12-21): under `#[tracing::instrument]` the docs are read, but the lints of a list's lines say nothing.
+    #[test]
+    fn the_lints_of_a_lists_lines_are_silent_under_an_attribute_macro() {
+        let under = |attr: &str, lint| places(lint, &format!("/// - a list\n/// lazy\n///     over\n{attr}fn f() {{}}\n"));
+        assert_eq!(under("", Lint::DocLazyContinuation), [(2, 5)]);
+        assert_eq!(under("", Lint::DocOverindentedListItems), [(3, 5)]);
+        for attr in ["#[instrument]\n", "#[tracing::instrument(level = \"debug\")]\n", "#[tokio::test]\n", "#[async_trait]\n"] {
+            assert_eq!(under(attr, Lint::DocLazyContinuation), [], "{attr}");
+            assert_eq!(under(attr, Lint::DocOverindentedListItems), [], "{attr}");
+        }
+        // The others are read, as they are where the macro keeps the docs.
+        assert_eq!(places(Lint::DocMarkdown, "/// foo_bar\n#[instrument]\nfn f() {}\n"), [(1, 5)]);
     }
 
     #[test]
