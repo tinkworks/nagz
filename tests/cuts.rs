@@ -131,7 +131,8 @@ fn shortest_of_each_ending(pieces: &[String], ends: &[Vec<usize>]) -> Vec<Vec<us
 }
 
 /// How a cut of `piece` at each of `ats`, in order, ends, for each length in `ENDINGS`: its last tokens, a name as `a`,
-/// a number as `0` and a keyword as itself, every other character a token of its own, and then whether a space or a line
+/// a number as `0` and a keyword as itself, every other character a token of its own that knows whether it touches the punctuation before it (`>>=` and `>> =` end
+/// differently), and then whether a space or a line
 /// ends it. Two cuts that end alike take a lint down the same path more often than two that don't, so a pull request
 /// cuts at each ending at least once.
 fn endings(piece: &str, ats: &[usize]) -> Vec<(usize, Ending)> {
@@ -154,7 +155,9 @@ fn endings(piece: &str, ats: &[usize]) -> Vec<(usize, Ending)> {
             }
             tokens.push((end, class(&piece[at..end])));
         } else if !c.is_whitespace() {
-            tokens.push((at + c.len_utf8(), Token::Char(c)));
+            // Whether nothing but punctuation touches it before: `>>=` is one token to a parser, `>> =` is two.
+            let joined = piece[..at].chars().next_back().is_some_and(|b| !b.is_whitespace() && !word(b));
+            tokens.push((at + c.len_utf8(), Token::Char(c, joined)));
         }
     }
     assert!(ats.is_sorted(), "cuts in order");
@@ -232,7 +235,8 @@ struct Ending {
 /// A token of an ending (`endings`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Token {
-    Char(char),
+    /// A character that isn't a word or a space, and whether it touches the punctuation before it.
+    Char(char, bool),
     Keyword(usize),
     Name,
     Number,
@@ -242,7 +246,7 @@ impl std::fmt::Debug for Ending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for token in &self.tokens[..usize::from(self.len)] {
             match token {
-                Token::Char(c) => write!(f, "{c}")?,
+                Token::Char(c, joined) => write!(f, "{}{c}", if *joined { "" } else { " " })?,
                 Token::Keyword(k) => write!(f, "{} ", KEYWORDS[*k])?,
                 Token::Name => write!(f, "a ")?,
                 Token::Number => write!(f, "0 ")?,
