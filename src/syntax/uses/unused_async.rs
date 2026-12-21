@@ -237,24 +237,26 @@ pub(crate) fn named_as_values(krate: &Crate<'_>, read: &dyn Fn(&Path) -> Option<
     Some(named)
 }
 
-/// Does `text` have a `mod` followed by a word and `;`, in a macro's tokens too: a module of a file of its own?
+/// Does `text` have a `mod` followed by a word (or a `macro_rules!` fragment, `$name`) and `;`, in a macro's tokens too: a
+/// module of a file of its own?
 fn declares_a_file_module(text: &str) -> bool {
     use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
     let mut at = 0usize;
-    let mut last: [(TokenKind, &str); 2] = [(TokenKind::Whitespace, ""); 2];
+    let mut last: [(TokenKind, &str); 3] = [(TokenKind::Whitespace, ""); 3];
     for token in tokenize(text, FrontmatterAllowed::No) {
         let start = at;
         at = at.saturating_add(token.len as usize);
         if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
             continue;
         }
+        let word = |kind: TokenKind| matches!(kind, TokenKind::Ident | TokenKind::RawIdent);
         if token.kind == TokenKind::Semi
-            && last[0] == (TokenKind::Ident, "mod")
-            && matches!(last[1].0, TokenKind::Ident | TokenKind::RawIdent)
+            && word(last[2].0)
+            && (last[1] == (TokenKind::Ident, "mod") || (last[1].0 == TokenKind::Dollar && last[0] == (TokenKind::Ident, "mod")))
         {
             return true;
         }
-        last = [last[1], (token.kind, text.get(start..at).unwrap_or_default())];
+        last = [last[1], last[2], (token.kind, text.get(start..at).unwrap_or_default())];
     }
     false
 }
@@ -334,6 +336,16 @@ mod tests {
 
     fn in_impl(text: &str) -> Vec<(u32, u32)> {
         places(Lint::UnusedAsyncTraitImpl, text)
+    }
+
+    #[test]
+    fn a_mod_a_macro_rules_writes_declares_a_file_module() {
+        // #88: `mod $n;` in a macro_rules! body loads a file the pass hasn't read, so it must give up.
+        assert!(super::declares_a_file_module("macro_rules! m { ($n:ident) => { mod $n; } }\nm!(x);\n"));
+        assert!(super::declares_a_file_module("mod a;"));
+        assert!(super::declares_a_file_module("mod r#a ;"));
+        assert!(!super::declares_a_file_module("mod a { }\nlet m = 1;\nfn mod_x() {}\n"));
+        assert!(!super::declares_a_file_module("$n;"));
     }
 
     #[test]
