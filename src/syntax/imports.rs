@@ -5,7 +5,7 @@
 //! what the path names, which is a lookup in the file and in a table of std's modules and enums ([`Cur`]). A path
 //! whose target is in another file or another crate is not known, and says nothing.
 
-use super::{Place, Sink, bare};
+use super::{Place, Sink, any_token, bare};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, WalkEvent};
@@ -29,6 +29,10 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<
         // clippy is silent on a glob that nothing uses: only one whose names are known, and one of them used, is a finding.
         let used = provided(&cur, node, &ctx).is_some_and(|names| node.parent().is_some_and(|scope| is_used(&names, &scope, node)));
         if !used {
+            continue;
+        }
+        // A glob that gives `_` (a trait imported `as _`), used by a method call, is used as `_`: clippy says nothing of it.
+        if node.parent().is_some_and(|scope| gives_an_underscore(&cur, node, &ctx) && calls_a_method(&scope)) {
             continue;
         }
         let (lint, message) = match classify(&cur) {
@@ -239,6 +243,35 @@ fn defs(scope: &SyntaxNode, name: &str) -> Vec<Def> {
         }
     }
     out
+}
+
+/// Does the module that a glob of `cur`, used at `from`, imports have a `use .. as _;`, which the glob gives as `_`? Used by a
+/// method call, that is the name clippy finds the glob used by, and says nothing of it. A trait that is named is no such name.
+fn gives_an_underscore(cur: &Cur, from: &SyntaxNode, ctx: &Ctx) -> bool {
+    let Cur::Scope(body) = cur else { return false };
+    if ctx.depth == 0 {
+        return true;
+    }
+    let inside = from.ancestors().any(|a| a == *body);
+    let deeper = Ctx { modern: ctx.modern, depth: ctx.depth - 1 };
+    body.children().filter_map(ast::Item::cast).any(|item| {
+        let visible = inside || ast::AnyHasVisibility::cast(item.syntax().clone()).is_some_and(|v| v.visibility().is_some());
+        match &item {
+            ast::Item::Use(u) if visible => u.use_tree().is_none_or(|tree| {
+                tree.syntax().descendants().filter_map(ast::Rename::cast).any(|r| r.underscore_token().is_some())
+                    || globs(&tree).iter().any(|glob| {
+                        let (path, global) = full_path(glob);
+                        gives_an_underscore(&resolve(&path, global, u.syntax(), &deeper), u.syntax(), &deeper)
+                    })
+            }),
+            _ => false,
+        }
+    })
+}
+
+/// Is there a method call, or what may be one, in `scope`?
+fn calls_a_method(scope: &SyntaxNode) -> bool {
+    any_token(scope, |kind, _| kind == SyntaxKind::DOT as u16)
 }
 
 /// The names that a glob of `cur` gives to a `use` at `from`, or None when they aren't known.
@@ -650,6 +683,34 @@ mod tests {
         assert_eq!(places(WILD, text), [(6, 17)]);
         assert_eq!(crate::lint_source_in("mod a { pub fn f() {} }\nuse a::*;\nfn g() { f() }\n", &only(WILD), true).len(), 0);
         assert_eq!(crate::lint_source_in("enum E { A }\nuse E::*;\nfn f() { A }\n", &only(ENUM), true).len(), 0);
+    }
+
+    /// clippy 1.100.1 (2026-12-21): the crate that is built for tests is skipped, so a module that only that build has says
+    /// nothing, whatever else its `cfg` says; one that another build may have does.
+    #[test]
+    fn a_module_that_only_the_build_for_tests_has_is_skipped_whatever_its_cfg_says() {
+        let module = |cfg: &str| {
+            format!("mod a {{ pub fn f() {{}} }}\n#[cfg({cfg})]\nmod tests {{\n    use super::a::*;\n    fn g() {{ f() }}\n}}\n")
+        };
+        for cfg in ["test", "all(test, not(loom))", "all(test, unix)", "all(test, feature = \"x\")", "any(test, feature = \"x\")"] {
+            assert_eq!(places(WILD, &module(cfg)), NONE, "{cfg}");
+        }
+        for cfg in ["any(test, unix)", "any(test, windows)", "not(loom)"] {
+            assert_eq!(places(WILD, &module(cfg)), [(4, 9)], "{cfg}");
+        }
+    }
+
+    /// clippy 1.100.1 (2026-12-21): a glob that gives `_` and is used by a method call is used as `_`.
+    #[test]
+    fn a_glob_that_gives_an_underscore_for_a_method_call_is_left() {
+        let module = |user: &str, parent: &str| {
+            format!(
+                "mod a {{\n    pub trait T {{ fn m(&self) {{}} }}\n    pub fn h() {{}}\n    {parent}\n    mod u {{\n        use super::*;\n        fn f() {{ {user} }}\n    }}\n}}\n"
+            )
+        };
+        assert_eq!(places(WILD, &module("h(); 1u8.m();", "use self::T as _;")), NONE);
+        assert_eq!(places(WILD, &module("h();", "use self::T as _;")), [(6, 13)]);
+        assert_eq!(places(WILD, &module("h(); 1u8.m();", "use self::T;")), [(6, 13)]);
     }
 
     #[test]

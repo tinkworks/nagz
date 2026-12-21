@@ -146,3 +146,78 @@ mod unknown {
     use std::cmp::Ordering::*;
     pub fn f() -> bool { matches!(Less, std::cmp::Ordering::Less) }
 }
+
+// A glob that gives a trait imported `as _`, used by a method call, is used as `_`: clippy says nothing of it. A trait that is
+// named is not that, and a method call that needs none of them is no use of it.
+pub mod trait_through_a_glob {
+    pub trait Greet {
+        fn hi(&self) -> u8 {
+            1
+        }
+    }
+    impl Greet for u8 {}
+    pub fn helper() -> u8 {
+        2
+    }
+    pub mod user {
+        use super::*; //~ clippy::wildcard_imports
+        pub fn f(x: u8) -> u8 {
+            x.hi() + helper()
+        }
+    }
+}
+
+pub mod trait_as_underscore {
+    pub mod inner {
+        pub trait Greet {
+            fn hi(&self) -> u8 {
+                1
+            }
+        }
+        impl Greet for u8 {}
+    }
+    pub use self::inner::Greet as _;
+    pub fn helper() -> u8 {
+        2
+    }
+    pub mod user {
+        use super::*;
+        pub fn f(x: u8) -> u8 {
+            x.hi() + helper()
+        }
+    }
+}
+
+pub mod underscore_not_used_by_a_method {
+    pub mod inner {
+        pub trait Greet {
+            fn hi(&self) -> u8 {
+                1
+            }
+        }
+        impl Greet for u8 {}
+    }
+    use self::inner::Greet as _;
+    pub fn helper() -> u8 {
+        2
+    }
+    pub mod user {
+        use super::*; //~ clippy::wildcard_imports
+        pub fn f() -> u8 {
+            helper()
+        }
+    }
+}
+
+pub mod methods_and_no_trait {
+    use std::fmt::Write;
+    pub fn helper() -> usize {
+        1
+    }
+    pub mod user {
+        use super::*; //~ clippy::wildcard_imports
+        pub fn f(v: Vec<u8>) -> usize {
+            v.len() + helper()
+        }
+    }
+}

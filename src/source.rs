@@ -421,11 +421,11 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
-        // clippy skips a crate that is built for tests.
-        Lint::ExplicitWrite | Lint::WildcardImports | Lint::EnumGlobUse => true,
+        // clippy skips a crate that is built for tests: not its code, but the builds that have `cfg(test)` ([`skips_test_builds`]).
         Lint::PrintLiteral | Lint::PrintWithNewline | Lint::PrintlnEmptyString => config.allow_print_in_tests,
         _ => false,
     };
+    let skips_test_builds = matches!(lint, Lint::ExplicitWrite | Lint::WildcardImports | Lint::EnumGlobUse);
     let only_tests = |view: &View| view.above.test || inner.test || *test;
     let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();
     let having = |of: &Crates<'_>, view: &View| {
@@ -443,11 +443,15 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
         }
         let having = having(&crates[at], view);
         let builds = having.count(some_crate);
+        // A lint that skips the builds with `cfg(test)` has what the build without it may have, and nothing else: not code that
+        // `cfg(all(test, ..))` leaves out of it, nor code that no build has.
+        let builds: Vec<bool> =
+            if skips_test_builds { vec![false; usize::from(having.has_a_build_without_test())] } else { builds.to_vec() };
         let above = &view.above.attrs;
         let of_crate = view.of_root.unwrap_or(above.len() + of_file);
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
-        levels.extend(config.levels_at(lint, builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
+        levels.extend(config.levels_at(lint, &builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
     }
     levels
 }

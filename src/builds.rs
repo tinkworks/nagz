@@ -84,6 +84,11 @@ impl Having {
         !self.may.is_empty()
     }
 
+    /// Whether the build without `cfg(test)` says Yes or Perhaps.
+    pub(crate) fn has_a_build_without_test(&self) -> bool {
+        self.may.contains(&false)
+    }
+
     /// The builds whose levels count, where `some_crate` says whether a build of any crate says Yes or Perhaps.
     pub(crate) fn count(&self, some_crate: bool) -> &[bool] {
         if some_crate { &self.may } else { &self.otherwise }
