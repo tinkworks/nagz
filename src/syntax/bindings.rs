@@ -7,7 +7,7 @@ use super::{Place, Sink, bare};
 use crate::source::{head_start, own_attrs};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasName};
-use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -18,10 +18,10 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
     match node.kind() {
         SyntaxKind::FN => {
-            duplicate_underscore_argument(node, sink);
+            duplicate_underscore_argument(node, config, sink);
             ref_parameters(node, config, sink);
         }
-        SyntaxKind::CLOSURE_EXPR => duplicate_underscore_argument(node, sink),
+        SyntaxKind::CLOSURE_EXPR => duplicate_underscore_argument(node, config, sink),
         SyntaxKind::IDENT_PAT => disallowed_names(node, config, sink),
         SyntaxKind::LET_STMT => ref_let(node, config, sink),
         _ => {}
@@ -30,7 +30,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 
 /// `fn f(a: u8, _a: u8)`: the parameter with the underscore says the earlier one has a twin, and the finding is on the
 /// earlier one. Closures too, and a function that has no body.
-fn duplicate_underscore_argument(node: &SyntaxNode, sink: &mut Sink<'_>) {
+fn duplicate_underscore_argument(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     let list = match node.kind() {
         SyntaxKind::FN => ast::Fn::cast(node.clone()).and_then(|f| f.param_list()),
         _ => ast::ClosureExpr::cast(node.clone()).and_then(|c| c.param_list()),
@@ -41,7 +41,7 @@ fn duplicate_underscore_argument(node: &SyntaxNode, sink: &mut Sink<'_>) {
         if pat.pat().is_some() {
             continue;
         }
-        let Some(name) = pat.name().map(|n| as_printed(n.text()).to_string()) else { continue };
+        let Some(name) = pat.name().map(|n| as_printed(n.text(), config.edition).to_string()) else { continue };
         if let Some(rest) = name.strip_prefix('_') {
             if let Some(at) = registered.get(rest) {
                 let message = format!(
@@ -56,10 +56,10 @@ fn duplicate_underscore_argument(node: &SyntaxNode, sink: &mut Sink<'_>) {
     }
 }
 
-/// An identifier as rustc prints it: `r#a` is `a`, and a keyword keeps its `r#`.
-fn as_printed(text: &str) -> &str {
+/// An identifier as rustc prints it: `r#a` is `a`, and a keyword of the edition `year` keeps its `r#`.
+fn as_printed(text: &str, year: u16) -> &str {
     match text.strip_prefix("r#") {
-        Some(rest) if SyntaxKind::from_keyword(rest, Edition::Edition2024).is_none() => rest,
+        Some(rest) if SyntaxKind::from_keyword(rest, crate::nesting::edition(year)).is_none() => rest,
         _ => text,
     }
 }
@@ -236,6 +236,15 @@ mod tests {
         let text = "fn f(mut a: u8, _a: u8, b: u8, _c: u8, _b: u8, __a: u8) {}\nfn g(self_: u8) { let h = |ref x: u8, _x: u8| 1; }\n";
         assert_eq!(places(Lint::DuplicateUnderscoreArgument, text), [(1, 6), (1, 25), (2, 28)]);
         assert_eq!(places(Lint::DuplicateUnderscoreArgument, "fn f(_a: u8, a: u8, a @ 1: u8, _a @ 2: u8) {}\n"), []);
+        // `gen` is a keyword from 2024 and `async` from 2018: elsewhere rustc prints the raw name without its `r#`.
+        let text = "fn f(r#gen: u8, _gen: u8, r#async: u8, _async: u8) {}\n";
+        for (edition, columns) in [(2015, &[6, 27][..]), (2018, &[6]), (2021, &[6]), (2024, &[])] {
+            let mut config = crate::Config::default();
+            config.edition = edition;
+            config.set(Lint::DuplicateUnderscoreArgument, crate::Level::Warn);
+            let found: Vec<u32> = crate::lint_source(text, &config).iter().map(|f| f.column).collect();
+            assert_eq!(found, columns, "{edition}");
+        }
         // rustc prints a raw name without its `r#` unless it is a keyword.
         assert_eq!(places(Lint::DuplicateUnderscoreArgument, "fn f(r#a: u8, _a: u8, r#type: u8, _type: u8) {}\n"), [(1, 6)]);
     }

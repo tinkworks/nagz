@@ -1103,7 +1103,7 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::UpperCaseAcronyms => crate::gaps::of(self),
             Lint::AllowAttributes | Lint::AllowAttributesWithoutReason | Lint::IgnoreWithoutReason | Lint::ShouldPanicWithoutExpect => {
-                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a name this machine doesn't settle decides (`target_env`, a build script's); a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item that a `cfg` of a feature or a target takes away, which is reported; an attribute on a `mod` declaration at the level that the `#![..]`s of the module's file set"
+                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item that a `cfg` of a feature or a target takes away, which is reported; an attribute on a `mod` declaration at the level that the `#![..]`s of the module's file set"
             }
             Lint::DecimalBitwiseOperands => "an operator in the arguments of a macro that isn't std's",
             Lint::DocCommentDoubleSpaceLinebreaks => {
@@ -1128,8 +1128,8 @@ impl Lint {
                 "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; an `#[expect]` of `non_ascii_literal` in another file's crate root; the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
             }
             Lint::BlanketClippyRestrictionLints => {
-                "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on `test`, \
-                 or on a name that this machine doesn't settle (`target_env`, a build script's); an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file"
+                "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature, \
+                 a target or `test`; an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file"
             }
             Lint::DeprecatedCfgAttr => {
                 "an `msrv` before 1.30 that isn't the manifest's or clippy.toml's or an attribute's; an attribute in a module file that a `cfg` leaves \
@@ -1140,7 +1140,7 @@ impl Lint {
             }
             Lint::DeprecatedSemver | Lint::UselessAttribute => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
-                 `cfg_attr` that depends on `test`, or on a name that this machine doesn't settle (`target_env`, a build script's)"
+                 `cfg_attr` that depends on a feature or a target"
             }
             Lint::DocSuspiciousFootnotes | Lint::NeedlessDoctestMain | Lint::TestAttrInDoctest => {
                 "docs that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` that depends on a feature or \
@@ -1149,7 +1149,7 @@ impl Lint {
             }
             Lint::DuplicatedAttributes => {
                 "an item under a `cfg` that depends on a feature or a target and is off for the build, which is reported; an attribute with a name this doesn't know, which may be a macro or the helper of a derive, and a `cfg_attr` that depends \
-                 on `test` or on a name that this machine doesn't settle (`target_env`), are left out of the comparison; an `#![..]` of a module's file against an attribute on its \
+                 on a feature, a target or `test`, are left out of the comparison; an `#![..]` of a module's file against an attribute on its \
                  `mod` declaration, in another file"
             }
             Lint::FourForwardSlashes => {
@@ -1157,7 +1157,7 @@ impl Lint {
             }
             Lint::InlineFnWithoutBody | Lint::ReprPackedWithoutAbi => {
                 "an item that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
-                 `cfg_attr` that depends on `test`, or on a name that this machine doesn't settle (`target_env`, a build script's)"
+                 `cfg_attr` that depends on a feature or a target"
             }
             Lint::InvisibleCharacters => {
                 "a literal in a `macro_rules!` body, which clippy reports where it is written when the macro is called, and in the \
@@ -1168,8 +1168,7 @@ impl Lint {
             }
             Lint::MixedAttributesStyle => {
                 "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that depends on a feature or a \
-                 target and is off for the build, which is reported; an attribute that a `cfg_attr` of `test` gives, which is left \
-                 out"
+                 target and is off for the build, which is reported"
             }
             Lint::SuspiciousDocComments => "a doc comment that a `macro_rules!` body writes",
             Lint::BlockScrutinee => "a scrutinee that a macro writes; an edition that a target sets for itself, which is the package's",

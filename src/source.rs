@@ -81,7 +81,9 @@ pub(crate) struct Crates<'a> {
 pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], macros: &StdNames) -> Vec<Finding> {
     let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
-    let own = OwnMacros::new(text, file.syntax(), macros);
+    // The one that `file` was parsed in: the first crate's.
+    let year = crates.first().map_or(2024, |c| c.config.edition);
+    let own = OwnMacros::new(text, file.syntax(), macros, year);
     let mut out: Vec<Finding> = (0..crates.len()).flat_map(|at| lint_for(text, file, crates, at, (&lines, &attrs, &own))).collect();
     // One node can have a finding after those of the nodes in it.
     out.sort_by_key(|f| (f.line, f.column));
@@ -123,7 +125,7 @@ fn lint_for(
     };
     let outside = tokens::Scope::default();
     crate::work::metered("names_scan", || crate::syntax::scan::enter(file.syntax()));
-    let names = tokens::Names::default();
+    let names = tokens::Names::new(own.year);
     for node in file.syntax().descendants() {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
         match node.kind() {
@@ -709,12 +711,12 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The level an attribute's text, as [`attr_text`] gives it, sets for what `names` knows, which says whether a name
-/// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when `holds`
-/// says its predicate holds; the last of several levels in it wins.
-pub(crate) fn text_level(text: &str, holds: &dyn Fn(&str) -> bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
+/// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when its
+/// predicate holds in every build that has `cfg(test)` or not, as `test` says; the last of several levels in it wins.
+pub(crate) fn text_level(text: &str, test: bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
     if let Some((when, attrs)) = cfg_attr(text) {
-        let holds_here = holds(when);
-        return attrs.into_iter().filter(|_| holds_here).filter_map(|a| text_level(a, holds, names)).last();
+        let holds = crate::cfg::holds(when, test) == Some(true);
+        return attrs.into_iter().filter(|_| holds).filter_map(|a| text_level(a, test, names)).last();
     }
     let levels =
         [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];

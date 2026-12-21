@@ -118,8 +118,9 @@ fn is_never(ty: &ast::Type) -> bool {
 }
 
 /// The names in each scope of a file and of its macros' arguments, each scope read once.
-#[derive(Default)]
 pub(crate) struct Names {
+    /// The edition that the file is parsed in, a year.
+    year: u16,
     scopes: RefCell<HashMap<SyntaxNode, Rc<Inside>>>,
 }
 
@@ -155,6 +156,10 @@ impl Inside {
 }
 
 impl Names {
+    pub(crate) fn new(year: u16) -> Names {
+        Names { year, scopes: RefCell::default() }
+    }
+
     fn inside(&self, scope: &SyntaxNode) -> Rc<Inside> {
         self.scopes.borrow_mut().entry(scope.clone()).or_insert_with(|| Rc::new(Inside::of(scope))).clone()
     }
@@ -329,7 +334,7 @@ struct Arguments {
     commas: usize,
     /// A `static ref`, whose value isn't a constant.
     static_ref: bool,
-    /// A `gen`: a name in the editions before 2024, and in 2024 nothing stable.
+    /// A `gen` that the file's edition has as a keyword, 2024: nothing stable, so it is read as a name.
     gen_name: bool,
     /// The attributes, by where they start.
     attrs: Vec<Attribute>,
@@ -597,10 +602,10 @@ impl Arguments {
         u32::try_from(file + at.saturating_sub(start)).ok().map(TextSize::from)
     }
 
-    /// The arguments' tree. The parser gives one for any text, and one with errors still has the expressions it could make
+    /// The arguments' tree in the file's edition, `year`. The parser gives one for any text, and one with errors still has the expressions it could make
     /// out. `None` when they nest too deep.
-    fn parse(&self) -> Option<Tree> {
-        let edition = if self.gen_name { Edition::Edition2021 } else { Edition::Edition2024 };
+    fn parse(&self, year: u16) -> Option<Tree> {
+        let edition = if self.gen_name { Edition::Edition2021 } else { nesting::edition(year) };
         let parse = |text: String| {
             let parse = nesting::parse(&text, edition)?;
             let mut errors: Vec<TextSize> = parse.errors().iter().map(|e| e.range().start()).collect();
@@ -649,7 +654,7 @@ impl Arguments {
     /// Add the findings here to `out`, and the arguments that were left out, each with its scope, to `todo`. `call` is the
     /// macro call in the file, with the file's names.
     fn lint(mut self, (call, names): (&SyntaxNode, &Names), outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
-        let Some(tree) = self.parse() else { return };
+        let Some(tree) = self.parse(names.year) else { return };
         let (shift, parsed) = (tree.shift, tree.parsed);
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
         let mut nested = std::mem::take(&mut self.nested).into_iter().peekable();

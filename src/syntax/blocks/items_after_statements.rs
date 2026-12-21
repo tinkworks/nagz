@@ -179,6 +179,7 @@ const EXPRESSIONS: &[&str] = &[
     "println",
     "stringify",
     "todo",
+    "try",
     "unimplemented",
     "unreachable",
     "vec",

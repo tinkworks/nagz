@@ -34,6 +34,7 @@ pub(super) const OF_STD: &[&str] = &[
     "print",
     "println",
     "stringify",
+    "try",
     "unreachable",
     "vec",
     "write",

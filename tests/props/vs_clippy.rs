@@ -66,15 +66,16 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: a receiver that the syntax doesn't settle is an Option or a Result",
     },
     Known {
+        tag: "cfg-attr-other",
+        lints: &[],
+        way: Way::Either,
+        note: "#42 (4): a `cfg_attr` that turns a lint on under a condition about a feature or the platform is not read",
+    },
+    Known {
         tag: "cfg-attr-test",
-        lints: &[
-            "clippy::duplicated_attributes",
-            "clippy::mixed_attributes_style",
-            "clippy::useless_attribute",
-            "clippy::blanket_clippy_restriction_lints",
-        ],
+        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
         way: Way::NagzSilent,
-        note: "Lint::gap: an attribute that a `cfg_attr` of `test` gives, which clippy sees in the build that has it: one that repeats another, mixes inner and outer ones or is on a `use`, or `restriction` as a group",
+        note: "Lint::gap: an attribute that a `cfg_attr(test, ..)` gives, which clippy sees in the test build: one that repeats another, or `restriction` as a group",
     },
     Known {
         tag: "mod-attr-and-inner",
@@ -91,7 +92,7 @@ const KNOWN: &[Known] = &[
         tag: "cfg-attr-test-raises",
         lints: &["clippy::blanket_clippy_restriction_lints"],
         way: Way::NagzSilent,
-        note: "Lint::gap: a `cfg_attr(test, warn(clippy::restriction))` or one of `not(test)`, which clippy reads in the build that has it",
+        note: "Lint::gap: a `cfg_attr(test, warn(clippy::restriction))`, which clippy reads in the test build",
     },
     Known {
         tag: "glob-in-module",
@@ -260,6 +261,13 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
+            "cfg-attr-other",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                ("src/lib.rs", "#[cfg_attr(unix, warn(clippy::unwrap_used))]\npub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n".into()),
+            ],
+        ),
+        (
             "cfg-attr-test",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
@@ -373,6 +381,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
     ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
+    ("cfg-attr-other", &[("src/lib.rs", 3, "clippy::unwrap_used")], &[]),
     ("cfg-attr-test", &[("src/lib.rs", 2, "clippy::duplicated_attributes")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("cfg-attr-test-raises", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),

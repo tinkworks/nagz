@@ -135,11 +135,6 @@ impl Pred {
         }
     }
 
-    /// Whether `test` decides it, in a library or a binary, which have a build with `cfg(test)` and one without.
-    fn of_test(self) -> bool {
-        matches!(self, Pred::Test | Pred::NotTest | Pred::TestOrWindows)
-    }
-
     /// Whether the code is compiled in the build without `cfg(test)` and in the one with it.
     fn builds(self) -> (bool, bool) {
         match self {
@@ -202,6 +197,9 @@ pub(crate) enum Kind {
     UnwrapInTestFn,
     UnwrapInTestMod,
     UnwrapGenIdent,
+    UnwrapGenInMacros,
+    UnwrapOldNamesInMacros,
+    UnwrapInTry,
     TodoBare,
     TodoMessage,
     UnimplementedNear,
@@ -332,6 +330,9 @@ impl Kind {
             Kind::UnwrapInTestFn => "unwrap:in-test-fn",
             Kind::UnwrapInTestMod => "unwrap:in-test-mod",
             Kind::UnwrapGenIdent => "unwrap:gen-ident",
+            Kind::UnwrapGenInMacros => "unwrap:gen-in-macros",
+            Kind::UnwrapOldNamesInMacros => "unwrap:old-names-in-macros",
+            Kind::UnwrapInTry => "unwrap:in-try",
             Kind::TodoBare => "todo:bare",
             Kind::TodoMessage => "todo:message",
             Kind::UnimplementedNear => "todo:unimplemented-near",
@@ -501,6 +502,33 @@ impl Kind {
                     ret("r#gen: Option<u8>", "u8", "    r#gen.unwrap()")
                 }
             }
+            Kind::UnwrapGenInMacros => {
+                let gen_name = if edition < 2024 { "gen" } else { "r#gen" };
+                let body = [
+                    "    assert!(gen.unwrap() == 1);",
+                    "    println!(\"{}\", gen.unwrap());",
+                    "    let v = vec![gen.unwrap()];",
+                    "    dbg!(gen.unwrap());",
+                    "    assert_eq!(v[0], gen.unwrap());",
+                ];
+                func(&format!("{gen_name}: Option<u8>"), &body.join("\n").replace("gen", gen_name))
+            }
+            Kind::UnwrapOldNamesInMacros => {
+                // Names in 2015 alone.
+                let raw = if edition < 2018 { "" } else { "r#" };
+                let sig = ["async", "await", "dyn", "try"].map(|name| format!("{raw}{name}: Option<u8>"));
+                let body = [
+                    format!("    assert!({raw}async.unwrap() == 1);"),
+                    format!("    println!(\"{{}}\", {raw}await.unwrap());"),
+                    format!("    let _ = vec![{raw}dyn.unwrap()];"),
+                    format!("    dbg!({raw}try.unwrap());"),
+                ];
+                func(&sig.join(", "), &body.join("\n"))
+            }
+            Kind::UnwrapInTry => {
+                let name = if edition < 2018 { "try" } else { "r#try" };
+                one(format!("#[allow(deprecated)]\npub fn {f}(o: Option<Result<u8, u8>>) -> Result<u8, u8> {{\n    let v = {name}!(o.unwrap());\n    Ok(v)\n}}"))
+            }
             Kind::TodoBare => ret("", "u8", "    todo!()"),
             Kind::TodoMessage => ret("", "u8", "    todo!(\"later {}\", 1)"),
             Kind::UnimplementedNear => ret("", "u8", "    unimplemented!()"),
@@ -626,6 +654,8 @@ impl Kind {
             Kind::OpenOptionsNear => func("", "    let _ = std::fs::OpenOptions::new().create(true).truncate(true).write(true).open(\"x\");"),
             Kind::ReadonlyFalse => func("p: std::fs::Permissions", "    let mut p = p;\n    p.set_readonly(false);"),
             Kind::ExitCall => func("", "    std::process::exit(1);"),
+            // An `async fn` is an error in 2015.
+            Kind::UnusedAsyncFn | Kind::AsyncWithAwait if edition < 2018 => one(format!("fn {f}() {{}}")),
             Kind::UnusedAsyncFn => one(format!("async fn {f}() {{}}")),
             Kind::AsyncWithAwait => vec![
                 format!("async fn g{n}() {{}}").lines().map(str::to_string).collect(),
@@ -892,27 +922,20 @@ fn narrow(builds: (bool, bool), attrs: &[Attr]) -> (bool, bool) {
     attrs.iter().filter_map(Attr::cfg).fold(builds, |b, p| (b.0 && p.builds().0, b.1 && p.builds().1))
 }
 
-/// The tags of the `cfg_attr`s in `attrs`: one that `test` decides, one that raises a level there, and any other.
-fn conditional_tags(attrs: &[Attr]) -> Vec<&'static str> {
-    let mut tags = Vec::new();
-    if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if !p.of_test())) {
-        tags.push("cfg-attr-other");
-    }
-    if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, Level::Warn | Level::Deny, _) if p.of_test())) {
-        tags.push("cfg-attr-test-raises");
-    }
-    if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if p.of_test())) {
-        tags.push("cfg-attr-test");
-    }
-    tags
-}
-
 /// `tags` with `cfg-off` when `attrs` leave the code out of every build of the target.
 fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<&'static str> {
     let mut tags = tags.to_vec();
-    tags.extend(conditional_tags(attrs));
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
+        tags.push("cfg-attr-other");
+    }
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
+        tags.push("cfg-attr-test-raises");
+    }
     if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
         tags.push("cfg-target");
+    }
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+        tags.push("cfg-attr-test");
     }
     if narrow(builds, attrs) == (false, false) {
         tags.push("cfg-off");
@@ -1041,10 +1064,9 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
     }
     let mut tags = place.tags.clone();
     tags.push(form.tag());
-    if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
-        // The levels that the module's file sets hold for the attributes of its `mod` too.
-        tags.push("mod-attr-and-inner");
-    }
+    // The levels that the module's file sets hold for the attributes of its `mod` too.
+    let both = (form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty()).then_some("mod-attr-and-inner");
+    tags.extend(both);
     let tags = with_cfg(&tags, &c.attrs, place.builds);
     attr_lines(tree, file, &c.attrs, false, &tags);
     let child_tags = {
@@ -1053,10 +1075,16 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
             // Loaded again by a sibling, under that sibling's attributes.
             t.push("loaded-twice");
         }
-        t.extend(conditional_tags(&c.inner));
-        if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
-            t.push("mod-attr-and-inner");
+        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
+            t.push("cfg-attr-other");
         }
+        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
+            t.push("cfg-attr-test-raises");
+        }
+        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+            t.push("cfg-attr-test");
+        }
+        t.extend(both);
         for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "glob-in-module"] {
             if tags.contains(&inherited) && !t.contains(&inherited) {
                 t.push(inherited);
@@ -1141,7 +1169,15 @@ impl Package {
         let mut root = |path: String, dir: String, r: &Root, main: bool, tags: &[&'static str], builds: (bool, bool)| {
             let mut tags = tags.to_vec();
             tags.extend(&tie);
-            tags.extend(conditional_tags(&r.inner));
+            if r.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
+                tags.push("cfg-attr-other");
+            }
+            if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
+                tags.push("cfg-attr-test-raises");
+            }
+            if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+                tags.push("cfg-attr-test");
+            }
             attr_lines(tree, &path, &r.inner, true, &tags);
             tree.files.entry(path.clone()).or_default();
             write_items(tree, &path, &place(&dir, &tags, builds), &r.items);
@@ -1373,7 +1409,7 @@ fn clippy_toml() -> Gen<Vec<ClippyOption>> {
 }
 
 fn package(depth: u8) -> Gen<Package> {
-    let edition = gens::one_of(vec![gens::constant(2018u16), gens::constant(2021), gens::constant(2024)]);
+    let edition = gens::one_of(vec![gens::constant(2015u16), gens::constant(2018), gens::constant(2021), gens::constant(2024)]);
     let extra = |d: u8| gens::frequency([(2, gens::constant(None)), (1, root(d).map(Some))]);
     gens::tuple((
         edition,
