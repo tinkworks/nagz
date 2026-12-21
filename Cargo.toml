@@ -1,7 +1,7 @@
 [package]
 name = "nagz"
 description = "A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser."
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 license = "FSL-1.1-ALv2"
