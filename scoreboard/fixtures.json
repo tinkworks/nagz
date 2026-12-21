@@ -515,7 +515,7 @@
     "clippy_only": 0
   },
   "clippy::wildcard_imports": {
-    "both": 10,
+    "both": 13,
     "nagz_only": 0,
     "clippy_only": 10
   },

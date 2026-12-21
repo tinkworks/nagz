@@ -342,7 +342,7 @@ where `clippy.toml` has none, and a `#[clippy::msrv = ".."]` is nearer than both
 ### Last fixtures run
 
 Run on 2026-12-21 on a 4 vCPU, 4 GB Linux VM (Intel Xeon @ 3.60GHz), toolchain 1.100.1, command above; a count of findings doesn't depend on the
-machine. 114 fixtures, 2464 seeded findings.
+machine. 114 fixtures, 2467 seeded findings.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
@@ -449,14 +449,14 @@ machine. 114 fixtures, 2464 seeded findings.
 | `clippy::unwrap_used` | 42 | 0 | 0 | parity |
 | `clippy::useless_concat` | 30 | 0 | 0 | parity |
 | `clippy::verbose_bit_mask` | 24 | 0 | 0 | parity |
-| `clippy::wildcard_imports` | 10 | 0 | 10 |  |
+| `clippy::wildcard_imports` | 13 | 0 | 10 |  |
 | `clippy::write_literal` | 78 | 0 | 0 | parity |
 | `clippy::write_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **2677** | **0** | **14** | |
+| **all** | **2680** | **0** | **14** | |
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its
