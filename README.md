@@ -272,6 +272,7 @@ and a `PBT_REPLAY=tpbt2_...` line.
 cargo nextest run --test props                                   # a pull request: fixed seed, few cases
 NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
 NAGZ_PROPS=weekly cargo test --profile ci --test change          # 4,000 changes at a random seed, which PBT_SEED= replays
+NAGZ_PROPS=weekly cargo test --profile ci --test cuts            # every cut of the fixtures, where a pull request cuts within a budget
 PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
 ```
 
@@ -582,38 +583,42 @@ clippy asks for a type, nagz decides only when the code settles it (a literal `S
 chain from `OpenOptions::new()`, a function of the file with a written return type), and says nothing otherwise: `Lint::gap` has what
 each misses. Where a macro may write what the lint looks for (`tokio::select!` has an `.await` that `unused_async` can't see), it is silent.
 
-Fixtures (`fixtures/*.rs.txt`, which real clippy agrees with), run on 2026-12-20 on a 4 vCPU, 4 GB VM (Intel Xeon @ 3.60GHz),
-toolchain 1.100.1, `python3 -I scripts/scoreboard.py fixtures --check`:
+Fixtures (`fixtures/*.rs.txt`, which real clippy agrees with), run on 2026-12-21 on an M-series Mac, toolchain 1.100.1,
+`python3 -I scripts/scoreboard.py fixtures --check` (the 23 rows of its table):
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::cognitive_complexity` | 77 | 0 | 0 | parity |
-| `clippy::collapsible_else_if` | 11 | 0 | 0 | parity |
+| `clippy::cognitive_complexity` | 80 | 0 | 0 | parity |
+| `clippy::collapsible_else_if` | 22 | 0 | 0 | parity |
 | `clippy::disallowed_methods` | 23 | 0 | 0 | parity |
-| `clippy::exit` | 6 | 0 | 0 | parity |
+| `clippy::exit` | 9 | 0 | 0 | parity |
 | `clippy::fn_params_excessive_bools` | 10 | 0 | 0 | parity |
-| `clippy::if_not_else` | 10 | 0 | 0 | parity |
+| `clippy::if_not_else` | 11 | 0 | 0 | parity |
 | `clippy::ineffective_open_options` | 7 | 0 | 0 | parity |
-| `clippy::items_after_statements` | 26 | 0 | 0 | parity |
-| `clippy::manual_assert` | 7 | 0 | 0 | parity |
+| `clippy::items_after_statements` | 33 | 0 | 0 | parity |
+| `clippy::manual_assert` | 9 | 0 | 0 | parity |
 | `clippy::map_unwrap_or` | 50 | 0 | 0 | parity |
 | `clippy::nonsensical_open_options` | 8 | 0 | 0 | parity |
-| `clippy::option_option` | 30 | 0 | 0 | parity |
+| `clippy::option_option` | 32 | 0 | 0 | parity |
 | `clippy::permissions_set_readonly_false` | 8 | 0 | 0 | parity |
 | `clippy::ref_option_ref` | 9 | 0 | 0 | parity |
 | `clippy::struct_excessive_bools` | 8 | 0 | 0 | parity |
 | `clippy::struct_field_names` | 11 | 0 | 0 | parity |
 | `clippy::suspicious_open_options` | 3 | 0 | 0 | parity |
 | `clippy::too_many_lines` | 21 | 0 | 0 | parity |
-| `clippy::undocumented_unsafe_blocks` | 35 | 0 | 1 |  |
+| `clippy::undocumented_unsafe_blocks` | 78 | 0 | 3 |  |
 | `clippy::unnecessary_literal_bound` | 19 | 0 | 0 | parity |
-| `clippy::unused_async` | 12 | 0 | 0 | parity |
+| `clippy::unused_async` | 15 | 0 | 3 |  |
 | `clippy::unused_async_trait_impl` | 2 | 0 | 0 | parity |
-| `clippy::unused_self` | 35 | 0 | 1 |  |
-| **the 23** | **428** | **0** | **2** | |
+| `clippy::unused_self` | 48 | 0 | 1 |  |
+| **the 23** | **516** | **0** | **7** | |
 
-The two misses: `undocumented_unsafe_blocks` in an `unsafe` block in the arguments of `format!` (`fixtures/seeded/manual_c_str_literals.rs.txt`),
-and `unused_self` on a `pub` method of a `pub` type in a private module that nothing re-exports (clippy knows it isn't exported).
+The seven misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
+(`fixtures/seeded/excessive_nesting.rs.txt:198` and `:199`, `fixtures/seeded/manual_c_str_literals.rs.txt:125`); `unused_async` on
+three `pub async fn`s at the top of a file (`fixtures/seeded/disallowed_names.rs.txt:20`, `fixtures/seeded/mut_from_ref.rs.txt:141`,
+`fixtures/seeded/toplevel_ref_arg.rs.txt:14`), which nagz leaves because another file may name them as a value (`Lint::gap`);
+and `unused_self` on a `pub` method of a `pub` type in a private module that nothing re-exports
+(`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported).
 
 **On the 252 crates of crates.io's most downloaded that build** (the newest release of the 260 most downloaded on 2026-12-20; 8 don't
 build with clippy: `http`, `num-traits`, `subtle`, `want`, `try-lock`, `mime`, `bumpalo`, `schemars`), each lint forced on at every site

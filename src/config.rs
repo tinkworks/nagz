@@ -139,14 +139,10 @@ pub struct Config {
     pub max_fn_params_bools: u64,
     /// `struct-field-name-threshold` in clippy.toml.
     pub struct_field_name_threshold: u64,
-    /// `avoid-breaking-exported-api` in clippy.toml: a lint that would change what a crate exports is silent on it.
-    pub avoid_breaking_exported_api: bool,
     /// `accept-comment-above-attributes` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the attributes.
     pub accept_comment_above_attributes: bool,
     /// `accept-comment-above-statement` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the statement.
     pub accept_comment_above_statement: bool,
-    /// `lint-commented-code` in clippy.toml: `collapsible_else_if` also fires on a block that has a comment.
-    pub lint_commented_code: bool,
     /// `disallowed-methods` in clippy.toml.
     pub disallowed_methods: Vec<DisallowedPath>,
     /// `allow-one-hash-in-raw-strings` in clippy.toml: `r#""#` is no more hashes than `needless_raw_string_hashes` needs.
@@ -197,10 +193,8 @@ impl Default for Config {
             max_struct_bools: 3,
             max_fn_params_bools: 3,
             struct_field_name_threshold: 3,
-            avoid_breaking_exported_api: true,
             accept_comment_above_attributes: true,
             accept_comment_above_statement: true,
-            lint_commented_code: false,
             disallowed_methods: Vec::new(),
             allow_one_hash_in_raw_strings: false,
             command_line: Vec::new(),
@@ -408,10 +402,8 @@ impl Config {
             self.cognitive_complexity_threshold = count("cyclomatic-complexity-threshold").unwrap_or(self.cognitive_complexity_threshold);
         }
         for (key, flag) in [
-            ("avoid-breaking-exported-api", &mut self.avoid_breaking_exported_api),
             ("accept-comment-above-attributes", &mut self.accept_comment_above_attributes),
             ("accept-comment-above-statement", &mut self.accept_comment_above_statement),
-            ("lint-commented-code", &mut self.lint_commented_code),
         ] {
             *flag = doc.get(key).and_then(toml::Value::as_bool).unwrap_or(*flag);
         }

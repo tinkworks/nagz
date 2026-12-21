@@ -461,6 +461,9 @@ mod tests {
             "msrv = \"1.2.3-beta\"",
             "msrv = 1",
             "[foo]\na = 1",
+            "disallowed-methods = [1]",
+            "disallowed-methods = [{ reason = \"x\" }]",
+            "disallowed-methods = \"a::b\"",
         ] {
             assert!(clippy_toml(bad).is_err(), "{bad}");
         }

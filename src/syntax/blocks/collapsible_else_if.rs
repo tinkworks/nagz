@@ -66,7 +66,7 @@ fn is_collapsible(block: &ast::BlockExpr, inner: &ast::IfExpr, outer: &SyntaxNod
                 ra_ap_syntax::NodeOrToken::Node(_) => {}
                 ra_ap_syntax::NodeOrToken::Token(t) => match t.kind() {
                     // Doc comments are attributes.
-                    SyntaxKind::COMMENT if !config.lint_commented_code => significant = true,
+                    SyntaxKind::COMMENT if !config.flow.commented_code => significant = true,
                     SyntaxKind::WHITESPACE | SyntaxKind::COMMENT => {}
                     _ => significant = true,
                 },
@@ -146,7 +146,7 @@ mod tests {
         config.set(Lint::CollapsibleElseIf, Level::Warn);
         let places = |config: &Config| lint_source(text, config).into_iter().map(|f| (f.line, f.column)).collect::<Vec<_>>();
         assert_eq!(places(&config), [(6, 24)]);
-        config.lint_commented_code = true;
+        config.flow.commented_code = true;
         assert_eq!(places(&config), [(2, 24), (6, 24), (9, 24)]);
     }
 

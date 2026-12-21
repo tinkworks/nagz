@@ -19,7 +19,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     }
     let Some(self_param) = function.param_list().and_then(|l| l.self_param()) else { return };
     let Some(body) = function.body() else { return };
-    if is_stub(&body) || uses_self(body.syntax()) || (config.avoid_breaking_exported_api && may_be_exported(&function, &imp)) {
+    if is_stub(&body) || uses_self(body.syntax()) || (config.items.avoid_breaking_exported_api && may_be_exported(&function, &imp)) {
         return;
     }
     sink(Lint::UnusedSelf, node, crate::source::head_start(self_param.syntax()), "unused `self` argument".into());
@@ -169,7 +169,7 @@ mod tests {
             config.set(lint, Level::Allow);
         }
         config.set(Lint::UnusedSelf, Level::Warn);
-        config.avoid_breaking_exported_api = false;
+        config.items.avoid_breaking_exported_api = false;
         assert_eq!(lint_source("pub struct S;\nimpl S { pub fn f(&self) {} }\n", &config).len(), 1);
     }
 

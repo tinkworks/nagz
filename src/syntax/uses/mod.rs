@@ -135,8 +135,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "a call in code that a macro writes, such as the body of a `macro_rules!`, and a path through a type alias or a glob that isn't std's"
         }
         Lint::UnusedAsync => {
-            "a public function, or one in a module with out-of-line modules, which other files may name as a value (clippy then \
-             says nothing); a function that a macro or an attribute such as `#[tokio::main]` rewrites; the `.await` in the tokens of a \
+            "a public function, or one in a module with out-of-line modules, which another file may name as a value (clippy says \
+             nothing only when one does); a function that a macro or an attribute such as `#[tokio::main]` rewrites; the `.await` in the tokens of a \
              macro counts, wherever the macro puts it"
         }
         Lint::UnusedAsyncTraitImpl => {

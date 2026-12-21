@@ -17,7 +17,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     if (fields.len() as u64) < config.struct_field_name_threshold {
         return;
     }
-    let exported = |f: &ast::RecordField| config.avoid_breaking_exported_api && may_be_exported(f.syntax());
+    let exported = |f: &ast::RecordField| config.items.avoid_breaking_exported_api && may_be_exported(f.syntax());
     let Some(name) = item.name() else { return };
     let words: Vec<String> = fields.iter().map(|f| f.name().map_or_else(String::new, |n| bare(n.text()).to_string())).collect();
     name_repetition(bare(name.text()), &fields, &words, &exported, sink);
@@ -171,7 +171,7 @@ mod tests {
     fn what_is_exported_is_left_alone() {
         let text = "pub struct Foo { pub foo_a: u8, pub b: u8, c: u8 }";
         assert_eq!(places(L, text), []);
-        let breaking = |c: &mut Config| c.avoid_breaking_exported_api = false;
+        let breaking = |c: &mut Config| c.items.avoid_breaking_exported_api = false;
         assert_eq!(at(L, breaking, text), [(1, 18)]);
         // A field that is not `pub`, in a struct that is, is not exported.
         assert_eq!(places(L, "pub struct Foo { pub b: u8, foo_a: u8, c: u8 }"), [(1, 29)]);

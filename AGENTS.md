@@ -68,7 +68,8 @@ template, so a bump is made there and copied out, never here.
   seeded defect set per lint clippy reports on simee or nagz ports since; a directory beside one holds the files it loads.
 - `src/speed.rs`, `tests/speed/` — the speed guard: the work of each lint on a fixed corpus, and its record.
 - `scripts/speed.py` — times of two builds side by side, for a pull request; and the check that the record only rises with a reason.
-- `scripts/fidelity.sh` — real clippy against `fixtures/violations.rs.txt`'s marks.
+- `scripts/fidelity.sh` — real clippy against the marks of `fixtures/*.rs.txt` (not `levels.rs.txt`, one with a `clippy.toml` of its own, or the
+  seeded ones, which `scoreboard.py fixtures` runs).
 - `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
   and the recommendation in its README.
 - `scripts/registry.py` — nagz against clippy on the most downloaded crates of crates.io, for some lints (README, batch 1); `classify` says which

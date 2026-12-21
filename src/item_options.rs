@@ -16,7 +16,8 @@ pub(crate) struct ItemOptions {
     pub(crate) enum_variant_name_threshold: u64,
     /// `upper-case-acronyms-aggressive`: two capitals in a row are an acronym, not three.
     pub(crate) upper_case_acronyms_aggressive: bool,
-    /// `avoid-breaking-exported-api`: the lints that would rename or change what a crate exports leave it alone.
+    /// `avoid-breaking-exported-api`: the lints that would rename or change what a crate exports leave it alone (the
+    /// one field for it, which the lints of `syntax/` read too).
     pub(crate) avoid_breaking_exported_api: bool,
     /// `allow-private-module-inception`: a module inside one of its own name is fine unless the outer one is `pub`.
     pub(crate) allow_private_module_inception: bool,

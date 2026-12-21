@@ -22,7 +22,10 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
         return;
     }
     // An `async fn`'s body is the compiler's closure around the block, which isn't a block: its braces are lines of code.
-    let count = lines_of_code(&body.syntax().text().to_string(), f.async_token().is_none());
+    // The text comes from the green tree: `text()` makes a cursor for every token, 0.19 s of the 2.5 s that a debug build
+    // took on a body of 16,000 lines (tests/roots.rs, `a_flat_file_is_checked_however_long_it_is`; an M-series Mac,
+    // 2026-12-21, macOS `sample`), and 0.03 s this way.
+    let count = lines_of_code(&body.syntax().green().to_string(), f.async_token().is_none());
     if count > threshold {
         sink(Lint::TooManyLines, node, head_start(node), format!("this function has too many lines ({count}/{threshold})").into());
     }

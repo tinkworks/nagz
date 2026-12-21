@@ -102,7 +102,7 @@ fn top(
     if score(ty, parameter) > config.type_complexity_threshold {
         return;
     }
-    if config.avoid_breaking_exported_api && exported() {
+    if config.items.avoid_breaking_exported_api && exported() {
         return;
     }
     walk(level, ty, outside, sink);
@@ -290,7 +290,7 @@ mod tests {
     const R: Lint = Lint::RefOptionRef;
 
     fn breaking(c: &mut Config) {
-        c.avoid_breaking_exported_api = false;
+        c.items.avoid_breaking_exported_api = false;
     }
 
     #[test]

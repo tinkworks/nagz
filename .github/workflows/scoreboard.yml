@@ -64,7 +64,8 @@ jobs:
   # prints it, and PBT_SEED=<seed> replays it. The change test goes through cargo test, as nextest's 30 s would kill it.
   props:
     runs-on: ubuntu-latest
-    # About 12 minutes for the properties and one for the change test on 4 vCPU (README), and the build.
+    # About 12 minutes for the properties and one for the change test on 4 vCPU (README), every cut of the fixtures
+    # (about 520 s of one core of an M-series Mac on 2026-12-21, so some 8 minutes on 4 vCPU), and the build.
     timeout-minutes: 60
     steps:
       - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
@@ -80,3 +81,8 @@ jobs:
         env:
           NAGZ_PROPS: weekly
         run: cargo nextest run --locked --cargo-profile ci --profile ci --test props
+      # A pull request cuts the fixtures within a budget (tests/cuts.rs); this cuts them at every place, past nextest's limit.
+      - name: Every cut of the fixtures
+        env:
+          NAGZ_PROPS: weekly
+        run: cargo test --locked --profile ci --test cuts

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run real clippy on the fixtures in fixtures/*.rs.txt (not levels.rs.txt, and not those below fixtures/) and compare where
-# it fires with the marks in the files (the lines the unit test expects of nagz). Each fixture is a module of one crate,
-# Needs cargo, clippy and python3.
+# it fires with the marks in the files (the lines the unit test expects of nagz). Each fixture is a module of one crate;
+# one with a clippy.toml of its own (`<name>.clippy.toml`) is left to scoreboard.py fixtures. Needs cargo, clippy and python3.
 #   scripts/fidelity.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
