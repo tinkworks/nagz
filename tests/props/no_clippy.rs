@@ -201,11 +201,11 @@ enum Shape {
 }
 
 impl Shape {
-    /// The largest size this runs at: well under where the parser's recursion overflows a stack (nested blocks at about 500 in
-    /// a build without optimization, and 3,000 with it) and where one of these grows to seconds.
+    /// The largest size this runs at: well under where nagz refuses a file as nesting too deep (`src/nesting.rs`) and where one
+    /// of these grows to seconds. A clique of 120 has 14,280 globs (#42, 8).
     fn limit(self) -> usize {
         match self {
-            Shape::GlobChain | Shape::GlobClique | Shape::GlobCycle => 50,
+            Shape::GlobChain | Shape::GlobClique | Shape::GlobCycle => 120,
             Shape::NestedMods | Shape::NestedUseSuper | Shape::NestedBlocks => 200,
             Shape::MethodChain | Shape::OperatorChain => 1500,
             Shape::ElseIfChain | Shape::ManyFunctions | Shape::ManyModules | Shape::ManyAttributes => 400,

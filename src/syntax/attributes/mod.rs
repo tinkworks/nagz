@@ -31,7 +31,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
         // The attributes of a call are gone with it.
         K::MACRO_CALL | K::MACRO_EXPR | K::MACRO_STMTS | K::MACRO_ITEMS | K::MACRO_PAT | K::MACRO_TYPE => {}
         kind => {
-            let list = list::of(node);
+            let list = list::of(node, &config.features);
             let is_item = is_item(node);
             if list.entries.is_empty() && !is_item {
                 return;

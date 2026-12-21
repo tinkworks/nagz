@@ -739,10 +739,15 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
     // Also one that no `mod` nagz sees reaches: an `include!`, a macro's `mod` or a build script may, and a run that stays
     // silent would say that the file was checked.
     let text = std::str::from_utf8(bytes).map_err(|_| Unchecked::Unreadable)?;
+    // In the edition of its package: of two packages that load it, the first's.
+    let year = work.crates.first().map_or(2024, |c| c.config.edition);
     let (found, too_deep) = nesting::watch(|| {
-        let file = nesting::tree(text)?;
-        // Cheap beside the parse, which a crate that turns out to need it would otherwise do again.
-        let outline = known.outline(bytes_key).is_none().then(|| metered("crate_lints", || outline_of(text, &file)));
+        let file = nesting::tree_in(text, year)?;
+        // Cheap beside the parse, which a crate that turns out to need it would otherwise do again. The cache keeps an
+        // outline by the file's bytes alone, as edition 2024 reads them, so one of another edition's tree is kept only
+        // when the two trees are the same.
+        let fresh = known.outline(bytes_key).is_none() && nesting::parses_as_2024(text, year);
+        let outline = fresh.then(|| metered("crate_lints", || outline_of(text, &file)));
         Some((lint_syntax(text, &file, &work.crates, &work.macros), outline))
     });
     let (found, outline) = found.filter(|_| !too_deep).ok_or(Unchecked::TooDeep)?;
@@ -801,5 +806,36 @@ mod tests {
             });
             assert!(run.is_err(), "{threads} threads: the run must not answer with {run:?}");
         }
+    }
+
+    /// #42 (2): each file is read in its package's edition, where `gen` is a name before 2024 and `async` before 2018; clippy
+    /// 1.100.1 reports both `unwrap`s in 2021 (2026-12-21). A member takes the root's `[workspace.package]` edition.
+    #[test]
+    fn a_file_is_parsed_in_its_package_s_edition() {
+        use crate::Lint;
+        use crate::crate_lints::tests::found;
+        let text = "pub fn f(gen: Option<u8>) -> u8 {\n    gen.unwrap()\n}\npub unsafe fn gen() {}\n";
+        let package = |edition: &str| format!("[package]\nname = \"p\"\n{edition}[lints.clippy]\nunwrap_used = \"warn\"\n");
+        for (edition, unwrap) in [
+            ("edition = \"2021\"\n", &["src/lib.rs:2"][..]),
+            ("edition = \"2018\"\n", &["src/lib.rs:2"]),
+            ("", &["src/lib.rs:2"]),
+            // Where `gen` is a keyword, and the crate doesn't compile.
+            ("edition = \"2024\"\n", &[]),
+        ] {
+            let manifest = package(edition);
+            let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", text)];
+            assert_eq!(found(&files, Lint::UnwrapUsed), unwrap, "{edition}");
+            // So is its outline, which the crate's lints read: in 2024 a function named `gen` is an error.
+            if !edition.contains("2024") {
+                assert_eq!(found(&files, Lint::MissingSafetyDoc), ["src/lib.rs:4"], "{edition}");
+            }
+        }
+        let async_name = "pub fn f(async: Option<u8>) -> u8 {\n    async.unwrap()\n}\n";
+        assert_eq!(found(&[("Cargo.toml", &package("")), ("src/lib.rs", async_name)], Lint::UnwrapUsed), ["src/lib.rs:2"]);
+        let workspace = "[workspace]\nmembers = [\"m\"]\n[workspace.package]\nedition = \"2021\"\n";
+        let member = "[package]\nname = \"m\"\nedition.workspace = true\n[lints.clippy]\nunwrap_used = \"warn\"\n";
+        let files = [("Cargo.toml", workspace), ("m/Cargo.toml", member), ("m/src/lib.rs", text)];
+        assert_eq!(found(&files, Lint::UnwrapUsed), ["m/src/lib.rs:2"]);
     }
 }

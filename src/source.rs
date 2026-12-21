@@ -57,7 +57,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, open: true, hidden: false, mod_rs: true };
     let crates = [Crates { config, views: vec![view] }];
     let (found, too_deep) = nesting::watch(|| {
-        let file = nesting::tree(text)?;
+        let file = nesting::tree_in(text, config.edition)?;
         Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, &file, config, above)))
     });
     let Some((mut out, crate_wide)) = found.filter(|_| !too_deep) else { panic!("the code nests too deep to be checked") };
@@ -709,12 +709,12 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The level an attribute's text, as [`attr_text`] gives it, sets for what `names` knows, which says whether a name
-/// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when its
-/// predicate holds in every build that has `cfg(test)` or not, as `test` says; the last of several levels in it wins.
-pub(crate) fn text_level(text: &str, test: bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
+/// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when `holds`
+/// says its predicate holds; the last of several levels in it wins.
+pub(crate) fn text_level(text: &str, holds: &dyn Fn(&str) -> bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
     if let Some((when, attrs)) = cfg_attr(text) {
-        let holds = crate::cfg::holds(when, test) == Some(true);
-        return attrs.into_iter().filter(|_| holds).filter_map(|a| text_level(a, test, names)).last();
+        let holds_here = holds(when);
+        return attrs.into_iter().filter(|_| holds_here).filter_map(|a| text_level(a, holds, names)).last();
     }
     let levels =
         [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];

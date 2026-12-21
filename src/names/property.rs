@@ -359,7 +359,7 @@ fn hidden(text: &str, build: u8) -> Option<(BTreeSet<usize>, bool)> {
 /// The crate of `text`, as this code reads it, as it reads it when a name hides whatever its `cfg`, and as main read it: whether each item of each module is exported.
 fn exported(text: &str) -> [Vec<Vec<bool>>; 3] {
     let root = PathBuf::new();
-    let outlines = HashMap::from([(root.clone(), outline(text))]);
+    let outlines = HashMap::from([(root.clone(), outline(text, 2024))]);
     let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
     let (this, plain, main) = (Names::new(&krate), Names::reading(&krate, false), main_rule::Names::new(&krate));
     let by = |at: &dyn Fn(usize, usize) -> bool| -> Vec<Vec<bool>> {

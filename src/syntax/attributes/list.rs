@@ -2,11 +2,13 @@
 //! attributes that are macros are gone.
 //!
 //! A `cfg` that holds stays as a trace of itself, and so does a `cfg_attr`, which gives what it holds in its place when
-//! its predicate does. What a predicate says is [`crate::cfg::known`]: what a clippy run settles on every target, and
-//! nothing for a feature or a target. An attribute under a predicate that isn't settled gives nothing here, so what is
-//! found from this list is a subset of what clippy finds.
+//! its predicate does. What a `cfg` says is [`crate::cfg::known`]: what a clippy run settles on every target, and nothing
+//! for a feature or a target. What a `cfg_attr` says is [`crate::cfg::known_here`]: that, the package's features and the
+//! platform of this machine, which clippy builds for. An attribute under a predicate that isn't settled (`test`) gives
+//! nothing here, so what is found from this list is a subset of what clippy finds.
 
 use super::meta::{Args, Attr, Inner, Meta};
+use crate::builds::Features;
 use crate::source;
 use crate::syntax::empty_lines::{self, Kind};
 use crate::work::counted;
@@ -73,8 +75,8 @@ impl List {
     }
 }
 
-/// The attributes written on `node` and, in the body of an item or block, inside it.
-pub(in crate::syntax) fn of(node: &SyntaxNode) -> List {
+/// The attributes written on `node` and, in the body of an item or block, inside it, with the features `on`.
+pub(in crate::syntax) fn of(node: &SyntaxNode, on: &Features) -> List {
     let mut list = List::default();
     for child in written(node) {
         let at = child.text_range().start();
@@ -82,7 +84,7 @@ pub(in crate::syntax) fn of(node: &SyntaxNode) -> List {
             let parsed = Attr::of(&attr);
             // A `doc` that is no string, such as `include_str!`, says something this can't read.
             list.docs_unknown |= parsed.meta.is_none() && crate::modtree::attr_text(&attr).starts_with("doc");
-            expand(&parsed, &mut list);
+            expand(&parsed, on, &mut list);
         } else if let Some(token) = child.first_token() {
             let inner = token.kind() == SyntaxKind::INNER_DOC_COMMENT;
             let text = token.text().trim_end_matches('\r').to_string();
@@ -140,21 +142,23 @@ pub(in crate::syntax) fn render(meta: &Meta) -> String {
     out
 }
 
-fn expand(attr: &Attr, list: &mut List) {
+fn expand(attr: &Attr, on: &Features, list: &mut List) {
     if let Some(meta) = &attr.meta {
-        add(meta, attr.inner, attr.range.start(), list);
+        add(meta, attr.inner, attr.range.start(), on, list);
     }
 }
 
-fn add(meta: &Meta, inner: bool, start: TextSize, list: &mut List) {
+fn add(meta: &Meta, inner: bool, start: TextSize, on: &Features, list: &mut List) {
     if meta.has_name("cfg_attr") {
         list.entries.push(Entry::CfgAttrTrace { inner, start });
         let Some([predicate, attrs @ ..]) = meta.list() else { return };
         let Inner::Meta(predicate) = predicate else { return };
-        match crate::cfg::known(&render(predicate)) {
+        // As a clippy run on this machine has it, with the package's features: `cfg_attr(unix, ..)` gives what it holds. One
+        // of `test` gives nothing here.
+        match crate::cfg::known_here(&render(predicate), on) {
             Some(true) => {
                 for item in attrs.iter().filter_map(Inner::meta) {
-                    add(item, inner, item.range.start(), list);
+                    add(item, inner, item.range.start(), on, list);
                 }
             }
             Some(false) => {}

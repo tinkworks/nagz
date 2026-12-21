@@ -237,6 +237,45 @@ enum Hide {
 /// The modules where a name may be hidden, which the `cfg`s of the whole way to where it is exported can prove.
 type Maybe = Rc<BTreeSet<usize>>;
 
+/// A step of [`Names::exports_with`].
+enum Step<'n> {
+    /// Other crates can name the module, in the builds that have these `cfg`s.
+    Export(usize, Cfgs),
+    /// What is `pub` in the module is wanted: by other crates, or by a glob of a module that is wanted.
+    Want(usize),
+    /// The module gives a name, `pub`, by a way with these `cfg`s, along which it may be hidden in these modules.
+    Gives(usize, (&'n str, Space, Place), Cfgs, Maybe),
+}
+
+/// The steps to take: a module that is exported first, then what is given, then what is wanted. A name that reaches a
+/// module that is exported is handed no further, so the sooner that is known the less is handed: modules that each
+/// glob all the others (`pub mod`s) took a step for each name, module and glob, the cube of their number.
+#[derive(Default)]
+struct Todo<'n> {
+    exports: Vec<Step<'n>>,
+    gives: Vec<Step<'n>>,
+    wants: Vec<Step<'n>>,
+}
+
+impl<'n> Todo<'n> {
+    fn push(&mut self, step: Step<'n>) {
+        match step {
+            Step::Export(..) => self.exports.push(step),
+            Step::Gives(..) => self.gives.push(step),
+            Step::Want(_) => self.wants.push(step),
+        }
+    }
+    fn pop(&mut self) -> Option<Step<'n>> {
+        self.exports.pop().or_else(|| self.gives.pop()).or_else(|| self.wants.pop())
+    }
+}
+
+impl<'n> Extend<Step<'n>> for Todo<'n> {
+    fn extend<I: IntoIterator<Item = Step<'n>>>(&mut self, steps: I) {
+        steps.into_iter().for_each(|step| self.push(step));
+    }
+}
+
 /// What a module gives, by name, space and item: the `cfg`s of the way, and where it may be hidden along it.
 type Gave<'n> = HashMap<(&'n str, Space, Place), (Cfgs, Maybe)>;
 
@@ -983,14 +1022,6 @@ impl<'c, 'a> Names<'c, 'a> {
     /// `known` those of a first run, a name that a module has itself hides what the globs of the module give in a build
     /// that it is exported in and lacks the name.
     fn exports_with(&self, known: Option<&[Cfgs]>) -> (HashSet<Place>, Vec<Cfgs>) {
-        enum Step<'n> {
-            /// Other crates can name the module, in the builds that have these `cfg`s.
-            Export(usize, Cfgs),
-            /// What is `pub` in the module is wanted: by other crates, or by a glob of a module that is wanted.
-            Want(usize),
-            /// The module gives a name, `pub`, by a way with these `cfg`s, along which it may be hidden in these modules.
-            Gives(usize, (&'n str, Space, Place), Cfgs, Maybe),
-        }
         let modules = &self.krate.modules;
         // The way of a name that the glob of `m` gives from `from`, unless the name is hidden or contested there.
         let hand = |m: usize,
@@ -1016,7 +1047,10 @@ impl<'c, 'a> Names<'c, 'a> {
         let mut globs_of = vec![Vec::new(); modules.len()];
         let mut gives: Vec<Gave<'_>> = vec![HashMap::new(); modules.len()];
         let mut out = HashSet::new();
-        let mut todo = if modules.is_empty() { Vec::new() } else { vec![Step::Export(0, none.clone())] };
+        let mut todo = Todo::default();
+        if !modules.is_empty() {
+            todo.push(Step::Export(0, none.clone()));
+        }
         while let Some(step) = todo.pop() {
             self.count();
             match step {
@@ -1075,7 +1109,12 @@ impl<'c, 'a> Names<'c, 'a> {
                         }
                     };
                     gives[m].insert(give, (cfgs.clone(), maybe.clone()));
-                    let handed = globs_of[m].iter().filter_map(|&g| {
+                    // A module that has the name already by a way with no more `cfg`s, and no more modules where it may be
+                    // hidden, would keep what it has: what is handed only adds to both.
+                    let kept = |g: usize| {
+                        !exported[g] && gives[g].get(&give).is_some_and(|(old, was)| old.is_subset(&cfgs) && was.is_subset(&maybe))
+                    };
+                    let handed = globs_of[m].iter().filter(|&&g| !kept(g)).filter_map(|&g| {
                         let (cfgs, maybe) = hand(g, m, give, (&cfgs, &maybe))?;
                         Some(Step::Gives(g, give, cfgs, maybe))
                     });
@@ -1099,7 +1138,7 @@ mod tests {
     /// How much is looked at to find what a crate of one file exports and what its `impl`s are of.
     fn work(text: &str) -> usize {
         let root = PathBuf::new();
-        let outlines = HashMap::from([(root.clone(), outline(text))]);
+        let outlines = HashMap::from([(root.clone(), outline(text, 2024))]);
         let krate = Crate::walk(&root, &Attrs::default(), &outlines, &Memory::default());
         let names = Names::new(&krate);
         for (m, module) in krate.modules.iter().enumerate() {
@@ -1166,6 +1205,18 @@ mod tests {
             let module = |i| format!("pub mod m{i} {{ pub use super::m{}::*; pub use dep{i}::*; }}", (i + 1) % n);
             format!("{}pub unsafe fn f() {{}}\n", each(n, module))
         });
+    }
+
+    /// #42 (8): `pub mod`s that each glob every other one took work by the cube of their number, as each name was handed
+    /// along each glob before the modules were known to be exported. Their globs are the square.
+    #[test]
+    fn modules_that_each_glob_every_other_take_work_by_their_globs() {
+        let text = |n: usize| {
+            let globs = |i: usize| (0..n).filter(|j| *j != i).map(|j| format!("pub use super::m{j}::*;")).collect::<String>();
+            each(n, |i| format!("pub mod m{i} {{ pub unsafe fn f{i}() {{}} {} }}", globs(i)))
+        };
+        let (some, more) = (work(&text(40)), work(&text(160)));
+        assert!(more <= some * 20, "{some} for 40, {more} for 160");
     }
 
     #[test]

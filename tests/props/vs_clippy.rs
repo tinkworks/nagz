@@ -31,71 +31,6 @@ struct Known {
     note: &'static str,
 }
 
-const STYLE: &[&str] = &[
-    "clippy::disallowed_methods",
-    "clippy::byte_char_slices",
-    "clippy::missing_safety_doc",
-    "clippy::needless_range_loop",
-    "clippy::needless_return",
-    "clippy::redundant_field_names",
-    "clippy::doc_lazy_continuation",
-    "clippy::doc_overindented_list_items",
-    "clippy::init_numbered_fields",
-    "clippy::legacy_numeric_constants",
-];
-const COMPLEXITY: &[&str] = &[
-    "clippy::needless_bool",
-    "clippy::too_many_arguments",
-    "clippy::type_complexity",
-    "clippy::borrowed_box",
-    "clippy::double_comparisons",
-    "clippy::extra_unused_lifetimes",
-    "clippy::needless_lifetimes",
-];
-const SUSPICIOUS: &[&str] = &[
-    "clippy::duplicate_mod",
-    "clippy::ineffective_open_options",
-    "clippy::permissions_set_readonly_false",
-    "clippy::suspicious_open_options",
-    "clippy::doc_nested_refdefs",
-    "clippy::empty_docs",
-];
-const RESTRICTION: &[&str] = &[
-    "clippy::cognitive_complexity",
-    "clippy::dbg_macro",
-    "clippy::exit",
-    "clippy::todo",
-    "clippy::undocumented_unsafe_blocks",
-    "clippy::unwrap_used",
-];
-/// `clippy::all` holds these groups (the ported lints of `correctness` and `perf` are none).
-const ALL: &[&str] = &[
-    "clippy::disallowed_methods",
-    "clippy::ineffective_open_options",
-    "clippy::nonsensical_open_options",
-    "clippy::permissions_set_readonly_false",
-    "clippy::suspicious_open_options",
-    "clippy::byte_char_slices",
-    "clippy::missing_safety_doc",
-    "clippy::needless_range_loop",
-    "clippy::needless_return",
-    "clippy::redundant_field_names",
-    "clippy::needless_bool",
-    "clippy::too_many_arguments",
-    "clippy::type_complexity",
-    "clippy::duplicate_mod",
-    "clippy::doc_lazy_continuation",
-    "clippy::doc_overindented_list_items",
-    "clippy::init_numbered_fields",
-    "clippy::legacy_numeric_constants",
-    "clippy::borrowed_box",
-    "clippy::double_comparisons",
-    "clippy::extra_unused_lifetimes",
-    "clippy::needless_lifetimes",
-    "clippy::doc_nested_refdefs",
-    "clippy::empty_docs",
-];
-
 /// Where nagz and clippy are known to differ: a difference passes when a tag of its line is an entry that excuses its
 /// lint and its direction, and every other difference fails. The smallest crate of each entry is in `pinned`, and an
 /// entry whose difference is gone fails the test, so the list can only shrink.
@@ -119,12 +54,6 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: an `unwrap` that isn't Option's or Result's",
     },
     Known {
-        tag: "unwrap:gen-ident",
-        lints: &[],
-        way: Way::NagzSilent,
-        note: "#42 (2): nagz parses every file as edition 2024, where `gen` is a keyword, and lints nothing in the function",
-    },
-    Known {
         tag: "self:pub-method",
         lints: &["clippy::unused_self"],
         way: Way::NagzSilent,
@@ -137,38 +66,32 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: a receiver that the syntax doesn't settle is an Option or a Result",
     },
     Known {
-        tag: "same-priority:all",
-        lints: ALL,
-        way: Way::Either,
-        note: "#42 (3): a group and a lint at one priority: cargo applies them by name, backwards",
-    },
-    Known { tag: "same-priority:style", lints: STYLE, way: Way::Either, note: "#42 (3), as above" },
-    Known { tag: "same-priority:complexity", lints: COMPLEXITY, way: Way::Either, note: "#42 (3), as above" },
-    Known { tag: "same-priority:suspicious", lints: SUSPICIOUS, way: Way::Either, note: "#42 (3), as above" },
-    Known { tag: "same-priority:restriction", lints: RESTRICTION, way: Way::Either, note: "#42 (3), as above" },
-    Known {
-        tag: "cfg-attr-other",
-        lints: &[],
-        way: Way::Either,
-        note: "#42 (4): a `cfg_attr` that turns a lint on under a condition about a feature or the platform is not read",
-    },
-    Known {
         tag: "cfg-attr-test",
-        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
+        lints: &[
+            "clippy::duplicated_attributes",
+            "clippy::mixed_attributes_style",
+            "clippy::useless_attribute",
+            "clippy::blanket_clippy_restriction_lints",
+        ],
         way: Way::NagzSilent,
-        note: "Lint::gap: an attribute that a `cfg_attr(test, ..)` gives, which clippy sees in the test build: one that repeats another, or `restriction` as a group",
+        note: "Lint::gap: an attribute that a `cfg_attr` of `test` gives, which clippy sees in the build that has it: one that repeats another, mixes inner and outer ones or is on a `use`, or `restriction` as a group",
     },
     Known {
         tag: "mod-attr-and-inner",
-        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
+        lints: &[
+            "clippy::duplicated_attributes",
+            "clippy::blanket_clippy_restriction_lints",
+            "clippy::allow_attributes",
+            "clippy::allow_attributes_without_reason",
+        ],
         way: Way::Either,
-        note: "Lint::gap: an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file",
+        note: "Lint::gap: an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file, and the levels that it sets there",
     },
     Known {
         tag: "cfg-attr-test-raises",
         lints: &["clippy::blanket_clippy_restriction_lints"],
         way: Way::NagzSilent,
-        note: "Lint::gap: a `cfg_attr(test, warn(clippy::restriction))`, which clippy reads in the test build",
+        note: "Lint::gap: a `cfg_attr(test, warn(clippy::restriction))` or one of `not(test)`, which clippy reads in the build that has it",
     },
     Known {
         tag: "glob-in-module",
@@ -308,18 +231,8 @@ const MANIFEST_2021: &str = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nediti
 /// The smallest crate of each difference that #42 holds, by its tag: clippy and nagz must still differ on it, so an entry
 /// whose bug is fixed fails the test and goes. The generated crates seldom have a difference alone on a line, so the
 /// property can't tell which entry is still needed.
-#[expect(clippy::too_many_lines, reason = "one crate for each entry")]
 fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let unwrap = format!("{MANIFEST_2021}[lints.clippy]\nunwrap_used = \"warn\"\n[workspace]\n");
-    let tie = |tag: &'static str, group: &str, lint: &str, code: &str| {
-        let manifest =
-            format!("{MANIFEST_2021}[lints.clippy]\n{lint} = \"warn\"\n{group} = {{ level = \"allow\", priority = 0 }}\n[workspace]\n");
-        let mut files = vec![("Cargo.toml", manifest), ("src/lib.rs", code.to_string())];
-        if group == "suspicious" {
-            files.push(("src/a.rs", "pub fn f() {}\n".to_string()));
-        }
-        (tag, files)
-    };
     let lib = |text: &str| vec![("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", text.to_string())];
     vec![
         ("safety:macro-writes-fn", lib("macro_rules! m {\n    () => {\n        pub unsafe fn g() {}\n    };\n}\nm!();\n")),
@@ -330,10 +243,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("Cargo.toml", unwrap.clone()),
                 ("src/lib.rs", "pub struct S;\nimpl S {\n    pub fn unwrap(&self) -> u8 {\n        0\n    }\n}\npub fn f() -> u8 {\n    S.unwrap()\n}\n".into()),
             ],
-        ),
-        (
-            "unwrap:gen-ident",
-            vec![("Cargo.toml", unwrap.clone()), ("src/lib.rs", "pub fn f(gen: Option<u8>) -> u8 {\n    gen.unwrap()\n}\n".into())],
         ),
         (
             "map-unwrap-or:unsettled",
@@ -348,18 +257,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
                 ("src/lib.rs", "mod a;\n".into()),
                 ("src/a.rs", "pub struct S;\nimpl S {\n    pub fn m(&self) -> u8 {\n        1\n    }\n}\n".into()),
-            ],
-        ),
-        tie("same-priority:all", "all", "needless_return", "pub fn f() -> u8 {\n    return 1;\n}\n"),
-        tie("same-priority:style", "style", "needless_return", "pub fn f() -> u8 {\n    return 1;\n}\n"),
-        tie("same-priority:complexity", "complexity", "needless_bool", "pub fn f(x: bool) -> bool {\n    if x { true } else { false }\n}\n"),
-        tie("same-priority:suspicious", "suspicious", "duplicate_mod", "mod a;\n#[path = \"a.rs\"]\nmod b;\n"),
-        tie("same-priority:restriction", "restriction", "unwrap_used", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n"),
-        (
-            "cfg-attr-other",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                ("src/lib.rs", "#[cfg_attr(unix, warn(clippy::unwrap_used))]\npub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n".into()),
             ],
         ),
         (
@@ -474,15 +371,8 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("safety:macro-writes-fn", &[("src/lib.rs", 3, "clippy::missing_safety_doc")], &[]),
     ("return:in-closure", &[("src/lib.rs", 3, "clippy::needless_return")], &[]),
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
-    ("unwrap:gen-ident", &[("src/lib.rs", 2, "clippy::unwrap_used")], &[]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
     ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
-    ("same-priority:all", &[], &[("src/lib.rs", 2, "clippy::needless_return")]),
-    ("same-priority:style", &[("Cargo.toml", 7, "clippy::lint_groups_priority"), ("src/lib.rs", 2, "clippy::needless_return")], &[("Cargo.toml", 7, "clippy::lint_groups_priority")]),
-    ("same-priority:complexity", &[("Cargo.toml", 7, "clippy::lint_groups_priority")], &[("Cargo.toml", 7, "clippy::lint_groups_priority"), ("src/lib.rs", 2, "clippy::needless_bool")]),
-    ("same-priority:suspicious", &[("Cargo.toml", 7, "clippy::lint_groups_priority"), ("src/lib.rs", 1, "clippy::duplicate_mod")], &[("Cargo.toml", 7, "clippy::lint_groups_priority")]),
-    ("same-priority:restriction", &[("Cargo.toml", 7, "clippy::lint_groups_priority")], &[("Cargo.toml", 7, "clippy::lint_groups_priority"), ("src/lib.rs", 2, "clippy::unwrap_used")]),
-    ("cfg-attr-other", &[("src/lib.rs", 3, "clippy::unwrap_used")], &[]),
     ("cfg-attr-test", &[("src/lib.rs", 2, "clippy::duplicated_attributes")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("cfg-attr-test-raises", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),

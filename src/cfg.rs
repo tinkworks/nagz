@@ -106,6 +106,49 @@ pub(crate) fn holds_with(text: &str, test: bool, on: &BTreeSet<String>) -> Optio
     eval(&parse(&read(text)), &value)
 }
 
+/// [`holds_with`] in a clippy run on this machine, which builds for it: a name of the host's (`unix`, `windows`,
+/// `target_os`, `target_family`, `target_arch`, `target_pointer_width`, `target_endian`) is decided too, and so are the dev
+/// profile's `debug_assertions` and `overflow_checks`. `target_env` and `target_vendor` are not, as a binary built for one
+/// (musl) runs where clippy builds for another (gnu), and nor are the names of a build script or another tool.
+pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>) -> Option<bool> {
+    holds_here_with(text, test, Some(on))
+}
+
+/// [`holds_here`], where `on` is `None` when the features aren't known.
+pub(crate) fn holds_here_with(text: &str, test: bool, on: Option<&BTreeSet<String>>) -> Option<bool> {
+    let value = |atom: &str| match atom.split_once('=') {
+        Some(("feature", name)) => on.map(|on| on.contains(name.trim_matches('"'))),
+        None if atom == "test" => Some(test),
+        _ => of_this_machine(atom),
+    };
+    eval(&parse(&read(text)), &value)
+}
+
+/// [`holds_here`] when `cfg(test)` isn't known, with the features `on`: of a `cfg_attr` that a list of attributes expands
+/// for every build of a crate.
+pub(crate) fn known_here(text: &str, on: &BTreeSet<String>) -> Option<bool> {
+    let value = |atom: &str| match atom.split_once('=') {
+        Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
+        _ => of_this_machine(atom),
+    };
+    eval(&parse(&read(text)), &value)
+}
+
+/// What a clippy run on this machine says of a name, as [`holds_here`] has it: `None` for `test` and the features.
+fn of_this_machine(atom: &str) -> Option<bool> {
+    match atom.split_once('=').map(|(key, v)| (key, v.trim_matches('"'))) {
+        Some(("target_os", os)) => Some(os == std::env::consts::OS),
+        Some(("target_family", family)) => Some(family == std::env::consts::FAMILY),
+        Some(("target_arch", arch)) => Some(arch == std::env::consts::ARCH),
+        Some(("target_pointer_width", bits)) => Some(bits == usize::BITS.to_string()),
+        Some(("target_endian", endian)) => Some(endian == if cfg!(target_endian = "little") { "little" } else { "big" }),
+        Some(_) => None,
+        None if matches!(atom, "unix" | "windows") => Some(atom == std::env::consts::FAMILY),
+        None if atom == "test" => None,
+        None => settled(atom).or_else(|| of_the_profile(atom)),
+    }
+}
+
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.
 pub(crate) fn known(text: &str) -> Option<bool> {
     eval(&parse(&read(text)), &settled)

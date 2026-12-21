@@ -80,7 +80,7 @@ pub(super) fn conditional(node: &SyntaxNode, config: &Config, report: &mut dyn F
         let outer = attr.excl_token().is_none();
         let mut found = Vec::new();
         for leaf in leaves(attr.meta(), None) {
-            let Some(cfg) = builds(&leaf.when) else { continue };
+            let Some(cfg) = builds(&leaf.when, &config.features) else { continue };
             let cfg = cfg.cfg();
             judge(&leaf.meta, outer, leaf.start, node, config, &mut |lint, start, message| found.push((lint, start, message, cfg)));
         }
@@ -147,11 +147,12 @@ impl In {
     }
 }
 
-/// Where the predicates all hold; `None` in neither or where a feature decides.
-fn builds(when: &[String]) -> Option<In> {
+/// Where the predicates all hold, with the features `on` and on this machine; `None` in neither or where something else
+/// decides, such as a build script.
+fn builds(when: &[String], on: &crate::builds::Features) -> Option<In> {
     let mut in_build = [false; 2];
     for (test, here) in in_build.iter_mut().enumerate() {
-        *here = all_hold(when, test == 1)?;
+        *here = all_hold(when, test == 1, Some(on))?;
     }
     match in_build {
         [true, true] => Some(In::Both),
@@ -161,9 +162,10 @@ fn builds(when: &[String]) -> Option<In> {
     }
 }
 
-/// Do all the predicates hold in the build with or without `cfg(test)`, as `test` says? `None` where a feature decides.
-fn all_hold(when: &[String], test: bool) -> Option<bool> {
-    let held: Option<Vec<bool>> = when.iter().map(|p| crate::cfg::holds(p, test)).collect();
+/// Do all the predicates hold in the build with or without `cfg(test)`, as `test` says? `None` where neither the features
+/// `on` (`None` when they aren't known) nor this machine decide.
+fn all_hold(when: &[String], test: bool, on: Option<&crate::builds::Features>) -> Option<bool> {
+    let held: Option<Vec<bool>> = when.iter().map(|p| crate::cfg::holds_here_with(p, test, on)).collect();
     held.map(|held| held.into_iter().all(|h| h))
 }
 
@@ -248,7 +250,7 @@ fn inline_always(function: &ast::Fn, report: &mut dyn FnMut(Lint, TextSize, Stri
         let mut first = None;
         for leaf in &leaves {
             // A predicate that a feature decides may bring an `inline` before it: nothing is said.
-            match all_hold(&leaf.when, test == 1) {
+            match all_hold(&leaf.when, test == 1, None) {
                 Some(true) => {
                     first = Some(leaf);
                     break;
@@ -406,6 +408,36 @@ mod tests {
         ] {
             assert_eq!(at(predicate).len(), found.len(), "{predicate}");
         }
+        // #42 (4): what a clippy run on this machine has, and a feature of the package's that is on.
+        let unix = usize::from(cfg!(unix));
+        for (predicate, count) in [("unix", unix), ("not(windows)", unix), ("windows", 1 - unix), ("target_env = \"gnu\"", 0)] {
+            assert_eq!(at(predicate).len(), count, "{predicate}");
+        }
+        let mut config = config_with(Lint::AllowAttributes);
+        config.features.insert("a".to_string());
+        assert_eq!(lint_source("#[cfg_attr(feature = \"a\", allow(dead_code))]\nfn f() {}\n", &config).len(), 1);
+    }
+
+    /// #42 (4): the attributes that a `cfg_attr` of this machine's platform gives are on the item, as clippy 1.100.1 on macOS
+    /// and Linux has them (2026-12-21), and so are those of a feature: an outer `allow` against an inner one. One of `test`
+    /// gives nothing to the list.
+    #[test]
+    fn a_cfg_attr_of_this_machine_gives_the_list_its_attributes() {
+        let mixed = |predicate: &str| {
+            let text = format!("#[cfg_attr({predicate}, allow(dead_code))]\nmod a {{\n    #![allow(unused)]\n}}\n");
+            lint_source(&text, &config_with(Lint::MixedAttributesStyle)).len()
+        };
+        assert_eq!(mixed("unix"), usize::from(cfg!(unix)));
+        assert_eq!(mixed("not(windows)"), usize::from(cfg!(unix)));
+        assert_eq!(mixed("windows"), usize::from(cfg!(windows)));
+        assert_eq!(mixed("all()"), 1);
+        assert_eq!(mixed("target_env = \"gnu\""), 0);
+        assert_eq!(mixed("not(feature = \"a\")"), 1);
+        assert_eq!(mixed("test"), 0);
+        let mut config = config_with(Lint::MixedAttributesStyle);
+        config.features.insert("a".to_string());
+        let text = "#[cfg_attr(not(feature = \"a\"), allow(dead_code))]\nmod a {\n    #![allow(unused)]\n}\n";
+        assert_eq!(lint_source(text, &config).len(), 0);
     }
 
     fn config_with(lint: Lint) -> Config {

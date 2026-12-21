@@ -86,9 +86,45 @@ pub(crate) fn worker<'s, R: Send + 's>(
     thread::Builder::new().stack_size(ROOM).spawn_scoped(scope, roomy).unwrap_or_else(|_| scope.spawn(work))
 }
 
-/// The tree of a file's `text`; `None` when it nests too deep.
+/// The tree of a file's `text`, as edition 2024 reads it; `None` when it nests too deep.
 pub(crate) fn tree(text: &str) -> Option<SourceFile> {
     parse(text, Edition::Edition2024).map(|p| p.tree())
+}
+
+/// The tree of a file's `text` in the edition `year` (2015, 2018, 2021 or 2024; a later one is read as 2024), where `gen`,
+/// and before 2018 `async`, `await`, `dyn` and `try`, may be names; `None` when it nests too deep.
+pub(crate) fn tree_in(text: &str, year: u16) -> Option<SourceFile> {
+    parse(text, edition(year)).map(|p| p.tree())
+}
+
+/// The parser's edition for the year of a `Cargo.toml`'s `edition`.
+pub(crate) fn edition(year: u16) -> Edition {
+    match year {
+        ..=2015 => Edition::Edition2015,
+        2016..=2018 => Edition::Edition2018,
+        2019..=2021 => Edition::Edition2021,
+        _ => Edition::Edition2024,
+    }
+}
+
+/// Whether edition `year` parses `text` as edition 2024 does: it has none of the words that are names in one and keywords
+/// in the other. What reads a file without its package (its summary, its outline) reads it as 2024.
+pub(crate) fn parses_as_2024(text: &str, year: u16) -> bool {
+    let words: &[&str] = if year >= 2024 {
+        return true;
+    } else if year >= 2018 {
+        &["gen"]
+    } else {
+        &["gen", "async", "await", "dyn", "try"]
+    };
+    let name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || !b.is_ascii();
+    words.iter().all(|word| {
+        text.match_indices(word).all(|(at, _)| {
+            let before = at.checked_sub(1).and_then(|i| text.as_bytes().get(i)).copied().is_some_and(name);
+            let after = text.as_bytes().get(at + word.len()).copied().is_some_and(name);
+            before || after
+        })
+    })
 }
 
 /// The parse of `text`; `None` when it nests too deep.

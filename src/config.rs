@@ -265,7 +265,7 @@ fn names(lint: Lint, name: &str) -> Option<bool> {
 /// Whether the attribute `text`, as [`crate::modtree::attr_text`] gives it, sets the level of a ported lint.
 pub(crate) fn sets_a_level(text: &str) -> bool {
     let known = |name: &str| (name == WARNINGS || Lint::ALL.iter().any(|&l| names(l, name).is_some())).then_some(false);
-    [false, true].iter().any(|&test| crate::source::text_level(text, test, &known).is_some())
+    crate::source::text_level(text, &|_| true, &known).is_some()
 }
 
 impl Config {
@@ -357,11 +357,14 @@ impl Config {
         }
         let warnings = if self.deny_warnings { self.warnings.max(Level::Deny) } else { self.warnings };
         let mut warnings = Set { level: warnings, by_group: true };
+        // A `cfg_attr` counts when its predicate holds in this build: of `cfg(test)` or not, with the package's features, on
+        // this machine. One that no clippy run settles here, such as a build script's name, doesn't.
+        let holds = |when: &str| crate::cfg::holds_here(when, test, &self.features) == Some(true);
         let mut apply = |text: &str| {
-            if let Some(next) = crate::source::text_level(text, test, &|name| names(lint, name)) {
+            if let Some(next) = crate::source::text_level(text, &holds, &|name| names(lint, name)) {
                 own = own.then(next);
             }
-            if let Some(next) = crate::source::text_level(text, test, &|name| (name == WARNINGS).then_some(true)) {
+            if let Some(next) = crate::source::text_level(text, &holds, &|name| (name == WARNINGS).then_some(true)) {
                 warnings = warnings.then(next);
             }
         };
@@ -601,7 +604,7 @@ mod tests {
             ("#![cfg_attr(test, allow(warnings))]", &[Warn]),
             ("#![cfg_attr(not(docsrs), allow(warnings), deny(clippy::needless_bool))]", &[Deny]),
             ("#![cfg_attr(docsrs, allow(warnings))]", &[Warn]),
-            // A feature may be on or off: the level without it is taken.
+            // A feature that the package doesn't turn on by default is off.
             ("#![cfg_attr(feature = \"a\", allow(warnings))]", &[Warn]),
             ("#![cfg_attr(not(docsrs), cfg_attr(not(miri), deny(warnings)))]", &[Deny]),
         ] {
@@ -612,6 +615,54 @@ mod tests {
         assert_eq!(within("not(test)"), [Deny]);
         assert_eq!(within("any(test, feature = \"a\")"), [Warn]);
         assert_eq!(within("feature = \"a\""), [Warn, Deny]);
+    }
+
+    /// #42 (4): a `cfg_attr` of the platform, a feature or the profile counts as a clippy run on this machine has it, raising a
+    /// level or lowering it. Clippy 1.100.1 on macOS and Linux (2026-12-21) reports `unwrap` under `cfg_attr(unix, warn(..))`,
+    /// `cfg_attr(not(windows), ..)` and `cfg_attr(not(feature = "x"), ..)`, declared or not.
+    #[test]
+    fn a_cfg_attr_of_the_platform_or_a_feature_counts_as_this_machine_has_it() {
+        use Level::{Allow, Deny, Warn};
+        let with = |features: &[&str], attrs: &str| {
+            let config = Config { features: features.iter().map(|f| (*f).to_string()).collect(), ..Config::default() };
+            levels(&config, attrs)
+        };
+        let unix = if cfg!(unix) { Deny } else { Warn };
+        let os = std::env::consts::OS;
+        for (features, attrs, want) in [
+            (&[][..], "#![cfg_attr(unix, deny(clippy::needless_bool))]", (unix, Allow)),
+            (&[], "#![cfg_attr(not(windows), deny(clippy::needless_bool))]", (unix, Allow)),
+            (&[], "#![cfg_attr(windows, allow(clippy::needless_bool))]", (if cfg!(windows) { Allow } else { Warn }, Allow)),
+            (&[], &format!("#![cfg_attr(target_os = \"{os}\", warn(clippy::unwrap_used))]"), (Warn, Warn)),
+            (&[], "#![cfg_attr(target_os = \"none\", warn(clippy::unwrap_used))]", (Warn, Allow)),
+            (&[], "#![cfg_attr(any(unix, windows), allow(clippy::needless_bool))]", (Allow, Allow)),
+            (&[], "#![cfg_attr(debug_assertions, deny(warnings))]", (Deny, Allow)),
+            (&[], "#![cfg_attr(not(feature = \"x\"), warn(clippy::unwrap_used))]", (Warn, Warn)),
+            (&["x"], "#![cfg_attr(not(feature = \"x\"), warn(clippy::unwrap_used))]", (Warn, Allow)),
+            (&["x"], "#![cfg_attr(feature = \"x\", allow(clippy::needless_bool))]", (Allow, Allow)),
+            // What this machine doesn't settle for clippy's build: the C library, a build script's name.
+            (&[], "#![cfg_attr(target_env = \"gnu\", warn(clippy::unwrap_used))]", (Warn, Allow)),
+            (&[], "#![cfg_attr(not(target_env = \"gnu\"), warn(clippy::unwrap_used))]", (Warn, Allow)),
+            (&[], "#![cfg_attr(not(has_atomics), warn(clippy::unwrap_used))]", (Warn, Allow)),
+        ] {
+            assert_eq!(with(features, attrs), want, "{features:?} {attrs}");
+        }
+    }
+
+    /// #42 (3): within a priority cargo passes the lints by name, backwards, so of `style` and `needless_return` the group
+    /// comes last and wins; clippy 1.100.1 (2026-12-21) reports `return 1;` with the first manifest and not the second.
+    #[test]
+    fn a_group_and_a_lint_at_one_priority_go_by_name_backwards() {
+        let level = |manifest: &str| {
+            let mut config = Config::default();
+            config.apply_manifest(manifest, false).expect("valid");
+            config.level(Lint::NeedlessReturn)
+        };
+        assert_eq!(level("[lints.clippy]\nneedless_return = \"warn\"\nstyle = { level = \"allow\", priority = 0 }\n"), Level::Warn);
+        assert_eq!(level("[lints.clippy]\nneedless_return = \"allow\"\nstyle = { level = \"warn\", priority = 0 }\n"), Level::Allow);
+        // `all`, the first by name, is the last given, and a lower priority is what puts it first.
+        assert_eq!(level("[lints.clippy]\nall = \"allow\"\nneedless_return = \"deny\"\n"), Level::Allow);
+        assert_eq!(level("[lints.clippy]\nall = { level = \"allow\", priority = -1 }\nneedless_return = \"deny\"\n"), Level::Deny);
     }
 
     #[test]

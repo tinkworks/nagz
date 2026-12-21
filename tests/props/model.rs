@@ -135,6 +135,11 @@ impl Pred {
         }
     }
 
+    /// Whether `test` decides it, in a library or a binary, which have a build with `cfg(test)` and one without.
+    fn of_test(self) -> bool {
+        matches!(self, Pred::Test | Pred::NotTest | Pred::TestOrWindows)
+    }
+
     /// Whether the code is compiled in the build without `cfg(test)` and in the one with it.
     fn builds(self) -> (bool, bool) {
         match self {
@@ -887,20 +892,27 @@ fn narrow(builds: (bool, bool), attrs: &[Attr]) -> (bool, bool) {
     attrs.iter().filter_map(Attr::cfg).fold(builds, |b, p| (b.0 && p.builds().0, b.1 && p.builds().1))
 }
 
+/// The tags of the `cfg_attr`s in `attrs`: one that `test` decides, one that raises a level there, and any other.
+fn conditional_tags(attrs: &[Attr]) -> Vec<&'static str> {
+    let mut tags = Vec::new();
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if !p.of_test())) {
+        tags.push("cfg-attr-other");
+    }
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, Level::Warn | Level::Deny, _) if p.of_test())) {
+        tags.push("cfg-attr-test-raises");
+    }
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if p.of_test())) {
+        tags.push("cfg-attr-test");
+    }
+    tags
+}
+
 /// `tags` with `cfg-off` when `attrs` leave the code out of every build of the target.
 fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<&'static str> {
     let mut tags = tags.to_vec();
-    if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
-        tags.push("cfg-attr-other");
-    }
-    if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
-        tags.push("cfg-attr-test-raises");
-    }
+    tags.extend(conditional_tags(attrs));
     if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
         tags.push("cfg-target");
-    }
-    if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
-        tags.push("cfg-attr-test");
     }
     if narrow(builds, attrs) == (false, false) {
         tags.push("cfg-off");
@@ -1029,6 +1041,10 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
     }
     let mut tags = place.tags.clone();
     tags.push(form.tag());
+    if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
+        // The levels that the module's file sets hold for the attributes of its `mod` too.
+        tags.push("mod-attr-and-inner");
+    }
     let tags = with_cfg(&tags, &c.attrs, place.builds);
     attr_lines(tree, file, &c.attrs, false, &tags);
     let child_tags = {
@@ -1037,15 +1053,7 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
             // Loaded again by a sibling, under that sibling's attributes.
             t.push("loaded-twice");
         }
-        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
-            t.push("cfg-attr-other");
-        }
-        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
-            t.push("cfg-attr-test-raises");
-        }
-        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
-            t.push("cfg-attr-test");
-        }
+        t.extend(conditional_tags(&c.inner));
         if form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty() {
             t.push("mod-attr-and-inner");
         }
@@ -1133,15 +1141,7 @@ impl Package {
         let mut root = |path: String, dir: String, r: &Root, main: bool, tags: &[&'static str], builds: (bool, bool)| {
             let mut tags = tags.to_vec();
             tags.extend(&tie);
-            if r.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
-                tags.push("cfg-attr-other");
-            }
-            if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
-                tags.push("cfg-attr-test-raises");
-            }
-            if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
-                tags.push("cfg-attr-test");
-            }
+            tags.extend(conditional_tags(&r.inner));
             attr_lines(tree, &path, &r.inner, true, &tags);
             tree.files.entry(path.clone()).or_default();
             write_items(tree, &path, &place(&dir, &tags, builds), &r.items);
