@@ -59,6 +59,9 @@ not run again for this pull request (the machine here has 3.9 GB), nor was the L
 | peak RSS | 12.3 GB | 7.8 GB after 16 edits | |
 
 One run each at 09:23 and 09:27, the 1-minute load between 6 and 14. Reproduce with `--threads 6 --edit <file> --with <new text>`.
+These times are of a binary that didn't count its allocations. It now does (`stats_alloc` wraps the system allocator as the
+global allocator, for the memory measures below), so every time measured since, such as the slowest edit in the memory table,
+includes that counting.
 
 **Why an edit cost a whole pass.** `sample` on the pass after a one-body edit: salsa's verification took 3% of it and
 inference 2.5%; 69% lowered bodies again and expanded their macros again. rust-analyzer keeps only the last 512 bodies'
@@ -142,11 +145,16 @@ rust-analyzer interns types, constants and generic arguments for the process, an
 that differ in their types leave behind never goes away by itself. **The engine now prunes** (the owner's decision of
 2026-12-20, `AGENTS.md`): before a check it calls `hir_ty::next_solver::collect_garbage(&mut db)` when the live bytes are
 over the lowest level they had since the first check or the last prune by `SLACK` (32 MB; `--slack MB`, 0 is before every
-check; `--no-prune` never). A limit by bytes, not by a count of edits: an edit that adds no types adds no bytes and prunes
-nothing. `collect_garbage` is in the patched `ra_ap_hir_ty` (`patched/README.md`: why its one `unsafe` call is sound), so
-nagz's own code has none. A prune takes salsa's `&mut` access, which waits for every other handle, evicts what the LRU drops,
-clears this thread's solver cache and collects; `QUERIES` (`src/engine.rs`) keeps any other engine of the process from
-running a query meanwhile. The caller holds no type across it: the engine's own memos hold none.
+check but the first, whatever the bytes; `--no-prune` never). A limit by bytes, not by a count of edits: an edit that adds no
+types adds no bytes and prunes nothing. `collect_garbage` is in the patched `ra_ap_hir_ty` (`patched/README.md`: why its one
+`unsafe` call is sound), so nagz's own code has none. rust-analyzer's precondition for the collection is that no other
+database exists: it frees every interned value that nothing holds a strong reference to, and what another database's running
+query holds is such a value. So the patched salsa counts the process's databases (each one from before it is made until it is
+dropped) and a prune collects only at a count of one, holding the count's lock, so that no database is made meanwhile;
+otherwise it does nothing, and the engine counts it as skipped and tries again before the next check. A prune takes salsa's
+`&mut` access first, which waits for every other handle on the database and evicts what the LRU drops, then clears this
+thread's solver cache and collects. The caller holds no type across it: the engine's own memos hold none. The CLI holds one
+database, so it never skips (`tests/cli.rs` checks); a test process holds many.
 
 Live MB at the n-th random edit, release build, 4 cores, 2026-12-20, `cargo build --release`, then the command in each row:
 
@@ -171,9 +179,14 @@ with the same findings). A prune took 0.04 to 0.2 s here. The RSS isn't asserted
   MB, so the test above would fail without pruning (206 to 225 MB).
 - `live_bytes_stay_flat_over_edits_that_repeat_their_types`: edits that undo each other leave the same bytes and no prune.
 - `a_pruned_engine_and_one_that_never_prunes_agree_over_edits_that_differ_in_their_types`: two engines over 30 edits, one
-  pruning before every check, give the same findings and the same type of every expression and method resolution at each step.
+  pruning before every check after the first, give the same findings and the same type of every expression and method
+  resolution at each step. They run one after the other, the pruning one while no other test holds a database (`alone` in
+  `src/engine/props.rs`, a lock every test's engine holds for reading), so it prunes exactly 30 times and skips none.
 - `a_recheck_after_pruning_gives_what_a_full_pass_gives`: the random edit test of "Property tests", with the engine pruning before
-  nearly every check, against a new database, in findings and types.
+  every check after the first, alone the same way, against a new database (dropped before the next check), in findings and
+  types; every case prunes once per edit.
+- `a_prune_waits_until_the_engine_is_the_only_database`: while a second database lives the prune is skipped, not done, and
+  once it is dropped the next check prunes.
 
 What the other options would have cost (measured before this decision, on 1,271 bodies): a new database in the same process
 doesn't work (the interned tables are the process's: live 330 to 377 MB, RSS 1.66 GB, a 13.4 s edit); a new process in the

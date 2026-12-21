@@ -171,6 +171,49 @@ pub struct Zalsa {
     runtime: Runtime,
 
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
+
+    /// Counts this database in [`DATABASES`] while it lives.
+    _counted: Counted,
+}
+
+/// How many databases the process holds: one per `Zalsa`, which every handle on a database shares. A database is counted
+/// from before its `Zalsa` is made until that is dropped. (nagz's addition, for [`with_only_database`].)
+static DATABASES: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+fn databases() -> std::sync::MutexGuard<'static, usize> {
+    // Nothing panics while holding it but an overflow, which can't happen: the count is never out of step.
+    DATABASES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct Counted;
+
+impl Counted {
+    fn new() -> Counted {
+        *databases() += 1;
+        Counted
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        *databases() -= 1;
+    }
+}
+
+/// Runs `f` on `db` if `db` is the only database of the process, and holds the count's lock meanwhile, so that no database
+/// is made or dropped before `f` returns; `None`, and `f` not run, if any other database exists. (nagz's addition: what
+/// is sound only when there is no other database, such as `ra_ap_hir_ty`'s `collect_ty_garbage`, runs in `f`.)
+///
+/// It doesn't wait for other handles on `db`: take `&mut` access first (`db.zalsa_mut()`, as
+/// [`Database::trigger_lru_eviction`] does), which can wait for a thread that is making a database.
+#[doc(hidden)]
+pub fn with_only_database<Db: Database + ?Sized, R>(db: &mut Db, f: impl FnOnce(&mut Db) -> R) -> Option<R> {
+    let databases = databases();
+    // `db`'s own `Zalsa` is counted, so a count of one is `db`.
+    let only = *databases == 1;
+    only.then(|| f(db))
 }
 
 /// All fields on Zalsa are locked behind [`Mutex`]es and [`RwLock`]s and cannot enter
@@ -185,6 +228,7 @@ impl Zalsa {
         event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
         jars: Vec<ErasedJar>,
     ) -> Self {
+        let counted = Counted::new();
         let mut zalsa = Self {
             views_of: Views::new::<Db>(),
             jar_map: HashMap::default(),
@@ -196,6 +240,7 @@ impl Zalsa {
             event_callback,
             #[cfg(not(feature = "inventory"))]
             nonce: NONCE.nonce(),
+            _counted: counted,
         };
 
         // Collect and initialize all registered ingredients.

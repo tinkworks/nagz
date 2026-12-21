@@ -157,6 +157,10 @@ fn main() {
     eprintln!("nagz-hir: load {:.2} s, peak RSS {}", start.elapsed().as_secs_f64(), peak());
 
     let files = workspace_files(&vfs, &root);
+    // A folder in no package of its own is found in a workspace above it, which has none of its files: nothing to lint.
+    if files.is_empty() && !roots.iter().any(|r| r.starts_with(&root)) {
+        fail(&format!("{}: no crate of the workspace is in it", root.display()));
+    }
     // rust-analyzer reads a file that isn't UTF-8 with its bad bytes replaced, and one it can't read as empty or not at all.
     let paths = files.iter().map(|&file| PathBuf::from(vfs.file_path(file).to_string())).chain(roots);
     not_linted.extend(paths.filter_map(|path| unread(&path, &root)));
@@ -341,12 +345,13 @@ fn random_edits(args: &Args, engine: &mut Engine, vfs: &Vfs, files: &[FileId]) -
         if (n + 1) % 25 == 0 {
             let mb = |b: usize| b as f64 / 1_048_576.0;
             eprintln!(
-                "nagz-hir: random edit {}: {} findings, live {:.0} MB, RSS {}, {} prunes",
+                "nagz-hir: random edit {}: {} findings, live {:.0} MB, RSS {}, {} prunes, {} skipped",
                 n + 1,
                 found.len(),
                 mb(live_bytes()),
                 rss(),
-                engine.pruned()
+                engine.pruned(),
+                engine.skipped()
             );
         }
     }

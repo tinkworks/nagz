@@ -539,12 +539,9 @@ struct Prune {
     /// The live bytes at which the next check prunes first: the lowest level plus `slack` since the first check or the last prune.
     limit: Option<usize>,
     count: usize,
+    /// Prunes not done because the process held another database.
+    skipped: usize,
 }
-
-/// Held for reading by every call that runs queries on any database of the process, and for writing by a prune: a
-/// collection of interned types is only sound when no query is running (`collect_garbage`'s precondition), and its
-/// state is the process's, not one database's.
-static QUERIES: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 /// How far live bytes may rise above their level after the first pass, or after the last prune, before the next check
 /// prunes. On nagz's workspace a prune frees 20 to 70 MB and takes 0.04 to 0.2 s; the memory of an edit that differs in
@@ -578,7 +575,8 @@ impl Engine {
     }
 
     /// Prunes before a check when the live bytes are over what they were after the first pass (or the last prune) by more
-    /// than `slack`; `None` never does. A limit by bytes, not by a count of edits: an edit that adds no types adds no bytes.
+    /// than `slack`; `Some(0)` before every check but the first, whatever the bytes; `None` never. A limit by bytes, not by
+    /// a count of edits: an edit that adds no types adds no bytes.
     pub fn prune_over(&mut self, slack: Option<usize>) {
         self.prune = Prune { slack, ..Prune::default() };
     }
@@ -588,15 +586,23 @@ impl Engine {
         self.prune.count
     }
 
-    /// Frees what no memo of the database reaches (see `collect_garbage` in the patched `ra_ap_hir_ty`). Between a change
-    /// and a check, when `self` is the only handle: no thread of [`Engine::each`] outlives its call.
+    /// How many times a check would have pruned, but didn't because the process held another database.
+    pub fn skipped(&self) -> usize {
+        self.prune.skipped
+    }
+
+    /// Frees what no memo of the database reaches (see `collect_garbage` in the patched `ra_ap_hir_ty`): only when the
+    /// process holds no other database, which `collect_garbage` checks. Between a change and a check, when `self` is the
+    /// only handle: no thread of [`Engine::each`] outlives its call, and no type of the database is kept outside it.
     fn prune_if_over(&mut self) {
-        let (Some(_), Some(limit)) = (self.prune.slack, self.prune.limit) else { return };
-        if crate::live_bytes() > limit {
-            let _alone = QUERIES.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-            hir_ty::next_solver::collect_garbage(&mut self.db);
-            self.prune.count += 1;
-            self.prune.limit = None;
+        let (Some(slack), Some(limit)) = (self.prune.slack, self.prune.limit) else { return };
+        if slack == 0 || crate::live_bytes() > limit {
+            if hir_ty::next_solver::collect_garbage(&mut self.db) {
+                self.prune.count += 1;
+                self.prune.limit = None;
+            } else {
+                self.prune.skipped += 1;
+            }
         }
     }
 
@@ -665,7 +671,6 @@ impl Engine {
     }
 
     fn on_a_thread<R: Send>(&self, f: impl FnOnce(&RootDatabase) -> R + Send) -> std::thread::Result<R> {
-        let _querying = QUERIES.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let db = self.db.clone();
         std::thread::scope(|s| {
             let thread = std::thread::Builder::new().stack_size(STACK);
@@ -681,7 +686,6 @@ impl Engine {
         items: &[T],
         f: impl Fn(&RootDatabase, T, &mut Vec<R>) + Sync,
     ) -> (Vec<R>, Vec<(T, String)>) {
-        let _querying = QUERIES.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let next = AtomicUsize::new(0);
         // A run of neighbors at a time: they share their file's parse.
         const RUN: usize = 8;

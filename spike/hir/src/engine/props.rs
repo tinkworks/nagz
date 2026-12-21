@@ -4,7 +4,10 @@
 //! gives one slot another text: bodies, signatures, impls, associated types, imports, macros, attributes, constants,
 //! code that doesn't parse. After every edit the engine that saw all edits so far must report what a new one does.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ops::{Deref, DerefMut};
+use std::rc::{Rc, Weak};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 use ide_db::RootDatabase;
 use ra_ap_ide_db as ide_db;
@@ -260,12 +263,69 @@ fn render(choices: &Choices) -> Vec<String> {
     FILES.iter().map(|(_, _, text)| fill(text)).collect()
 }
 
-fn engine(texts: &[String], threads: usize) -> Engine {
+/// Held for reading by every engine a test makes ([`load`]) while it lives, and for writing by a test that must prune
+/// ([`alone`]): a prune is done only when the process holds one database, so such a test runs with no other test's.
+static DATABASES: RwLock<()> = RwLock::new(());
+
+thread_local! {
+    /// Whether this thread is in [`alone`]: what it loads then takes no read lock of its own.
+    static ALONE: Cell<bool> = const { Cell::new(false) };
+    /// This thread's read lock on [`DATABASES`] while an engine of it holds it: a second engine shares it. Locking again
+    /// while a test waits to write would wait for that test, which waits for this one.
+    static SHARED: RefCell<Weak<RwLockReadGuard<'static, ()>>> = const { RefCell::new(Weak::new()) };
+}
+
+fn read_lock() -> Rc<RwLockReadGuard<'static, ()>> {
+    SHARED.with_borrow_mut(|held| {
+        held.upgrade().unwrap_or_else(|| {
+            let new = Rc::new(DATABASES.read().unwrap_or_else(PoisonError::into_inner));
+            *held = Rc::downgrade(&new);
+            new
+        })
+    })
+}
+
+/// Runs `f` while no other test holds a database. Its engines are the only databases of the process, so their prunes are done.
+fn alone<R>(f: impl FnOnce() -> R) -> R {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            ALONE.set(false);
+        }
+    }
+    let _all = DATABASES.write().unwrap_or_else(PoisonError::into_inner);
+    ALONE.set(true);
+    let _leave = Leave;
+    f()
+}
+
+/// An engine and its hold on [`DATABASES`], dropped after it.
+struct Loaded {
+    engine: Engine,
+    _shared: Option<Rc<RwLockReadGuard<'static, ()>>>,
+}
+
+impl Deref for Loaded {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl DerefMut for Loaded {
+    fn deref_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+}
+
+fn engine(texts: &[String], threads: usize) -> Loaded {
     let files: Vec<_> = FILES.iter().zip(texts).map(|((path, meta, _), text)| (*path, *meta, text.as_str())).collect();
     load(&files, threads)
 }
 
-fn load(workspace: &[(&str, &str, &str)], threads: usize) -> Engine {
+fn load(workspace: &[(&str, &str, &str)], threads: usize) -> Loaded {
+    // Before the database is made.
+    let shared = (!ALONE.get()).then(read_lock);
     let mut fixture = String::from("//- minicore: all\n");
     for (path, meta, text) in workspace {
         fixture += &format!("//- {path} {meta}\n{text}\n");
@@ -280,7 +340,7 @@ fn load(workspace: &[(&str, &str, &str)], threads: usize) -> Engine {
     }
     db.apply_change(whole);
     let names = workspace.iter().zip(&parsed.files).map(|((path, ..), id)| (id.file_id(), (*path).to_owned()));
-    Engine::new(db, names, threads)
+    Loaded { engine: Engine::new(db, names, threads), _shared: shared }
 }
 
 /// The type of every expression in every body and what each method call resolves to, as text. It tells more than the
@@ -466,10 +526,15 @@ fn a_recheck_gives_what_a_full_pass_gives() {
     assert!(edits_seen.get() >= 50, "only {} of {} edits changed the findings", edits_seen.get(), edits_run.get());
 }
 
-/// Pruning changes no finding: the same generated edits, with the engine pruning before nearly every check, give what a
-/// new database gives, in findings and in the type of every expression and every method resolution.
+/// Pruning changes no finding: the same generated edits, with the engine pruning before every check but the first, give
+/// what a new database gives, in findings and in the type of every expression and every method resolution. The new
+/// database of an edit is dropped before the next check, and no other test holds one, so every prune is done.
 #[test]
 fn a_recheck_after_pruning_gives_what_a_full_pass_gives() {
+    alone(a_recheck_after_pruning);
+}
+
+fn a_recheck_after_pruning() {
     let pruned = Cell::new(0);
     let start = gens::vec(gens::usize_range(0..=5), SLOTS.len()..=SLOTS.len());
     let edits = gens::vec(gens::tuple((gens::usize_range(0..=SLOTS.len() + 4 * HOT.len() - 1), gens::usize_range(0..=5))), 1..=8);
@@ -477,7 +542,10 @@ fn a_recheck_after_pruning_gives_what_a_full_pass_gives() {
     property((start, edits, threads), |_cx, (start, edits, threads): (Choices, Vec<(usize, usize)>, usize)| {
         let edits: Vec<_> = edits.iter().map(|&(n, to)| (slot_at(n), to)).collect();
         match edits_are_full(&start, &edits, threads, Some(0)) {
-            Ok((_, n)) => pruned.set(pruned.get() + n),
+            Ok((_, n)) => {
+                prop_assert_eq!(n, edits.len(), "a prune before each check after the first");
+                pruned.set(pruned.get() + n);
+            }
             Err(e) => prop_assert!(false, "{e}"),
         }
     })
@@ -491,7 +559,8 @@ fn a_recheck_after_pruning_gives_what_a_full_pass_gives() {
 }
 
 /// The same edits that each put types in no edit before used, on an engine that never prunes and one that prunes before
-/// every check: the findings and the types of every body are equal at every step,.
+/// every check but the first: the findings and the types of every body are equal at every step. The two run one after the
+/// other, so that the one that prunes is the only database of the process, and it prunes before each of its 30 checks.
 #[test]
 fn a_pruned_engine_and_one_that_never_prunes_agree_over_edits_that_differ_in_their_types() {
     const START: &str = "fn a(x: Option<u8>) -> u8 { x.unwrap() }\nfn b() { let _ = Some(1u8); }\n";
@@ -501,21 +570,46 @@ fn a_pruned_engine_and_one_that_never_prunes_agree_over_edits_that_differ_in_the
             .collect();
         format!("{START}fn c(x: Option<u8>) {{ {wide} x.unwrap(); }}\n")
     };
-    let mut keeps = load(&[("/main.rs", "crate:main", &text(0))], 1);
-    let mut prunes = load(&[("/main.rs", "crate:main", &text(0))], 1);
-    keeps.prune_over(None);
-    prunes.prune_over(Some(0));
-    keeps.check();
-    prunes.check();
-    for n in 1..=30 {
-        for engine in [&mut keeps, &mut prunes] {
-            engine.change([(FileId::from_raw(0), text(n))]);
-        }
-        assert_eq!(lines(&prunes.check()), lines(&keeps.check()), "edit {n}");
-        assert_eq!(types(&prunes), types(&keeps), "edit {n}");
+    // The findings and the types after each edit, and how many prunes were done and skipped.
+    let steps = |slack: Option<usize>| {
+        let mut engine = load(&[("/main.rs", "crate:main", &text(0))], 1);
+        engine.prune_over(slack);
+        engine.check();
+        let seen: Vec<_> = (1..=30)
+            .map(|n| {
+                engine.change([(FileId::from_raw(0), text(n))]);
+                (lines(&engine.check()), types(&engine))
+            })
+            .collect();
+        (seen, engine.pruned(), engine.skipped())
+    };
+    let (kept, ..) = steps(None);
+    let (pruned, prunes, skipped) = alone(|| steps(Some(0)));
+    for (n, (pruned, kept)) in pruned.iter().zip(&kept).enumerate() {
+        assert_eq!(pruned, kept, "edit {}", n + 1);
     }
-    assert!(prunes.pruned() >= 20, "it pruned {} times", prunes.pruned());
-    assert_eq!(keeps.pruned(), 0);
+    assert_eq!((prunes, skipped), (30, 0));
+}
+
+/// A prune is not done while the process holds another database: `collect_garbage` would free what that one's queries
+/// hold. It is done again once the other is dropped.
+#[test]
+fn a_prune_waits_until_the_engine_is_the_only_database() {
+    alone(|| {
+        let text = |ty: &str| format!("fn a(x: Option<{ty}>) {{ x.unwrap(); }}\n");
+        let mut engine = load(&[("/main.rs", "crate:main", &text("u8"))], 1);
+        engine.prune_over(Some(0));
+        engine.check();
+        let mut other = load(&[("/other.rs", "crate:other", &text("u16"))], 1);
+        engine.change([(FileId::from_raw(0), text("u32"))]);
+        let found = lines(&engine.check());
+        assert_eq!((engine.pruned(), engine.skipped()), (0, 1));
+        assert!(lines(&other.check()).iter().any(|f| f.contains("clippy::unwrap_used")), "the other database works");
+        drop(other);
+        engine.change([(FileId::from_raw(0), text("u64"))]);
+        assert_eq!(lines(&engine.check()), found);
+        assert_eq!((engine.pruned(), engine.skipped()), (1, 1));
+    });
 }
 
 /// Edits by hand, there and back. Every one must give what a new engine gives.
@@ -587,7 +681,7 @@ load!(\"part.rs\");",
 ];
 
 /// `/part.rs` is a module of `/one.rs`, and `/two.rs` has it in one of the ways above.
-fn shared(one: &str, two: &str, part: &str) -> Engine {
+fn shared(one: &str, two: &str, part: &str) -> Loaded {
     load(&[("/one.rs", "crate:one", one), ("/two.rs", "crate:two", two), ("/part.rs", "", part)], 1)
 }
 

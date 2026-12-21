@@ -98,28 +98,36 @@ Against ra_ap_hir_ty-0.0.372 as published on crates.io, MIT OR Apache-2.0, from 
      }
  }
  
-@@ -2470,6 +2465,26 @@
+@@ -2470,6 +2465,34 @@
      unsafe { gc.collect() };
  }
  
-+/// Frees the interned types, constants and generic arguments that no memo of `db` reaches any more, which nothing else frees
-+/// (nagz's own addition: the one `unsafe` call of nagz's build, so that nagz itself has none).
-+///
-+/// Sound because of what `&mut` on the database means, which is what [`collect_ty_garbage`]'s precondition asks for ("no
-+/// type value that is not recorded yet", that is one a running query holds):
-+///  - `trigger_lru_eviction` takes salsa's `&mut` access, which waits until every other handle on the database is dropped,
-+///    so no other thread is in a query of it; it asserts that none is running on this thread either. Nothing holds a type
-+///    from an earlier query across this call, because a query's result lives in a memo (which the collection reads) or is gone.
-+///  - It also evicts the memos the LRU drops, so what only they reached is freed.
-+///  - The solver's cache of this thread holds types of no memo: it is cleared. Other threads' caches are theirs: a thread
-+///    that had a query running holds a handle, and has been waited for.
++/// Frees the interned types, constants and generic arguments that no memo of `db` reaches any more, which nothing else frees,
++/// and returns `true`; or does nothing and returns `false` if the process holds another database. (nagz's own addition: the
++/// one `unsafe` call of nagz's build, so that nagz itself has none.)
 +///
 +/// The caller must not hold a type (`Ty`, `Const`, `GenericArgs`...) of `db` taken before this call and used after it.
-+pub fn collect_garbage<Db: HirDatabase + ?Sized>(db: &mut Db) {
++pub fn collect_garbage<Db: HirDatabase + ?Sized>(db: &mut Db) -> bool {
++    // `&mut` access: waits until every other handle on `db` is dropped, so no other thread runs a query of it. It also
++    // evicts the memos the LRU drops, so what only they reached is freed.
 +    db.trigger_lru_eviction();
-+    tls_cache::clear_tls_solver_cache();
-+    // SAFETY: see above.
-+    unsafe { collect_ty_garbage() }
++    salsa::with_only_database(db, |_| {
++        // The solver's cache of this thread holds types of no memo.
++        tls_cache::clear_tls_solver_cache();
++        // SAFETY: `collect_ty_garbage` needs that no type value exists that no memo records ("no other database" and
++        // `&mut` on this one, its doc says), because it frees every interned value that nothing holds a strong reference to:
++        //  - No other database exists, so none runs a query or holds a type, and none can be made until this returns:
++        //    `with_only_database` counts every salsa database of the process (each `Zalsa`, from before it is made until it
++        //    is dropped) and runs this only at a count of one, holding the count's lock.
++        //  - On `db` itself no query runs: `trigger_lru_eviction` took `&mut` access, which waits for every other handle,
++        //    and `&mut db` is held until this returns, so no handle is made meanwhile. A query on this thread would hold `&db`.
++        //  - What a finished query computed is in its memo, which holds it by a strong reference, or is gone; the
++        //    caller holds no type across this call (above). This thread's solver cache was just cleared. Another thread's
++        //    holds only caches of executions that have ended, and is never read again: a cache is used only by the
++        //    execution that made it (`tls_cache::active`). Dropping one later reads none of its types.
++        unsafe { collect_ty_garbage() }
++    })
++    .is_some()
 +}
 +
  macro_rules! impl_gc_visit {
