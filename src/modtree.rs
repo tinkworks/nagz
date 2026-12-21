@@ -524,6 +524,7 @@ impl ModTree {
                         inherited.attrs.push(kept);
                     }
                     inherited.test |= decl.above.test;
+                    inherited.test_code |= decl.above.test_code;
                     let view = View { above: inherited, builds, of_root, private: private && !decl.public, mod_rs: true };
                     let built = built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test);
                     self.file(child, (package, view), (built, on, &with), (summaries, files), around);

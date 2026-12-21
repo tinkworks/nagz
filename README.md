@@ -49,8 +49,9 @@ not as clippy would have: stderr names it and says why. That is one of:
   targets with `compile_error!`. When none does, such as `cfg(any())` or `cfg(not(debug_assertions))`, it is nothing;
 - a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
 - a file that nests too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax tree in each
-  other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, modules
-  and function bodies more than 32 deep (what the cache keeps of a file for `missing_safety_doc` and `duplicate_mod`), or
+  other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, more than 32
+  levels of `mod`s and of blocks with an item in them (what the cache keeps of a file for `missing_safety_doc` and
+  `duplicate_mod`; a nested `fn` counts its body, and so does an `if`, `loop` or `match` block with an item in it), or
   text that may be as deep. The deepest of 32,121 files from 760 crates of crates.io has 326, and none was refused (2026-12-20,
   Apple M3 Max, `nesting::tree` on each);
 - a `Cargo.toml` or `clippy.toml` that cargo or clippy 1.100.1 refuses: no TOML, a level that isn't `allow`, `warn`,

@@ -1043,6 +1043,41 @@ fn a_module_named_tests_is_test_code_only_under_cfg_test() {
     same_as_clippy(&files, &[], &[], false);
 }
 
+const LINTS: &str = "[lints.clippy]\nunwrap_used = \"deny\"\ndbg_macro = \"deny\"\nprint_stdout = \"deny\"\n";
+const ALLOW_IN_TESTS: &str = "allow-unwrap-in-tests = true\nallow-dbg-in-tests = true\nallow-print-in-tests = true\n";
+const HELPER: &str = "fn helper(o: Option<u8>) -> u8 {\n    println!(\"x\");\n    dbg!(1);\n    o.unwrap()\n}\n";
+
+/// As clippy 1.100.1 finds them (2026-12-21): a `#[cfg(test)]` module that a `cfg_attr` gives a path is test code, in either
+/// order of the two attributes, and one whose `cfg_attr` never holds is not built at all.
+#[test]
+fn a_cfg_test_module_with_a_cfg_attr_path_is_test_code() {
+    let manifest = format!("{PACKAGE}{LINTS}");
+    for lib in [
+        "#[cfg(test)]\n#[cfg_attr(unix, path = \"t.rs\")]\nmod tests;\n",
+        "#[cfg_attr(unix, path = \"t.rs\")]\n#[cfg(test)]\nmod tests;\n",
+        "#[cfg_attr(test, path = \"t.rs\")]\n#[cfg(test)]\nmod tests;\n",
+        "#[cfg(test)]\n#[cfg_attr(any(), path = \"t.rs\")]\nmod tests;\n",
+    ] {
+        let files = [
+            ("Cargo.toml", manifest.as_str()),
+            ("clippy.toml", ALLOW_IN_TESTS),
+            ("src/lib.rs", lib),
+            ("src/t.rs", HELPER),
+            ("src/tests.rs", ""),
+        ];
+        same_as_clippy(&files, &[], &[], false);
+    }
+}
+
+#[test]
+fn a_module_with_a_cfg_attr_path_and_no_cfg_test_is_not_test_code() {
+    let manifest = format!("{PACKAGE}{LINTS}");
+    let lib = "#[cfg_attr(unix, path = \"t.rs\")]\nmod tests;\n";
+    let files = [("Cargo.toml", manifest.as_str()), ("clippy.toml", ALLOW_IN_TESTS), ("src/lib.rs", lib), ("src/t.rs", HELPER)];
+    let want = ["error dbg_macro src/t.rs:3", "error print_stdout src/t.rs:2", "error unwrap_used src/t.rs:4"];
+    same_as_clippy(&files, &[], &want, true);
+}
+
 #[test]
 fn the_root_s_own_path_makes_no_file_test_code() {
     let d = Dir::new();
