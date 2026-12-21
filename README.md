@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 85 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else, 111 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -35,7 +35,7 @@ in every way that its crates have it: stderr names it. `--doc-links` has its own
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 85 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 111 lints,
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -202,7 +202,7 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers 13 of the 85 ported lints (`byte_char_slices`, `dbg_macro`, `duplicate_mod`, `missing_safety_doc`, `needless_bool`,
+nearly triggers 13 of the 111 ported lints (`byte_char_slices`, `dbg_macro`, `duplicate_mod`, `missing_safety_doc`, `needless_bool`,
 `needless_range_loop`, `needless_return`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
 and `unwrap_used`); the other 72 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
@@ -309,8 +309,8 @@ where `clippy.toml` has none, and a `#[clippy::msrv = ".."]` is nearer than both
 
 ### Last fixtures run
 
-Run on 2026-12-20 on a 4 vCPU, 15 GB Linux VM (Intel Xeon @ 2.20GHz), toolchain 1.100.1, command above; a count of findings doesn't depend on the
-machine. 88 fixtures, 1733 seeded findings.
+Run on 2026-12-21 on a 4 vCPU, 4 GB Linux VM (Intel Xeon @ 3.60GHz), toolchain 1.100.1, command above; a count of findings doesn't depend on the
+machine. 114 fixtures, 2464 seeded findings.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
@@ -318,32 +318,49 @@ machine. 88 fixtures, 1733 seeded findings.
 | `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::block_scrutinee` | 8 | 0 | 0 | parity |
 | `clippy::blocks_in_conditions` | 22 | 0 | 0 | parity |
+| `clippy::borrowed_box` | 45 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
 | `clippy::chars_last_cmp` | 27 | 0 | 0 | parity |
 | `clippy::chars_next_cmp` | 22 | 0 | 0 | parity |
+| `clippy::checked_conversions` | 39 | 0 | 0 | parity |
 | `clippy::cmp_null` | 33 | 0 | 0 | parity |
 | `clippy::collapsible_if` | 20 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
 | `clippy::dbg_macro` | 6 | 0 | 0 | parity |
 | `clippy::default_instead_of_iter_empty` | 22 | 0 | 0 | parity |
+| `clippy::doc_broken_link` | 7 | 0 | 0 | parity |
+| `clippy::doc_lazy_continuation` | 12 | 0 | 0 | parity |
+| `clippy::doc_link_with_quotes` | 9 | 0 | 0 | parity |
+| `clippy::doc_markdown` | 19 | 0 | 0 | parity |
+| `clippy::doc_nested_refdefs` | 10 | 0 | 0 | parity |
+| `clippy::doc_overindented_list_items` | 9 | 0 | 0 | parity |
+| `clippy::double_comparisons` | 37 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
+| `clippy::elidable_lifetime_names` | 47 | 0 | 0 | parity |
+| `clippy::empty_docs` | 16 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
 | `clippy::empty_loop` | 14 | 0 | 0 | parity |
+| `clippy::enum_glob_use` | 8 | 0 | 4 |  |
 | `clippy::excessive_nesting` | 32 | 0 | 0 | parity |
 | `clippy::explicit_write` | 30 | 0 | 0 | parity |
+| `clippy::extra_unused_lifetimes` | 31 | 0 | 0 | parity |
 | `clippy::if_same_then_else` | 126 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
 | `clippy::infallible_destructuring_match` | 13 | 0 | 0 | parity |
+| `clippy::init_numbered_fields` | 44 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
+| `clippy::legacy_numeric_constants` | 59 | 0 | 0 | parity |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
+| `clippy::linkedlist` | 45 | 0 | 0 | parity |
 | `clippy::manual_c_str_literals` | 61 | 0 | 0 | parity |
 | `clippy::manual_noop_waker` | 7 | 0 | 0 | parity |
 | `clippy::manual_range_patterns` | 21 | 0 | 0 | parity |
 | `clippy::manual_take` | 8 | 0 | 0 | parity |
+| `clippy::many_single_char_names` | 236 | 0 | 0 | parity |
 | `clippy::match_single_binding` | 58 | 0 | 0 | parity |
 | `clippy::misrefactored_assign_op` | 22 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
@@ -358,10 +375,12 @@ machine. 88 fixtures, 1733 seeded findings.
 | `clippy::needless_borrowed_reference` | 19 | 0 | 0 | parity |
 | `clippy::needless_else` | 9 | 0 | 0 | parity |
 | `clippy::needless_ifs` | 19 | 0 | 0 | parity |
+| `clippy::needless_lifetimes` | 99 | 0 | 0 | parity |
 | `clippy::needless_parens_on_range_literals` | 30 | 0 | 0 | parity |
 | `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
+| `clippy::no_mangle_with_rust_abi` | 14 | 0 | 0 | parity |
 | `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
 | `clippy::octal_escapes` | 10 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
@@ -371,12 +390,15 @@ machine. 88 fixtures, 1733 seeded findings.
 | `clippy::print_literal` | 76 | 0 | 0 | parity |
 | `clippy::print_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::println_empty_string` | 14 | 0 | 0 | parity |
+| `clippy::pub_underscore_fields` | 11 | 0 | 0 | parity |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
 | `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
 | `clippy::redundant_static_lifetimes` | 14 | 0 | 0 | parity |
 | `clippy::reserve_after_initialization` | 24 | 0 | 0 | parity |
+| `clippy::same_functions_in_if_condition` | 40 | 0 | 0 | parity |
 | `clippy::self_assignment` | 24 | 0 | 0 | parity |
+| `clippy::similar_names` | 31 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
 | `clippy::single_element_loop` | 27 | 0 | 0 | parity |
 | `clippy::some_filter` | 30 | 0 | 0 | parity |
@@ -388,18 +410,21 @@ machine. 88 fixtures, 1733 seeded findings.
 | `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
+| `clippy::unnested_or_patterns` | 42 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unused_unit` | 34 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 42 | 0 | 0 | parity |
 | `clippy::useless_concat` | 30 | 0 | 0 | parity |
+| `clippy::verbose_bit_mask` | 24 | 0 | 0 | parity |
+| `clippy::wildcard_imports` | 10 | 0 | 10 |  |
 | `clippy::write_literal` | 78 | 0 | 0 | parity |
 | `clippy::write_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **1733** | **0** | **0** | |
+| **all** | **2677** | **0** | **14** | |
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its

@@ -37,9 +37,21 @@ const STYLE: &[&str] = &[
     "clippy::needless_range_loop",
     "clippy::needless_return",
     "clippy::redundant_field_names",
+    "clippy::doc_lazy_continuation",
+    "clippy::doc_overindented_list_items",
+    "clippy::init_numbered_fields",
+    "clippy::legacy_numeric_constants",
 ];
-const COMPLEXITY: &[&str] = &["clippy::needless_bool", "clippy::too_many_arguments", "clippy::type_complexity"];
-const SUSPICIOUS: &[&str] = &["clippy::duplicate_mod"];
+const COMPLEXITY: &[&str] = &[
+    "clippy::needless_bool",
+    "clippy::too_many_arguments",
+    "clippy::type_complexity",
+    "clippy::borrowed_box",
+    "clippy::double_comparisons",
+    "clippy::extra_unused_lifetimes",
+    "clippy::needless_lifetimes",
+];
+const SUSPICIOUS: &[&str] = &["clippy::duplicate_mod", "clippy::doc_nested_refdefs", "clippy::empty_docs"];
 const RESTRICTION: &[&str] = &["clippy::dbg_macro", "clippy::todo", "clippy::unwrap_used"];
 /// `clippy::all` holds these groups (the ported lints of `correctness` and `perf` are none).
 const ALL: &[&str] = &[
@@ -52,6 +64,16 @@ const ALL: &[&str] = &[
     "clippy::too_many_arguments",
     "clippy::type_complexity",
     "clippy::duplicate_mod",
+    "clippy::doc_lazy_continuation",
+    "clippy::doc_overindented_list_items",
+    "clippy::init_numbered_fields",
+    "clippy::legacy_numeric_constants",
+    "clippy::borrowed_box",
+    "clippy::double_comparisons",
+    "clippy::extra_unused_lifetimes",
+    "clippy::needless_lifetimes",
+    "clippy::doc_nested_refdefs",
+    "clippy::empty_docs",
 ];
 
 /// Where nagz and clippy are known to differ: a difference passes when a tag of its line is an entry that excuses its
