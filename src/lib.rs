@@ -27,6 +27,7 @@ mod needed;
 mod needless;
 mod nesting;
 mod outline;
+mod printing;
 mod safety_doc;
 mod source;
 #[cfg(test)]

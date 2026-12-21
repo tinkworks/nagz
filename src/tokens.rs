@@ -395,7 +395,8 @@ fn finding(node: &SyntaxNode) -> Option<(Lint, TextSize, &'static str)> {
     match node.kind() {
         SyntaxKind::MACRO_CALL => {
             let (lint, message) = source::std_macro(&ast::MacroCall::cast(node.clone())?)?;
-            Some((lint, head_start(node), message))
+            // The prints are `syntax::idioms::print`'s there: clippy doesn't see one that another macro passes on whole.
+            (!matches!(lint, Lint::PrintStdout | Lint::PrintStderr)).then(|| (lint, head_start(node), message))
         }
         SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
             let (lint, message) = source::expression(&ast::Expr::cast(node.clone())?)?;

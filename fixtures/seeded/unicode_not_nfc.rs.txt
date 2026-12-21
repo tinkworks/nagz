@@ -1,0 +1,58 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"); where it points is the start of the
+// literal. A string or a character with a character outside ASCII is `non_ascii_literal`'s; `unicode_not_nfc` looks only
+// where that is allowed, so the next line allows it. The strings that say "decomposed" are an `e` and a combining accent.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![allow(clippy::non_ascii_literal, reason = "unicode_not_nfc is only looked for where it is")]
+#![warn(clippy::unicode_not_nfc)]
+
+fn strings() {
+    let _ = "é"; // composed
+    let _ = "é"; // decomposed //~ clippy::unicode_not_nfc
+    let _ = r"é"; // decomposed //~ clippy::unicode_not_nfc
+    let _ = r#"é"#; // decomposed //~ clippy::unicode_not_nfc
+    let _ = "Å"; // the angstrom sign //~ clippy::unicode_not_nfc
+    let _ = "Å"; // an A and a ring //~ clippy::unicode_not_nfc
+    let _ = "a é b"; // decomposed in the middle //~ clippy::unicode_not_nfc
+    let _ = "x́"; // no composed form
+    let _ = "日本語";
+    let _ = "e\u{301}";
+    let _ = "abc";
+    let _ = b"abc";
+    let _ = c"é"; // decomposed
+}
+
+fn characters() {
+    let _ = 'é'; // composed
+}
+
+fn places() {
+    match "x" {
+        "é" => {} // decomposed
+        _ => {}
+    }
+    #[doc = "é"] // decomposed
+    fn f() {}
+    let _ = [0u8; { "é".len() }]; // decomposed //~ clippy::unicode_not_nfc
+}
+
+fn in_macros() {
+    println!("é"); // decomposed //~ clippy::unicode_not_nfc
+    println!("é{}", 1); // decomposed
+    println!("{}", "é"); // decomposed //~ clippy::unicode_not_nfc
+    assert_eq!("é", "ü"); // decomposed //~ clippy::unicode_not_nfc
+    let _ = format!("é"); // decomposed //~ clippy::unicode_not_nfc
+    let _ = vec!["é"]; // decomposed //~ clippy::unicode_not_nfc
+    let _ = concat!("é", "é"); // decomposed
+    let _ = stringify!(é); // decomposed
+}
+
+// Levels.
+#[allow(clippy::unicode_not_nfc, reason = "the function")]
+fn allowed() -> &'static str {
+    "é" // decomposed
+}
+
+#[allow(clippy::pedantic, reason = "the group")]
+fn allowed_by_the_group() -> &'static str {
+    "é" // decomposed
+}

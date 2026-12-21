@@ -110,6 +110,24 @@ pub(crate) fn may_rename_std(text: &str) -> bool {
     })
 }
 
+/// Whether `text` may have `use std::println as p;` or the like: an `as` after the name of a macro of std's that a lint
+/// looks for (`dbg`, `todo` and the four prints), with spaces or a comment between. Found in the text, so that a file with
+/// none parses no imports for it.
+fn may_rename_a_lint_s_macro(text: &str) -> bool {
+    let in_word = |c: char| c == '_' || c.is_alphanumeric();
+    text.match_indices("as").any(|(at, _)| {
+        if text[..at].ends_with(in_word) || text[at + 2..].starts_with(in_word) {
+            return false;
+        }
+        let before = text[..at].trim_end();
+        if before.ends_with("*/") {
+            return true;
+        }
+        let word = before.rsplit(|c: char| !in_word(c)).next().unwrap_or("");
+        matches!(word, "dbg" | "todo" | "print" | "println" | "eprint" | "eprintln")
+    })
+}
+
 fn is_std_name(name: &str) -> bool {
     takes(name).is_some() || OTHERS.contains(&name)
 }
@@ -125,11 +143,13 @@ pub struct StdNames {
     pub by_attribute: BTreeSet<String>,
     /// The file has a `#[macro_export]`, so another crate may call them.
     pub exported: bool,
+    /// Another file of a package that has the file has a `macro_rules!`: a name that the file renames may be its.
+    pub others: bool,
 }
 
 impl StdNames {
     pub(crate) fn is_empty(&self) -> bool {
-        self.open.is_empty() && self.by_attribute.is_empty()
+        self.open.is_empty() && self.by_attribute.is_empty() && !self.others
     }
 
     pub(crate) fn extend(&mut self, more: &StdNames) {
@@ -160,7 +180,7 @@ pub(crate) fn std_names(text: &str, file: &SyntaxNode) -> StdNames {
     }
     let exported = exported && !names.is_empty();
     let (open, by_attribute) = if open { (names, BTreeSet::new()) } else { (BTreeSet::new(), names) };
-    StdNames { open, by_attribute, exported }
+    StdNames { open, by_attribute, exported, others: false }
 }
 
 /// The names that a file gives to macros of its own or of another crate, by a definition or an import by name. Looked
@@ -171,20 +191,27 @@ pub(crate) struct OwnMacros<'a> {
     /// Those that a `macro_rules!` in a file of the package has: which of the two a call here is of may not be known.
     package: &'a StdNames,
     found: OnceCell<Found>,
+    /// [`may_rename_a_lint_s_macro`] of the text, which is asked before the tree.
+    renames: OnceCell<bool>,
+    /// A `use` of another crate's than std's has a `*`.
+    globs: OnceCell<bool>,
 }
 
 #[derive(Debug, Default, PartialEq)]
 struct Found {
-    names: HashSet<String>,
+    /// The names, and how many times the file gives each: a rename of std's macro is an alias only where it is the one.
+    names: HashMap<String, usize>,
     /// Those of `names` that a `macro_rules!` has.
     rules: HashSet<String>,
+    /// The std macros that `use std::name as alias;` gives another name, by that name.
+    aliases: HashMap<String, String>,
     /// The words in the `macro_rules!` of each outermost function, which can name a variable, by where it starts.
     local: HashMap<TextSize, HashSet<String>>,
 }
 
 impl<'a> OwnMacros<'a> {
     pub(crate) fn new(text: &'a str, file: &SyntaxNode, package: &'a StdNames) -> OwnMacros<'a> {
-        OwnMacros { text, file: file.clone(), package, found: OnceCell::new() }
+        OwnMacros { text, file: file.clone(), package, found: OnceCell::new(), renames: OnceCell::new(), globs: OnceCell::new() }
     }
 
     fn found(&self) -> &Found {
@@ -192,13 +219,34 @@ impl<'a> OwnMacros<'a> {
     }
 
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.package.open.contains(name) || self.found().names.contains(name)
+        self.package.open.contains(name) || self.found().names.contains_key(name)
     }
 
     /// Is `call` by a name alone, one that the file gives?
     pub(crate) fn defines(&self, call: &ast::MacroCall) -> bool {
         let Some(path) = call.path().filter(|p| p.qualifier().is_none()) else { return false };
         path.segment().and_then(|s| s.name_ref()).is_some_and(|n| self.has(bare(n.text())))
+    }
+
+    /// The std macro that `call`, by a name alone, is an import of std's under another name (`use std::println as p;`).
+    pub(crate) fn alias(&self, call: &ast::MacroCall) -> Option<&str> {
+        if !*self.renames.get_or_init(|| may_rename_a_lint_s_macro(self.text)) {
+            return None;
+        }
+        let path = call.path().filter(|p| p.qualifier().is_none())?;
+        let name = path.segment()?.name_ref()?;
+        let found = self.found();
+        if self.package.others {
+            return None;
+        }
+        let name = bare(name.text());
+        let alias = found.aliases.get(name).filter(|_| found.names.get(name) == Some(&1))?;
+        // A `use` of another crate's with a `*` may give any name to one of its macros. Asked last: it walks the imports.
+        let globs = || {
+            tokens_of(self.text, &self.file, "use")
+                .any(|t| t.parent().and_then(ast::Use::cast).and_then(|u| u.use_tree()).is_some_and(|t| foreign_glob(&t, None)))
+        };
+        (!*self.globs.get_or_init(globs)).then_some(alias.as_str())
     }
 
     /// Is one of `names` a word in a `macro_rules!` of the function around `node`?
@@ -250,13 +298,15 @@ impl Found {
             if after.next().is_some_and(|t| t.kind() == SyntaxKind::BANG)
                 && let Some(name) = after.next()
             {
-                out.names.insert(bare(name.text()).to_string());
+                out.bind(bare(name.text()));
                 out.rules.insert(bare(name.text()).to_string());
             }
         }
         for token in tokens_of(text, file, "macro") {
             let name = parent(&token, SyntaxKind::MACRO_DEF).and_then(ast::MacroDef::cast).and_then(|m| m.name());
-            out.names.extend(name.map(|n| bare(n.text()).to_string()));
+            if let Some(n) = name {
+                out.bind(bare(n.text()));
+            }
         }
         for token in tokens_of(text, file, "use") {
             if let Some(tree) = parent(&token, SyntaxKind::USE).and_then(ast::Use::cast).and_then(|u| u.use_tree()) {
@@ -264,6 +314,11 @@ impl Found {
             }
         }
         out
+    }
+
+    /// The file gives `name` to a macro.
+    fn bind(&mut self, name: &str) {
+        *self.names.entry(name.to_string()).or_default() += 1;
     }
 
     /// The names that `tree` brings in from other crates than std, or under a new name. `root` is where its path starts,
@@ -275,12 +330,33 @@ impl Found {
         if let Some(inner) = tree.use_tree_list() {
             inner.use_trees().for_each(|t| self.imports(&t, root));
         } else if let Some(new) = tree.rename() {
-            self.names.extend(new.name().map(|n| bare(n.text()).to_string()));
+            let Some(alias) = new.name() else { return };
+            let alias = bare(alias.text());
+            if matches!(root, Some("std" | "core"))
+                && let Some(own) = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref())
+            {
+                self.aliases.insert(alias.to_string(), bare(own.text()).to_string());
+            }
+            self.bind(alias);
         } else if root.is_none_or(|r| !LIKE_STD.contains(&r)) {
             let name = tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
-            self.names.extend(name.map(|n| bare(n.text()).to_string()));
+            if let Some(n) = name {
+                self.bind(bare(n.text()));
+            }
         }
     }
+}
+
+/// Whether `tree`, in a `use` whose path starts at `root` when it is in a tree around it, has a `*` of another crate's
+/// than std's, as [`Found::imports`] reads the roots.
+fn foreign_glob(tree: &ast::UseTree, root: Option<&str>) -> bool {
+    let first = tree.path().and_then(|p| std::iter::successors(Some(p), ast::Path::qualifier).last());
+    let first = first.map(|p| p.syntax().text().to_string().trim_start_matches("::").to_string());
+    let root = root.or(first.as_deref());
+    if let Some(inner) = tree.use_tree_list() {
+        return inner.use_trees().any(|t| foreign_glob(&t, root));
+    }
+    tree.rename().is_none() && root.is_none_or(|r| !LIKE_STD.contains(&r)) && tree.star_token().is_some()
 }
 
 /// The expressions that a macro of std's evaluates.
@@ -380,7 +456,9 @@ pub(super) fn check(
         let name = bare(name.text());
         metered("print", || {
             super::idioms::print::check(call, name, &wrapper, &place, &in_file, &mut |lint, start, message| {
-                sink(lint, start, message, Vec::new());
+                // The attributes around the call, inside these arguments, are those of the print lints.
+                let above = if matches!(lint, Lint::PrintStdout | Lint::PrintStderr) { attrs(call) } else { Vec::new() };
+                sink(lint, start, message, above);
             });
         });
     }
@@ -476,6 +554,8 @@ fn only_comma(tree: &SyntaxNode) -> Option<SyntaxToken> {
 fn may_find(tree: &SyntaxNode) -> bool {
     use SyntaxKind as K;
     let (mut shift, mut arithmetic, mut at_least, mut one, mut rest, mut wild) = (false, false, false, false, false, false);
+    // A bitwise operator, and a decimal number that `decimal_bitwise_operands` may take for one.
+    let (mut masks, mut wide) = (false, false);
     // `=`s that assign, and `&`s and `|`s between two values: tokens here are one character, so `==` is two of them.
     let (mut binds, mut equals, mut bits, mut counted) = (false, 0, 0, false);
     // The token before, and the one before that is no space.
@@ -485,22 +565,30 @@ fn may_find(tree: &SyntaxNode) -> bool {
         let (kind, text) = (token.kind(), token.text());
         // A `&`, `*` or `-` after a value is an operator of two sides.
         let infix = is_value_s_end(solid);
+        // `^`, `&=` and the like, and a `&` or a `|` between two values that the token after it doesn't double.
+        masks |=
+            matches!(kind, K::CARET | K::AMPEQ | K::PIPEEQ | K::CARETEQ) || (counted && matches!(last, K::AMP | K::PIPE) && kind != last);
         let found = match kind {
             K::INT_NUMBER | K::FLOAT_NUMBER => {
                 one |= text.trim_start_matches(['0', 'x', '_', 'b', 'o']).starts_with('1');
+                wide |= super::bit_masks::is_odd(text);
                 super::literals::is_odd(text) || super::idioms::may_matter(&token)
             }
             K::STRING | K::BYTE_STRING | K::C_STRING => {
-                text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2)) || super::invisible::has_one(text)
+                super::raw_strings::may_report(text)
+                    || (kind == K::STRING && super::unicode::is_odd(text))
+                    || text.match_indices("\\0").any(|(at, _)| super::literals::is_octal(text, at + 2))
+                    || super::invisible::has_one(text)
             }
             // `'a'..'z'`, and `('a')..('z')`.
-            K::CHAR | K::BYTE => rest || super::invisible::has_one(text) || super::idioms::may_matter(&token),
+            K::CHAR => rest || super::unicode::is_odd(text) || super::invisible::has_one(text) || super::idioms::may_matter(&token),
+            K::BYTE => rest || super::invisible::has_one(text) || super::idioms::may_matter(&token),
             K::L_PAREN if solid == K::L_PAREN => token.parent().is_some_and(|t| closes(&t) == Some(K::R_PAREN)),
             // An `else` that is empty or ends its line, and an `if` or a block on the line where another ended.
             K::L_CURLY if solid == K::ELSE_KW => next_solid(&token) == Some(K::R_CURLY),
             K::L_CURLY | K::IF_KW if solid == K::R_CURLY => !new_line,
             K::WHITESPACE if last == K::ELSE_KW => text.contains('\n'),
-            K::AT | K::CONST_KW | K::FN_KW | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
+            K::AT | K::CONST_KW | K::FN_KW | K::POUND | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
             K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()) || super::idioms::may_matter(&token),
             // `&&` at the start of a line, and a closure's `->`.
             K::AMP | K::AMP2 if infix && new_line => true,
@@ -524,7 +612,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 super::idioms::may_matter(&token)
             }
         };
-        if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 {
+        if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
             return true;
         }
         counted = infix && last != kind;
@@ -604,7 +692,9 @@ mod tests {
                     }
                     SyntaxKind::MACRO_DEF => {
                         let name = ast::MacroDef::cast(node).and_then(|m| m.name());
-                        out.names.extend(name.map(|n| bare(n.text()).to_string()));
+                        if let Some(n) = name {
+                            out.bind(bare(n.text()));
+                        }
                     }
                     SyntaxKind::USE => {
                         if let Some(tree) = ast::Use::cast(node).and_then(|u| u.use_tree()) {
@@ -616,7 +706,7 @@ mod tests {
                 NodeOrToken::Token(token) if token.kind().is_trivia() => {}
                 NodeOrToken::Token(token) => {
                     if before[1] {
-                        out.names.insert(bare(token.text()).to_string());
+                        out.bind(bare(token.text()));
                         out.rules.insert(bare(token.text()).to_string());
                     }
                     before = [token.text() == "macro_rules", before[0] && token.kind() == SyntaxKind::BANG];
@@ -624,6 +714,17 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_rename_of_a_lint_s_macro_is_found_in_the_text() {
+        for text in ["use std::println as p;", "use std::{dbg as d, todo};", "use std::eprint\n    as e;", "use std::r#todo /* t */ as t;"]
+        {
+            assert!(super::may_rename_a_lint_s_macro(text), "{text}");
+        }
+        for text in ["let x = 1 as u8;", "use std::vec as v;", "use std::println;", "fn has() {} // println has"] {
+            assert!(!super::may_rename_a_lint_s_macro(text), "{text}");
+        }
     }
 
     #[test]

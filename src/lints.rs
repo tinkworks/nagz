@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 /// A lint this tool ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Lint {
+    AllowAttributes,
+    AllowAttributesWithoutReason,
     AlmostCompleteRange,
     ApproxConstant,
     BlanketClippyRestrictionLints,
@@ -19,10 +21,12 @@ pub enum Lint {
     CollapsibleIf,
     CrateInMacroDef,
     DbgMacro,
+    DecimalBitwiseOperands,
     DefaultInsteadOfIterEmpty,
     DeprecatedCfgAttr,
     DeprecatedClippyCfgAttr,
     DeprecatedSemver,
+    DocCommentDoubleSpaceLinebreaks,
     DocSuspiciousFootnotes,
     DoubleParens,
     DuplicateMod,
@@ -34,12 +38,15 @@ pub enum Lint {
     ExplicitWrite,
     FourForwardSlashes,
     IfSameThenElse,
+    IgnoreWithoutReason,
     InconsistentDigitGrouping,
     InfallibleDestructuringMatch,
+    InlineAlways,
     InlineFnWithoutBody,
     IntPlusOne,
     InvisibleCharacters,
     JustUnderscoresAndDigits,
+    LargeDigitGroups,
     LetWithTypeUnderscore,
     LintGroupsPriority,
     ManualCStrLiterals,
@@ -65,7 +72,10 @@ pub enum Lint {
     NeedlessParensOnRangeLiterals,
     NeedlessPubSelf,
     NeedlessRangeLoop,
+    NeedlessRawStringHashes,
+    NeedlessRawStrings,
     NeedlessReturn,
+    NonAsciiLiteral,
     NonMinimalCfg,
     NonstandardMacroBraces,
     OctalEscapes,
@@ -74,6 +84,8 @@ pub enum Lint {
     PossibleMissingElse,
     Precedence,
     PrintLiteral,
+    PrintStderr,
+    PrintStdout,
     PrintWithNewline,
     PrintlnEmptyString,
     RedundantAtRestPattern,
@@ -83,6 +95,7 @@ pub enum Lint {
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
     SelfAssignment,
+    ShouldPanicWithoutExpect,
     SingleComponentPathImports,
     SingleElementLoop,
     SomeFilter,
@@ -95,8 +108,10 @@ pub enum Lint {
     Todo,
     TooManyArguments,
     TypeComplexity,
+    UnicodeNotNfc,
     UnnecessaryClippyCfg,
     UnneededWildcardPattern,
+    UnreadableLiteral,
     UnsafeCode,
     UnsafeRemovedFromName,
     UnusedUnit,
@@ -114,6 +129,8 @@ pub enum Lint {
 impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
+        Lint::AllowAttributes,
+        Lint::AllowAttributesWithoutReason,
         Lint::AlmostCompleteRange,
         Lint::ApproxConstant,
         Lint::BlanketClippyRestrictionLints,
@@ -127,10 +144,12 @@ impl Lint {
         Lint::CollapsibleIf,
         Lint::CrateInMacroDef,
         Lint::DbgMacro,
+        Lint::DecimalBitwiseOperands,
         Lint::DefaultInsteadOfIterEmpty,
         Lint::DeprecatedCfgAttr,
         Lint::DeprecatedClippyCfgAttr,
         Lint::DeprecatedSemver,
+        Lint::DocCommentDoubleSpaceLinebreaks,
         Lint::DocSuspiciousFootnotes,
         Lint::DoubleParens,
         Lint::DuplicateMod,
@@ -142,12 +161,15 @@ impl Lint {
         Lint::ExplicitWrite,
         Lint::FourForwardSlashes,
         Lint::IfSameThenElse,
+        Lint::IgnoreWithoutReason,
         Lint::InconsistentDigitGrouping,
         Lint::InfallibleDestructuringMatch,
+        Lint::InlineAlways,
         Lint::InlineFnWithoutBody,
         Lint::IntPlusOne,
         Lint::InvisibleCharacters,
         Lint::JustUnderscoresAndDigits,
+        Lint::LargeDigitGroups,
         Lint::LetWithTypeUnderscore,
         Lint::LintGroupsPriority,
         Lint::ManualCStrLiterals,
@@ -173,7 +195,10 @@ impl Lint {
         Lint::NeedlessParensOnRangeLiterals,
         Lint::NeedlessPubSelf,
         Lint::NeedlessRangeLoop,
+        Lint::NeedlessRawStringHashes,
+        Lint::NeedlessRawStrings,
         Lint::NeedlessReturn,
+        Lint::NonAsciiLiteral,
         Lint::NonMinimalCfg,
         Lint::NonstandardMacroBraces,
         Lint::OctalEscapes,
@@ -182,6 +207,8 @@ impl Lint {
         Lint::PossibleMissingElse,
         Lint::Precedence,
         Lint::PrintLiteral,
+        Lint::PrintStderr,
+        Lint::PrintStdout,
         Lint::PrintWithNewline,
         Lint::PrintlnEmptyString,
         Lint::RedundantAtRestPattern,
@@ -191,6 +218,7 @@ impl Lint {
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
         Lint::SelfAssignment,
+        Lint::ShouldPanicWithoutExpect,
         Lint::SingleComponentPathImports,
         Lint::SingleElementLoop,
         Lint::SomeFilter,
@@ -203,8 +231,10 @@ impl Lint {
         Lint::Todo,
         Lint::TooManyArguments,
         Lint::TypeComplexity,
+        Lint::UnicodeNotNfc,
         Lint::UnnecessaryClippyCfg,
         Lint::UnneededWildcardPattern,
+        Lint::UnreadableLiteral,
         Lint::UnsafeCode,
         Lint::UnsafeRemovedFromName,
         Lint::UnusedUnit,
@@ -224,6 +254,8 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn name(self) -> &'static str {
         match self {
+            Lint::AllowAttributes => "clippy::allow_attributes",
+            Lint::AllowAttributesWithoutReason => "clippy::allow_attributes_without_reason",
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
             Lint::ApproxConstant => "clippy::approx_constant",
             Lint::BlanketClippyRestrictionLints => "clippy::blanket_clippy_restriction_lints",
@@ -237,10 +269,12 @@ impl Lint {
             Lint::CollapsibleIf => "clippy::collapsible_if",
             Lint::CrateInMacroDef => "clippy::crate_in_macro_def",
             Lint::DbgMacro => "clippy::dbg_macro",
+            Lint::DecimalBitwiseOperands => "clippy::decimal_bitwise_operands",
             Lint::DefaultInsteadOfIterEmpty => "clippy::default_instead_of_iter_empty",
             Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
             Lint::DeprecatedClippyCfgAttr => "clippy::deprecated_clippy_cfg_attr",
             Lint::DeprecatedSemver => "clippy::deprecated_semver",
+            Lint::DocCommentDoubleSpaceLinebreaks => "clippy::doc_comment_double_space_linebreaks",
             Lint::DocSuspiciousFootnotes => "clippy::doc_suspicious_footnotes",
             Lint::DoubleParens => "clippy::double_parens",
             Lint::DuplicateMod => "clippy::duplicate_mod",
@@ -252,12 +286,15 @@ impl Lint {
             Lint::ExplicitWrite => "clippy::explicit_write",
             Lint::FourForwardSlashes => "clippy::four_forward_slashes",
             Lint::IfSameThenElse => "clippy::if_same_then_else",
+            Lint::IgnoreWithoutReason => "clippy::ignore_without_reason",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
             Lint::InfallibleDestructuringMatch => "clippy::infallible_destructuring_match",
+            Lint::InlineAlways => "clippy::inline_always",
             Lint::InlineFnWithoutBody => "clippy::inline_fn_without_body",
             Lint::IntPlusOne => "clippy::int_plus_one",
             Lint::InvisibleCharacters => "clippy::invisible_characters",
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
+            Lint::LargeDigitGroups => "clippy::large_digit_groups",
             Lint::LetWithTypeUnderscore => "clippy::let_with_type_underscore",
             Lint::LintGroupsPriority => "clippy::lint_groups_priority",
             Lint::ManualCStrLiterals => "clippy::manual_c_str_literals",
@@ -283,7 +320,10 @@ impl Lint {
             Lint::NeedlessParensOnRangeLiterals => "clippy::needless_parens_on_range_literals",
             Lint::NeedlessPubSelf => "clippy::needless_pub_self",
             Lint::NeedlessRangeLoop => "clippy::needless_range_loop",
+            Lint::NeedlessRawStringHashes => "clippy::needless_raw_string_hashes",
+            Lint::NeedlessRawStrings => "clippy::needless_raw_strings",
             Lint::NeedlessReturn => "clippy::needless_return",
+            Lint::NonAsciiLiteral => "clippy::non_ascii_literal",
             Lint::NonMinimalCfg => "clippy::non_minimal_cfg",
             Lint::NonstandardMacroBraces => "clippy::nonstandard_macro_braces",
             Lint::OctalEscapes => "clippy::octal_escapes",
@@ -292,6 +332,8 @@ impl Lint {
             Lint::PossibleMissingElse => "clippy::possible_missing_else",
             Lint::Precedence => "clippy::precedence",
             Lint::PrintLiteral => "clippy::print_literal",
+            Lint::PrintStderr => "clippy::print_stderr",
+            Lint::PrintStdout => "clippy::print_stdout",
             Lint::PrintWithNewline => "clippy::print_with_newline",
             Lint::PrintlnEmptyString => "clippy::println_empty_string",
             Lint::RedundantAtRestPattern => "clippy::redundant_at_rest_pattern",
@@ -301,6 +343,7 @@ impl Lint {
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
             Lint::SelfAssignment => "clippy::self_assignment",
+            Lint::ShouldPanicWithoutExpect => "clippy::should_panic_without_expect",
             Lint::SingleComponentPathImports => "clippy::single_component_path_imports",
             Lint::SingleElementLoop => "clippy::single_element_loop",
             Lint::SomeFilter => "clippy::some_filter",
@@ -313,10 +356,12 @@ impl Lint {
             Lint::Todo => "clippy::todo",
             Lint::TooManyArguments => "clippy::too_many_arguments",
             Lint::TypeComplexity => "clippy::type_complexity",
+            Lint::UnicodeNotNfc => "clippy::unicode_not_nfc",
             Lint::UnnecessaryClippyCfg => "clippy::unnecessary_clippy_cfg",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
             Lint::UnusedUnit => "clippy::unused_unit",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
+            Lint::UnreadableLiteral => "clippy::unreadable_literal",
             Lint::UnsafeCode => concat!("unsafe", "_code"),
             Lint::UnsafeRemovedFromName => "clippy::unsafe_removed_from_name",
             Lint::UnusualByteGroupings => "clippy::unusual_byte_groupings",
@@ -343,7 +388,25 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn default_level(self) -> Level {
         match self {
-            Lint::DbgMacro | Lint::Todo | Lint::UnsafeCode | Lint::UnwrapUsed => Level::Allow,
+            Lint::AllowAttributes
+            | Lint::AllowAttributesWithoutReason
+            | Lint::DbgMacro
+            | Lint::DecimalBitwiseOperands
+            | Lint::DocCommentDoubleSpaceLinebreaks
+            | Lint::IgnoreWithoutReason
+            | Lint::InlineAlways
+            | Lint::LargeDigitGroups
+            | Lint::NeedlessRawStringHashes
+            | Lint::NeedlessRawStrings
+            | Lint::NonAsciiLiteral
+            | Lint::PrintStderr
+            | Lint::PrintStdout
+            | Lint::ShouldPanicWithoutExpect
+            | Lint::Todo
+            | Lint::UnicodeNotNfc
+            | Lint::UnreadableLiteral
+            | Lint::UnsafeCode
+            | Lint::UnwrapUsed => Level::Allow,
             Lint::ApproxConstant
             | Lint::DeprecatedSemver
             | Lint::InlineFnWithoutBody
@@ -549,7 +612,24 @@ impl Lint {
             | Lint::SuspiciousUnaryOpFormatting
             | Lint::TestAttrInDoctest
             | Lint::UnnecessaryClippyCfg => &["clippy::all", "clippy::suspicious"],
-            Lint::DbgMacro | Lint::Todo | Lint::UnwrapUsed => &["clippy::restriction"],
+            Lint::AllowAttributes
+            | Lint::AllowAttributesWithoutReason
+            | Lint::DbgMacro
+            | Lint::NeedlessRawStrings
+            | Lint::NonAsciiLiteral
+            | Lint::PrintStderr
+            | Lint::PrintStdout
+            | Lint::Todo
+            | Lint::UnwrapUsed => &["clippy::restriction"],
+            Lint::DecimalBitwiseOperands
+            | Lint::DocCommentDoubleSpaceLinebreaks
+            | Lint::IgnoreWithoutReason
+            | Lint::InlineAlways
+            | Lint::LargeDigitGroups
+            | Lint::NeedlessRawStringHashes
+            | Lint::ShouldPanicWithoutExpect
+            | Lint::UnicodeNotNfc
+            | Lint::UnreadableLiteral => &["clippy::pedantic"],
             Lint::UnsafeCode => &[],
         }
     }
@@ -573,7 +653,7 @@ impl Lint {
             Lint::DbgMacro | Lint::Todo => {
                 "a macro of that name that comes from another crate by `#[macro_use]` is taken for std's; a call of std's \
                  is missed in a package where a file gives the name to a macro that others may call; in another macro's arguments, a call that the macro drops or \
-                 rewrites"
+                 rewrites; a macro that `use std::dbg as d` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls"
             }
             Lint::DuplicateMod => {
                 "a module that a macro writes or a symlink loads, or in another package; two loads under `cfg`s that can both be on, in a build that has one off"
@@ -632,20 +712,22 @@ impl Lint {
                  change the answer"
             }
             Lint::InconsistentDigitGrouping
+            | Lint::LargeDigitGroups
             | Lint::MistypedLiteralSuffixes
             | Lint::MixedCaseHexLiterals
+            | Lint::UnreadableLiteral
             | Lint::UnusualByteGroupings
             | Lint::ZeroPrefixedLiteral => "a number in a macro's arguments other than std's, or in a struct there before a `,` or a `)`",
             Lint::MultipleBoundLocations => "a function that a macro writes",
             Lint::NeedlessArbitrarySelfType => "a method that a macro writes or an attribute macro rewrites",
             Lint::NeedlessPubSelf => "an item in a macro's arguments",
             Lint::NonstandardMacroBraces => "a call in the body of a `macro`, and one that another macro writes",
-            Lint::OctalEscapes => "a string in a macro's arguments other than std's",
+            Lint::NeedlessRawStrings | Lint::OctalEscapes => "a string in a macro's arguments other than std's",
             Lint::OptionEnvUnwrap => "a call in a macro's arguments other than std's",
             Lint::PossibleMissingComma => "an array in a macro's arguments other than `vec!`'s",
             Lint::RedundantStaticLifetimes => {
                 "a constant in the arguments of `thread_local!` and the like; `rust-version` in Cargo.toml before \
-                 1.17"
+                 1.17; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it"
             }
             Lint::SingleComponentPathImports => "a `self::name` in a macro's tokens counts as a use of the import",
             Lint::TabsInDocComments => "docs under an attribute that may be a macro, or in a macro's arguments",
@@ -654,9 +736,33 @@ impl Lint {
                  in a `macro_rules!`, which clippy reports where it is written"
             }
             Lint::UnsafeRemovedFromName => "an import that a macro writes",
+            Lint::AllowAttributes | Lint::AllowAttributesWithoutReason | Lint::IgnoreWithoutReason | Lint::ShouldPanicWithoutExpect => {
+                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item that a `cfg` of a feature or a target takes away, which is reported"
+            }
+            Lint::DecimalBitwiseOperands => "an operator in the arguments of a macro that isn't std's",
+            Lint::DocCommentDoubleSpaceLinebreaks => {
+                "docs written as `/** */` or `#[doc = ..]`, or in a macro's arguments; a module's `//!` in its own file, which joins the docs of its `mod`; docs under an attribute that may be a macro; docs with a `cfg_attr` that a feature decides and gives `doc = ..` or `doc(hidden)`, such as `#[cfg_attr(test, doc = \"x\")]`"
+            }
+            Lint::InlineAlways => {
+                "a function that a macro writes or that is in another macro's arguments, or an `inline` in a `cfg_attr` that a feature or a target decides; a function whose body starts with a call of a macro that isn't std's, which may expand to nothing that clippy takes for work"
+            }
+            Lint::NeedlessRawStringHashes => {
+                "a string in a macro's arguments other than std's; an `#[expect]` of `needless_raw_strings` in another file's crate root"
+            }
+            Lint::NonAsciiLiteral => {
+                "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; a format string that a macro other than std's takes; the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
+            }
+            Lint::PrintStderr => {
+                "a call of std's macro in a file that gives the name to another macro elsewhere; a macro that `use std::println as p` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls; a call in the arguments of a macro that isn't std's, which clippy sees where the macro keeps it, or that a `macro_rules!` writes"
+            }
+            Lint::PrintStdout => {
+                "a call of std's macro in a file that gives the name to another macro elsewhere; a macro that `use std::println as p` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls; a call in the arguments of a macro that isn't std's, which clippy sees where the macro keeps it, or that a `macro_rules!` writes; a build script is found by `build` in `Cargo.toml` and its modules"
+            }
+            Lint::UnicodeNotNfc => {
+                "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; an `#[expect]` of `non_ascii_literal` in another file's crate root; the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
+            }
             Lint::BlanketClippyRestrictionLints => {
-                "`restriction` on the command line other than in a manifest's `[lints]`; an attribute that a `macro_rules!` body \
-                 writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature, \
+                "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature, \
                  a target or `test`; an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file"
             }
             Lint::DeprecatedCfgAttr => {

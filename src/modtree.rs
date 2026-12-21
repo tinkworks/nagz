@@ -203,6 +203,8 @@ pub struct Summary {
     pub cfgs: Vec<String>,
     pub mods: Vec<ModDecl>,
     pub macros: StdNames,
+    /// The text has a `macro_rules!`, which a file that renames a macro of std's may not know the names of.
+    pub has_rules: bool,
 }
 
 /// The [`Summary`] of a file's text. A file with no `mod name;` and no macro of one of std's names needs no parse. One that
@@ -210,11 +212,12 @@ pub struct Summary {
 #[must_use]
 pub fn summarize(text: &str) -> Summary {
     let (modules, macros) = (declares_file_module(text), arguments::may_rename_std(text));
+    let has_rules = text.contains("macro_rules");
     if !modules && !macros {
-        return Summary::default();
+        return Summary { has_rules, ..Summary::default() };
     }
-    let Some(source) = nesting::tree(text) else { return Summary::default() };
-    let mut summary = Summary::default();
+    let Some(source) = nesting::tree(text) else { return Summary { has_rules, ..Summary::default() } };
+    let mut summary = Summary { has_rules, ..Summary::default() };
     if modules {
         let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
         kept_texts(&texts, &mut summary.inner);

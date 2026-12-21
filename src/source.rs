@@ -123,18 +123,17 @@ fn lint_for(
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    if let Some((lint, message)) = metered("std_macros", || std_macro(&call))
-                        && !own.defines(&call)
-                    {
+                    let std = metered("std_macros", || std_macro(&call)).filter(|_| !own.defines(&call));
+                    if let Some((lint, message)) = std.or_else(|| metered("renamed_std_macros", || own.alias(&call).and_then(std_named))) {
                         at(lint, &node, message.into());
                     }
                     let found = metered("macro_arguments", || tokens::macro_arguments(&call)).into_iter();
-                    let is_own = |lint| match lint {
+                    let is_own = |found: &tokens::Found| match found.lint {
                         Lint::DbgMacro => own.has("dbg"),
                         Lint::Todo => own.has("todo"),
                         _ => false,
                     };
-                    for found in found.filter(|f| !is_own(f.lint)) {
+                    for found in found.filter(|f| !is_own(f)) {
                         report(found.lint, &node, found.start, found.message.into(), &found.scope);
                     }
                 }
@@ -200,6 +199,7 @@ fn lint_for(
             out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message });
         }
     }
+    crate::syntax::shadows::drop_shadowed(&mut out);
     out
 }
 
@@ -223,10 +223,15 @@ pub(crate) fn std_macro(call: &ast::MacroCall) -> Option<(Lint, &'static str)> {
     let path = call.path()?;
     // `dbg!` and `std::dbg!` are std's; `my::dbg!` isn't.
     let std_path = path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"));
-    match path.segment()?.name_ref()?.text() {
-        "dbg" if std_path => Some((Lint::DbgMacro, tokens::DBG)),
-        "todo" if std_path => Some((Lint::Todo, tokens::TODO)),
-        _ => None,
+    std_named(path.segment()?.name_ref()?.text()).filter(|_| std_path)
+}
+
+/// What `dbg_macro`, `todo` or a print lint says of a call of std's macro `name`.
+fn std_named(name: &str) -> Option<(Lint, &'static str)> {
+    match name {
+        "dbg" => Some((Lint::DbgMacro, tokens::DBG)),
+        "todo" => Some((Lint::Todo, tokens::TODO)),
+        name => crate::printing::of(name),
     }
 }
 
@@ -434,7 +439,9 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
         Lint::ExplicitWrite => true,
-        Lint::PrintLiteral | Lint::PrintWithNewline | Lint::PrintlnEmptyString => config.allow_print_in_tests,
+        Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
+            config.allow_print_in_tests
+        }
         _ => false,
     };
     let only_tests = |view: &View| view.above.test || inner.test || *test;
@@ -446,7 +453,11 @@ fn levels(lint: Lint, node: &SyntaxNode, around: &Above, inner: &tokens::Scope, 
     let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     let mut levels = BTreeSet::new();
     for view in &crates[at].views {
-        if (only_tests(view) && in_tests_allowed) || (lint == Lint::SingleComponentPathImports && !view.private) {
+        // clippy leaves a build script's prints to it: that is how it talks to cargo.
+        if (only_tests(view) && in_tests_allowed)
+            || (lint == Lint::SingleComponentPathImports && !view.private)
+            || (lint == Lint::PrintStdout && view.builds == Builds::Script)
+        {
             continue;
         }
         let having = having(&crates[at], view);

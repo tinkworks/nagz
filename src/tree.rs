@@ -242,6 +242,8 @@ impl<'f> Packages<'f> {
         config.force_warn.clone_from(&self.workspace.force_warn);
         config.deny_warnings = self.workspace.deny_warnings;
         config.take_lints(&lints);
+        // After the manifest's levels, `warnings` among them.
+        config.command_line_from(&self.workspace);
         config.flow.apply_package(&doc, Some(&self.workspace_manifest));
         if doc.contains_key("package") {
             config.apply_package(&doc, &self.workspace);
@@ -623,12 +625,23 @@ fn names_in<'a>(files: impl Iterator<Item = &'a Summary>, uses: bool) -> BTreeSe
 /// have the file, or the macro's file, those are the package's.
 fn std_names(files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, packages: &Packages<'_>, tree: &ModTree) -> Vec<StdNames> {
     let named: Vec<&PathBuf> = summaries.iter().filter(|(_, s)| !s.macros.is_empty()).map(|(path, _)| path).collect();
-    if named.is_empty() {
-        return vec![StdNames::default(); files.len()];
-    }
     let owns: HashMap<&Path, usize> = packages.dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
     let own = |path: &Path| path.ancestors().skip(1).find_map(|d| owns.get(d).copied());
     let having = |path: &Path| tree.views(path).iter().map(|(package, _)| *package).chain(own(path)).collect::<BTreeSet<usize>>();
+    // How many files of each package have a `macro_rules!`.
+    let mut rules: HashMap<usize, usize> = HashMap::new();
+    for (path, _) in summaries.iter().filter(|(_, s)| s.has_rules) {
+        for package in having(path) {
+            *rules.entry(package).or_default() += 1;
+        }
+    }
+    let others = |path: &Path| {
+        let own_rules = usize::from(summaries.get(path).is_some_and(|s| s.has_rules));
+        having(path).iter().any(|package| rules.get(package).is_some_and(|&n| n > own_rules))
+    };
+    if named.is_empty() {
+        return files.iter().map(|(path, _)| StdNames { others: !rules.is_empty() && others(path), ..StdNames::default() }).collect();
+    }
     let hands_on = |s: &Summary| s.mods.iter().any(|m| m.macro_use);
     // The packages with such a macro: the names that all of each package has, and its crates with theirs.
     let mut known: HashMap<usize, (BTreeSet<String>, Vec<CrateNames>)> = HashMap::new();
@@ -661,7 +674,7 @@ fn std_names(files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, 
         }
         each.into_iter().reduce(|a, b| &a & &b).unwrap_or_default()
     };
-    files.iter().map(|(path, _)| StdNames { open: of(path), ..StdNames::default() }).collect()
+    files.iter().map(|(path, _)| StdNames { open: of(path), others: !rules.is_empty() && others(path), ..StdNames::default() }).collect()
 }
 
 /// The files of a crate and the names of std's macros that it gives to its own.

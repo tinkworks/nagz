@@ -50,6 +50,8 @@ ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# What `unicode_not_nfc` compares a string with: clippy's own crate for it, with no feature (it needs only `alloc`).
+unicode-normalization = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 # Counts the allocations of a lint for the speed record (src/speed.rs): the allocator around it is `unsafe`, which nagz has

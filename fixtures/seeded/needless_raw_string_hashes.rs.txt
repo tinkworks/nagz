@@ -1,0 +1,56 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A raw string that has no quote or
+// backslash is `needless_raw_strings`' (`needless_raw_strings.rs.txt`), and where that is on this lint says nothing of
+// it; so every string here has one. `allow-one-hash-in-raw-strings` of clippy.toml is a unit test.
+#![allow(dead_code, unused, clippy::all, reason = "a fixture")]
+#![warn(clippy::needless_raw_string_hashes)]
+
+fn needed() {
+    let _ = r#"a "b" c"#;
+    let _ = r##"a "# b"##;
+    let _ = r###"a "## b"###;
+    let _ = br#"a "b" c"#;
+    let _ = cr#"a "b" c"#;
+}
+
+fn needless() {
+    let _ = r#"a\b"#; //~ clippy::needless_raw_string_hashes
+    let _ = r###"a"b"###; //~ clippy::needless_raw_string_hashes
+    let _ = r##"a "b" c"##; //~ clippy::needless_raw_string_hashes
+    let _ = r###"a "b" c"###; //~ clippy::needless_raw_string_hashes
+    let _ = r###"a "# b"###; //~ clippy::needless_raw_string_hashes
+    let _ = r####"a "## b"####; //~ clippy::needless_raw_string_hashes
+    let _ = r##"a\b"##; //~ clippy::needless_raw_string_hashes
+    let _ = br##"a "b" c"##; //~ clippy::needless_raw_string_hashes
+    let _ = cr##"a "b" c"##; //~ clippy::needless_raw_string_hashes
+    let _ = r##"a"#"##;
+    let _ = r####"a""# "####; //~ clippy::needless_raw_string_hashes
+    let _ = r###""#"###; //~ clippy::needless_raw_string_hashes
+    let _ = r###"" ""# "###; //~ clippy::needless_raw_string_hashes
+}
+
+fn in_macros() {
+    println!(r##"a "b""##); //~ clippy::needless_raw_string_hashes
+    println!(r#"a "b""#);
+    let _ = format!(r###"x"y"###); //~ clippy::needless_raw_string_hashes
+    assert_eq!(r##"a"b"##, "a\"c"); //~ clippy::needless_raw_string_hashes
+}
+
+fn in_patterns_and_attributes(s: &str) {
+    match s {
+        r##"a"b"## => {} //~ clippy::needless_raw_string_hashes
+        _ => {}
+    }
+    #[doc = r##"a "b""##] //~ clippy::needless_raw_string_hashes
+    fn f() {}
+}
+
+// Levels.
+#[allow(clippy::needless_raw_string_hashes, reason = "the function")]
+fn allowed() -> &'static str {
+    r##"a "b""##
+}
+
+#[allow(clippy::pedantic, reason = "the group")]
+fn allowed_by_the_group() -> &'static str {
+    r##"a "b""##
+}

@@ -13,8 +13,10 @@ use toml::{Table, Value};
 pub(crate) enum Builds {
     /// None: a test with `test = false`, a benchmark with `bench = false`.
     Never,
-    /// One without `cfg(test)`: an example, a build script.
+    /// One without `cfg(test)`: an example.
     Plain,
+    /// One without `cfg(test)`, and that cargo runs: a build script, whose crate name clippy knows by.
+    Script,
     /// One with it: an integration test, a benchmark, each without its harness too.
     Test,
     /// One of each: a library, a binary.
@@ -27,7 +29,7 @@ impl Builds {
     pub(crate) fn all(self) -> &'static [bool] {
         match self {
             Builds::Never => &[],
-            Builds::Plain => &[false],
+            Builds::Plain | Builds::Script => &[false],
             Builds::Test => &[true],
             Builds::Both => &[false, true],
         }
@@ -92,6 +94,7 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<
             let tested = says("test").unwrap_or(usual == Builds::Both || test);
             let measured = says("bench").unwrap_or(usual == Builds::Both || (usual == Builds::Test && !test));
             let builds = match (usual == Builds::Test, tested || measured) {
+                (false, false) if usual == Builds::Script => Builds::Script,
                 (false, false) => Builds::Plain,
                 (false, true) => Builds::Both,
                 (true, false) => Builds::Never,
@@ -129,7 +132,7 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> (Vec<
         let gone = scripts.iter().map(|p| reader.at(p)).filter(|p| !files.has(p));
         lost.extend(gone.map(|path| Lost { target: "build script".into(), path: Some(path) }));
     }
-    add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false, Builds::Plain);
+    add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false, Builds::Script);
     add(reader.of_kind("test", reader.inferred("tests"), auto("autotests"), &mut lost), true, Builds::Test);
     add(reader.of_kind("bench", reader.inferred("benches"), auto("autobenches"), &mut lost), false, Builds::Test);
     add(reader.of_kind("example", reader.inferred("examples"), auto("autoexamples"), &mut lost), false, Builds::Plain);
@@ -231,7 +234,7 @@ mod tests {
 
     #[test]
     fn a_target_s_kind_says_how_it_is_built() {
-        use Builds::{Both, Never, Plain, Test};
+        use Builds::{Both, Never, Plain, Script, Test};
         let files = ["src/lib.rs", "src/main.rs", "build.rs", "tests/t.rs", "benches/b.rs", "examples/e.rs"];
         let sources = files.iter().map(|p| (PathBuf::from(p), Vec::new()));
         let sources: Vec<(PathBuf, Vec<u8>)> = sources.collect();
@@ -242,7 +245,7 @@ mod tests {
         };
         // The library, the binary, the build script, the test, the benchmark and the example, as cargo 1.100.1 builds them
         // for `clippy --all-targets` (2026-12-20).
-        assert_eq!(of(""), [Both, Both, Plain, Test, Test, Plain]);
+        assert_eq!(of(""), [Both, Both, Script, Test, Test, Plain]);
         for (table, at, builds) in [
             ("[lib]\ntest = false\n", 0, Both),
             ("[lib]\ntest = false\nbench = false\n", 0, Plain),

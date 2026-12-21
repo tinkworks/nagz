@@ -6,6 +6,8 @@
 
 pub(crate) mod arguments;
 mod attributes;
+mod bit_masks;
+mod doc_breaks;
 mod docs;
 mod empty_lines;
 mod expressions;
@@ -17,8 +19,12 @@ mod items;
 mod literals;
 mod macro_calls;
 mod patterns;
+mod pedantic_attrs;
+pub(crate) mod raw_strings;
+pub(crate) mod shadows;
 pub(crate) mod single_imports;
 mod underscores;
+mod unicode;
 
 use crate::tokens::Scope;
 use crate::work::metered;
@@ -52,6 +58,18 @@ pub(crate) fn lint(
     own: &arguments::OwnMacros<'_>,
     report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &Scope),
 ) {
+    if matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::FN) {
+        metered("pedantic_attributes", || {
+            pedantic_attrs::conditional(node, config, &mut |lint, start, message, cfg| {
+                let mut scope = Scope::default();
+                if let Some(cfg) = cfg {
+                    scope.attrs = Rc::new(vec![cfg.to_string()]);
+                    scope.test = cfg == "cfg(test)";
+                }
+                report(lint, node, start, message, &scope);
+            });
+        });
+    }
     let mut sink =
         |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
     metered("attributes", || attributes::check(node, config, &mut sink));
@@ -60,6 +78,7 @@ pub(crate) fn lint(
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
         if name.text() == "dbg" {
             metered("invisible_characters", || invisible::dbg_call(node, own, &mut sink));
+            metered("unicode", || unicode::dbg_call(node, own, &mut sink));
         }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
@@ -79,14 +98,21 @@ fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: 
     idioms::check(node, config, outside, sink);
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => metered("single_imports", || single_imports::check(node, sink)),
+        K::ATTR => metered("pedantic_attributes", || pedantic_attrs::check(node, config, sink)),
         K::LITERAL => {
             metered("literals", || literals::check(node, config, outside, sink));
+            metered("raw_strings", || raw_strings::check(node, config, outside, sink));
+            metered("unicode", || unicode::check(node, outside, sink));
             metered("invisible_characters", || invisible::check(node, outside, sink));
         }
-        K::DOC_COMMENT => metered("tabs_in_doc_comments", || items::tabs(node, sink)),
+        K::DOC_COMMENT => {
+            metered("tabs_in_doc_comments", || items::tabs(node, sink));
+            metered("doc_breaks", || doc_breaks::check(node, sink));
+        }
         K::CALL_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR => metered("expressions", || expressions::check(node, outside, sink)),
         K::ARRAY_EXPR => metered("formatting", || formatting::check(node, outside, sink)),
         K::BIN_EXPR | K::IF_EXPR => {
+            metered("bit_masks", || bit_masks::check(node, sink));
             metered("expressions", || expressions::check(node, outside, sink));
             metered("formatting", || formatting::check(node, outside, sink));
         }
