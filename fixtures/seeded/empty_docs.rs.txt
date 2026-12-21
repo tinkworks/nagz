@@ -1,0 +1,100 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A doc comment can't have the
+// mark in it, so the line of the item says how far up with `^`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::empty_docs)]
+
+///
+pub fn one_line() {} //~^ clippy::empty_docs
+
+///
+///
+///
+pub fn three_lines() {} //~^^^ clippy::empty_docs
+
+///
+pub fn a_space() {} //~^ clippy::empty_docs
+
+///
+pub fn spaces() {} //~^ clippy::empty_docs
+
+/** */
+pub fn block() {} //~^ clippy::empty_docs
+
+/**
+ *
+ */
+pub fn block_lines() {} //~^^^ clippy::empty_docs
+
+///
+/** */
+pub fn both_kinds() {} //~^^ clippy::empty_docs
+
+pub struct Fields {
+    ///
+    pub a: u8, //~^ clippy::empty_docs
+    ///
+    pub b: u8, //~^ clippy::empty_docs
+}
+
+pub enum Variants {
+    ///
+    A, //~^ clippy::empty_docs
+}
+
+pub trait Methods {
+    ///
+    fn m(); //~^ clippy::empty_docs
+}
+
+impl Methods for Fields {
+    ///
+    fn m() {} //~^ clippy::empty_docs
+}
+
+mod inner {
+    //!
+    //~^ clippy::empty_docs
+}
+
+///
+#[inline]
+///
+pub fn around_an_attribute() {} //~^^^ clippy::empty_docs
+
+fn local() {
+    ///
+    fn nested() {} //~^ clippy::empty_docs
+}
+
+/// Some docs.
+pub fn full() {}
+
+/// Not
+///
+/// empty.
+pub fn full_in_the_middle() {}
+
+///
+/// Docs on the second line.
+pub fn second_line() {}
+
+/** A block comment with text. */
+pub fn full_block() {}
+
+pub fn no_docs() {}
+
+/// ```
+/// ```
+pub fn only_a_code_block() {}
+
+///
+#[allow(clippy::empty_docs)]
+pub fn allowed() {}
+
+///
+#[doc(hidden)]
+pub fn hidden() {}
+
+///! Not docs.
+///
+pub fn bang() {}

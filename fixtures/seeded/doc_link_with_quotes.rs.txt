@@ -1,0 +1,52 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). A doc comment can't have the
+// mark in it, so the line of the item says how far up with `^`.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::doc_link_with_quotes)]
+
+/// Links to ['single'] quotes.
+pub fn single() {} //~^ clippy::doc_link_with_quotes
+
+/// Links to ["double"] quotes.
+pub fn double() {} //~^ clippy::doc_link_with_quotes
+
+/// Both ['one'] and ["other"] on a line.
+pub fn both() {} //~^ clippy::doc_link_with_quotes
+
+/// A link to ['an item'] with a space.
+pub fn spaced() {} //~^ clippy::doc_link_with_quotes
+
+/// A link ['text'](https://example.com) with an address.
+pub fn with_an_address() {} //~^ clippy::doc_link_with_quotes
+
+/// On the second line,
+/// ['quoted'] it is.
+pub fn second() {} //~^ clippy::doc_link_with_quotes
+
+/** A ['block'] comment. */
+pub fn block() {} //~^ clippy::doc_link_with_quotes
+
+pub struct Field {
+    /// A ['field'] link.
+    pub a: u8, //~^ clippy::doc_link_with_quotes
+}
+
+/// A link to [`backticks`] and to [plain] and [Some text].
+pub fn fine() {}
+
+/// ['not a link and quoted at one end] or [text'].
+pub fn one_end() {}
+
+/// Quotes outside of a link: 'single' and "double", and a [link] after.
+pub fn outside() {}
+
+/// A link ['to](https://example.com) with a quote at one end.
+pub fn unbalanced() {}
+
+/// ```
+/// let a = ['x'];
+/// ```
+pub fn in_code() {}
+
+/// A link to ['allowed'].
+#[allow(clippy::doc_link_with_quotes)]
+pub fn allowed() {}
