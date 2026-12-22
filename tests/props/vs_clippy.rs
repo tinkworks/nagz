@@ -68,14 +68,19 @@ const KNOWN: &[Known] = &[
     Known {
         tag: "cfg-attr-other",
         lints: &[],
-        way: Way::Either,
+        way: Way::NagzSilent,
         note: "#42 (4): a `cfg_attr` that turns a lint on under a condition about a feature or the platform is not read",
     },
     Known {
         tag: "cfg-attr-test",
-        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
+        lints: &[
+            "clippy::duplicated_attributes",
+            "clippy::blanket_clippy_restriction_lints",
+            "clippy::mixed_attributes_style",
+            "clippy::useless_attribute",
+        ],
         way: Way::NagzSilent,
-        note: "Lint::gap: an attribute that a `cfg_attr(test, ..)` gives, which clippy sees in the test build: one that repeats another, or `restriction` as a group",
+        note: "Lint::gap: an attribute that a `cfg_attr(test, ..)` gives, which clippy sees in the test build: one that repeats another or is mixed with one of the other kind, one on a `use`, or `restriction` as a group",
     },
     Known {
         tag: "mod-attr-and-inner",
@@ -104,6 +109,8 @@ const KNOWN: &[Known] = &[
             "clippy::extra_unused_lifetimes",
             "clippy::init_numbered_fields",
             "clippy::legacy_numeric_constants",
+            "clippy::option_option",
+            "clippy::ref_option_ref",
         ],
         way: Way::NagzSilent,
         note: "Lint::gap: a name that a glob of another file may give is not taken for std's or the file's own",
@@ -127,6 +134,18 @@ const KNOWN: &[Known] = &[
         lints: &["clippy::wildcard_imports", "clippy::enum_glob_use"],
         way: Way::NagzSilent,
         note: "Lint::gap: a glob of a module in another file, or what it gives, isn't known",
+    },
+    Known {
+        tag: "twice-under-cfg",
+        lints: &["clippy::duplicate_mod"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: two loads of which a feature or a target may leave one out",
+    },
+    Known {
+        tag: "loaded-twice",
+        lints: &["clippy::dbg_macro"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a `dbg!` in a file that is loaded twice, when one of the loads allows it",
     },
     Known { tag: "cfg-off", lints: &[], way: Way::Either, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
 ];
@@ -316,11 +335,29 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
+            "twice-under-cfg",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                ("src/lib.rs", "mod a;\n#[cfg(unix)]\n#[path = \"a.rs\"]\nmod b;\n".into()),
+                ("src/a.rs", "pub fn f() {}\n".into()),
+            ],
+        ),
+        (
+            "loaded-twice",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                (
+                    "src/lib.rs",
+                    "#![allow(clippy::duplicate_mod)]\n#[warn(clippy::dbg_macro)]\nmod a;\n#[path = \"a.rs\"]\nmod b;\n".into(),
+                ),
+                ("src/a.rs", "pub fn f(x: u8) -> u8 {\n    dbg!(x)\n}\n".into()),
+            ],
+        ),
+        (
             "cfg-off",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                ("src/lib.rs", "#[cfg(windows)]\nmod x;\n#[path = \"x.rs\"]\nmod a;\n#[path = \"x.rs\"]\nmod b;\n".into()),
-                ("src/x.rs", "pub fn f() {}\n".into()),
+                ("src/lib.rs", "#[cfg(windows)]\npub fn f() -> u8 {\n    return 1;\n}\n".into()),
             ],
         ),
     ]
@@ -388,7 +425,9 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
-    ("cfg-off", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[("src/lib.rs", 1, "clippy::duplicate_mod")]),
+    ("twice-under-cfg", &[("src/lib.rs", 1, "clippy::duplicate_mod")], &[]),
+    ("loaded-twice", &[("src/a.rs", 2, "clippy::dbg_macro")], &[]),
+    ("cfg-off", &[], &[("src/lib.rs", 3, "clippy::needless_return")]),
 ];
 
 fn found(of: Expected) -> BTreeSet<Found> {

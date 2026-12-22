@@ -14,6 +14,7 @@ use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// What besides the exports decides whether a finding is there: an option of `clippy.toml`.
@@ -175,15 +176,41 @@ fn may_export_member(method: &SyntaxNode) -> bool {
 }
 
 /// Every finding of the crate that waits for its exports, with its file.
-pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> Option<String>, out: &mut Vec<(PathBuf, Finding)>) {
+///
+/// `hidden` gives the files that its macros may load ([`crate::hidden::files`]), asked only when a candidate depends on them.
+pub(crate) fn check(
+    krate: &Crate<'_>,
+    config: &Config,
+    read: &dyn Fn(&Path) -> Option<String>,
+    hidden: &dyn Fn() -> Option<BTreeSet<PathBuf>>,
+    out: &mut Vec<(PathBuf, Finding)>,
+) {
     let names = std::cell::OnceCell::new();
     let names = || names.get_or_init(|| Names::new(krate));
+    let hidden_files = std::cell::OnceCell::new();
+    let hidden = || hidden_files.get_or_init(hidden).as_ref();
     let values = std::cell::OnceCell::new();
-    let values = || values.get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, read));
+    // Every file of the crate is read for these, so only the names of candidates that some level reports are looked for.
+    let values = || {
+        values.get_or_init(|| {
+            let unnamed = krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item))).filter_map(|(m, item)| match item {
+                Item::Gated(p) => match &p.gate {
+                    Gate::Unnamed(name) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => Some(name.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            crate::syntax::uses::unused_async::named_as_values(krate, &unnamed.collect(), hidden(), read)
+        })
+    };
     for (m, module) in krate.modules.iter().enumerate() {
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
             if !p.when.holds(config) {
+                continue;
+            }
+            let levels = levels_of(krate, config, p.lint, &module.attrs, &p.attrs);
+            if levels.is_empty() {
                 continue;
             }
             if let Gate::Entry(path) = &p.gate
@@ -203,7 +230,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
                 Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
-                && crate::item_names::is_built(krate, enumeration, variant, read)
+                && crate::item_names::is_built(krate, enumeration, variant, hidden(), read)
             {
                 continue;
             }
@@ -228,7 +255,6 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
             if skip {
                 continue;
             }
-            let levels = levels_of(krate, config, p.lint, &module.attrs, &p.attrs);
             let At { line, column } = p.at;
             out.extend(
                 levels
@@ -241,13 +267,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
 
 /// The levels a lint is reported at for a node with the attributes `own` in a module with `module`'s, in the builds of the crate
 /// that have it.
-pub(crate) fn levels_of(
-    krate: &Crate<'_>,
-    config: &Config,
-    lint: Lint,
-    module: &Attrs,
-    own: &Attrs,
-) -> std::collections::BTreeSet<crate::Level> {
+pub(crate) fn levels_of(krate: &Crate<'_>, config: &Config, lint: Lint, module: &Attrs, own: &Attrs) -> BTreeSet<crate::Level> {
     let only_tests = module.test || own.test;
     let cfgs = module.cfg.iter().chain(&own.cfg).map(String::as_str);
     let having = crate::builds::Having::of(krate.builds, only_tests, cfgs, &config.features);

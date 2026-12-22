@@ -359,9 +359,19 @@ fn is_doc_hidden(attr: &str) -> bool {
 /// Does some code of the crate build the variant `variant` of `enumeration`: a path of an expression that ends in it and
 /// begins at the enum (or at nothing, for one imported), or anything a macro has that may? A pattern, `Self::V` and a
 /// type alias's path don't, as clippy's lint has it.
-pub(crate) fn is_built(krate: &Crate<'_>, enumeration: &str, variant: &str, read: &dyn Fn(&Path) -> Option<String>) -> bool {
+///
+/// `hidden` are the files that the crate's macros may load ([`crate::hidden::files`]); when they can't be told, one may build it.
+pub(crate) fn is_built(
+    krate: &Crate<'_>,
+    enumeration: &str,
+    variant: &str,
+    hidden: Option<&BTreeSet<PathBuf>>,
+    read: &dyn Fn(&Path) -> Option<String>,
+) -> bool {
+    let Some(hidden) = hidden else { return true };
     // The build without `cfg(test)` is one of those clippy looks at, so code that only tests have builds nothing.
-    let files: BTreeSet<&Path> = krate.modules.iter().filter(|m| !m.attrs.test).map(|m| m.file).collect();
+    let of_modules = krate.modules.iter().filter(|m| !m.attrs.test).map(|m| m.file);
+    let files: BTreeSet<&Path> = of_modules.chain(hidden.iter().map(PathBuf::as_path)).collect();
     files.into_iter().filter_map(read).filter(|text| text.contains(variant)).any(|text| {
         let file = SourceFile::parse(&text, Edition::Edition2024).tree();
         file.syntax()
@@ -524,6 +534,21 @@ mod tests {
         assert_eq!(lines(Lint::ManualNonExhaustive, &format!("{head}fn f() -> E {{ E::__Hidden }}\n"), &Config::default()), [0; 0]);
         let test = format!("{head}#[cfg(test)]\nmod tests {{ fn f() -> super::E {{ super::E::__Hidden }} }}\n");
         assert_eq!(lines(Lint::ManualNonExhaustive, &test, &Config::default()), [1]);
+    }
+
+    #[test]
+    fn a_variant_built_in_a_module_that_a_macro_declares_is_built() {
+        // As real clippy 1.100.1 has it: `cfg_rt! { mod rt; }` and `modules!(rt)` load a file as any `mod` does.
+        let head = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n";
+        let of = |macros: &str, rt: &str| {
+            let lib = format!("{head}{macros}");
+            in_files(&[("src/lib.rs", &lib), ("src/rt.rs", rt)], Lint::ManualNonExhaustive)
+        };
+        let built = "pub fn h() -> crate::E { crate::E::__Hidden }\n";
+        for macros in ["cfg_rt! { mod rt; }\n", "macro_rules! modules { ($n:ident) => { mod $n; } }\nmodules!(rt);\n"] {
+            assert_eq!(of(macros, built), [""; 0], "{macros}");
+            assert_eq!(of(macros, ""), ["src/lib.rs:1"], "{macros}");
+        }
     }
 
     #[test]

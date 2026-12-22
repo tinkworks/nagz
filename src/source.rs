@@ -479,6 +479,11 @@ fn levels(
     };
     let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     let mut levels = BTreeSet::new();
+    // An attribute that a `cfg_attr` gives in one of the two builds isn't in the code of a crate without that build, as
+    // `cfg_attr(not(test), ..)` in an integration test.
+    if !some_crate && !inner.attrs.is_empty() && crate::syntax::is_of_one_attribute(lint) {
+        return levels;
+    }
     for view in &crates[at].views {
         // clippy leaves a build script's prints to it: that is how it talks to cargo.
         if (lint == Lint::SingleComponentPathImports && !view.private)
@@ -510,7 +515,13 @@ fn levels(
         let of_crate = view.of_root.unwrap_or(above.len() + of_file);
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
-        levels.extend(config.levels_at(lint, &builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
+        let found = config.levels_at(lint, &builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>());
+        // clippy looks at a `dbg!` once in a crate, at the level of the first module that loads its file. Which that is isn't
+        // known here, nor whether two ways to have the file are of one crate: one that allows it leaves nothing to report.
+        if lint == Lint::DbgMacro && found.is_empty() && !builds.is_empty() {
+            return found;
+        }
+        levels.extend(found);
     }
     levels
 }
@@ -712,11 +723,14 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
 
 /// The level an attribute's text, as [`attr_text`] gives it, sets for what `names` knows, which says whether a name
 /// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when its
-/// predicate holds in every build that has `cfg(test)` or not, as `test` says; the last of several levels in it wins.
+/// predicate holds in every build that has `cfg(test)` or not, as `test` says; the last of several levels in it wins. Where a
+/// feature or a target decides, only an `allow` or `expect` counts: the code may be clean for whoever runs clippy, and a
+/// finding that clippy doesn't have is worse than a missed one.
 pub(crate) fn text_level(text: &str, test: bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
     if let Some((when, attrs)) = cfg_attr(text) {
-        let holds = crate::cfg::holds(when, test) == Some(true);
-        return attrs.into_iter().filter(|_| holds).filter_map(|a| text_level(a, test, names)).last();
+        let holds = crate::cfg::holds(when, test);
+        let set = attrs.into_iter().filter(|_| holds != Some(false)).filter_map(|a| text_level(a, test, names)).last();
+        return set.filter(|s| holds.is_some() || s.level == Level::Allow);
     }
     let levels =
         [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];

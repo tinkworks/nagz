@@ -350,6 +350,19 @@ mod tests {
     }
 
     #[test]
+    fn an_attribute_that_a_target_has_no_build_with_is_not_there() {
+        // #42: an integration test has no build without `cfg(test)`, and an example none with it.
+        let gives =
+            |cfg: &str| format!("#![warn(clippy::allow_attributes)]\n#[cfg_attr({cfg}, allow(dead_code))]\nfn f() {{}}\nfn main() {{}}\n");
+        let of = |path: &str, cfg: &str| {
+            crate::crate_lints::tests::found(&[("src/lib.rs", ""), (path, gives(cfg).as_str())], Lint::AllowAttributes).len()
+        };
+        assert_eq!((of("tests/it.rs", "not(test)"), of("tests/it.rs", "test")), (0, 1));
+        assert_eq!((of("examples/e.rs", "not(test)"), of("examples/e.rs", "test")), (1, 0));
+        assert_eq!((of("src/bin/b.rs", "not(test)"), of("src/bin/b.rs", "test")), (1, 1));
+    }
+
+    #[test]
     fn an_allow_is_found_at_its_name_and_a_missing_reason_at_its_hash() {
         let text = "#![allow(dead_code)]\n#[allow(dead_code)]\nfn f() {}\n";
         assert_eq!(places(Lint::AllowAttributes, text), [(2, 3)]);

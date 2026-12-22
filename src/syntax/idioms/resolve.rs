@@ -29,22 +29,29 @@ struct Bindings {
     other_glob: bool,
     /// There is a `use super::*`: the names of the parent module, which `std_path` reads where the parent is in the file.
     super_glob: bool,
+    /// What the globs of a module or an `enum` in this file (`use self::a::*`) name: the items of the module, or the `enum`.
+    held: Vec<SyntaxNode>,
+    /// A macro is called in the place of an item, which may give any name.
+    has_macro: bool,
 }
 
 impl Bindings {
     fn of(scope: &SyntaxNode) -> Bindings {
         let mut out = Bindings::default();
+        // The paths after `self::` of the globs of what may be in this file.
+        let mut own_globs = Vec::new();
         for item in crate::work::counted(scope.children()) {
             match item.kind() {
                 SyntaxKind::USE => {
                     if let Some(tree) = ast::Use::cast(item).and_then(|u| u.use_tree()) {
-                        out.imports(&tree, &[]);
+                        out.imports(&tree, &[], &mut own_globs);
                     }
                 }
                 SyntaxKind::MODULE | SyntaxKind::ENUM | SyntaxKind::UNION | SyntaxKind::TRAIT | SyntaxKind::TYPE_ALIAS => {
                     out.declare(&item, true, false);
                 }
                 SyntaxKind::STRUCT => out.declare(&item, true, true),
+                SyntaxKind::MACRO_CALL => out.has_macro = true,
                 SyntaxKind::FN | SyntaxKind::CONST | SyntaxKind::STATIC => out.declare(&item, false, true),
                 SyntaxKind::EXTERN_CRATE => {
                     let name = ast::ExternCrate::cast(item).and_then(|c| c.rename().and_then(|r| r.name()).map(|n| n.text().to_string()));
@@ -55,6 +62,13 @@ impl Bindings {
                 }
                 _ => {}
             }
+        }
+        if !own_globs.is_empty() {
+            // `self` is the module, also in a block of it.
+            let module = scope.ancestors().find(|n| matches!(n.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE));
+            let named: Option<HashSet<SyntaxNode>> = own_globs.iter().map(|path| held(module.as_ref()?, path)).collect();
+            out.other_glob |= named.is_none();
+            out.held = named.into_iter().flatten().collect();
         }
         out
     }
@@ -78,8 +92,8 @@ impl Bindings {
         }
     }
 
-    /// The names that `tree` imports, under `prefix`.
-    fn imports(&mut self, tree: &ast::UseTree, prefix: &[String]) {
+    /// The names that `tree` imports, under `prefix`. A glob of something in this scope goes to `own_globs`.
+    fn imports(&mut self, tree: &ast::UseTree, prefix: &[String], own_globs: &mut Vec<Vec<String>>) {
         let mut path = prefix.to_vec();
         if let Some(own) = tree.path() {
             // `use ::std::io` and `use std::io` are the same here: `std` is a crate and not a name in scope.
@@ -92,7 +106,7 @@ impl Bindings {
         }
         if let Some(list) = tree.use_tree_list() {
             for inner in list.use_trees() {
-                self.imports(&inner, &path);
+                self.imports(&inner, &path, own_globs);
             }
             return;
         }
@@ -100,6 +114,7 @@ impl Bindings {
             match canonical(&path) {
                 Some(std) => self.globs.push(std),
                 None if path == ["super"] => self.super_glob = true,
+                None if path.len() > 1 && path[0] == "self" => own_globs.push(path[1..].iter().map(|n| bare(n).to_string()).collect()),
                 None => self.other_glob = true,
             }
             return;
@@ -116,6 +131,44 @@ impl Bindings {
         // A path that starts in another crate is kept as written, for the lints that ask for one.
         self.put(bare(&name), true, true, Some(canonical(&path).unwrap_or(path)));
     }
+}
+
+/// What `path`, from the scope `scope`, leads to through modules with their items here: the items of a module, or an `enum`.
+/// `None` for anything else, and for one of two things of one name.
+fn held(scope: &SyntaxNode, path: &[String]) -> Option<SyntaxNode> {
+    let mut at = scope.clone();
+    for (i, name) in path.iter().enumerate() {
+        let mut named = crate::work::counted(at.children()).filter(|n| {
+            matches!(n.kind(), SyntaxKind::MODULE | SyntaxKind::ENUM)
+                && ast::AnyHasName::cast(n.clone()).and_then(|n| n.name()).is_some_and(|n| bare(n.text()) == name)
+        });
+        let (one, None) = (named.next()?, named.next()) else { return None };
+        at = match one.kind() {
+            SyntaxKind::ENUM if i + 1 == path.len() => one,
+            _ => ast::Module::cast(one)?.item_list()?.syntax().clone(),
+        };
+    }
+    Some(at)
+}
+
+/// How many globs in each other are followed.
+const DEEPEST: usize = 8;
+
+/// May a glob of `held` (see [`Bindings`]) give the name `name`? Yes when what it has isn't all known.
+fn may_give(held: &SyntaxNode, name: &str, of_file: bool, depth: usize) -> bool {
+    if let Some(e) = ast::Enum::cast(held.clone()) {
+        let mut variants = e.variant_list().into_iter().flat_map(|l| l.variants());
+        return variants.any(|v| v.name().is_none_or(|n| bare(n.text()) == name));
+    }
+    let of = bindings(held, of_file);
+    depth == 0
+        || of.other_glob
+        || of.super_glob
+        || !of.globs.is_empty()
+        || of.has_macro
+        || of.types.contains_key(name)
+        || of.values.contains_key(name)
+        || of.held.iter().any(|h| may_give(h, name, of_file, depth - 1))
 }
 
 /// `path` with `core` as `std`, when it starts in a crate of std's.
@@ -280,7 +333,7 @@ pub(in crate::syntax) fn resolve(
             if rooted {
                 continue;
             }
-            if found.other_glob {
+            if found.other_glob || found.held.iter().any(|h| may_give(h, first, of_file, DEEPEST)) {
                 return None;
             }
             if found.super_glob && found.globs.is_empty() && of_file {

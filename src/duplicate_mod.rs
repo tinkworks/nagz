@@ -9,6 +9,7 @@ use crate::builds::may_have;
 use crate::krate::{Crate, Load};
 use crate::outline::At;
 use crate::{Config, Finding, Level, Lint, cfg};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -46,10 +47,12 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
             if counted[i] {
                 continue;
             }
-            // Loads that no build has together, such as one per platform, are no duplicates.
+            // Loads that no build has together, such as one per platform, are no duplicates. Nor are two of which a build may
+            // have only one: a feature or a target that isn't known decides.
             let again: Vec<usize> = (i + 1..loads.len())
                 .filter(|&j| !krate.alternatives(first.module, loads[j].module))
                 .filter(|&j| cfg::together(first.attrs.cfg.iter().chain(&loads[j].attrs.cfg).map(String::as_str)) == Some(true))
+                .filter(|&j| both_or_none(&first.attrs.cfg, &loads[j].attrs.cfg, test))
                 .collect();
             if again.is_empty() {
                 continue;
@@ -62,6 +65,17 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
             out.push((first.from.clone(), Finding { lint: Lint::DuplicateMod, level, line, column, message }));
         }
     }
+}
+
+/// Whether each build with `cfg(test)`, or each without it, as `test` says, has code under all the predicates `a` when it has code
+/// under all of `b`, and the other way round.
+fn both_or_none(a: &[String], b: &[String], test: bool) -> bool {
+    let build = if test { "test" } else { "not(test)" };
+    let of = |cfgs: &[String]| -> Vec<String> { cfgs.iter().cloned().chain([build.to_string()]).collect() };
+    let (a, b) = (of(a), of(b));
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.iter().map(String::as_str).collect(), b.iter().map(String::as_str).collect());
+    let fuel = Cell::new(usize::MAX);
+    a == b || (cfg::implies(&a, &b, &fuel) && cfg::implies(&b, &a, &fuel))
 }
 
 #[cfg(test)]
@@ -114,8 +128,21 @@ mod tests {
         assert_eq!(two("unix", "windows"), 0);
         assert_eq!(two("feature = \"a\"", "not(feature = \"a\")"), 0);
         assert_eq!(two("docsrs", "unix"), 0);
-        assert_eq!(two("test", "unix"), 1);
+        assert_eq!(two("test", "all()"), 1);
+        assert_eq!(two("unix", "unix"), 1);
         assert_eq!(two("unix", "target_os = \"wasi\""), 0);
+    }
+
+    /// #42: clippy on a Mac or Linux has one of the two loads, and none of the lint.
+    #[test]
+    fn a_load_that_a_build_may_lack_is_not_the_first_of_two() {
+        let x = |cfg: &str, name: &str| format!("{cfg}\n#[path = \"x.rs\"]\nmod {name};\n");
+        let of = |root: &str| duplicates(&[("src/lib.rs", root), ("src/x.rs", "")]);
+        for cfg in ["#[cfg(windows)]", "#[cfg(unix)]", "#[cfg(feature = \"a\")]", "#[cfg(any(test, windows))]"] {
+            assert_eq!(of(&format!("{}{}", x("", "a"), x(cfg, "b"))).len(), usize::from(cfg.contains("test")), "{cfg}");
+        }
+        // The two that every build has.
+        assert_eq!(of(&format!("{}{}{}", x("#[cfg(windows)]", "a"), x("", "b"), x("", "c"))), ["src/lib.rs:5"]);
     }
 
     #[test]
@@ -145,7 +172,8 @@ mod tests {
         let root = "#[cfg_attr(unix, path = \"x.rs\")]\n#[cfg_attr(not(unix), path = \"y.rs\")]\nmod a;\n#[cfg(unix)]\n#[path = \"y.rs\"]\nmod b;\n";
         assert_eq!(duplicates(&[("src/lib.rs", root), ("src/x.rs", ""), ("src/y.rs", "")]), [""; 0]);
         let root = root.replace("#[cfg(unix)]\n", "");
-        assert_eq!(duplicates(&[("src/lib.rs", &root), ("src/x.rs", ""), ("src/y.rs", "")]), ["src/lib.rs:1"]);
+        // `y.rs` is loaded twice off Unix, and once on it.
+        assert_eq!(duplicates(&[("src/lib.rs", &root), ("src/x.rs", ""), ("src/y.rs", "")]), [""; 0]);
     }
 
     #[test]

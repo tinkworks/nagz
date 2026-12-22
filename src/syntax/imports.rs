@@ -359,8 +359,10 @@ fn item_name(item: &ast::Item) -> Option<String> {
 }
 
 /// Does a name that `given` has occur in `scope`, outside `glob` itself and code a `cfg` may leave out, and is not declared there?
+/// A module in it looks its names up in itself: one with a `use super::*` has them from here too.
 fn is_used(given: &HashSet<String>, scope: &SyntaxNode, glob: &SyntaxNode) -> bool {
     let own = declared(scope);
+    let given: HashSet<String> = given.difference(&own).cloned().collect();
     let mut walk = scope.preorder_with_tokens();
     while let Some(event) = walk.next() {
         match event {
@@ -369,16 +371,29 @@ fn is_used(given: &HashSet<String>, scope: &SyntaxNode, glob: &SyntaxNode) -> bo
             {
                 walk.skip_subtree();
             }
-            WalkEvent::Enter(NodeOrToken::Token(t)) if t.kind() == SyntaxKind::IDENT && is_use_of_a_name(&t) => {
-                let name = bare(t.text());
-                if given.contains(name) && !own.contains(name) {
+            WalkEvent::Enter(NodeOrToken::Node(n)) if n.kind() == SyntaxKind::MODULE => {
+                walk.skip_subtree();
+                let inside =
+                    ast::Module::cast(n).and_then(|m| m.item_list()).filter(|list| is_module(scope) && has_all_above(list.syntax()));
+                if inside.is_some_and(|list| is_used(&given, list.syntax(), glob)) {
                     return true;
                 }
+            }
+            WalkEvent::Enter(NodeOrToken::Token(t))
+                if t.kind() == SyntaxKind::IDENT && given.contains(bare(t.text())) && is_use_of_a_name(&t) =>
+            {
+                return true;
             }
             _ => {}
         }
     }
     false
+}
+
+/// Does the module with the items `list` have a `use super::*`?
+fn has_all_above(list: &SyntaxNode) -> bool {
+    let trees = list.children().filter_map(ast::Use::cast).filter_map(|u| u.use_tree());
+    trees.flat_map(|tree| globs(&tree)).any(|glob| full_path(&glob).0 == ["super"])
 }
 
 /// Is `token` a name that is looked up: the start of a path, or a pattern, and no declaration?
@@ -641,6 +656,19 @@ mod tests {
         assert_eq!(places(WILD, &text.replace("y();", "x();")).iter().filter(|p| p.0 == 2).count(), 1);
         // A module that a macro may add to.
         assert_eq!(places(WILD, "mod a { m!(); }\nuse a::*;\nfn f() { 1; }\n"), NONE);
+    }
+
+    /// #42: a module's own names, used in it, are no use of a glob outside, as real clippy 1.100.1 has it (2026-12-21).
+    #[test]
+    fn a_name_in_a_module_is_not_a_use_of_a_glob_around_it() {
+        let text = "use self::a::*;\nmod a { pub struct S; pub fn f() -> S { S } }\nfn g() {}\n";
+        assert_eq!(places(WILD, text), NONE);
+        assert_eq!(places(WILD, &text.replace("fn g() {}", "fn g() { f(); }")), [(1, 5)]);
+        // A module with a glob of this one has the names from here, but for those it declares.
+        let below = |more: &str| places(WILD, &format!("{text}mod b {{ use super::*; {more} fn h() {{ f(); }} }}\n")).contains(&(1, 5));
+        assert!(below(""));
+        assert!(!below("fn f() {}"));
+        assert_eq!(places(ENUM, "fn k() { use self::E::*; mod m { fn A() {} fn h() { A(); } } }\nenum E { A }\n"), NONE);
     }
 
     #[test]

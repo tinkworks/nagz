@@ -327,6 +327,31 @@ mod tests {
         assert_eq!(places(O, "fn f(x: Option<u8>, y: Option<Vec<Option<u8>>>) {}"), []);
     }
 
+    /// As real clippy 1.100.1 has it (2026-12-21).
+    #[test]
+    fn a_glob_of_a_module_of_the_file_gives_only_what_the_module_has() {
+        let f = "fn f(x: &Option<&u8>) {}\n";
+        let of = |before: &str| places(R, &format!("{before}\n{f}")).len();
+        assert_eq!(of("use self::m::*; mod m { pub fn g() {} }"), 1);
+        assert_eq!(of("use self::m::n::*; mod m { pub mod n { pub struct S; } }"), 1);
+        assert_eq!(of("use self::E::*; enum E { A, B }"), 1);
+        assert_eq!(of("use self::m::*; mod m { pub use self::n::*; pub mod n {} }"), 1);
+        // One that has the name, or may have it.
+        for unknown in [
+            "use self::m::*; mod m { pub struct Option<T>(T); }",
+            "use self::m::*; mod m { pub use self::n::*; pub mod n { pub struct Option<T>(T); } }",
+            "use self::m::*; mod m { pub use crate::x::*; }",
+            "use self::m::*; mod m { pub use super::*; }",
+            "use self::m::*; mod m { items!(); }",
+            "use self::m::*; #[cfg(unix)] mod m {} #[cfg(windows)] mod m {}",
+            "use self::m::*; mod m;",
+            "use self::m::*;",
+        ] {
+            assert_eq!(of(unknown), 0, "{unknown}");
+        }
+        assert_eq!(places(R, "mod m {}\nfn f() { use self::m::*; fn g(x: &Option<&u8>) {} }").len(), 1);
+    }
+
     #[test]
     fn only_std_option_is_one() {
         assert_eq!(places(O, "struct Option<T>(T);\nfn f(x: Option<Option<u8>>) {}"), []);

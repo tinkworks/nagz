@@ -137,7 +137,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::UnusedAsync => {
             "a function that another file may name: any word of its name that is no call in a file of the crate counts as a use \
              as a value (clippy asks what each path resolves to), and so does a word in code that no build has; a crate with an \
-             `include!` or a file that can't be read is silent; a function that a macro or an attribute such as `#[tokio::main]` \
+             `include!`, a macro that has a `path = ..` or a file that can't be read is silent; a file beside the crate's that no crate \
+             loads counts, as a macro may load it; a name that a macro puts together (`paste!`) isn't seen, and its function is reported; a function that a macro or an attribute such as `#[tokio::main]` \
              rewrites; the `.await` in the tokens of a macro counts, wherever the macro puts it"
         }
         Lint::UnusedAsyncTraitImpl => {

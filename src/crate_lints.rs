@@ -12,11 +12,12 @@ use crate::safety_doc::Site;
 use crate::source::predicate;
 use crate::targets::{Target, targets};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, nesting, safety_doc};
+use crate::{Cache, Config, Finding, duplicate_mod, gated, hidden, item_names, nesting, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// A package: its directory and its levels.
 pub(crate) type Package<'a> = (&'a Path, &'a Config);
@@ -88,12 +89,20 @@ pub(crate) fn lint_packages(
         }
         load(missing.into_iter().collect(), &mut outlines);
     }
+    // The files that some crate loads, for a crate with a macro that may load one of the others.
+    let loaded = OnceLock::new();
+    let loaded = || {
+        loaded.get_or_init(|| {
+            let walk = |(target, config): &(Target, Config)| Crate::walk(&target.root, &start(target, config), &outlines, files).files();
+            roots.iter().flat_map(walk).collect::<HashSet<PathBuf>>()
+        })
+    };
     let found = on_threads(&roots, threads, |(target, config)| {
         let mut krate = Crate::walk(&target.root, &start(target, config), &outlines, files);
         krate.edition_2015 = target.edition_2015;
         krate.builds = target.builds;
         krate.entry = target.entry;
-        let (sites, found) = lint_crate(&krate, config, files);
+        let (sites, found) = lint_crate(&krate, config, files, &|| hidden::files(&krate, files, loaded()));
         (sites, found, krate.cut)
     });
     let (mut sites, mut duplicates, mut cut) = (Vec::new(), Vec::new(), BTreeSet::new());
@@ -179,7 +188,7 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
     let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
     let krate = Crate::walk(&root, &above, &outlines, &files);
-    let (sites, duplicates) = lint_crate(&krate, config, &files);
+    let (sites, duplicates) = lint_crate(&krate, config, &files, &|| hidden::files(&krate, &files, &HashSet::new()));
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 
@@ -196,12 +205,17 @@ fn waits_for_the_crate(items: &[Item], in_module: bool) -> bool {
 }
 
 /// The places that may lack safety docs, and the modules that are loaded twice.
-fn lint_crate(krate: &Crate<'_>, config: &Config, files: &dyn Files) -> (Vec<Site>, Vec<(PathBuf, Finding)>) {
+fn lint_crate(
+    krate: &Crate<'_>,
+    config: &Config,
+    files: &dyn Files,
+    hidden: &dyn Fn() -> Option<BTreeSet<PathBuf>>,
+) -> (Vec<Site>, Vec<(PathBuf, Finding)>) {
     let (mut sites, mut duplicates) = (Vec::new(), Vec::new());
     safety_doc::check(krate, config, &|path| files.text(&normalize(path, files)), &mut sites);
     duplicate_mod::check(krate, config, files.root(), &mut duplicates);
     crate::work::metered("exports", || {
-        gated::check(krate, config, &|path| files.text(&normalize(path, files)), &mut duplicates);
+        gated::check(krate, config, &|path| files.text(&normalize(path, files)), hidden, &mut duplicates);
         item_names::module_inception(krate, config, &mut duplicates);
     });
     (sites, duplicates)

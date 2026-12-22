@@ -286,6 +286,8 @@ pub(crate) enum Kind {
     ReadonlyFalse,
     ExitCall,
     UnusedAsyncFn,
+    UnusedAsyncPub,
+    AsyncNamed,
     AsyncWithAwait,
     UnusedSelfMethod,
     ItemAfterStatement,
@@ -419,6 +421,8 @@ impl Kind {
             Kind::ReadonlyFalse => "permissions:readonly-false",
             Kind::ExitCall => "exit:call",
             Kind::UnusedAsyncFn => "async:unused",
+            Kind::UnusedAsyncPub => "async:unused-pub",
+            Kind::AsyncNamed => "async:named-as-a-value",
             Kind::AsyncWithAwait => "async:awaits",
             Kind::UnusedSelfMethod => "self:unused",
             Kind::ItemAfterStatement => "items-after:fn",
@@ -655,8 +659,13 @@ impl Kind {
             Kind::ReadonlyFalse => func("p: std::fs::Permissions", "    let mut p = p;\n    p.set_readonly(false);"),
             Kind::ExitCall => func("", "    std::process::exit(1);"),
             // An `async fn` is an error in 2015.
-            Kind::UnusedAsyncFn | Kind::AsyncWithAwait if edition < 2018 => one(format!("fn {f}() {{}}")),
+            Kind::UnusedAsyncFn | Kind::UnusedAsyncPub | Kind::AsyncNamed | Kind::AsyncWithAwait if edition < 2018 => one(format!("fn {f}() {{}}")),
             Kind::UnusedAsyncFn => one(format!("async fn {f}() {{}}")),
+            Kind::UnusedAsyncPub => one(format!("pub async fn {f}() {{}}")),
+            Kind::AsyncNamed => vec![
+                format!("pub async fn g{n}() {{}}").lines().map(str::to_string).collect(),
+                format!("pub fn {f}() {{\n    let _ = g{n};\n}}").lines().map(str::to_string).collect(),
+            ],
             Kind::AsyncWithAwait => vec![
                 format!("async fn g{n}() {{}}").lines().map(str::to_string).collect(),
                 format!("async fn {f}() {{\n    g{n}().await;\n}}").lines().map(str::to_string).collect(),
@@ -990,7 +999,12 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 if !children.iter().any(|k| std::ptr::eq(*k, c)) {
                     continue;
                 }
-                write_mod(tree, file, place, c, name, (&mut again, children.iter().any(|k| k.form == Form::Twice)));
+                // Whether the first load is one of two depends on what the second is under.
+                let mut place = place.clone();
+                if children.iter().any(|k| k.form == Form::Twice && k.attrs.iter().any(|a| a.cfg().is_some())) {
+                    place.tags.push("twice-under-cfg");
+                }
+                write_mod(tree, file, &place, c, name, (&mut again, children.iter().any(|k| k.form == Form::Twice)));
             }
             Item::Import { child, named, public } => {
                 if children.is_empty() {
@@ -1388,9 +1402,11 @@ fn root(depth: u8) -> Gen<Root> {
 }
 
 fn manifest_lint() -> Gen<ManifestLint> {
+    // The last index of so many.
+    let last = |n: usize| u8::try_from(n - 1).unwrap_or(0);
     gens::tuple((
         // Mostly lints, which are what the code under test makes fire.
-        gens::frequency([(5, gens::u8_range(0..=12)), (1, gens::u8_range(13..=17))]),
+        gens::frequency([(5, gens::u8_range(0..=last(PORTED))), (1, gens::u8_range(last(PORTED) + 1..=last(LINTS.len())))]),
         gens::frequency([(3, gens::constant(Level::Warn)), (2, gens::constant(Level::Allow)), (1, gens::constant(Level::Deny))]),
         gens::i64_range(-1..=1).map(|p| i8::try_from(p).unwrap_or(0)),
     ))

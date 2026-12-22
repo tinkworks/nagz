@@ -994,12 +994,13 @@ impl Lint {
                 "a macro of that name that comes from another crate by `#[macro_use]` is taken for std's; a call of std's \
                  is missed in a package where a file gives the name to a macro that others may call; in another macro's arguments, a call \
                  that the macro drops or rewrites; with `allow-dbg-in-tests`, a function that another file's macro makes a `#[test]` of; \
+                 a `dbg!` in a file that is loaded twice, by one crate or two, when one of the loads allows it; \
                  a macro that `use std::dbg as d` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls",
                 in_arguments!()
             ),
             Lint::DuplicateMod => {
-                "a module that a macro writes or a symlink loads, or in another package; two loads under `cfg`s that can both be on, in a build that \
-                 has one off; two whose `cfg`s have more than 12 names, which aren't compared"
+                "a module that a macro writes or a symlink loads, or in another package; two loads of which a feature or a target leaves one out in some \
+                 builds, which are reported in none; two whose `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
                 "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
@@ -1141,7 +1142,7 @@ impl Lint {
             }
             Lint::DeprecatedSemver | Lint::UselessAttribute => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
-                 `cfg_attr` that depends on a feature or a target"
+                 `cfg_attr` that depends on a feature, a target or `test`"
             }
             Lint::DocSuspiciousFootnotes | Lint::NeedlessDoctestMain | Lint::TestAttrInDoctest => {
                 "docs that a `macro_rules!` body writes, and docs from `include_str!` or from a `cfg_attr` that depends on a feature or \
@@ -1168,7 +1169,8 @@ impl Lint {
                 "the manifests of a workspace's members, which clippy doesn't read either; lint levels given by the command line"
             }
             Lint::MixedAttributesStyle => {
-                "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that depends on a feature or a \
+                "an item with an attribute that may be a macro, which is left alone; an attribute in a `cfg_attr` that depends on a feature, a \
+                 target or `test`; an item under a `cfg` that depends on a feature or a \
                  target and is off for the build, which is reported"
             }
             Lint::SuspiciousDocComments => "a doc comment that a `macro_rules!` body writes",

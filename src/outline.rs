@@ -122,6 +122,9 @@ pub(crate) enum Item {
         /// The names of the modules of files of their own (`mod name;`) in its tokens, as written: `$name` too.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mods: Vec<String>,
+        /// Whether its tokens may give a module's file by its path (`path = ".."`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paths: bool,
     },
     /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
     MacroDef {
@@ -131,9 +134,12 @@ pub(crate) enum Item {
         writes: bool,
         /// The macros that its body calls, by their last name.
         calls: Vec<String>,
-        /// Whether its body has a module of a file of its own (`mod name;`), which a call puts where it is.
+        /// Whether its body has a module of a file of its own (`mod name;`, `mod $name;`), which a call puts where it is.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mods: bool,
+        /// Whether its body may give a module's file by its path (`path = $p`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paths: bool,
     },
     /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
     /// the crate exports.
@@ -618,7 +624,8 @@ impl Reader<'_> {
             ast::Item::MacroCall(call) => crate::work::metered("exports", || {
                 let (in_use, words) = macro_words(call.syntax());
                 let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
-                out.push(Item::Macro { name, in_use, words, mods: out_of_line_mods(call.syntax()) });
+                let (mods, paths) = (out_of_line_mods(call.syntax()), names_a_path(call.syntax()));
+                out.push(Item::Macro { name, in_use, words, mods, paths });
             }),
             ast::Item::MacroRules(rules) => crate::work::metered("exports", || out.extend(macro_def(rules))),
             _ => {}
@@ -639,8 +646,18 @@ fn macro_def(rules: &ast::MacroRules) -> Option<Item> {
     calls.sort_unstable();
     calls.dedup();
     let name = rules.name().filter(|_| writes || !calls.is_empty())?;
-    let mods = !out_of_line_mods(rules.syntax()).is_empty();
-    Some(Item::MacroDef { name: bare(name.text()), in_use, writes, calls, mods })
+    let (mods, paths) = (!out_of_line_mods(rules.syntax()).is_empty(), writes && names_a_path(rules.syntax()));
+    Some(Item::MacroDef { name: bare(name.text()), in_use, writes, calls, mods, paths })
+}
+
+/// Do the tokens of a macro have `path =`, as a `#[path = ".."]` does?
+fn names_a_path(node: &SyntaxNode) -> bool {
+    let mut after_path = false;
+    node.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia()).any(|t| {
+        let found = after_path && t.kind() == SyntaxKind::EQ;
+        after_path = t.text() == "path";
+        found
+    })
 }
 
 /// The words in the tokens of a macro: those after a `use` (up to its `;`) or a `mod`, and all of them.
