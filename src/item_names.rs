@@ -15,7 +15,7 @@ use crate::texts::Texts;
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// `r#type` is the name `type`.
@@ -368,53 +368,84 @@ fn is_doc_hidden(attr: &str) -> bool {
 pub(crate) fn is_built(krate: &Crate<'_>, enumeration: &str, variant: &str, hidden: Option<&Hidden>, texts: &Texts<'_>) -> bool {
     let Some(hidden) = hidden else { return true };
     // The build without `cfg(test)` is one of those clippy looks at, so code that only tests have builds nothing.
-    let of_modules = krate.modules.iter().filter(|m| !m.attrs.test).map(|m| m.file);
-    let files: BTreeSet<&Path> = of_modules.chain(hidden.files()).collect();
-    files.into_iter().filter_map(|f| texts.read(f)).filter(|text| text.contains(variant) || includes(text)).any(|text| {
+    let own: BTreeSet<&Path> = krate.modules.iter().filter(|m| !m.attrs.test).map(|m| m.file).collect();
+    built_in(own, variant, texts).has(enumeration) || hidden.beside.iter().any(|b| b.built(variant, texts).has(enumeration))
+}
+
+/// The enums of which some code builds a variant of one name.
+#[derive(Default)]
+pub(crate) struct Built {
+    /// Of any enum: by the variant's name alone, in a macro, or in a file that an `include!` loads.
+    any: bool,
+    enums: HashSet<String>,
+}
+
+impl Built {
+    fn has(&self, enumeration: &str) -> bool {
+        self.any || self.enums.contains(enumeration)
+    }
+}
+
+/// The enums of which a file of `files` builds a variant `variant`.
+pub(crate) fn built_in<'p>(files: impl IntoIterator<Item = &'p Path>, variant: &str, texts: &Texts<'_>) -> Built {
+    let mut built = Built::default();
+    for text in files.into_iter().filter_map(|f| texts.read(f)).filter(|text| text.contains(variant) || includes(text)) {
         let file = SourceFile::parse(&text, Edition::Edition2024).tree();
-        file.syntax()
-            .descendants_with_tokens()
-            .filter_map(NodeOrToken::into_token)
-            .filter(|t| t.kind() == SyntaxKind::IDENT)
-            .any(|token| (bare(token.text()) == variant && builds(&token, enumeration)) || loads_code(&token))
-    })
+        for token in file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == SyntaxKind::IDENT) {
+            match (bare(token.text()) == variant).then(|| builds(&token)).flatten() {
+                Some(Builds::Of(enumeration)) => drop(built.enums.insert(enumeration)),
+                Some(Builds::Any) => built.any = true,
+                None => built.any |= loads_code(&token),
+            }
+            if built.any {
+                return built;
+            }
+        }
+    }
+    built
 }
 
 /// Is `token` the name in an `include!`, whose file may build anything, or in a `use` that gives it another name?
 fn loads_code(token: &SyntaxToken) -> bool {
     let next = || std::iter::successors(token.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
-    token.text() == "include"
+    bare(token.text()) == "include"
         && next().is_some_and(|t| matches!(t.kind(), SyntaxKind::BANG | SyntaxKind::AS_KW))
         && !token.parent_ancestors().any(|a| own_attrs(&a).any(|attr| crate::source::needs_test(&attr)))
 }
 
-/// Can the identifier `token`, which is the name of a variant, build it?
-fn builds(token: &SyntaxToken, enumeration: &str) -> bool {
+/// Which enum's variant a name builds.
+enum Builds {
+    Any,
+    Of(String),
+}
+
+/// Can the identifier `token`, which is the name of a variant, build it, and of which enum?
+fn builds(token: &SyntaxToken) -> Option<Builds> {
     let ancestors: Vec<SyntaxNode> = token.parent_ancestors().collect();
     if ancestors.iter().any(|a| own_attrs(a).any(|attr| crate::source::needs_test(&attr))) {
-        return false;
+        return None;
     }
     let kinds: Vec<SyntaxKind> = ancestors.iter().map(SyntaxNode::kind).collect();
     // Its own definition, and a pattern, build nothing.
     if kinds.contains(&SyntaxKind::VARIANT) || kinds.iter().any(|k| ast::Pat::can_cast(*k)) {
-        return false;
+        return None;
     }
     // What a macro has may be anything.
     if kinds.contains(&SyntaxKind::TOKEN_TREE) {
-        return true;
+        return Some(Builds::Any);
     }
     if let Some(tree) = ancestors.iter().find_map(|n| ast::UseTree::cast(n.clone())) {
         // An import that gives it another name is used by that name.
-        return tree.rename().is_some();
+        return tree.rename().map(|_| Builds::Any);
     }
-    let Some(path) = ancestors.iter().find_map(|n| ast::Path::cast(n.clone())) else { return false };
+    let path = ancestors.iter().find_map(|n| ast::Path::cast(n.clone()))?;
     if !kinds.contains(&SyntaxKind::PATH_EXPR) {
-        return false;
+        return None;
     }
     // `E::V` or an imported `V`; `Self::V` and `Alias::V` aren't resolved paths.
     match path.qualifier().and_then(|q| q.segment()).and_then(|s| s.name_ref()) {
-        None => true,
-        Some(q) => bare(q.text()) == enumeration,
+        None => Some(Builds::Any),
+        Some(q) => Some(Builds::Of(bare(q.text()).to_string())),
     }
 }
 
@@ -570,6 +601,8 @@ mod tests {
             "pub fn b() -> E { std::include ! (\"x.in\") }\n",
             "macro_rules! inc { ($f:expr) => { include!($f) } }\npub fn b() -> E { inc!(\"x.in\") }\n",
             "use std::include as inc;\npub fn b() -> E { inc!(\"x.in\") }\n",
+            "use std::r#include as inc;\npub fn b() -> E { inc!(\"x.in\") }\n",
+            "pub fn b() -> E { include /* c */ !(\"x.in\") }\n",
             "pub fn b() -> E { #[path = \"rt.rs\"] mod a; a::b() }\n",
         ] {
             assert_eq!(of(built), 0, "{built}");
@@ -582,14 +615,41 @@ mod tests {
     }
 
     #[test]
-    fn a_module_that_tests_load_and_a_macro_loads_without_them_builds() {
+    fn a_module_that_tests_load_and_a_macro_may_load_without_them_builds() {
         let head = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n#[cfg(test)]\nmod rt;\n";
         let of = |more: &str| {
             let lib = format!("{head}{more}");
             in_files(&[("src/lib.rs", &lib), ("src/rt.rs", "pub fn h() -> crate::E { crate::E::__Hidden }\n")], Lint::ManualNonExhaustive)
                 .len()
         };
-        assert_eq!((of("cfg_x! { #[cfg(not(test))] mod rt; }\n"), of("cfg_x! { fn g() {} }\n")), (0, 1));
+        // Clippy reports the second, whose macro loads nothing: nagz doesn't guess that.
+        assert_eq!((of("cfg_x! { #[cfg(not(test))] mod rt; }\n"), of("cfg_x! { fn g() {} }\n"), of("")), (0, 0, 1));
+    }
+
+    /// To parse the files beside each program again for its enum took 5.6 s for 1,200 programs (2026-12-22).
+    #[test]
+    fn the_files_beside_many_crates_are_asked_once_for_a_variant() {
+        let bin = |i: usize| {
+            (
+                format!("src/bin/p{i}.rs"),
+                format!("x::all!();\nmod m {{ pub enum E{i} {{ A, #[doc(hidden)] __H }} }}\npub use m::E{i};\nfn main() {{}}\n"),
+            )
+        };
+        let files: Vec<_> = (0..2).map(bin).collect();
+        let files = files.iter().map(|(p, t)| (PathBuf::from(p), t.clone().into_bytes()));
+        let (memory, dir) = (crate::Memory::new(files), Path::new("src/bin"));
+        let texts = Texts::new(&memory, None);
+        let tree = crate::hidden::Tree::new(&memory, &texts);
+        let [one, two] = [(); 2].map(|()| tree.beside(dir).built("__H", &texts));
+        assert!(std::sync::Arc::ptr_eq(&one, &two) && !one.has("E0"));
+        assert!(
+            built_in(
+                [Path::new("a.rs")],
+                "__H",
+                &Texts::new(&crate::Memory::new([("a.rs".into(), b"fn f() { E1::__H; }".to_vec())]), None)
+            )
+            .has("E1")
+        );
     }
 
     /// proptest 1.12.0 has this: the build without tests has no `include!`, and clippy 1.100.1 reports the variant there.

@@ -107,9 +107,7 @@ pub(crate) fn lint_packages(
         load(missing.into_iter().collect(), &mut outlines);
     };
     let texts = Texts::new(files, Some((&by_path, &*cache)));
-    // The files that some crate loads, for a crate with a macro that may load one of the others.
-    let load = || crates.iter().flat_map(Crate::files).collect();
-    let tree = Tree::new(files, &texts, &load);
+    let tree = Tree::new(files, &texts);
     // The names that each package's files are searched for: one set for all its crates, so that a file is scanned once.
     let names: Vec<OnceLock<Wanted>> = packages.iter().map(|_| OnceLock::new()).collect();
     let of_package = |package: usize| {
@@ -208,9 +206,9 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
     let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
     let krate = Crate::walk(&root, &above, &outlines, &files);
-    let (texts, load, wanted) = (Texts::new(&files, None), || HashSet::from([root.clone()]), OnceLock::new());
+    let (texts, wanted) = (Texts::new(&files, None), OnceLock::new());
     let wanted = || wanted.get_or_init(|| Wanted::new(gated::unnamed(&krate, config)));
-    let (sites, duplicates) = lint_crate(&krate, config, &texts, &Tree::new(&files, &texts, &load), &wanted);
+    let (sites, duplicates) = lint_crate(&krate, config, &texts, &Tree::new(&files, &texts), &wanted);
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 

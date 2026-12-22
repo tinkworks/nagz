@@ -94,10 +94,10 @@ impl<'a> Texts<'a> {
         Some(named)
     }
 
-    /// [`Texts::scan_each`] of the files in a directory that no crate loads, once for all the crates that ask.
+    /// [`Texts::scan_each`] of the files in a directory, once for all the crates that ask.
     pub(crate) fn scan_all(&self, beside: &Beside, wanted: &Wanted) -> Named {
         let of_dir = open(&self.dirs).entry((beside.dir.clone(), wanted.key.clone())).or_default().clone();
-        of_dir.get_or_init(|| Arc::new(self.scan_each(beside.free.iter().map(PathBuf::as_path), wanted))).clone()
+        of_dir.get_or_init(|| Arc::new(self.scan_each(beside.files.iter().map(PathBuf::as_path), wanted))).clone()
     }
 
     /// The scans that the cache hasn't: the file's key, the names' and the answer.

@@ -108,11 +108,6 @@ impl<'a> Crate<'a> {
         !name.is_empty() && name == top(b, a)
     }
 
-    /// Every file of the crate.
-    pub(crate) fn files(&self) -> BTreeSet<PathBuf> {
-        self.modules.iter().map(|m| m.file.to_path_buf()).collect()
-    }
-
     /// Whether the module `inner` is `outer` or in it.
     pub(crate) fn holds(&self, outer: usize, inner: usize) -> bool {
         outer <= inner && inner < self.modules[outer].end

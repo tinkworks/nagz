@@ -278,10 +278,17 @@ impl Files for Worktree {
         self.store.dirs_in(dir).into_iter().filter(|d| self.dir.join(d).is_dir()).collect()
     }
     fn omits(&self, dir: &Path) -> bool {
+        // Nothing outside of the tree is walked, by a link neither.
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        if real(&self.dir.join(dir)).zip(real(&self.dir)).is_none_or(|(dir, root)| !dir.starts_with(root)) {
+            return true;
+        }
         // A file that git ignores is in no list, and rustc reads it.
         let disk = Dir::new(&self.dir.join(dir));
         let mut listed = disk.paths().iter().filter_map(|p| Some(dir.join(p.strip_prefix(disk.root()).ok()?)));
-        self.store.omits(self, dir) || listed.any(|p| p.extension().is_some_and(|e| e == "rs") && !self.store.has(&p))
+        self.store.omits(self, dir)
+            || listed.any(|p| p.extension().is_some_and(|e| e == "rs") && !self.store.has(&p))
+            || disk.ignored(|p| p.strip_prefix(disk.root()).is_ok_and(|p| self.store.link(&dir.join(p)).is_some()))
     }
     fn below(&self, dir: &Path) -> Listing {
         let listing = self.store.below(dir);

@@ -1,78 +1,83 @@
 //! The files that a crate may have and its walk ([`crate::krate`]) doesn't load, because a macro writes their `mod`:
 //! `cfg_rt! { pub mod runtime; }`, `modules!(a b)` with a `mod $name;` in it, a proc macro that lists a directory.
 //!
-//! What a macro writes isn't known, so this goes by the files: one beside the crate's that no crate loads may be one of
-//! its modules, and so may one that another crate loads when a word of the macros is its name. A lint that asks whether any code
-//! of the crate does something reads these too, and says nothing where they can't be told.
+//! What a macro writes isn't known, so this doesn't guess at it: every file beside the crate's may be one of its modules, one that
+//! another crate loads too. A lint that asks whether any code of the crate does something reads them all, and says nothing where a
+//! module's file may be elsewhere.
 
-use crate::files::Files;
+use crate::files::{Files, skipped};
+use crate::item_names::{Built, built_in};
 use crate::krate::Crate;
 use crate::outline::{Item, may_give_a_path};
 use crate::texts::Texts;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// What is in a directory: found once for all the crates that have files there, such as a package's tests.
 pub(crate) struct Beside {
     pub(crate) dir: PathBuf,
-    /// The files that no crate loads.
-    pub(crate) free: Vec<PathBuf>,
-    /// The files that some crate loads.
-    taken: Vec<PathBuf>,
-    /// A module's file may be in it that isn't listed, or one of `free` may load one from anywhere.
-    unknown: bool,
+    /// Its Rust files, at any depth: those of the crate that asks too.
+    pub(crate) files: Vec<PathBuf>,
+    /// Those of `files` that may load one from anywhere.
+    loaders: Vec<PathBuf>,
+    /// A module's file may be in it that isn't listed.
+    omits: bool,
+    /// What [`Beside::built`] found, by the variant.
+    built: Mutex<HashMap<String, Arc<OnceLock<Arc<Built>>>>>,
 }
 
-/// The files that the macros of a crate may load.
+impl Beside {
+    /// The enums of which one of the files builds a variant `variant`, found once for all the crates that ask.
+    pub(crate) fn built(&self, variant: &str, texts: &Texts<'_>) -> Arc<Built> {
+        let of_variant = self.built.lock().unwrap_or_else(PoisonError::into_inner).entry(variant.to_string()).or_default().clone();
+        of_variant.get_or_init(|| Arc::new(built_in(self.files.iter().map(PathBuf::as_path), variant, texts))).clone()
+    }
+}
+
+/// The files that the macros of a crate may load, and those of the crate that are beside them.
 #[derive(Default)]
 pub(crate) struct Hidden {
-    /// Those that no crate loads.
     pub(crate) beside: Vec<Arc<Beside>>,
-    /// Those that another crate loads too.
-    pub(crate) named: BTreeSet<PathBuf>,
 }
 
 impl Hidden {
     pub(crate) fn files(&self) -> impl Iterator<Item = &Path> {
-        self.beside.iter().flat_map(|b| &b.free).chain(&self.named).map(PathBuf::as_path)
+        self.beside.iter().flat_map(|b| &b.files).map(PathBuf::as_path)
     }
 }
 
-/// The files of a tree, by whether a crate loads them.
+/// The files of a tree, by directory.
 pub(crate) struct Tree<'a> {
     files: &'a dyn Files,
     texts: &'a Texts<'a>,
-    /// Finds the files that some crate loads.
-    load: &'a (dyn Fn() -> HashSet<PathBuf> + Sync),
-    loaded: OnceLock<HashSet<PathBuf>>,
     dirs: Mutex<HashMap<PathBuf, Arc<OnceLock<Arc<Beside>>>>>,
 }
 
 impl<'a> Tree<'a> {
-    pub(crate) fn new(files: &'a dyn Files, texts: &'a Texts<'a>, load: &'a (dyn Fn() -> HashSet<PathBuf> + Sync)) -> Tree<'a> {
-        Tree { files, texts, load, loaded: OnceLock::new(), dirs: Mutex::default() }
+    pub(crate) fn new(files: &'a dyn Files, texts: &'a Texts<'a>) -> Tree<'a> {
+        Tree { files, texts, dirs: Mutex::default() }
     }
 
     pub(crate) fn root(&self) -> &Path {
         self.files.root()
     }
 
-    fn beside(&self, dir: &Path) -> Arc<Beside> {
+    pub(crate) fn beside(&self, dir: &Path) -> Arc<Beside> {
         let of_dir = self.dirs.lock().unwrap_or_else(PoisonError::into_inner).entry(dir.to_path_buf()).or_default().clone();
         of_dir.get_or_init(|| Arc::new(self.look(dir))).clone()
     }
 
     fn look(&self, dir: &Path) -> Beside {
-        let loaded = self.loaded.get_or_init(self.load);
+        if self.files.omits(dir) {
+            return Beside { dir: dir.to_path_buf(), files: Vec::new(), loaders: Vec::new(), omits: true, built: Mutex::default() };
+        }
         // The paths are sorted, so those in a directory are together.
         let from = self.files.paths().partition_point(|p| p.as_path() < dir);
         let below = self.files.paths()[from..].iter().take_while(|p| p.starts_with(dir));
-        let (taken, free): (Vec<_>, Vec<_>) =
-            below.filter(|p| p.extension().is_some_and(|e| e == "rs")).cloned().partition(|p| loaded.contains(p));
-        let unknown = self.files.omits(dir) || free.iter().any(|p| self.may_load_any(p));
-        Beside { dir: dir.to_path_buf(), free, taken, unknown }
+        let files: Vec<PathBuf> = below.filter(|p| p.extension().is_some_and(|e| e == "rs")).cloned().collect();
+        let loaders = files.iter().filter(|p| self.may_load_any(p)).cloned().collect();
+        Beside { dir: dir.to_path_buf(), files, loaders, omits: false, built: Mutex::default() }
     }
 
     /// Whether the file `path` may load one from anywhere, as it names its modules' files itself, or can't be read.
@@ -85,31 +90,28 @@ impl<'a> Tree<'a> {
     /// code that only tests have counts.
     pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool) -> Option<Hidden> {
         let files = self.files;
-        let mut words: HashSet<&str> = HashSet::new();
-        let (mut called, mut anywhere, mut writes) = (false, false, false);
+        let (mut called, mut writes) = (false, false);
         let modules = || krate.modules.iter().filter(|m| tests || !m.attrs.test);
         for m in modules() {
             for item in m.items {
-                match item {
-                    Item::Macro { words: all, mods, paths, .. } => {
+                // With a `path`, one that is called in a body may load a file too.
+                let anywhere = match item {
+                    Item::Macro { words, mods, paths, .. } => {
                         called = true;
                         let there =
                             |name: &String| files.has(&m.dir.join(format!("{name}.rs"))) || files.has(&m.dir.join(name).join("mod.rs"));
-                        anywhere |= *paths || all.iter().any(|w| w == "include") || !mods.iter().all(there);
-                        words.extend(all.iter().map(String::as_str));
+                        *paths || words.iter().any(|w| w == "include") || !mods.iter().all(there)
                     }
-                    Item::MacroDef { in_use, mods, paths, handed, .. } => {
-                        anywhere |= paths;
+                    Item::MacroDef { mods, paths, .. } => {
                         writes |= mods;
-                        words.extend(in_use.iter().chain(handed).map(String::as_str));
+                        *paths
                     }
-                    _ => {}
+                    _ => false,
+                };
+                if anywhere {
+                    return None;
                 }
             }
-        }
-        // With a `path`, one that is called in a body may load a file too.
-        if anywhere {
-            return None;
         }
         // Without one it can't: rustc refuses the `mod name;` of a file in a body.
         if !called {
@@ -118,30 +120,26 @@ impl<'a> Tree<'a> {
         let own: HashSet<&Path> = modules().map(|m| m.file).collect();
         // An inline module with a `#[path]` has its files in a directory that none of the crate's may be in.
         let dirs: BTreeSet<&Path> = own.iter().filter_map(|f| f.parent()).chain(modules().map(|m| m.dir.as_path())).collect();
-        let climbs = |dir: &Path| dir.strip_prefix(files.root()).map_or(true, |d| d.components().any(|c| c == Component::ParentDir));
-        if dirs.iter().any(|dir| climbs(dir)) {
+        if !dirs.iter().all(|dir| self.is_listed(dir)) {
             return None;
         }
-        let mut hidden = Hidden::default();
-        for dir in dirs.iter().filter(|d| !d.ancestors().skip(1).any(|a| dirs.contains(a))) {
-            let beside = self.beside(dir);
-            if beside.unknown {
-                return None;
-            }
-            // A word of a macro names the module, or one that it is in.
-            let is_named = |path: &Path| {
-                let inside = path.strip_prefix(dir).unwrap_or(path);
-                inside.ancestors().any(|p| p.file_stem().and_then(OsStr::to_str).is_some_and(|n| words.contains(n)))
-            };
-            let named = beside.taken.iter().filter(|p| !own.contains(p.as_path()) && is_named(p));
-            hidden.named.extend(named.cloned());
-            hidden.beside.push(beside);
-        }
-        if hidden.named.iter().any(|p| self.may_load_any(p)) {
+        let of_all = dirs.iter().filter(|d| !d.ancestors().skip(1).any(|a| dirs.contains(a)));
+        let hidden = Hidden { beside: of_all.map(|dir| self.beside(dir)).collect() };
+        // What the walk follows of the crate's own files, it has.
+        if hidden.beside.iter().any(|b| b.omits || b.loaders.iter().any(|p| !own.contains(p.as_path()))) {
             return None;
         }
         // A `mod $name;` of a file that isn't here.
-        (!writes || hidden.files().next().is_some()).then_some(hidden)
+        (!writes || hidden.files().any(|p| !own.contains(p))).then_some(hidden)
+    }
+
+    /// Whether the files in `dir` are among the tree's: it is in the tree, and neither it nor one above it is a link or a directory that
+    /// a listing leaves out (`vendor/`, `.gen/`).
+    fn is_listed(&self, dir: &Path) -> bool {
+        let root = self.files.root();
+        let Ok(inside) = dir.strip_prefix(root) else { return false };
+        let is_link = |a: &Path| !a.as_os_str().is_empty() && self.files.link_to(&root.join(a)).is_some();
+        !inside.components().any(|c| c == Component::ParentDir || skipped(c.as_os_str())) && !inside.ancestors().any(is_link)
     }
 }
 
@@ -267,8 +265,42 @@ mod tests {
         assert_eq!(unused("#[path = \"../../gen\"]\nmod a { other::all!(); }", &[("src/z.rs", "")], &[]), [""; 0]);
     }
 
+    /// The walk loads a file from a directory that no listing has, and a macro in it loads the one beside it.
     #[test]
-    fn a_name_that_a_macro_hands_to_another_is_a_module_s_even_when_another_crate_loads_it() {
+    fn a_crate_with_a_file_in_a_directory_that_is_not_listed_is_silent() {
+        for dir in ["vendor", ".gen", "target", "o/node_modules"] {
+            let a = format!("{CFG_RT}#[path = \"../{dir}/a.rs\"]\nmod a;");
+            let files = [(format!("{dir}/a.rs"), "cfg_rt! { mod rt; }\n"), (format!("{dir}/rt.rs"), USES), ("src/z.rs".into(), "")];
+            let files = files.each_ref().map(|(p, t)| (p.as_str(), *t));
+            assert_eq!(unused(&a, &files, &[]), [""; 0], "{dir}");
+            let inline = format!("{MODS}#[path = \"../{dir}\"]\nmod a {{ mods!(rt); }}");
+            assert_eq!(unused(&inline, &files, &[]), [""; 0], "{dir}");
+            // Without a macro in the place of an item, no file but the walk's is the crate's.
+            assert_eq!(unused(&format!("#[path = \"../{dir}\"]\nmod a {{ mod rt; }}"), &[files[1]], &[]), [""; 0], "{dir}");
+            assert_eq!(unused(&format!("#[path = \"../{dir}\"]\nmod a {{ mod a; }}"), &[(files[0].0, ""), files[1]], &[]).len(), 1);
+        }
+        // Behind a link, whose name only a `#[path]` can say.
+        let inline = format!("{MODS}#[path = \"my-dir\"]\nmod a {{ mods!(rt); }}");
+        let files = [("shared/rt.rs", USES), ("src/z.rs", "")];
+        assert_eq!(unused(&inline, &files, &[("src/my-dir", "../shared")]), [""; 0]);
+    }
+
+    #[test]
+    fn a_macro_of_a_file_that_a_macro_loads_may_load_one_of_another_crate_s() {
+        let head = format!("{CFG_RT}cfg_rt! {{ #[macro_use] mod mac; }}\nload!();");
+        let of = |rt| {
+            let mac = ("src/mac.rs", "macro_rules! load { () => { mod rt; } }\n");
+            unused(&head, &[mac, ("src/rt.rs", rt), ("src/main.rs", "mod rt;\nfn main() {}\n")], &[]).len()
+        };
+        assert_eq!((of(USES), of("")), (0, 1));
+        // Its key is a word of the call.
+        let head = format!("{CFG_RT}cfg_rt! {{ #[macro_use] mod mac; }}\nload!(path \"../o/rt.rs\" a);");
+        let mac = ("src/mac.rs", "macro_rules! load { ($k:ident $p:literal $n:ident) => { #[$k = $p] mod $n; } }\n");
+        assert_eq!(unused(&head, &[mac, ("o/rt.rs", USES)], &[]), [""; 0]);
+    }
+
+    #[test]
+    fn every_file_beside_the_crate_s_counts_whoever_loads_it() {
         let main = ("src/main.rs", "mod rt;\nfn main() {}\n");
         for inner in ["mods", "other::mods"] {
             let head = format!("{MODS}macro_rules! all {{ () => {{ {inner}!(rt a); }} }}\nall!();");
@@ -277,22 +309,13 @@ mod tests {
         // What makes a `#[path]` of a word that its call gives may load a file from anywhere.
         let head = "macro_rules! m { ($k:ident $p:literal $n:ident) => { #[$k = $p] mod $n; } }\nm!(path \"../o/rt.rs\" a);";
         assert_eq!(unused(head, &[("o/rt.rs", USES), ("src/a.rs", "")], &[]), [""; 0]);
-        // The program's own module, which no macro names.
+        // By a macro of another crate, whose words aren't here.
+        assert_eq!(unused("other::all!();", &[main, ("src/rt.rs", USES)], &[]), [""; 0]);
+        // Clippy reports this one, as no macro loads the program's module: nagz doesn't guess that from the words of the macros.
         let head = format!("{MODS}macro_rules! all {{ () => {{ mods!(a); println!(\"rt\"); }} }}\nall!();");
-        assert_eq!(unused(&head, &[main, ("src/rt.rs", USES), ("src/a.rs", "")], &[]).len(), 1);
-    }
-
-    #[test]
-    fn a_name_in_the_path_of_the_tree_is_no_module_s() {
-        let member = [
-            ("Cargo.toml", "[workspace]\nmembers = [\"rt\"]\n"),
-            ("rt/Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n"),
-            ("rt/src/main.rs", "mod cli;\nfn main() {}\n"),
-            ("rt/src/cli.rs", USES),
-            ("rt/src/rt.rs", ""),
-        ];
-        let lib = format!("{LEVEL}{MODS}mods!(rt);\npub async fn f() {{}}\n");
-        assert_eq!(found(&[&member[..], &[("rt/src/lib.rs", lib.as_str())]].concat(), Lint::UnusedAsync), ["rt/src/lib.rs:4"]);
+        assert_eq!(unused(&head, &[main, ("src/rt.rs", USES), ("src/a.rs", "")], &[]), [""; 0]);
+        // With no macro in the place of an item, the program's files aren't asked.
+        assert_eq!(unused("", &[main, ("src/rt.rs", USES)], &[]).len(), 1);
     }
 
     #[test]
@@ -307,11 +330,11 @@ mod tests {
     fn the_files_beside_many_crates_are_read_once() {
         let files = ["tests/a.rs", "tests/ui/b.rs"].map(|p| (PathBuf::from(p), b"fn g() { h(f); }".to_vec()));
         let files = Memory::new(files);
-        let (texts, load) = (Texts::new(&files, None), || HashSet::from([PathBuf::from("tests/a.rs")]));
-        let tree = Tree::new(&files, &texts, &load);
+        let texts = Texts::new(&files, None);
+        let tree = Tree::new(&files, &texts);
         let [one, two] = [(); 2].map(|()| tree.beside(Path::new("tests")));
         assert!(Arc::ptr_eq(&one, &two));
-        assert_eq!((one.free.as_slice(), one.unknown), ([PathBuf::from("tests/ui/b.rs")].as_slice(), false));
+        assert_eq!((one.files.as_slice(), one.omits), (["tests/a.rs", "tests/ui/b.rs"].map(PathBuf::from).as_slice(), false));
         let wanted = Wanted::new(BTreeSet::from(["f".to_string()]));
         let [first, again] = [(); 2].map(|()| texts.scan_all(&one, &wanted));
         assert!(Arc::ptr_eq(&first, &again));

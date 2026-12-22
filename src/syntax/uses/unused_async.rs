@@ -15,7 +15,7 @@ use crate::texts::{Texts, Wanted};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MESSAGE: &str = "unused `async` for function with no await statements";
 
@@ -70,7 +70,7 @@ fn awaits(body: &SyntaxNode) -> bool {
 }
 
 /// The macros of std's that write no `.await` and no `mod` of their own.
-pub(crate) const PLAIN: &[&str] = &[
+const PLAIN: &[&str] = &[
     "assert",
     "assert_eq",
     "assert_ne",
@@ -198,7 +198,7 @@ pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: 
         return None;
     }
     let hidden = hidden?;
-    let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).chain(hidden.named.iter().map(PathBuf::as_path)).collect();
+    let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
     let mut named = texts.scan_each(files, wanted)?;
     for beside in &hidden.beside {
         named.extend(texts.scan_all(beside, wanted).as_ref().as_ref()?.iter().cloned());
@@ -235,7 +235,9 @@ pub(super) fn is_value_use(token: &SyntaxToken, name: &str) -> bool {
             let next = std::iter::successors(token.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
             let before = std::iter::successors(token.prev_token(), SyntaxToken::prev_token).find(|t| !t.kind().is_trivia());
             let called = next.is_some_and(|t| t.kind() == SyntaxKind::L_PAREN);
-            let method_or_item = before.is_some_and(|t| matches!(t.kind(), SyntaxKind::DOT | SyntaxKind::FN_KW));
+            // `..f` is a range, whose two dots are two tokens.
+            let in_range = |t: &SyntaxToken| t.prev_token().is_some_and(|b| b.kind() == SyntaxKind::DOT);
+            let method_or_item = before.is_some_and(|t| (t.kind() == SyntaxKind::DOT && !in_range(&t)) || t.kind() == SyntaxKind::FN_KW);
             !(called || method_or_item)
         }
         _ => true,
@@ -309,6 +311,8 @@ mod tests {
         assert_eq!(unused("async fn f() {}\nfn g() { spawn(m!(f)); }\n").len(), 0);
         assert_eq!(unused("async fn f() {}\nfn g() { m!(f); }\n").len(), 0);
         assert_eq!(unused("async fn f() {}\nfn g() { S { f }; }\n").len(), 0);
+        assert_eq!(unused("async fn f() {}\nfn g() { k(..f); }\n").len(), 0);
+        assert_eq!(unused("async fn f() {}\nfn g() { m!(..f); }\n").len(), 0);
         assert_eq!(unused("async fn f() {}\nfn g() { f(); self::f(); x.f(); S::f(); }\n").len(), 1);
         assert_eq!(unused("async fn f() {}\nfn g() { m!(f(1)); m!(x.f); }\n").len(), 1, "a call in a macro's tokens");
     }

@@ -208,6 +208,17 @@ impl Dir {
         Dir { root, listing, set, left_out }
     }
 
+    /// Whether a module's file may be behind a link that `known` doesn't have, or in a directory of [`SKIPPED`]: git ignores both.
+    pub(crate) fn ignored(&self, known: impl Fn(&Path) -> bool) -> bool {
+        self.left_out.iter().chain(&self.listing.links).any(|p| {
+            let link = std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+            if link && known(p) {
+                return false;
+            }
+            if std::fs::metadata(p).is_ok_and(|m| m.is_dir()) { holds_a_module(self, p) } else { p.extension().is_some_and(|e| e == "rs") }
+        })
+    }
+
     /// Where `path` leads, when that is in the tree.
     fn inside(&self, path: &Path) -> Option<PathBuf> {
         std::fs::canonicalize(path).ok().filter(|real| real.starts_with(&self.root))

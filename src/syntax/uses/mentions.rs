@@ -2,6 +2,7 @@
 //! attribute (`#[command(check = "a::f")]`), or in a name that `paste!` puts together (`[<handle_ $name>]`).
 
 use super::super::bare;
+use crate::outline::is_comment;
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -61,7 +62,8 @@ fn mentions<'a>(text: &'a str, found: &mut dyn FnMut(Mention<'a>)) {
                 {
                     parts.push(bare(word));
                 }
-                if !is_named(last[2]) {
+                // `..f` is a range, whose two dots are two tokens.
+                if !is_named(last[2]) || (last[1] == "." && last[2] == ".") {
                     waiting = Some(Mention::Word(bare(word)));
                 }
             }
@@ -171,7 +173,10 @@ pub(crate) fn scan(text: &str, wanted: &BTreeSet<String>) -> Scan {
 pub(crate) fn includes(text: &str) -> bool {
     text.match_indices("include").any(|(at, word)| {
         let after = text[at + word.len()..].trim_start();
-        after.starts_with('!') || (after.starts_with("as ") && text[..at].trim_end().ends_with([':', '{', ',']))
+        let before = text[..at].trim_end();
+        let before = before.strip_suffix("r#").unwrap_or(before);
+        let renames = after.strip_prefix("as").is_some_and(|a| a.starts_with(char::is_whitespace) || is_comment(a));
+        after.starts_with('!') || is_comment(after) || (renames && (before.ends_with([':', '{', ',']) || before.ends_with("*/")))
     })
 }
 
@@ -186,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_word_is_a_mention_unless_it_is_called_or_declared() {
-        for text in ["g(f)", "let x = f;", "use a::f;", "f::<u8>()", "m!(f)", "r#f", "a::f"] {
+        for text in ["g(f)", "k(..f)", "k(..=f)", "k(1..f)", "k(.. f)", "let x = f;", "use a::f;", "f::<u8>()", "m!(f)", "r#f", "a::f"] {
             assert_eq!(named(text), ["f"], "{text}");
         }
         for text in ["f()", "f ()", "x.f", "fn f() {}", "// f\n", "\"f\"", "/* f */", "ff"] {
@@ -229,10 +234,26 @@ mod tests {
 
     #[test]
     fn an_include_is_seen_with_a_space_and_under_another_name() {
-        for text in ["include!(\"x\")", "std::include ! (\"x\")", "use std::include as inc;", "use std::{include as inc};"] {
+        for text in [
+            "include!(\"x\")",
+            "std::include ! (\"x\")",
+            "include /* c */ !(\"x\")",
+            "use std::include as inc;",
+            "use std::{include as inc};",
+            "use std::r#include as inc;",
+            "use std::include /* c */ as inc;",
+            "use std::include as/* c */inc;",
+        ] {
             assert!(super::includes(text), "{text}");
         }
-        for text in ["include_str!(\"x\")", "let include = 1;", "// what to include as an argument\n", "use a::include;", "include as u8"] {
+        for text in [
+            "include_str!(\"x\")",
+            "let include = 1;",
+            "// what to include as an argument\n",
+            "// (don't include\n// the text)",
+            "use a::include;",
+            "include as u8",
+        ] {
             assert!(!super::includes(text), "{text}");
         }
     }

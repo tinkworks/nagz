@@ -191,6 +191,33 @@ fn a_module_that_git_ignores_is_not_forgotten() {
     assert_eq!(places(&d.nagz(".", &[".", "--base", "main"])), [""; 0]);
 }
 
+/// Git lists neither a directory that it ignores nor a link: the disk has them.
+#[cfg(unix)]
+#[test]
+fn a_directory_or_a_link_that_git_ignores_is_not_forgotten() {
+    let cases = [
+        ("src/target/mod.rs", None),
+        ("shared/rt/mod.rs", Some(("src/rt", "../shared/rt"))),
+        ("shared/r.rs", Some(("src/rt.rs", "../shared/r.rs"))),
+    ];
+    for (file, link) in cases {
+        let d = Dir::new();
+        d.write(".gitignore", "target/\n/src/rt\n/src/rt.rs\n");
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["add", "-A"]);
+        d.git(&["commit", "-q", "-m", "base"]);
+        package_with_mods(&d);
+        assert_eq!(places(&d.nagz(".", &[".", "--base", "main"])), ["src/lib.rs:3:1"], "{file}");
+        d.write(file, USES_F);
+        if let Some((at, to)) = link {
+            std::os::unix::fs::symlink(to, d.0.join(at)).expect("a symlink");
+        }
+        for args in [&["."][..], &[".", "--base", "main"]] {
+            assert_eq!(places(&d.nagz(".", args)), [""; 0], "{file} {args:?}");
+        }
+    }
+}
+
 /// Clippy 0.1.100 gives these places (2026-12-20): what is an integration test to it is in a `tests` directory of the
 /// workspace's root, and not of a member's.
 #[test]
@@ -332,4 +359,20 @@ fn a_long_chain_is_checked() {
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(places(&out), [want]);
     }
+}
+
+/// A `#[path]` may name a link that leads out of the project: what is there may be the whole disk, so it isn't walked. The answer tells: a
+/// walk would find nothing in this empty directory.
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_working_tree_is_not_walked() {
+    use nagz::Files;
+    let (d, outside) = (Dir::new(), Dir::new());
+    d.git(&["init", "-q", "-b", "main"]);
+    d.write("in/a.txt", "");
+    for (to, at) in [(&*outside.0, "lnk"), (Path::new("in"), "near")] {
+        std::os::unix::fs::symlink(to, d.0.join(at)).expect("a symlink");
+    }
+    let tree = nagz::git::Worktree::new(&d.0).expect("git lists it");
+    assert_eq!(["lnk", "in", "near"].map(|dir| tree.omits(Path::new(dir))), [true, false, false]);
 }
