@@ -155,7 +155,7 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
-    use super::ALGORITHM;
+    use super::{ALGORITHM, Cache};
     use crate::summarize;
 
     /// What the cache keeps of a file is pinned to `ALGORITHM`: a change to it that keeps the number would make a cache of
@@ -168,9 +168,20 @@ mod tests {
         assert_eq!((ALGORITHM, summary.as_str()), (35, PINNED), "raise ALGORITHM, then pin the new summary");
     }
 
+    /// Two builds of nagz may take turns with one cache, and the older one drops what it doesn't know.
+    #[test]
+    fn a_cache_that_lost_the_mods_in_macros_is_none() {
+        let mut cache = Cache::default();
+        cache.insert_summary("k".into(), summarize("m! { mod a; }\n"));
+        let mut kept: serde_json::Value = serde_json::from_slice(&cache.to_bytes()).expect("JSON");
+        assert_eq!(Cache::from_bytes(kept.to_string().as_bytes()), cache);
+        kept["modules"]["k"].as_object_mut().expect("a summary").remove("in_macros").expect("the field");
+        assert_eq!(Cache::from_bytes(kept.to_string().as_bytes()), Cache::default());
+    }
+
     const PINNED: &str = concat!(
         r#"{"inner":{"attrs":[],"test":false,"test_code":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false,"hidden":false},"#,
         r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false,"hidden":false},"#,
-        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false},"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"has_rules":false}"#,
+        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false},"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"has_rules":false}"#,
     );
 }

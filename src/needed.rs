@@ -193,6 +193,8 @@ pub(crate) struct Whole<'f> {
     /// The members and the places of targets that are links out of the tree or to nothing: cargo reads them, nagz can't.
     pub(crate) outside: BTreeSet<PathBuf>,
     pub(crate) members: Members,
+    /// The packages that `cargo vendor` wrote, whose files aren't in `paths`.
+    vendored: HashSet<PathBuf>,
 }
 
 /// The packages of `source` that `cargo vendor` wrote and that aren't members.
@@ -221,6 +223,7 @@ impl<'f> Whole<'f> {
             optional: HashSet::new(),
             outside: BTreeSet::new(),
             members,
+            vendored,
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
         whole.link(&own_links, &mut links);
@@ -320,6 +323,11 @@ impl Files for Whole<'_> {
     }
     fn omits(&self, dir: &Path) -> bool {
         self.source.omits(dir)
+    }
+    fn left_out(&self, dir: &Path) -> bool {
+        // A member in a vendored package is listed.
+        let nearest = dir.ancestors().find(|d| self.vendored.contains(*d) || self.members.dirs.contains(*d));
+        nearest.is_some_and(|d| self.vendored.contains(d))
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         self.source.read(path)

@@ -93,6 +93,10 @@ pub trait Files: Sync {
     fn omits(&self, dir: &Path) -> bool {
         self.unlisted().iter().any(|u| u.starts_with(dir) || dir.starts_with(u))
     }
+    /// Whether `dir` is in a package whose files [`Files::paths`] lacks, as nagz leaves out those that `cargo vendor` wrote.
+    fn left_out(&self, _dir: &Path) -> bool {
+        false
+    }
     /// The directories that couldn't be listed: what is in them isn't in [`Files::paths`].
     fn unlisted(&self) -> &[PathBuf] {
         &[]

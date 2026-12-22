@@ -208,7 +208,9 @@ pub struct Summary {
     pub mods: Vec<ModDecl>,
     /// The `mod name;`s written among the tokens of the macros called or defined where items are, as `cfg_if!` has them. Only
     /// where each is counts: nobody knows what the macro makes of it, so no attribute is handed down through one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ///
+    /// It has no `serde(default)`: a build that doesn't know the field writes a cache back without it, and such a cache must not
+    /// answer that there are none.
     pub in_macros: Vec<ModDecl>,
     pub macros: StdNames,
     /// The text has a `macro_rules!`, which a file that renames a macro of std's may not know the names of.
