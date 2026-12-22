@@ -1,0 +1,3 @@
+uad_name!(uad_grandchild);
+
+async fn uad_child_named() {}

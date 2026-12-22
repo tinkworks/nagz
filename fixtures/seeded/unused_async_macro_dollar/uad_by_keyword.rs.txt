@@ -1,0 +1,3 @@
+pub fn uses_them() {
+    super::uad_takes(super::uad_named_by_keyword);
+}

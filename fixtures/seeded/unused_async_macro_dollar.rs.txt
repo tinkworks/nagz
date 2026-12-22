@@ -1,0 +1,54 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unused_async, clippy::manual_non_exhaustive)]
+
+// Files that a macro loads by a name it is given, in the forms where the call or the body doesn't read `mod name;`. Each names
+// functions, or builds a hidden variant, that only the crate as a whole can tell are used.
+macro_rules! uad_name {
+    ($n:ident) => {
+        mod $n;
+    };
+}
+macro_rules! uad_semicolon {
+    ($n:ident $semi:tt) => {
+        mod $n $semi
+    };
+}
+macro_rules! uad_repeat {
+    ($n:ident $($semi:tt)?) => {
+        mod $n $($semi)?
+    };
+}
+macro_rules! uad_keyword {
+    ($k:tt $n:ident) => {
+        $k $n;
+    };
+}
+
+uad_name!(uad_by_name);
+uad_semicolon!(uad_by_semicolon ;);
+uad_repeat!(uad_by_repeat ;);
+uad_keyword!(mod uad_by_keyword);
+// It calls a macro of this file, so it has none of its own that says a `mod` is there.
+mod uad_child;
+
+pub fn uad_takes<T>(_: T) {}
+
+pub async fn uad_named_by_name() {}
+pub async fn uad_named_by_semicolon() {}
+pub async fn uad_named_by_repeat() {}
+pub async fn uad_named_by_keyword() {}
+async fn uad_private_named() {}
+async fn uad_private_not_named() {} //~ clippy::unused_async
+pub async fn uad_not_named() {} //~ clippy::unused_async
+
+pub enum UadBuilt {
+    A,
+    #[doc(hidden)]
+    __Hidden,
+}
+pub enum UadNotBuilt { //~ clippy::manual_non_exhaustive
+    A,
+    #[doc(hidden)]
+    __Hidden,
+}

@@ -8,8 +8,10 @@ use super::super::{Sink, bare};
 use super::{is_rewritten, is_stub};
 use crate::Lint;
 use crate::gated::{Candidate, Via, When};
+use crate::hidden::Hidden;
 use crate::krate::Crate;
 use crate::source::head_start;
+use crate::texts::{Texts, Wanted};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
 use std::collections::{BTreeSet, HashSet};
@@ -67,45 +69,47 @@ fn awaits(body: &SyntaxNode) -> bool {
     false
 }
 
+/// The macros of std's that write no `.await` and no `mod` of their own.
+const PLAIN: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "cfg",
+    "column",
+    "compile_error",
+    "concat",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "env",
+    "eprint",
+    "eprintln",
+    "file",
+    "format",
+    "format_args",
+    "include",
+    "include_bytes",
+    "include_str",
+    "line",
+    "matches",
+    "module_path",
+    "option_env",
+    "panic",
+    "print",
+    "println",
+    "stringify",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
 /// Can the macro call `call` expand to an `.await`? clippy reads the expansion, where `tokio::select!`, `join!` and the like have
 /// one that this can't see; only the macros of std's that are known to write none are left out.
 fn may_await(call: &SyntaxNode) -> bool {
-    const PLAIN: &[&str] = &[
-        "assert",
-        "assert_eq",
-        "assert_ne",
-        "cfg",
-        "column",
-        "compile_error",
-        "concat",
-        "dbg",
-        "debug_assert",
-        "debug_assert_eq",
-        "debug_assert_ne",
-        "env",
-        "eprint",
-        "eprintln",
-        "file",
-        "format",
-        "format_args",
-        "include",
-        "include_bytes",
-        "include_str",
-        "line",
-        "matches",
-        "module_path",
-        "option_env",
-        "panic",
-        "print",
-        "println",
-        "stringify",
-        "todo",
-        "unimplemented",
-        "unreachable",
-        "vec",
-        "write",
-        "writeln",
-    ];
     let Some(path) = ast::MacroCall::cast(call.clone()).and_then(|c| c.path()) else { return true };
     let std_path = path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"));
     let name = path.segment().and_then(|s| s.name_ref()).map(|n| bare(n.text()).to_string());
@@ -137,7 +141,8 @@ fn has_uninhabited_param(function: &ast::Fn) -> bool {
 /// `use`), as its `async` may be needed for what that is passed to. This reads the file for such a path, and where another
 /// file could have one it says no: a function that isn't private to the module, or a module with files of its own.
 fn is_local_and_unnamed_as_a_value(function: &ast::Fn) -> bool {
-    matches!(scope(function), Some((false, name)) if !super::facts::of(function.syntax()).value_names.contains(&name))
+    let facts = super::facts::of(function.syntax());
+    matches!(scope(function), Some((false, name)) if !facts.value_names.contains(&name) && !facts.indirect(function.syntax()).has(&name))
 }
 
 /// A free function's name, and whether a file other than its own may name it: it isn't private to a module of the file,
@@ -177,116 +182,28 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     });
 }
 
-/// The names of the crate's candidates ([`candidates`]) that some file of `krate` may use as a value ([`is_value_use`]),
-/// or `None` when that can't be told: a `mod name;` has no file, a file it loads can't be read, is missing or is cut, or one
-/// has an `include!`, whose file may name anything. Only the files that have one of the names in their text are lexed.
-///
-/// A `mod name;` in the tokens of a macro (`cfg_if! { mod unix; }`) loads a file that the crate's walk doesn't follow: it is
-/// read too, from where the module's own `mod`s are. It can't be told when that file isn't there or has a `mod name;` of its
-/// own, when the macro has a `#[path]` or a `mod $name;`, or when a `macro_rules!` writes a `mod name;`.
-pub(crate) fn named_as_values(krate: &Crate<'_>, read: &dyn Fn(&Path) -> Option<String>) -> Option<HashSet<String>> {
+/// The names among `wanted`, of the crate's candidates ([`candidates`]), that some file of `krate` may use as a value, or
+/// `None` when that can't be told: a `mod name;` has no file, a file it loads can't be read, is missing or is cut, or one has
+/// an `include!`, whose file may name anything. `hidden` are the files that a macro may load ([`crate::hidden`]), which are
+/// asked too ([`super::mentions::scan`]).
+pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: &Texts<'_>, wanted: &Wanted) -> Option<HashSet<String>> {
     use crate::outline::{Item, Mod};
     let unloaded = |m: &crate::krate::Module<'_>| {
-        m.items.iter().enumerate().any(|(i, item)| match item {
-            Item::Mod(Mod { items: None, .. }) => m.children.get(&i).is_none_or(Vec::is_empty),
-            Item::MacroDef { mods, .. } => *mods,
-            Item::Macro { mods, words, .. } => !mods.is_empty() && words.iter().any(|w| w == "path"),
-            _ => false,
-        })
+        m.items
+            .iter()
+            .enumerate()
+            .any(|(i, item)| matches!(item, Item::Mod(Mod { items: None, .. })) && m.children.get(&i).is_none_or(Vec::is_empty))
     };
     if !krate.missing.is_empty() || !krate.cut.is_empty() || krate.modules.iter().any(unloaded) {
         return None;
     }
-    let wanted: HashSet<&str> = krate
-        .modules
-        .iter()
-        .flat_map(|m| m.items)
-        .filter_map(|item| match item {
-            Item::Gated(p) => match &p.gate {
-                crate::gated::Gate::Unnamed(name) => Some(name.as_str()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    let mut named = HashSet::new();
-    // A file with an `include!` may name anything.
-    let mut scan = |text: &str| {
-        if wanted.iter().any(|name| text.contains(name)) {
-            values_in(text, &wanted, &mut named);
-        }
-        !text.contains("include!")
-    };
-    for m in &krate.modules {
-        for name in m.items.iter().flat_map(|item| match item {
-            Item::Macro { mods, .. } => mods.as_slice(),
-            _ => &[],
-        }) {
-            let text = [m.dir.join(format!("{name}.rs")), m.dir.join(name).join("mod.rs")].iter().find_map(|f| read(f))?;
-            if declares_a_file_module(&text) || !scan(&text) {
-                return None;
-            }
-        }
-    }
+    let hidden = hidden?;
     let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
-    for file in files {
-        if !scan(&read(file)?) {
-            return None;
-        }
+    let mut named = texts.scan_each(files, wanted)?;
+    for beside in &hidden.beside {
+        named.extend(texts.scan_all(beside, wanted).as_ref().as_ref()?.iter().cloned());
     }
     Some(named)
-}
-
-/// Does `text` have a `mod` followed by a word (or a `macro_rules!` fragment, `$name`) and `;`, in a macro's tokens too: a
-/// module of a file of its own?
-fn declares_a_file_module(text: &str) -> bool {
-    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
-    let mut at = 0usize;
-    let mut last: [(TokenKind, &str); 3] = [(TokenKind::Whitespace, ""); 3];
-    for token in tokenize(text, FrontmatterAllowed::No) {
-        let start = at;
-        at = at.saturating_add(token.len as usize);
-        if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
-            continue;
-        }
-        let word = |kind: TokenKind| matches!(kind, TokenKind::Ident | TokenKind::RawIdent);
-        if token.kind == TokenKind::Semi
-            && word(last[2].0)
-            && (last[1] == (TokenKind::Ident, "mod") || (last[1].0 == TokenKind::Dollar && last[0] == (TokenKind::Ident, "mod")))
-        {
-            return true;
-        }
-        last = [last[1], last[2], (token.kind, text.get(start..at).unwrap_or_default())];
-    }
-    false
-}
-
-/// Put in `named` the words of `wanted` that `text` may use as a value. As in the tokens of a macro ([`is_value_use`]), a
-/// word is a call when `(` follows it, and a method or the function's own name when `.` or `fn` is before it; anything
-/// else counts, a turbofish too. The lexer keeps comments and strings out, and allocates nothing.
-fn values_in(text: &str, wanted: &HashSet<&str>, named: &mut HashSet<String>) {
-    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
-    let (mut at, mut before_is_dot_or_fn, mut waiting) = (0usize, false, None);
-    for token in tokenize(text, FrontmatterAllowed::No) {
-        let start = at;
-        at = at.saturating_add(token.len as usize);
-        if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
-            continue;
-        }
-        let word = text.get(start..at).unwrap_or_default();
-        if let Some(name) = waiting.take()
-            && token.kind != TokenKind::OpenParen
-        {
-            named.insert(String::from(name));
-        }
-        if matches!(token.kind, TokenKind::Ident | TokenKind::RawIdent) && !before_is_dot_or_fn {
-            waiting = wanted.get(bare(word)).copied();
-        }
-        before_is_dot_or_fn = token.kind == TokenKind::Dot || (token.kind == TokenKind::Ident && word == "fn");
-    }
-    if let Some(name) = waiting {
-        named.insert(String::from(name));
-    }
 }
 
 /// Is `token` a name `name` that something may use as a value: any mention but a call of the path, and the function's own
@@ -318,7 +235,9 @@ pub(super) fn is_value_use(token: &SyntaxToken, name: &str) -> bool {
             let next = std::iter::successors(token.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
             let before = std::iter::successors(token.prev_token(), SyntaxToken::prev_token).find(|t| !t.kind().is_trivia());
             let called = next.is_some_and(|t| t.kind() == SyntaxKind::L_PAREN);
-            let method_or_item = before.is_some_and(|t| matches!(t.kind(), SyntaxKind::DOT | SyntaxKind::FN_KW));
+            // `..f` is a range, whose two dots are two tokens.
+            let in_range = |t: &SyntaxToken| t.prev_token().is_some_and(|b| b.kind() == SyntaxKind::DOT);
+            let method_or_item = before.is_some_and(|t| (t.kind() == SyntaxKind::DOT && !in_range(&t)) || t.kind() == SyntaxKind::FN_KW);
             !(called || method_or_item)
         }
         _ => true,
@@ -336,16 +255,6 @@ mod tests {
 
     fn in_impl(text: &str) -> Vec<(u32, u32)> {
         places(Lint::UnusedAsyncTraitImpl, text)
-    }
-
-    #[test]
-    fn a_mod_a_macro_rules_writes_declares_a_file_module() {
-        // #88: `mod $n;` in a macro_rules! body loads a file the pass hasn't read, so it must give up.
-        assert!(super::declares_a_file_module("macro_rules! m { ($n:ident) => { mod $n; } }\nm!(x);\n"));
-        assert!(super::declares_a_file_module("mod a;"));
-        assert!(super::declares_a_file_module("mod r#a ;"));
-        assert!(!super::declares_a_file_module("mod a { }\nlet m = 1;\nfn mod_x() {}\n"));
-        assert!(!super::declares_a_file_module("$n;"));
     }
 
     #[test]
@@ -402,6 +311,8 @@ mod tests {
         assert_eq!(unused("async fn f() {}\nfn g() { spawn(m!(f)); }\n").len(), 0);
         assert_eq!(unused("async fn f() {}\nfn g() { m!(f); }\n").len(), 0);
         assert_eq!(unused("async fn f() {}\nfn g() { S { f }; }\n").len(), 0);
+        assert_eq!(unused("async fn f() {}\nfn g() { k(..f); }\n").len(), 0);
+        assert_eq!(unused("async fn f() {}\nfn g() { m!(..f); }\n").len(), 0);
         assert_eq!(unused("async fn f() {}\nfn g() { f(); self::f(); x.f(); S::f(); }\n").len(), 1);
         assert_eq!(unused("async fn f() {}\nfn g() { m!(f(1)); m!(x.f); }\n").len(), 1, "a call in a macro's tokens");
     }
@@ -441,6 +352,8 @@ mod tests {
         // A method has no such exemption: clippy's paths are those of free functions.
         assert_eq!(of("fn h() { let _ = S::f; }\n"), ["src/a.rs:1", "src/lib.rs:5"], "a word is a word");
         assert_eq!(of("include!(\"x.rs\");\n").len(), 0);
+        assert_eq!(of("use std::include as inc;\nfn h() { inc!(\"x.rs\"); }\n").len(), 0);
+        assert_eq!(of("fn h() { include ! (\"x.rs\"); }\n").len(), 0);
     }
 
     #[test]
@@ -455,13 +368,72 @@ mod tests {
         assert_eq!(of(&[("src/rt/mod.rs", rt)]), ["src/lib.rs:7", "src/lib.rs:8"]);
         // Where it can't be read, or loads files of its own, nothing is told.
         assert_eq!(of(&[]), [""; 0]);
-        assert_eq!(of(&[("src/rt.rs", &format!("{rt}mod deeper;\n")), ("src/rt/deeper.rs", "")]), [""; 0]);
+        assert_eq!(of(&[("src/rt.rs", &format!("{rt}include!(\"x.rs\");\n"))]), [""; 0]);
+        // A file that the hidden one loads is hidden too.
+        let deeper = [("src/rt.rs", "mod deeper;\n"), ("src/rt/deeper.rs", rt)];
+        assert_eq!(of(&deeper), ["src/lib.rs:7", "src/lib.rs:8"]);
+        // The program loads both as any module, which says nothing of the library.
+        assert_eq!(of(&[deeper[0], deeper[1], ("src/main.rs", "mod rt;\nfn main() {}\n")]), ["src/lib.rs:7", "src/lib.rs:8"]);
         let at = |text: &str| crate::crate_lints::tests::found(&[("src/lib.rs", text), ("src/rt.rs", rt)], Lint::UnusedAsync);
         assert_eq!(at("#![warn(clippy::unused_async)]\nm! { #[path = \"rt.rs\"] mod other; }\npub async fn f() {}\n"), [""; 0]);
         assert_eq!(
-            at("#![warn(clippy::unused_async)]\nmacro_rules! m { ($n:ident) => { mod $n; } }\nm!(rt);\npub async fn f() {}\n"),
+            at(
+                "#![warn(clippy::unused_async)]\nmacro_rules! m { ($p:literal) => { #[path = $p] mod x; } }\nm!(\"rt.rs\");\npub async fn f() {}\n"
+            ),
             [""; 0]
         );
+    }
+
+    #[test]
+    fn a_module_that_a_macro_names_is_read_however_the_macro_writes_it() {
+        // #88: each of these loads `src/rt.rs`, as real clippy 1.100.1 agrees.
+        let macros = [
+            "macro_rules! m { ($n:ident) => { mod $n; } }\nm!(rt);\n",
+            "macro_rules! m { ($n:ident $s:tt) => { mod $n $s } }\nm!(rt ;);\n",
+            "macro_rules! m { ($k:tt $n:ident) => { $k $n; } }\nm!(mod rt);\n",
+            "macro_rules! m { ($($t:tt)*) => { $($t)* ; } }\nm!(mod rt);\n",
+            "\nother_crate::m!(rt);\n",
+            "\nautomod::dir!(\"src\");\n",
+        ];
+        for m in macros {
+            let lib =
+                format!("#![warn(clippy::unused_async)]\n{m}pub async fn named() {{}}\nasync fn private() {{}}\npub async fn f() {{}}\n");
+            let rt = "pub fn h() { takes(crate::named); takes(crate::private); }\n";
+            assert_eq!(
+                crate::crate_lints::tests::found(&[("src/lib.rs", &lib), ("src/rt.rs", rt)], Lint::UnusedAsync),
+                ["src/lib.rs:6"],
+                "{m}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_function_that_a_string_of_an_attribute_or_a_pasted_name_names_is_left_alone() {
+        // As real clippy 1.100.1 has it, with a macro that passes the function on (2026-12-22).
+        let given = [
+            "#[route(fallback = \"f_a\")]\nfn g() {}\n",
+            "#[route(fallback = \"self::f_a\")]\nfn g() {}\n",
+            "paste! { fn g() { spawn([<f_ $x>]); } }\n",
+        ];
+        let not = [
+            "fn g() { log(\"f_a\"); let x = \"f_a\"; }\n",
+            "#[command(name = \"f_a\")]\nfn g() {}\n",
+            "paste! { fn g() { [<f_ $x>](); } }\n",
+        ];
+        for (texts, found) in [(given, 0), (not, 1)] {
+            for text in texts {
+                assert_eq!(unused(&format!("async fn f_a() {{}}\n{text}")).len(), found, "{text}");
+                assert_eq!(unused(&format!("pub async fn f_a() {{}}\n{text}")).len(), found, "pub, {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_private_function_beside_a_macro_of_another_file_waits_for_the_crate() {
+        let lib = "#![warn(clippy::unused_async)]\nmacro_rules! m { ($n:ident) => { mod $n; } }\npub mod a;\n";
+        let a = "m!(rt);\nasync fn named() {}\nasync fn f() {}\n";
+        let files = [("src/lib.rs", lib), ("src/a.rs", a), ("src/a/rt.rs", "pub fn h() { takes(super::named); }\n")];
+        assert_eq!(crate::crate_lints::tests::found(&files, Lint::UnusedAsync), ["src/a.rs:3"]);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::nesting;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 
 /// A line and a column, 1-based.
@@ -122,6 +122,9 @@ pub(crate) enum Item {
         /// The names of the modules of files of their own (`mod name;`) in its tokens, as written: `$name` too.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mods: Vec<String>,
+        /// Whether its tokens may give a module's file by its path (`path = ".."`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paths: bool,
     },
     /// A `macro_rules!` whose body writes a `use` or a `mod`, or calls a macro: a call of it may export what its arguments name.
     MacroDef {
@@ -131,9 +134,12 @@ pub(crate) enum Item {
         writes: bool,
         /// The macros that its body calls, by their last name.
         calls: Vec<String>,
-        /// Whether its body has a module of a file of its own (`mod name;`), which a call puts where it is.
+        /// Whether its body has a module of a file of its own (`mod name;`, `mod $name;`), which a call puts where it is.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mods: bool,
+        /// Whether its body may give a module's file by its path (`path = $p`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paths: bool,
     },
     /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
     /// the crate exports.
@@ -201,10 +207,46 @@ pub(crate) fn may_need_safety_docs(text: &str) -> bool {
 
 /// Can `text` name a module's file itself, with a `#[path]`? A scan that may say yes for nothing.
 pub(crate) fn may_have_path(text: &str) -> bool {
-    text.match_indices("path").any(|(at, word)| {
-        let before = text[..at].trim_end();
-        text[at + word.len()..].trim_start().starts_with('=') && before.ends_with(['[', ','])
-    })
+    text.match_indices("path").any(|(at, _)| is_a_key(text, at) && value_at(text, at).is_some())
+}
+
+/// What follows the `path` at `at` and a `=`, or a comment that may have a `=` after it.
+fn value_at(text: &str, at: usize) -> Option<&str> {
+    let after = text[at + "path".len()..].trim_start();
+    if is_comment(after) { Some(after) } else { after.strip_prefix('=').map(str::trim_start) }
+}
+
+/// Does `text` begin with a `/* .. */`? What is after one isn't looked for: a scan that may say yes for nothing takes it for what it seeks.
+/// A `//` isn't one: a word of a text that goes on in the next line has it after it.
+pub(crate) fn is_comment(text: &str) -> bool {
+    text.starts_with("/*")
+}
+
+/// Does `path` name a Rust file?
+fn names_rust(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e == "rs")
+}
+
+/// Is the word at `at` where an attribute has a key?
+fn is_a_key(text: &str, at: usize) -> bool {
+    let before = text[..at].trim_end();
+    before.strip_suffix("r#").unwrap_or(before).trim_end().ends_with(['[', ',']) || before.ends_with("*/")
+}
+
+/// Where `text` may name a module's file itself, with a `#[path]` or what a macro makes one of: `m!(path = "a.rs", b)`.
+fn given_paths(text: &str) -> impl Iterator<Item = usize> {
+    let names_a_file = |value: &str| {
+        let text = value.trim_start_matches('r').trim_start_matches('#').strip_prefix('"');
+        is_comment(value) || text.and_then(|t| t.split('"').next()).is_some_and(names_rust)
+    };
+    let paths = text.match_indices("path").map(|(at, _)| at);
+    paths.filter(move |&at| value_at(text, at).is_some_and(|value| is_a_key(text, at) || names_a_file(value)))
+}
+
+/// Can `text` give the file of a module by its path ([`given_paths`]), or a macro of it with a key that its call names (`#[$k = $p]`)?
+pub(crate) fn may_give_a_path(text: &str) -> bool {
+    let is_key = |after: &str| after.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_').trim_start().starts_with('=');
+    given_paths(text).next().is_some() || text.match_indices("[$").any(|(at, open)| is_key(&text[at + open.len()..]))
 }
 
 /// The [`Outline`] of a file's text in the edition `year`: empty when it nests too deep, which [`nesting::watch`] hears of.
@@ -218,8 +260,14 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
     let calls_main = text.contains("main(") || text.contains("main (") || text.contains("main as ");
-    let reader =
-        Reader { text, lines: LineIndex::new(text), bodies: may_need_safety_docs(text), calls_main, has_async: text.contains("async") };
+    let reader = Reader {
+        text,
+        lines: LineIndex::new(text),
+        bodies: may_need_safety_docs(text),
+        calls_main,
+        has_async: text.contains("async"),
+        paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
+    };
     let mut items = Vec::new();
     for item in file.items() {
         reader.item(&item, &mut items);
@@ -415,6 +463,8 @@ struct Reader<'a> {
     calls_main: bool,
     /// Whether the file may have an `async fn`, which `unused_async` may leave to the crate.
     has_async: bool,
+    /// Where the file may give a module's file by its path.
+    paths: Vec<TextSize>,
 }
 
 impl Reader<'_> {
@@ -462,6 +512,27 @@ impl Reader<'_> {
         }
     }
 
+    /// A `#[path]` in a body, where rustc takes a `mod` of a file that has one: the crate's walk doesn't follow it, so it is
+    /// kept as a macro that may load a file from anywhere.
+    fn path_in_a_body(&self, node: &SyntaxNode, attrs: &Attrs, out: &mut Vec<Item>) {
+        let range = node.text_range();
+        let first = self.paths.partition_point(|at| *at < range.start());
+        let here = &self.paths[first..self.paths.partition_point(|at| *at < range.end())];
+        if here.is_empty() {
+            return;
+        }
+        // One walk for them all: to find a token by its place takes a look at each one beside it.
+        let tokens = node.descendants_with_tokens().filter_map(NodeOrToken::into_token);
+        // Each place is that of the word: after the `r#` of a raw one.
+        let word = |t: &SyntaxToken| t.text_range().end() - TextSize::of("path");
+        let mut paths =
+            tokens.filter(|t| t.kind() == SyntaxKind::IDENT && bare(t.text()) == "path" && here.binary_search(&word(t)).is_ok());
+        if paths.any(|path| gives_a_file(&path, self.bodies)) {
+            let anywhere = Item::Macro { name: String::new(), in_use: Vec::new(), words: Vec::new(), mods: Vec::new(), paths: true };
+            out.push(Item::Block { attrs: attrs.clone(), items: vec![anywhere] });
+        }
+    }
+
     fn nested(&self, node: &SyntaxNode, out: &mut Vec<Item>) {
         for child in node.children() {
             if let Some(list) = ast::StmtList::cast(child.clone()) {
@@ -486,6 +557,9 @@ impl Reader<'_> {
         let Some(attrs) = attrs_of(metas(node)) else { return };
         let before = out.len();
         self.item_of(item, &attrs, out);
+        if !matches!(item, ast::Item::Module(_) | ast::Item::MacroCall(_) | ast::Item::MacroRules(_)) {
+            self.path_in_a_body(node, &attrs, out);
+        }
         crate::work::metered("exports", || self.gated(node, &attrs, before, out));
     }
 
@@ -618,7 +692,8 @@ impl Reader<'_> {
             ast::Item::MacroCall(call) => crate::work::metered("exports", || {
                 let (in_use, words) = macro_words(call.syntax());
                 let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_else(String::new, |n| bare(n.text()));
-                out.push(Item::Macro { name, in_use, words, mods: out_of_line_mods(call.syntax()) });
+                let (mods, paths) = (out_of_line_mods(call.syntax()), names_a_path(call.syntax()));
+                out.push(Item::Macro { name, in_use, words, mods, paths });
             }),
             ast::Item::MacroRules(rules) => crate::work::metered("exports", || out.extend(macro_def(rules))),
             _ => {}
@@ -626,10 +701,30 @@ impl Reader<'_> {
     }
 }
 
+/// Whether `path`, a token in a body, is the key of a `#[path = ".."]` on a `mod`, or may be made one by a macro that has it among
+/// its tokens. `walked` says that the `mod`s in bodies are in the outline.
+fn gives_a_file(path: &SyntaxToken, walked: bool) -> bool {
+    if path.kind() != SyntaxKind::IDENT {
+        return false;
+    }
+    if path.parent_ancestors().any(|a| a.kind() == SyntaxKind::ATTR) {
+        // An attribute of another item is none of rustc's `path`s.
+        let of = path.parent_ancestors().find(|a| ast::Item::can_cast(a.kind()));
+        return !walked && of.is_some_and(|a| a.kind() == SyntaxKind::MODULE);
+    }
+    // A field `path = ".."` of a call that logs isn't one: it is in no `#[..]` and names no Rust file.
+    let in_an_attribute = |a: SyntaxNode| a.prev_sibling_or_token().is_some_and(|b| b.kind() == SyntaxKind::POUND);
+    let mut trees = path.parent_ancestors().filter(|a| a.kind() == SyntaxKind::TOKEN_TREE).peekable();
+    let after = std::iter::successors(path.next_token(), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia()).nth(1);
+    let names_a_file = after.is_some_and(|t| names_rust(t.text().trim_end_matches(['#', '"'])));
+    trees.peek().is_some() && (names_a_file || trees.any(in_an_attribute))
+}
+
 /// The [`Item::MacroDef`] of a `macro_rules!`, when its body writes a `use` or a `mod`, or calls a macro.
 fn macro_def(rules: &ast::MacroRules) -> Option<Item> {
     let (in_use, _) = macro_words(rules.syntax());
-    let tokens: Vec<_> = rules.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).collect();
+    let body = rules.token_tree()?;
+    let tokens: Vec<_> = body.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).collect();
     let writes = tokens.iter().any(|t| matches!(t.text(), "use" | "mod"));
     let mut calls: Vec<String> = tokens
         .windows(2)
@@ -638,9 +733,22 @@ fn macro_def(rules: &ast::MacroRules) -> Option<Item> {
         .collect();
     calls.sort_unstable();
     calls.dedup();
+    let (mods, paths) = (!out_of_line_mods(rules.syntax()).is_empty(), writes && names_a_path(rules.syntax()));
     let name = rules.name().filter(|_| writes || !calls.is_empty())?;
-    let mods = !out_of_line_mods(rules.syntax()).is_empty();
-    Some(Item::MacroDef { name: bare(name.text()), in_use, writes, calls, mods })
+    Some(Item::MacroDef { name: bare(name.text()), in_use, writes, calls, mods, paths })
+}
+
+/// Do the tokens of a macro have `path =`, as a `#[path = ".."]` does, or a `#[$key =` that a call may make one?
+fn names_a_path(node: &SyntaxNode) -> bool {
+    // Whether the token before is a `[`, a `$` after one, and a key.
+    let (mut open, mut dollar, mut key) = (false, false, false);
+    node.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia()).any(|t| {
+        let found = key && t.kind() == SyntaxKind::EQ;
+        key = t.text() == "path" || (dollar && t.kind() == SyntaxKind::IDENT);
+        dollar = open && t.kind() == SyntaxKind::DOLLAR;
+        open = t.kind() == SyntaxKind::L_BRACK;
+        found
+    })
 }
 
 /// The words in the tokens of a macro: those after a `use` (up to its `;`) or a `mod`, and all of them.
@@ -762,5 +870,11 @@ mod tests {
         assert!(may_have_path("#[path = \"a.rs\"]"));
         assert!(may_have_path("#[cfg_attr(unix, path=\"a.rs\")]"));
         assert!(!may_have_path("let path = 1;"));
+        assert!(may_give_a_path("#[path = $p]") && may_give_a_path("m!(path = r#\"a.rs\"#, b)") && may_give_a_path("#[r#path=\"a.rs\"]"));
+        for text in ["#[path /* c */ = $p]", "#[/* c */ path = $p]", "m!(path = /* c */ \"a.rs\", b)", "#[r#path = $p]", "#[$k = $p]"] {
+            assert!(may_give_a_path(text), "{text}");
+        }
+        assert!(!may_give_a_path("#[$m] mod a; [$a, $b]") && !may_give_a_path("// the name, path\n// and so on"));
+        assert!(!may_give_a_path("let path = \"a\";") && !may_give_a_path("path == b && c == \"a.rs\""));
     }
 }

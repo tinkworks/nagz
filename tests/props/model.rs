@@ -286,6 +286,8 @@ pub(crate) enum Kind {
     ReadonlyFalse,
     ExitCall,
     UnusedAsyncFn,
+    UnusedAsyncPub,
+    AsyncNamed,
     AsyncWithAwait,
     UnusedSelfMethod,
     ItemAfterStatement,
@@ -419,6 +421,8 @@ impl Kind {
             Kind::ReadonlyFalse => "permissions:readonly-false",
             Kind::ExitCall => "exit:call",
             Kind::UnusedAsyncFn => "async:unused",
+            Kind::UnusedAsyncPub => "async:unused-pub",
+            Kind::AsyncNamed => "async:named-as-a-value",
             Kind::AsyncWithAwait => "async:awaits",
             Kind::UnusedSelfMethod => "self:unused",
             Kind::ItemAfterStatement => "items-after:fn",
@@ -655,8 +659,13 @@ impl Kind {
             Kind::ReadonlyFalse => func("p: std::fs::Permissions", "    let mut p = p;\n    p.set_readonly(false);"),
             Kind::ExitCall => func("", "    std::process::exit(1);"),
             // An `async fn` is an error in 2015.
-            Kind::UnusedAsyncFn | Kind::AsyncWithAwait if edition < 2018 => one(format!("fn {f}() {{}}")),
+            Kind::UnusedAsyncFn | Kind::UnusedAsyncPub | Kind::AsyncNamed | Kind::AsyncWithAwait if edition < 2018 => one(format!("fn {f}() {{}}")),
             Kind::UnusedAsyncFn => one(format!("async fn {f}() {{}}")),
+            Kind::UnusedAsyncPub => one(format!("pub async fn {f}() {{}}")),
+            Kind::AsyncNamed => vec![
+                format!("pub async fn g{n}() {{}}").lines().map(str::to_string).collect(),
+                format!("pub fn {f}() {{\n    let _ = g{n};\n}}").lines().map(str::to_string).collect(),
+            ],
             Kind::AsyncWithAwait => vec![
                 format!("async fn g{n}() {{}}").lines().map(str::to_string).collect(),
                 format!("async fn {f}() {{\n    g{n}().await;\n}}").lines().map(str::to_string).collect(),

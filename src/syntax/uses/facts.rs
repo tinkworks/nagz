@@ -2,10 +2,11 @@
 //! other questions, so that a question asked once per function or once per call costs nothing that grows with the file.
 
 use super::super::bare;
+use super::mentions::Indirect;
 use super::unused_async::is_value_use;
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextRange, TextSize};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -13,7 +14,8 @@ use std::rc::Rc;
 pub(super) struct Facts {
     /// The names that something may use as a value (see `is_value_use`).
     pub(super) value_names: HashSet<String>,
-    /// The ranges of the modules' items (and the file) that have a module of a file of their own inside.
+    /// The ranges of the modules' items (and the file) that have a module of a file of their own inside, or a macro call that
+    /// may write one.
     pub(super) out_of_line_scopes: HashSet<TextRange>,
     /// Is there a module of a file of its own anywhere?
     pub(super) any_out_of_line: bool,
@@ -26,6 +28,16 @@ pub(super) struct Facts {
     pub(super) glob_use_words: HashSet<String>,
     /// The bindings (at most two of each) by the start of the outermost function that has them, and name.
     pub(super) bindings: HashMap<(TextSize, String), Vec<ast::IdentPat>>,
+    /// See [`Facts::indirect`].
+    indirect: OnceCell<Indirect>,
+}
+
+impl Facts {
+    /// What the file of `node`, whose facts these are, names other than by a word: asked only for a function that nothing else
+    /// keeps from being a finding.
+    pub(super) fn indirect(&self, node: &SyntaxNode) -> &Indirect {
+        self.indirect.get_or_init(|| node.ancestors().last().map_or_default(|root| Indirect::of(&root.text().to_string())))
+    }
 }
 
 thread_local! {
@@ -43,10 +55,29 @@ pub(super) fn of(node: &SyntaxNode) -> Rc<Facts> {
     facts
 }
 
+/// The tokens of `node` that aren't space or comments.
+fn tokens(node: &SyntaxNode) -> impl Iterator<Item = ra_ap_syntax::SyntaxToken> {
+    crate::work::counted(node.descendants_with_tokens()).filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia())
+}
+
+/// Can the macro call `call` put a module of a file of its own in the place of an item, as far as its file tells? Not in a body,
+/// where rustc refuses one without a `#[path]` (the outline tells of those), and not a `macro_rules!` of the file with no `mod` in it or its call (`plain`), or std's.
+fn may_write_a_mod(call: &SyntaxNode, plain: &HashSet<String>) -> bool {
+    let in_modules = call
+        .ancestors()
+        .skip(1)
+        .all(|a| matches!(a.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MODULE | SyntaxKind::MACRO_ITEMS));
+    let name = || ast::MacroCall::cast(call.clone())?.path()?.segment()?.name_ref().map(|n| bare(n.text()).to_string());
+    in_modules
+        && !name().is_some_and(|n| (n == "thread_local" || plain.contains(&n)) && !tokens(call).any(|t| t.kind() == SyntaxKind::MOD_KW))
+}
+
 fn read(root: &SyntaxNode) -> Facts {
     let mut facts = Facts::default();
     // A `macro_rules!` that writes a `mod name;` puts it where a macro is called, after it.
     let mut rules_write_mods = false;
+    // The macros of the file that can't write a `mod` that their call doesn't have.
+    let mut plain: HashSet<String> = HashSet::new();
     let out_of_line = |facts: &mut Facts, n: &SyntaxNode| {
         facts.any_out_of_line = true;
         facts.out_of_line_scopes.extend(n.ancestors().skip(1).map(|a| a.text_range()));
@@ -64,7 +95,22 @@ fn read(root: &SyntaxNode) -> Facts {
                 SyntaxKind::MACRO_CALL if rules_write_mods || !crate::outline::out_of_line_mods(&n).is_empty() => {
                     out_of_line(&mut facts, &n);
                 }
-                SyntaxKind::MACRO_RULES if !crate::outline::out_of_line_mods(&n).is_empty() => rules_write_mods = true,
+                // Another macro in the place of an item may be one of another file that writes a `mod $name;`.
+                SyntaxKind::MACRO_CALL if may_write_a_mod(&n, &plain) => {
+                    facts.out_of_line_scopes.extend(n.ancestors().skip(1).map(|a| a.text_range()));
+                }
+                SyntaxKind::MACRO_RULES => {
+                    rules_write_mods |= !crate::outline::out_of_line_mods(&n).is_empty();
+                    if let Some(name) = ast::MacroRules::cast(n.clone()).and_then(|m| m.name()) {
+                        let name = bare(name.text()).to_string();
+                        // `mod` and the call of another macro: what this writes isn't all here.
+                        if tokens(&n).skip(3).any(|t| matches!(t.kind(), SyntaxKind::MOD_KW | SyntaxKind::BANG)) {
+                            plain.remove(&name);
+                        } else {
+                            plain.insert(name);
+                        }
+                    }
+                }
                 SyntaxKind::ENUM => {
                     if let Some(e) = ast::Enum::cast(n.clone()).filter(|e| e.variant_list().is_none_or(|l| l.variants().next().is_none())) {
                         facts.empty_enums.extend(e.name().map(|n| bare(n.text()).to_string()));
