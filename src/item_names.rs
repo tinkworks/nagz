@@ -6,9 +6,12 @@
 //! [`module_inception`] is the one that reads the crate's modules.
 
 use crate::gated::{Candidate, Via, When};
+use crate::hidden::Hidden;
 use crate::krate::Crate;
 use crate::outline::{At, Attrs, Item, Vis};
 use crate::source::{head_start, own_attrs};
+use crate::syntax::uses::mentions::includes;
+use crate::texts::Texts;
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
@@ -360,26 +363,29 @@ fn is_doc_hidden(attr: &str) -> bool {
 /// begins at the enum (or at nothing, for one imported), or anything a macro has that may? A pattern, `Self::V` and a
 /// type alias's path don't, as clippy's lint has it.
 ///
-/// `hidden` are the files that the crate's macros may load ([`crate::hidden::files`]); when they can't be told, one may build it.
-pub(crate) fn is_built(
-    krate: &Crate<'_>,
-    enumeration: &str,
-    variant: &str,
-    hidden: Option<&BTreeSet<PathBuf>>,
-    read: &dyn Fn(&Path) -> Option<String>,
-) -> bool {
+/// `hidden` are the files that the crate's macros may load ([`crate::hidden`]); when they can't be told, one may build it, and so may one that an
+/// `include!` loads.
+pub(crate) fn is_built(krate: &Crate<'_>, enumeration: &str, variant: &str, hidden: Option<&Hidden>, texts: &Texts<'_>) -> bool {
     let Some(hidden) = hidden else { return true };
     // The build without `cfg(test)` is one of those clippy looks at, so code that only tests have builds nothing.
     let of_modules = krate.modules.iter().filter(|m| !m.attrs.test).map(|m| m.file);
-    let files: BTreeSet<&Path> = of_modules.chain(hidden.iter().map(PathBuf::as_path)).collect();
-    files.into_iter().filter_map(read).filter(|text| text.contains(variant)).any(|text| {
+    let files: BTreeSet<&Path> = of_modules.chain(hidden.files()).collect();
+    files.into_iter().filter_map(|f| texts.read(f)).filter(|text| text.contains(variant) || includes(text)).any(|text| {
         let file = SourceFile::parse(&text, Edition::Edition2024).tree();
         file.syntax()
             .descendants_with_tokens()
             .filter_map(NodeOrToken::into_token)
             .filter(|t| t.kind() == SyntaxKind::IDENT)
-            .any(|token| token.text().strip_prefix("r#").unwrap_or(token.text()) == variant && builds(&token, enumeration))
+            .any(|token| (bare(token.text()) == variant && builds(&token, enumeration)) || loads_code(&token))
     })
+}
+
+/// Is `token` the name in an `include!`, whose file may build anything, or in a `use` that gives it another name?
+fn loads_code(token: &SyntaxToken) -> bool {
+    let next = || std::iter::successors(token.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
+    token.text() == "include"
+        && next().is_some_and(|t| matches!(t.kind(), SyntaxKind::BANG | SyntaxKind::AS_KW))
+        && !token.parent_ancestors().any(|a| own_attrs(&a).any(|attr| crate::source::needs_test(&attr)))
 }
 
 /// Can the identifier `token`, which is the name of a variant, build it?
@@ -549,6 +555,41 @@ mod tests {
             assert_eq!(of(macros, built), [""; 0], "{macros}");
             assert_eq!(of(macros, ""), ["src/lib.rs:1"], "{macros}");
         }
+    }
+
+    #[test]
+    fn a_variant_that_an_included_file_may_build_is_built() {
+        // As real clippy 1.100.1 has it, with a file that builds the variant (2026-12-22).
+        let head = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n";
+        let of = |more: &str| {
+            let lib = format!("{head}pub mod o;\n{more}");
+            in_files(&[("src/lib.rs", &lib), ("src/o.rs", ""), ("src/x.in", "E::__Hidden")], Lint::ManualNonExhaustive).len()
+        };
+        for built in [
+            "pub fn b() -> E { include!(\"x.in\") }\n",
+            "pub fn b() -> E { std::include ! (\"x.in\") }\n",
+            "macro_rules! inc { ($f:expr) => { include!($f) } }\npub fn b() -> E { inc!(\"x.in\") }\n",
+            "use std::include as inc;\npub fn b() -> E { inc!(\"x.in\") }\n",
+            "pub fn b() -> E { #[path = \"rt.rs\"] mod a; a::b() }\n",
+        ] {
+            assert_eq!(of(built), 0, "{built}");
+        }
+        for not in
+            ["#[cfg(test)]\nfn b() -> E { include!(\"x.in\") }\n", "// include!(\"x.in\")\n", "const X: &str = include_str!(\"x.in\");\n"]
+        {
+            assert_eq!(of(not), 1, "{not}");
+        }
+    }
+
+    #[test]
+    fn a_module_that_tests_load_and_a_macro_loads_without_them_builds() {
+        let head = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n#[cfg(test)]\nmod rt;\n";
+        let of = |more: &str| {
+            let lib = format!("{head}{more}");
+            in_files(&[("src/lib.rs", &lib), ("src/rt.rs", "pub fn h() -> crate::E { crate::E::__Hidden }\n")], Lint::ManualNonExhaustive)
+                .len()
+        };
+        assert_eq!((of("cfg_x! { #[cfg(not(test))] mod rt; }\n"), of("cfg_x! { fn g() {} }\n")), (0, 1));
     }
 
     /// proptest 1.12.0 has this: the build without tests has no `include!`, and clippy 1.100.1 reports the variant there.

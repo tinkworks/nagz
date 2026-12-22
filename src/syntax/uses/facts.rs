@@ -61,7 +61,7 @@ fn tokens(node: &SyntaxNode) -> impl Iterator<Item = ra_ap_syntax::SyntaxToken> 
 }
 
 /// Can the macro call `call` put a module of a file of its own in the place of an item, as far as its file tells? Not in a body,
-/// where rustc refuses one, and not a `macro_rules!` of the file with no `mod` in it or its call (`plain`), or std's.
+/// where rustc refuses one without a `#[path]` (the outline tells of those), and not a `macro_rules!` of the file with no `mod` in it or its call (`plain`), or std's.
 fn may_write_a_mod(call: &SyntaxNode, plain: &HashSet<String>) -> bool {
     let in_modules = call
         .ancestors()

@@ -7,6 +7,7 @@
 //! ([`Pending`], by the hash of the file's bytes). An item that no crate can export (it is not `pub`, or is in a body)
 //! reports its candidates at once, like any lint of one file; a `pub` one waits for the crate's pass ([`check`]).
 
+use crate::hidden::Tree;
 use crate::krate::Crate;
 use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item};
@@ -15,6 +16,7 @@ use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -178,35 +180,24 @@ fn may_export_member(method: &SyntaxNode) -> bool {
 
 /// Every finding of the crate that waits for its exports, with its file.
 ///
-/// `hidden` gives the files that its macros may load, those of code that only tests have too when it is given `true`
-/// ([`crate::hidden::files`]). It is asked only when a candidate depends on them.
-pub(crate) fn check(
+/// `tree` gives the files that its macros may load, and `wanted` the names that the files of its package are searched for
+/// ([`unnamed`]). They are asked only when a candidate depends on them.
+pub(crate) fn check<'w>(
     krate: &Crate<'_>,
     config: &Config,
     texts: &Texts<'_>,
-    hidden: &dyn Fn(bool) -> Option<BTreeSet<PathBuf>>,
+    tree: &Tree<'_>,
+    wanted: &dyn Fn() -> &'w Wanted,
     out: &mut Vec<(PathBuf, Finding)>,
 ) {
-    let read = &|path: &Path| texts.read(path);
+    let read = &|path: &Path| texts.read(path).map(Cow::into_owned);
     let names = std::cell::OnceCell::new();
     let names = || names.get_or_init(|| Names::new(krate));
     let without_tests = std::cell::OnceCell::new();
-    let without_tests = || without_tests.get_or_init(|| hidden(false)).as_ref();
+    let without_tests = || without_tests.get_or_init(|| tree.hidden(krate, false)).as_ref();
     let values = std::cell::OnceCell::new();
-    // Every file of the crate is asked for these, so only the names of candidates that some level reports are looked for.
-    let values = || {
-        values.get_or_init(|| {
-            let unnamed = krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item))).filter_map(|(m, item)| match item {
-                Item::Gated(p) => match &p.gate {
-                    Gate::Unnamed(name) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => Some(name.as_str()),
-                    _ => None,
-                },
-                _ => None,
-            });
-            let wanted = Wanted::new(unnamed.collect());
-            crate::syntax::uses::unused_async::named_as_values(krate, hidden(true).as_ref(), &|path| texts.scan(path, &wanted))
-        })
-    };
+    let values =
+        || values.get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true), texts, wanted()));
     for (m, module) in krate.modules.iter().enumerate() {
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
@@ -234,7 +225,7 @@ pub(crate) fn check(
                 Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
-                && crate::item_names::is_built(krate, enumeration, variant, without_tests(), read)
+                && crate::item_names::is_built(krate, enumeration, variant, without_tests(), texts)
             {
                 continue;
             }
@@ -267,6 +258,20 @@ pub(crate) fn check(
             );
         }
     }
+}
+
+/// The names of the functions of `krate` that are a finding when no code names them as a value. Every file of the package is
+/// asked for them, so only those that some level reports are among them.
+pub(crate) fn unnamed(krate: &Crate<'_>, config: &Config) -> BTreeSet<String> {
+    let items = krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item)));
+    let names = items.filter_map(|(m, item)| match item {
+        Item::Gated(p) => match &p.gate {
+            Gate::Unnamed(name) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    names.collect()
 }
 
 /// The levels a lint is reported at for a node with the attributes `own` in a module with `module`'s, in the builds of the crate

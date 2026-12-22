@@ -4,6 +4,7 @@
 use super::super::bare;
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 
 /// The keys of an attribute whose string is a text or a name of something else.
@@ -90,17 +91,35 @@ fn plain(name: &str) -> String {
     name.chars().filter(|c| *c != '_').flat_map(char::to_lowercase).collect()
 }
 
-/// May `parts` and what a macro puts between them be `name`?
-fn may_be_pasted(parts: &[String], name: &str) -> bool {
-    let name = plain(name);
-    parts.iter().all(|part| name.contains(part.as_str()))
+/// How many times the pasted names of a file are compared with a name: after that, each name may be one of them.
+const MOST_COMPARED: usize = 1 << 18;
+
+/// The names that a file's `paste!`s put together, by the parts that are written.
+#[derive(Default)]
+struct Pasted {
+    names: HashSet<Vec<String>>,
+    compared: Cell<usize>,
+}
+
+impl Pasted {
+    fn add(&mut self, parts: Vec<&str>) {
+        self.names.insert(parts.into_iter().map(plain).collect());
+    }
+
+    /// May one of them, with what a macro puts between its parts, be `name`?
+    fn may_be(&self, name: &str) -> bool {
+        self.compared.set(self.compared.get().saturating_add(self.names.len()));
+        let name = plain(name);
+        let is_it = |parts: &Vec<String>| parts.iter().all(|part| name.contains(part.as_str()));
+        self.compared.get() > MOST_COMPARED || self.names.iter().any(is_it)
+    }
 }
 
 /// What a file names other than by a word of its own.
 #[derive(Default)]
 pub(super) struct Indirect {
     texts: HashSet<String>,
-    pasted: HashSet<Vec<String>>,
+    pasted: Pasted,
 }
 
 impl Indirect {
@@ -109,13 +128,13 @@ impl Indirect {
         mentions(text, &mut |mention| match mention {
             Mention::Word(_) => {}
             Mention::Text(name) => drop(out.texts.insert(name.to_string())),
-            Mention::Pasted(parts) => drop(out.pasted.insert(parts.into_iter().map(plain).collect())),
+            Mention::Pasted(parts) => out.pasted.add(parts),
         });
         out
     }
 
     pub(super) fn has(&self, name: &str) -> bool {
-        self.texts.contains(name) || self.pasted.iter().any(|parts| may_be_pasted(parts, name))
+        self.texts.contains(name) || self.pasted.may_be(name)
     }
 }
 
@@ -135,19 +154,25 @@ pub(crate) struct Scan {
 const MOST_SEARCHES: usize = 16;
 
 /// Which names of `wanted` `text` may use as a value.
-pub(crate) fn scan(text: &str, wanted: &BTreeSet<&str>) -> Scan {
-    let mut named: BTreeSet<&str> = BTreeSet::new();
-    if wanted.len() > MOST_SEARCHES || text.contains("[<") || wanted.iter().any(|name| text.contains(name)) {
-        let mut pasted = HashSet::new();
+pub(crate) fn scan(text: &str, wanted: &BTreeSet<String>) -> Scan {
+    let mut named: BTreeSet<&String> = BTreeSet::new();
+    if wanted.len() > MOST_SEARCHES || text.contains("[<") || wanted.iter().any(|name| text.contains(name.as_str())) {
+        let mut pasted = Pasted::default();
         mentions(text, &mut |mention| match mention {
             Mention::Word(name) | Mention::Text(name) => named.extend(wanted.get(name)),
-            Mention::Pasted(parts) => drop(pasted.insert(parts.into_iter().map(plain).collect::<Vec<_>>())),
+            Mention::Pasted(parts) => pasted.add(parts),
         });
-        for parts in pasted {
-            named.extend(wanted.iter().filter(|name| may_be_pasted(&parts, name)));
-        }
+        named.extend(wanted.iter().filter(|name| pasted.may_be(name)));
     }
-    Scan { named: named.into_iter().map(String::from).collect(), includes: text.contains("include!") }
+    Scan { named: named.into_iter().cloned().collect(), includes: includes(text) }
+}
+
+/// Does `text` have an `include!`, or a `use` that gives it another name? A scan that may say yes for nothing.
+pub(crate) fn includes(text: &str) -> bool {
+    text.match_indices("include").any(|(at, word)| {
+        let after = text[at + word.len()..].trim_start();
+        after.starts_with('!') || (after.starts_with("as ") && text[..at].trim_end().ends_with([':', '{', ',']))
+    })
 }
 
 #[cfg(test)]
@@ -156,7 +181,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     fn named(text: &str) -> Vec<String> {
-        scan(text, &BTreeSet::from(["f", "make_it", "r_e"])).named
+        scan(text, &["f", "make_it", "r_e"].map(String::from).into()).named
     }
 
     #[test]
@@ -197,9 +222,30 @@ mod tests {
 
     #[test]
     fn many_names_are_looked_for_in_one_pass() {
-        let names: Vec<String> = (0..40).map(|i| format!("f{i}")).collect();
-        let wanted = names.iter().map(String::as_str).collect();
+        let wanted: BTreeSet<String> = (0..40).map(|i| format!("f{i}")).collect();
         assert_eq!(scan("g(f7); f8();", &wanted).named, ["f7"]);
         assert!(scan("include!(\"x\");", &wanted).includes);
+    }
+
+    #[test]
+    fn an_include_is_seen_with_a_space_and_under_another_name() {
+        for text in ["include!(\"x\")", "std::include ! (\"x\")", "use std::include as inc;", "use std::{include as inc};"] {
+            assert!(super::includes(text), "{text}");
+        }
+        for text in ["include_str!(\"x\")", "let include = 1;", "// what to include as an argument\n", "use a::include;", "include as u8"] {
+            assert!(!super::includes(text), "{text}");
+        }
+    }
+
+    /// 8,000 pasted names and as many functions took 3 s when each was compared with each.
+    #[test]
+    fn with_too_many_pasted_names_to_compare_each_function_counts_as_named() {
+        let of = |n: usize| {
+            let text: String = (0..n).map(|i| format!("[<g{i}_ $x>];")).collect();
+            let wanted: BTreeSet<String> = (0..n).map(|i| format!("f{i}")).collect();
+            (scan(&text, &wanted).named.len(), Indirect::of(&text).has("f"))
+        };
+        assert_eq!(of(100), (0, false));
+        assert!(of(600).0 > 100);
     }
 }

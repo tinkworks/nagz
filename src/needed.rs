@@ -292,6 +292,15 @@ impl Files for Whole<'_> {
     fn real(&self, path: &Path) -> PathBuf {
         self.source.real(path)
     }
+    fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        self.source.dirs_in(dir)
+    }
+    fn below(&self, dir: &Path) -> Listing {
+        self.source.below(dir)
+    }
+    fn omits(&self, dir: &Path) -> bool {
+        self.source.omits(dir)
+    }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         self.source.read(path)
     }

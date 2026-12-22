@@ -5,12 +5,13 @@
 //! one that another file may name is a [`Candidate`] that waits for the crate ([`named_as_values`]).
 
 use super::super::{Sink, bare};
-use super::mentions::Scan;
 use super::{is_rewritten, is_stub};
 use crate::Lint;
 use crate::gated::{Candidate, Via, When};
+use crate::hidden::Hidden;
 use crate::krate::Crate;
 use crate::source::head_start;
+use crate::texts::{Texts, Wanted};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
 use std::collections::{BTreeSet, HashSet};
@@ -68,45 +69,47 @@ fn awaits(body: &SyntaxNode) -> bool {
     false
 }
 
+/// The macros of std's that write no `.await` and no `mod` of their own.
+pub(crate) const PLAIN: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "cfg",
+    "column",
+    "compile_error",
+    "concat",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "env",
+    "eprint",
+    "eprintln",
+    "file",
+    "format",
+    "format_args",
+    "include",
+    "include_bytes",
+    "include_str",
+    "line",
+    "matches",
+    "module_path",
+    "option_env",
+    "panic",
+    "print",
+    "println",
+    "stringify",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
 /// Can the macro call `call` expand to an `.await`? clippy reads the expansion, where `tokio::select!`, `join!` and the like have
 /// one that this can't see; only the macros of std's that are known to write none are left out.
 fn may_await(call: &SyntaxNode) -> bool {
-    const PLAIN: &[&str] = &[
-        "assert",
-        "assert_eq",
-        "assert_ne",
-        "cfg",
-        "column",
-        "compile_error",
-        "concat",
-        "dbg",
-        "debug_assert",
-        "debug_assert_eq",
-        "debug_assert_ne",
-        "env",
-        "eprint",
-        "eprintln",
-        "file",
-        "format",
-        "format_args",
-        "include",
-        "include_bytes",
-        "include_str",
-        "line",
-        "matches",
-        "module_path",
-        "option_env",
-        "panic",
-        "print",
-        "println",
-        "stringify",
-        "todo",
-        "unimplemented",
-        "unreachable",
-        "vec",
-        "write",
-        "writeln",
-    ];
     let Some(path) = ast::MacroCall::cast(call.clone()).and_then(|c| c.path()) else { return true };
     let std_path = path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"));
     let name = path.segment().and_then(|s| s.name_ref()).map(|n| bare(n.text()).to_string());
@@ -182,12 +185,8 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
 /// The names among `wanted`, of the crate's candidates ([`candidates`]), that some file of `krate` may use as a value, or
 /// `None` when that can't be told: a `mod name;` has no file, a file it loads can't be read, is missing or is cut, or one has
 /// an `include!`, whose file may name anything. `hidden` are the files that a macro may load ([`crate::hidden`]), which are
-/// asked too; `scan` is what a file says of `wanted` ([`super::mentions::scan`]).
-pub(crate) fn named_as_values(
-    krate: &Crate<'_>,
-    hidden: Option<&BTreeSet<PathBuf>>,
-    scan: &dyn Fn(&Path) -> Option<Scan>,
-) -> Option<HashSet<String>> {
+/// asked too ([`super::mentions::scan`]).
+pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: &Texts<'_>, wanted: &Wanted) -> Option<HashSet<String>> {
     use crate::outline::{Item, Mod};
     let unloaded = |m: &crate::krate::Module<'_>| {
         m.items
@@ -198,14 +197,11 @@ pub(crate) fn named_as_values(
     if !krate.missing.is_empty() || !krate.cut.is_empty() || krate.modules.iter().any(unloaded) {
         return None;
     }
-    let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).chain(hidden?.iter().map(PathBuf::as_path)).collect();
-    let mut named = HashSet::new();
-    for file in files {
-        let Scan { named: more, includes } = scan(file)?;
-        if includes {
-            return None;
-        }
-        named.extend(more);
+    let hidden = hidden?;
+    let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).chain(hidden.named.iter().map(PathBuf::as_path)).collect();
+    let mut named = texts.scan_each(files, wanted)?;
+    for beside in &hidden.beside {
+        named.extend(texts.scan_all(beside, wanted).as_ref().as_ref()?.iter().cloned());
     }
     Some(named)
 }
@@ -352,6 +348,8 @@ mod tests {
         // A method has no such exemption: clippy's paths are those of free functions.
         assert_eq!(of("fn h() { let _ = S::f; }\n"), ["src/a.rs:1", "src/lib.rs:5"], "a word is a word");
         assert_eq!(of("include!(\"x.rs\");\n").len(), 0);
+        assert_eq!(of("use std::include as inc;\nfn h() { inc!(\"x.rs\"); }\n").len(), 0);
+        assert_eq!(of("fn h() { include ! (\"x.rs\"); }\n").len(), 0);
     }
 
     #[test]

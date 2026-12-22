@@ -43,7 +43,7 @@ pub struct Cache {
     scans: BTreeMap<String, BTreeMap<String, Scan>>,
 }
 
-/// For how many sets of names a file's scans are kept: a library, its program and its tests may each ask for their own.
+/// For how many sets of names a file's scans are kept: the crates of a package ask for one set, and two packages may load the same file.
 const MOST_SCANS: usize = 4;
 
 impl Cache {
@@ -77,8 +77,8 @@ impl Cache {
     }
 
     /// The key of a set of names, for [`Cache::scan`].
-    pub(crate) fn names_key(names: &BTreeSet<&str>) -> String {
-        let all: Vec<&str> = names.iter().copied().collect();
+    pub(crate) fn names_key(names: &BTreeSet<String>) -> String {
+        let all: Vec<&str> = names.iter().map(String::as_str).collect();
         hex(&[], all.join("\n").as_bytes()).split_off(48)
     }
 

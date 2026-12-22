@@ -4,7 +4,7 @@
 //! Only `.rs` files and `Cargo.toml`s matter, and only outside `target/`, `node_modules/`,
 //! `vendor/` and hidden directories, unless a crate needs one there ([`crate::needed`]): then it is asked for by its path.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 
@@ -87,6 +87,12 @@ pub trait Files: Sync {
     fn below(&self, _dir: &Path) -> Listing {
         Listing::default()
     }
+    /// Whether `dir` may have, at any depth, a module's file that [`Files::paths`] lacks: in `target/`, `vendor/` or `node_modules/`,
+    /// by a link to a directory, or where nothing could be listed. A tree that says no of one makes nagz report what only such a
+    /// file uses; this default knows of the last alone.
+    fn omits(&self, dir: &Path) -> bool {
+        self.unlisted().iter().any(|u| u.starts_with(dir) || dir.starts_with(u))
+    }
     /// The directories that couldn't be listed: what is in them isn't in [`Files::paths`].
     fn unlisted(&self) -> &[PathBuf] {
         &[]
@@ -101,6 +107,21 @@ pub trait Files: Sync {
     fn link_to(&self, _path: &Path) -> Option<PathBuf> {
         None
     }
+}
+
+/// Whether a module's file may be in `dir`, which is a link or one of [`SKIPPED`]. Beside a package's manifest, one of those is
+/// where cargo or npm keeps what it makes, and only its own `mod.rs`, or a file with its name, says that it is a module.
+fn holds_a_module(files: &dyn Files, dir: &Path) -> bool {
+    let Some(name) = dir.file_name().map(|n| n.to_string_lossy()) else { return false };
+    // No module has such a name.
+    if name.contains(['.', '-']) {
+        return false;
+    }
+    if SKIPPED.contains(&&*name) && dir.parent().is_some_and(|up| files.has(&up.join("Cargo.toml"))) {
+        return files.has(&dir.join("mod.rs")) || files.has(&dir.with_extension("rs"));
+    }
+    let Listing { paths, links, unlisted, outside } = files.below(dir);
+    !(paths.is_empty() && links.is_empty() && unlisted.is_empty() && outside.is_empty())
 }
 
 /// How many symlinks one path goes through before it is taken for a loop, as Linux has it.
@@ -171,6 +192,8 @@ pub struct Dir {
     root: PathBuf,
     listing: Listing,
     set: HashSet<PathBuf>,
+    /// What the listing left out without a word: every directory of [`SKIPPED`], and every link that isn't in it.
+    left_out: Vec<PathBuf>,
 }
 
 impl Dir {
@@ -178,11 +201,11 @@ impl Dir {
     #[must_use]
     pub fn new(root: &Path) -> Dir {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let mut listing = Listing::default();
-        walk(&root, &mut listing);
+        let (mut listing, mut left_out) = (Listing::default(), Vec::new());
+        walk(&root, &mut listing, &mut left_out);
         listing.paths.sort();
         let set = listing.paths.iter().cloned().collect();
-        Dir { root, listing, set }
+        Dir { root, listing, set, left_out }
     }
 
     /// Where `path` leads, when that is in the tree.
@@ -191,7 +214,7 @@ impl Dir {
     }
 }
 
-fn walk(dir: &Path, out: &mut Listing) {
+fn walk(dir: &Path, out: &mut Listing, left_out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         out.unlisted.push(dir.to_path_buf());
         return;
@@ -207,7 +230,9 @@ fn walk(dir: &Path, out: &mut Listing) {
         let path = entry.path();
         if kind.is_dir() {
             if !skipped(&entry.file_name()) {
-                walk(&path, out);
+                walk(&path, out, left_out);
+            } else if SKIPPED.iter().any(|name| entry.file_name() == *name) {
+                left_out.push(path);
             }
         } else if kind.is_file() {
             if named(&path) {
@@ -215,6 +240,8 @@ fn walk(dir: &Path, out: &mut Listing) {
             }
         } else if kind.is_symlink() && (named(&path) || SOUGHT.iter().any(|name| entry.file_name() == *name)) {
             out.links.push(path);
+        } else if kind.is_symlink() {
+            left_out.push(path);
         }
     }
 }
@@ -237,6 +264,11 @@ impl Files for Dir {
         };
         self.set.contains(path) || (path.starts_with(&self.root) && there())
     }
+    fn omits(&self, dir: &Path) -> bool {
+        let unlisted = self.unlisted().iter().any(|u| u.starts_with(dir) || dir.starts_with(u));
+        let mut left_out = self.left_out.iter().chain(&self.listing.links).filter(|p| p.starts_with(dir));
+        unlisted || left_out.any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_dir()) && holds_a_module(self, p))
+    }
     fn unlisted(&self) -> &[PathBuf] {
         &self.listing.unlisted
     }
@@ -255,7 +287,8 @@ impl Files for Dir {
     fn below(&self, dir: &Path) -> Listing {
         let mut listing = Listing::default();
         if self.inside(dir).is_some() {
-            walk(dir, &mut listing);
+            let mut left_out = Vec::new();
+            walk(dir, &mut listing, &mut left_out);
             listing.paths.sort();
         } else if std::fs::canonicalize(dir).is_ok() {
             // A link out of the tree. One to nothing is no directory, for cargo too.
@@ -409,6 +442,19 @@ impl<T> Store<T> {
         Listing { paths, links: links.map(|p| dir.join(p)).collect(), ..Listing::default() }
     }
 
+    /// [`Files::omits`], of the store of `files`.
+    pub(crate) fn omits(&self, files: &dyn Files, dir: &Path) -> bool {
+        // The directories of [`SKIPPED`] that aren't in another.
+        let mut left_out: BTreeSet<PathBuf> = BTreeSet::new();
+        for path in Store::<T>::inside(&self.files, dir).filter(|p| named(p) && !listed_dir(p)) {
+            let at = path.iter().position(skipped).unwrap_or_default();
+            left_out.insert(dir.join(path.iter().take(at + 1).collect::<PathBuf>()));
+        }
+        let links = Store::<T>::inside(&self.links, dir).filter(|p| listed_dir(p)).map(|p| dir.join(p)).filter(|p| self.may_be_dir(p));
+        files.unlisted().iter().any(|u| u.starts_with(dir) || dir.starts_with(u))
+            || left_out.into_iter().chain(links).any(|p| holds_a_module(files, &p))
+    }
+
     /// What the link `path` says, when it is one.
     pub(crate) fn link(&self, path: &Path) -> Option<PathBuf> {
         self.links.get(path).cloned()
@@ -459,6 +505,9 @@ impl Files for Memory {
     }
     fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
         self.store.dirs_in(dir)
+    }
+    fn omits(&self, dir: &Path) -> bool {
+        self.store.omits(self, dir)
     }
     fn below(&self, dir: &Path) -> Listing {
         self.store.below(dir)
