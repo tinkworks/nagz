@@ -588,6 +588,138 @@ fn a_module_or_a_member_in_a_directory_that_is_left_out_is_checked() {
     }
 }
 
+/// The files with a finding, each once, and the exit code.
+fn files_found(d: &Dir, args: &[&str]) -> (Vec<String>, Option<i32>) {
+    let out = d.nagz(args);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut found: Vec<String> =
+        stdout.lines().filter_map(|l| Some(l.trim().strip_prefix("--> ")?.split(':').next()?.to_string())).collect();
+    found.sort_unstable();
+    found.dedup();
+    (found, out.status.code())
+}
+
+/// #50. Clippy 1.100.1 checks each (2026-12-22), and not the two in `src/target` that nothing names.
+#[test]
+fn a_module_that_a_macro_s_tokens_name_is_checked_in_a_directory_that_is_left_out() {
+    let d = Dir::new();
+    d.write("Cargo.toml", DENY_UNWRAP);
+    let lib = "macro_rules! pass { ($($i:item)*) => { $($i)* } }\nmod by_name;\n\
+               pass! { pub mod vendor; pub mod plain; #[path = \".hid/h.rs\"] pub mod h; pub mod deep { pub mod node_modules; } }\n";
+    d.write("src/lib.rs", lib);
+    // As r-efi has its `vendor`, and in a macro's file one more macro.
+    d.write("src/vendor.rs", "pub mod intel { pub mod console; }\npass! { pub mod more; }\n");
+    d.write("src/by_name.rs", "pass! { mod target; }\n");
+    let checked = [
+        "src/.hid/h.rs",
+        "src/by_name/target.rs",
+        "src/deep/node_modules/mod.rs",
+        "src/plain.rs",
+        "src/vendor/intel/console.rs",
+        "src/vendor/more.rs",
+    ];
+    for path in checked.iter().chain(&["src/target/debug.rs", "src/target/mod.rs"]) {
+        d.write(path, UNWRAP);
+    }
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+    let want = (checked.map(String::from).to_vec(), Some(1));
+    assert_eq!(files_found(&d, &[]), want);
+    assert_eq!(files_found(&d, &["--base", "main"]), want);
+    // From a cache too, which has what a file's macros name.
+    let cache = d.0.join("target/nagz-cache").display().to_string();
+    d.write("target/keep", "");
+    for _ in 0..2 {
+        assert_eq!(files_found(&d, &["--cache", &cache]), want);
+    }
+    d.git(&["add", "-A", "-f"]);
+    d.git(&["commit", "-q", "-m", "all"]);
+    d.write("Cargo.toml", &DENY_UNWRAP.replace("deny", "warn"));
+    d.write("src/vendor/more.rs", &UNWRAP.replace("fn f", "fn g"));
+    assert_eq!(files_found(&d, &["--base", "HEAD"]).0, ["src/vendor/more.rs"]);
+}
+
+/// One that can't be read may hold anything, and a crate may have it: no clean answer.
+#[test]
+fn an_unreadable_file_that_a_macro_s_tokens_name_is_an_error() {
+    let d = Dir::new();
+    d.write("Cargo.toml", DENY_UNWRAP);
+    d.write("src/lib.rs", "cfg_if! { if #[cfg(unix)] { mod vendor; } }\n");
+    d.write("src/vendor/mod.rs", "");
+    std::fs::write(d.0.join("src/vendor/mod.rs"), b"\xff\xfe").expect("a file");
+    assert_eq!(files_found(&d, &[]), (vec![], Some(4)));
+}
+
+/// #50: with the levels of the root's own package, of the workspace or of a `clippy.toml` in the root, every file is
+/// reached, also one that no listing has.
+#[test]
+fn a_changed_manifest_in_the_root_reaches_a_module_in_vendor() {
+    let shared = "[workspace]\nmembers = [\"m\"]\n[workspace.lints.clippy]\nunwrap_used = \"deny\"\n";
+    let member = "[package]\nname = \"m\"\n[lints]\nworkspace = true\n";
+    let lib = "mod vendor;\n#[cfg_attr(unix, path = \"target/x.rs\")]\nmod x;\nm! { mod node_modules; }\n";
+    // A file that a macro loads has no `cfg(test)` handed down.
+    let in_tests = lib.replace("m! { mod node_modules; }\n", "").replace("mod ", "#[cfg(test)]\nmod ");
+    let no = |text: &str| text.replace("deny", "allow");
+    let toml = |on: bool| format!("allow-unwrap-in-tests = {on}\n");
+    for (dir, lib, before, after, rest) in [
+        ("", lib, ("Cargo.toml", no(DENY_UNWRAP)), DENY_UNWRAP.to_string(), None),
+        ("m/", lib, ("Cargo.toml", no(shared)), shared.to_string(), Some(("m/Cargo.toml", member))),
+        ("m/", lib, ("m/Cargo.toml", no(DENY_UNWRAP)), DENY_UNWRAP.to_string(), Some(("Cargo.toml", "[workspace]\nmembers = [\"m\"]\n"))),
+        ("", &in_tests, ("clippy.toml", toml(true)), toml(false), Some(("Cargo.toml", DENY_UNWRAP))),
+    ] {
+        let d = Dir::new();
+        d.write(before.0, &before.1);
+        if let Some((path, text)) = rest {
+            d.write(path, text);
+        }
+        d.write(&format!("{dir}src/lib.rs"), lib);
+        d.write(&format!("{dir}src/x.rs"), "");
+        for path in ["src/node_modules/mod.rs", "src/target/x.rs", "src/vendor/mod.rs"] {
+            d.write(&format!("{dir}{path}"), UNWRAP);
+        }
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["add", "-A", "-f"]);
+        d.git(&["commit", "-q", "-m", "all"]);
+        assert_eq!(files_found(&d, &["--base", "HEAD"]), (vec![], Some(0)), "{before:?}");
+        d.write(before.0, &after);
+        let mut want = ["src/node_modules/mod.rs", "src/target/x.rs", "src/vendor/mod.rs"].map(|p| format!("{dir}{p}")).to_vec();
+        if !lib.contains("node_modules") {
+            want.remove(0);
+        }
+        assert_eq!(files_found(&d, &["--base", "HEAD"]), (want, Some(1)), "{before:?}");
+    }
+}
+
+/// #50. `cargo clippy --workspace` 1.100.1 checks the library of `used`, a path dependency, and `one.rs` of `other` (2026-12-22).
+#[test]
+fn what_cargo_vendor_wrote_is_left_out_whatever_its_directory_is_called() {
+    let d = Dir::new();
+    let package = |name: &str| DENY_UNWRAP.replace("\"a\"", &format!("\"{name}\""));
+    d.write("Cargo.toml", &format!("{DENY_UNWRAP}[workspace]\n[dependencies]\nused = {{ path = \"third_party/used\" }}\n"));
+    d.write("src/lib.rs", "#[path = \"../third_party/other/src/one.rs\"]\nmod one;\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+    for name in ["used", "other"] {
+        let at = |path: &str| format!("third_party/{name}/{path}");
+        d.write(&at("Cargo.toml"), &package(name));
+        d.write(&at(".cargo-checksum.json"), "{\"files\":{},\"package\":null}");
+        for path in ["src/lib.rs", "src/one.rs", "tests/inner/Cargo.toml", "tests/inner/src/lib.rs"] {
+            d.write(&at(path), if path.ends_with("Cargo.toml") { DENY_UNWRAP } else { UNWRAP });
+        }
+    }
+    let (found, _) = files_found(&d, &[]);
+    // A `mod` of the workspace's reaches one file of `other`.
+    let others: Vec<&String> = found.iter().filter(|p| !p.starts_with("third_party/used/")).collect();
+    assert_eq!(others, ["third_party/other/src/one.rs"]);
+    assert!(found.iter().any(|p| p == "third_party/used/src/lib.rs"), "{found:?}");
+    assert_eq!(files_found(&d, &["--base", "main"]).0, found);
+    // What is asked for is checked, the directory or one package.
+    for (root, file) in [("third_party", "other/src/lib.rs"), ("third_party/other", "src/lib.rs")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(d.0.join(root)).output().expect("nagz runs");
+        assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("--> {file}:")), "{root}");
+    }
+}
+
 /// Cargo and clippy 1.100.1 fail on each of the first, and warn about each of the others (2026-12-20).
 #[test]
 fn a_manifest_that_cargo_refuses_is_an_error_and_one_it_warns_about_a_warning() {

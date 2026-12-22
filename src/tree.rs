@@ -384,6 +384,8 @@ pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads:
 pub(crate) struct Scope {
     /// The directories whose `.rs` files are read for the module tree: the packages of the linted files.
     pub(crate) read: Vec<PathBuf>,
+    /// Every file is linted, also one that only the module tree finds.
+    pub(crate) all: bool,
     /// The files linted; the others read only give the module tree its summaries.
     pub(crate) lint: HashSet<PathBuf>,
 }
@@ -449,7 +451,7 @@ fn walk_crates<'a>(source: &'a Whole<'a>, base: &Config, known: &Cache, threads:
 fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
     for r in read.iter().flatten() {
         // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
-        if r.new && (!r.summary.mods.is_empty() || !r.summary.macros.is_empty()) {
+        if r.new && (!r.summary.mods.is_empty() || !r.summary.in_macros.is_empty() || !r.summary.macros.is_empty()) {
             cache.insert_summary(r.key.clone(), r.summary.clone());
         }
     }
@@ -459,11 +461,11 @@ fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
 /// and holds only the linted files.
 pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, threads: usize, scope: Option<&Scope>) -> Report {
     let root = source.root();
-    let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
-    let linted = |p: &PathBuf| scope.is_none_or(|s| s.lint.contains(p));
+    let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
+    let linted = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
     let known = &*cache;
     let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, known, threads, &in_scope);
-    let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty();
+    let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
     summaries.retain(|path, _| !forgotten(path));
     let linted = |p: &PathBuf| linted(p) && !forgotten(p);
     let configs = &packages.configs;
@@ -532,7 +534,7 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
     let mut report = Report { cut: cut.into_iter().collect(), unlisted, skipped, outside, refused, warnings, ..Report::default() };
     keep_summaries(&read, cache);
     // Without any crate, every file is linted by itself.
-    let used = |i: usize| in_crates[i] || tree.is_empty();
+    let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains(&files[i].0);
     for (i, answer) in done.into_iter().enumerate() {
         let Some(answer) = answer else { continue };
         report.files += 1;

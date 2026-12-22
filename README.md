@@ -68,7 +68,11 @@ neither has is none: nagz can't tell a typing error from a lint that it doesn't 
 
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
 root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
-looked at, and a `**` in `members` isn't followed into one.
+looked at, and a `**` in `members` isn't followed into one. A `mod name;` in the tokens of a macro called or defined among a file's
+items (`cfg_if! { .. }`) counts, and its file is linted by itself, without what the modules above it hand down. A file in such a directory that only an `include!` or a
+name given to a macro (`modules!(vendor)`) loads is missed without a word. A package with a `.cargo-checksum.json`, which
+`cargo vendor` writes, is left out in a directory of any name, unless it is a member of the workspace, the root, or directly in a root
+that has no readable `Cargo.toml` (`nagz third_party`).
 
 ### Use it in a repository
 
@@ -577,7 +581,7 @@ crates.io (a lock of 240, 28 of which clippy didn't build here), as crates of th
 built, `--tests`, and `--force-warn` of the 15: of 75,143 findings of clippy's on the crates, 74,342 are nagz's too. The 801
 that only clippy gives are in the arguments of a macro that isn't std's (430), in a `macro_rules!` body that is called (152),
 in a `cfg_attr(feature = ..)` or a function whose body starts with a macro of the crate's (215), and in a module directory
-called `vendor` (4, #50). The findings only nagz gives are in files that clippy didn't build (this target, a feature) or in
+called `vendor` (4, which nagz has given since #64). The findings only nagz gives are in files that clippy didn't build (this target, a feature) or in
 code under a `cfg`, a test that didn't build here included; the repositories gave 6 of them (3 in `tot`'s nested workspace,
 #49, 3 under `cfg(feature = ..)` in mek) and mek 2 clippy-only: a string in `json!` and one in a `for` of a `#[tokio::test]`.
 

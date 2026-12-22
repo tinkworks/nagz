@@ -134,12 +134,14 @@ impl<'a> Tree<'a> {
     }
 
     /// Whether the files in `dir` are among the tree's: it is in the tree, and neither it nor one above it is a link or a directory that
-    /// a listing leaves out (`vendor/`, `.gen/`).
+    /// a listing leaves out (`vendor/`, `.gen/`, what `cargo vendor` wrote).
     fn is_listed(&self, dir: &Path) -> bool {
         let root = self.files.root();
         let Ok(inside) = dir.strip_prefix(root) else { return false };
         let is_link = |a: &Path| !a.as_os_str().is_empty() && self.files.link_to(&root.join(a)).is_some();
-        !inside.components().any(|c| c == Component::ParentDir || skipped(c.as_os_str())) && !inside.ancestors().any(is_link)
+        !self.files.left_out(dir)
+            && !inside.components().any(|c| c == Component::ParentDir || skipped(c.as_os_str()))
+            && !inside.ancestors().any(is_link)
     }
 }
 
@@ -279,6 +281,13 @@ mod tests {
             assert_eq!(unused(&format!("#[path = \"../{dir}\"]\nmod a {{ mod rt; }}"), &[files[1]], &[]), [""; 0], "{dir}");
             assert_eq!(unused(&format!("#[path = \"../{dir}\"]\nmod a {{ mod a; }}"), &[(files[0].0, ""), files[1]], &[]).len(), 1);
         }
+        // In a package that `cargo vendor` wrote, whatever its directory is called.
+        let of = |checksum: &str| {
+            let head = format!("{CFG_RT}#[path = \"../deps/d/src/a.rs\"]\nmod a;");
+            let package = [("deps/d/Cargo.toml", "[package]\nname = \"d\"\n"), (checksum, "{}"), ("deps/d/src/lib.rs", "")];
+            unused(&head, &[&package[..], &[("deps/d/src/a.rs", "cfg_rt! { mod rt; }\n"), ("deps/d/src/rt.rs", USES)]].concat(), &[])
+        };
+        assert_eq!((of("deps/d/.cargo-checksum.json"), of("deps/d/other.json")), (vec![], vec![]));
         // Behind a link, whose name only a `#[path]` can say.
         let inline = format!("{MODS}#[path = \"my-dir\"]\nmod a {{ mods!(rt); }}");
         let files = [("shared/rt.rs", USES), ("src/z.rs", "")];

@@ -26,7 +26,7 @@
 
 use crate::builds::enabled;
 use crate::files::Files;
-use crate::modtree::{Summary, loads, summarize};
+use crate::modtree::{Summary, may_load, summarize};
 use crate::needed::Whole;
 use crate::tree::{Scope, lint_files, lint_scoped};
 use crate::{Cache, Config, Finding, nesting};
@@ -187,7 +187,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         let summary = |side: &Whole<'_>| side.text(path).map_or_default(|t| summarize(&t));
         let (was, now) = (summary(base), summary(head));
         if was != now {
-            let moved = was.mods.iter().chain(&now.mods).any(|m| m.path.is_some());
+            let moved = [&was, &now].iter().any(|s| s.mods.iter().chain(&s.in_macros).any(|m| m.path.is_some()));
             under.push(if moved { package_of(path, &sides) } else { children(path) });
             from.insert(path.clone());
             let macros = |s: &Summary| (s.macros.clone(), s.mods.iter().any(|m| m.macro_use));
@@ -205,9 +205,12 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
             all_from.push(dir.clone());
         }
     }
+    // Then no file has to be looked for: each that a side's crates have is linted, one in a `vendor/` too.
+    let all = all_from.iter().any(|d| d == base.root() || d == head.root());
+    if all {
+        all_from.clear();
+    }
     for side in sides {
-        // Everything is linted already.
-        let all_from: Vec<&PathBuf> = all_from.iter().filter(|d| *d != side.root()).collect();
         for path in side.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
             if under.iter().any(|d| path.starts_with(d)) {
                 lint.insert(path.clone());
@@ -223,14 +226,16 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         while let Some(path) = todo.pop() {
             let Some(text) = side.text(&path) else { continue };
             // Whether a file's modules live beside it isn't known here, so both places count.
-            let below = summarize(&text).mods.into_iter().flat_map(|m| [true, false].map(|beside| loads(&path, beside, &m, side)));
-            let new: Vec<PathBuf> = below.flatten().filter(|p| seen.insert(p.clone())).collect();
+            let Summary { mods, in_macros, .. } = summarize(&text);
+            let decls = mods.iter().chain(&in_macros);
+            let below = decls.flat_map(|m| [true, false].into_iter().flat_map(|beside| may_load(&path, beside, m, side)));
+            let new: Vec<PathBuf> = below.map(|(child, _)| child).filter(|p| seen.insert(p.clone())).collect();
             lint.extend(new.iter().cloned());
             todo.extend(new);
         }
     }
     let read: BTreeSet<PathBuf> = lint.iter().map(|p| package_of(p, &sides)).collect();
-    Scope { read: read.into_iter().collect(), lint }
+    Scope { read: read.into_iter().collect(), all, lint }
 }
 
 /// The item path of each `(line, column)` in `text` (1-based, column in characters): empty for a place in no item, and for
