@@ -16,7 +16,7 @@ use crate::source::{is_test_attr, needs_test};
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{Builds, targets};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -206,6 +206,10 @@ pub struct Summary {
     #[serde(default)]
     pub cfgs: Vec<String>,
     pub mods: Vec<ModDecl>,
+    /// The `mod name;`s written among the tokens of the macros called or defined where items are, as `cfg_if!` has them. Only
+    /// where each is counts: nobody knows what the macro makes of it, so no attribute is handed down through one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_macros: Vec<ModDecl>,
     pub macros: StdNames,
     /// The text has a `macro_rules!`, which a file that renames a macro of std's may not know the names of.
     pub has_rules: bool,
@@ -226,7 +230,7 @@ pub fn summarize(text: &str) -> Summary {
         let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
         kept_texts(&texts, &mut summary.inner);
         summary.cfgs = cfgs_of(&texts);
-        collect(source.items(), &mut Vec::new(), (&Inherited::default(), &[]), [false, false, true], &mut summary.mods);
+        collect(source.items(), &mut Vec::new(), (&Inherited::default(), &[]), [false, false, true], &mut summary);
     }
     if macros {
         summary.macros = arguments::std_names(text, source.syntax());
@@ -266,12 +270,23 @@ fn collect(
     inline: &mut Vec<(String, Option<String>)>,
     (above, cfgs): (&Inherited, &[String]),
     around: [bool; 3],
-    out: &mut Vec<ModDecl>,
+    out: &mut Summary,
 ) {
     let items: Vec<ast::Item> = items.collect();
     let handed_on = reexported(&items);
     for item in items {
-        let ast::Item::Module(module) = item else { continue };
+        let module = match item {
+            ast::Item::Module(module) => module,
+            ast::Item::MacroCall(call) => {
+                in_tokens(call.token_tree(), inline, &mut out.in_macros);
+                continue;
+            }
+            ast::Item::MacroRules(rules) => {
+                in_tokens(rules.token_tree(), inline, &mut out.in_macros);
+                continue;
+            }
+            _ => continue,
+        };
         let Some(name) = module_name(&module) else { continue };
         let public = around[0] || matches!(module.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub));
         let texts: Vec<String> = module.attrs().map(|a| attr_text(&a)).collect();
@@ -302,13 +317,10 @@ fn collect(
             collect(list.items(), inline, (&here, &on), [public, macro_use, open], out);
             inline.pop();
         } else {
-            out.push(ModDecl {
-                inline: inline.iter().map(|(name, _)| name.clone()).collect(),
-                inline_paths: if inline.iter().any(|(_, path)| path.is_some()) {
-                    inline.iter().map(|(_, p)| p.clone()).collect()
-                } else {
-                    Vec::new()
-                },
+            let (inline, inline_paths) = around_it(inline);
+            out.mods.push(ModDecl {
+                inline,
+                inline_paths,
                 name,
                 path: path_attr(&texts),
                 cfg_paths: cfg_paths(&texts),
@@ -321,6 +333,88 @@ fn collect(
             });
         }
     }
+}
+
+/// The names of the modules `inline` and their `#[path]`s, as a [`ModDecl`] has them.
+fn around_it(inline: &[(String, Option<String>)]) -> (Vec<String>, Vec<Option<String>>) {
+    let any = inline.iter().any(|(_, path)| path.is_some());
+    let paths = if any { inline.iter().map(|(_, path)| path.clone()).collect() } else { Vec::new() };
+    (inline.iter().map(|(name, _)| name.clone()).collect(), paths)
+}
+
+/// The `mod name;`s among the tokens of a macro, in the modules `inline` and in those that the tokens themselves open.
+fn in_tokens(tree: Option<ast::TokenTree>, inline: &[(String, Option<String>)], out: &mut Vec<ModDecl>) {
+    let Some(tree) = tree else { return };
+    let tokens = tree.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
+    let mut tokens = tokens.filter(|t| !t.kind().is_trivia()).peekable();
+    let mut inline = inline.to_vec();
+    // For each open brace, whether a module's items are in it.
+    let mut braces: Vec<bool> = Vec::new();
+    let mut attrs: Vec<String> = Vec::new();
+    while let Some(token) = tokens.next() {
+        match token.text() {
+            "#" if tokens.peek().is_some_and(|t| t.text() == "[") => {
+                let (mut text, mut depth) = (String::new(), 0_usize);
+                for token in tokens.by_ref() {
+                    match token.text() {
+                        "[" => depth += 1,
+                        "]" => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                    text.extend(kept_token(&token, &text).map(Cow::into_owned));
+                }
+                attrs.push(text.strip_prefix('[').unwrap_or(&text).to_string());
+            }
+            "mod" => {
+                // `mod $name;` says no name.
+                let Some(name) = tokens.next_if(|t| t.kind().is_any_identifier() || t.kind().is_keyword(Edition::LATEST)) else { continue };
+                let name = name.text().strip_prefix("r#").unwrap_or(name.text()).to_string();
+                let texts = std::mem::take(&mut attrs);
+                if tokens.next_if(|t| t.text() == "{").is_some() {
+                    inline.push((name, path_attr(&texts)));
+                    braces.push(true);
+                } else if tokens.next_if(|t| t.text() == ";").is_some() {
+                    let (inline, inline_paths) = around_it(&inline);
+                    out.push(ModDecl {
+                        inline,
+                        inline_paths,
+                        name,
+                        path: path_attr(&texts),
+                        cfg_paths: cfg_paths(&texts),
+                        above: Inherited::default(),
+                        public: false,
+                        macro_use: false,
+                        cfgs: Vec::new(),
+                        open: false,
+                        hidden: false,
+                    });
+                }
+            }
+            "{" => {
+                attrs.clear();
+                braces.push(false);
+            }
+            "}" => {
+                attrs.clear();
+                if braces.pop() == Some(true) {
+                    inline.pop();
+                }
+            }
+            ";" => attrs.clear(),
+            _ => {}
+        }
+    }
+}
+
+/// The files that `decl` loads, in the builds where a `cfg_attr` gives it a path and in the others, each with whether its
+/// modules live beside it.
+pub(crate) fn may_load(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Vec<(PathBuf, bool)> {
+    let given = decl.cfg_paths.iter().map(|(path, _)| ModDecl { path: Some(path.clone()), ..decl.clone() });
+    let ways = given.chain([decl.clone()]);
+    ways.filter_map(|d| loads(file, mod_rs, &d, files).map(|child| (modules_beside(&d, &child), child))).map(|(b, c)| (c, b)).collect()
 }
 
 /// The file that `decl` loads, a `mod name;` in `file`: the first of its [`places`] that there is.
@@ -426,6 +520,8 @@ pub(crate) struct ModTree {
     lacking: BTreeSet<(PathBuf, String)>,
     /// The files that a build may have, by package, walked as such.
     built: HashSet<(PathBuf, usize)>,
+    /// See [`ModTree::by_macros`].
+    by_macros: HashSet<PathBuf>,
 }
 
 impl ModTree {
@@ -462,7 +558,39 @@ impl ModTree {
                 tree.file(&target.root, (at, view), (true, on, &conds), (summaries, files), &mut Vec::new());
             }
         }
+        tree.follow_macros(summaries, files);
         tree
+    }
+
+    /// Find [`ModTree::by_macros`]: what a crate's file declares in a macro, and all that such a file declares.
+    fn follow_macros(&mut self, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) {
+        let declaring = summaries.iter().filter(|(_, s)| !s.in_macros.is_empty());
+        let ways = declaring.flat_map(|(file, _)| self.views(file).iter().map(move |(_, view)| (file.clone(), view.mod_rs)));
+        let mut seen: HashSet<(PathBuf, bool)> = ways.collect();
+        let mut todo: Vec<(PathBuf, bool, usize)> = seen.iter().map(|(file, mod_rs)| (file.clone(), *mod_rs, 0)).collect();
+        while let Some((file, mod_rs, depth)) = todo.pop() {
+            let Some(summary) = summaries.get(&file) else { continue };
+            // The walk followed the others of a crate's file.
+            let plain: &[ModDecl] = if self.files.contains_key(&file) { &[] } else { &summary.mods };
+            for (child, below) in plain.iter().chain(&summary.in_macros).flat_map(|decl| may_load(&file, mod_rs, decl, files)) {
+                if self.files.contains_key(&child) || !seen.insert((child.clone(), below)) {
+                    continue;
+                }
+                // A link to a directory above it gives a file no end of paths.
+                if depth >= DEEPEST {
+                    self.cut.insert(child);
+                    continue;
+                }
+                self.by_macros.insert(child.clone());
+                todo.push((child, below, depth + 1));
+            }
+        }
+    }
+
+    /// The files that a `mod` among the tokens of a macro names, with those that they load: a crate may have them, and nobody
+    /// knows what they inherit. None of them has [`ModTree::views`].
+    pub(crate) fn by_macros(&self) -> &HashSet<PathBuf> {
+        &self.by_macros
     }
 
     /// What `file` inherits, once for each crate and `mod` that has it when they differ, with the crate's package; none
@@ -496,10 +624,10 @@ impl ModTree {
         &self.lacking
     }
 
-    /// The files that a crate has, or may have by a `cfg_attr`, with those that these load.
+    /// The files that a crate has, or may have by a `cfg_attr` or a macro, with those that these load.
     pub(crate) fn reached(&self, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> HashSet<PathBuf> {
         let perhaps = self.perhaps.iter().filter(|p| !self.files.contains_key(*p)).flat_map(|p| files_below(p, summaries, files));
-        self.files.keys().cloned().chain(perhaps).collect()
+        self.files.keys().chain(&self.by_macros).cloned().chain(perhaps).collect()
     }
 
     /// The files whose answer, or that of the files below them, lacks a crate's.
@@ -650,7 +778,7 @@ impl ModTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ra_ap_syntax::{Edition, SourceFile};
+    use ra_ap_syntax::SourceFile;
 
     fn attrs_of(text: &str) -> Inherited {
         let source = SourceFile::parse(text, Edition::Edition2024).tree();
@@ -743,6 +871,24 @@ mod tests {
         let mods = summarize("mod gen;\nmod r#type;\nmod async { mod r#gen; }\nmod b;\n").mods;
         let names: Vec<(&[String], &str)> = mods.iter().map(|m| (m.inline.as_slice(), m.name.as_str())).collect();
         assert_eq!(names, [(&[][..], "gen"), (&[], "type"), (&["async".to_string()], "gen"), (&[], "b")]);
+    }
+
+    #[test]
+    fn a_module_in_a_macro_s_tokens_is_where_the_tokens_say() {
+        let text = "cfg_if! { if #[cfg(unix)] { pub(crate) mod a; mod in_it { #[path = \"p/x.rs\"] mod b; fn f() { g(); } mod c; } } else {\n\
+                    #[cfg_attr(windows, path = \"w.rs\")] mod r#type; } }\n\
+                    mod out { m! { #[path = \"d\"] mod e { mod f; } } }\n\
+                    macro_rules! n { ($($i:ident)*) => { $(mod $i;)* mod g; } }\n\
+                    #[path = \"no.rs\"] struct S; fn body() { m! { mod h; } } mod last;\n";
+        let summary = summarize(text);
+        let shown = |m: &ModDecl| {
+            let given: Vec<&str> = m.path.iter().chain(m.cfg_paths.iter().map(|(p, _)| p)).map(String::as_str).collect();
+            format!("{}/{} {}", m.inline.join("/"), m.name, given.join(" "))
+        };
+        let got: Vec<String> = summary.in_macros.iter().map(shown).collect();
+        assert_eq!(got, ["/a ", "in_it/b p/x.rs", "in_it/c ", "/type w.rs", "out/e/f ", "/g "]);
+        assert_eq!(summary.in_macros[4].inline_paths, [None, Some("d".to_string())]);
+        assert_eq!(summary.mods.iter().map(shown).collect::<Vec<_>>(), ["/last "]);
     }
 
     #[test]

@@ -8,6 +8,10 @@
 //! - a link with a Rust file's name, and a package's `tests` and the like when that is a link or `tests/vendor/main.rs`;
 //! - the file of a `mod`, a `#[path]` or a target, which [`crate::tree`] asks for as it finds them.
 //!
+//! The other way round, a listing has the crates that `cargo vendor` wrote to a directory of another name, `third_party/`. Cargo
+//! puts a `.cargo-checksum.json` in each and takes none without one, so a package with that file is left out, unless it is a
+//! member or what nagz was asked to lint.
+//!
 //! A file that is here only because of its name is linted when a crate has it, and forgotten otherwise.
 
 use crate::files::{Files, Listing, SKIPPED, lexical, named, skipped};
@@ -191,19 +195,35 @@ pub(crate) struct Whole<'f> {
     pub(crate) members: Members,
 }
 
+/// The packages of `source` that `cargo vendor` wrote and that aren't members.
+fn vendored(source: &dyn Files, members: &Members) -> HashSet<PathBuf> {
+    let root = source.root();
+    let packages = source.paths().iter().filter(|p| p.ends_with("Cargo.toml")).filter_map(|p| p.parent());
+    // In a root with no manifest, the packages directly in it are what was asked for: `nagz third_party`.
+    let asked = |dir: &Path| dir == root || (members.any && dir.parent() == Some(root));
+    let others = packages.filter(|dir| !asked(dir) && !members.dirs.contains(*dir));
+    others.filter(|dir| source.has(&dir.join(".cargo-checksum.json"))).map(Path::to_path_buf).collect()
+}
+
 impl<'f> Whole<'f> {
     pub(crate) fn new(source: &'f dyn Files) -> Whole<'f> {
+        let members = Members::find(source);
+        let vendored = vendored(source, &members);
+        // A member in one is listed by itself below, as one in a `vendor/` is.
+        let of_a_dependency = |path: &Path| !vendored.is_empty() && path.ancestors().skip(1).any(|dir| vendored.contains(dir));
+        let keep = |paths: &[PathBuf]| paths.iter().filter(|p| !of_a_dependency(p)).cloned().collect::<Vec<PathBuf>>();
+        let (paths, own_links) = (keep(source.paths()), keep(source.links()));
         let mut whole = Whole {
             source,
-            paths: source.paths().to_vec(),
-            set: source.paths().iter().cloned().collect(),
+            set: paths.iter().cloned().collect(),
+            paths,
             unlisted: source.unlisted().to_vec(),
             optional: HashSet::new(),
             outside: BTreeSet::new(),
-            members: Members::find(source),
+            members,
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
-        whole.link(source.links(), &mut links);
+        whole.link(&own_links, &mut links);
         let left_out: Vec<PathBuf> = whole.members.dirs.iter().filter(|d| !whole.lists(&d.join("Cargo.toml"))).cloned().collect();
         for dir in left_out {
             let Listing { paths, links: more, unlisted, outside } = source.below(&dir);
@@ -352,6 +372,40 @@ mod tests {
         assert_eq!(members.wrong, []);
         let whole = Whole::new(&memory);
         assert!(whole.lists(Path::new("vendor/shared/Cargo.toml")) && !whole.lists(Path::new("vendor/other/Cargo.toml")));
+    }
+
+    /// The least a caller's tree may say: what [`Files`] asks for and nothing more.
+    struct Plain(Memory);
+
+    impl Files for Plain {
+        fn root(&self) -> &Path {
+            self.0.root()
+        }
+        fn paths(&self) -> &[PathBuf] {
+            self.0.paths()
+        }
+        fn has(&self, path: &Path) -> bool {
+            self.0.has(path)
+        }
+        fn read(&self, path: &Path) -> Option<Vec<u8>> {
+            self.0.read(path)
+        }
+    }
+
+    #[test]
+    fn a_member_that_cargo_vendor_wrote_stays_in_a_tree_that_lists_no_directory() {
+        let files = [
+            ("Cargo.toml", "[workspace]\nmembers = [\"deps/used\"]\n"),
+            ("deps/used/Cargo.toml", "[package]\nname = \"used\"\n"),
+            ("deps/used/.cargo-checksum.json", "{}"),
+            ("deps/used/src/lib.rs", ""),
+            ("deps/other/Cargo.toml", "[package]\nname = \"other\"\n"),
+            ("deps/other/.cargo-checksum.json", "{}"),
+            ("deps/other/src/lib.rs", ""),
+        ];
+        let plain = Plain(Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()))));
+        let paths: Vec<String> = Whole::new(&plain).paths().iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(paths, ["Cargo.toml", "deps/used/Cargo.toml", "deps/used/src/lib.rs"]);
     }
 
     #[test]
