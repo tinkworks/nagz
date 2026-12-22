@@ -1,0 +1,5 @@
+pub fn uses_them() -> super::UadBuilt {
+    super::uad_takes(super::uad_named_by_name);
+    super::uad_takes(super::uad_private_named);
+    super::UadBuilt::__Hidden
+}

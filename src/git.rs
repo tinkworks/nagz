@@ -1,7 +1,7 @@
 //! The two sides of a change in a git checkout: a commit's tree, read from the object store, and the working
 //! tree. Paths are relative to the directory git runs in, so a subdirectory of a repository works too.
 
-use crate::files::{Files, Listing, Store, named};
+use crate::files::{Dir, Files, Listing, Store, named};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -189,6 +189,9 @@ impl Files for Commit {
     fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
         self.store.dirs_in(dir)
     }
+    fn omits(&self, dir: &Path) -> bool {
+        self.store.omits(self, dir)
+    }
     fn below(&self, dir: &Path) -> Listing {
         self.store.below(dir)
     }
@@ -273,6 +276,19 @@ impl Files for Worktree {
     fn dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
         // The disk says what a link out of the tree leads to: cargo takes only a directory.
         self.store.dirs_in(dir).into_iter().filter(|d| self.dir.join(d).is_dir()).collect()
+    }
+    fn omits(&self, dir: &Path) -> bool {
+        // Nothing outside of the tree is walked, by a link neither.
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        if real(&self.dir.join(dir)).zip(real(&self.dir)).is_none_or(|(dir, root)| !dir.starts_with(root)) {
+            return true;
+        }
+        // A file that git ignores is in no list, and rustc reads it.
+        let disk = Dir::new(&self.dir.join(dir));
+        let mut listed = disk.paths().iter().filter_map(|p| Some(dir.join(p.strip_prefix(disk.root()).ok()?)));
+        self.store.omits(self, dir)
+            || listed.any(|p| p.extension().is_some_and(|e| e == "rs") && !self.store.has(&p))
+            || disk.ignored(|p| p.strip_prefix(disk.root()).is_ok_and(|p| self.store.link(&dir.join(p)).is_some()))
     }
     fn below(&self, dir: &Path) -> Listing {
         let listing = self.store.below(dir);
