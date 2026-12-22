@@ -98,8 +98,7 @@ And what to know of nagz itself before it gates anything:
   it can miss a finding there, and gives no false one.
 - In edition 2015, the argument of `try!(..)` is read as a macro's: only the lints that look in macros' arguments see what is
   in it, and clippy reports every lint there. A crate's own `try!` is taken for std's.
-- A `cfg_attr` that depends on a feature or a target raises no level; an `allow` or `expect` in it counts, so a finding may be
-  missing where the condition is off. `duplicate_mod` says nothing of two loads when a feature or a target leaves one out.
+- A `cfg_attr` that depends on a feature or a target sets no level.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
   top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
   when both come from globs of modules and the first is seen to give the name in each build that has the other, and it
@@ -371,7 +370,7 @@ before attributes) turns them on.
 
 ### Last fixtures run
 
-Run on 2026-12-21 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
+Run on 2026-12-22 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
 doesn't depend on the machine. 172 fixtures, 3815 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 

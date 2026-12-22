@@ -13,11 +13,18 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// The files that the macros of `krate` may load, or `None` when they may be anywhere: a macro has an `include!`, a
-/// `path = ..` or the `mod` of a file that isn't there. `loaded` are the files that the crates of the tree load.
-pub(crate) fn files(krate: &Crate<'_>, files: &dyn Files, loaded: &HashSet<PathBuf>) -> Option<BTreeSet<PathBuf>> {
+/// `path = ..` or the `mod` of a file that isn't there. `loaded` says which files a crate of the tree loads,
+/// and `tests` whether code that only tests have counts.
+pub(crate) fn files(
+    krate: &Crate<'_>,
+    tests: bool,
+    files: &dyn Files,
+    loaded: &dyn Fn(&Path) -> bool,
+    read: &dyn Fn(&Path) -> Option<String>,
+) -> Option<BTreeSet<PathBuf>> {
     let mut words: HashSet<&str> = HashSet::new();
     let (mut called, mut anywhere, mut writes) = (false, false, false);
-    for m in &krate.modules {
+    for m in krate.modules.iter().filter(|m| tests || !m.attrs.test) {
         for item in m.items {
             match item {
                 Item::Macro { words: all, mods, paths, .. } => {
@@ -45,15 +52,20 @@ pub(crate) fn files(krate: &Crate<'_>, files: &dyn Files, loaded: &HashSet<PathB
     let own: HashSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
     let dirs: BTreeSet<&Path> = own.iter().filter_map(|f| f.parent()).collect();
     let mut hidden = BTreeSet::new();
-    for path in files.paths() {
-        let beside = path.extension().is_some_and(|e| e == "rs") && path.ancestors().skip(1).any(|d| dirs.contains(d));
+    // The paths are sorted, so those in a directory are together: a crate looks at its own, and not at the whole tree's.
+    let outermost = dirs.iter().filter(|d| !d.ancestors().skip(1).any(|a| dirs.contains(a)));
+    let beside = outermost.flat_map(|dir| {
+        let from = files.paths().partition_point(|p| p.as_path() < *dir);
+        files.paths()[from..].iter().take_while(move |p| p.starts_with(dir))
+    });
+    for path in beside.filter(|p| p.extension().is_some_and(|e| e == "rs")) {
         // A word of a macro names the module, or one that it is in.
         let named = || path.ancestors().any(|p| p.file_stem().and_then(OsStr::to_str).is_some_and(|n| words.contains(n)));
-        if !beside || own.contains(path.as_path()) || (loaded.contains(path) && !named()) {
+        if own.contains(path.as_path()) || (loaded(path) && !named()) {
             continue;
         }
         // One that names its modules' files itself may load one from anywhere.
-        if files.text(path).is_none_or(|text| may_have_path(&text)) {
+        if read(path).is_none_or(|text| may_have_path(&text)) {
             return None;
         }
         hidden.insert(path.clone());

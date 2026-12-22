@@ -11,6 +11,7 @@ use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_saf
 use crate::safety_doc::Site;
 use crate::source::predicate;
 use crate::targets::{Target, targets};
+use crate::texts::Texts;
 use crate::tree::on_threads;
 use crate::{Cache, Config, Finding, duplicate_mod, gated, hidden, item_names, nesting, safety_doc};
 use std::borrow::Cow;
@@ -97,19 +98,24 @@ pub(crate) fn lint_packages(
             roots.iter().flat_map(walk).collect::<HashSet<PathBuf>>()
         })
     };
+    let known = &*cache;
     let found = on_threads(&roots, threads, |(target, config)| {
+        let texts = Texts::new(files, Some((&by_path, known)));
         let mut krate = Crate::walk(&target.root, &start(target, config), &outlines, files);
         krate.edition_2015 = target.edition_2015;
         krate.builds = target.builds;
         krate.entry = target.entry;
-        let (sites, found) = lint_crate(&krate, config, files, &|| hidden::files(&krate, files, loaded()));
-        (sites, found, krate.cut)
+        let (sites, found) = lint_crate(&krate, config, files, &texts, &|p| loaded().contains(p));
+        (sites, found, krate.cut, texts.new_scans())
     });
     let (mut sites, mut duplicates, mut cut) = (Vec::new(), Vec::new(), BTreeSet::new());
-    for (of_one, found, more) in found {
+    for (of_one, found, more, scans) in found {
         sites.extend(of_one);
         duplicates.extend(found);
         cut.extend(more);
+        for (key, of, scan) in scans {
+            cache.insert_scan(key, of, scan);
+        }
     }
     let mut out: Vec<(PathBuf, Finding)> = Vec::new();
     // Two crates that share a file find the same thing in it, perhaps at two levels.
@@ -188,7 +194,7 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
     let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
     let krate = Crate::walk(&root, &above, &outlines, &files);
-    let (sites, duplicates) = lint_crate(&krate, config, &files, &|| hidden::files(&krate, &files, &HashSet::new()));
+    let (sites, duplicates) = lint_crate(&krate, config, &files, &Texts::new(&files, None), &|_| false);
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 
@@ -209,13 +215,15 @@ fn lint_crate(
     krate: &Crate<'_>,
     config: &Config,
     files: &dyn Files,
-    hidden: &dyn Fn() -> Option<BTreeSet<PathBuf>>,
+    texts: &Texts<'_>,
+    loaded: &dyn Fn(&Path) -> bool,
 ) -> (Vec<Site>, Vec<(PathBuf, Finding)>) {
     let (mut sites, mut duplicates) = (Vec::new(), Vec::new());
-    safety_doc::check(krate, config, &|path| files.text(&normalize(path, files)), &mut sites);
+    safety_doc::check(krate, config, &|path| texts.read(path), &mut sites);
     duplicate_mod::check(krate, config, files.root(), &mut duplicates);
     crate::work::metered("exports", || {
-        gated::check(krate, config, &|path| files.text(&normalize(path, files)), hidden, &mut duplicates);
+        let hidden = |tests: bool| hidden::files(krate, tests, files, loaded, &|path| texts.read(path));
+        gated::check(krate, config, texts, &hidden, &mut duplicates);
         item_names::module_inception(krate, config, &mut duplicates);
     });
     (sites, duplicates)
@@ -473,5 +481,41 @@ pub(crate) mod tests {
         ];
         let report = lint_files(&Memory::new(files), &Config::default(), &mut Cache::default(), 1);
         assert_eq!(report.findings.iter().map(|(_, f)| f.level).collect::<Vec<_>>(), [Level::Deny]);
+    }
+
+    /// #88: a run after an edit asks the changed file for the names of the crate's `async fn`s, and not each file of the crate.
+    #[test]
+    fn a_cached_run_scans_only_the_file_that_changed() {
+        let run = |files: &[(&str, String)], cache: &mut Cache| -> Vec<String> {
+            let files = files.iter().map(|(p, t)| (PathBuf::from(p), t.clone().into_bytes()));
+            let report = lint_files(&Memory::new(files), &Config::default(), cache, 1);
+            report.findings.iter().map(|(p, f)| format!("{p}:{}", f.line)).collect()
+        };
+        let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n[lints.clippy]\nunused_async = \"warn\"\n";
+        let mut files = [
+            ("Cargo.toml", manifest.to_string()),
+            ("src/lib.rs", "mod a;\nmod b;\npub async fn f() {}\npub async fn g() {}\n".to_string()),
+            ("src/a.rs", "pub fn a() {}\n".to_string()),
+            ("src/b.rs", "pub fn b() {}\n".to_string()),
+        ];
+        let mut first = Cache::default();
+        assert_eq!(run(&files, &mut first), ["src/lib.rs:3", "src/lib.rs:4"]);
+        // As a run of its own reads it.
+        let mut cache = Cache::from_bytes(&first.to_bytes());
+        assert_eq!(cache.scans().len(), 3);
+        // An answer that isn't true shows that it is the one taken.
+        let a = Cache::bytes_key(files[2].1.as_bytes());
+        cache.scans().get_mut(&a).expect("a.rs was scanned").values_mut().for_each(|s| s.named = vec!["f".into()]);
+        files[3].1 += "pub fn uses() { takes(crate::g); }\n";
+        assert_eq!(run(&files, &mut cache), [""; 0], "`f` by the kept answer, `g` by the changed file");
+        // Another name is another question.
+        files[1].1 += "pub async fn h() {}\n";
+        assert_eq!(run(&files, &mut cache), ["src/lib.rs:3", "src/lib.rs:5"]);
+        // The answers of sets of names that are gone don't pile up.
+        for i in 0..10 {
+            files[1].1 += &format!("pub async fn more{i}() {{}}\n");
+            assert_eq!(run(&files, &mut cache).len(), 3 + i);
+        }
+        assert!(cache.scans().values().all(|of_file| of_file.len() <= 4));
     }
 }

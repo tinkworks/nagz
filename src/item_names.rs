@@ -551,6 +551,15 @@ mod tests {
         }
     }
 
+    /// proptest 1.12.0 has this: the build without tests has no `include!`, and clippy 1.100.1 reports the variant there.
+    #[test]
+    fn a_macro_that_only_tests_have_hides_nothing() {
+        let lib = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n#[cfg(test)]\nmod t {\n    include!(\"x.rs\");\n}\n";
+        let of = |lib: &str| in_files(&[("src/lib.rs", lib), ("src/x.rs", "")], Lint::ManualNonExhaustive);
+        assert_eq!(of(lib), ["src/lib.rs:1"]);
+        assert_eq!(of(&lib.replace("#[cfg(test)]", "")), [""; 0]);
+    }
+
     #[test]
     fn a_variant_built_under_a_macro_s_attribute_is_built() {
         let head = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n";

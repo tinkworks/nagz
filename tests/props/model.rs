@@ -999,12 +999,7 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 if !children.iter().any(|k| std::ptr::eq(*k, c)) {
                     continue;
                 }
-                // Whether the first load is one of two depends on what the second is under.
-                let mut place = place.clone();
-                if children.iter().any(|k| k.form == Form::Twice && k.attrs.iter().any(|a| a.cfg().is_some())) {
-                    place.tags.push("twice-under-cfg");
-                }
-                write_mod(tree, file, &place, c, name, (&mut again, children.iter().any(|k| k.form == Form::Twice)));
+                write_mod(tree, file, place, c, name, (&mut again, children.iter().any(|k| k.form == Form::Twice)));
             }
             Item::Import { child, named, public } => {
                 if children.is_empty() {
@@ -1402,11 +1397,9 @@ fn root(depth: u8) -> Gen<Root> {
 }
 
 fn manifest_lint() -> Gen<ManifestLint> {
-    // The last index of so many.
-    let last = |n: usize| u8::try_from(n - 1).unwrap_or(0);
     gens::tuple((
         // Mostly lints, which are what the code under test makes fire.
-        gens::frequency([(5, gens::u8_range(0..=last(PORTED))), (1, gens::u8_range(last(PORTED) + 1..=last(LINTS.len())))]),
+        gens::frequency([(5, gens::u8_range(0..=12)), (1, gens::u8_range(13..=17))]),
         gens::frequency([(3, gens::constant(Level::Warn)), (2, gens::constant(Level::Allow)), (1, gens::constant(Level::Deny))]),
         gens::i64_range(-1..=1).map(|p| i8::try_from(p).unwrap_or(0)),
     ))

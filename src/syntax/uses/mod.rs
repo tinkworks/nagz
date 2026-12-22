@@ -6,6 +6,7 @@
 mod disallowed;
 mod exit;
 mod facts;
+pub(crate) mod mentions;
 mod paths;
 pub(crate) mod unused_async;
 mod unused_self;
@@ -138,7 +139,10 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "a function that another file may name: any word of its name that is no call in a file of the crate counts as a use \
              as a value (clippy asks what each path resolves to), and so does a word in code that no build has; a crate with an \
              `include!`, a macro that has a `path = ..` or a file that can't be read is silent; a file beside the crate's that no crate \
-             loads counts, as a macro may load it; a name that a macro puts together (`paste!`) isn't seen, and its function is reported; a function that a macro or an attribute such as `#[tokio::main]` \
+             loads counts, as a macro may load it; a string of an attribute that is its name counts too, but for one that says it is a text \
+             (`name = ..`, `help = ..`), and so does each name that `paste!` may put together from the parts that are written; a name \
+             that a macro puts together in another way, a string elsewhere that a macro makes a path of, a `name ()` among a macro's arguments that it takes apart, or a use in a \
+             macro of another file that a body calls, isn't seen, and its function is reported; a function that a macro or an attribute such as `#[tokio::main]` \
              rewrites; the `.await` in the tokens of a macro counts, wherever the macro puts it"
         }
         Lint::UnusedAsyncTraitImpl => {

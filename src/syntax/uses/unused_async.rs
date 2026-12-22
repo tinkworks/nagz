@@ -5,6 +5,7 @@
 //! one that another file may name is a [`Candidate`] that waits for the crate ([`named_as_values`]).
 
 use super::super::{Sink, bare};
+use super::mentions::Scan;
 use super::{is_rewritten, is_stub};
 use crate::Lint;
 use crate::gated::{Candidate, Via, When};
@@ -137,7 +138,8 @@ fn has_uninhabited_param(function: &ast::Fn) -> bool {
 /// `use`), as its `async` may be needed for what that is passed to. This reads the file for such a path, and where another
 /// file could have one it says no: a function that isn't private to the module, or a module with files of its own.
 fn is_local_and_unnamed_as_a_value(function: &ast::Fn) -> bool {
-    matches!(scope(function), Some((false, name)) if !super::facts::of(function.syntax()).value_names.contains(&name))
+    let facts = super::facts::of(function.syntax());
+    matches!(scope(function), Some((false, name)) if !facts.value_names.contains(&name) && !facts.indirect(function.syntax()).has(&name))
 }
 
 /// A free function's name, and whether a file other than its own may name it: it isn't private to a module of the file,
@@ -177,19 +179,14 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     });
 }
 
-/// How many names a file is searched for before it is lexed: with more, it is lexed at once, or the work would grow with the
-/// names times the size of the crate.
-const MOST_SEARCHES: usize = 16;
-
-/// The names among `wanted`, of the crate's candidates ([`candidates`]), that some file of `krate` may use as a value
-/// ([`is_value_use`]), or `None` when that can't be told: a `mod name;` has no file, a file it loads can't be read, is
-/// missing or is cut, or one has an `include!`, whose file may name anything. Only the files that have one of the names in
-/// their text are lexed. `hidden` are the files that a macro may load ([`crate::hidden`]), which are read too.
+/// The names among `wanted`, of the crate's candidates ([`candidates`]), that some file of `krate` may use as a value, or
+/// `None` when that can't be told: a `mod name;` has no file, a file it loads can't be read, is missing or is cut, or one has
+/// an `include!`, whose file may name anything. `hidden` are the files that a macro may load ([`crate::hidden`]), which are
+/// asked too; `scan` is what a file says of `wanted` ([`super::mentions::scan`]).
 pub(crate) fn named_as_values(
     krate: &Crate<'_>,
-    wanted: &HashSet<&str>,
     hidden: Option<&BTreeSet<PathBuf>>,
-    read: &dyn Fn(&Path) -> Option<String>,
+    scan: &dyn Fn(&Path) -> Option<Scan>,
 ) -> Option<HashSet<String>> {
     use crate::outline::{Item, Mod};
     let unloaded = |m: &crate::krate::Module<'_>| {
@@ -201,65 +198,16 @@ pub(crate) fn named_as_values(
     if !krate.missing.is_empty() || !krate.cut.is_empty() || krate.modules.iter().any(unloaded) {
         return None;
     }
-    let mut named = HashSet::new();
-    // A file with an `include!` may name anything.
-    let mut scan = |text: &str| {
-        // One pass over the words costs less than a search for each of many names.
-        if wanted.len() > MOST_SEARCHES || wanted.iter().any(|name| text.contains(name)) {
-            values_in(text, wanted, &mut named);
-        }
-        !text.contains("include!")
-    };
     let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).chain(hidden?.iter().map(PathBuf::as_path)).collect();
+    let mut named = HashSet::new();
     for file in files {
-        if !scan(&read(file)?) {
+        let Scan { named: more, includes } = scan(file)?;
+        if includes {
             return None;
         }
+        named.extend(more);
     }
     Some(named)
-}
-
-/// Put in `named` the words of `wanted` that `text` may use as a value. As in the tokens of a macro ([`is_value_use`]), a
-/// word is a call when `(` follows it, and a method or the function's own name when `.` or `fn` is before it; anything
-/// else counts, a turbofish too. The lexer keeps comments and strings out, but for a string that an attribute may give a
-/// function by ([`named_by_a_string`]), and allocates nothing.
-fn values_in(text: &str, wanted: &HashSet<&str>, named: &mut HashSet<String>) {
-    use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
-    let (mut at, mut before_is_dot_or_fn, mut waiting) = (0usize, false, None);
-    // The word before, and the word that a `=` before follows.
-    let (mut last_word, mut key) = ("", None);
-    for token in tokenize(text, FrontmatterAllowed::No) {
-        let start = at;
-        at = at.saturating_add(token.len as usize);
-        if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
-            continue;
-        }
-        let word = text.get(start..at).unwrap_or_default();
-        if let Some(name) = waiting.take()
-            && token.kind != TokenKind::OpenParen
-        {
-            named.insert(String::from(name));
-        }
-        if matches!(token.kind, TokenKind::Ident | TokenKind::RawIdent) && !before_is_dot_or_fn {
-            waiting = wanted.get(bare(word)).copied();
-        }
-        if let (Some(key), TokenKind::Literal { .. }) = (key, token.kind) {
-            named.extend(named_by_a_string(key, word).and_then(|name| wanted.get(name)).map(|name| String::from(*name)));
-        }
-        key = (token.kind == TokenKind::Eq).then_some(last_word);
-        last_word = word;
-        before_is_dot_or_fn = token.kind == TokenKind::Dot || (token.kind == TokenKind::Ident && word == "fn");
-    }
-    if let Some(name) = waiting {
-        named.insert(String::from(name));
-    }
-}
-
-/// The function that a string `literal` may name in `key = ".."`, as an attribute of a macro does (`#[command(check = "a::f")]`).
-/// `None` for a key whose string is a text.
-pub(super) fn named_by_a_string<'a>(key: &str, literal: &'a str) -> Option<&'a str> {
-    const TEXTS: &[&str] = &["about", "alias", "doc", "feature", "help", "long", "name", "path", "reason", "rename", "target_os"];
-    (!TEXTS.contains(&key)).then(|| bare(literal.trim_matches('"').rsplit("::").next().unwrap_or_default()))
 }
 
 /// Is `token` a name `name` that something may use as a value: any mention but a call of the path, and the function's own
@@ -458,20 +406,24 @@ mod tests {
     }
 
     #[test]
-    fn a_function_that_a_string_of_an_attribute_names_is_left_alone() {
-        assert_eq!(unused("async fn f() {}\n#[route(fallback = \"f\")]\nfn g() {}\n").len(), 0);
-        assert_eq!(unused("pub async fn f() {}\n#[route(fallback = \"self::f\")]\nfn g() {}\n").len(), 0);
-        assert_eq!(unused("async fn f() {}\nfn g() { log(\"f\"); }\n").len(), 1);
-        assert_eq!(unused("async fn f() {}\n#[command(name = \"f\")]\nfn g() {}\n").len(), 1);
-        assert_eq!(unused("pub async fn f() {}\n#[command(name = \"f\")]\nfn g() {}\n").len(), 1);
-        assert_eq!(unused("pub async fn f() {}\nfn g() { log(\"f\"); }\n").len(), 1);
-    }
-
-    #[test]
-    fn many_names_are_looked_for_in_one_pass() {
-        // More than `MOST_SEARCHES`: the answer is the same as with one.
-        let functions: String = (0..40).map(|i| format!("pub async fn f{i}() {{}}\n")).collect();
-        assert_eq!(unused(&format!("{functions}fn g() {{ takes(f7); f8(); }}\n")).len(), 39);
+    fn a_function_that_a_string_of_an_attribute_or_a_pasted_name_names_is_left_alone() {
+        // As real clippy 1.100.1 has it, with a macro that passes the function on (2026-12-22).
+        let given = [
+            "#[route(fallback = \"f_a\")]\nfn g() {}\n",
+            "#[route(fallback = \"self::f_a\")]\nfn g() {}\n",
+            "paste! { fn g() { spawn([<f_ $x>]); } }\n",
+        ];
+        let not = [
+            "fn g() { log(\"f_a\"); let x = \"f_a\"; }\n",
+            "#[command(name = \"f_a\")]\nfn g() {}\n",
+            "paste! { fn g() { [<f_ $x>](); } }\n",
+        ];
+        for (texts, found) in [(given, 0), (not, 1)] {
+            for text in texts {
+                assert_eq!(unused(&format!("async fn f_a() {{}}\n{text}")).len(), found, "{text}");
+                assert_eq!(unused(&format!("pub async fn f_a() {{}}\n{text}")).len(), found, "pub, {text}");
+            }
+        }
     }
 
     #[test]

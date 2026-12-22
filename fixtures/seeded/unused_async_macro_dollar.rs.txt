@@ -14,6 +14,11 @@ macro_rules! uad_semicolon {
         mod $n $semi
     };
 }
+macro_rules! uad_repeat {
+    ($n:ident $($semi:tt)?) => {
+        mod $n $($semi)?
+    };
+}
 macro_rules! uad_keyword {
     ($k:tt $n:ident) => {
         $k $n;
@@ -22,6 +27,7 @@ macro_rules! uad_keyword {
 
 uad_name!(uad_by_name);
 uad_semicolon!(uad_by_semicolon ;);
+uad_repeat!(uad_by_repeat ;);
 uad_keyword!(mod uad_by_keyword);
 // It calls a macro of this file, so it has none of its own that says a `mod` is there.
 mod uad_child;
@@ -30,6 +36,7 @@ pub fn uad_takes<T>(_: T) {}
 
 pub async fn uad_named_by_name() {}
 pub async fn uad_named_by_semicolon() {}
+pub async fn uad_named_by_repeat() {}
 pub async fn uad_named_by_keyword() {}
 async fn uad_private_named() {}
 async fn uad_private_not_named() {} //~ clippy::unused_async

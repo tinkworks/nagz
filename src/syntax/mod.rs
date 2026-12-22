@@ -194,18 +194,6 @@ fn item(node: &SyntaxNode, sink: &mut Sink<'_>) {
     metered("empty_lines", || empty_lines::check(node, sink));
 }
 
-/// Is `lint` one that looks at a single attribute, which a `cfg_attr` may give in one build and not in the other?
-pub(crate) fn is_of_one_attribute(lint: Lint) -> bool {
-    matches!(
-        lint,
-        Lint::AllowAttributes
-            | Lint::AllowAttributesWithoutReason
-            | Lint::IgnoreWithoutReason
-            | Lint::InlineAlways
-            | Lint::ShouldPanicWithoutExpect
-    )
-}
-
 /// Is `lint` one of the doc lints, which read the docs of a node and its attributes together?
 pub(crate) fn is_doc_lint(lint: Lint) -> bool {
     matches!(

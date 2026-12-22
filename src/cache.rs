@@ -6,10 +6,11 @@
 
 use crate::modtree::Summary;
 use crate::outline::Outline;
+use crate::syntax::uses::mentions::Scan;
 use crate::{Config, Finding};
 use ring::digest;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
@@ -37,7 +38,13 @@ pub struct Cache {
     /// File outlines, by the hash of the file's bytes alone.
     #[serde(default)]
     outlines: BTreeMap<String, Outline>,
+    /// Which names of a crate's `async fn`s a file uses as a value, by the hash of the file's bytes and that of the names.
+    #[serde(default)]
+    scans: BTreeMap<String, BTreeMap<String, Scan>>,
 }
+
+/// For how many sets of names a file's scans are kept: a library, its program and its tests may each ask for their own.
+const MOST_SCANS: usize = 4;
 
 impl Cache {
     /// The key of `bytes` under `config`: SHA-256, in hex.
@@ -69,6 +76,12 @@ impl Cache {
         hex(format!("nagz {ALGORITHM} {}\n", env!("CARGO_PKG_VERSION")).as_bytes(), bytes)
     }
 
+    /// The key of a set of names, for [`Cache::scan`].
+    pub(crate) fn names_key(names: &BTreeSet<&str>) -> String {
+        let all: Vec<&str> = names.iter().copied().collect();
+        hex(&[], all.join("\n").as_bytes()).split_off(48)
+    }
+
     /// The module summary kept under `key`.
     #[must_use]
     pub fn summary(&self, key: &str) -> Option<&Summary> {
@@ -88,6 +101,27 @@ impl Cache {
     /// Keep a file's outline under `key`.
     pub(crate) fn insert_outline(&mut self, key: String, outline: Outline) {
         self.outlines.insert(key, outline);
+    }
+
+    /// What the file under `key` says of the names with the hash `of`.
+    pub(crate) fn scan(&self, key: &str, of: &str) -> Option<&Scan> {
+        self.scans.get(key)?.get(of)
+    }
+
+    /// Keep what a file says of the names with the hash `of`. A set of names that changed leaves its old answers behind, so
+    /// they go when there are too many.
+    pub(crate) fn insert_scan(&mut self, key: String, of: String, scan: Scan) {
+        let scans = self.scans.entry(key).or_default();
+        if scans.len() >= MOST_SCANS {
+            scans.clear();
+        }
+        scans.insert(of, scan);
+    }
+
+    /// The scans, by file and by names.
+    #[cfg(test)]
+    pub(crate) fn scans(&mut self) -> &mut BTreeMap<String, BTreeMap<String, Scan>> {
+        &mut self.scans
     }
 
     /// How many entries it holds.

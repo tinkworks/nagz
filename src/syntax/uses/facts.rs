@@ -2,10 +2,11 @@
 //! other questions, so that a question asked once per function or once per call costs nothing that grows with the file.
 
 use super::super::bare;
-use super::unused_async::{is_value_use, named_by_a_string};
+use super::mentions::Indirect;
+use super::unused_async::is_value_use;
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextRange, TextSize};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -27,6 +28,16 @@ pub(super) struct Facts {
     pub(super) glob_use_words: HashSet<String>,
     /// The bindings (at most two of each) by the start of the outermost function that has them, and name.
     pub(super) bindings: HashMap<(TextSize, String), Vec<ast::IdentPat>>,
+    /// See [`Facts::indirect`].
+    indirect: OnceCell<Indirect>,
+}
+
+impl Facts {
+    /// What the file of `node`, whose facts these are, names other than by a word: asked only for a function that nothing else
+    /// keeps from being a finding.
+    pub(super) fn indirect(&self, node: &SyntaxNode) -> &Indirect {
+        self.indirect.get_or_init(|| node.ancestors().last().map_or_default(|root| Indirect::of(&root.text().to_string())))
+    }
 }
 
 thread_local! {
@@ -76,15 +87,6 @@ fn read(root: &SyntaxNode) -> Facts {
             NodeOrToken::Token(t) => {
                 if t.kind() == SyntaxKind::IDENT && is_value_use(&t, bare(t.text())) {
                     facts.value_names.insert(bare(t.text()).to_string());
-                }
-                if t.kind() == SyntaxKind::STRING {
-                    let mut before =
-                        std::iter::successors(t.prev_token(), ra_ap_syntax::SyntaxToken::prev_token).filter(|p| !p.kind().is_trivia());
-                    if before.next().is_some_and(|p| p.kind() == SyntaxKind::EQ)
-                        && let Some(key) = before.next()
-                    {
-                        facts.value_names.extend(named_by_a_string(key.text(), t.text()).map(String::from));
-                    }
                 }
             }
             NodeOrToken::Node(n) => match n.kind() {

@@ -10,6 +10,7 @@
 use crate::krate::Crate;
 use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item};
+use crate::texts::{Texts, Wanted};
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
@@ -177,20 +178,22 @@ fn may_export_member(method: &SyntaxNode) -> bool {
 
 /// Every finding of the crate that waits for its exports, with its file.
 ///
-/// `hidden` gives the files that its macros may load ([`crate::hidden::files`]), asked only when a candidate depends on them.
+/// `hidden` gives the files that its macros may load, those of code that only tests have too when it is given `true`
+/// ([`crate::hidden::files`]). It is asked only when a candidate depends on them.
 pub(crate) fn check(
     krate: &Crate<'_>,
     config: &Config,
-    read: &dyn Fn(&Path) -> Option<String>,
-    hidden: &dyn Fn() -> Option<BTreeSet<PathBuf>>,
+    texts: &Texts<'_>,
+    hidden: &dyn Fn(bool) -> Option<BTreeSet<PathBuf>>,
     out: &mut Vec<(PathBuf, Finding)>,
 ) {
+    let read = &|path: &Path| texts.read(path);
     let names = std::cell::OnceCell::new();
     let names = || names.get_or_init(|| Names::new(krate));
-    let hidden_files = std::cell::OnceCell::new();
-    let hidden = || hidden_files.get_or_init(hidden).as_ref();
+    let without_tests = std::cell::OnceCell::new();
+    let without_tests = || without_tests.get_or_init(|| hidden(false)).as_ref();
     let values = std::cell::OnceCell::new();
-    // Every file of the crate is read for these, so only the names of candidates that some level reports are looked for.
+    // Every file of the crate is asked for these, so only the names of candidates that some level reports are looked for.
     let values = || {
         values.get_or_init(|| {
             let unnamed = krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item))).filter_map(|(m, item)| match item {
@@ -200,7 +203,8 @@ pub(crate) fn check(
                 },
                 _ => None,
             });
-            crate::syntax::uses::unused_async::named_as_values(krate, &unnamed.collect(), hidden(), read)
+            let wanted = Wanted::new(unnamed.collect());
+            crate::syntax::uses::unused_async::named_as_values(krate, hidden(true).as_ref(), &|path| texts.scan(path, &wanted))
         })
     };
     for (m, module) in krate.modules.iter().enumerate() {
@@ -230,7 +234,7 @@ pub(crate) fn check(
                 Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
-                && crate::item_names::is_built(krate, enumeration, variant, hidden(), read)
+                && crate::item_names::is_built(krate, enumeration, variant, without_tests(), read)
             {
                 continue;
             }

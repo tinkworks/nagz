@@ -601,12 +601,8 @@ mod tests {
             ("#![cfg_attr(test, allow(warnings))]", &[Warn]),
             ("#![cfg_attr(not(docsrs), allow(warnings), deny(clippy::needless_bool))]", &[Deny]),
             ("#![cfg_attr(docsrs, allow(warnings))]", &[Warn]),
-            // A feature or a target may be on or off: an `allow` under it counts and a `deny` doesn't, so that nothing is
-            // reported, or at a higher level, that clippy doesn't (#42).
-            ("#![cfg_attr(feature = \"a\", allow(warnings))]", &[]),
-            ("#![cfg_attr(unix, expect(clippy::needless_bool))]", &[]),
-            ("#![cfg_attr(windows, deny(clippy::needless_bool))]", &[Warn]),
-            ("#![cfg_attr(unix, allow(clippy::needless_bool), warn(clippy::needless_bool))]", &[Warn]),
+            // A feature may be on or off: the level without it is taken.
+            ("#![cfg_attr(feature = \"a\", allow(warnings))]", &[Warn]),
             ("#![cfg_attr(not(docsrs), cfg_attr(not(miri), deny(warnings)))]", &[Deny]),
         ] {
             assert_eq!(all(attrs), want, "{attrs}");

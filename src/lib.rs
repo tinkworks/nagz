@@ -41,6 +41,7 @@ mod source;
 mod speed;
 mod syntax;
 mod targets;
+mod texts;
 mod tokens;
 mod tree;
 mod work;

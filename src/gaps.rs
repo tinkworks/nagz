@@ -63,6 +63,8 @@ pub(crate) fn of(lint: Lint) -> &'static str {
             concat!(
                 "an enum whose hidden variant is built where this can't see: a macro's tokens, an import of it under another name, an \
              unqualified use of one of that name (of any enum), or a derive that isn't std's, which are all taken for building it; \
+             a crate where a macro called in the place of an item, outside tests, has an `include!` or a `path = ..`, or may load a file that \
+             isn't there, has no finding; \
              `rust-version` in Cargo.toml and `#![clippy::msrv]` before 1.40; a `pub` item in a file that no `mod` reaches (one a macro \
              declares) has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
                 exports!()
