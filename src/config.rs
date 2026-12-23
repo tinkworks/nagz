@@ -1,21 +1,12 @@
 //! Lint levels, read from the `[workspace.lints]` and `[lints]` tables of a `Cargo.toml`.
 
 use crate::builds::Features;
+pub use crate::levels::Level;
+pub(crate) use crate::levels::Set;
+use crate::levels::{after_attribute, after_flag, reported, warnings_level};
 use crate::{Lint, manifest};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-
-/// What a lint does when it fires.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    Allow,
-    Warn,
-    Deny,
-    /// Like deny, and a nearer `#[allow]` can't lower it.
-    Forbid,
-}
 
 impl Level {
     pub(crate) fn parse(word: &str) -> Option<Level> {
@@ -41,22 +32,6 @@ impl Level {
 
 /// rustc's `warnings`: no group of lints but whatever is at warn, so it is kept apart from every lint's own level.
 const WARNINGS: &str = "warnings";
-
-/// A level that a manifest or an attribute sets, and whether it names a group rather than the lint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Set {
-    pub(crate) level: Level,
-    pub(crate) by_group: bool,
-}
-
-impl Set {
-    /// The setting after the attribute setting `next`: nothing lowers a `forbid` of the lint by its name, and rustc
-    /// only warns (`forbidden_lint_groups`) about what lowers a group's. The last of two `forbid`s is the one that says
-    /// which it is.
-    fn then(self, next: Set) -> Set {
-        if self.level == Level::Forbid && !self.by_group && next.level != Level::Forbid { self } else { next }
-    }
-}
 
 /// An entry of clippy.toml's `disallowed-methods`: a path, and what clippy says about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -355,28 +330,22 @@ impl Config {
         }
         let mut own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
         for (name, level) in &self.command_line {
-            // Nothing on the command line lowers a `forbid`, one of a group's too (which an attribute may lower by
-            // the lint's name): `by_group` stays what the attributes after it need.
-            if own.level == Level::Forbid && *level != Level::Forbid {
-                continue;
-            }
             if let Some(by_group) = names(lint, name) {
-                own = own.then(Set { level: *level, by_group });
+                own = after_flag(own, Set { level: *level, by_group });
             }
         }
-        let warnings = if self.deny_warnings { self.warnings.max(Level::Deny) } else { self.warnings };
-        let mut warnings = Set { level: warnings, by_group: true };
+        let mut warnings = Set { level: warnings_level(self.warnings, self.deny_warnings), by_group: true };
         let mut apply = |text: &str| {
             if let Some(next) = crate::source::text_level(text, test, &|name| names(lint, name)) {
-                own = own.then(next);
+                own = after_attribute(own, next);
             }
             if let Some(next) = crate::source::text_level(text, test, &|name| (name == WARNINGS).then_some(true)) {
-                warnings = warnings.then(next);
+                warnings = after_attribute(warnings, next);
             }
         };
         self.crate_levels.iter().for_each(|text| apply(text));
         attrs.for_each(apply);
-        if own.level == Level::Warn { warnings.level } else { own.level }
+        reported(own.level, warnings.level)
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
@@ -512,10 +481,9 @@ impl Config {
                 self.restriction_on_command_line = true;
             }
             for &lint in Lint::ALL {
-                if let Some(by_group) = names(lint, name)
-                    && self.level(lint) != Level::Forbid
-                {
-                    self.levels.insert(lint, Set { level, by_group });
+                if let Some(by_group) = names(lint, name) {
+                    let next = Set { level, by_group };
+                    self.levels.entry(lint).and_modify(|held| *held = after_flag(*held, next)).or_insert(next);
                 }
             }
         }
@@ -566,6 +534,25 @@ mod tests {
             .expect("valid");
         assert_eq!(levels(&config, "").0, Level::Forbid);
         assert_eq!(levels(&config, "#![allow(clippy::needless_bool)]").0, Level::Allow);
+    }
+
+    /// Clippy 1.100.1's answers for `-F` twice and for a manifest's two (2026-12-23): the first holds, where of two attributes the
+    /// last does.
+    #[test]
+    fn the_first_forbid_of_the_flags_says_whether_a_group_s_can_be_lowered() {
+        let (all, lint) = ("clippy::all", "clippy::needless_bool");
+        let allow = "#![allow(clippy::needless_bool)]";
+        for (flags, want) in [([all, lint], Level::Allow), ([lint, all], Level::Forbid)] {
+            let mut config = Config::default();
+            for name in flags {
+                config.set_on_command_line(name, Level::Forbid);
+            }
+            assert_eq!(levels(&config, allow).0, want, "{flags:?}");
+        }
+        let mut config = Config::default();
+        let both = "[lints.clippy]\nall = { level = \"forbid\", priority = -1 }\nneedless_bool = \"forbid\"\n";
+        config.apply_manifest(both, false).expect("valid");
+        assert_eq!(levels(&config, allow).0, Level::Allow);
     }
 
     #[test]
