@@ -94,6 +94,8 @@ pub struct Change {
     pub unchecked_base: Vec<(String, String)>,
     /// See [`Report::warnings`](crate::Report::warnings), at the head.
     pub warnings: Vec<(String, String)>,
+    /// See [`Report::lints`](crate::Report::lints), at the head.
+    pub lints: crate::Checked,
     /// See [`Report::guessed`](crate::Report::guessed), at the head.
     pub guessed: Vec<(String, String)>,
     /// Those of [`Report::alone`](crate::Report::alone) at the head that have one of the findings in [`Change::added`].
@@ -420,7 +422,8 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         now.there |= was.there;
     }
     let unchecked = after.unchecked();
-    let unchecked_base = before.unchecked().into_iter().filter(|u| !unchecked.contains(u)).collect();
+    // A lint that the base didn't check has no finding there: all of its findings at the head are the change's, which turned it on.
+    let unchecked_base = before.unchecked_files().into_iter().filter(|u| !unchecked.contains(u)).collect();
     let mut change = Change {
         base_files: before.files,
         head_files: after.files,
@@ -430,6 +433,7 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         unchecked_base,
         unchecked,
         warnings: after.warnings,
+        lints: after.lints,
         guessed: after.guessed,
         alone: after.alone,
         skips: after.skips,

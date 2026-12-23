@@ -9,6 +9,7 @@ use crate::manifest::{self, Lints};
 use crate::modtree::{Inherited, ModTree, Summary, View, files_below, inside, summarize};
 use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline_of};
+use crate::preview::{Asked, Checked, Switches};
 use crate::source::{Crates, lint_syntax};
 use crate::syntax::arguments::StdNames;
 use crate::targets::{Builds, Found, look, places, targets};
@@ -51,6 +52,8 @@ pub struct Report {
     pub refused: Vec<(String, String)>,
     /// The others with something that cargo or clippy warns about, and what.
     pub warnings: Vec<(String, String)>,
+    /// How many lints were checked, and which weren't though the codebase or the command line asks for them.
+    pub lints: Checked,
     /// Each directory, or file, whose files a build script's modules are guessed to load, relative to the root, and how: they
     /// were linted at the levels above that `include!`.
     pub guessed: Vec<(String, String)>,
@@ -86,9 +89,15 @@ const CUT: &str = "not in every way that its crates have it: more than 64 differ
 
 impl Report {
     /// Each path that wasn't checked, or not as clippy would have, and why. While there is one, no finding is not a clean
-    /// answer.
+    /// answer. A lint that the codebase has at deny and nagz doesn't check is one more, by the path of its manifest.
     #[must_use]
     pub fn unchecked(&self) -> Vec<(String, String)> {
+        self.unchecked_files().into_iter().chain(self.lints.at_deny()).collect()
+    }
+
+    /// [`Report::unchecked`] without the lints.
+    #[must_use]
+    pub fn unchecked_files(&self) -> Vec<(String, String)> {
         let lists = [
             (&self.unreadable, UNREADABLE),
             (&self.unlisted, UNLISTED),
@@ -129,6 +138,9 @@ struct Packages<'f> {
     outside: BTreeSet<PathBuf>,
     /// The files in the usual places that are no target, each after its package's directory ([`Found::idle`]).
     idle: Vec<(PathBuf, PathBuf)>,
+    /// What the root's manifest says of the lints that are checked, and what the packages ask for beyond them.
+    switches: Switches,
+    asked: Asked,
 }
 
 impl<'f> Packages<'f> {
@@ -149,6 +161,8 @@ impl<'f> Packages<'f> {
             warnings: BTreeSet::new(),
             outside: BTreeSet::new(),
             idle: Vec::new(),
+            switches: Switches::default(),
+            asked: Asked::default(),
             root,
         };
         // Where a `clippy.toml` comes from is no level, and neither is what is skipped: they have no place in the cache's keys.
@@ -162,8 +176,16 @@ impl<'f> Packages<'f> {
                 packages.workspace.take_lints(shared);
             }
             packages.workspace.take_workspace_package(&doc);
+            match Switches::read(&doc) {
+                Ok(switches) => packages.switches = switches,
+                Err(why) => packages.refuse(&manifest, why, true),
+            }
             packages.workspace_manifest = doc;
         }
+        packages.workspace.on = packages.switches.on(&base.by_caller);
+        // As with `conf_dir`: `on` says it.
+        packages.workspace.by_caller.clear();
+        packages.asked.command_line(&packages.workspace);
         packages
     }
 
@@ -280,6 +302,7 @@ impl<'f> Packages<'f> {
         let mut config = if takes_shared { self.workspace.clone() } else { Config::default() };
         config.force_warn.clone_from(&self.workspace.force_warn);
         config.deny_warnings = self.workspace.deny_warnings;
+        config.on = self.workspace.on;
         config.take_lints(&lints);
         // After the manifest's levels, `warnings` among them.
         config.command_line_from(&self.workspace);
@@ -320,6 +343,14 @@ impl<'f> Packages<'f> {
             self.idle.extend(idle.into_iter().map(|path| (dir.to_path_buf(), path)));
         }
         config.features = self.features.get(dir).cloned().unwrap_or_default();
+        if used && doc.contains_key("package") {
+            if dir != self.root && doc.get("package").and_then(|p| p.get("metadata")).is_some_and(|m| m.get("nagz").is_some()) {
+                self.warnings.insert((manifest.clone(), "nagz reads `metadata.nagz` in the root's `Cargo.toml` alone, not here".into()));
+            }
+            let (from, taken) =
+                if lints.inherits { (self.root.join("Cargo.toml"), self.shared.as_ref()) } else { (manifest, Some(&lints)) };
+            self.asked.package(&from, taken.unwrap_or(&Lints::default()), &config, &self.switches);
+        }
         self.dirs.push(dir.to_path_buf());
         self.places.extend(places(dir, &doc));
         Some(self.configs.iter().position(|c| *c == config).unwrap_or_else(|| {
@@ -609,6 +640,7 @@ fn without_findings(
         outside: outside.into_iter().map(|p| shown(p)).collect(),
         refused: said(&packages.refused, tree.missing()),
         warnings: said(&packages.warnings, tree.lacking()),
+        lints: packages.asked.checked(&packages.workspace.on, shown),
         ..Report::default()
     }
 }
@@ -1002,7 +1034,7 @@ mod tests {
         ] {
             let bytes = files.iter().map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()));
             let memory = Memory::with_links(bytes, links.iter().map(|(p, to)| (PathBuf::from(p), PathBuf::from(to))));
-            let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+            let report = lint_files(&memory, &Config::with_every_preview(), &mut Cache::default(), 1);
             let paths: Vec<String> = report.unchecked().into_iter().map(|(p, _)| p).collect();
             assert_eq!(paths, [unchecked], "{files:?} {links:?}");
         }

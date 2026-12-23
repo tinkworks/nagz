@@ -1,4 +1,4 @@
-//! `nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
+//! `nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
 //!
@@ -10,6 +10,9 @@
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
 //! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides. `-W`, `-A`, `-D` and
 //! `-F` set the level of a lint or a group (`-W clippy::pedantic`) after the manifest's and before attributes.
+//!
+//! It checks the lints that are proven as correct as clippy's, and those in preview that `[workspace.metadata.nagz]` in the
+//! root's `Cargo.toml` or `--preview` names. No level turns one in preview on.
 //!
 //! `--skip` leaves out the files at a path from `root` that no crate of the workspace is seen to load.
 //!
@@ -25,8 +28,8 @@
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file and a `CLIPPY_CONF_DIR` that names nothing are two), 3 git couldn't
 //! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
-//! nests too deep or is outside of the tree, a `mod` with no file, or a `Cargo.toml` or `clippy.toml` that cargo or clippy
-//! refuses. What they only
+//! nests too deep or is outside of the tree, a `mod` with no file, a `Cargo.toml` or `clippy.toml` that cargo or clippy
+//! refuses, a lint that a manifest or the command line names at deny and nagz doesn't check, or no lint on at all. What they only
 //! warn about is a warning on stderr. With `--doc-links`: 0, 1, 2 (a build without the feature too), 4 the workspace can't be
 //! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
 //! their level.
@@ -47,7 +50,7 @@ struct Args {
     doc_links: bool,
     private_items: bool,
     packages: Vec<String>,
-    /// A `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
+    /// A `--preview`, or a `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
     levels: bool,
 }
 
@@ -83,6 +86,10 @@ impl Args {
                     out.config
                         .force_warn
                         .push(Lint::from_name(&name).ok_or_else(|| format!("--force-warn {name}: not a lint nagz ports"))?);
+                }
+                "--preview" => {
+                    out.config.preview(&value("a lint, or `all`")?).map_err(|why| format!("--preview: {why}"))?;
+                    out.levels = true;
                 }
                 "--skip" => out.config.skip.push(skipped_path(&value("a file or a directory")?)?),
                 "-Dwarnings" | "--deny=warnings" => out.config.deny_warnings = true,
@@ -127,7 +134,7 @@ impl Args {
                 || out.levels)
         {
             return Err(
-                "--doc-links reads the whole workspace: it takes no --base, --cache, --force-warn, --skip, -W, -A, -D or -F of a lint"
+                "--doc-links reads the whole workspace: it takes no --base, --cache, --preview, --force-warn, --skip, -W, -A, -D or -F of a lint"
                     .into(),
             );
         }
@@ -178,7 +185,7 @@ fn main() {
         let report = lint_tree(&root, &config, &mut cache, threads);
         note_skips(&report.skips);
         let unchecked = report.unchecked();
-        if report.files == 0 && unchecked.is_empty() {
+        if report.files == 0 && report.unchecked_files().is_empty() {
             eprintln!("{}: no Rust file to check", root.display());
             std::process::exit(2);
         }
@@ -186,14 +193,16 @@ fn main() {
             println!("{}: {}\n  --> {path}:{}:{}\n  = note: `{}`\n", f.level.word(), f.message, f.line, f.column, f.lint.name());
         }
         eprintln!(
-            "files={} cache_hits={} findings={} threads={threads} cache_load_ms={} total_ms={}",
+            "files={} lints={} cache_hits={} findings={} threads={threads} cache_load_ms={} total_ms={}",
             report.files,
+            report.lints.on,
             report.hits,
             report.findings.len(),
             loaded.as_millis(),
             started.elapsed().as_millis()
         );
         note_skipped(&report.skipped);
+        note_lints(&report.lints);
         note_unseen(&report.guessed, &report.alone);
         warn(&report.warnings);
         exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &unchecked, &[])
@@ -258,6 +267,13 @@ fn note_skipped(paths: &[String]) {
     }
 }
 
+/// Say which lints the run was asked for and didn't check.
+fn note_lints(lints: &nagz::Checked) {
+    for note in lints.notes() {
+        eprintln!("note: {note}");
+    }
+}
+
 /// Name what no crate is seen to load: what was guessed of it, and the files whose findings may not be clippy's.
 fn note_unseen(guessed: &[(String, String)], alone: &[String]) {
     for (path, why) in guessed {
@@ -313,7 +329,8 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         );
     }
     eprintln!(
-        "base={base_commit} changed={} base_files={} head_files={} cache_hits={} added={} threads={threads} total_ms={}",
+        "base={base_commit} lints={} changed={} base_files={} head_files={} cache_hits={} added={} threads={threads} total_ms={}",
+        found.lints.on,
         changed.len(),
         found.base_files,
         found.head_files,
@@ -322,6 +339,7 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         started.elapsed().as_millis()
     );
     note_skipped(&found.skipped);
+    note_lints(&found.lints);
     note_unseen(&found.guessed, &found.alone);
     warn(&found.warnings);
     let denied = found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny);

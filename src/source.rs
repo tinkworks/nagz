@@ -220,7 +220,7 @@ fn lint_for(
             out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message });
         }
     }
-    crate::syntax::shadows::drop_shadowed(&mut out);
+    crate::syntax::shadows::drop_shadowed(&mut out, &config.on);
     out
 }
 

@@ -412,9 +412,9 @@ pub(crate) mod tests {
         let links = links.iter().map(|(p, to)| (PathBuf::from(p), PathBuf::from(to)));
         let memory = Memory::with_links(all.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())), links);
         let mut cache = Cache::default();
-        let first = lint_files(&memory, &Config::default(), &mut cache, 2);
+        let first = lint_files(&memory, &Config::with_every_preview(), &mut cache, 2);
         // From the cache, which went through its bytes, the answer is the same.
-        let again = lint_files(&memory, &Config::default(), &mut Cache::from_bytes(&cache.to_bytes()), 1);
+        let again = lint_files(&memory, &Config::with_every_preview(), &mut Cache::from_bytes(&cache.to_bytes()), 1);
         assert_eq!(first.findings, again.findings);
         assert_eq!(again.hits, again.files);
         first.findings.into_iter().filter(|(_, f)| f.lint == lint).map(|(path, f)| format!("{path}:{}", f.line)).collect()
@@ -464,7 +464,7 @@ pub(crate) mod tests {
             ("src/m.rs", "pub unsafe fn f() {}\n"),
         ];
         let memory = Memory::new(files.iter().map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
-        let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+        let report = lint_files(&memory, &Config::with_every_preview(), &mut Cache::default(), 1);
         assert_eq!(report.findings.iter().map(|(_, f)| f.level).collect::<Vec<_>>(), [Level::Warn, Level::Deny]);
     }
 
@@ -506,7 +506,7 @@ pub(crate) mod tests {
             (PathBuf::from("Cargo.toml"), b"[package]\nname = \"a\"\n[lints.clippy]\nstyle = \"deny\"\n".to_vec()),
             (PathBuf::from("src/lib.rs"), b"pub unsafe fn f() {}\n".to_vec()),
         ];
-        let report = lint_files(&Memory::new(files), &Config::default(), &mut Cache::default(), 1);
+        let report = lint_files(&Memory::new(files), &Config::with_every_preview(), &mut Cache::default(), 1);
         assert_eq!(report.findings.iter().map(|(_, f)| f.level).collect::<Vec<_>>(), [Level::Deny]);
     }
 
@@ -515,7 +515,7 @@ pub(crate) mod tests {
     fn a_cached_run_scans_only_the_file_that_changed() {
         let run = |files: &[(&str, String)], cache: &mut Cache| -> Vec<String> {
             let files = files.iter().map(|(p, t)| (PathBuf::from(p), t.clone().into_bytes()));
-            let report = lint_files(&Memory::new(files), &Config::default(), cache, 1);
+            let report = lint_files(&Memory::new(files), &Config::with_every_preview(), cache, 1);
             report.findings.iter().map(|(p, f)| format!("{p}:{}", f.line)).collect()
         };
         let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n[lints.clippy]\nunused_async = \"warn\"\n";

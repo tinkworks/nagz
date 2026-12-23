@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What a change costs nagz: the table a pull request shows, and the check of the speed record (README, "Speed").
 
-    scripts/speed.py table --before NAGZ --after NAGZ --large DIR --small DIR [--reps N] [--threads N]
+    scripts/speed.py table --before NAGZ --after NAGZ --large DIR --small DIR [--reps N] [--threads N] [--default]
     scripts/speed.py record --base REV
 
 `table` runs two release builds of nagz on the commits that two git checkouts have, in turn, so that what else the
@@ -9,6 +9,7 @@ machine does meets both. It prints Markdown: per workspace the time without a ca
 file changed (`--base HEAD`), each as the median of N runs with the fastest and the slowest, then processor time, the
 most memory held and, on macOS, the instructions. It copies the commit to a temporary directory below cargo's target
 directory and writes nowhere else. Times decide nothing in CI: the test `speed` counts work instead.
+Both check the lints in preview too, or with `--default` only those that a user of the workspaces gets.
 It exits 1 when the two print different findings.
 
 `record` fails when tests/speed/record.toml has a higher number than at REV and no new `why` says why.
@@ -36,13 +37,21 @@ def run(command):
         child.returncode = os.waitstatus_to_exitcode(status)
         out.seek(0), err.seek(0)
         text, notes = out.read(), err.read().decode()
-    if child.returncode not in (0, 1):
+    # 4 with these errors alone: every file was checked, and not every lint that the workspace has at deny.
+    lints = all("nagz didn't check them" in e or "no lint is on" in e for e in notes.splitlines() if e.startswith("error: "))
+    if child.returncode not in (0, 1) and not (child.returncode == 4 and lints):
         sys.exit(f"{' '.join(command)}: exit {child.returncode}\n{notes}")
     numbers = {"wall": wall, "cpu": (usage.ru_utime + usage.ru_stime) * 1000, "peak": usage.ru_maxrss / 1024}
     if MAC:
         numbers["peak"] = int(re.search(r"(\d+)\s+peak memory footprint", notes)[1]) / 2**20
         numbers["instructions"] = int(re.search(r"(\d+)\s+instructions retired", notes)[1]) / 1e6
     return text, numbers
+
+
+def every_lint(nagz):
+    """The arguments with which this build checks the lints in preview too: none for one from before there were any."""
+    r = subprocess.run([nagz, "--preview"], capture_output=True, text=True)
+    return [] if "unknown argument" in r.stderr else ["--preview", "all"]
 
 
 def edit(checkout):
@@ -71,13 +80,14 @@ def table(args):
     with tempfile.TemporaryDirectory(prefix="speed-", dir=target) as tmp:
         tmp = pathlib.Path(tmp)
         builds = {"before": args.before, "after": args.after}
+        lints = {name: [] if args.default else every_lint(nagz) for name, nagz in builds.items()}
         for size in ("large", "small"):
             checkout = tmp / size
             git(".", "clone", "-q", "--shared", str(pathlib.Path(getattr(args, size)).resolve()), str(checkout))
             caches = {}
             for name, nagz in builds.items():
                 caches[name] = str(tmp / f"{size}-{name}.json")
-                run([nagz, str(checkout), "--cache", caches[name]])
+                run([nagz, str(checkout), *lints[name], "--cache", caches[name]])
             count = len(git(checkout, "ls-files", "*.rs").splitlines())
             for what, threads in [("no cache", args.threads), ("no cache", 1), ("cached", args.threads), ("one file changed", args.threads)]:
                 if what == "one file changed":
@@ -86,7 +96,7 @@ def table(args):
                 runs, printed = {n: [] for n in builds}, {}
                 for _ in range(args.reps):
                     for name, nagz in builds.items():
-                        printed[name], numbers = run([nagz, str(checkout), "--threads", str(threads), *extra(name)])
+                        printed[name], numbers = run([nagz, str(checkout), "--threads", str(threads), *lints[name], *extra(name)])
                         runs[name].append(numbers)
                 same &= printed["before"] == printed["after"]
                 rows.append((f"{size} ({count} files), {what}, {threads} thread{'s' * (threads > 1)}", runs))
@@ -105,7 +115,7 @@ def table(args):
                 cells.append(cell)
             print(f"| {label if name == 'before' else ''} | {name} | " + " | ".join(cells) + " |")
     print(f"\nMedian of {args.reps} runs of each build in turn (fastest to slowest) on {time.strftime('%Y-%m-%d')}: {machine()}; "
-          f"load {load:.1f} before, {os.getloadavg()[0]:.1f} after. Commands: `nagz DIR --threads N`, with `--cache FILE` and with `--base HEAD`. "
+          f"load {load:.1f} before, {os.getloadavg()[0]:.1f} after. Commands: `nagz DIR --threads N{'' if args.default else ' --preview all'}`, with `--cache FILE` and with `--base HEAD`. "
           f"Findings: {'the same' if same else '**different**'}.")
     return 0 if same else 1
 
@@ -148,6 +158,7 @@ def main():
         t.add_argument(option, required=True)
     t.add_argument("--reps", type=int, default=10)
     t.add_argument("--threads", type=int, default=4)
+    t.add_argument("--default", action="store_true")
     commands.add_parser("record").add_argument("--base", required=True)
     args = parser.parse_args()
     sys.exit(table(args) if args.command == "table" else record(args))

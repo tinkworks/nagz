@@ -1,7 +1,8 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 184 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else (or no more than what the syntax settles), 184 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+only once it is proven to be as correct as clippy's, and none is yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -20,10 +21,11 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 ```bash
 nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
 nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
-nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
+nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable), when it is on
 nagz [root] -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
 nagz [root] --skip bench                   # not the files in there that no crate is seen to load (repeatable)
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
+nagz [root] --preview clippy::todo         # checks a lint that is in preview ("Proven and preview"; repeatable, or `all`)
 nagz --version                             # prints `nagz <version>` and checks nothing (alone, or -V)
 ```
 
@@ -80,12 +82,15 @@ not as clippy would have: stderr names it and says why. That is one of:
   file that isn't there, two targets of a kind with one name, no target but a build script,
   a directory with no `Cargo.toml` that a pattern in `members` matches (any `crates/**` matches
   `crates/` itself), a key that clippy doesn't have. `src/manifest.rs` has the list. The files are linted at the levels
-  that could be read.
+  that could be read;
+- a lint that a manifest or the command line names, at deny, and that nagz didn't check, and a run with no lint on at all: both
+  in "Proven and preview".
 
 `--doc-links` has its own 4 and 5, below.
 
-What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, is a warning on stderr. A lint's name that
-neither has is none: nagz can't tell a typing error from a lint that it doesn't port.
+What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, is a warning on stderr. nagz can't tell a lint of clippy's
+that it doesn't port from a typing error: it says of both that they weren't checked ("Proven and preview"), and of a name of rustc's
+that it doesn't know, nothing.
 
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
 root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
@@ -149,7 +154,7 @@ note: --skip bench: 15 files left out, and 26 linted, which a crate loads or may
 - A file that is left out is still read: a macro it defines and a `mod` in it count for the other files as they do without `--skip`.
 - It isn't cargo's `--exclude`, which names a package.
 
-On 2026-12-23, on an Apple M3 Max, with `nagz . -D warnings` at a commit of each one's `main`, all of it in files that no target loads:
+On 2026-12-23, on an Apple M3 Max, with `nagz . -D warnings` when it still checked every lint (`--preview all` now), at a commit of each one's `main`, all of it in files that no target loads:
 
 | repository | findings | with | findings |
 |---|--:|---|--:|
@@ -157,10 +162,66 @@ On 2026-12-23, on an Apple M3 Max, with `nagz . -D warnings` at a commit of each
 | tinkworks/brrrlift at b9b1abe | 87 | `--skip patches/checks` | 0 |
 | tinkworks/rune-a11y-lint at 152b86d | 3 | `--skip tests/fixtures` | 0 |
 
+### Proven and preview
+
+Each lint is in one of two states (the owner's decision, #136):
+
+- **proven**: shown to be at least as correct as clippy's. It is checked by default, at the levels that clippy has it at.
+- **preview**: ported, and not shown to be. It reports nothing, even when `[lints]`, an attribute, `-W` or `--force-warn` names
+  it, until the codebase turns it on. A lint is in preview until `PROVEN` in `src/proven.rs` has it.
+
+Today no lint is proven, so all 184 are in preview. A codebase says which it wants in the `Cargo.toml` of its root:
+
+```toml
+[workspace.metadata.nagz]                  # [package.metadata.nagz] when the root is one package
+preview = ["clippy::todo"]                 # checked, though in preview; ["all"] for all of them, also those that come later
+off = ["clippy::await_holding_lock"]       # left to clippy: nagz doesn't check it, and doesn't say so
+```
+
+This turns a lint on and leaves its level alone: `todo` is reported once `[lints]`, an attribute or an option has it at warn or above.
+`off` takes any lint of clippy's, proven, in preview or not ported, and goes before `preview`; `--preview` on the command line goes
+before both. A name or a key that nagz doesn't know, or a group, is an error (exit 4; 2 on the command line). The table counts in the
+root alone, and a member's is a warning. With `--base` each side has its own table, so a change that turns a lint on adds
+every finding of it.
+
+A run says what it left out, so that a pass isn't taken for more than it is:
+
+- a lint that a manifest or an option names (not its group) and that nagz didn't check, as it is in preview or isn't ported, is an error
+  when it is at deny, `-D warnings` counted: exit 4, unless there is a finding at deny (1). At warn it is a note. Turn it on,
+  or put it in `off` when clippy checks it. For rustc's lints this counts those nagz ports, as cargo checks the others;
+- the lints in preview that are on for clippy by a group or by default are a note with their number;
+- a run with no lint on is an error (exit 4), as it checked nothing;
+- a lint that only an attribute in the code names isn't counted.
+
+A lint in preview costs little when it is off: a family of `src/syntax/` isn't run when none of its lints is on (`of` in `FAMILIES`).
+The families with no such list, and the lints outside of that table, still run, and what they find is dropped.
+With every lint off, a run of nagz on mek (346 Rust files, 619a442) takes 33% fewer instructions than one of the version before the
+states, 18.7 to 12.5 G, and with every lint on as many, within 0.3% (2026-12-23, Apple M3 Max, 16 cores, load 4 to 11, release builds,
+`scripts/speed.py table --reps 7`, no cache, 4 threads, with `--default` and without; main at 17bb8cf before).
+
+To be proven, a lint needs a table in [`scoreboard/proven.toml`](scoreboard/proven.toml), and a test in `src/proven.rs` that runs in CI
+checks it against the rest of the repository:
+
+- both nagz and clippy find it in the seeded fixtures, and the same (`scoreboard/fixtures.json`);
+- every pinned corpus was compared with it on, at its levels and forced to warn, with no difference (`scoreboard/<name>.json`);
+- it was compared on 200 crates of crates.io or more, with the clippy that the repository pins, and with no difference. The date, the
+  command and the counts are in the table: CI can't run it again, so a reviewer does;
+- the property tests' crates have findings of it (`GENERATED` in `tests/props/model.rs`, which a test holds against 1,000 of them), and no entry of their `KNOWN` is about it. An entry about every
+  lint counts for each one: `cfg-off` and `cfg-attr-other` stop every lint today;
+- it has no `Lint::gap`.
+
+On 2026-12-23 every lint has a gap, the corpora were compared without 136 of the 184, and the property tests' crates have no finding of 133.
+
+A difference is allowed only where clippy is wrong, and the table then has, for each, the smallest code that shows it, why
+clippy is wrong, the test that holds nagz to it, and the issue at clippy's. When a new record of the scoreboard has a difference that
+the table doesn't explain, the test fails until the lint is out of `PROVEN`. Its budget is the speed guard's ("Speed").
+
+The scoreboard, the fixtures and the property tests check every lint, in preview or not (`--preview all`).
+
 ### Use it in a repository
 
 The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 184 lints,
-so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
+all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
 - Every other lint, and what a ported lint misses: "Which repositories can switch" below has the failures of CI that
@@ -197,6 +258,9 @@ And what to know of nagz itself before it gates anything:
 - Like cargo, it leaves a nested workspace alone, with every package below its root that isn't a member of the workspace it is
   run on: run it once for each (`nagz desktop`). Run on a directory with no `Cargo.toml` of its own, it does lint those packages.
   A `clippy.toml` above that root counts, as it does for clippy.
+
+Without that table the steps below fail (exit 4): no lint is on. `preview = ["all"]` checks all that nagz ports, and each lint
+that `[lints]` names and nagz doesn't port goes in `off`.
 
 From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
 
@@ -243,6 +307,8 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 - `map_unwrap_or` is found in 1 of its 8 runs. Six of the seven misses are one line, copied from repository to repository:
   `lock(&self.inner).rows.get(&id).map(..).unwrap_or_default()`. That `get` gives an `Option` there takes types to know. In ci-setup
   the receiver is a local that a block gave its value.
+- That nagz checked every lint by default. Now a repository that switches needs `preview` in its `Cargo.toml`, with `["all"]` or the
+  lints it wants ("Proven and preview").
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
   isn't in them.
 - mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 that was 06c7d635, which has 85 of the 184 lints, and of the 8 above only
@@ -306,7 +372,7 @@ loads the whole workspace and runs its build scripts and proc macros (by `cargo 
 check; what it saves over `cargo doc` is the documentation of every crate. Like cargo, it checks the whole workspace that
 `root` is in, from any directory of it that has a Rust file.
 
-It goes with `-D warnings`, not with `--base`, `--cache`, `--force-warn` or `--skip`, which are a bad argument here (exit 2): none of
+It goes with `-D warnings`, not with `--base`, `--cache`, `--preview`, `--force-warn` or `--skip`, which are a bad argument here (exit 2): none of
 them would do anything. Exit codes: 0, 1 and 2 as above (2 too for a build without the feature), and, with `-D warnings` or
 without:
 
@@ -384,7 +450,7 @@ glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, ma
 nearly triggers 66 of the 184 ported lints (the 23 of batch 1 (#61) too, in 33 more kinds of code: `cognitive_complexity`, `map_unwrap_or`, `unused_async` and the rest), `blanket_clippy_restriction_lints`, `byte_char_slices`, `dbg_macro`, `duplicate_mod`,
 `duplicated_attributes`, `lint_groups_priority`, `missing_safety_doc`, `mixed_attributes_style`, `needless_bool`,
 `needless_range_loop`, `needless_return`, `non_minimal_cfg`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
-`unwrap_used` and 25 of batch 12 (the doc, name, import, lifetime and number lints); the other 118 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+`unwrap_used` and 25 of batch 12 (the doc, name, import, lifetime and number lints); the others are not generated. 51 have a finding in 1,000 generated crates, at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
@@ -1027,6 +1093,8 @@ Times are for people to read. A pull request that ports lints or changes the eng
 ```bash
 scripts/speed.py table --before <main's target/release/nagz> --after target/release/nagz --large <checkout> --small <checkout>
 ```
+
+It checks the lints in preview too; `--default` measures what a codebase without a table gets.
 
 Measured on 2026-12-20, Apple M3 Max, 16 cores, load 11 to 17, 85 lints, release builds, `scripts/speed.py table` (10 runs of
 each build in turn; medians; instructions from `/usr/bin/time -l`), main at 58646e2 before and this change after:

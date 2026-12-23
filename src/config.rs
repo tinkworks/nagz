@@ -4,6 +4,7 @@ use crate::builds::Features;
 pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
+use crate::preview::{self, LintSet};
 use crate::{Lint, manifest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -154,6 +155,11 @@ pub struct Config {
     pub(crate) items: crate::item_options::ItemOptions,
     /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
     pub(crate) flow: crate::syntax::flow::Flow,
+    /// The lints that are checked: every one here, and in a run on a tree those that [`crate::preview`] says. A lint that isn't
+    /// among them is at allow everywhere, whatever names it.
+    pub(crate) on: LintSet,
+    /// What `--preview` names.
+    pub(crate) by_caller: BTreeSet<Lint>,
 }
 
 impl Default for Config {
@@ -201,6 +207,8 @@ impl Default for Config {
             skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
             flow: crate::syntax::flow::Flow::default(),
+            on: LintSet::EVERY,
+            by_caller: BTreeSet::new(),
         }
     }
 }
@@ -257,6 +265,33 @@ impl Config {
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
+    }
+
+    /// Check the lint `name` in a run on a tree though it is in preview, or every one with `all`: `--preview`. Its level is
+    /// what it would be for clippy. A text by itself ([`lint_source`](crate::lint_source)) is of no codebase, and is
+    /// checked with every lint in any case.
+    ///
+    /// # Errors
+    /// nagz ports no lint of that name.
+    pub fn preview(&mut self, name: &str) -> Result<(), String> {
+        self.by_caller.extend(preview::asked(name)?);
+        Ok(())
+    }
+
+    /// The default with every lint in preview checked: for a comparison with clippy, and for tests.
+    #[must_use]
+    pub fn with_every_preview() -> Config {
+        Config { by_caller: Lint::ALL.iter().copied().collect(), ..Config::default() }
+    }
+
+    /// What `-W` and the like name on the command line.
+    pub(crate) fn command_line_names(&self) -> impl Iterator<Item = &str> {
+        self.command_line.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// The level of a lint that nagz doesn't port and a manifest has at `level`: `warnings` counts for it too.
+    pub(crate) fn with_warnings(&self, level: Level) -> Level {
+        reported(level, warnings_level(self.warnings, self.deny_warnings))
     }
 
     /// The crate root's level attributes, in order.
@@ -325,6 +360,11 @@ impl Config {
     /// lowers `forbid`. A lint that this leaves at warn then gets the level of `warnings` there, which the attributes
     /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny.
     pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
+        if self.on.has(lint) { self.level_if_on(lint, test, attrs) } else { Level::Allow }
+    }
+
+    /// [`Config::level_at`] of a lint that may not be checked: what it would be if it were.
+    pub(crate) fn level_if_on<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
         if self.force_warn.contains(&lint) {
             return Level::Warn;
         }
@@ -349,13 +389,17 @@ impl Config {
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
-    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none.
+    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none. One that is off has
+    /// levels only where it hides another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own.
     pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], attrs: &[&str]) -> BTreeSet<Level> {
+        if !self.on.has(lint) && !crate::syntax::shadows::hides_one_of(lint, &self.on) {
+            return BTreeSet::new();
+        }
         let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
         // Nothing else depends on the build.
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
         let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
-        let levels = builds.iter().map(|&test| self.level_at(lint, test, attrs.iter().copied()));
+        let levels = builds.iter().map(|&test| self.level_if_on(lint, test, attrs.iter().copied()));
         levels.filter(|&l| l != Level::Allow).collect()
     }
 

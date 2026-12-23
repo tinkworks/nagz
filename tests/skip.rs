@@ -13,7 +13,7 @@ fn memory(files: &[(&str, &str)]) -> Memory {
 }
 
 fn skipping(skip: &[&str]) -> Config {
-    let mut config = Config::default();
+    let mut config = Config::with_every_preview();
     config.skip = skip.iter().map(PathBuf::from).collect();
     config
 }
@@ -217,8 +217,9 @@ impl Dir {
 
     /// The exit code, what is found where and stderr.
     fn nagz(&self, args: &[&str]) -> (Option<i32>, Vec<String>, String) {
+        let every: &[&str] = if args.contains(&"--doc-links") { &[] } else { &["--preview", "all"] };
         let Output { status, stdout, stderr } =
-            Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&self.0).args(args).output().expect("nagz runs");
+            Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&self.0).args(every).args(args).output().expect("nagz runs");
         let stdout = String::from_utf8_lossy(&stdout).into_owned();
         let places = stdout.lines().filter_map(|l| l.trim().strip_prefix("--> ")).map(str::to_string).collect();
         (status.code(), places, String::from_utf8_lossy(&stderr).into_owned())
@@ -262,6 +263,9 @@ fn a_skip_of_every_file_is_a_bad_argument() {
     let d = Dir::new(&[("bench/a.rs", UNWRAP)]);
     let (code, _, stderr) = d.nagz(&["--skip", "bench"]);
     assert!(code == Some(2) && stderr.contains("no Rust file to check"), "{stderr}");
+    // That no lint is on either (#136) doesn't change it.
+    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&d.0).args(["--skip", "bench"]).output().expect("nagz runs");
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

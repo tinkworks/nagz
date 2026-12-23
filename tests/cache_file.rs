@@ -27,7 +27,7 @@ impl Dir {
 
     fn command(&self, package: &str, cache: &Path, more: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_nagz"));
-        command.arg(self.0.join(package)).arg("--cache").arg(cache).args(more);
+        command.arg(self.0.join(package)).args(["--preview", "all"]).arg("--cache").arg(cache).args(more);
         command
     }
 

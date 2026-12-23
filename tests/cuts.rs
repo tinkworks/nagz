@@ -511,7 +511,7 @@ fn no_file_of_an_older_edition_that_is_cut_off_makes_a_lint_panic() {
             for (end, _) in item.char_indices() {
                 let files = [("Cargo.toml", manifest), ("src/lib.rs", &item[..end])];
                 let files = Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
-                let report = lint_files(&files, &Config::default(), &mut Cache::default(), 1);
+                let report = lint_files(&files, &Config::with_every_preview(), &mut Cache::default(), 1);
                 assert_eq!((report.files, report.unchecked()), (1, vec![]), "cut after {:?}", &item[..end]);
                 cuts += 1;
             }

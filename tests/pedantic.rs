@@ -26,7 +26,7 @@ fn a_build_script_prints_to_cargo_and_the_rest_of_the_package_doesn_t() {
         ("build.rs", "mod helper;\nfn main() { println!(\"cargo:rerun-if-changed=build.rs\"); eprintln!(\"b\"); }\n"),
         ("helper.rs", "pub fn h() { println!(\"cargo:rustc-cfg=x\"); eprintln!(\"c\"); }\n"),
     ];
-    let mut at = found(&files, &Config::default());
+    let mut at = found(&files, &Config::with_every_preview());
     at.sort();
     let want = |path: &str, line, lint| (path.to_string(), line, lint);
     assert_eq!(
@@ -45,7 +45,7 @@ fn pedantic_in_a_manifest_turns_on_its_lints_by_priority() {
     let text = "fn f() -> u64 { 1234567 }\n";
     let lints = |lints: &str| {
         let manifest = manifest(lints);
-        found(&[("Cargo.toml", &manifest), ("src/lib.rs", text)], &Config::default()).len()
+        found(&[("Cargo.toml", &manifest), ("src/lib.rs", text)], &Config::with_every_preview()).len()
     };
     assert_eq!(lints(""), 0);
     assert_eq!(lints("[lints.clippy]\npedantic = \"warn\"\n"), 1);
@@ -60,8 +60,8 @@ fn the_command_line_comes_after_the_manifest_and_before_attributes() {
     let manifest = manifest("[lints.clippy]\nunreadable_literal = \"allow\"\n");
     let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", text)];
     let lines = |config: &Config| found(&files, config).into_iter().map(|(_, line, _)| line).collect::<Vec<_>>();
-    assert_eq!(lines(&Config::default()), [] as [u32; 0]);
-    let mut config = Config::default();
+    assert_eq!(lines(&Config::with_every_preview()), [] as [u32; 0]);
+    let mut config = Config::with_every_preview();
     config.set_on_command_line("clippy::pedantic", Level::Warn);
     assert_eq!(lines(&config), [3]);
     config.set_on_command_line("clippy::unreadable_literal", Level::Allow);
@@ -79,7 +79,7 @@ fn the_rust_version_of_a_package_is_the_msrv_that_clippy_toml_doesn_t_give() {
         let manifest = manifest(&format!("{version}{ALLOWS}"));
         let mut files = vec![("Cargo.toml", manifest.as_str()), ("src/lib.rs", text)];
         files.extend(clippy.map(|c| ("clippy.toml", c)));
-        found(&files, &Config::default()).len()
+        found(&files, &Config::with_every_preview()).len()
     };
     assert_eq!(at("", None), 1);
     assert_eq!(at("rust-version = \"1.80\"\n", None), 0);
@@ -94,10 +94,10 @@ fn a_member_that_inherits_the_workspace_rust_version_has_it() {
     let member = format!("{}rust-version.workspace = true\n{ALLOWS}", manifest(""));
     let text = "#[allow(dead_code)]\nfn f() {}\n";
     let files = [("Cargo.toml", root), ("a/Cargo.toml", member.as_str()), ("a/src/lib.rs", text)];
-    assert_eq!(found(&files, &Config::default()), []);
+    assert_eq!(found(&files, &Config::with_every_preview()), []);
     let root = root.replace("1.80", "1.81");
     let files = [("Cargo.toml", root.as_str()), ("a/Cargo.toml", member.as_str()), ("a/src/lib.rs", text)];
-    assert_eq!(found(&files, &Config::default()).len(), 1);
+    assert_eq!(found(&files, &Config::with_every_preview()).len(), 1);
 }
 
 /// A directory under `CARGO_TARGET_TMPDIR`, removed on drop.
@@ -127,7 +127,7 @@ fn the_binary_takes_the_flags_of_rustc_for_a_group() {
     std::fs::write(d.0.join("Cargo.toml"), manifest("")).expect("a file");
     std::fs::write(d.0.join("src/lib.rs"), "pub fn f() -> u64 { 1234567 }\n").expect("a file");
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&d.0).args(args).output().expect("nagz runs");
+        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&d.0).args(["--preview", "all"]).args(args).output().expect("nagz runs");
         (out.status.code(), String::from_utf8_lossy(&out.stdout).matches("unreadable_literal").count())
     };
     assert_eq!(run(&[]), (Some(0), 0));

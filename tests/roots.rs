@@ -39,6 +39,7 @@ impl Dir {
     /// `nagz <args>`, run in the directory `cwd` of this one.
     fn nagz(&self, cwd: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_nagz"))
+            .args(["--preview", "all"])
             .args(args)
             .current_dir(self.0.join(cwd))
             .env_remove("CLIPPY_CONF_DIR")

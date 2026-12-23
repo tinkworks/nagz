@@ -290,7 +290,7 @@ fn changes_and_full_runs(cases: usize, seed: u64, skip: &[&str]) {
     // Shown when a lint panics too, where no assert message carries it: `PBT_SEED={seed}` replays the run.
     eprintln!("change test: {cases} cases, skip {skip:?}, PBT_SEED={seed}");
     let mut rng = Rng(seed);
-    let mut config = Config::default();
+    let mut config = Config::with_every_preview();
     config.skip = skip.iter().map(PathBuf::from).collect();
     let mut last: Option<(BTreeMap<PathBuf, String>, Vec<_>)> = None;
     for case in 0..cases {
@@ -336,7 +336,8 @@ fn moving_a_finding_down_adds_nothing_and_a_new_one_is_added() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("src/m.rs"), format!("\n\n{}pub fn n(o: Option<u8>) -> u8 {{ o.unwrap() }}\n", BODIES[0]));
-    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/m.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change =
+        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/m.rs")], &Config::with_every_preview(), &mut Cache::default(), 1);
     let got: Vec<_> = change.added.iter().map(|a| (a.at.item.as_str(), a.at.finding.line)).collect();
     assert_eq!(got, [("n", 4)]);
     assert_eq!((change.base_files, change.head_files), (1, 1), "src/lib.rs is read for the module tree, not linted");
@@ -358,7 +359,14 @@ fn a_mod_dropped_from_the_head_is_found_by_the_base_side_s_walk() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("a/src/x.rs"), "\n".to_string());
-    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("a/src/x.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change = lint_change(
+        &memory(&base),
+        &memory(&head),
+        &[PathBuf::from("a/src/x.rs")],
+        &Config::with_every_preview(),
+        &mut Cache::default(),
+        1,
+    );
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("b/src/y.rs", "g")]);
 }
@@ -374,7 +382,8 @@ fn an_allow_dropped_from_a_mod_adds_the_findings_of_the_file_below() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("src/x.rs"), "mod y;\n".to_string());
-    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/x.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change =
+        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/x.rs")], &Config::with_every_preview(), &mut Cache::default(), 1);
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("src/x/y.rs", "g")]);
 }
@@ -390,7 +399,8 @@ fn a_changed_path_attribute_reaches_the_whole_package() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("src/x.rs"), "#[path = \"z.rs\"]\nmod q;\n".to_string());
-    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/x.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change =
+        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/x.rs")], &Config::with_every_preview(), &mut Cache::default(), 1);
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("src/z.rs", "g")]);
 }
@@ -406,8 +416,14 @@ fn a_module_reached_through_a_path_hands_down_to_the_files_beside_it() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("src/imp/unix.rs"), "mod helpers;\n".to_string());
-    let change =
-        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/imp/unix.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change = lint_change(
+        &memory(&base),
+        &memory(&head),
+        &[PathBuf::from("src/imp/unix.rs")],
+        &Config::with_every_preview(),
+        &mut Cache::default(),
+        1,
+    );
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("src/imp/helpers.rs", "g")]);
 }
@@ -434,8 +450,8 @@ fn a_file_that_only_another_package_loads_is_linted() {
         let mut head = base.clone();
         head.insert(PathBuf::from("a/src/bin/x.rs"), BODIES[0].to_string());
         let changed = [PathBuf::from("a/src/bin/x.rs")];
-        let change = lint_change(&memory(&base), &memory(&head), &changed, &Config::default(), &mut Cache::default(), 1);
-        let full = lint_located(&memory(&head), &Config::default(), &mut Cache::default(), 1);
+        let change = lint_change(&memory(&base), &memory(&head), &changed, &Config::with_every_preview(), &mut Cache::default(), 1);
+        let full = lint_located(&memory(&head), &Config::with_every_preview(), &mut Cache::default(), 1);
         assert_eq!((change.added.len(), change.head_files, full.len()), (added, added, added), "{lib}");
     }
 }
@@ -452,7 +468,8 @@ fn a_file_that_is_no_target_counts_from_the_change_that_loads_it() {
             Some(text) => head.insert(PathBuf::from(changed), text.to_string()),
             None => head.remove(&PathBuf::from(changed)),
         };
-        let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from(changed)], &Config::default(), &mut Cache::default(), 1);
+        let change =
+            lint_change(&memory(&base), &memory(&head), &[PathBuf::from(changed)], &Config::with_every_preview(), &mut Cache::default(), 1);
         change.added.iter().map(|a| a.at.path.clone()).collect::<Vec<_>>()
     };
     let off = "edition = \"2024\"\nautobins = false\n";
