@@ -1603,6 +1603,7 @@ fn a_wrong_argument_is_not_a_pass() {
         &["--doc-links", "-D", "clippy::todo"],
         &["--doc-links", "-F", "clippy::pedantic"],
         &["--doc-links", "-W", "warnings"],
+        &["--doc-links", "-D", "warnings", "-A", "warnings"],
     ];
     for args in wrong {
         let out = nagz_in(&d, args);
@@ -1735,6 +1736,69 @@ fn the_command_line_sets_warnings_after_a_package_s_own_manifest() {
     same_as_clippy(&files, &["-W", "warnings"], &["warning needless_return src/lib.rs:2"], false);
     same_as_clippy(&files, &["-F", "warnings"], &["error needless_return src/lib.rs:2"], true);
     same_as_clippy(&files, &["-D", "warnings"], &["error needless_return src/lib.rs:2"], true);
+}
+
+/// #139. Each is what `cargo clippy` 1.100.1 gives (2026-12-23).
+#[test]
+fn the_last_warnings_flag_wins() {
+    let code = "pub fn f() -> u8 {\n    return 1;\n}\n";
+    let at = |level: &str, line: u8| format!("{level} needless_return src/lib.rs:{line}");
+    let check = |manifest: &str, attrs: &str, flags: &[&str], level: Option<&str>| {
+        let (manifest, lib) = (format!("{PACKAGE}{manifest}"), format!("{attrs}{code}"));
+        let line = if attrs.is_empty() { 2 } else { 3 };
+        let want: Vec<String> = level.iter().map(|level| at(level, line)).collect();
+        let want: Vec<&str> = want.iter().map(String::as_str).collect();
+        same_as_clippy(&[("Cargo.toml", &manifest), ("src/lib.rs", &lib)], flags, &want, level == Some("error"));
+    };
+    let (warning, error) = (Some("warning"), Some("error"));
+    for (flags, plain, warn_attr) in [
+        (&["-D", "warnings", "-A", "warnings"][..], None, None),
+        (&["-A", "warnings", "-D", "warnings"], error, warning),
+        (&["-D", "warnings", "-W", "warnings"], warning, warning),
+        (&["-W", "warnings", "-D", "warnings"], error, warning),
+        (&["-Dwarnings", "-Awarnings"], None, None),
+        (&["-Awarnings", "-Dwarnings"], error, warning),
+        (&["--deny=warnings", "--warn", "warnings"], warning, warning),
+        (&["--warn", "warnings", "--deny=warnings"], error, warning),
+        (&["-D", "warnings", "-A", "warnings", "-W", "warnings"], warning, warning),
+        (&["-D", "warnings", "-W", "warnings", "-A", "warnings"], None, None),
+        (&["-A", "warnings", "-W", "warnings"], warning, warning),
+        // Nothing changes a `-F`, but a last `-A` keeps what an attribute puts at warn from being printed.
+        (&["-F", "warnings", "-D", "warnings"], error, warning),
+        (&["-F", "warnings", "-W", "warnings"], error, warning),
+        (&["-F", "warnings", "-A", "warnings"], error, None),
+    ] {
+        check("", "", flags, plain);
+        check("", "#![warn(warnings)]\n", flags, warn_attr);
+        // The flags come after the manifest's.
+        check("[lints.rust]\nwarnings = \"allow\"\n", "", flags, plain);
+        check("[lints.rust]\nwarnings = \"deny\"\n", "", flags, plain);
+    }
+    // The manifest's is such a flag too.
+    check("[lints.rust]\nwarnings = \"allow\"\n", "#![warn(warnings)]\n", &[], None);
+    check("[lints.rust]\nwarnings = \"allow\"\n", "#![deny(warnings)]\n", &[], error);
+    // It is for what is at warn alone, and not for `--force-warn`.
+    check("", "", &["-D", "clippy::needless_return", "-D", "warnings", "-A", "warnings"], error);
+    check("", "", &["--force-warn", "clippy::needless_return", "-D", "warnings", "-A", "warnings"], warning);
+}
+
+#[test]
+fn the_last_warnings_flag_wins_for_a_file_of_no_package_too() {
+    // `a.rs` is in no package, and has the workspace's levels: the flags come after those too.
+    let manifest = "[workspace]\nmembers = []\n[workspace.lints.rust]\nwarnings = \"deny\"\n";
+    let d = Dir::new();
+    d.write("Cargo.toml", manifest);
+    d.write("a.rs", "pub fn f() -> u8 {\n    return 1;\n}\n");
+    for (flags, code, findings) in [
+        (&[][..], 1, 1),
+        (&["-W", "warnings"], 0, 1),
+        (&["-A", "warnings"], 0, 0),
+        (&["-D", "warnings", "-A", "warnings"], 0, 0),
+        (&["-A", "warnings", "-D", "warnings"], 1, 1),
+    ] {
+        let out = d.nagz(flags);
+        assert_eq!((out.status.code(), places(&out).len()), (Some(code), findings), "{flags:?}");
+    }
 }
 
 #[test]

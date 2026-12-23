@@ -96,8 +96,11 @@ impl ImportRename {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     levels: BTreeMap<Lint, Set>,
-    /// The level of `warnings` in the manifest.
+    /// The level of `warnings` that the manifest and the command line set, but for a last `-D warnings`: that is
+    /// [`Config::deny_warnings`].
     warnings: Level,
+    /// The last of them says `allow`, after a `forbid` too: rustc then prints no warning, whatever an attribute says.
+    no_warnings: bool,
     /// `too-many-arguments-threshold` in clippy.toml.
     pub too_many_arguments_threshold: usize,
     /// `type-complexity-threshold` in clippy.toml.
@@ -183,7 +186,8 @@ pub struct Config {
     pub(crate) numbers: crate::syntax::numbers::Options,
     /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
     pub force_warn: Vec<Lint>,
-    /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
+    /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
+    /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
     /// The directory in which the search for a `clippy.toml` starts for every package, whichever has one nearer: what
     /// `CLIPPY_CONF_DIR` names, as [`conf_dir`](crate::conf_dir) gives it.
@@ -210,6 +214,7 @@ impl Default for Config {
         Config {
             levels,
             warnings: Level::Warn,
+            no_warnings: false,
             too_many_arguments_threshold: 7,
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
@@ -355,7 +360,13 @@ impl Config {
 
     /// The level of a lint that nagz doesn't port and a manifest has at `level`: `warnings` counts for it too.
     pub(crate) fn with_warnings(&self, level: Level) -> Level {
-        reported(level, warnings_level(self.warnings, self.deny_warnings))
+        self.unless_silent(reported(level, warnings_level(self.warnings, self.deny_warnings)))
+    }
+
+    /// `level`, or allow for one at warn after a last `-A warnings` or a manifest's: a `#![warn(warnings)]` doesn't bring
+    /// it back.
+    fn unless_silent(&self, level: Level) -> Level {
+        if level == Level::Warn && self.no_warnings && !self.deny_warnings { Level::Allow } else { level }
     }
 
     /// The crate root's level attributes, in order.
@@ -374,8 +385,12 @@ impl Config {
     /// manifest's levels and before attributes. A name that no ported lint has is ignored, as in a manifest; the command
     /// line refuses one first, with [`Config::knows`].
     pub fn set_on_command_line(&mut self, name: &str, level: Level) {
-        if name == WARNINGS && self.warnings != Level::Forbid {
-            self.warnings = level;
+        if name == WARNINGS {
+            self.no_warnings = level == Level::Allow;
+            self.deny_warnings = level == Level::Deny;
+            if !self.deny_warnings && self.warnings != Level::Forbid {
+                self.warnings = level;
+            }
         }
         // clippy looks at each `-W` of the group as it is given: a later `-A` of it doesn't take that back.
         if name == "clippy::restriction" && level > Level::Allow {
@@ -390,6 +405,8 @@ impl Config {
         for (name, level) in &other.command_line {
             self.set_on_command_line(name, *level);
         }
+        // A caller may have set it without a flag.
+        self.deny_warnings = other.deny_warnings;
     }
 
     /// The Rust version the crate must build with: `msrv` in clippy.toml, else `rust-version` in Cargo.toml (its own or
@@ -449,7 +466,7 @@ impl Config {
         };
         self.crate_levels.iter().for_each(|text| apply(text));
         attrs.for_each(apply);
-        reported(own.level, warnings.level)
+        self.unless_silent(reported(own.level, warnings.level))
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
@@ -599,6 +616,7 @@ impl Config {
             let level = *level;
             if name == WARNINGS {
                 self.warnings = level;
+                self.no_warnings = level == Level::Allow;
             }
             self.items.note_manifest_level(name, level);
             if name == "clippy::restriction" && level > Level::Allow {
@@ -763,6 +781,8 @@ mod tests {
             ("deny", false, "", Level::Deny),
             ("allow", false, "", Level::Allow),
             ("allow", true, "", Level::Deny),
+            ("allow", true, "#![warn(warnings)]", Level::Warn),
+            ("allow", false, "#![warn(warnings)]", Level::Allow),
             ("warn", true, "", Level::Deny),
             ("warn", true, "#![allow(warnings)]", Level::Allow),
             ("warn", true, "#![warn(warnings)]", Level::Warn),
