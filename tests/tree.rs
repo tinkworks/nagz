@@ -68,6 +68,40 @@ fn each_package_gets_its_own_levels_and_other_workspaces_are_skipped() {
 }
 
 #[test]
+fn the_packages_of_another_workspace_are_left_alone_too() {
+    let d = workspace();
+    // A member of `other`, a package that `other` excludes, and one that is below no workspace's root but this one's.
+    d.write("other/Cargo.toml", "[workspace]\nmembers = [\"in\"]\nexclude = [\"out\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\n");
+    d.write("other/in/Cargo.toml", "[package]\nname = \"in\"\n[lints]\nworkspace = true\n");
+    d.write("other/in/src/lib.rs", UNWRAP);
+    d.write("other/out/Cargo.toml", "[package]\nname = \"out\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
+    d.write("other/out/src/lib.rs", UNWRAP);
+    d.write("other/out/src/used.rs", UNWRAP);
+    d.write("loose/Cargo.toml", "[package]\nname = \"loose\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
+    d.write("loose/src/lib.rs", UNWRAP);
+    let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
+    let shown: Vec<_> = report.findings.iter().map(|(p, f)| (p.as_str(), f.line)).collect();
+    assert_eq!(shown, [("a/src/lib.rs", 3), ("a/tests/it.rs", 1), ("loose/src/lib.rs", 1)]);
+    // `in` takes its lints from `other`, which is right there: nothing to warn about.
+    assert_eq!((report.warnings, report.refused), (vec![], vec![]));
+
+    // A file in there that a member of this workspace loads is one of its crate.
+    d.write("b/Cargo.toml", "[package]\nname = \"b\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
+    d.write("b/src/lib.rs", "#[path = \"../../other/out/src/used.rs\"]\nmod used;\n");
+    assert!(found(&d).contains(&("other/out/src/used.rs".to_string(), Lint::UnwrapUsed)));
+
+    // A member of this workspace is linted wherever it is.
+    d.write("Cargo.toml", &ROOT.replace("\"b\"]", "\"b\", \"other/out\"]"));
+    assert!(found(&d).contains(&("other/out/src/lib.rs".to_string(), Lint::UnwrapUsed)));
+
+    // As the root of its own run, each is linted.
+    for (root, file) in [("other", "in/src/lib.rs"), ("other/out", "src/lib.rs")] {
+        let report = lint_tree(&d.path().join(root), &Config::with_every_preview(), &mut Cache::default(), 2);
+        assert!(report.findings.iter().any(|(p, _)| p == file), "{root}");
+    }
+}
+
+#[test]
 fn a_second_run_answers_every_file_from_the_cache_and_a_changed_file_alone_is_linted() {
     let d = workspace();
     let mut cache = Cache::default();

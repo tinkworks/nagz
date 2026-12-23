@@ -34,7 +34,7 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
   file it reads once, with `walk::nodes`, not with `descendants` (README, "Speed").
 - The simee corpus is pinned (`scoreboard/simee.pin`); moving the pin is its own pull request, with the
   new table.
-- Unit tests live in the module. `tests/cli.rs` runs the built binary. Tests write only under
+- Unit tests live in the module. `tests/cli.rs` and `tests/cache_file.rs` run the built binary. Tests write only under
   `CARGO_TARGET_TMPDIR`.
 - A number in the README names the machine, the date and the command that reproduces it.
 
@@ -60,7 +60,7 @@ template, so a bump is made there and copied out, never here.
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `needed.rs` (what a listing leaves out and a crate needs: links, members and modules in `vendor/` or `target/`; and what `cargo vendor` wrote, which it leaves out), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
   `idle.rs` (the files in cargo's usual places that the manifest makes no target, and what only they load: not linted),
-  `config.rs` (levels from `Cargo.toml`), `conf.rs` (which `clippy.toml` a package gets, above the root too), `manifest.rs` (what cargo and clippy refuse or warn about in `Cargo.toml` and `clippy.toml`), `nesting.rs` (the only place that parses a file to lint: the limit on nesting), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
+  `config.rs` (levels from `Cargo.toml`), `conf.rs` (which `clippy.toml` a package gets, above the root too), `manifest.rs` (what cargo and clippy refuse or warn about in `Cargo.toml` and `clippy.toml`), `nesting.rs` (the only place that parses a file to lint: the limit on nesting), `cache.rs` (the cache's sets and which go), `cache_file.rs` (the file of `--cache`: its lock and its replacement), `change.rs` (a change against its base: what it reaches, what it adds) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
 - `src/doclinks/` — `--doc-links` (README, "Doc links"), only with the `types` feature: `load.rs` (the workspace as a doc build
   sees it, or an error), `profile.rs` (which crates have `debug_assertions`), `items.rs` (whose docs rustdoc reads), `bodies.rs` (the impls in

@@ -3,11 +3,11 @@
 
 use crate::Scratch;
 use crate::model;
-use nagz::{Cache, Config, Files, Finding, Lint, Memory, lint_files, lint_source, lint_tree};
+use nagz::{Cache, Config, Files, Finding, Limits, Lint, Memory, lint_files, lint_source, lint_tree};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tear_pbt::prelude::*;
 
 type Findings = Vec<(String, Finding)>;
@@ -30,6 +30,35 @@ fn lint(files: &dyn Files, cache: &mut Cache, threads: usize) -> (Findings, usiz
 fn nagz_cli(root: &Path, extra: &[&str]) -> (i32, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).args(["--preview", "all"]).args(extra).output().expect("nagz runs");
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A pruned cache answers as none does, whatever went: the run of an edit, then the one before it, each after a prune.
+#[test]
+fn pruning_never_changes_findings() {
+    let day = |n: u64| SystemTime::UNIX_EPOCH + Duration::from_hours(24 * n);
+    tuned!(
+        property(model::edited(2), |_cx, (a, b): (model::Case, model::Case)| {
+            let (a, b) = (memory(&a.write().contents()), memory(&b.write().contents()));
+            let cold = [&a, &b].map(|files| lint(files, &mut Cache::default(), 2).0);
+            let mut cache = Cache::default();
+            let _ = lint(&a, &mut cache, 2);
+            let full = cache.to_bytes_within(&Limits::default(), day(100));
+            for (days, max_bytes) in [(0, u64::MAX), (30, u64::MAX), (0, 0), (0, full.len() as u64), (0, full.len() as u64 / 2)] {
+                let limits = Limits { max_age: Duration::from_hours(24 * days), max_bytes };
+                let mut cache = Cache::from_bytes(&full);
+                prop_assert_eq!(&lint(&b, &mut cache, 2).0, &cold[1], "the edit, {days} days, {max_bytes} bytes");
+                let mut pruned = Cache::from_bytes(&cache.to_bytes_within(&limits, day(120)));
+                let again = lint(&b, &mut pruned, 2);
+                prop_assert_eq!(&again.0, &cold[1], "the edit again, {days} days, {max_bytes} bytes");
+                prop_assert_eq!(again.2, again.1, "a run's own set is never dropped, {days} days, {max_bytes} bytes");
+                prop_assert_eq!(&lint(&a, &mut pruned, 2).0, &cold[0], "back before it, {days} days, {max_bytes} bytes");
+            }
+        }),
+        6,
+        400,
+        20_261_221,
+    )
+    .check();
 }
 
 #[test]

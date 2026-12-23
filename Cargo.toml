@@ -94,6 +94,10 @@ many_single_char_names = "allow"
 struct_excessive_bools = "allow"
 format_collect = "allow"
 
+# nagz checks its own source in CI, with every lint that it ports (README, "Proven and preview").
+[package.metadata.nagz]
+preview = ["all"]
+
 [profile.dev]
 debug = "line-tables-only"
 
