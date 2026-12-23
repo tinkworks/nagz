@@ -75,8 +75,8 @@ Beside steps 6 and 7, once the GitHub release is out, two jobs update the tool's
 - `formula` renders it with `release-plan brew` from the published archives' checksums, with the description in the
   tap's README and the license in C's `Cargo.toml`, and runs the tap's `scripts/check.sh names` on it. A tool the tap
   doesn't have gets a warning and no formula: its first one is a pull request in the tap.
-- `homebrew` pushes it to the tap's `main`. It leaves a formula of a newer version alone, and pushes nothing when the
-  tap has this one already.
+- `homebrew` pushes it to the tap's `main`, with the token from the environment `release`. It leaves a formula
+  of a newer version alone, and pushes nothing when the tap has this one already.
 
 The release doesn't depend on them: when one fails, the run is green all the same, with an error on the job.
 
@@ -169,6 +169,9 @@ Once, by the owner:
 9. In the crate's settings on crates.io, add a trusted publisher: this repository, workflow `release.yml`,
    environment `crates-io`. Then turn on "Require trusted publishing for all new versions", so that a leaked token
    can't publish.
-10. For Homebrew, give the repository the organization's secret `HOMEBREW_TAP_TOKEN` (a fine-grained token with
-    contents read and write on tinkworks/homebrew-tap only), and add the first formula and its README row there with a
-    pull request. Releases update it from then on.
+10. For Homebrew, add an environment called `release` that only `main` can use (not `v*` tags: anybody who can
+    push can make one, on a commit with a changed workflow), without required reviewers or a wait timer: the run would wait for them, and the next dispatch refuses until it has finished. Put
+    the secret `HOMEBREW_TAP_TOKEN` in it, a fine-grained token with contents read and write on
+    tinkworks/homebrew-tap only, and not in the repository's or the organization's secrets, which a workflow on any
+    branch can read. Then add the first formula and its README row to the tap with a pull request there. Releases
+    update it from then on.
