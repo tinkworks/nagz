@@ -30,6 +30,8 @@
 //! The `clippy.toml` of a package is the one that clippy reads: the nearest from the package up to the top of the file system,
 //! above `root` too, or from `CLIPPY_CONF_DIR` when that is set.
 //!
+//! `RUSTFLAGS` gives levels before the arguments here, as cargo hands them to clippy.
+//!
 //! `CARGO_BUILD_TARGET` counts for a `cfg_attr` that sets a level on some targets, as cargo reads it.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file and a `CLIPPY_CONF_DIR` that names nothing are two), 3 git couldn't
@@ -40,7 +42,9 @@
 //! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
 //! their level.
 
-use nagz::{CONF_DIR, Cache, CacheFile, Config, Limits, Lint, Skip, conf_dir, git, lint_change, lint_tree};
+use nagz::{
+    CONF_DIR, Cache, CacheFile, Config, Limits, Lint, Skip, conf_dir, git, lint_change, lint_tree, read_rustflags, rustflags_from_env,
+};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -64,8 +68,8 @@ struct Args {
 impl Args {
     /// Reads the arguments after the program's name: options and one directory, in any order. Whatever isn't right is an
     /// error: nagz would check something else than it was asked, and say it is fine.
-    fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-        let mut out = Args::default();
+    fn parse(config: Config, mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+        let mut out = Args { config, ..Args::default() };
         let mut root = None;
         let mut limited = false;
         while let Some(arg) = args.next() {
@@ -154,6 +158,19 @@ impl Args {
     }
 }
 
+/// The configuration that `RUSTFLAGS` gives, under the command line's own levels: cargo hands them to clippy before them.
+fn rustflags_config() -> Config {
+    let mut config = Config::default();
+    if let Some(flags) = rustflags_from_env(|name| std::env::var(name).ok()) {
+        let read = read_rustflags(&flags);
+        if read.cap_lints {
+            eprintln!("note: --cap-lints in RUSTFLAGS isn't read: nagz reports what clippy would without it");
+        }
+        config.apply_rustflags(&read);
+    }
+    config
+}
+
 fn main() {
     // `--version` alone prints the version and checks nothing; with anything else it is an unknown argument, as before.
     if let [only] = std::env::args().skip(1).collect::<Vec<_>>().as_slice()
@@ -163,7 +180,7 @@ fn main() {
         return;
     }
     let Args { root, cache_file, limits, threads, mut config, base, doc_links, types, private_items, packages, .. } =
-        Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
+        Args::parse(rustflags_config(), std::env::args().skip(1)).unwrap_or_else(|why| {
             eprintln!("nagz: {why}");
             std::process::exit(2);
         });

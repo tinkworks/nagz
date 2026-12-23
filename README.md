@@ -613,7 +613,9 @@ there, which stacks the same way by itself, after the last `-W`, `-A`, `-D` or `
 a `-F warnings`). When the last one, or without any the manifest, says `allow`, nothing is reported at warn, whatever an attribute says, but by
 `--force-warn`. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
-`RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
+`RUSTFLAGS` (`CARGO_ENCODED_RUSTFLAGS` first) gives `-D`, `-W`, `-A`, `-F` and `--force-warn` as cargo hands them to clippy: after the manifest's
+levels and before the command line's own. `--cap-lints` there is noted, not applied, and `.cargo/config.toml`'s `rustflags` aren't read yet (#106).
+`--doc-links` reads the flags its own way. The nearest
 `clippy.toml` or `.clippy.toml`, from the package's directory up to the top of the file system as clippy looks for it, so also one above
 the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (a relative one is from the root; one that only cargo's
 `[env]` sets isn't read), gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests`,

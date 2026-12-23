@@ -55,6 +55,8 @@ impl Dir {
             .args(every(args))
             .args(args)
             .env_remove("CLIPPY_CONF_DIR")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .envs(conf_dir.map(|dir| ("CLIPPY_CONF_DIR", dir)));
         nagz.output().expect("nagz runs")
     }
@@ -2205,4 +2207,25 @@ fn types_need_their_feature() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_nagz")).args([".", "--types"]).output().expect("nagz runs");
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("--features types"));
+}
+
+/// #106: `RUSTFLAGS` gives levels as cargo hands them to clippy: after `[lints]` and before the command line's own; the encoded
+/// variable wins over the plain one.
+#[test]
+fn rustflags_give_levels() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n");
+    d.write("src/lib.rs", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    let run = |vars: &[(&str, &str)], args: &[&str]| {
+        let mut nagz = Command::new(env!("CARGO_BIN_EXE_nagz"));
+        nagz.arg(&d.0).args(["--preview", "clippy::unwrap_used"]).args(args).env_remove("CLIPPY_CONF_DIR");
+        nagz.env_remove("RUSTFLAGS").env_remove("CARGO_ENCODED_RUSTFLAGS").envs(vars.iter().copied());
+        nagz.output().expect("nagz runs").status.code()
+    };
+    assert_eq!(run(&[], &[]), Some(0));
+    assert_eq!(run(&[("RUSTFLAGS", "-D clippy::unwrap_used")], &[]), Some(1));
+    assert_eq!(run(&[("RUSTFLAGS", "-Dclippy::unwrap_used")], &["-A", "clippy::unwrap_used"]), Some(0));
+    let both = [("RUSTFLAGS", "-D clippy::unwrap_used"), ("CARGO_ENCODED_RUSTFLAGS", "-A\x1fclippy::unwrap_used")];
+    assert_eq!(run(&both, &[]), Some(0));
+    assert_eq!(run(&[("RUSTFLAGS", "-C opt-level=3 -D unused_variables")], &[]), Some(0));
 }
