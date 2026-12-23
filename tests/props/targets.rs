@@ -1,7 +1,7 @@
 //! Which files clippy reads (#66): packages with random manifest keys and files in cargo's usual places, against real clippy.
 //! Each file has one finding, so the files with a finding are those that a target has.
 
-use crate::vs_clippy::compare;
+use crate::vs_clippy::{Found, compare};
 use std::collections::{BTreeMap, BTreeSet};
 use tear_pbt::prelude::*;
 
@@ -118,4 +118,100 @@ fn nagz_reads_the_files_that_clippy_reads() {
     )
     .max_shrink_trials(200)
     .check();
+}
+
+/// The files of the one package of [`nagz_reads_what_macros_load`]: the library, then those that no target is.
+const LOADED: [&str; 8] =
+    ["src/lib.rs", "src/bin/a.rs", "src/bin/b.rs", "tests/a.rs", "tests/c.rs", "examples/d/main.rs", "benches/e.rs", "src/main.rs"];
+
+/// The path from the directory of `from` to `to`.
+fn relative(from: &str, to: &str) -> String {
+    "../".repeat(from.matches('/').count()) + to
+}
+
+/// The `n`th load of the package: the text in `from` that has `to` in the crate, one of 8 ways, and a file that it needs.
+fn load(n: usize, way: usize, from: &str, to: &str) -> (String, Option<(String, String)>) {
+    let (dir, path) = (from.rsplit_once('/').map_or("", |(dir, _)| dir), relative(from, to));
+    let include = format!("macro_rules! l{n} {{ ($p:literal) => {{ {{ mod q {{ include!($p); }} q::f(None) }} }} }}\n");
+    let all = format!("macro_rules! l{n} {{ () => {{ mod m{n} {{ include!(\"{path}\"); }} }} }}\n");
+    match way {
+        0 => (format!("#[path = \"{path}\"]\nmod m{n};\n"), None),
+        1 => (format!("mod m{n} {{ include!(\"{path}\"); }}\n"), None),
+        2 => (format!("macro_rules! l{n} {{ ($p:literal) => {{ #[path = $p] mod m{n}; }} }}\nl{n}!(\"{path}\");\n"), None),
+        3 => (format!("{include}pub fn g{n}() {{ println!(\"{{}}\", l{n}!(\"{path}\")); }}\n"), None),
+        4 => (format!("{include}pub fn g{n}() -> Vec<u8> {{ vec![l{n}!(\"{path}\")] }}\n"), None),
+        5 => (format!("{all}l{n}!();\n"), None),
+        // The definition is in another file.
+        6 => (format!("#[macro_use]\n#[path = \"mac{n}.rs\"]\nmod mac{n};\nl{n}!();\n"), Some((format!("{dir}/mac{n}.rs"), all))),
+        _ => (format!("include!(\"list{n}.in\");\n"), Some((format!("{dir}/list{n}.in"), format!("#[path = \"{path}\"]\nmod m{n};\n")))),
+    }
+}
+
+/// Files that are no target, and that crates have by `mod`s and macros, one from another: nagz reads each that clippy does. It may
+/// read more, but not one that nothing names.
+#[test]
+fn nagz_reads_what_macros_load() {
+    let index = |len: usize| gens::u8_range(0..=u8::try_from(len - 1).unwrap_or(0)).map(usize::from);
+    let loads = gens::vec(gens::tuple((index(LOADED.len()), index(LOADED.len()), index(8))), 1..=6);
+    tuned!(
+        property(gens::vec(loads, 1..=12), |_cx, packages: Vec<Vec<(usize, usize, usize)>>| {
+            let mut files = BTreeMap::new();
+            let mut members = Vec::new();
+            for (i, loads) in packages.iter().enumerate() {
+                let mut texts: BTreeMap<String, String> =
+                    LOADED.iter().chain(&["tests/never.rs"]).map(|f| (f.to_string(), String::new())).collect();
+                let mut other_files = BTreeSet::new();
+                for (n, (a, b, way)) in loads.iter().enumerate().filter(|(_, (a, b, _))| a != b) {
+                    // Only towards the end of the list: no file loads itself.
+                    let (from, to) = (LOADED[*a.min(b)], LOADED[*a.max(b)]);
+                    let (text, other) = load(n, *way, from, to);
+                    texts.entry(from.to_string()).or_default().push_str(&text);
+                    other_files.extend(other.iter().map(|(file, _)| file.clone()));
+                    texts.extend(other);
+                }
+                for (file, text) in &mut texts {
+                    if !other_files.contains(file) {
+                        text.push_str("pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+                    }
+                }
+                let off = "autobins = false\nautotests = false\nautoexamples = false\nautobenches = false\n";
+                let manifest = format!(
+                    "[package]\nname = \"p{i}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n{off}[lints.clippy]\nunwrap_used = \"warn\"\n"
+                );
+                texts.insert("Cargo.toml".to_string(), manifest);
+                files.extend(texts.into_iter().map(|(file, text)| (format!("p{i}/{file}"), text)));
+                members.push(format!("p{i}"));
+            }
+            files.insert("Cargo.toml".to_string(), format!("[workspace]\nresolver = \"2\"\nmembers = {members:?}\n"));
+            let (theirs, ours) =
+                compare(&files).unwrap_or_else(|e| panic!("GENERATOR ERROR: cargo refuses the packages:\n{e}\n{files:#?}"));
+            // Each file has one of these. A file loaded twice is a finding of another lint, in the file that loads it.
+            let read = |found: BTreeSet<Found>| {
+                let marks = found.into_iter().filter(|(.., lint)| lint == "unwrap_used");
+                marks.map(|(file, ..)| plain(&file)).collect::<BTreeSet<String>>()
+            };
+            let (theirs, ours) = (read(theirs), read(ours));
+            let missed: Vec<&String> = theirs.difference(&ours).collect();
+            assert!(missed.is_empty(), "clippy reads {missed:?} and nagz doesn't:\n{files:#?}");
+            assert!(!ours.iter().any(|f| f.ends_with("never.rs")), "nothing names it:\n{files:#?}");
+        }),
+        6,
+        300,
+        97
+    )
+    .max_shrink_trials(200)
+    .check();
+}
+
+/// `a/b/../c.rs` as `a/c.rs`.
+fn plain(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        if part == ".." {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    out.join("/")
 }

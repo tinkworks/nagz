@@ -78,9 +78,11 @@ that has no readable `Cargo.toml` (`nagz third_party`).
 nagz stands for `cargo clippy --workspace --all-targets`, and finds a package's targets by cargo's rules. A file in one of the usual
 places (`src/lib.rs`, `src/main.rs`, `src/bin/`, `tests/`, `benches/`, `examples/`, `build.rs`) that the manifest makes no target, by
 `autobins = false` and the like, a `path` elsewhere, `build = false` or, in edition 2015, a `[[bin]]`, isn't linted, and
-neither is a file that only such files load. It is when a crate loads it, or may: by a `mod`, or when a macro's call or
-definition names it (`include!("bin/x.rs")`, `modules!(x)`, `automod::dir!("tests")`). A macro that loads it without
-naming it (`all_tests!()`), or that has the name of one of std's, makes nagz miss its findings. When cargo refuses the manifest, every file is linted. Any other
+neither is a file that only such files load. It is when a crate may load it, and a mention is enough: a `mod` in any other file, or
+its name in a macro's call or definition (`include!("bin/x.rs")`, `modules!(x)`, `automod::dir!("tests")`), but for what std's macros
+such as `println!` take. An `include!` whose path nagz can't tell keeps every such file of its package. So nagz may lint one that clippy
+doesn't read. It misses the findings of one that a macro loads without naming it (`all_tests!()` of a crate that isn't in the tree), or
+that a macro with the name of one of std's loads. When cargo refuses the manifest, every file is linted. Any other
 file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read it.
 
 ### Use it in a repository
@@ -153,7 +155,8 @@ count under that key rose. A renamed file is a deleted one and a new one. `lint_
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
 equals a full run on the head minus a full run on the base, over random workspaces and edits, four edits in a row on
 each; `NAGZ_PROPS=weekly` runs 25 times the cases at a random seed, weekly in `scoreboard.yml` ("Property tests"). It doesn't when a crate of
-another package, which the change doesn't reach, loads a changed file by a `#[path]` or an `include!`: `--base` doesn't look for such a crate.
+another package, which the change doesn't reach, loads a changed file by a `#[path]` or an `include!`: `--base` looks for such a crate
+only when the file would be left out otherwise, as no target that no crate loads, and reads every package then.
 
 Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
 `duplicate_mod` (is the file loaded twice?) and `single_component_path_imports`, which clippy doesn't look for in a
@@ -280,7 +283,8 @@ and a `PBT_REPLAY=tpbt2_...` line.
   difference fails. The smallest crate of each entry is pinned with the findings clippy and nagz give on it, and an entry
   whose difference is gone fails the test, so the list only shrinks.
 - **The files that clippy reads** (`targets`): packages with random `auto*` keys, editions, `[[..]]` tables, build scripts and files in
-  the usual places, each file with one finding: nagz and clippy must report the same files.
+  the usual places, each file with one finding: nagz and clippy must report the same files. Then files that are no target and that
+  `mod`s and macros load in 8 ways, one from another: nagz must report each that clippy does, and none that nothing names.
 - **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
   off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14

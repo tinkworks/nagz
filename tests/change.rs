@@ -351,6 +351,34 @@ fn a_module_reached_through_a_path_hands_down_to_the_files_beside_it() {
     assert_eq!(got, [("src/imp/helpers.rs", "g")]);
 }
 
+/// #66: `a/src/bin/x.rs` is no target of `a`, whose files are the only ones that the change reaches, and `b` loads it.
+#[test]
+fn a_file_that_only_another_package_loads_is_linted() {
+    let off = "[package]\nname = \"a\"\nedition = \"2024\"\nautobins = false\n[lints.clippy]\nunwrap_used = \"warn\"\n";
+    let other = "[package]\nname = \"b\"\nedition = \"2024\"\n[lints.clippy]\nunwrap_used = \"warn\"\n";
+    for (lib, added) in [
+        ("#[path = \"../../a/src/bin/x.rs\"]\npub mod x;\n", 1),
+        ("pub mod x { include!(\"../../a/src/bin/x.rs\"); }\n", 1),
+        ("pub fn quiet() {}\n", 0),
+    ] {
+        let files = [
+            ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+            ("a/Cargo.toml", off),
+            ("a/src/lib.rs", ""),
+            ("a/src/bin/x.rs", ""),
+            ("b/Cargo.toml", other),
+            ("b/src/lib.rs", lib),
+        ];
+        let base: BTreeMap<PathBuf, String> = files.iter().map(|(p, t)| (PathBuf::from(p), t.to_string())).collect();
+        let mut head = base.clone();
+        head.insert(PathBuf::from("a/src/bin/x.rs"), BODIES[0].to_string());
+        let changed = [PathBuf::from("a/src/bin/x.rs")];
+        let change = lint_change(&memory(&base), &memory(&head), &changed, &Config::default(), &mut Cache::default(), 1);
+        let full = lint_located(&memory(&head), &Config::default(), &mut Cache::default(), 1);
+        assert_eq!((change.added.len(), change.head_files, full.len()), (added, added, added), "{lib}");
+    }
+}
+
 /// #66: `src/bin/x.rs` is no target, and becomes a crate's by what another file says or by which files there are.
 #[test]
 fn a_file_that_is_no_target_counts_from_the_change_that_loads_it() {

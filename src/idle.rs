@@ -2,61 +2,108 @@
 //! names. `cargo clippy` never reads them, so nagz has no finding there.
 //!
 //! [`crate::targets`] says which files in the usual places are no target. Such a file, and one that only such files declare by a
-//! `mod`, is idle unless something else may load it:
+//! `mod`, is idle unless something else may load it. To leave out a file that clippy reads is worse than to lint one that it
+//! doesn't, so a mention is enough, and what the macro makes of it isn't asked:
 //!
-//! - a crate's `mod`, by any attribute, or a `mod` among the tokens of a macro ([`ModTree::reached`]);
-//! - what a file that isn't idle gives to a macro or a `#[path]`: `include!("bin/x.rs")`, `modules!(x)`,
-//!   `automod::dir!("tests")`. What the macro makes of it isn't known, so the name is enough.
+//! - a `mod`, by any attribute or among the tokens of a macro, in a file that isn't idle: a crate's ([`ModTree::reached`]), or one
+//!   that no crate is seen to have, such as a file that an `include!` loads;
+//! - its name, as a word or in a string, in a macro's call or definition or in an attribute: `include!("bin/x.rs")`,
+//!   `modules!(x)`, `macro_rules! all { () => { mod x; } }`, `automod::dir!("tests")`. Only what is given to the macros of
+//!   [`Kind::Code`] doesn't count, as in `println!("{}", x)`; a macro called in there does;
+//! - an `include!` whose path can't be told: then no file of the package is idle.
 //!
 //! Any other file that no crate is seen to have, such as a `src/old.rs`, isn't idle: nothing says that cargo leaves it out, and
 //! nagz lints it by itself.
 
-use crate::files::Files;
-use crate::modtree::{ModTree, Summary, attr_text, may_load};
+use crate::files::{Files, normalize};
+use crate::modtree::{ModTree, Summary, may_load};
 use crate::needed::Whole;
-use crate::{nesting, tree::on_threads};
-use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
-use ra_ap_syntax::ast::{self, HasName};
-use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use crate::tree::on_threads;
+use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind, tokenize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// A file that was read.
+pub(crate) struct Text<'t> {
+    pub(crate) path: &'t Path,
+    pub(crate) bytes: &'t [u8],
+    /// Its `mod`s aren't known: it nests too deep.
+    pub(crate) too_deep: bool,
+}
+
 /// The idle files, of the `roots` that are no target, each with its package's directory. `texts` are the files read.
-pub(crate) fn idle<'t>(
+pub(crate) fn idle(
     roots: &[(PathBuf, PathBuf)],
     tree: &ModTree,
     summaries: &HashMap<PathBuf, Summary>,
     files: &Whole<'_>,
-    texts: impl Iterator<Item = (&'t Path, &'t [u8])>,
+    texts: &[Text<'_>],
     threads: usize,
 ) -> HashSet<PathBuf> {
     if roots.is_empty() {
         return HashSet::new();
     }
-    let texts: Vec<(&Path, &[u8])> = texts.collect();
     let live = tree.reached(summaries, files);
     // A package in the package, such as `examples/x/`, has its own say.
     let own = roots.iter().filter(|(dir, root)| package_of(root, files) == Some(dir));
     let own = own.map(|(_, root)| (root.clone(), true));
-    let mut idle = below(own.collect(), summaries, files, &|from, to| {
+    let mut idle: HashSet<PathBuf> = below(own.collect(), summaries, files, &|from, to| {
         !live.contains(to) && from.is_none_or(|from| package_of(from, files) == package_of(to, files))
     });
-    let mut asked: HashSet<&Path> = HashSet::new();
+    let either = |path: &PathBuf| [true, false].map(|mod_rs| (path.clone(), mod_rs));
+    // The module tree hasn't followed the `mod`s of a file that it doesn't have.
+    let others = summaries.keys().filter(|path| !live.contains(*path) && !idle.contains(*path)).flat_map(either).collect();
+    for path in below(others, summaries, files, &|from, to| from.is_none() || idle.contains(to)) {
+        idle.remove(&path);
+    }
+    let known: HashSet<&Path> = texts.iter().map(|text| text.path).collect();
+    let mut asked: HashSet<PathBuf> = HashSet::new();
+    // The files that have no `.rs` name or aren't listed, and that one of the others names.
+    let mut more: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     loop {
         // A file that turns out not to be idle may name another.
-        let asking: Vec<&(&Path, &[u8])> = texts.iter().filter(|(path, _)| !idle.contains_key(*path) && asked.insert(path)).collect();
+        let of_tree = texts.iter().filter(|text| !idle.contains(text.path));
+        let of_tree = of_tree.map(|text| (text.path, text.bytes, text.too_deep, Kind::Code));
+        let named = more.iter().map(|(path, bytes)| (path.as_path(), bytes.as_slice(), false, Kind::Load));
+        let asking: Vec<_> = of_tree.chain(named).filter(|(path, ..)| asked.insert(path.to_path_buf())).collect();
         if idle.is_empty() || asking.is_empty() {
-            return idle.into_keys().collect();
+            return idle;
         }
-        let names = Names::new(idle.keys());
-        let named = on_threads(&asking, threads, |(path, bytes)| {
-            std::str::from_utf8(bytes).map_or_default(|text| names.named_in(path, package_of(path, files), text))
+        let names = Names::new(&idle, files);
+        let found = on_threads(&asking, threads, |(path, bytes, too_deep, kind)| {
+            let Ok(text) = std::str::from_utf8(bytes) else { return Found::default() };
+            let mut asker = Asker {
+                path,
+                package: package_of(path, files),
+                names: &names,
+                files,
+                known: &known,
+                asked: HashSet::new(),
+                leaves: false,
+                found: Found::default(),
+            };
+            scan(text, *kind, &mut asker);
+            asker.found.unsure |= too_deep;
+            if asker.found.unsure {
+                asker.take(idle.iter().map(PathBuf::as_path), false);
+            }
+            asker.found
         });
-        let named: BTreeSet<PathBuf> = named.into_iter().flatten().collect();
-        let starts = named.iter().flat_map(|path| [true, false].map(|mod_rs| (path.clone(), mod_rs))).collect();
-        for path in below(starts, summaries, files, &|_, to| idle.contains_key(to)).into_keys() {
+        let (mut loaded, mut others) = (BTreeSet::new(), BTreeSet::new());
+        for one in found {
+            loaded.extend(one.loaded);
+            others.extend(one.others);
+        }
+        let starts = loaded.iter().filter(|path| idle.contains(*path)).flat_map(either).collect();
+        for path in below(starts, summaries, files, &|_, to| idle.contains(to)) {
             idle.remove(&path);
         }
+        more = others
+            .into_iter()
+            .filter(|path| !asked.contains(path))
+            .filter_map(|path| Some((files.read(&path)?, path)))
+            .map(|(b, p)| (p, b))
+            .collect();
     }
 }
 
@@ -72,246 +119,218 @@ fn below(
     summaries: &HashMap<PathBuf, Summary>,
     files: &dyn Files,
     follow: &dyn Fn(Option<&Path>, &Path) -> bool,
-) -> HashMap<PathBuf, [bool; 2]> {
-    let mut seen: HashMap<PathBuf, [bool; 2]> = HashMap::new();
+) -> HashSet<PathBuf> {
+    let mut seen: HashSet<(PathBuf, bool)> = HashSet::new();
     let mut todo: Vec<(PathBuf, bool)> = starts.into_iter().filter(|(path, _)| follow(None, path)).collect();
     while let Some((file, mod_rs)) = todo.pop() {
-        if std::mem::replace(&mut seen.entry(file.clone()).or_default()[usize::from(mod_rs)], true) {
+        if !seen.insert((file.clone(), mod_rs)) {
             continue;
         }
         let Some(summary) = summaries.get(&file) else { continue };
         let loaded = summary.mods.iter().chain(&summary.in_macros).flat_map(|decl| may_load(&file, mod_rs, decl, files));
         todo.extend(loaded.filter(|(child, _)| follow(Some(&file), child)));
     }
-    seen
+    seen.into_iter().map(|(file, _)| file).collect()
 }
 
-/// The idle files, by the words that a text which names one of them has.
+/// The idle files, by what a text that names one of them has.
 struct Names<'a> {
     /// By the name of the module that it would be: `x` for `x.rs` and for `x/mod.rs`.
-    by_module: HashMap<&'a str, Vec<&'a Path>>,
+    modules: HashMap<String, Vec<&'a Path>>,
     /// By the name of the directory that it is in, for a macro that loads all in it.
-    by_dir: HashMap<&'a str, Vec<&'a Path>>,
-    /// By the name of the file.
-    by_file: HashMap<&'a str, Vec<&'a Path>>,
-    /// A module's name has a character that [`of_word`] doesn't take, such as `x.y` for `x.y.rs`.
-    odd: bool,
+    dirs: HashMap<String, Vec<&'a Path>>,
+    /// By each end of its path: `x.rs`, `bin/x.rs` and `src/bin/x.rs`.
+    ends: HashMap<PathBuf, Vec<&'a Path>>,
+    /// By where it is without a link.
+    reals: HashMap<PathBuf, Vec<&'a Path>>,
 }
 
-fn of_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || !byte.is_ascii()
+fn is_rust(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| e == "rs")
 }
 
-fn name(path: Option<&Path>) -> &str {
-    path.and_then(Path::file_name).and_then(|n| n.to_str()).unwrap_or_default()
-}
-
-fn stem(path: &Path) -> &str {
-    path.file_stem().and_then(|n| n.to_str()).unwrap_or_default()
-}
-
-/// The module that the file `path` would be, and the directory of the `mod` for it.
-fn module_of(path: &Path) -> (&str, &Path) {
-    let dir = path.parent().unwrap_or(Path::new(""));
-    match stem(path) {
-        "mod" => (name(Some(dir)), dir.parent().unwrap_or(Path::new(""))),
-        own => (own, dir),
-    }
+fn name(path: Option<&Path>) -> String {
+    path.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned()
 }
 
 impl<'a> Names<'a> {
-    fn new(idle: impl Iterator<Item = &'a PathBuf>) -> Names<'a> {
-        let mut names = Names { by_module: HashMap::new(), by_dir: HashMap::new(), by_file: HashMap::new(), odd: false };
-        for path in idle {
-            let (module, dir) = module_of(path);
-            names.by_module.entry(module).or_default().push(path);
-            names.by_dir.entry(name(Some(dir))).or_default().push(path);
-            names.by_file.entry(name(Some(path))).or_default().push(path);
-            names.odd |= !module.bytes().all(of_word);
+    fn new(idle: &'a HashSet<PathBuf>, files: &dyn Files) -> Names<'a> {
+        let mut names = Names { modules: HashMap::new(), dirs: HashMap::new(), ends: HashMap::new(), reals: HashMap::new() };
+        for file in idle {
+            names.add(file, file);
+            names.reals.entry(files.real(file)).or_default().push(file);
+        }
+        if !files.links().is_empty() {
+            // By where each is without a link, and by the directory of that.
+            let mut reals: HashMap<PathBuf, Vec<(PathBuf, &PathBuf)>> = HashMap::new();
+            for file in idle {
+                let real = files.real(file);
+                let (dir, own) = (real.parent().unwrap_or(Path::new("")).to_path_buf(), PathBuf::from(name(Some(&real))));
+                reals.entry(dir).or_default().push((own, file));
+                reals.entry(real).or_default().push((PathBuf::new(), file));
+            }
+            for link in files.links() {
+                for (rest, file) in reals.get(&files.real(link)).into_iter().flatten() {
+                    names.add(&if rest.as_os_str().is_empty() { link.clone() } else { link.join(rest) }, file);
+                }
+            }
         }
         names
     }
 
-    /// The idle files that a macro's call or definition, or a `#[path]` in a body, in the file `path` of `package` may load.
-    fn named_in(&self, path: &Path, package: Option<&Path>, text: &str) -> Vec<PathBuf> {
-        if !self.may_name(text) || !self.gives_one_away(text) {
-            return Vec::new();
+    /// `file` is at `path` too.
+    fn add(&mut self, path: &Path, file: &'a Path) {
+        let dir = name(path.parent());
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let module = if stem == "mod" { dir.clone() } else { stem };
+        self.modules.entry(module).or_default().push(file);
+        self.dirs.entry(dir).or_default().push(file);
+        let mut end = PathBuf::new();
+        for part in path.iter().rev() {
+            end = if end.as_os_str().is_empty() { part.into() } else { Path::new(part).join(end) };
+            self.ends.entry(end.clone()).or_default().push(file);
         }
-        let all = || self.by_module.values().flatten().map(|p| p.to_path_buf()).collect();
-        // What can't be parsed can't be ruled out.
-        let Some(file) = nesting::tree(text) else { return all() };
-        let mut out = Vec::new();
-        for node in file.syntax().descendants() {
-            if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                let called = call.path().and_then(|p| p.segment()).map_or_default(|s| s.to_string());
-                let item = !node
-                    .parent()
-                    .is_some_and(|p| matches!(p.kind(), SyntaxKind::MACRO_EXPR | SyntaxKind::MACRO_PAT | SyntaxKind::MACRO_TYPE));
-                if !OF_STD.contains(&called.as_str()) || includes(&node) {
-                    self.in_tokens((path, package), &node, item, called == "include", &mut out);
-                }
-            } else if ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()) {
-                self.in_tokens((path, package), &node, false, false, &mut out);
-            } else if let Some(attr) = ast::Attr::cast(node.clone())
-                && attr_text(&attr).contains("path=")
-                // The module tree has followed the others.
-                && node.ancestors().any(|n| ast::BlockExpr::can_cast(n.kind()))
-            {
-                self.in_tokens((path, package), &node, false, false, &mut out);
-            }
-        }
-        out
+    }
+}
+
+/// How a text names files.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum By {
+    Module,
+    Dir,
+    End,
+}
+
+/// What a text says of the idle files.
+#[derive(Default)]
+struct Found {
+    loaded: Vec<PathBuf>,
+    /// The files that it names and that weren't read: they may name one too.
+    others: Vec<PathBuf>,
+    /// It may load any file of its package.
+    unsure: bool,
+}
+
+struct Asker<'a> {
+    path: &'a Path,
+    package: Option<&'a Path>,
+    names: &'a Names<'a>,
+    files: &'a Whole<'a>,
+    /// The files that are read anyway.
+    known: &'a HashSet<&'a Path>,
+    /// The names that were asked for, each with whether files of any package count: one may be there a thousand times, and lead to a
+    /// thousand files.
+    asked: HashSet<(By, String, bool)>,
+    /// A string before this place names a directory above: a `mod` after it may be in another package.
+    leaves: bool,
+    found: Found,
+}
+
+impl Asker<'_> {
+    /// Whether a path from the asker's package leads to `path` without a `..`: it is in the package, or in one below.
+    fn in_reach(&self, path: &Path) -> bool {
+        self.package.is_none_or(|package| path.starts_with(package))
     }
 
-    /// Whether `text` has a word that may name one: a scan, not a parse. That word is a name in a macro, or the last or the only
-    /// part of a path.
-    fn may_name(&self, text: &str) -> bool {
-        if !text.contains('!') && !text.contains("path") {
-            return false;
-        }
-        if self.odd {
-            return true;
-        }
-        let bytes = text.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            let len = bytes[at..].iter().take_while(|b| of_word(**b)).count();
-            if len == 0 {
-                at += 1;
-                continue;
-            }
-            let (word, rest) = (&text[at..at + len], &bytes[at + len..]);
-            at += len;
-            let ends = rest.starts_with(b"\"") || rest.starts_with(b"/\"");
-            if ends && self.by_dir.contains_key(word) {
-                return true;
-            }
-            // `fn main` is in every program.
-            if self.by_module.contains_key(word) && (word != "main" || rest.starts_with(b".rs\"")) {
-                return true;
-            }
-            // One that has the name of its directory.
-            if word == "mod" && rest.starts_with(b".rs\"") {
-                return true;
-            }
-        }
-        false
+    /// Take those of `named` in reach, or `anywhere`: a macro's definition may be used in another package.
+    fn take<'p>(&mut self, named: impl Iterator<Item = &'p Path>, anywhere: bool) {
+        let more: Vec<PathBuf> = named.filter(|p| anywhere || self.in_reach(p)).map(Path::to_path_buf).collect();
+        self.found.loaded.extend(more);
     }
 
-    /// Whether a macro's call or definition, or a `path = ".."`, in `text` has such a word: a look at the tokens, for the parse
-    /// that it saves. One of [`OF_STD`] doesn't count, but what is called in its arguments does.
-    fn gives_one_away(&self, text: &str) -> bool {
-        let mut at = 0;
-        let tokens = tokenize(text, FrontmatterAllowed::No).filter_map(|token| {
-            let from = at;
-            at += usize::try_from(token.len).unwrap_or(0);
-            let nothing = matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. });
-            (!nothing).then(|| (token.kind, text.get(from..at).unwrap_or_default()))
-        });
-        // How many brackets are open since such a macro's name, and the last tokens before this one.
-        let (mut open, mut in_macro) = (0_usize, false);
-        let mut before = ["", "", ""];
-        for (kind, text) in tokens {
-            let [_, second, first] = before;
-            match kind {
-                TokenKind::OpenParen | TokenKind::OpenBracket | TokenKind::OpenBrace if in_macro => open += 1,
-                TokenKind::CloseParen | TokenKind::CloseBracket | TokenKind::CloseBrace if in_macro => {
-                    open = open.saturating_sub(1);
-                    in_macro = open > 0;
-                }
-                // A `macro name(..) { .. }`, which only a nightly has.
-                TokenKind::Ident if first == "macro" => return true,
-                TokenKind::Bang if !in_macro => {
-                    in_macro = first.starts_with(|c: char| c == '_' || c.is_alphabetic()) && !OF_STD.contains(&first);
-                }
-                // `a != b` and `!a` call nothing; `macro_rules! name` has a name first.
-                TokenKind::Ident if in_macro && open == 0 && !(first == "!" && second == "macro_rules") => in_macro = false,
-                TokenKind::Ident | TokenKind::RawIdent if in_macro && open > 0 => {
-                    if self.by_module.contains_key(text.trim_start_matches("r#")) {
-                        return true;
-                    }
-                }
-                TokenKind::Literal { .. } if in_macro || (first == "=" && second == "path") => {
-                    if text.contains('\\') {
-                        return true;
-                    }
-                    let value = text.trim_start_matches('r').trim_matches('#').trim_matches('"').trim_end_matches('/');
-                    let last = value.rsplit('/').next().unwrap_or_default();
-                    if self.by_file.contains_key(last) || self.by_module.contains_key(last) || self.by_dir.contains_key(last) {
-                        return true;
-                    }
-                }
-                _ if in_macro && open == 0 => in_macro = false,
-                _ => {}
-            }
-            before = [second, first, text];
+    /// Take the files that `name` leads to.
+    fn named(&mut self, by: By, name: &str, anywhere: bool) {
+        let names = self.names;
+        let named = match by {
+            By::Module => names.modules.get(name),
+            By::Dir => names.dirs.get(name),
+            By::End => names.ends.get(Path::new(name)),
+        };
+        if let Some(named) = named
+            && self.asked.insert((by, name.to_string(), anywhere))
+        {
+            self.take(named.iter().copied(), anywhere);
         }
-        false
     }
 
-    /// Put in `out` the files that the tokens of `node`, in the file `path` of `package`, name. `item` says that it is a macro's call in the
-    /// place of an item, which may write a `mod`, and `include` that it loads a file from anywhere.
-    fn in_tokens(&self, (path, package): (&Path, Option<&Path>), node: &SyntaxNode, item: bool, include: bool, out: &mut Vec<PathBuf>) {
-        let tokens: Vec<SyntaxToken> =
-            node.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia()).collect();
-        let words: HashSet<&str> =
-            tokens.iter().filter(|t| t.kind().is_any_identifier()).map(|t| t.text().trim_start_matches("r#")).collect();
-        let include = include || words.contains("include");
-        for (at, token) in tokens.iter().enumerate() {
-            let before = |n: usize| at.checked_sub(n).map_or("", |i| tokens[i].text());
-            if token.kind().is_any_identifier() && item && !matches!(before(1), "fn" | "." | "::") {
-                let named = self.by_module.get(token.text().trim_start_matches("r#")).into_iter().flatten();
-                out.extend(named.filter(|p| may_declare(path, node, &words, p)).map(|p| p.to_path_buf()));
-            } else if let Some(string) = ast::String::cast(token.clone())
-                && !(before(2) == "!" && reads_a_file(before(3)))
-            {
-                let Ok(value) = string.value() else { continue };
-                // From the file's directory or the package's, whichever the macro takes; only a `..` leads out of the package.
-                let parts: Vec<&str> = value.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
-                let up = parts.iter().rposition(|p| *p == "..").map_or(0, |i| i + 1);
-                let Some(last) = parts[up..].last() else { continue };
-                let within = |p: &&Path| up > 0 || package.is_none_or(|dir| p.starts_with(dir));
-                let written: PathBuf = parts[up..].iter().collect();
-                let by_file = self.by_file.get(last).into_iter().flatten().copied().filter(|p| p.ends_with(&written));
-                out.extend(by_file.filter(within).map(Path::to_path_buf));
-                if item || include {
-                    let by_part = self.by_module.get(last).into_iter().chain(self.by_dir.get(last)).flatten().copied();
-                    out.extend(by_part.filter(within).map(Path::to_path_buf));
-                }
+    /// The word `word` in a macro, by its call or in its definition.
+    fn word(&mut self, word: &str, defined: bool) {
+        self.named(By::Module, word, defined || self.leaves);
+    }
+
+    /// The string `value`: in an attribute of rustc's own (`of_attr`) or in a macro, by its call or in its definition. `include` says
+    /// that it is all that an `include!` has.
+    fn string(&mut self, value: &str, of_attr: bool, defined: bool, include: bool) {
+        let names = self.names;
+        let parts: Vec<&str> = value.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
+        let up = parts.iter().rposition(|p| *p == "..").map_or(0, |i| i + 1);
+        self.leaves |= up > 0 && !is_rust(value);
+        let Some(last) = parts[up..].last().copied() else { return };
+        let anywhere = defined || up > 0;
+        let is_file = last.contains('.') && !last.contains(['*', '?', '[', '{']);
+        let from_here: Vec<PathBuf> = if is_file || include {
+            let dirs = self.path.parent().into_iter().chain(self.package);
+            dirs.map(|dir| normalize(&dir.join(value), self.files)).filter(|p| self.files.has(p)).collect()
+        } else {
+            Vec::new()
+        };
+        self.found.others.extend(from_here.iter().filter(|p| !self.known.contains(p.as_path())).cloned());
+        for path in &from_here {
+            self.take(names.reals.get(&self.files.real(path)).into_iter().flatten().copied(), true);
+        }
+        if names.ends.contains_key(Path::new(last)) {
+            let written = parts[up..].join("/");
+            if names.ends.contains_key(Path::new(&written)) {
+                self.named(By::End, &written, anywhere);
+            } else if from_here.is_empty() {
+                // By a directory that isn't known, such as a link's.
+                self.named(By::End, last, anywhere);
+            }
+        } else if include && from_here.is_empty() && !is_rust(last) {
+            self.found.unsure = true;
+        }
+        if !of_attr && !is_rust(last) {
+            self.named(By::Module, last, anywhere);
+            // A part of a path, or a directory whose files the macro loads.
+            for dir in parts[up..].iter().rev().take(2) {
+                self.named(By::Dir, dir, anywhere);
             }
         }
     }
 }
 
-/// The macros of std that load no code. A crate's own of such a name is taken for std's.
-const OF_STD: &[&str] = &[
+/// What the tokens in a pair of brackets are for.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Code, or what one of std's macros takes as code or as text.
+    Code,
+    /// An attribute of rustc's own: a `path` in it names a file.
+    Attr,
+    /// What a macro is given or defined as: it may load what this names.
+    Load,
+}
+
+/// The macros of std that load no code by what they are given, but for a macro called in there. A crate's own of such a name is
+/// taken for std's.
+const CODE: &[&str] = &[
     "assert",
     "assert_eq",
     "assert_ne",
-    "cfg",
-    "column",
     "compile_error",
-    "concat",
     "dbg",
     "debug_assert",
     "debug_assert_eq",
     "debug_assert_ne",
-    "env",
     "eprint",
     "eprintln",
-    "file",
     "format",
     "format_args",
     "include_bytes",
     "include_str",
-    "line",
     "matches",
-    "module_path",
-    "option_env",
     "panic",
     "print",
     "println",
-    "stringify",
     "thread_local",
     "todo",
     "unimplemented",
@@ -321,44 +340,146 @@ const OF_STD: &[&str] = &[
     "writeln",
 ];
 
-/// Whether an `include` is among the tokens of `node`.
-fn includes(node: &SyntaxNode) -> bool {
-    node.descendants_with_tokens().filter_map(NodeOrToken::into_token).any(|t| t.text() == "include")
+/// The macros of std that make a text of what they are given: it counts as much as what is around them.
+const TEXT: &[&str] = &["cfg", "column", "concat", "env", "file", "line", "module_path", "option_env", "stringify"];
+
+/// The attributes of rustc's own that take arguments, and the predicates in them: no other macro has these.
+const ATTRS: &[&str] = &[
+    "all",
+    "allow",
+    "any",
+    "cfg",
+    "cfg_attr",
+    "deny",
+    "deprecated",
+    "derive",
+    "doc",
+    "expect",
+    "feature",
+    "forbid",
+    "inline",
+    "link",
+    "macro_use",
+    "must_use",
+    "not",
+    "repr",
+    "should_panic",
+    "target_feature",
+    "warn",
+];
+
+/// The keywords that a `!` and a bracket may follow in code: `if !(a)`.
+const BEFORE_NOT: &[&str] = &["break", "else", "if", "in", "match", "move", "return", "while", "yield"];
+
+/// Tell `asker` of each word and string in `text` that a macro may load a file by: a look at the tokens, not a parse. `kind` is
+/// what the whole text is.
+fn scan(text: &str, kind: Kind, asker: &mut Asker<'_>) {
+    #[derive(Clone, Copy)]
+    struct Open {
+        kind: Kind,
+        /// In a macro's definition, or in a file that a macro names.
+        defined: bool,
+    }
+    let mut open = vec![Open { kind, defined: kind == Kind::Load }];
+    let mut at = 0;
+    // The last three tokens, but for blanks and comments.
+    let mut before = ["", "", ""];
+    // After a `macro name`, which only a nightly has, until its body.
+    let mut declared = false;
+    for token in tokenize(text, FrontmatterAllowed::No) {
+        let from = at;
+        at += usize::try_from(token.len).unwrap_or(0);
+        if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
+            continue;
+        }
+        let word = text.get(from..at).unwrap_or_default();
+        let [third, second, first] = before;
+        let here = open.last().copied().unwrap_or(Open { kind, defined: false });
+        // What an `include!` has first says what it loads. A `$path` in a definition is what the call gives.
+        let include = second == "!" && third == "include" && matches!(first, "(" | "[" | "{") && here.kind == Kind::Load;
+        let literal = matches!(token.kind, TokenKind::Literal { kind: LiteralKind::Str { .. } | LiteralKind::RawStr { .. }, .. });
+        if include && !literal && word != "$" && !text.contains("OUT_DIR") {
+            asker.found.unsure = true;
+        }
+        match token.kind {
+            TokenKind::OpenParen | TokenKind::OpenBracket | TokenKind::OpenBrace => {
+                let is_name = first.starts_with(|c: char| c == '_' || c.is_alphabetic());
+                let next = if declared || (second == "!" && third == "macro_rules") {
+                    declared &= word != "{";
+                    Open { kind: Kind::Load, defined: true }
+                } else if word == "[" && (first == "#" || (first == "!" && second == "#")) {
+                    Open { kind: if here.kind == Kind::Load { Kind::Load } else { Kind::Attr }, ..here }
+                } else if first == "!" && !BEFORE_NOT.contains(&second) && second.ends_with(|c: char| c == '_' || c.is_alphanumeric()) {
+                    match second {
+                        _ if CODE.contains(&second) => Open { kind: Kind::Code, ..here },
+                        _ if TEXT.contains(&second) => here,
+                        _ => Open { kind: Kind::Load, ..here },
+                    }
+                } else if here.kind == Kind::Attr && is_name && !ATTRS.contains(&first) {
+                    Open { kind: Kind::Load, ..here }
+                } else {
+                    here
+                };
+                open.push(next);
+            }
+            TokenKind::CloseParen | TokenKind::CloseBracket | TokenKind::CloseBrace if open.len() > 1 => {
+                open.pop();
+            }
+            TokenKind::Ident if first == "macro" => declared = true,
+            // `fn main` is in every program, and `$x` and `a.x` are no module.
+            TokenKind::Ident | TokenKind::RawIdent if here.kind == Kind::Load && !matches!(first, "fn" | "$" | ".") => {
+                asker.word(word.trim_start_matches("r#"), here.defined);
+            }
+            TokenKind::Literal { kind: kind @ (LiteralKind::Str { .. } | LiteralKind::RawStr { .. }), .. } if here.kind != Kind::Code => {
+                if let Some(value) = value_of(word, matches!(kind, LiteralKind::RawStr { .. })) {
+                    asker.string(&value, here.kind == Kind::Attr, here.defined, include);
+                } else if here.kind == Kind::Load || first == "=" {
+                    asker.found.unsure = true;
+                }
+            }
+            _ => {}
+        }
+        before = [second, first, word];
+    }
 }
 
-/// Whether the macro `name` takes a file for its text, and not for code.
-fn reads_a_file(name: &str) -> bool {
-    matches!(name, "include_str" | "include_bytes")
-}
-
-/// Whether a `mod` that the macro called at `node`, with `words` among its tokens, writes in the file `path` may load `file`: it
-/// looks in the directory of `path`, in the one of its name, and in those of the modules around it and in it.
-fn may_declare(path: &Path, node: &SyntaxNode, words: &HashSet<&str>, file: &Path) -> bool {
-    let (_, dir) = module_of(file);
-    let Ok(rest) = dir.strip_prefix(path.parent().unwrap_or(Path::new(""))) else { return around(node).any(|m| has_path(&m)) };
-    let modules: Vec<ast::Module> = around(node).collect();
-    let inline: HashSet<String> = modules.iter().filter_map(|m| Some(m.name()?.text().trim_start_matches("r#").to_string())).collect();
-    modules.iter().any(has_path)
-        || rest.iter().enumerate().all(|(at, part)| {
-            let part = part.to_str().unwrap_or_default();
-            words.contains(part) || inline.contains(part) || (at == 0 && part == stem(path))
-        })
-}
-
-/// The inline modules around `node`.
-fn around(node: &SyntaxNode) -> impl Iterator<Item = ast::Module> {
-    node.ancestors().filter_map(ast::Module::cast)
-}
-
-fn has_path(module: &ast::Module) -> bool {
-    use ra_ap_syntax::ast::HasAttrs;
-    module.attrs().any(|a| attr_text(&a).contains("path="))
+/// The text of a string's literal; none when it has an escape that isn't one.
+fn value_of(literal: &str, raw: bool) -> Option<String> {
+    let inner = literal.trim_start_matches('r').trim_matches('#');
+    let inner = inner.strip_prefix('"').unwrap_or(inner);
+    let inner = inner.strip_suffix('"').unwrap_or(inner);
+    if raw || !inner.contains('\\') {
+        return Some(inner.to_string());
+    }
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                'n' | 'r' | 't' | '0' => out.push(' '),
+                c @ ('\\' | '"' | '\'') => out.push(c),
+                'x' => out.push(char::from_u32(u32::from_str_radix(&chars.by_ref().take(2).collect::<String>(), 16).ok()?)?),
+                'u' => {
+                    let digits: String = chars.by_ref().take_while(|c| *c != '}').filter(|c| !matches!(c, '{' | '_')).collect();
+                    out.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
+                }
+                // The blanks at the start of the next line are no part of it.
+                '\n' => {
+                    let rest = chars.as_str().trim_start();
+                    chars = rest.chars();
+                }
+                _ => return None,
+            },
+            c => out.push(c),
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crate_lints::tests::found;
+    use crate::crate_lints::tests::{found, found_with_links};
     use crate::{Cache, Config, Lint, Memory, lint_files};
 
     const OFF: &str = "autobins = false\nautotests = false\nautoexamples = false\n";
@@ -370,10 +491,15 @@ mod tests {
 
     /// The files with a finding, of `files` with one in each, in a package with `more` in its manifest.
     fn read(more: &str, files: &[(&str, &str)]) -> Vec<String> {
+        read_with(more, files, &[], &[])
+    }
+
+    /// [`read`] with `others`, files as they are, and symbolic links.
+    fn read_with(more: &str, files: &[(&str, &str)], others: &[(&str, &str)], links: &[(&str, &str)]) -> Vec<String> {
         let texts: Vec<String> = files.iter().map(|(_, text)| format!("{text}pub fn f(o: Option<u8>) -> u8 {{ o.unwrap() }}\n")).collect();
         let manifest = manifest(more);
         let files = files.iter().zip(&texts).map(|((path, _), text)| (*path, text.as_str())).chain([("Cargo.toml", manifest.as_str())]);
-        let lines = found(&files.collect::<Vec<_>>(), Lint::UnwrapUsed);
+        let lines = found_with_links(&files.chain(others.iter().copied()).collect::<Vec<_>>(), links, Lint::UnwrapUsed);
         lines.iter().filter_map(|l| Some(l.rsplit_once(':')?.0.to_string())).collect()
     }
 
@@ -436,13 +562,140 @@ mod tests {
         assert_eq!(read(&tests, &listed), ["src/lib.rs", "tests/all.rs", "tests/x.rs"]);
     }
 
+    /// Each is a crate that clippy finds `x.rs` in (2026-12-23), by a way that isn't a `mod` or an `include!` with its path: the file
+    /// is linted, and one that nothing names isn't.
+    #[test]
+    fn a_file_that_a_macro_names_in_any_way_is_not_idle() {
+        let tests = format!("{OFF}[[test]]\nname = \"all\"\n");
+        let load = "macro_rules! load { ($p:literal) => { { mod q { include!($p); } q::f(None) } } }\n";
+        let stringify = "macro_rules! m { ($n:ident) => { pub mod $n { include!(concat!(\"bin/\", stringify!($n), \".rs\")); } } }\n";
+        let own = |lib: &str| vec![("src/lib.rs", lib.to_string()), ("src/bin/x.rs", String::new()), ("src/bin/z.rs", String::new())];
+        let test = |all: &str, file: &'static str, text: &str| {
+            let quiet = [("src/lib.rs", String::new()), ("tests/x.rs", String::new()), ("tests/z.rs", String::new())];
+            quiet.into_iter().chain([("tests/all.rs", all.to_string()), (file, text.to_string())]).collect::<Vec<_>>()
+        };
+        let (off, mac) = (OFF, "#[macro_use] mod mac;\nall!();\n");
+        for (case, more, files) in [
+            ("a definition in another file", &*tests, test(mac, "tests/mac/mod.rs", "macro_rules! all { () => { mod x; } }\n")),
+            (
+                "a macro called in a definition",
+                &tests,
+                test(
+                    mac,
+                    "tests/mac/mod.rs",
+                    "macro_rules! mods { ($n:ident) => { mod $n; } }\nmacro_rules! all { () => { mods! { x } } }\n",
+                ),
+            ),
+            (
+                "a definition in the library",
+                &tests,
+                test("a::all!();\n", "src/lib.rs", "#[macro_export]\nmacro_rules! all { () => { mod x; } }\n"),
+            ),
+            ("a macro in println!", off, own(&format!("{load}pub fn g() {{ println!(\"{{}}\", load!(\"bin/x.rs\")); }}\n"))),
+            ("a macro in vec!", off, own(&format!("{load}pub fn g() -> Vec<u8> {{ vec![load!(\"bin/x.rs\")] }}\n"))),
+            (
+                "a macro in assert_eq!",
+                &tests,
+                test(&format!("{load}#[test]\nfn t() {{ assert_eq!(load!(\"x.rs\"), 1); }}\n"), "src/m.rs", ""),
+            ),
+            ("a name for concat!", off, own(&format!("{stringify}m!(x);\n"))),
+            ("an escape", off, own("pub mod p { include!(\"bin\\u{2f}x\\x2ers\"); }\n")),
+            ("a file that is no .rs", &tests, test("include!(\"list.in\");\n", "tests/list.in", "mod x;\n")),
+        ] {
+            let mut files = files;
+            // The last one of a path is the one that counts.
+            let last: std::collections::BTreeMap<&str, String> = files.drain(..).collect();
+            let sources: Vec<(&str, &str)> = last.iter().filter(|(p, _)| is_rust(p)).map(|(p, t)| (*p, t.as_str())).collect();
+            let others: Vec<(&str, &str)> = last.iter().filter(|(p, _)| !is_rust(p)).map(|(p, t)| (*p, t.as_str())).collect();
+            let read = read_with(more, &sources, &others, &[]);
+            let has = |stem: &str| read.iter().any(|p| p.ends_with(&format!("/{stem}.rs")));
+            assert!(has("x"), "{case}: {read:?}");
+            // An `include!` whose path is put together may load any.
+            assert_eq!(has("z"), case == "a name for concat!", "{case}: {read:?}");
+        }
+        // The program itself, as a module.
+        let main = format!("{MODS}mods!(main);\n");
+        assert_eq!(read(OFF, &[("src/lib.rs", &main), ("src/main.rs", "")]), ["src/lib.rs", "src/main.rs"]);
+    }
+
+    /// The `mod`s of a file that an `include!` or a macro loads, which is in no crate's module tree.
+    #[test]
+    fn a_mod_in_a_file_that_is_in_no_module_tree_counts() {
+        let x = ("src/bin/x.rs", "");
+        let included =
+            [("src/lib.rs", "pub mod p { include!(\"parts/a.rs\"); }\n"), ("src/parts/a.rs", "#[path = \"../bin/x.rs\"] pub mod x;\n"), x];
+        assert!(read(OFF, &included).contains(&"src/bin/x.rs".to_string()));
+        let mods = format!("{MODS}mods!(b);\n");
+        let by_macro =
+            [("src/lib.rs", "pub mod a;\n"), ("src/a/mod.rs", &mods), ("src/a/b.rs", "#[path = \"../bin/x.rs\"] pub mod x;\n"), x];
+        assert!(read(OFF, &by_macro).contains(&"src/bin/x.rs".to_string()));
+        // No string names this one.
+        let plain = [
+            ("src/lib.rs", ""),
+            ("tests/all.rs", "mod c { include!(\"../examples/common/a.rs\"); }\n"),
+            ("examples/common/a.rs", "mod main;\n"),
+            ("examples/common/main.rs", ""),
+        ];
+        assert!(read(&format!("{OFF}[[test]]\nname = \"all\"\n"), &plain).contains(&"examples/common/main.rs".to_string()));
+    }
+
+    #[test]
+    fn a_link_to_a_file_names_it() {
+        let lib = [("src/lib.rs", "pub mod p { include!(\"y.rs\"); }\n"), ("src/bin/x.rs", ""), ("src/bin/z.rs", "")];
+        let both = ["src/bin/x.rs", "src/lib.rs"];
+        assert_eq!(read_with(OFF, &lib, &[], &[("src/y.rs", "bin/x.rs")]), both);
+        let lib = [("src/lib.rs", "pub mod p { include!(\"tools/x.rs\"); }\n"), ("src/bin/x.rs", ""), ("src/bin/z.rs", "")];
+        assert_eq!(read_with(OFF, &lib, &[], &[("src/tools", "bin")]), both);
+        let lib = [("src/lib.rs", "pub mod p { include!(\"../all/bin/x.rs\"); }\n"), ("src/bin/x.rs", ""), ("src/bin/z.rs", "")];
+        assert_eq!(read_with(OFF, &lib, &[], &[("all", "src")]), both);
+        // By the link's name alone.
+        let lib = format!("{MODS}mods!(y);\n");
+        let files = [("src/lib.rs", lib.as_str()), ("src/bin/x.rs", ""), ("src/bin/z.rs", "")];
+        assert_eq!(read_with(OFF, &files, &[], &[("src/y.rs", "bin/x.rs")]), both);
+    }
+
+    /// A text may name the same thousand files a thousand times, by strings that differ.
+    #[test]
+    fn a_text_takes_each_file_a_few_times_at_most() {
+        let idle: HashSet<PathBuf> = (0..200).map(|i| PathBuf::from(format!("examples/e{i}/main.rs"))).collect();
+        let memory = Memory::new(idle.iter().map(|path| (path.clone(), Vec::new())));
+        let files = Whole::new(&memory);
+        let names = Names::new(&idle, &files);
+        let known = HashSet::new();
+        for text in
+            [|i: usize| format!("\"q{i}/main.rs\" "), |i| format!("\"q{i}/main\" main "), |i| format!("\"examples/e{}/main.rs\" ", i % 200)]
+        {
+            let text: String = (0..2_000).map(text).collect();
+            let (path, asked, found) = (Path::new("src/lib.rs"), HashSet::new(), Found::default());
+            let mut asker = Asker { path, package: None, names: &names, files: &files, known: &known, asked, leaves: false, found };
+            scan(&text, Kind::Load, &mut asker);
+            let taken = asker.found.loaded.len();
+            assert!((idle.len()..=idle.len() * 4).contains(&taken), "{taken} of {}", idle.len());
+        }
+    }
+
+    /// A word doesn't say what the macro makes of it: clippy reads none of these, and nagz lints them, as it did before #66.
+    #[test]
+    fn a_mention_is_enough() {
+        for lib in [
+            "macro_rules! m { ($n:ident) => { pub fn $n() {} } }\nm!(x);\n",
+            "macro_rules! m { ($n:expr) => { $n } }\npub fn g(x: u8) -> u8 { m!(x) }\n",
+            "pub mod p { include!(env!(\"SOME_FILE\")); }\n",
+        ] {
+            assert_eq!(read(OFF, &[("src/lib.rs", lib), ("src/bin/x.rs", "")]), ["src/bin/x.rs", "src/lib.rs"], "{lib}");
+        }
+        // But not what a build script wrote.
+        let lib = "pub mod p { include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\")); }\n";
+        assert_eq!(read(OFF, &[("src/lib.rs", lib), ("src/bin/x.rs", "")]), ["src/lib.rs"]);
+    }
+
     #[test]
     fn a_word_that_loads_nothing_leaves_a_file_idle() {
         for lib in [
             "#![doc = include_str!(\"bin/x.rs\")]\npub const A: &str = include_str!(\"bin/x.rs\");\n",
-            "macro_rules! m { ($n:ident) => { pub fn $n() {} } }\nm!(x);\n",
             "pub fn g(x: u8) { assert_eq!(x, 1, \"x\"); println!(\"bin/x.rs\"); }\n",
-            "macro_rules! m { ($n:ident) => { $n } }\npub fn g(x: u8) -> u8 { println!(\"bin/x.rs\"); m!(x) }\n",
+            "pub fn g(x: bool) -> u8 { println!(\"bin/x.rs\"); if !(x) { 1 } else { 2 } }\n",
+            "#[cfg(feature = \"x\")]\npub fn x() {}\nmacro_rules! m { ($x:expr) => { $x.x + { fn x() -> u8 { 1 } 2 } } }\n",
             "// include!(\"bin/x.rs\")\npub const B: &str = \"bin/x.rs\";\n",
         ] {
             assert_eq!(read(OFF, &[("src/lib.rs", lib), ("src/bin/x.rs", "")]), ["src/lib.rs"], "{lib}");
@@ -492,10 +745,67 @@ mod tests {
             ("m/src/bin/x.rs", unwrap),
         ];
         assert_eq!(found(&files, Lint::UnwrapUsed), ["examples/n/main.rs:1", "m/src/bin/x.rs:1", "src/lib.rs:1"]);
+        // A path that leads out of the package counts, by a `mod` and by an `include!`.
+        for lib in ["#[path = \"../../examples/o.rs\"] pub mod o;\n", "pub mod o { include!(\"../../examples/o.rs\"); }\n"] {
+            let files = files.map(|(path, text)| (path, if path == "m/src/lib.rs" { lib } else { text }));
+            let read = found(&files, Lint::UnwrapUsed);
+            assert_eq!(read, ["examples/n/main.rs:1", "examples/o.rs:1", "m/src/bin/x.rs:1", "src/lib.rs:1"], "{lib}");
+        }
         // Cargo refuses the one in `examples/n`, so nothing says which of its files it leaves out.
         let refused = member.replace("name = \"a\"", "");
         let files = files.map(|(path, text)| (path, if path == "examples/n/Cargo.toml" { refused.as_str() } else { text }));
         assert_eq!(found(&files, Lint::UnwrapUsed), ["examples/n/main.rs:1", "m/src/bin/x.rs:1", "src/lib.rs:1"]);
+    }
+
+    /// `m/src/bin/x.rs` is no target of `m`, and another package has it. Clippy 1.100.1 finds it in each (2026-12-23).
+    #[test]
+    fn a_file_that_another_package_names_is_not_idle() {
+        let unwrap = "pub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n";
+        let member = manifest(OFF).replace("\"a\"", "\"m\"");
+        let root = manifest("[workspace]\nmembers = [\"m\", \"n\"]\n[dependencies]\nn = { path = \"n\" }\n");
+        let beside = manifest("[dependencies]\nm = { path = \"../m\" }\n").replace("\"a\"", "\"n\"");
+        let to_dir = format!("{MODS}#[path = \"../../m/src/bin\"]\npub mod bin {{ mods!(x); }}\n");
+        let to_dir_below = format!("{MODS}#[path = \"../m/src/bin\"]\npub mod bin {{ mods!(x); }}\n");
+        let below = "pub mod p { include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/m/src/bin/x.rs\")); }\n";
+        let up = "macro_rules! at { ($p:literal) => { include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), $p)); } }\npub mod p { at!(\"/../m/src/bin/x.rs\"); }\n";
+        let whole = "#[macro_export]\nmacro_rules! all { () => { #[path = \"../../m/src/bin/x.rs\"] pub mod x; } }\n";
+        let word = "#[macro_export]\nmacro_rules! all { () => { pub mod x; } }\n";
+        let put_together = "#[macro_export]\nmacro_rules! all { () => { pub mod p { include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/m/src/bin/x.rs\")); } } }\n";
+        for (package, lib, of_other, z) in [
+            ("", "n::all!();\n", put_together, false),
+            ("", "pub mod p { include!(\"../m/src/bin/x.rs\"); }\n", "", false),
+            // An `include!` whose path is put together may load any.
+            ("", below, "", true),
+            ("", to_dir_below.as_str(), "", false),
+            ("", "#[path = \"../m/src/bin\"]\npub mod bin { n::all!(); }\n", word, false),
+            ("n/", up, "", false),
+            ("n/", to_dir.as_str(), "", false),
+            ("n/", "m::all!();\n", whole, false),
+            ("n/", "#[path = \"../../m/src/bin\"]\npub mod bin { m::all!(); }\n", word, false),
+        ] {
+            let files = [
+                ("Cargo.toml", root.as_str()),
+                ("src/lib.rs", if package.is_empty() { lib } else { "" }),
+                ("n/Cargo.toml", beside.as_str()),
+                ("n/src/lib.rs", if package.is_empty() { of_other } else { lib }),
+                ("m/Cargo.toml", member.as_str()),
+                ("m/src/lib.rs", if package.is_empty() { "" } else { of_other }),
+                ("m/src/bin/x.rs", unwrap),
+                ("m/src/bin/z.rs", unwrap),
+            ];
+            let read = found(&files, Lint::UnwrapUsed);
+            assert_eq!(read, ["m/src/bin/x.rs:1", "m/src/bin/z.rs:1"][..if z { 2 } else { 1 }], "{lib}{of_other}");
+        }
+    }
+
+    /// Nobody knows then what it loads.
+    #[test]
+    fn a_file_that_nests_too_deep_keeps_every_file_of_its_package() {
+        let deep = format!("mod q;\npub fn g() -> u8 {{ {}1{} }}\n", "(".repeat(20_000), ")".repeat(20_000));
+        let files = [("Cargo.toml", manifest(OFF)), ("src/lib.rs", "mod m;\n".into()), ("src/m.rs", deep), ("src/bin/x.rs", String::new())];
+        let memory = Memory::new(files.into_iter().map(|(path, text)| (PathBuf::from(path), text.into_bytes())));
+        let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+        assert_eq!((report.files, report.too_deep), (3, vec!["src/m.rs".to_string()]));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use crate::builds::{Features, enabled};
 use crate::files::{Dir, Files};
-use crate::idle::idle;
+use crate::idle::{Text, idle};
 use crate::manifest::{self, Lints};
 use crate::modtree::{Inherited, ModTree, Summary, View, files_below, inside, summarize};
 use crate::needed::{Whole, any_in};
@@ -387,7 +387,7 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
 /// [`lint_tree`] on any [`Files`]: a directory, or files held in memory ([`crate::Memory`]).
 #[must_use]
 pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Report {
-    lint_scoped(&Whole::new(source), base, cache, threads, None)
+    lint_scoped(&Whole::new(source), base, cache, threads, None).0
 }
 
 /// Which files a scoped run reads and which of them it lints.
@@ -398,6 +398,8 @@ pub(crate) struct Scope {
     pub(crate) all: bool,
     /// The files linted; the others read only give the module tree its summaries.
     pub(crate) lint: HashSet<PathBuf>,
+    /// The files that changed, which are among them.
+    pub(crate) changed: Vec<PathBuf>,
 }
 
 /// The packages of `source`, with the workspace's configuration last, and the Rust files that `in_scope` names with their
@@ -468,16 +470,21 @@ fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
 }
 
 /// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
-/// and holds only the linted files.
-pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, threads: usize, scope: Option<&Scope>) -> Report {
+/// and holds only the linted files. With it come the files that no crate has ([`crate::idle`]), as far as the packages read say.
+pub(crate) fn lint_scoped(
+    source: &Whole<'_>,
+    base: &Config,
+    cache: &mut Cache,
+    threads: usize,
+    scope: Option<&Scope>,
+) -> (Report, HashSet<PathBuf>) {
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
     let known = &*cache;
     let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, known, threads, &in_scope);
     let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
-    let texts = files.iter().zip(&read).filter_map(|((path, _), r)| Some((path.as_path(), r.as_ref()?.bytes.as_slice())));
-    let idle = idle(&packages.idle, &tree, &summaries, source, texts, threads);
+    let idle = idle(&packages.idle, &tree, &summaries, source, &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
     let linted = |p: &PathBuf| asked(p) && !forgotten(p) && !idle.contains(p);
     let configs = &packages.configs;
@@ -576,7 +583,13 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
     add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
-    report
+    (report, idle)
+}
+
+/// What [`crate::idle`] asks of the files read.
+fn texts<'a>(files: &'a [(PathBuf, usize)], read: &'a [Option<Read>]) -> Vec<Text<'a>> {
+    let read = files.iter().zip(read).filter_map(|((path, _), r)| Some((path, r.as_ref()?)));
+    read.map(|(path, r)| Text { path, bytes: &r.bytes, too_deep: r.too_deep }).collect()
 }
 
 /// The `idle` files that can't be read as text, which clippy doesn't read either.

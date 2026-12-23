@@ -24,7 +24,8 @@
 //!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
-//! isn't seen, though it may load one by a `#[path]` or an `include!`.
+//! isn't seen, though it may load one by a `#[path]` or an `include!`. Only when no crate seen has a changed file, which would
+//! be left out then ([`crate::idle`]), are all packages read.
 
 use crate::builds::enabled;
 use crate::files::Files;
@@ -251,7 +252,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         }
     }
     let read: BTreeSet<PathBuf> = lint.iter().map(|p| package_of(p, &sides)).collect();
-    Scope { read: read.into_iter().collect(), all, lint }
+    Scope { read: read.into_iter().collect(), all, lint, changed: changed.clone() }
 }
 
 /// The item path of each `(line, column)` in `text` (1-based, column in characters): empty for a place in no item, and for
@@ -351,9 +352,15 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 #[must_use]
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
     let (base, head) = (&Whole::new(base), &Whole::new(head));
-    let scope = reach(base, head, changed);
-    let before = lint_scoped(base, config, cache, threads, Some(&scope));
-    let after = lint_scoped(head, config, cache, threads, Some(&scope));
+    let mut scope = reach(base, head, changed);
+    let (mut before, no_crate_s) = lint_scoped(base, config, cache, threads, Some(&scope));
+    let (mut after, no_crate_s_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    if scope.changed.iter().any(|p| no_crate_s.contains(p) || no_crate_s_now.contains(p)) {
+        // A crate of a package that wasn't read may load it: rare enough to read them all, on both sides alike.
+        scope.read = vec![head.root().to_path_buf()];
+        before = lint_scoped(base, config, cache, threads, Some(&scope)).0;
+        after = lint_scoped(head, config, cache, threads, Some(&scope)).0;
+    }
     let others = |base: Vec<String>, head: &[String]| base.into_iter().filter(|p| !head.contains(p)).collect();
     let unchecked = after.unchecked();
     let unchecked_base = before.unchecked().into_iter().filter(|u| !unchecked.contains(u)).collect();
