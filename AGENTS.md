@@ -42,7 +42,7 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
 
 ```bash
 cargo fmt --check && cargo lint && cargo t
-# A change to src/doclinks/ too (the tests need `rustup component add rust-src`):
+# A change to src/doclinks/ or src/types/ too (the tests need `rustup component add rust-src`):
 cargo clippy --all-targets --features types -- -D warnings && cargo t --features types
 ```
 
@@ -55,7 +55,7 @@ template, so a bump is made there and copied out, never here.
 
 - `src/` — the tool: `lints.rs` (the ported lints), `preview.rs` (which of them a run checks: proven, or in preview and turned on; and what it says of the others), `proven.rs` (`PROVEN`, and the check of its evidence, `scoreboard/proven.toml`), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments), `printing.rs` (the macros `print_stdout` and `print_stderr` look for),
   `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` has the table of families and runs each on the kinds of node it wants, `walk.rs` is the one walk over a file; batch 1 of #61 is in `options/`, `cognitive/`, `uses/`, `declarations/` and `blocks/`, batch 22 in `uses/`, the lints on the head of an `impl` or a function (#43) in `impls/`, and `scan.rs` reads the names of a file once;
-  `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`); `syntax/doc_markdown.rs` (the seven doc lints of batch 12, on pulldown-cmark), `lifetimes.rs`, `imports.rs`, `non_expressive_names.rs`, `item_lints.rs`, `numbers.rs` and `branches.rs` are the families of batch 12, each with `check` on every node and `gap` for what it misses, `panics/` (#103, the lints that keep code from panicking; `options/ty.rs` reads the types it needs, and `scan::wanted` keeps it off where nothing turns it on), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
+  `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`); `syntax/doc_markdown.rs` (the seven doc lints of batch 12, on pulldown-cmark), `lifetimes.rs`, `imports.rs`, `non_expressive_names.rs`, `item_lints.rs`, `numbers.rs` and `branches.rs` are the families of batch 12, each with `check` on every node and `gap` for what it misses, `panics/` (#103, the lints that keep code from panicking; `options/ty.rs` reads the types it needs, and `scan::wanted` keeps it off where nothing turns it on), `restrictions.rs` (#112, 11 lints of clippy's `restriction` group that forbid a way to write something, kept off in the same way; `precedence_bits` is in `expressions.rs`), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
   `outline.rs` is what they need of a file, `krate.rs` the crate's modules, `names.rs` what their names mean and what is exported, `cfg.rs` its predicates, `hidden.rs` the files that its macros may load, `texts.rs` what those say of a name, `macros.rs` what the macros of the crate and of the packages it depends on by a path do that its text doesn't show),
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
   passes; what `--skip` leaves out), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `needed.rs` (what a listing leaves out and a crate needs: links, members and modules in `vendor/` or `target/`; and what `cargo vendor` wrote, which it leaves out), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
@@ -68,6 +68,9 @@ template, so a bump is made there and copied out, never here.
   bodies, which are among them), `tree.rs` (where in the docs each item is, hidden ones shown by a `use` too), `uses.rs`
   (what a `use` names), `docs.rs` (their text and its places), `links.rs` (Markdown), `resolve.rs` (what a link names), `textual.rs` (which `macro_rules!` it can name),
   `levels.rs`, `config.rs` (cargo's flags). `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
+- `src/types/` — `--types` (README, "Types"), only with the `types` feature: `load.rs` (a workspace in rust-analyzer, for
+  `--doc-links` too), `bodies.rs` (the calls and their receivers' types), `mod.rs` (their answers in place of the syntax
+  tier's). `source::lint_typed` gives them their levels. `tests/types.rs` compares it with real clippy.
 - `tests/props/` — property tests (tear): generated crates against real clippy (`KNOWN` lists the differences filed as #42) and
   properties that need no clippy (README, "Property tests"). `NAGZ_PROPS=weekly` runs many cases at a random seed.
   `src/files/props.rs` holds the paths of `files.rs` against the kernel, on trees with symbolic links.

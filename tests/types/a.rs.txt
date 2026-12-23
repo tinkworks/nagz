@@ -1,0 +1,268 @@
+//! What a call of `unwrap` or `expect` is on: `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused_macros, unused_must_use, clippy::unnecessary_literal_unwrap)]
+
+mod part;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Mutex;
+
+pub struct Own {
+    pub value: Option<u8>,
+    pub result: Result<u8, String>,
+    pub shared: Mutex<Vec<Option<u8>>>,
+    pub cell: RefCell<Option<u8>>,
+}
+
+pub fn own() -> Own {
+    Own { value: None, result: Ok(1), shared: Mutex::new(Vec::new()), cell: RefCell::new(None) }
+}
+
+pub fn maybe() -> Option<u8> {
+    None
+}
+
+pub fn fails() -> Result<u8, String> {
+    Err(String::new())
+}
+
+pub fn cannot_fail() -> Result<u8, Infallible> {
+    Ok(1)
+}
+
+/// Methods of the same names that aren't std's.
+pub struct Parser;
+
+impl Parser {
+    pub fn expect(&self, _: char) -> Option<u8> {
+        None
+    }
+    pub fn expect_text(&self, _: &str) -> u8 {
+        1
+    }
+    pub fn unwrap(&self) -> Result<u8, String> {
+        Ok(1)
+    }
+}
+
+pub trait Unwrap {
+    fn unwrap(&self) -> u8;
+    fn expect(&self, _: &str) -> u8 {
+        self.unwrap()
+    }
+}
+
+impl Unwrap for u8 {
+    fn unwrap(&self) -> u8 {
+        *self
+    }
+}
+
+type Alias<T> = Result<T, String>;
+
+fn alias() -> Alias<u8> {
+    Ok(1)
+}
+
+fn fields(own: &Own, map: &HashMap<u8, u8>) {
+    own.value.unwrap();
+    own.result.as_ref().unwrap();
+    own.result.as_ref().expect("a value");
+    own.result.as_ref().unwrap_err();
+    own.result.as_ref().expect_err("an error");
+    own.shared.lock().unwrap().first().unwrap().unwrap();
+    own.cell.borrow().unwrap();
+    map.get(&1).unwrap();
+    map.get(&1).copied().expect("one");
+    (maybe()).unwrap();
+    ((&maybe())).unwrap();
+}
+
+fn inferred() {
+    let first = [1, 2].iter().max();
+    first.unwrap();
+    let made = "1".parse::<u8>();
+    made.expect("a number");
+    let late;
+    late = maybe();
+    late.unwrap();
+    let all: Vec<u8> = ["1"].iter().map(|s| s.parse().unwrap()).collect();
+    all.iter().map(|n| Some(n)).for_each(|n| {
+        n.unwrap();
+    });
+    alias().unwrap();
+    let message = String::from("text");
+    maybe().expect(&message);
+    maybe().expect(message.as_str());
+}
+
+fn not_std(parser: &Parser, byte: u8) {
+    parser.expect('x').unwrap();
+    parser.expect('x');
+    parser.expect_text("a message");
+    parser.unwrap();
+    parser.unwrap().unwrap();
+    byte.unwrap();
+    byte.expect("a message");
+    cannot_fail().unwrap();
+    cannot_fail().expect("never");
+    cannot_fail().unwrap_err();
+    maybe().unwrap_or(1);
+    maybe().unwrap_or_default();
+}
+
+fn by_path() {
+    Option::unwrap(maybe());
+    Option::<u8>::expect(maybe(), "one");
+    Result::unwrap(fails());
+    Result::unwrap_err(fails());
+    Unwrap::unwrap(&1);
+    <u8 as Unwrap>::expect(&1, "one");
+    [maybe()].into_iter().map(Option::unwrap).count();
+}
+
+fn generic<T: Unwrap, E: std::fmt::Debug>(t: T, r: Result<T, E>) {
+    t.unwrap();
+    r.unwrap();
+}
+
+const LENGTH: usize = Some(3).unwrap();
+static BYTE: u8 = Some(1).expect("one");
+const LATER: fn() -> u8 = || maybe().unwrap();
+
+const fn computed() -> usize {
+    Some(3).unwrap()
+}
+
+fn constants() -> [u8; 3] {
+    const { Some(1).unwrap() };
+    let _ = [0u8; Some(2).unwrap()];
+    [0; LENGTH]
+}
+
+macro_rules! twice {
+    ($e:expr) => {
+        ($e, $e)
+    };
+}
+
+macro_rules! own_unwrap {
+    ($e:expr) => {
+        $e.unwrap()
+    };
+}
+
+macro_rules! all_its_own {
+    () => {
+        Some(1).unwrap()
+    };
+}
+
+macro_rules! allowed {
+    ($e:expr) => {
+        #[allow(clippy::unwrap_used)]
+        {
+            $e
+        }
+    };
+}
+
+macro_rules! items {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! drops {
+    ($($t:tt)*) => {};
+}
+
+items! {
+    fn made() {
+        maybe().unwrap();
+    }
+
+    #[allow(clippy::unwrap_used)]
+    fn made_and_allowed() {
+        maybe().unwrap();
+        maybe().expect("one");
+    }
+}
+
+fn macros() {
+    assert!(maybe().unwrap() == 1);
+    assert_eq!(own().value.unwrap(), 1, "{}", fails().unwrap());
+    println!("{}", own().result.expect("a value"));
+    twice!(maybe().unwrap());
+    own_unwrap!(maybe());
+    all_its_own!();
+    allowed!(maybe().unwrap());
+    drops!(maybe().unwrap());
+    vec![maybe().unwrap(), fails().expect("one")];
+    vec![maybe()].pop().unwrap();
+    include!("included.rs");
+}
+
+#[allow(clippy::unwrap_used)]
+fn allowed() {
+    own().value.unwrap();
+    own().value.expect("one");
+    #[warn(clippy::unwrap_used)]
+    fn nested() {
+        own().value.unwrap();
+    }
+}
+
+fn on_statements() {
+    #[allow(clippy::unwrap_used)]
+    maybe().unwrap();
+    #[allow(clippy::expect_used)]
+    let _one = own().result.expect("one");
+    #[cfg(debug_assertions)]
+    own().value.unwrap();
+}
+
+#[deny(clippy::expect_used)]
+mod denied {
+    #![allow(clippy::expect_used)]
+    pub fn allowed_inside() {
+        super::own().value.expect("one");
+    }
+}
+
+fn nested_items() {
+    struct Local(Option<u8>);
+    impl Local {
+        fn get(&self) -> u8 {
+            self.0.unwrap()
+        }
+    }
+    Local(None).get();
+}
+
+async fn waits() {
+    async { own().value }.await.unwrap();
+}
+
+#[cfg(feature = "off")]
+fn off() {
+    own().value.unwrap();
+}
+
+#[cfg(target_os = "solaris")]
+mod elsewhere {
+    fn f() {
+        super::own().value.unwrap();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Derived(Option<u8>);
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tested() {
+        super::own().value.unwrap();
+        super::fails().expect("one");
+    }
+}

@@ -129,7 +129,8 @@ jobs:
           path: ${{ steps.setup.outputs.deps-path }}
           key: ${{ steps.setup.outputs.deps-key }}
 
-  # The doc-link check, which the default build doesn't have, against real rustdoc (tests/doclinks.rs).
+  # What the default build doesn't have: the doc-link check against real rustdoc (tests/doclinks.rs) and the lints on types
+  # against real clippy (tests/types.rs).
   # `rust`, `types` and `fixtures` run at the same time, each with a dependency cache of its own.
   types:
     needs: scope
@@ -147,7 +148,7 @@ jobs:
           tool: cargo-nextest@0.9.152
       - run: rustup component add rust-src
       - run: cargo clippy --locked --all-targets --features types --profile ci -- -D warnings
-      - run: cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + test(doclinks::)'
+      - run: cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + binary(types) + test(doclinks::) + test(types::)'
       # What tests left behind (ci-setup refuses an entry with a symlink that leads out of `target`), and the crates that
       # the job's builds no longer use: the builds above, named again, compile nothing.
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'

@@ -53,6 +53,8 @@ mod targets;
 mod texts;
 mod tokens;
 mod tree;
+#[cfg(feature = "types")]
+pub mod types;
 mod work;
 
 pub use cache::{Cache, Limits};
