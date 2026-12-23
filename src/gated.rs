@@ -310,7 +310,9 @@ pub(crate) fn check<'w>(
                 continue;
             }
             if let Gate::Lacks(what) = &p.gate
-                && (!surely_built(&module.attrs, &p.attrs, config) || implemented().is_none_or(|i| i.may_have(what)))
+                && (!surely_built(&module.attrs, &p.attrs, config)
+                    || implemented().is_none_or(|i| i.may_have(what))
+                    || macros().may_use(&what.of, texts))
             {
                 continue;
             }
@@ -469,6 +471,8 @@ pub(crate) fn unnamed(krate: &Crate<'_>, config: &Config) -> BTreeSet<String> {
             Gate::Unnamed(name) | Gate::ByMacro(name) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => {
                 Some(name.clone())
             }
+            // A macro of another package that names the trait may write the `impl`.
+            Gate::Lacks(what) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => Some(what.of.clone()),
             _ => None,
         },
         _ => None,

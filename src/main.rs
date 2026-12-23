@@ -1,4 +1,4 @@
-//! `nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
+//! `nagz [root] [--message-format human|json|short] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] --types [the options above, but --base and --skip]`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
@@ -40,6 +40,7 @@
 //! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
 //! their level.
 
+use nagz::diagnostic::{self, Format};
 use nagz::{CONF_DIR, Cache, CacheFile, Config, Limits, Lint, Skip, conf_dir, git, lint_change, lint_tree};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -53,6 +54,7 @@ struct Args {
     threads: Option<usize>,
     config: Config,
     base: Option<String>,
+    format: Format,
     doc_links: bool,
     types: bool,
     private_items: bool,
@@ -115,6 +117,8 @@ impl Args {
                     out.config.set_on_command_line(name, level);
                     out.levels |= !(name == "warnings" && level == nagz::Level::Deny);
                 }
+                "--message-format" => out.format = message_format(&value("human, json or short")?)?,
+                format if format.starts_with("--message-format=") => out.format = message_format(&format["--message-format=".len()..])?,
                 "--base" => out.base = Some(value("a revision")?),
                 "--doc-links" => out.doc_links = true,
                 "--types" => out.types = true,
@@ -144,6 +148,9 @@ impl Args {
                     .into(),
             );
         }
+        if out.doc_links && out.format != Format::Human {
+            return Err("--message-format goes with the lints, not with --doc-links".into());
+        }
         if out.types && (out.base.is_some() || out.doc_links || !out.config.skip.is_empty()) {
             return Err("--types reads the whole workspace: it takes no --base, --doc-links or --skip".into());
         }
@@ -162,7 +169,7 @@ fn main() {
         println!("nagz {} (matches clippy {})", env!("CARGO_PKG_VERSION"), nagz::toolchain::CLIPPY);
         return;
     }
-    let Args { root, cache_file, limits, threads, mut config, base, doc_links, types, private_items, packages, .. } =
+    let Args { root, cache_file, limits, threads, mut config, base, format, doc_links, types, private_items, packages, .. } =
         Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
             eprintln!("nagz: {why}");
             std::process::exit(2);
@@ -186,7 +193,7 @@ fn main() {
     let mut cache: Cache = cache.unwrap_or_default();
     let loaded = started.elapsed();
     let code = if let Some(rev) = base {
-        change(&root, &rev, &config, &mut cache, threads).unwrap_or_else(|e| {
+        change(&root, &rev, format, &config, &mut cache, threads).unwrap_or_else(|e| {
             eprintln!("nagz --base: {e}");
             std::process::exit(3);
         })
@@ -203,7 +210,7 @@ fn main() {
             std::process::exit(2);
         }
         for (path, f) in &report.findings {
-            println!("{}: {}\n  --> {path}:{}:{}\n  = note: `{}`\n", f.level.word(), f.message, f.line, f.column, f.lint.name());
+            emit(format, &root, path, f, "");
         }
         eprintln!(
             "files={} lints={} cache_hits={} findings={} threads={threads} cache_load_ms={} total_ms={}",
@@ -230,6 +237,20 @@ fn main() {
         }
     }
     std::process::exit(code);
+}
+
+/// `--message-format`'s value: cargo's `json-*` variants have no meaning here, so they are an error and not `json`.
+fn message_format(name: &str) -> Result<Format, String> {
+    Format::from_name(name).ok_or_else(|| format!("--message-format {name}: nagz prints human, json or short"))
+}
+
+/// Print one finding in `format`.
+fn emit(format: Format, root: &Path, path: &str, f: &nagz::Finding, note: &str) {
+    if format == Format::Human {
+        println!("{}", diagnostic::human(path, f, note));
+    } else {
+        println!("{}", diagnostic::line(format, root, path, f, note));
+    }
 }
 
 /// A name that is no ported lint and no group is an error, as with `--force-warn`: a typo would pass in silence.
@@ -316,7 +337,7 @@ fn exit_code(denied: bool, unchecked: &[(String, String)], at_base: &[(String, S
 }
 
 /// `--base`: print what the change adds; the code to exit with.
-fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: usize) -> Result<i32, git::GitError> {
+fn change(root: &Path, rev: &str, format: Format, config: &Config, cache: &mut Cache, threads: usize) -> Result<i32, git::GitError> {
     let started = Instant::now();
     let base_commit = git::merge_base(root, rev)?;
     let changed = git::changed_since(root, &base_commit)?;
@@ -329,17 +350,8 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
     note_skips(&found.skips);
     for a in &found.added {
         let (f, item) = (&a.at.finding, if a.at.item.is_empty() { "the file's top level" } else { &a.at.item });
-        println!(
-            "{}: {}\n  --> {}:{}:{}\n  = note: `{}`: {} in `{item}`, {} at the base\n",
-            f.level.word(),
-            f.message,
-            a.at.path,
-            f.line,
-            f.column,
-            f.lint.name(),
-            a.head,
-            a.base
-        );
+        let note = format!(": {} in `{item}`, {} at the base", a.head, a.base);
+        emit(format, root, &a.at.path, f, &note);
     }
     eprintln!(
         "base={base_commit} lints={} changed={} base_files={} head_files={} cache_hits={} added={} threads={threads} total_ms={}",

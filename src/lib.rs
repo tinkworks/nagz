@@ -16,6 +16,7 @@ mod conf;
 mod config;
 mod crate_lints;
 mod dependents;
+pub mod diagnostic;
 #[cfg(feature = "types")]
 pub mod doclinks;
 mod duplicate_mod;

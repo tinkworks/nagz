@@ -2225,3 +2225,40 @@ fn types_need_their_feature() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("--features types"));
 }
+
+#[test]
+fn message_format_json_is_rustcs_diagnostic_and_the_default_text_is_unchanged() {
+    let d = Dir::new();
+    d.write("Cargo.toml", MANIFEST);
+    d.write("src/lib.rs", "pub fn f(o: Option<u8>) -> u8 {\n    let é = 1;\n    o.unwrap()\n}\n");
+    let human = String::from_utf8(d.nagz(&[]).stdout).unwrap();
+    assert!(human.contains("  --> src/lib.rs:3:5\n  = note: `clippy::unwrap_used`\n"), "{human}");
+    assert_eq!(human, String::from_utf8(d.nagz(&["--message-format=human"]).stdout).unwrap());
+
+    let json = String::from_utf8(d.nagz(&["--message-format", "json"]).stdout).unwrap();
+    let lines: Vec<serde_json::Value> = json.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let [d] = lines.as_slice() else { panic!("one finding: {json}") };
+    assert_eq!(d["code"]["code"], "clippy::unwrap_used");
+    assert_eq!(d["level"], "warning");
+    assert_eq!(d["rendered"].as_str().unwrap(), human.trim_end_matches('\n').to_string() + "\n");
+    let span = &d["spans"][0];
+    assert_eq!(
+        (span["file_name"].as_str(), span["line_start"].as_u64(), span["column_start"].as_u64()),
+        (Some("src/lib.rs"), Some(3), Some(5))
+    );
+    // "pub fn f(o: Option<u8>) -> u8 {\n" is 32 bytes, "    let é = 1;\n" 16, and 4 more to `o`.
+    assert_eq!(span["byte_start"], 32 + 16 + 4);
+    assert_eq!(span["is_primary"], true);
+}
+
+#[test]
+fn message_format_short_and_unknown_values() {
+    let d = Dir::new();
+    d.write("Cargo.toml", MANIFEST);
+    d.write("src/lib.rs", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    let short = String::from_utf8(d.nagz(&["--message-format=short"]).stdout).unwrap();
+    assert_eq!(short.lines().collect::<Vec<_>>().len(), 1, "{short}");
+    assert!(short.starts_with("src/lib.rs:2:5: warning: "), "{short}");
+    assert_eq!(d.nagz(&["--message-format=xml"]).status.code(), Some(2));
+    assert_eq!(d.nagz(&["--message-format=json", "--doc-links"]).status.code(), Some(2));
+}
