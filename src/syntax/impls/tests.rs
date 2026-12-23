@@ -267,3 +267,35 @@ fn the_steps_grow_with_the_size() {
         assert!(large < small * 6, "{name}: {small} steps, then {large}");
     }
 }
+
+/// #146. Real clippy 1.100.1 gives neither lint where a macro of a package the crate depends on writes the `impl`.
+#[test]
+fn a_macro_of_another_package_may_write_the_impl() {
+    let manifest = "[package]\nname = \"a\"\nedition = \"2024\"\n[dependencies]\next.path = \"ext\"\n";
+    let ext_manifest = "[package]\nname = \"ext\"\nedition = \"2024\"\n";
+    let writes = |what: &str| format!("#[macro_export] macro_rules! m {{ () => {{ {what} }}; }}\n");
+    let display =
+        "impl ::core::fmt::Display for crate::S { fn fmt(&self, _: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result { Ok(()) } }";
+    let from = "impl<T: Into<u8>> From<T> for crate::S { fn from(_: T) -> Self { loop {} } }";
+    let of = |lint, text: &str, call: &str, ext: &str| {
+        let lib = format!("{text}{call}");
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", &lib), ("ext/Cargo.toml", ext_manifest), ("ext/src/lib.rs", ext)];
+        in_crate(&files, lint).len()
+    };
+    for (lint, text, writing) in [(Lint::InherentToString, TO_STRING, display), (Lint::FromOverInto, INTO, from)] {
+        assert_eq!(of(lint, text, "ext::m!();\n", &writes(writing)), 0, "{lint:?}: a macro that writes it");
+        assert_eq!(of(lint, text, "ext::m!();\n", &writes("")), 1, "{lint:?}: one that doesn't");
+        assert_eq!(of(lint, text, "", &writes(writing)), 1, "{lint:?}: one that isn't called");
+    }
+}
+
+/// #146. An `include!` in a body may load an `impl`.
+#[test]
+fn an_include_in_a_body_may_write_the_impl() {
+    for (lint, text, imp) in [(Lint::InherentToString, TO_STRING, DISPLAY), (Lint::FromOverInto, INTO, FROM)] {
+        let lib = format!("mod m;\n{text}");
+        let of = |body: &str| in_crate(&[("src/lib.rs", &lib), ("src/m.rs", body), ("src/S.in", imp)], lint).len();
+        assert_eq!(of("pub fn g() { include!(\"S.in\"); }\n"), 0, "{lint:?}: in a body");
+        assert_eq!(of("pub fn g() {}\n"), 1, "{lint:?}: no include");
+    }
+}
