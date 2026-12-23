@@ -11,7 +11,7 @@ use super::paths::canonical;
 use crate::config::DisallowedPath;
 use crate::tokens::expr_start;
 use crate::{Config, Lint};
-use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericParams, HasName};
+use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericParams, HasName, RangeItem};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
 
 /// Run the lint on `node`, a path or a method call.
@@ -25,13 +25,13 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         _ => None,
     };
     if let Some((entry, start)) = found {
-        sink(Lint::DisallowedMethods, node, start, message(entry).into());
+        sink(Lint::DisallowedMethods, node, start, say("method", entry).into());
     }
 }
 
-/// What clippy says: the path as configured, and the reason as a note, or with a replacement as a suggestion.
-fn message(entry: &DisallowedPath) -> String {
-    let mut text = format!("use of a disallowed method `{}`", entry.path);
+/// What clippy says of a disallowed `kind`: the path as configured, and the reason as a note, or with a replacement as a suggestion.
+pub(super) fn say(kind: &str, entry: &DisallowedPath) -> String {
+    let mut text = format!("use of a disallowed {kind} `{}`", entry.path);
     if let Some(replacement) = &entry.replacement {
         text.push_str(&format!("\n  = help: {}: `{replacement}`", entry.reason.as_deref().unwrap_or("use")));
     } else if let Some(reason) = &entry.reason {
@@ -41,22 +41,26 @@ fn message(entry: &DisallowedPath) -> String {
 }
 
 /// The name that an entry ends in.
-fn last(entry: &DisallowedPath) -> &str {
+pub(super) fn last(entry: &DisallowedPath) -> &str {
     entry.path.rsplit("::").next().unwrap_or_default()
 }
 
-/// The entry of the configured paths that `path`, in its one form, is: the last of them, as clippy keeps the last of
-/// several that name one item.
+/// The entry of the disallowed methods that `path` is.
 fn entry<'a>(config: &'a Config, path: &[String]) -> Option<&'a DisallowedPath> {
+    find(&config.disallowed_methods, config, path)
+}
+
+/// The entry of the configured paths in `list` that `path`, in its one form, is: the last of them, as clippy keeps the last of
+/// several that name one item.
+pub(super) fn find<'a>(list: &'a [DisallowedPath], config: &Config, path: &[String]) -> Option<&'a DisallowedPath> {
     let path = canonical(path)?;
     // In a `#![no_std]` crate no path of std's names anything for clippy (it looks it up among the crates that are loaded), so
     // those entries find nothing there.
     let gone = |d: &DisallowedPath| config.no_std && d.path.starts_with("std::");
-    config
-        .disallowed_methods
-        .iter()
+    let name = path.last()?;
+    list.iter()
         .rev()
-        .filter(|d| !gone(d))
+        .filter(|d| last(d) == name && !gone(d))
         .find(|d| canonical(&d.path.split("::").collect::<Vec<_>>()).as_ref() == Some(&path))
 }
 
@@ -71,7 +75,7 @@ fn path<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) 
     if starts_with_generic(&path, node, outside) {
         return None;
     }
-    let crates = crates(config);
+    let crates = crates(&config.disallowed_methods);
     let wanted = |p: &[String]| entry(config, p).is_some();
     let mode = Mode { prelude: true, crates: &crates };
     let found = resolve(&path, Ns::Value, node, outside, &wanted, &mode)?;
@@ -90,15 +94,15 @@ fn is_generic(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str) -> boo
 }
 
 /// Does `path` start with the name of a generic parameter?
-fn starts_with_generic(path: &ast::Path, node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+pub(super) fn starts_with_generic(path: &ast::Path, node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     let first = std::iter::successors(Some(path.clone()), ast::Path::qualifier).last();
     first.and_then(|p| p.segment()?.name_ref()).is_some_and(|n| is_generic(node, outside, bare(n.text())))
 }
 
 /// The crates of the configured paths other than std's, which a path may start in.
-fn crates(config: &Config) -> Vec<String> {
+pub(super) fn crates(list: &[DisallowedPath]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for d in &config.disallowed_methods {
+    for d in list {
         let root = d.path.split("::").next().unwrap_or_default();
         if !matches!(root, "std" | "core" | "alloc" | "") && !out.iter().any(|c| c == root) {
             out.push(root.to_string());
@@ -129,7 +133,7 @@ fn method<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>
     if !config.disallowed_methods.iter().any(|d| last(d) == name) {
         return None;
     }
-    let ty = type_of(&call.receiver()?, node, outside, config, 8)?;
+    let ty = type_of(&call.receiver()?, node, outside, 8)?;
     let own: Vec<String> = ty.iter().cloned().chain([name.clone()]).collect();
     let found = entry(config, &own).or_else(|| {
         let by_trait = trait_method(&name)?.map(str::to_string);
@@ -146,13 +150,13 @@ const NOT_CONSTRUCTED: &[&str] = &["Path", "OsStr", "CStr", "Default", "From", "
 
 /// The type that `expr` has, from what is written: a literal, a constructor of a type of std, a binding with a written type
 /// or one that is a constructor's result. A type of std is a path in its one form, a primitive type is its name.
-fn type_of(expr: &ast::Expr, node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, depth: u8) -> Option<Vec<String>> {
+pub(super) fn type_of(expr: &ast::Expr, node: &SyntaxNode, outside: Option<&Place<'_>>, depth: u8) -> Option<Vec<String>> {
     if depth == 0 {
         return None;
     }
     match expr {
-        ast::Expr::ParenExpr(p) => type_of(&p.expr()?, node, outside, config, depth),
-        ast::Expr::RefExpr(r) => type_of(&r.expr()?, node, outside, config, depth),
+        ast::Expr::ParenExpr(p) => type_of(&p.expr()?, node, outside, depth),
+        ast::Expr::RefExpr(r) => type_of(&r.expr()?, node, outside, depth),
         ast::Expr::Literal(l) => match l.kind() {
             ast::LiteralKind::String(_) => Some(vec!["str".into()]),
             ast::LiteralKind::Char(_) => Some(vec!["char".into()]),
@@ -190,18 +194,34 @@ fn type_of(expr: &ast::Expr, node: &SyntaxNode, outside: Option<&Place<'_>>, con
                 return None;
             }
             match name.as_str() {
-                "clone" => type_of(&call.receiver()?, node, outside, config, depth - 1),
-                "to_string" => type_of(&call.receiver()?, node, outside, config, depth - 1)
-                    .map(|_| ["std", "string", "String"].map(String::from).to_vec()),
+                "clone" => type_of(&call.receiver()?, node, outside, depth - 1),
+                "to_string" => {
+                    type_of(&call.receiver()?, node, outside, depth - 1).map(|_| ["std", "string", "String"].map(String::from).to_vec())
+                }
                 _ => None,
             }
+        }
+        ast::Expr::RangeExpr(r) => {
+            let name = match (r.start().is_some(), r.end().is_some(), r.op_kind()?) {
+                (true, true, ast::RangeOp::Exclusive) => "Range",
+                (true, true, ast::RangeOp::Inclusive) => "RangeInclusive",
+                (true, false, _) => "RangeFrom",
+                (false, true, ast::RangeOp::Exclusive) => "RangeTo",
+                (false, true, ast::RangeOp::Inclusive) => "RangeToInclusive",
+                (false, false, _) => "RangeFull",
+            };
+            Some(["std", "ops", name].map(String::from).to_vec())
+        }
+        ast::Expr::RecordExpr(r) => {
+            let path = r.path().filter(|p| !starts_with_generic(p, node, outside))?;
+            constructed(&resolve(&path, Ns::Type, node, outside, &|_| false, &Mode { prelude: true, crates: &[] })?)
         }
         ast::Expr::PathExpr(p) => {
             let path = p.path()?;
             if path.qualifier().is_some() {
                 return None;
             }
-            binding_type(bare(path.segment()?.name_ref()?.text()), node, outside, config, depth - 1)
+            binding_type(bare(path.segment()?.name_ref()?.text()), node, outside, depth - 1)
         }
         _ => None,
     }
@@ -215,8 +235,8 @@ fn constructed(path: &[String]) -> Option<Vec<String>> {
     (is_type && !NOT_CONSTRUCTED.contains(&last.as_str())).then_some(path)
 }
 
-/// The type that the one binding of `name` in the function has, when it is written or its value is a constructor's.
-fn binding_type(name: &str, node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, depth: u8) -> Option<Vec<String>> {
+/// The one binding of `name` in the function around `node`.
+pub(super) fn binding(name: &str, node: &SyntaxNode, outside: Option<&Place<'_>>) -> Option<ast::IdentPat> {
     // The outermost function, which is in the file's own tree, and the one that a macro's arguments were put in.
     let mut outer = node.clone();
     let mut place = outside;
@@ -233,33 +253,41 @@ fn binding_type(name: &str, node: &SyntaxNode, outside: Option<&Place<'_>>, conf
         crate::work::counted(facts.bindings.get(&(f.text_range().start(), name.to_string())).cloned().unwrap_or_default().into_iter())
     });
     let (pat, rest) = (named.next()?, named.next());
-    if rest.is_some() {
-        return None;
-    }
+    rest.is_none().then_some(pat)
+}
+
+/// The type that is written for the parameter or the variable `pat`.
+pub(super) fn written_type(pat: &ast::IdentPat) -> Option<ast::Type> {
     let parent = pat.syntax().parent()?;
-    if let Some(param) = ast::Param::cast(parent.clone()) {
-        return type_of_written(&param.ty()?, node, outside);
-    }
-    let stmt = ast::LetStmt::cast(parent)?;
-    match (stmt.ty(), stmt.initializer()) {
-        (Some(ty), _) => type_of_written(&ty, node, outside),
-        (None, Some(init)) if stmt.let_else().is_none() => type_of(&init, node, outside, config, depth),
-        _ => None,
+    match ast::Param::cast(parent.clone()) {
+        Some(param) => param.ty(),
+        None => ast::LetStmt::cast(parent)?.ty(),
     }
 }
 
-/// The type that a type written as `ty` is, without the references.
-fn type_of_written(ty: &ast::Type, node: &SyntaxNode, outside: Option<&Place<'_>>) -> Option<Vec<String>> {
+/// The type that the one binding of `name` in the function has, when it is written or its value is a constructor's.
+fn binding_type(name: &str, node: &SyntaxNode, outside: Option<&Place<'_>>, depth: u8) -> Option<Vec<String>> {
+    let pat = binding(name, node, outside)?;
+    if let Some(ty) = written_type(&pat) {
+        return type_of_written(&ty, node, outside, &[]);
+    }
+    let stmt = ast::LetStmt::cast(pat.syntax().parent()?).filter(|s| s.let_else().is_none())?;
+    type_of(&stmt.initializer()?, node, outside, depth)
+}
+
+/// The type that a type written as `ty` is, without the references: one of std's, or a path of one of the `crates`.
+pub(super) fn type_of_written(ty: &ast::Type, node: &SyntaxNode, outside: Option<&Place<'_>>, crates: &[String]) -> Option<Vec<String>> {
     match ty {
-        ast::Type::RefType(r) => type_of_written(&r.ty()?, node, outside),
-        ast::Type::ParenType(p) => type_of_written(&p.ty()?, node, outside),
+        ast::Type::RefType(r) => type_of_written(&r.ty()?, node, outside, crates),
+        ast::Type::ParenType(p) => type_of_written(&p.ty()?, node, outside, crates),
         ast::Type::PathType(p) => {
             if starts_with_generic(&p.path()?, node, outside) {
                 return None;
             }
-            let found = resolve(&p.path()?, Ns::Type, node, outside, &|_| false, &Mode { prelude: true, crates: &[] })?;
+            let found = resolve(&p.path()?, Ns::Type, node, outside, &|_| false, &Mode { prelude: true, crates })?;
             match found.as_slice() {
                 [prim] if super::paths::is_primitive(prim) => Some(found),
+                [root, _, ..] if crates.contains(root) => Some(found),
                 _ => constructed(&found),
             }
         }

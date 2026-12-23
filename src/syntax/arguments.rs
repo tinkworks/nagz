@@ -18,7 +18,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What takes a finding in arguments: the lint, where, the message and the attributes above it in the arguments.
-type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
+pub(super) type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
 
 /// What a macro makes of its arguments.
 #[derive(Clone, Copy)]
@@ -98,7 +98,8 @@ pub(super) fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
 const LIKE_STD: &[&str] = &["alloc", "assert_matches", "core", "pretty_assertions", "std"];
 
 /// The macros of std that a lint knows by name and that have no arguments in [`takes`].
-const OTHERS: &[&str] = &["concat", "global_asm", "stringify"];
+const OTHERS: &[&str] =
+    &["cfg", "concat", "env", "global_asm", "include_bytes", "include_str", "module_path", "option_env", "stringify", "thread_local"];
 
 /// May a `macro_rules!` in `text` have the name of one of std's macros? A scan, not a parse: it may say yes for one in a
 /// comment or a string.
@@ -446,9 +447,10 @@ pub(super) fn check(
     metered("useless_concat", || {
         super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
     });
+    super::uses::macro_call(call, name, tree, config, own, outside, sink);
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
-    let walk = may_find(tree) || super::flow::may_find(name.text(), tree, config);
+    let walk = may_find(tree) || super::flow::may_find(name.text(), tree, config) || super::uses::may_find(tree, config);
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }

@@ -1,26 +1,48 @@
-//! Functions and what they use: `disallowed_methods`, `exit`, `unused_async`, `unused_async_trait_impl` and `unused_self`. Ported from clippy's source (rust-clippy at `rust-1.100.0`).
+//! Functions and what they use: `exit`, `unused_async`, `unused_async_trait_impl`, `unused_self`, `only_used_in_recursion`,
+//! `self_only_used_in_recursion` and `pointers_in_nomem_asm_block`, and what a list of clippy.toml's names: the `disallowed_*` lints of
+//! methods, types, macros and fields, `await_holding_invalid_type` and `missing_enforced_import_renames`. Ported from clippy's
+//! source (rust-clippy at `rust-1.100.0`).
 //!
 //! These are lints of clippy's late passes: they ask what a path resolves to. Here a path is resolved as far as the file's
 //! own `use`s and items say ([`super::idioms::resolve`]), and where that doesn't settle it the lint says nothing.
 
+mod asm_pointers;
+mod awaits;
 mod disallowed;
 mod exit;
 mod facts;
+mod listed;
 pub(crate) mod macros;
 pub(crate) mod mentions;
 mod paths;
+mod recursion;
+mod renames;
 pub(crate) mod unused_async;
 mod unused_self;
 
+use super::arguments::{Inner, OwnMacros};
 use super::{Place, Sink};
 use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// The kinds of node that [`check`] is for.
 pub(super) fn wants(kind: SyntaxKind) -> bool {
-    matches!(kind, SyntaxKind::CALL_EXPR | SyntaxKind::PATH_EXPR | SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::FN)
+    matches!(
+        kind,
+        SyntaxKind::CALL_EXPR
+            | SyntaxKind::PATH_EXPR
+            | SyntaxKind::METHOD_CALL_EXPR
+            | SyntaxKind::PATH_TYPE
+            | SyntaxKind::USE
+            | SyntaxKind::USE_TREE
+            | SyntaxKind::FIELD_EXPR
+            | SyntaxKind::RECORD_PAT
+            | SyntaxKind::LET_STMT
+            | SyntaxKind::PARAM
+            | SyntaxKind::FN
+    )
 }
 
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
@@ -29,13 +51,42 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         SyntaxKind::CALL_EXPR => metered("exit", || exit::check(node, outside, sink)),
         SyntaxKind::PATH_EXPR | SyntaxKind::METHOD_CALL_EXPR => {
             metered("disallowed_methods", || disallowed::check(node, config, outside, sink));
+            metered("disallowed_types", || listed::types(node, config, outside, sink));
+        }
+        SyntaxKind::PATH_TYPE | SyntaxKind::USE => metered("disallowed_types", || listed::types(node, config, outside, sink)),
+        SyntaxKind::USE_TREE => metered("missing_enforced_import_renames", || renames::check(node, config, outside, sink)),
+        SyntaxKind::FIELD_EXPR | SyntaxKind::RECORD_PAT => metered("disallowed_fields", || listed::fields(node, config, outside, sink)),
+        SyntaxKind::LET_STMT | SyntaxKind::PARAM => {
+            metered("await_holding_invalid_type", || awaits::check(node, config, outside, sink));
         }
         SyntaxKind::FN if outside.is_none() => {
             metered("unused_async", || unused_async::check(node, sink));
             metered("unused_self", || unused_self::check(node, config, sink));
+            metered("only_used_in_recursion", || recursion::check(node, sink));
         }
         _ => {}
     }
+}
+
+/// Run the lints that look at a call of a macro, whose arguments are `tree`.
+pub(super) fn macro_call(
+    call: &SyntaxNode,
+    name: &SyntaxToken,
+    tree: &SyntaxNode,
+    config: &Config,
+    own: &OwnMacros<'_>,
+    outside: Option<&Place<'_>>,
+    sink: &mut Inner<'_>,
+) {
+    metered("disallowed_macros", || listed::macros(call, (name, tree), config, own, outside, sink));
+    if outside.is_none() {
+        metered("pointers_in_nomem_asm_block", || asm_pointers::check(call, name, tree, own.year, sink));
+    }
+}
+
+/// Can one of the lists of clippy.toml's name something in the arguments `tree` of a macro?
+pub(super) fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
+    listed::may_find(tree, config)
 }
 
 /// `node` and what is around it, innermost first. A macro's arguments are parsed apart: the nodes around its call go on
@@ -138,6 +189,44 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              crate itself; a path in the arguments of a macro that this doesn't read; a `std::` entry in a package whose lib is `#![no_std]`, silent everywhere in it (clippy finds std only where it is linked: its build script, tests and examples do, the lib may); entries that name nothing are ignored where \
              clippy reports an error (allow-invalid or not)"
         }
+        Lint::DisallowedTypes => {
+            "a type in code that a macro writes, or in the arguments of a macro that this doesn't read; a type of the crate itself, one that a \
+             glob that isn't std's gives, and a path other than the configured one that a crate re-exports it by; the `Future` of an \
+             `async fn`; `Type::function` of a type that isn't one of the well known ones of std (it may be a trait), and the type in a \
+             pattern; a `use` of a name that isn't written like a type's (`c_int`); in a `#![no_std]` package a `std::` entry; an entry \
+             that names nothing, or something other than a type, isn't told"
+        }
+        Lint::DisallowedMacros => {
+            "a macro that isn't one of std's at its root, or is `file!`, `line!` or `column!`; a derive; one that another of std's calls \
+             (`format_args!` in `format!`); a call that is a format string, or in what another macro writes, or in the arguments of one that \
+             this doesn't read; one by a new name (`use std::vec as v`) unless it is a print's, `dbg!` or `todo!`; a macro of another crate that a `#[macro_use]` gives the name of std's is \
+             taken for std's; in a `#![no_std]` package a `std::` entry; an entry that names nothing isn't told"
+        }
+        Lint::DisallowedFields => {
+            "`value.field` where the type of the value isn't on the page (a range that is written out, a binding or parameter of a written \
+             type) or isn't std's, or is reached through a smart pointer; a field of a struct of the crate itself; in a `#![no_std]` package a `std::` entry; \
+             an entry that names nothing isn't told"
+        }
+        Lint::AwaitHoldingInvalidType => {
+            "a variable whose type isn't written and isn't a constructor's of std, and any type but the well known ones of std and the \
+             guards of `tracing`'s spans; one that is held only because it was borrowed before, or that only a macro uses after; what comes after \
+             a statement that may not return (a call of a function other than `drop`, a macro but the common ones of std); an \
+             `.await` in a branch, a loop or a macro, or more than 64 statements later; a value that has no variable"
+        }
+        Lint::MissingEnforcedImportRenames => {
+            "a path that starts at the crate itself or at a name that another `use` gives; a path other than the configured one that a \
+             crate re-exports the item by; in a `#![no_std]` package a `std::` entry; an entry that names nothing isn't told"
+        }
+        Lint::PointersInNomemAsmBlock => {
+            "a value whose type isn't on the page (a cast, `&raw`, a binding or parameter of a written type, `as_ptr` of a string or a \
+             `Vec`), and what comes after it in the call; an `asm!` in the arguments of a macro or with a `cfg` in it"
+        }
+        Lint::OnlyUsedInRecursion | Lint::SelfOnlyUsedInRecursion => {
+            "a function of an `impl` of a trait, and of a trait or a function in one that has generics; a call of the function by a path other \
+             than `f` or `Self::f`, or as a method on anything but `self`; a parameter that is in the arguments of a macro, in a block or \
+             a branch on its way to the call, or in an operator whose operands aren't both written with a primitive type; a value more than 8 operators from the call; a field of a \
+             parameter that isn't a tuple; a function with a `cfg` in it"
+        }
         Lint::Exit => {
             "a call in code that a macro writes, such as the body of a `macro_rules!`, and a path through a type alias or a glob that isn't std's"
         }
@@ -174,15 +263,32 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::super::tests::places;
-    use crate::Lint;
+    use crate::config::DisallowedPath;
+    use crate::{Config, Level, Lint, lint_source};
+
+    /// The entry `path` of a list, with nothing beside it.
+    pub(super) fn entry(path: &str) -> DisallowedPath {
+        DisallowedPath { path: path.to_string(), reason: None, replacement: None, allow_invalid: false }
+    }
+
+    /// The places of `lint` alone in `text`, with what `set` puts in the configuration.
+    pub(super) fn with(lint: Lint, text: &str, set: impl FnOnce(&mut Config)) -> Vec<(u32, u32)> {
+        let mut config = Config::default();
+        for &other in Lint::ALL {
+            config.set(other, Level::Allow);
+        }
+        config.set(lint, Level::Warn);
+        set(&mut config);
+        lint_source(text, &config).into_iter().map(|f| (f.line, f.column)).collect()
+    }
 
     /// Each input has one thing `n` times. With four times as many, the steps grow by about four: by sixteen if each
     /// looks at all the others.
     #[test]
     fn the_steps_grow_with_the_size() {
-        use crate::{Config, lint_source, work::steps};
+        use crate::work::steps;
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 7] = [
+        let inputs: [(&str, Input); 13] = [
             ("methods that don't use self", |n| format!("struct S;\nimpl S {{\n{}}}\n", "fn m(&self) {}\n".repeat(n))),
             ("async functions", |n| "async fn f() {}\n".repeat(n)),
             ("async functions that are named", |n| format!("{}fn main() {{ f(); }}\n", "async fn f() {}\n".repeat(n))),
@@ -193,15 +299,26 @@ mod tests {
                 format!("enum E {{}}\nstruct S;\nimpl S {{\n{}}}\n", "async fn m(e: E) -> u8 { 1 }\n".repeat(n))
             }),
             ("calls of a path", |n| format!("use std::process::exit;\nfn f() {{ {} }}\n", "exit(1); std::env::var_os(\"A\"); ".repeat(n))),
+            ("types", |n| format!("fn f() {{ {} }}\n", "let v: Vec<u8> = Vec::new(); ".repeat(n))),
+            ("variables before an await", |n| {
+                format!("async fn f() {{ {} g().await; }}\n", "{ let v = Vec::new(); } let w = 1; ".repeat(n))
+            }),
+            ("held variables", |n| {
+                let lets: String = (0..n).map(|i| format!("let v{i}: Vec<u8> = Vec::new(); ")).collect();
+                format!("async fn f() {{ {lets} g().await; }}\n")
+            }),
+            ("imports", |n| format!("use std::{{{}}};\n", "fmt, ".repeat(n))),
+            ("own calls", |n| format!("fn f(x: u8, y: u8) {{ {} }}\n", "f(x + 1, y); ".repeat(n))),
+            ("macros", |n| format!("fn f() {{ {} }}\n", "println!(\"{}\", (1..2).start); ".repeat(n))),
             ("method calls", |n| format!("fn f(v: Option<u8>) {{ {} }}\n", "v.take(); ".repeat(n))),
         ];
         let mut config = Config::default();
-        config.disallowed_methods = vec![crate::config::DisallowedPath {
-            path: "std::option::Option::take".into(),
-            reason: None,
-            replacement: None,
-            allow_invalid: false,
-        }];
+        config.disallowed_methods = vec![entry("std::option::Option::take")];
+        config.disallowed_types = vec![entry("std::vec::Vec")];
+        config.disallowed_macros = vec![entry("std::println")];
+        config.disallowed_fields = vec![entry("std::ops::Range::start")];
+        config.await_holding_invalid_types = vec![entry("std::vec::Vec")];
+        config.enforced_import_renames = vec![crate::config::ImportRename { path: "std::fmt".into(), rename: "f".into() }];
         for (name, input) in inputs {
             let [small, large] = [100, 400].map(|n| {
                 let text = input(n);
