@@ -85,9 +85,9 @@ template, so a bump is made there and copied out, never here.
 ## Releasing
 
 Dispatching the Release workflow publishes main's newest green commit (binaries for Linux x86_64 and aarch64 musl
-and macOS arm64 on the GitHub release, and the crate on crates.io), and its bump pull request moves main to the
-next version. [RELEASING.md](RELEASING.md), which is the same in every tool, says what that takes. Other
-repositories pin a release the way they pin repo-rules: a line in `ci/tools.txt` and its SHA-256s.
+and macOS arm64 on the GitHub release, the crate on crates.io, and the formula in tinkworks/homebrew-tap), and its
+bump pull request moves main to the next version. [RELEASING.md](RELEASING.md), which is the same in every tool, says
+what that takes. Other repositories pin a release the way they pin repo-rules: a line in `ci/tools.txt` and its SHA-256s.
 
 ## Main is red
 
