@@ -49,6 +49,7 @@ mod unicode;
 pub(crate) mod uses;
 pub(crate) mod walk;
 
+use crate::preview::LintSet;
 use crate::tokens::Scope;
 use crate::work::metered;
 use crate::{Config, Lint};
@@ -133,6 +134,20 @@ struct Family {
     meter: Option<&'static str>,
     kinds: Kinds,
     check: fn(&SyntaxNode, &At<'_, '_>, &mut Sink<'_>),
+    /// Every lint that it may find: it isn't run where none of them is on. Without them it always is.
+    lints: Option<LintSet>,
+}
+
+impl Family {
+    /// This family with the lints that it may find, all of them: a test build panics when it finds another.
+    const fn of(self, lints: &[Lint]) -> Family {
+        Family { lints: Some(LintSet::of(lints)), ..self }
+    }
+
+    /// Whether one of its lints is on.
+    fn is_on(&self, on: &LintSet) -> bool {
+        self.lints.as_ref().is_none_or(|lints| lints.meets(on))
+    }
 }
 
 /// The kinds of node that a family is run on.
@@ -155,43 +170,139 @@ impl Kinds {
 
 /// A family whose file has `wants` and `check`.
 const fn declared(meter: &'static str, wants: fn(SyntaxKind) -> bool, check: fn(&SyntaxNode, &At<'_, '_>, &mut Sink<'_>)) -> Family {
-    Family { meter: Some(meter), kinds: Kinds::Declared(wants), check }
+    Family { meter: Some(meter), kinds: Kinds::Declared(wants), check, lints: None }
 }
 
 /// A family that is run on the kinds that `wants` says here.
 const fn given(meter: &'static str, wants: fn(SyntaxKind) -> bool, check: fn(&SyntaxNode, &At<'_, '_>, &mut Sink<'_>)) -> Family {
-    Family { meter: Some(meter), kinds: Kinds::Given(wants), check }
+    Family { meter: Some(meter), kinds: Kinds::Given(wants), check, lints: None }
 }
 
 /// A family that has `wants` and `check` and calls [`metered`] for each of its lints.
 const fn metering(wants: fn(SyntaxKind) -> bool, check: fn(&SyntaxNode, &At<'_, '_>, &mut Sink<'_>)) -> Family {
-    Family { meter: None, kinds: Kinds::Declared(wants), check }
+    Family { meter: None, kinds: Kinds::Declared(wants), check, lints: None }
 }
 
-/// Every family, in the order that the findings at one place are printed in.
+/// Every family, in the order that the findings at one place are printed in. One without a list (`of`) is run whatever is on.
 static FAMILIES: &[Family] = {
     use SyntaxKind as K;
     &[
-        declared("flow", flow::wants, |node, at, sink| flow::check(node, at.config, at.outside, sink)),
-        metering(idioms::wants, |node, at, sink| idioms::check(node, at.config, at.outside, sink)),
-        declared("branches", branches::wants, |node, at, sink| branches::check(node, at.config, at.outside, sink)),
-        declared("doc_markdown", doc_markdown::wants, |node, at, sink| doc_markdown::check(node, at.config, at.outside, sink)),
-        declared("imports", imports::wants, |node, at, sink| imports::check(node, at.config, at.outside, sink)),
-        declared("item_lints", item_lints::wants, |node, at, sink| item_lints::check(node, at.config, at.outside, sink)),
-        declared("lifetimes", lifetimes::wants, |node, at, sink| lifetimes::check(node, at.config, at.outside, sink)),
+        declared("flow", flow::wants, |node, at, sink| flow::check(node, at.config, at.outside, sink)).of(&[
+            Lint::BlockScrutinee,
+            Lint::BlocksInConditions,
+            Lint::CollapsibleIf,
+            Lint::EmptyLoop,
+            Lint::ExcessiveNesting,
+            Lint::IfSameThenElse,
+            Lint::InfallibleDestructuringMatch,
+            Lint::ManualNoopWaker,
+            Lint::ManualRangePatterns,
+            Lint::ManualTake,
+            Lint::MatchSingleBinding,
+            Lint::MisrefactoredAssignOp,
+            Lint::NeedlessBoolAssign,
+            Lint::NeedlessBorrowedReference,
+            Lint::NeedlessIfs,
+            Lint::ReserveAfterInitialization,
+            Lint::SelfAssignment,
+            Lint::SingleElementLoop,
+            Lint::SomeFilter,
+            Lint::UnusedUnit,
+        ]),
+        metering(idioms::wants, |node, at, sink| idioms::check(node, at.config, at.outside, sink)).of(&[
+            Lint::ApproxConstant,
+            Lint::CharsLastCmp,
+            Lint::CharsNextCmp,
+            Lint::CmpNull,
+            Lint::DefaultInsteadOfIterEmpty,
+            Lint::ExplicitWrite,
+            Lint::ManualCStrLiterals,
+            Lint::ModuloOne,
+            Lint::NeedlessParensOnRangeLiterals,
+            Lint::PrintLiteral,
+            Lint::PrintWithNewline,
+            Lint::PrintlnEmptyString,
+            Lint::UselessConcat,
+            Lint::WriteLiteral,
+            Lint::WriteWithNewline,
+            Lint::WritelnEmptyString,
+            Lint::ZeroPtr,
+        ]),
+        declared("branches", branches::wants, |node, at, sink| branches::check(node, at.config, at.outside, sink))
+            .of(&[Lint::SameFunctionsInIfCondition, Lint::UnnestedOrPatterns]),
+        declared("doc_markdown", doc_markdown::wants, |node, at, sink| doc_markdown::check(node, at.config, at.outside, sink)).of(&[
+            Lint::DocBrokenLink,
+            Lint::DocLazyContinuation,
+            Lint::DocLinkWithQuotes,
+            Lint::DocMarkdown,
+            Lint::DocNestedRefdefs,
+            Lint::DocOverindentedListItems,
+            Lint::EmptyDocs,
+        ]),
+        declared("imports", imports::wants, |node, at, sink| imports::check(node, at.config, at.outside, sink))
+            .of(&[Lint::EnumGlobUse, Lint::WildcardImports]),
+        declared("item_lints", item_lints::wants, |node, at, sink| item_lints::check(node, at.config, at.outside, sink)).of(&[
+            Lint::BorrowedBox,
+            Lint::InitNumberedFields,
+            Lint::Linkedlist,
+            Lint::NoMangleWithRustAbi,
+            Lint::PubUnderscoreFields,
+        ]),
+        declared("lifetimes", lifetimes::wants, |node, at, sink| lifetimes::check(node, at.config, at.outside, sink)).of(&[
+            Lint::ElidableLifetimeNames,
+            Lint::ExtraUnusedLifetimes,
+            Lint::NeedlessLifetimes,
+        ]),
         declared("non_expressive_names", non_expressive_names::wants, |node, at, sink| {
             non_expressive_names::check(node, at.config, at.outside, sink);
-        }),
-        declared("numbers", numbers::wants, |node, at, sink| numbers::check(node, at.config, at.outside, sink)),
-        metering(options::wants, |node, at, sink| options::check(node, at.config, at.outside, sink)),
-        metering(cognitive::wants, |node, at, sink| cognitive::check(node, at.config, at.own, at.outside, sink)),
+        })
+        .of(&[Lint::ManySingleCharNames, Lint::SimilarNames]),
+        declared("numbers", numbers::wants, |node, at, sink| numbers::check(node, at.config, at.outside, sink)).of(&[
+            Lint::CheckedConversions,
+            Lint::DoubleComparisons,
+            Lint::LegacyNumericConstants,
+            Lint::VerboseBitMask,
+        ]),
+        metering(options::wants, |node, at, sink| options::check(node, at.config, at.outside, sink)).of(&[
+            Lint::IneffectiveOpenOptions,
+            Lint::MapUnwrapOr,
+            Lint::NonsensicalOpenOptions,
+            Lint::PermissionsSetReadonlyFalse,
+            Lint::SuspiciousOpenOptions,
+        ]),
+        metering(cognitive::wants, |node, at, sink| cognitive::check(node, at.config, at.own, at.outside, sink))
+            .of(&[Lint::CognitiveComplexity, Lint::TooManyLines]),
         metering(uses::wants, |node, at, sink| uses::check(node, at.config, at.outside, sink)),
-        metering(declarations::wants, |node, at, sink| declarations::check(node, at.config, at.outside, sink)),
-        metering(blocks::wants, |node, at, sink| blocks::check(node, at.config, at.own, at.outside, sink)),
-        declared("bindings", bindings::wants, |node, at, sink| bindings::check(node, at.config, at.outside, sink)),
-        declared("mut_from_ref", borrows::wants, |node, at, sink| borrows::check(node, at.outside, sink)),
-        declared("items_after_test_module", test_module::wants, |node, at, sink| test_module::check(node, at.config, at.outside, sink)),
-        declared("trait_impls", trait_impls::wants, |node, at, sink| trait_impls::check(node, at.outside, sink)),
+        metering(declarations::wants, |node, at, sink| declarations::check(node, at.config, at.outside, sink)).of(&[
+            Lint::FnParamsExcessiveBools,
+            Lint::OptionOption,
+            Lint::RefOptionRef,
+            Lint::StructExcessiveBools,
+            Lint::StructFieldNames,
+            Lint::UnnecessaryLiteralBound,
+        ]),
+        metering(blocks::wants, |node, at, sink| blocks::check(node, at.config, at.own, at.outside, sink)).of(&[
+            Lint::CollapsibleElseIf,
+            Lint::IfNotElse,
+            Lint::ItemsAfterStatements,
+            Lint::ManualAssert,
+            Lint::UndocumentedUnsafeBlocks,
+        ]),
+        declared("bindings", bindings::wants, |node, at, sink| bindings::check(node, at.config, at.outside, sink)).of(&[
+            Lint::DisallowedNames,
+            Lint::DuplicateUnderscoreArgument,
+            Lint::ToplevelRefArg,
+        ]),
+        declared("mut_from_ref", borrows::wants, |node, at, sink| borrows::check(node, at.outside, sink)).of(&[Lint::MutFromRef]),
+        declared("items_after_test_module", test_module::wants, |node, at, sink| test_module::check(node, at.config, at.outside, sink))
+            .of(&[Lint::ItemsAfterTestModule]),
+        declared("trait_impls", trait_impls::wants, |node, at, sink| trait_impls::check(node, at.outside, sink)).of(&[
+            Lint::PartialeqNeImpl,
+            Lint::SerdeApiMisuse,
+            Lint::SuspiciousArithmeticImpl,
+            Lint::SuspiciousOpAssignImpl,
+            Lint::ToStringTraitImpl,
+        ]),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
@@ -205,67 +316,115 @@ static FAMILIES: &[Family] = {
                     metered("single_imports", || single_imports::check(node, sink));
                 }
             },
+            lints: Some(LintSet::of(&[Lint::SingleComponentPathImports])),
         },
-        given("pedantic_attributes", |kind| kind == K::ATTR, |node, at, sink| pedantic_attrs::check(node, at.config, sink)),
-        given("literals", |kind| kind == K::LITERAL, |node, at, sink| literals::check(node, at.config, at.outside, sink)),
-        given("raw_strings", |kind| kind == K::LITERAL, |node, at, sink| raw_strings::check(node, at.config, at.outside, sink)),
-        given("unicode", |kind| kind == K::LITERAL, |node, at, sink| unicode::check(node, at.outside, sink)),
-        given("invisible_characters", |kind| kind == K::LITERAL, |node, at, sink| invisible::check(node, at.outside, sink)),
-        given("tabs_in_doc_comments", |kind| kind == K::DOC_COMMENT, |node, _, sink| items::tabs(node, sink)),
-        given("doc_breaks", |kind| kind == K::DOC_COMMENT, |node, _, sink| doc_breaks::check(node, sink)),
-        given("bit_masks", |kind| matches!(kind, K::BIN_EXPR | K::IF_EXPR), |node, _, sink| bit_masks::check(node, sink)),
+        given("pedantic_attributes", |kind| kind == K::ATTR, |node, at, sink| pedantic_attrs::check(node, at.config, sink)).of(&[
+            Lint::AllowAttributes,
+            Lint::AllowAttributesWithoutReason,
+            Lint::IgnoreWithoutReason,
+            Lint::InlineAlways,
+            Lint::ShouldPanicWithoutExpect,
+        ]),
+        given("literals", |kind| kind == K::LITERAL, |node, at, sink| literals::check(node, at.config, at.outside, sink)).of(&[
+            Lint::InconsistentDigitGrouping,
+            Lint::LargeDigitGroups,
+            Lint::MistypedLiteralSuffixes,
+            Lint::MixedCaseHexLiterals,
+            Lint::OctalEscapes,
+            Lint::UnreadableLiteral,
+            Lint::UnusualByteGroupings,
+            Lint::ZeroPrefixedLiteral,
+        ]),
+        given("raw_strings", |kind| kind == K::LITERAL, |node, at, sink| raw_strings::check(node, at.config, at.outside, sink))
+            .of(&[Lint::NeedlessRawStringHashes, Lint::NeedlessRawStrings]),
+        given("unicode", |kind| kind == K::LITERAL, |node, at, sink| unicode::check(node, at.outside, sink))
+            .of(&[Lint::NonAsciiLiteral, Lint::UnicodeNotNfc]),
+        given("invisible_characters", |kind| kind == K::LITERAL, |node, at, sink| invisible::check(node, at.outside, sink))
+            .of(&[Lint::InvisibleCharacters]),
+        given("tabs_in_doc_comments", |kind| kind == K::DOC_COMMENT, |node, _, sink| items::tabs(node, sink))
+            .of(&[Lint::TabsInDocComments]),
+        given("doc_breaks", |kind| kind == K::DOC_COMMENT, |node, _, sink| doc_breaks::check(node, sink))
+            .of(&[Lint::DocCommentDoubleSpaceLinebreaks]),
+        given("bit_masks", |kind| matches!(kind, K::BIN_EXPR | K::IF_EXPR), |node, _, sink| bit_masks::check(node, sink))
+            .of(&[Lint::DecimalBitwiseOperands]),
         given(
             "expressions",
             |kind| matches!(kind, K::BIN_EXPR | K::CALL_EXPR | K::IF_EXPR | K::METHOD_CALL_EXPR | K::PAREN_EXPR),
             |node, at, sink| expressions::check(node, at.outside, sink),
-        ),
+        )
+        .of(&[
+            Lint::DoubleParens,
+            Lint::IntPlusOne,
+            Lint::MultiAssignments,
+            Lint::NeedlessElse,
+            Lint::OptionEnvUnwrap,
+            Lint::Precedence,
+        ]),
         given(
             "formatting",
             |kind| matches!(kind, K::ARRAY_EXPR | K::BIN_EXPR | K::IF_EXPR),
             |node, at, sink| {
                 formatting::check(node, at.outside, sink);
             },
-        ),
+        )
+        .of(&[
+            Lint::PossibleMissingComma,
+            Lint::PossibleMissingElse,
+            Lint::SuspiciousAssignmentFormatting,
+            Lint::SuspiciousElseFormatting,
+            Lint::SuspiciousUnaryOpFormatting,
+        ]),
         given(
             "almost_complete_range",
             |kind| matches!(kind, K::RANGE_EXPR | K::RANGE_PAT),
             |node, _, sink| {
                 patterns::almost_complete_range(node, sink);
             },
-        ),
+        )
+        .of(&[Lint::AlmostCompleteRange]),
         given(
             "patterns",
             |kind| matches!(kind, K::IDENT_PAT | K::RECORD_PAT | K::SLICE_PAT | K::TUPLE_PAT | K::TUPLE_STRUCT_PAT),
             |node, _, sink| patterns::check(node, sink),
-        ),
-        given("let_with_type_underscore", |kind| kind == K::LET_STMT, |node, _, sink| items::underscore_type(node, sink)),
+        )
+        .of(&[Lint::RedundantAtRestPattern, Lint::RedundantPattern, Lint::UnneededWildcardPattern]),
+        given("let_with_type_underscore", |kind| kind == K::LET_STMT, |node, _, sink| items::underscore_type(node, sink))
+            .of(&[Lint::LetWithTypeUnderscore]),
         given(
             "underscores",
             |kind| matches!(kind, K::LET_STMT | K::MATCH_ARM | K::PARAM),
             |node, at, sink| {
                 underscores::check(node, at.outside, sink);
             },
-        ),
-        given("builtin_type_shadow", |kind| kind == K::TYPE_PARAM, |node, _, sink| items::builtin_type_shadow(node, sink)),
-        given("needless_arbitrary_self_type", |kind| kind == K::SELF_PARAM, |node, _, sink| items::arbitrary_self_type(node, sink)),
+        )
+        .of(&[Lint::JustUnderscoresAndDigits]),
+        given("builtin_type_shadow", |kind| kind == K::TYPE_PARAM, |node, _, sink| items::builtin_type_shadow(node, sink))
+            .of(&[Lint::BuiltinTypeShadow]),
+        given("needless_arbitrary_self_type", |kind| kind == K::SELF_PARAM, |node, _, sink| items::arbitrary_self_type(node, sink))
+            .of(&[Lint::NeedlessArbitrarySelfType]),
         given(
             "macro_definitions",
             |kind| matches!(kind, K::MACRO_DEF | K::MACRO_RULES),
             |node, at, sink| {
                 macro_calls::definition(node, at.config, sink);
             },
-        ),
-        given("multiple_bound_locations", |kind| kind == K::FN, |node, _, sink| items::bound_locations(node, sink)),
+        )
+        .of(&[Lint::CrateInMacroDef, Lint::NonstandardMacroBraces]),
+        given("multiple_bound_locations", |kind| kind == K::FN, |node, _, sink| items::bound_locations(node, sink))
+            .of(&[Lint::MultipleBoundLocations]),
         given(
             "redundant_static_lifetimes",
             |kind| matches!(kind, K::CONST | K::STATIC),
             |node, at, sink| {
                 items::static_lifetimes(node, at.config, sink);
             },
-        ),
-        given("unsafe_removed_from_name", |kind| kind == K::USE, |node, _, sink| items::unsafe_removed(node, sink)),
-        given("needless_pub_self", attributes::is_item_kind, |node, _, sink| items::pub_self(node, sink)),
-        given("empty_lines", attributes::is_item_kind, |node, _, sink| empty_lines::check(node, sink)),
+        )
+        .of(&[Lint::RedundantStaticLifetimes]),
+        given("unsafe_removed_from_name", |kind| kind == K::USE, |node, _, sink| items::unsafe_removed(node, sink))
+            .of(&[Lint::UnsafeRemovedFromName]),
+        given("needless_pub_self", attributes::is_item_kind, |node, _, sink| items::pub_self(node, sink)).of(&[Lint::NeedlessPubSelf]),
+        given("empty_lines", attributes::is_item_kind, |node, _, sink| empty_lines::check(node, sink))
+            .of(&[Lint::EmptyLineAfterDocComments, Lint::EmptyLineAfterOuterAttr]),
     ]
 };
 
@@ -275,6 +434,13 @@ static BY_KIND: LazyLock<Vec<Vec<&'static Family>>> = LazyLock::new(by_kind);
 fn by_kind() -> Vec<Vec<&'static Family>> {
     let kinds = (0..=SyntaxKind::__LAST as u16).map(SyntaxKind::from);
     kinds.map(|kind| FAMILIES.iter().filter(|f| f.kinds.has(kind, false)).collect()).collect()
+}
+
+/// The meters of the families that say their lints, without those that a call in [`lint`] counts for too.
+#[cfg(test)]
+pub(crate) fn listed_meters() -> Vec<&'static str> {
+    let shared = ["invisible_characters", "pedantic_attributes", "unicode"];
+    FAMILIES.iter().filter(|f| f.lints.is_some()).filter_map(|f| f.meter).filter(|m| !shared.contains(m)).collect()
 }
 
 /// Is a lint of this module for a node of `kind` in a macro's arguments?
@@ -290,9 +456,22 @@ pub(crate) fn wants(kind: SyntaxKind) -> bool {
 /// Run on `node` itself the lints for its kind. `outside` is the macro call whose arguments `node` is in.
 fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let at = At { config, own, outside };
-    let run = |family: &Family, sink: &mut Sink<'_>| match family.meter {
-        Some(meter) => metered(meter, || (family.check)(node, &at, sink)),
-        None => (family.check)(node, &at, sink),
+    let run = |family: &Family, sink: &mut Sink<'_>| {
+        if !family.is_on(&config.on) {
+            return;
+        }
+        let sink = &mut |lint: Lint, at: &SyntaxNode, start: TextSize, message: Cow<'static, str>| {
+            debug_assert!(
+                family.lints.as_ref().is_none_or(|lints| lints.has(lint)),
+                "`{}` is not among the lints that FAMILIES says of its family (`of`)",
+                lint.name()
+            );
+            sink(lint, at, start, message);
+        };
+        match family.meter {
+            Some(meter) => metered(meter, || (family.check)(node, &at, sink)),
+            None => (family.check)(node, &at, sink),
+        }
     };
     if walk::every_kind() {
         FAMILIES.iter().filter(|f| f.kinds.has(node.kind(), true)).for_each(|family| run(family, sink));

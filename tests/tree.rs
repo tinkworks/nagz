@@ -58,7 +58,7 @@ fn workspace() -> Dir {
 #[test]
 fn each_package_gets_its_own_levels_and_other_workspaces_are_skipped() {
     let d = workspace();
-    let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     let shown: Vec<_> = report.findings.iter().map(|(p, f)| (p.as_str(), f.lint, f.line)).collect();
     // As clippy 1.100.1 has it (2026-12-20): the root's cfg_attr allows a/src/t.rs, which is test code, and not a's
     // test, which is a crate of its own. b allows it, `skipped` is excluded, `other` is its own workspace and `target`
@@ -79,7 +79,7 @@ fn the_packages_of_another_workspace_are_left_alone_too() {
     d.write("other/out/src/used.rs", UNWRAP);
     d.write("loose/Cargo.toml", "[package]\nname = \"loose\"\n[lints.clippy]\nunwrap_used = \"warn\"\n");
     d.write("loose/src/lib.rs", UNWRAP);
-    let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     let shown: Vec<_> = report.findings.iter().map(|(p, f)| (p.as_str(), f.line)).collect();
     assert_eq!(shown, [("a/src/lib.rs", 3), ("a/tests/it.rs", 1), ("loose/src/lib.rs", 1)]);
     // `in` takes its lints from `other`, which is right there: nothing to warn about.
@@ -96,7 +96,7 @@ fn the_packages_of_another_workspace_are_left_alone_too() {
 
     // As the root of its own run, each is linted.
     for (root, file) in [("other", "in/src/lib.rs"), ("other/out", "src/lib.rs")] {
-        let report = lint_tree(&d.path().join(root), &Config::default(), &mut Cache::default(), 2);
+        let report = lint_tree(&d.path().join(root), &Config::with_every_preview(), &mut Cache::default(), 2);
         assert!(report.findings.iter().any(|(p, _)| p == file), "{root}");
     }
 }
@@ -105,13 +105,13 @@ fn the_packages_of_another_workspace_are_left_alone_too() {
 fn a_second_run_answers_every_file_from_the_cache_and_a_changed_file_alone_is_linted() {
     let d = workspace();
     let mut cache = Cache::default();
-    let first = lint_tree(d.path(), &Config::default(), &mut cache, 3);
+    let first = lint_tree(d.path(), &Config::with_every_preview(), &mut cache, 3);
     assert_eq!(first.hits, 0);
-    let again = lint_tree(d.path(), &Config::default(), &mut cache, 1);
+    let again = lint_tree(d.path(), &Config::with_every_preview(), &mut cache, 1);
     assert_eq!((again.hits, again.files), (4, 4));
     assert_eq!(again.findings, first.findings);
     d.write("a/src/lib.rs", &format!("#![cfg_attr(test, allow(clippy::unwrap_used))]\nmod t;\n{UNWRAP}pub fn g() {{ dbg!(1); }}\n"));
-    let changed = lint_tree(d.path(), &Config::default(), &mut cache, 1);
+    let changed = lint_tree(d.path(), &Config::with_every_preview(), &mut cache, 1);
     assert_eq!(changed.hits, 3);
     assert_eq!(changed.findings.len(), 3);
 }
@@ -120,9 +120,9 @@ fn a_second_run_answers_every_file_from_the_cache_and_a_changed_file_alone_is_li
 fn a_change_to_the_crate_root_s_allows_lints_the_crate_again() {
     let d = workspace();
     let mut cache = Cache::default();
-    let _ = lint_tree(d.path(), &Config::default(), &mut cache, 1);
+    let _ = lint_tree(d.path(), &Config::with_every_preview(), &mut cache, 1);
     d.write("a/src/lib.rs", &format!("mod t;\n{UNWRAP}"));
-    let again = lint_tree(d.path(), &Config::default(), &mut cache, 1);
+    let again = lint_tree(d.path(), &Config::with_every_preview(), &mut cache, 1);
     // The root's allow was part of the answers of its crate's files, and not of b's file or of a's test, a crate of its own.
     assert_eq!(again.hits, 2);
     assert_eq!(again.findings.len(), 3);
@@ -137,7 +137,7 @@ fn one_package(levels: &str) -> Dir {
 }
 
 fn found(d: &Dir) -> Vec<(String, Lint)> {
-    let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     report.findings.into_iter().map(|(p, f)| (p, f.lint)).collect()
 }
 
@@ -186,7 +186,7 @@ fn an_attribute_that_a_cfg_attr_gives_to_no_build_of_the_target_is_not_there() {
     // A macro loads it: in which builds isn't seen.
     d.write("a/src/lib.rs", &format!("{text}macro_rules! on {{ ($($t:tt)*) => {{ $($t)* }} }}\non! {{ mod loaded; }}\n"));
     d.write("a/src/loaded.rs", &text);
-    let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     for lint in [Lint::AllowAttributes, Lint::InlineAlways] {
         let of =
             |file: &str| -> Vec<u32> { report.findings.iter().filter(|(p, f)| p == file && f.lint == lint).map(|(_, f)| f.line).collect() };
@@ -229,9 +229,9 @@ fn a_change_to_a_parent_s_allow_lints_the_child_again_and_the_cache_knows_it() {
     d.write("a/src/lib.rs", "#[allow(clippy::unwrap_used)]\nmod x;\n");
     d.write("a/src/x.rs", UNWRAP);
     let mut cache = Cache::default();
-    assert_eq!(lint_tree(d.path(), &Config::default(), &mut cache, 1).findings, []);
+    assert_eq!(lint_tree(d.path(), &Config::with_every_preview(), &mut cache, 1).findings, []);
     d.write("a/src/lib.rs", "mod x;\n");
-    let again = lint_tree(d.path(), &Config::default(), &mut cache, 1);
+    let again = lint_tree(d.path(), &Config::with_every_preview(), &mut cache, 1);
     assert_eq!(again.findings.len(), 1);
     assert_eq!(again.hits, 0);
 }
@@ -239,7 +239,7 @@ fn a_change_to_a_parent_s_allow_lints_the_child_again_and_the_cache_knows_it() {
 #[test]
 fn files_in_memory_give_the_same_answer_as_the_directory() {
     let d = workspace();
-    let on_disk = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    let on_disk = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     let mut held = Vec::new();
     for rel in [
         "Cargo.toml",
@@ -256,7 +256,7 @@ fn files_in_memory_give_the_same_answer_as_the_directory() {
     ] {
         held.push((PathBuf::from(rel), std::fs::read(d.path().join(rel)).expect("a file")));
     }
-    let in_memory = nagz::lint_files(&nagz::Memory::new(held), &Config::default(), &mut Cache::default(), 2);
+    let in_memory = nagz::lint_files(&nagz::Memory::new(held), &Config::with_every_preview(), &mut Cache::default(), 2);
     assert_eq!(in_memory.findings, on_disk.findings);
     assert_eq!(in_memory.files, on_disk.files);
 }
@@ -309,7 +309,7 @@ fn allow_unwrap_in_tests_in_clippy_toml_spares_test_code_only() {
         "a/src/lib.rs",
         "#[test]\nfn t() { Some(1u8).unwrap(); }\nfn helper() { Some(1u8).unwrap(); }\n#[cfg(test)]\nmod tests { fn h() { Some(1u8).unwrap(); } }\n",
     );
-    let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
     let lines: Vec<u32> = report.findings.iter().map(|(_, f)| f.line).collect();
     assert_eq!(lines, [3], "the helper beside the test, not the test or the cfg(test) module");
 }
@@ -327,7 +327,7 @@ fn force_warn_reports_what_a_manifest_or_an_attribute_allows_in_every_package() 
     let d = workspace();
     d.write("a/src/lib.rs", "#![allow(clippy::unwrap_used)]\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
     d.write("b/src/lib.rs", UNWRAP);
-    let mut config = Config::default();
+    let mut config = Config::with_every_preview();
     config.force_warn.push(Lint::UnwrapUsed);
     let report = lint_tree(d.path(), &config, &mut Cache::default(), 2);
     let files: Vec<&str> = report.findings.iter().filter(|(_, f)| f.lint == Lint::UnwrapUsed).map(|(p, _)| p.as_str()).collect();
@@ -342,7 +342,7 @@ fn a_root_package_has_its_own_lints_and_the_workspace_s_only_when_it_asks() {
         "[package]\nname = \"a\"\n[lints.clippy]\nunwrap_used = \"warn\"\n[workspace]\n[workspace.lints.clippy]\ntodo = \"warn\"\n",
     );
     own.write("src/lib.rs", &format!("{UNWRAP}pub fn t() {{ todo!() }}\n"));
-    let found = lint_tree(own.path(), &Config::default(), &mut Cache::default(), 1);
+    let found = lint_tree(own.path(), &Config::with_every_preview(), &mut Cache::default(), 1);
     let lints: Vec<Lint> = found.findings.iter().map(|(_, f)| f.lint).collect();
     assert_eq!(lints, [Lint::UnwrapUsed]);
 
@@ -352,7 +352,7 @@ fn a_root_package_has_its_own_lints_and_the_workspace_s_only_when_it_asks() {
         "[package]\nname = \"a\"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.clippy]\ntodo = \"warn\"\n",
     );
     inherits.write("src/lib.rs", &format!("{UNWRAP}pub fn t() {{ todo!() }}\n"));
-    let found = lint_tree(inherits.path(), &Config::default(), &mut Cache::default(), 1);
+    let found = lint_tree(inherits.path(), &Config::with_every_preview(), &mut Cache::default(), 1);
     let lints: Vec<Lint> = found.findings.iter().map(|(_, f)| f.lint).collect();
     assert_eq!(lints, [Lint::Todo]);
 }
@@ -365,7 +365,7 @@ fn a_crate_root_s_levels_hold_in_its_crate_and_no_other_of_the_package() {
     d.write("a/src/bin/tool.rs", UNWRAP);
     d.write("a/tests/it.rs", UNWRAP);
     let found = |d: &Dir| {
-        let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+        let report = lint_tree(d.path(), &Config::with_every_preview(), &mut Cache::default(), 2);
         report.findings.into_iter().map(|(p, f)| (p, f.level)).collect::<Vec<_>>()
     };
     let others = |level| [("a/src/bin/tool.rs".to_string(), level), ("a/tests/it.rs".to_string(), level)];
@@ -405,7 +405,7 @@ fn a_file_that_crates_share_has_the_levels_of_each() {
         }
         let mut cache = Cache::default();
         for run in ["first", "cached"] {
-            let report = lint_tree(d.path(), &Config::default(), &mut cache, 2);
+            let report = lint_tree(d.path(), &Config::with_every_preview(), &mut cache, 2);
             let levels: Vec<Level> = report.findings.iter().filter(|(path, _)| path == shared).map(|(_, f)| f.level).collect();
             assert_eq!(levels, want, "{shared}, {run}: {crates:?}");
         }

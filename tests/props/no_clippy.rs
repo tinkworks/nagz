@@ -23,12 +23,12 @@ fn rs_files(files: &BTreeMap<String, String>) -> usize {
 /// Lint `files` and say what the run did: its findings, and whether every file was answered (a worker that
 /// panicked drops its files without a word).
 fn lint(files: &dyn Files, cache: &mut Cache, threads: usize) -> (Findings, usize, usize) {
-    let report = lint_files(files, &Config::default(), cache, threads);
+    let report = lint_files(files, &Config::with_every_preview(), cache, threads);
     (report.findings, report.files, report.hits)
 }
 
 fn nagz_cli(root: &Path, extra: &[&str]) -> (i32, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).args(extra).output().expect("nagz runs");
+    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).args(["--preview", "all"]).args(extra).output().expect("nagz runs");
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -59,6 +59,25 @@ fn pruning_never_changes_findings() {
         20_261_221,
     )
     .check();
+}
+
+/// A lint is in `GENERATED` only when the crates that are compared with clippy have findings of it, at the levels they have there:
+/// in as many of them as the weekly run compares.
+#[test]
+fn the_crates_have_findings_of_every_lint_that_is_said_to_be_generated() {
+    let found = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    property(model::case(2), |_cx, case: model::Case| {
+        let findings = lint(&memory(&case.write().contents()), &mut Cache::default(), 1).0;
+        found.lock().expect("no panic").extend(findings.iter().map(|(_, f)| f.lint.name()));
+    })
+    .runs(1000)
+    .seed(20_261_223)
+    .slow_case_ms(None)
+    .total_generation_timeout_ms(None)
+    .check();
+    let found = found.into_inner().expect("no panic");
+    let missing: Vec<_> = model::GENERATED.iter().filter(|name| !found.contains(**name)).collect();
+    assert!(missing.is_empty(), "no generated crate has a finding of {missing:?}: {found:?}");
 }
 
 #[test]
@@ -121,7 +140,7 @@ fn threads_and_storage_do_not_change_the_answer() {
             }
             let dir = Scratch::new("disk");
             dir.write(&files);
-            let disk = lint_tree(&dir.0, &Config::default(), &mut Cache::default(), 3);
+            let disk = lint_tree(&dir.0, &Config::with_every_preview(), &mut Cache::default(), 3);
             prop_assert_eq!(&disk.findings, &want.0, "from disk against from memory");
         }),
         8,
