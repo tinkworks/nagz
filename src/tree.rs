@@ -381,6 +381,21 @@ fn unreached(path: &Path) -> Inherited {
     Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests") }
 }
 
+/// What files other than its own decide of a file's findings, which a change may alter where the file stays the same.
+pub(crate) struct Elsewhere {
+    guessed: Guessed,
+    /// The findings of a file by itself that a macro takes back.
+    by_macro: HashSet<crate_lints::Place>,
+}
+
+impl Elsewhere {
+    /// The files that it differs for.
+    pub(crate) fn differ(&self, other: &Elsewhere) -> HashSet<PathBuf> {
+        let by_macro = self.by_macro.symmetric_difference(&other.by_macro).map(|(path, ..)| path.clone());
+        self.guessed.differ(&other.guessed).into_iter().chain(by_macro).collect()
+    }
+}
+
 /// How a file is had that no crate is seen to have: as the modules that [`Guessed`] takes it for, by itself, or both, unless it is
 /// idle. `package` is its package's configuration, with the attributes of the crate's root and without: a guess has those.
 fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Config, &'a Config)) -> Vec<Crates<'a>> {
@@ -639,7 +654,7 @@ pub(crate) fn lint_scoped(
     cache: &mut Cache,
     threads: usize,
     scope: Option<&Scope>,
-) -> (Report, HashSet<PathBuf>, Guessed) {
+) -> (Report, HashSet<PathBuf>, Elsewhere) {
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
@@ -699,7 +714,7 @@ pub(crate) fn lint_scoped(
     // Those of the first pass, of a file that isn't linted, and of one that is only read for the lints of its crate.
     let mut too_deep: BTreeSet<PathBuf> = deep.into_iter().collect();
     too_deep.extend(files.iter().zip(&read).filter(|(_, r)| r.as_ref().is_some_and(|r| r.too_deep)).map(|((path, _), _)| path.clone()));
-    let (found, cut) =
+    let (found, cut, by_macro) =
         metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep));
     for (path, f) in found.into_iter().filter(|(path, _)| !set_aside.contains(path)) {
         crate_wide.entry(shown(&path)).or_default().push(f);
@@ -724,7 +739,7 @@ pub(crate) fn lint_scoped(
             }
         };
         report.hits += usize::from(hit);
-        let stays = |f: &&Finding| f.lint != Lint::SingleComponentPathImports || in_crates[i] || private.contains(&files[i].0);
+        let stays = |f: &&Finding| is_kept(f, &files[i].0, in_crates[i] || private.contains(&files[i].0), &by_macro);
         report.findings.extend(found.iter().filter(stays).cloned().map(|f| (path.clone(), f)));
         if !hit {
             cache.insert(key, found);
@@ -741,7 +756,17 @@ pub(crate) fn lint_scoped(
     note_unseen(&mut report, &guessed, unseen.map(|((path, _), _)| path).collect(), root);
     let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !base.skip.is_empty() && counts(p)).collect();
     report.skips = skips(&base.skip, source, &counted, &set_aside);
-    (report, idle.into_iter().chain(set_aside).collect(), guessed)
+    (report, idle.into_iter().chain(set_aside).collect(), Elsewhere { guessed, by_macro })
+}
+
+/// Whether the finding `f` of the file `path` by itself is one of its crates' too. `private` says that no `pub mod` has the file, and
+/// `by_macro` which findings a macro takes back.
+fn is_kept(f: &Finding, path: &Path, private: bool, by_macro: &HashSet<crate_lints::Place>) -> bool {
+    match f.lint {
+        Lint::SingleComponentPathImports => private,
+        Lint::UnusedAsync => by_macro.is_empty() || !by_macro.contains(&(path.to_path_buf(), f.line, f.column)),
+        _ => true,
+    }
 }
 
 /// Fill [`Report::guessed`] and [`Report::alone`], where `unseen` are the files that no crate is seen to have: none
