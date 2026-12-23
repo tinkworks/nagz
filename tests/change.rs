@@ -371,6 +371,27 @@ fn a_mod_dropped_from_the_head_is_found_by_the_base_side_s_walk() {
     assert_eq!(got, [("b/src/y.rs", "g")]);
 }
 
+/// #123: a macro of another file says whether a loop over one element is a finding, in a file that the change leaves as it is.
+#[test]
+fn a_macro_that_no_longer_jumps_adds_the_findings_of_its_callers() {
+    let m = |body: &str| format!("macro_rules! each {{ ($x:expr) => {{ {body} }} }}\n");
+    let base = BTreeMap::from([
+        (PathBuf::from("Cargo.toml"), "[package]\nname = \"a\"\nedition = \"2024\"\n".to_string()),
+        (PathBuf::from("src/lib.rs"), "#[macro_use]\nmod m;\npub mod n;\n".to_string()),
+        (PathBuf::from("src/m.rs"), m("for i in 0..$x {}")),
+        (PathBuf::from("src/n.rs"), "pub fn f(a: u8) { for x in [a] { each!(x); } }\n".to_string()),
+    ]);
+    let mut head = base.clone();
+    head.insert(PathBuf::from("src/m.rs"), m("g($x)"));
+    let added = |from, to| {
+        let changed = [PathBuf::from("src/m.rs")];
+        let change = lint_change(&memory(from), &memory(to), &changed, &Config::with_every_preview(), &mut Cache::default(), 1);
+        change.added.into_iter().map(|a| (a.at.path, a.at.finding.lint.name())).collect::<Vec<_>>()
+    };
+    assert_eq!(added(&base, &head), [("src/n.rs".to_string(), "clippy::single_element_loop")]);
+    assert_eq!(added(&head, &base), []);
+}
+
 #[test]
 fn an_allow_dropped_from_a_mod_adds_the_findings_of_the_file_below() {
     let root = "[package]\nname = \"a\"\n[lints]\nworkspace = true\n[workspace.lints.clippy]\ntodo = \"warn\"\n";

@@ -52,6 +52,8 @@ pub(crate) struct Rule {
     pub(crate) gives: BTreeSet<String>,
     /// It calls a macro whose name its own call gives (`$i!(..)`).
     pub(crate) calls_given: bool,
+    /// It writes a `break` or a `continue`, or what the compiler makes one of: a `for`, a `while` or an `.await`.
+    pub(crate) jumps: bool,
     /// A proc macro: its call may be an attribute or a derive.
     pub(crate) is_proc: bool,
 }
@@ -242,6 +244,13 @@ fn write(body: &[Token<'_>], keep: &dyn Fn(&str) -> bool, rule: &mut Rule) {
     for (at, token) in body.iter().enumerate().filter(|(_, t)| is_ident(t)) {
         let here = Around { tokens: body, at };
         let word = bare(token.text);
+        rule.jumps |= match token.text {
+            "break" | "continue" | "while" => true,
+            "await" => here.before(1) == ".",
+            // Not the one of `impl A for B` or `for<'a> fn(&'a u8)`: only a loop's has an `in` after it and before the next `for`.
+            "for" => body[at + 1..].iter().find(|t| matches!(t.text, "for" | "in")).is_some_and(|t| t.text == "in"),
+            _ => false,
+        };
         let is_call = here.next(1) == "!" && body.get(at + 2).is_some_and(opens);
         if is_call && here.before(1) == "$" {
             rule.calls_given = true;
@@ -332,7 +341,10 @@ pub(crate) fn of_proc_macros(text: &str, keep: &dyn Fn(&str) -> bool) -> (Vec<St
             && let Some((_, inside)) = token.text.split_once('"')
         {
             let inside = inside.trim_end_matches('#');
+            // A message has words like `for` and `continue` too, so those of a string say nothing of a jump.
+            let jumps = rule.jumps;
             write(&self::tokens(inside.strip_suffix('"').unwrap_or(inside)), keep, &mut rule);
+            rule.jumps = jumps;
         }
     }
     (names, rule)

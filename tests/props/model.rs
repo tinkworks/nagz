@@ -1109,6 +1109,10 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
     let twice_cfg = twice && children.iter().any(undecided);
     let mut again: Vec<&'static str> = Vec::new();
     let mut imported: Vec<String> = Vec::new();
+    // The lines of the first test module, and for each item after it whether a build with tests has it and whether it is for Windows.
+    let mut test_module: Option<std::ops::Range<usize>> = None;
+    let mut after: Vec<(bool, bool)> = Vec::new();
+    let has = |attrs: &[Attr]| (narrow(place.builds, attrs).1, attrs.contains(&Attr::Cfg(Pred::Windows)));
     for item in items {
         match item {
             Item::Piece(p) => {
@@ -1119,6 +1123,8 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                     tags.push("glob-in-module");
                 }
                 let last = blocks.pop().unwrap_or_default();
+                // What goes before the piece itself has no attributes.
+                let alone = blocks.is_empty();
                 for block in blocks {
                     tree.text(file, &block.join("\n"), &tags);
                 }
@@ -1127,8 +1133,15 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                     cfg_attrs.push(Attr::Cfg(Pred::Test));
                 }
                 let tags = with_cfg(&tags, &cfg_attrs, place.builds);
+                let start = tree.files.get(file).map_or(0, Vec::len);
                 attr_lines(tree, file, &p.attrs, false, &tags);
                 tree.text(file, &last.join("\n"), &tags);
+                if test_module.is_some() {
+                    let (built, windows) = has(&cfg_attrs);
+                    after.push((built || (!alone && place.builds.1), windows));
+                } else if matches!(p.kind, Kind::UnwrapInTestMod) {
+                    test_module = Some(start..tree.files.get(file).map_or(0, Vec::len));
+                }
             }
             Item::Mod(c) => {
                 let name = NAMES[usize::from(c.name) % NAMES.len()];
@@ -1136,6 +1149,7 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                     continue;
                 }
                 write_mod(tree, file, place, c, name, (&mut again, twice, twice_cfg));
+                after.push(has(&c.attrs));
             }
             Item::Import { child, named, public } => {
                 if children.is_empty() {
@@ -1163,8 +1177,17 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 imported.push(path.clone());
                 attr_lines(tree, file, &cfgs, false, &tags);
                 tree.push(file, format!("{vis}use {path};"), &tags);
+                after.push(has(&cfgs));
             }
         }
+    }
+    // nagz reports the module for an item that only a target decides on, and clippy when its build has one.
+    if let Some(lines) = test_module
+        && after.iter().any(|(_, windows)| *windows)
+        && !after.iter().any(|(built, _)| *built)
+        && let Some(file) = tree.files.get_mut(file)
+    {
+        file[lines].iter_mut().for_each(|line| line.tags.push("cfg-off-after"));
     }
 }
 
@@ -1598,6 +1621,23 @@ pub(crate) fn path_in_a_file_loaded_twice() -> Case {
     let child = |name, form, attrs, items| Item::Mod(Child { name, form, public: false, attrs, inner: Vec::new(), items });
     let inside = child(0, Form::Path, Vec::new(), Vec::new());
     let items = vec![child(0, Form::File, Vec::new(), vec![inside]), child(1, Form::Twice, vec![Attr::Cfg(Pred::Unix)], Vec::new())];
+    let package = Package {
+        edition: 2021,
+        lints: Vec::new(),
+        inherit: false,
+        lib: Root { inner: Vec::new(), items },
+        bin: None,
+        test: None,
+        example: None,
+        clippy_toml: Vec::new(),
+    };
+    Case { packages: vec![package], workspace_lints: Vec::new() }
+}
+
+/// A library with a test module and then a function under `cfg(windows)`.
+pub(crate) fn off_after_a_test_module() -> Case {
+    let piece = |kind, attrs, id| Item::Piece(Piece { kind, attrs, id });
+    let items = vec![piece(Kind::UnwrapInTestMod, Vec::new(), 1), piece(Kind::ReturnLast, vec![Attr::Cfg(Pred::Windows)], 2)];
     let package = Package {
         edition: 2021,
         lints: Vec::new(),
