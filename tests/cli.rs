@@ -1782,6 +1782,33 @@ fn the_last_warnings_flag_wins() {
     check("", "", &["--force-warn", "clippy::needless_return", "-D", "warnings", "-A", "warnings"], warning);
 }
 
+/// A lint at warn that `-A warnings` keeps from being printed isn't allowed: it counts for what is at deny. Each is what
+/// `cargo clippy` 1.100.1 gives (2026-12-23).
+#[test]
+fn a_warning_that_is_not_printed_is_not_allowed() {
+    let quiet = format!("{PACKAGE}[lints.rust]\nwarnings = \"allow\"\n");
+    let after = "#![warn(warnings)]\n#[deny(clippy::items_after_test_module)]\n#[cfg(test)]\nmod tests {}\npub fn b() {}\n";
+    let twice = "#![warn(warnings)]\n#![deny(clippy::duplicate_mod)]\n#[warn(clippy::duplicate_mod)]\n#[path = \"m.rs\"]\npub mod a;\n\
+                 #[warn(clippy::duplicate_mod)]\n#[path = \"m.rs\"]\npub mod b;\n";
+    for (manifest, flags) in [(PACKAGE, &["-A", "warnings"][..]), (&quiet, &[])] {
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", after)];
+        same_as_clippy(&files, flags, &["error items_after_test_module src/lib.rs:4"], true);
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", twice), ("src/m.rs", "")];
+        same_as_clippy(&files, flags, &["error duplicate_mod src/lib.rs:3"], true);
+    }
+    // At warn for the crate, none is printed.
+    let warned = twice.replace("deny(", "warn(");
+    same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &warned), ("src/m.rs", "")], &["-A", "warnings"], &[], false);
+    // `needless_raw_string_hashes` looks only where `needless_raw_strings` is allowed.
+    let raw = "#![warn(warnings)]\npub const A: &str = r#\"a\"#;\n";
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", raw)];
+    let hashes = ["-D", "clippy::needless_raw_string_hashes", "-A", "warnings"];
+    same_as_clippy(&files, &[&["-W", "clippy::needless_raw_strings"][..], &hashes].concat(), &[], false);
+    same_as_clippy(&files, &hashes, &["error needless_raw_string_hashes src/lib.rs:2"], true);
+    let forced = [&["--force-warn", "clippy::needless_raw_strings"][..], &hashes].concat();
+    same_as_clippy(&files, &forced, &["warning needless_raw_strings src/lib.rs:2"], false);
+}
+
 #[test]
 fn the_last_warnings_flag_wins_for_a_file_of_no_package_too() {
     // `a.rs` is in no package, and has the workspace's levels: the flags come after those too.

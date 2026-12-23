@@ -360,13 +360,14 @@ impl Config {
 
     /// The level of a lint that nagz doesn't port and a manifest has at `level`: `warnings` counts for it too.
     pub(crate) fn with_warnings(&self, level: Level) -> Level {
-        self.unless_silent(reported(level, warnings_level(self.warnings, self.deny_warnings)))
+        reported(level, warnings_level(self.warnings, self.deny_warnings))
     }
 
-    /// `level`, or allow for one at warn after a last `-A warnings` or a manifest's: a `#![warn(warnings)]` doesn't bring
-    /// it back.
-    fn unless_silent(&self, level: Level) -> Level {
-        if level == Level::Warn && self.no_warnings && !self.deny_warnings { Level::Allow } else { level }
+    /// Whether what `lint` finds at `level` isn't printed: at warn, after a last `-A warnings` or a manifest's, which a
+    /// `#![warn(warnings)]` doesn't take back. The lint isn't allowed there for that: clippy still looks, and what it finds
+    /// counts for other findings.
+    pub(crate) fn is_silent(&self, lint: Lint, level: Level) -> bool {
+        level == Level::Warn && self.no_warnings && !self.deny_warnings && !self.force_warn.contains(&lint)
     }
 
     /// The crate root's level attributes, in order.
@@ -439,7 +440,8 @@ impl Config {
     /// says whether the build is one with `cfg(test)`, for a `cfg_attr`.
     /// The innermost attribute naming the lint or one of its groups decides, as rustc does, except that nothing
     /// lowers `forbid`. A lint that this leaves at warn then gets the level of `warnings` there, which the attributes
-    /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny.
+    /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny. What is at warn may
+    /// not be printed all the same: [`Config::is_silent`].
     pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
         if self.on.has(lint) { self.level_if_on(lint, test, attrs) } else { Level::Allow }
     }
@@ -466,14 +468,16 @@ impl Config {
         };
         self.crate_levels.iter().for_each(|text| apply(text));
         attrs.for_each(apply);
-        self.unless_silent(reported(own.level, warnings.level))
+        reported(own.level, warnings.level)
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
-    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none. One that is off has
-    /// levels only where it hides another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own.
+    /// whether they have `cfg(test)`. clippy prints a finding for each. One that is off has levels only where it hides
+    /// another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own. So has one that isn't
+    /// printed ([`Config::is_silent`]), and its level is then `allow`, which is there for nothing else.
     pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], attrs: &[&str]) -> BTreeSet<Level> {
-        if !self.on.has(lint) && !crate::syntax::shadows::hides_one_of(lint, &self.on) {
+        let hides = crate::syntax::shadows::hides_one_of(lint, &self.on);
+        if !self.on.has(lint) && !hides {
             return BTreeSet::new();
         }
         let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
@@ -481,7 +485,8 @@ impl Config {
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
         let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
         let levels = builds.iter().map(|&test| self.level_if_on(lint, test, attrs.iter().copied()));
-        levels.filter(|&l| l != Level::Allow).collect()
+        let levels = levels.filter(|&l| l != Level::Allow);
+        levels.map(|l| if self.is_silent(lint, l) { Level::Allow } else { l }).filter(|&l| l != Level::Allow || hides).collect()
     }
 
     /// Apply a `clippy.toml`: the options that the ported lints read, which are the fields of [`Config`] named after
