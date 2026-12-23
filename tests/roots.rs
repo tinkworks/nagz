@@ -120,6 +120,22 @@ fn a_climb_out_of_a_symlink_is_the_system_s() {
     }
 }
 
+/// As clippy 1.100.1 has it (2026-12-23): the allow above `x` holds, and `twice.rs` is loaded twice.
+#[test]
+fn a_path_out_of_the_root_and_back_is_the_file_in_it() {
+    let d = Dir::new();
+    d.write("pkg/Cargo.toml", "[package]\nname = \"pkg\"\nedition = \"2024\"\n");
+    let lib = "#[allow(clippy::needless_return)]\n#[path = \"../../pkg/src/x.rs\"]\npub mod x;\n\
+               #[path = \"twice.rs\"]\npub mod a;\n#[path = \"../../pkg/src/twice.rs\"]\npub mod b;\n";
+    d.write("pkg/src/lib.rs", lib);
+    d.write("pkg/src/x.rs", "pub fn f() -> u8 {\n    return 1;\n}\n");
+    d.write("pkg/src/twice.rs", "pub fn g() -> u8 {\n    1\n}\n");
+    let out = d.nagz(".", &["pkg"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(places(&out), ["src/lib.rs:4:1"], "{stdout}");
+    assert!(stdout.contains("clippy::duplicate_mod"), "{stdout}");
+}
+
 #[test]
 fn a_base_s_root_is_the_same_however_it_is_written() {
     let d = Dir::new();
@@ -290,7 +306,7 @@ fn a_file_that_nests_too_deep_is_not_checked_and_the_run_says_so() {
     assert_eq!(out.status.code(), Some(0));
     assert!(
         String::from_utf8_lossy(&out.stderr)
-            .contains("note: tests/data/x.rs wasn't checked: it can't be read or nests too deep, and no crate uses it")
+            .contains("note: tests/data/x.rs wasn't checked: it can't be read or nests too deep, and no crate is seen to use it")
     );
     std::fs::write(d.0.join("src/deep.rs"), b"// \xff\npub fn f() {}\n").expect("a file");
     d.write("src/lib.rs", "#![deny(clippy::unwrap_used)]\nmod deep;\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");

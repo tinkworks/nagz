@@ -369,22 +369,34 @@ fn is_version(text: &str) -> bool {
 /// directory for members. One that is the workspace's has its path in the root's manifest, `of_root`; the second is whether
 /// the path starts from there.
 pub(crate) fn path_dependencies(doc: &Table, of_root: &Table) -> Vec<(String, bool)> {
-    let targets = doc.get("target").and_then(Value::as_table).into_iter().flat_map(Table::values).filter_map(Value::as_table);
     let shared = of_root.get("workspace").and_then(|w| w.get("dependencies"));
-    let mut out = Vec::new();
-    for place in std::iter::once(doc).chain(targets) {
-        for kind in ["dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies"] {
-            for (name, dependency) in place.get(kind).and_then(Value::as_table).into_iter().flatten() {
-                let path = |d: Option<&Value>| d.and_then(|d| d.get("path")).and_then(Value::as_str).map(String::from);
-                if dependency.get("workspace").and_then(Value::as_bool) == Some(true) {
-                    out.extend(path(shared.and_then(|s| s.get(name))).map(|p| (p, true)));
-                } else {
-                    out.extend(path(Some(dependency)).map(|p| (p, false)));
-                }
-            }
+    let path = |d: Option<&Value>| d.and_then(|d| d.get("path")).and_then(Value::as_str).map(String::from);
+    let one = |(_, name, dependency): (bool, &str, &Value)| {
+        if dependency.get("workspace").and_then(Value::as_bool) == Some(true) {
+            path(shared.and_then(|s| s.get(name))).map(|p| (p, true))
+        } else {
+            path(Some(dependency)).map(|p| (p, false))
         }
-    }
-    out
+    };
+    dependency_tables(doc).filter_map(one).collect()
+}
+
+/// Each dependency in the manifest `doc`, for every target, by the name it has there, and whether only the package's own tests,
+/// benchmarks and examples have it.
+pub(crate) fn dependency_tables(doc: &Table) -> impl Iterator<Item = (bool, &str, &Value)> {
+    const KINDS: &[(&str, bool)] = &[
+        ("dependencies", false),
+        ("dev-dependencies", true),
+        ("dev_dependencies", true),
+        ("build-dependencies", false),
+        ("build_dependencies", false),
+    ];
+    let targets = doc.get("target").and_then(Value::as_table).into_iter().flat_map(Table::values).filter_map(Value::as_table);
+    std::iter::once(doc).chain(targets).flat_map(|place| {
+        KINDS.iter().flat_map(move |&(kind, dev)| {
+            place.get(kind).and_then(Value::as_table).into_iter().flatten().map(move |(name, value)| (dev, name.as_str(), value))
+        })
+    })
 }
 
 #[cfg(test)]
