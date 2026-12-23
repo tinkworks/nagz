@@ -32,6 +32,7 @@ mod macro_calls;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
 pub(crate) mod options;
+pub(crate) mod panics;
 mod patterns;
 mod pedantic_attrs;
 pub(crate) mod raw_strings;
@@ -287,6 +288,12 @@ static FAMILIES: &[Family] = {
             Lint::ItemsAfterStatements,
             Lint::ManualAssert,
             Lint::UndocumentedUnsafeBlocks,
+        ]),
+        metering(panics::wants, |node, at, sink| panics::check(node, at.config, at.own, at.outside, sink)).of(&[
+            Lint::IndexingSlicing,
+            Lint::Panic,
+            Lint::PanicInResultFn,
+            Lint::StringSlice,
         ]),
         declared("bindings", bindings::wants, |node, at, sink| bindings::check(node, at.config, at.outside, sink)).of(&[
             Lint::DisallowedNames,

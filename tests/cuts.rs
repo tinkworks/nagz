@@ -48,8 +48,9 @@ fn pieces() -> Vec<String> {
 /// that, 3.4 million of which cut every ending at its shortest (`endings`), the shards took 84 s in all (`cargo nextest
 /// run --cargo-profile ci --profile ci -E 'binary(cuts)'`), where main's fixtures before batch 1 of #61, cut at every
 /// place, took 203 s. Batch 12 of #61 left the thinnest piece 46 cuts at 20 million, under the floor, so the budget
-/// grew by 7.5% to keep it at 51; batch 22 left it 49, and the budget grew by 5% (2026-12-23).
-const BUDGET: u64 = 22_600_000;
+/// grew by 7.5% to keep it at 51; batch 22 left it 49, and the budget grew by 5% (2026-12-23). The
+/// fixtures of the lints on panics (#103) left it 49 too, so it grew by 5% again.
+const BUDGET: u64 = 23_700_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

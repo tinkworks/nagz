@@ -115,7 +115,7 @@ pub(crate) fn may_rename_std(text: &str) -> bool {
 }
 
 /// Whether `text` may have `use std::println as p;` or the like: an `as` after the name of a macro of std's that a lint
-/// looks for (`dbg`, `todo` and the four prints), with spaces or a comment between. Found in the text, so that a file with
+/// looks for (`dbg`, `todo`, the three that panic and the four prints), with spaces or a comment between. Found in the text, so that a file with
 /// none parses no imports for it.
 fn may_rename_a_lint_s_macro(text: &str) -> bool {
     let in_word = |c: char| c == '_' || c.is_alphanumeric();
@@ -128,7 +128,7 @@ fn may_rename_a_lint_s_macro(text: &str) -> bool {
             return true;
         }
         let word = before.rsplit(|c: char| !in_word(c)).next().unwrap_or("");
-        matches!(word, "dbg" | "todo" | "print" | "println" | "eprint" | "eprintln")
+        matches!(word, "dbg" | "todo" | "print" | "println" | "eprint" | "eprintln" | "panic" | "unimplemented" | "unreachable")
     })
 }
 
@@ -597,6 +597,8 @@ fn may_find(tree: &SyntaxNode) -> bool {
             K::WHITESPACE if last == K::ELSE_KW => text.contains('\n'),
             K::AT | K::CONST_KW | K::FN_KW | K::POUND | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
             K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()) || super::idioms::may_matter(&token),
+            // An index, for the lints that look at one.
+            K::L_BRACK if infix && super::panics::looks_at_indices() => true,
             // `&&` at the start of a line, and a closure's `->`.
             K::AMP | K::AMP2 if infix && new_line => true,
             K::R_ANGLE if last == K::MINUS => true,

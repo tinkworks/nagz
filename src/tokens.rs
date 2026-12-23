@@ -9,28 +9,34 @@ use crate::Lint;
 use crate::modtree::attr_text;
 use crate::nesting;
 use crate::source::{self, head_start};
+use crate::syntax::scan::wanted;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, Direction, Edition, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// What `unwrap_used` says of a call of `method`, for the methods it covers.
-pub(crate) fn unwrap_message(method: &str) -> Option<&'static str> {
+/// What `unwrap_used` or `expect_used` says of a call of `method`, for the methods they cover.
+pub(crate) fn unwrap_message(method: &str) -> Option<(Lint, &'static str)> {
     match method {
-        "unwrap" => Some("used `unwrap()` on an `Option` or a `Result` value"),
-        "unwrap_err" => Some("used `unwrap_err()` on a `Result` value"),
+        "unwrap" => Some((Lint::UnwrapUsed, "used `unwrap()` on an `Option` or a `Result` value")),
+        "unwrap_err" => Some((Lint::UnwrapUsed, "used `unwrap_err()` on a `Result` value")),
+        "expect" => Some((Lint::ExpectUsed, "used `expect()` on an `Option` or a `Result` value")),
+        "expect_err" => Some((Lint::ExpectUsed, "used `expect_err()` on a `Result` value")),
         _ => None,
     }
 }
 
 pub(crate) const DBG: &str = "the `dbg!` macro is intended as a debugging tool";
 pub(crate) const TODO: &str = "`todo` should not be present in production code";
+pub(crate) const PANIC: &str = "`panic` should not be present in production code";
+pub(crate) const UNIMPLEMENTED: &str = "`unimplemented` should not be present in production code";
+pub(crate) const UNREACHABLE: &str = "usage of the `unreachable!` macro";
 pub(crate) const BYTE_CHARS: &str = "can be more succinctly written as a byte str";
 
 /// `Option::unwrap(x)`, `<Result<u8, u8>>::unwrap_err(x)` and `(Option::unwrap)(x)`: the method called by its path, or
 /// by that of an alias of the file. `outer` is the macro call that the tree of `call` is the arguments of, if it is.
-pub(crate) fn unwrap_by_path(call: &ast::CallExpr, outer: Option<&SyntaxNode>, names: &Names) -> Option<&'static str> {
+pub(crate) fn unwrap_by_path(call: &ast::CallExpr, outer: Option<&SyntaxNode>, names: &Names) -> Option<(Lint, &'static str)> {
     let ast::Expr::PathExpr(function) = inside_parens(call.expr()?)? else { return None };
     let path = function.path()?;
     let method = path.segment()?.name_ref()?;
@@ -45,7 +51,7 @@ pub(crate) fn unwrap_by_path(call: &ast::CallExpr, outer: Option<&SyntaxNode>, n
         },
         _ => of,
     };
-    let err = method.text() == "unwrap_err";
+    let err = matches!(method.text(), "unwrap_err" | "expect_err");
     let known = if is_option_or_result(&of) { can_panic(&of, err) } else { is_alias(of, call.syntax(), outer, err, names) };
     known.then_some(message)
 }
@@ -272,6 +278,15 @@ pub(crate) struct Found {
 
 /// The findings in the arguments of `call`, in source order; `names` are its file's.
 pub(crate) fn macro_arguments(call: &ast::MacroCall, names: &Names) -> Vec<Found> {
+    findings_in(call, names, is_candidate, finding)
+}
+
+/// What a lint says of a node, and where. The other node is the macro call in the file.
+type Finder = fn(&SyntaxNode, &SyntaxNode, &Names) -> Option<(Lint, TextSize, &'static str)>;
+
+/// What `finder` finds in the arguments of `call`, in source order. They are parsed when one of their tokens is a
+/// `candidate`.
+fn findings_in(call: &ast::MacroCall, names: &Names, candidate: impl Fn(&SyntaxToken) -> bool, finder: Finder) -> Vec<Found> {
     let mut out = Vec::new();
     let Some(tree) = call.token_tree() else { return out };
     let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).map_or_default(|n| n.text().to_string());
@@ -279,7 +294,7 @@ pub(crate) fn macro_arguments(call: &ast::MacroCall, names: &Names) -> Vec<Found
         return out;
     }
     let tokens = tree.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
-    let candidates: Vec<TextSize> = tokens.filter(is_candidate).map(|t| t.text_range().start()).collect();
+    let candidates: Vec<TextSize> = tokens.filter(candidate).map(|t| t.text_range().start()).collect();
     // Most calls have nothing to find, and their arguments aren't parsed.
     if candidates.is_empty() {
         return out;
@@ -291,18 +306,45 @@ pub(crate) fn macro_arguments(call: &ast::MacroCall, names: &Names) -> Vec<Found
         let range = group.text_range();
         let next = candidates.partition_point(|&at| at < range.start());
         if candidates.get(next).is_some_and(|&at| at < range.end()) {
-            Arguments::of(&group, name).lint((call.syntax(), names), &scope, &mut out, &mut todo);
+            Arguments::of(&group, name).lint((call.syntax(), names, finder), &scope, &mut out, &mut todo);
         }
     }
     out.sort_by_key(|f| f.start);
     out
 }
 
+/// Does the macro call `call` have a `panic!` or an assertion of std's in its arguments, in code of the function around it?
+/// `own` says whether the file gives a name to a macro of its own.
+pub(crate) fn panics_in_arguments(call: &ast::MacroCall, names: &Names, own: impl Fn(&str) -> bool) -> bool {
+    let may_be = |t: &SyntaxToken| t.kind() == SyntaxKind::IDENT && panics(t.text()).is_some();
+    findings_in(call, names, may_be, panic_or_assertion).iter().any(|f| !f.scope.constant && !own(f.message))
+}
+
+/// `name` when it is that of a macro that `panic_in_result_fn` looks for.
+pub(crate) fn panics(name: &str) -> Option<&'static str> {
+    ["assert", "assert_eq", "assert_ne", "panic"].into_iter().find(|n| *n == name)
+}
+
+/// [`finding`] for [`panics_in_arguments`], with the macro's name as the message.
+fn panic_or_assertion(node: &SyntaxNode, _: &SyntaxNode, _: &Names) -> Option<(Lint, TextSize, &'static str)> {
+    let path = ast::MacroCall::cast(node.clone())?.path()?;
+    let name = panics(path.segment()?.name_ref()?.text()).filter(|_| source::is_std_path(&path))?;
+    // The first function is the one around the arguments, and one in it isn't the function around the call.
+    let own = node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).count() < 2;
+    own.then(|| (Lint::PanicInResultFn, head_start(node), name))
+}
+
 /// Can `token` be part of a finding?
 fn is_candidate(token: &SyntaxToken) -> bool {
     match token.kind() {
         SyntaxKind::BYTE => true,
-        SyntaxKind::IDENT => unwrap_message(token.text()).is_some() || matches!(token.text(), "dbg" | "todo"),
+        SyntaxKind::IDENT => match token.text() {
+            "dbg" | "todo" => true,
+            "panic" => wanted(Lint::Panic),
+            "unimplemented" => wanted(Lint::Unimplemented),
+            "unreachable" => wanted(Lint::Unreachable),
+            method => unwrap_message(method).is_some_and(|(lint, _)| wanted(lint)),
+        },
         _ => false,
     }
 }
@@ -655,7 +697,13 @@ impl Arguments {
 
     /// Add the findings here to `out`, and the arguments that were left out, each with its scope, to `todo`. `call` is the
     /// macro call in the file, with the file's names.
-    fn lint(mut self, (call, names): (&SyntaxNode, &Names), outer: &Scope, out: &mut Vec<Found>, todo: &mut Vec<(Apart, Scope)>) {
+    fn lint(
+        mut self,
+        (call, names, finder): (&SyntaxNode, &Names, Finder),
+        outer: &Scope,
+        out: &mut Vec<Found>,
+        todo: &mut Vec<(Apart, Scope)>,
+    ) {
         let Some(tree) = self.parse(names.year) else { return };
         let (shift, parsed) = (tree.shift, tree.parsed);
         let mut scopes: Vec<(SyntaxNode, Scope)> = Vec::new();
@@ -684,7 +732,7 @@ impl Arguments {
             if let Some(scope) = self.scope_of(&node, scope) {
                 scopes.push((node.clone(), scope));
             }
-            let Some((lint, start, message)) = finding(&node, call, names) else { continue };
+            let Some((lint, start, message)) = finder(&node, call, names) else { continue };
             let borrows = BORROWS_ARGUMENTS.contains(&self.name.as_str());
             let skipped = lint == Lint::ByteCharSlices
                 && match parsed {
@@ -695,7 +743,7 @@ impl Arguments {
             let Some(at) = usize::from(start).checked_sub(shift).filter(|_| !skipped) else { continue };
             if let Some(start) = self.in_file(at) {
                 let mut scope = self.scope_at(at, &tree, &scopes, outer);
-                if lint == Lint::UnwrapUsed && scope.written && runs(&node, call, names) {
+                if matches!(lint, Lint::ExpectUsed | Lint::UnwrapUsed) && scope.written && runs(&node, call, names) {
                     scope.constant = false;
                 }
                 out.push(Found { lint, start, message, scope });
@@ -924,7 +972,7 @@ fn is_before_an_arrow(node: &SyntaxNode) -> bool {
 
 /// Whether what is in `node` is computed as a constant, where clippy accepts an `unwrap`: it fails the build and not the
 /// program. None when `node` doesn't decide it.
-fn const_context(node: &SyntaxNode) -> Option<bool> {
+pub(crate) fn const_context(node: &SyntaxNode) -> Option<bool> {
     let constant = match node.kind() {
         // A `const fn` can be called while the program runs.
         SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR => return Some(false),

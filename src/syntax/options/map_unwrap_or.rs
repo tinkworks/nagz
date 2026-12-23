@@ -37,7 +37,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     let cx = Cx::new(node, outside);
     let kind = match cx.expr(&source).peeled() {
         Ty::Option(_) => Kind::Option,
-        Ty::Result(_) if msrv_allows(node, outside, config, RESULT_MAP_OR) => Kind::Result,
+        Ty::Result(_) | Ty::Sure(_) if msrv_allows(node, outside, config, RESULT_MAP_OR) => Kind::Result,
         _ => return,
     };
     let message = if or_else {

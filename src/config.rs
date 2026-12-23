@@ -106,6 +106,16 @@ pub struct Config {
     pub allow_unwrap_in_tests: bool,
     /// `allow-unwrap-in-consts` in clippy.toml: `unwrap_used` is silent where a constant is computed. On by default.
     pub allow_unwrap_in_consts: bool,
+    /// `allow-expect-in-tests` in clippy.toml: `expect_used` is silent in test code.
+    pub allow_expect_in_tests: bool,
+    /// `allow-expect-in-consts` in clippy.toml: `expect_used` is silent where a constant is computed. On by default.
+    pub allow_expect_in_consts: bool,
+    /// `allow-panic-in-tests` in clippy.toml: `panic` is silent in test code.
+    pub allow_panic_in_tests: bool,
+    /// `allow-indexing-slicing-in-tests` in clippy.toml: `indexing_slicing` is silent in test code.
+    pub allow_indexing_slicing_in_tests: bool,
+    /// `suppress-restriction-lint-in-const` in clippy.toml: `indexing_slicing` is silent in constants and `const fn`s.
+    pub suppress_restriction_lint_in_const: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
     /// `allow-print-in-tests` in clippy.toml: the print lints (`print_stdout`, `print_stderr`, `print_literal`, `print_with_newline`
@@ -204,6 +214,11 @@ impl Default for Config {
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
             allow_unwrap_in_consts: true,
+            allow_expect_in_tests: false,
+            allow_expect_in_consts: true,
+            allow_panic_in_tests: false,
+            allow_indexing_slicing_in_tests: false,
+            suppress_restriction_lint_in_const: false,
             allow_dbg_in_tests: false,
             allow_print_in_tests: false,
             no_std: false,
@@ -300,6 +315,20 @@ impl Config {
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
+    }
+
+    /// May `lint`, which is off by default, be reported under this and under `attrs`, the attributes above a file as
+    /// [`crate::modtree::attr_text`] gives them? It may say yes for nothing.
+    pub(crate) fn may_report<'a>(&'a self, lint: Lint, attrs: impl Iterator<Item = &'a String>) -> bool {
+        let named = |text: &str| {
+            text.contains(lint.name().trim_start_matches("clippy::"))
+                || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
+        };
+        self.on.has(lint)
+            && (self.level(lint) > Level::Allow
+                || self.force_warn.contains(&lint)
+                || self.command_line.iter().any(|(name, level)| *level > Level::Allow && names(lint, name).is_some())
+                || self.crate_levels.iter().chain(attrs).any(|text| named(text)))
     }
 
     /// Check the lint `name` in a run on a tree though it is in preview, or every one with `all`: `--preview`. Its level is
@@ -459,6 +488,11 @@ impl Config {
         for (key, flag) in [
             ("allow-unwrap-in-tests", &mut self.allow_unwrap_in_tests),
             ("allow-unwrap-in-consts", &mut self.allow_unwrap_in_consts),
+            ("allow-expect-in-tests", &mut self.allow_expect_in_tests),
+            ("allow-expect-in-consts", &mut self.allow_expect_in_consts),
+            ("allow-panic-in-tests", &mut self.allow_panic_in_tests),
+            ("allow-indexing-slicing-in-tests", &mut self.allow_indexing_slicing_in_tests),
+            ("suppress-restriction-lint-in-const", &mut self.suppress_restriction_lint_in_const),
             ("allow-dbg-in-tests", &mut self.allow_dbg_in_tests),
             ("allow-one-hash-in-raw-strings", &mut self.allow_one_hash_in_raw_strings),
             ("allow-print-in-tests", &mut self.allow_print_in_tests),

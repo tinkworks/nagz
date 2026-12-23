@@ -1,0 +1,63 @@
+//! `string_slice`: an index into a string, whatever the range.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+
+use std::borrow::Cow;
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub struct Named {
+    pub name: String,
+}
+
+pub fn plain(s: &str, t: String, n: usize) -> usize {
+    let a = &s[..1]; //~ clippy::string_slice
+    let b = &t[n..]; //~ clippy::string_slice
+    let c = &s[1..n]; //~ clippy::string_slice
+    let d = &s[..]; //~ clippy::string_slice
+    let e = &"text"[..=1]; //~ clippy::string_slice
+    a.len() + b.len() + c.len() + d.len() + e.len()
+}
+
+pub fn receivers(c: &Named, b: Box<str>, r: Rc<String>, a: &Arc<str>, m: &mut String) -> usize {
+    let mut n = c.name[1..].len(); //~ clippy::string_slice
+    n += b[1..].len(); //~ clippy::string_slice
+    n += r[1..].len(); //~ clippy::string_slice
+    n += a[1..].len(); //~ clippy::string_slice
+    n += m[1..].len(); //~ clippy::string_slice
+    n += m[1..][1..].len(); //~ clippy::string_slice
+    n += c.name.as_str()[1..].len(); //~ clippy::string_slice
+    n += c.name.trim()[1..].len(); //~ clippy::string_slice
+    n
+}
+
+pub fn borrowed(c: Cow<'_, str>) -> usize {
+    c[1..].len() //~ clippy::string_slice
+}
+
+pub fn in_arguments(s: &str) -> String {
+    assert!(s[1..].is_empty()); //~ clippy::string_slice
+    format!("{}", &s[1..]) //~ clippy::string_slice
+}
+
+pub const TEXT: &str = "text";
+
+pub fn constant(n: usize) -> &'static str {
+    &TEXT[n..] //~ clippy::string_slice
+}
+
+pub fn get(s: &str) -> Option<&str> {
+    s.get(1..)
+}
+
+pub fn bytes(s: &str) -> u8 {
+    s.as_bytes()[1] //~ clippy::indexing_slicing
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn in_a_test() {
+        let s: &str = "text";
+        assert_eq!(&s[1..], "ext"); //~ clippy::string_slice
+    }
+}

@@ -69,6 +69,13 @@ pub(crate) const LINTS: &[&str] = &[
     "clippy::unused_self",
     "clippy::verbose_bit_mask",
     "clippy::wildcard_imports",
+    "clippy::expect_used",
+    "clippy::indexing_slicing",
+    "clippy::panic",
+    "clippy::panic_in_result_fn",
+    "clippy::string_slice",
+    "clippy::unimplemented",
+    "clippy::unreachable",
     "clippy::all",
     "clippy::style",
     "clippy::complexity",
@@ -92,16 +99,17 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::duplicate_mod",
     "clippy::duplicated_attributes",
     "clippy::empty_docs",
-    "clippy::exit",
+    "clippy::enum_glob_use",
+    "clippy::expect_used",
     "clippy::extra_unused_lifetimes",
     "clippy::fn_params_excessive_bools",
+    "clippy::indexing_slicing",
     "clippy::ineffective_open_options",
     "clippy::init_numbered_fields",
-    "clippy::items_after_statements",
     "clippy::items_after_test_module",
     "clippy::legacy_numeric_constants",
+    "clippy::manual_assert",
     "clippy::many_single_char_names",
-    "clippy::map_unwrap_or",
     "clippy::missing_safety_doc",
     "clippy::mixed_attributes_style",
     "clippy::module_inception",
@@ -109,26 +117,27 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::needless_lifetimes",
     "clippy::needless_range_loop",
     "clippy::needless_return",
+    "clippy::no_mangle_with_rust_abi",
     "clippy::non_minimal_cfg",
     "clippy::nonsensical_open_options",
+    "clippy::option_option",
+    "clippy::panic",
+    "clippy::panic_in_result_fn",
     "clippy::permissions_set_readonly_false",
     "clippy::print_stdout",
-    "clippy::pub_underscore_fields",
     "clippy::redundant_field_names",
-    "clippy::ref_option_ref",
-    "clippy::struct_field_names",
+    "clippy::same_functions_in_if_condition",
+    "clippy::similar_names",
+    "clippy::string_slice",
     "clippy::suspicious_open_options",
     "clippy::todo",
     "clippy::too_many_arguments",
-    "clippy::too_many_lines",
     "clippy::type_complexity",
     "clippy::undocumented_unsafe_blocks",
-    "clippy::unnested_or_patterns",
-    "clippy::unused_async",
-    "clippy::unused_self",
+    "clippy::unimplemented",
+    "clippy::unreachable",
     "clippy::unwrap_used",
     "clippy::useless_attribute",
-    "clippy::verbose_bit_mask",
     "unsafe_code",
 ];
 
@@ -137,7 +146,7 @@ const TIES: [&str; 5] =
     ["same-priority:all", "same-priority:style", "same-priority:complexity", "same-priority:suspicious", "same-priority:restriction"];
 
 /// How many of [`LINTS`] are lints, not groups.
-const PORTED: usize = 61;
+const PORTED: usize = 68;
 
 fn lint_name(ix: u8) -> &'static str {
     LINTS[usize::from(ix) % LINTS.len()]
@@ -361,6 +370,25 @@ pub(crate) enum Kind {
     LongFunction,
     ComplexFunction,
     TinyFunction,
+    ExpectOption,
+    ExpectResult,
+    ExpectUserType,
+    ExpectInMacros,
+    PanicCall,
+    PanicInConst,
+    PanicInTestFn,
+    UnreachableCall,
+    ResultFnPanics,
+    ResultFnAsserts,
+    ResultFnNear,
+    IndexSlice,
+    IndexArray,
+    IndexNear,
+    IndexInferred,
+    IndexInMacros,
+    IndexInConstFn,
+    SliceStr,
+    SliceInMacros,
 }
 
 impl Kind {
@@ -495,6 +523,25 @@ impl Kind {
             Kind::LongFunction => "lines:long",
             Kind::ComplexFunction => "cognitive:complex",
             Kind::TinyFunction => "lines:near",
+            Kind::ExpectOption => "expect:option",
+            Kind::ExpectResult => "expect:result",
+            Kind::ExpectUserType => "expect:user-type",
+            Kind::ExpectInMacros => "expect:in-macros",
+            Kind::PanicCall => "panic:call",
+            Kind::PanicInConst => "panic:in-const",
+            Kind::PanicInTestFn => "panic:in-test-fn",
+            Kind::UnreachableCall => "unreachable:call",
+            Kind::ResultFnPanics => "result-fn:panics",
+            Kind::ResultFnAsserts => "result-fn:asserts",
+            Kind::ResultFnNear => "result-fn:near",
+            Kind::IndexSlice => "index:slice",
+            Kind::IndexArray => "index:array",
+            Kind::IndexNear => "index:near",
+            Kind::IndexInferred => "index:inferred",
+            Kind::IndexInMacros => "index:in-macros",
+            Kind::IndexInConstFn => "index:in-const-fn",
+            Kind::SliceStr => "slice:str",
+            Kind::SliceInMacros => "slice:in-macros",
         }
     }
 
@@ -567,7 +614,7 @@ impl Kind {
                 let body = [
                     "    assert!(gen.unwrap() == 1);",
                     "    println!(\"{}\", gen.unwrap());",
-                    "    let v = vec![gen.unwrap()];",
+                    "    let v: Vec<u8> = vec![gen.unwrap()];",
                     "    dbg!(gen.unwrap());",
                     "    assert_eq!(v[0], gen.unwrap());",
                 ];
@@ -754,12 +801,34 @@ impl Kind {
                 ret("a: u8", "u8", &format!("{body}    0"))
             },
             Kind::TinyFunction => func("", "    let _x = 1;"),
+            Kind::ExpectOption => ret(opt, "u8", "    o.expect(\"set\")"),
+            Kind::ExpectResult => ret("r: Result<u8, u8>", "u8", "    r.clone().expect(\"ok\") + r.expect_err(\"err\")"),
+            Kind::ExpectUserType => vec![
+                format!("pub struct {s};\nimpl {s} {{\n    pub fn expect(&self, what: &str) -> usize {{\n        what.len()\n    }}\n    pub fn both(&self) -> usize {{\n        self.expect(\"name\")\n    }}\n}}").lines().map(str::to_string).collect(),
+                format!("pub fn {f}(s: &{s}) -> usize {{\n    s.expect(\"name\") + s.both()\n}}").lines().map(str::to_string).collect(),
+            ],
+            Kind::ExpectInMacros => func(opt, "    println!(\"{}\", o.expect(\"set\"));\n    assert_eq!(o.expect(\"set\"), 1);\n    let _ = vec![o.expect(\"set\")];"),
+            Kind::PanicCall => func("x: u8", "    if x == 1 {\n        panic!();\n    }\n    if x == 2 {\n        panic!(\"two {}\", x);\n    }"),
+            Kind::PanicInConst => one(format!("pub const C{n}: usize = if 1 == 2 {{ panic!() }} else {{ 1 }};")),
+            Kind::PanicInTestFn => one(format!("#[test]\nfn t{n}() {{\n    let v: Vec<u8> = Vec::new();\n    if v.is_empty() {{\n        return;\n    }}\n    if v[0] == 1 {{\n        panic!(\"one\");\n    }}\n    v.first().expect(\"one\");\n}}")),
+            Kind::UnreachableCall => ret("x: u8", "u8", "    match x {\n        0 => unreachable!(),\n        1 => unreachable!(\"one {}\", x),\n        _ => x,\n    }"),
+            Kind::ResultFnPanics => ret("x: u8", "Result<u8, ()>", "    if x == 0 {\n        panic!(\"zero\");\n    }\n    Ok(x)"),
+            Kind::ResultFnAsserts => ret("x: u8", "std::io::Result<u8>", "    let check = || assert_eq!(x, 1);\n    check();\n    Ok(x)"),
+            Kind::ResultFnNear => ret("x: u8", "Result<u8, ()>", "    fn inner(x: u8) {\n        assert!(x > 0);\n    }\n    debug_assert!(x > 0);\n    inner(x);\n    Ok(x)"),
+            Kind::IndexSlice => ret("v: &[u8], w: Vec<Vec<u8>>, n: usize", "u8", "    v[0] + w[n][1] + v[1..n][0]"),
+            Kind::IndexArray => ret("t: [u8; 4], n: usize", "u8", "    let a = t[1];\n    let b = t[n];\n    let c = &t[n..];\n    a + b + c[0]"),
+            Kind::IndexNear => ret("t: [u8; 4], v: &[u8]", "usize", "    let a = &t[1..3];\n    let b = &v[..];\n    a.len() + b.len() + usize::from(t[0])"),
+            Kind::IndexInferred => ret("", "u8", "    let v = vec![1, 2];\n    v[0]"),
+            Kind::IndexInMacros => func("v: &[u8]", "    println!(\"{}\", v[0]);\n    assert!(v[1] > 0);"),
+            Kind::IndexInConstFn => one(format!("pub const fn {f}(v: &[u8]) -> u8 {{\n    v[0]\n}}")),
+            Kind::SliceStr => ret("x: &str, y: String", "usize", "    x[1..].len() + y[..1].len() + x[..].len()"),
+            Kind::SliceInMacros => func("x: &str", "    assert!(x[1..].is_empty());\n    println!(\"{}\", &x[..1]);"),
         }
     }
 
     /// Whether the code is compiled only when testing: a `#[test]` function, or a `#[cfg(test)]` module.
     fn test_only(self) -> bool {
-        matches!(self, Kind::UnwrapInTestFn | Kind::UnwrapInTestMod | Kind::DbgInTestFn)
+        matches!(self, Kind::UnwrapInTestFn | Kind::UnwrapInTestMod | Kind::DbgInTestFn | Kind::PanicInTestFn)
     }
 
     /// The name of a `pub fn` the last item defines, which another module can import by name.
@@ -889,6 +958,10 @@ pub(crate) struct ManifestLint {
 pub(crate) enum ClippyOption {
     AllowUnwrapInTests,
     AllowDbgInTests,
+    AllowExpectInTests,
+    AllowIndexingSlicingInTests,
+    AllowPanicInTests,
+    SuppressInConst,
     TooManyArguments(u8),
     TypeComplexity(u16),
     CheckPrivateItems,
@@ -1293,6 +1366,10 @@ impl Package {
             t += &match o {
                 ClippyOption::AllowUnwrapInTests => "allow-unwrap-in-tests = true\n".to_string(),
                 ClippyOption::AllowDbgInTests => "allow-dbg-in-tests = true\n".to_string(),
+                ClippyOption::AllowExpectInTests => "allow-expect-in-tests = true\n".to_string(),
+                ClippyOption::AllowIndexingSlicingInTests => "allow-indexing-slicing-in-tests = true\n".to_string(),
+                ClippyOption::AllowPanicInTests => "allow-panic-in-tests = true\n".to_string(),
+                ClippyOption::SuppressInConst => "suppress-restriction-lint-in-const = true\n".to_string(),
                 ClippyOption::TooManyArguments(n) => format!("too-many-arguments-threshold = {}\n", 5 + u32::from(*n % 6)),
                 ClippyOption::TypeComplexity(n) => format!("type-complexity-threshold = {}\n", 50 + u32::from(*n % 300)),
                 ClippyOption::CheckPrivateItems => "check-private-items = true\n".to_string(),
@@ -1482,6 +1559,10 @@ fn clippy_toml() -> Gen<Vec<ClippyOption>> {
     let one = gens::one_of(vec![
         gens::constant(ClippyOption::AllowUnwrapInTests),
         gens::constant(ClippyOption::AllowDbgInTests),
+        gens::constant(ClippyOption::AllowExpectInTests),
+        gens::constant(ClippyOption::AllowIndexingSlicingInTests),
+        gens::constant(ClippyOption::AllowPanicInTests),
+        gens::constant(ClippyOption::SuppressInConst),
         gens::u8_range(0..=5).map(ClippyOption::TooManyArguments),
         gens::u16_range(0..=299).map(ClippyOption::TypeComplexity),
         gens::constant(ClippyOption::CheckPrivateItems),

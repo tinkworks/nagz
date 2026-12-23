@@ -1,0 +1,91 @@
+//! `expect_used`: `expect` and `expect_err` of an `Option` or a `Result`, not where a constant is computed.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+
+pub struct Config {
+    pub name: Option<String>,
+    pub size: Result<u8, String>,
+}
+
+pub fn plain(o: Option<u8>, r: Result<u8, u8>) -> u8 {
+    let a = o.expect("some"); //~ clippy::expect_used
+    let b = r.expect("ok"); //~ clippy::expect_used
+    let c = r.expect_err("err"); //~ clippy::expect_used
+    a + b + c
+}
+
+pub fn receivers(c: &Config, m: &HashMap<u8, u8>, text: &str) -> usize {
+    let a = c.name.as_ref().expect("a name").len(); //~ clippy::expect_used
+    let b = text.parse::<usize>().expect("a number"); //~ clippy::expect_used
+    let d = m.get(&1).expect("an entry"); //~ clippy::expect_used
+    let e = text.chars().next().expect(&format!("{a}")); //~ clippy::expect_used
+    a + b + usize::from(*d) + e.len_utf8()
+}
+
+pub fn arguments(o: Option<u8>, r: &Result<u8, u8>, why: &str) -> u8 {
+    const WHY: &str = "why";
+    let a = o.expect(why); //~ clippy::expect_used
+    let b = o.expect(WHY); //~ clippy::expect_used
+    let c = o.expect(""); //~ clippy::expect_used
+    let d = r.as_ref().expect(concat!("a", "b")); //~ clippy::expect_used
+    a + b + c + d
+}
+
+pub fn paths(o: Option<u8>, r: Result<u8, u8>) -> u8 {
+    let a = Option::expect(o, "some"); //~ clippy::expect_used
+    let b = Result::expect(r, "ok"); //~ clippy::expect_used
+    let c = Result::<u8, u8>::expect_err(r, "err"); //~ clippy::expect_used
+    a + b + c
+}
+
+pub fn in_arguments(o: Option<u8>) -> Vec<u8> {
+    println!("{}", o.expect("some")); //~ clippy::expect_used
+    assert_eq!(o.expect("some"), 1); //~ clippy::expect_used
+    vec![o.expect("some")] //~ clippy::expect_used
+}
+
+pub fn closures(o: Option<u8>) -> impl Fn() -> u8 {
+    move || o.expect("some") //~ clippy::expect_used
+}
+
+// It can't be an error.
+pub fn never(r: Result<u8, Infallible>, s: Result<Infallible, u8>) -> u8 {
+    r.expect("never") + s.expect_err("always")
+}
+
+// Clippy says so of the reference to an error that can't be.
+pub fn never_by_reference(r: &Result<u8, Infallible>) -> u8 {
+    *r.as_ref().expect("never") //~ clippy::expect_used
+}
+
+pub const SIZE: u8 = Some(1u8).expect("some");
+pub static OTHER: u8 = const { Some(1u8).expect("some") };
+
+pub const fn checked(o: Option<u8>) -> u8 {
+    o.expect("some") //~ clippy::expect_used
+}
+
+pub fn or(o: Option<u8>) -> u8 {
+    o.unwrap_or(1)
+}
+
+macro_rules! must {
+    ($e:expr) => {
+        $e.expect("must")
+    };
+}
+
+pub fn from_a_macro(o: Option<u8>) -> u8 {
+    must!(o)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn in_a_test() {
+        let o = std::hint::black_box(Some(1));
+        assert_eq!(o.expect("some"), 1); //~ clippy::expect_used
+    }
+}
