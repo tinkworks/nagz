@@ -1,0 +1,340 @@
+//! `nagz --types`: the lints of the syntax tier that types decide, answered with types, in a build with the `types` feature
+//! (README, "Types").
+//!
+//! The rest of nagz runs first, as it does without the flag, and gives each file its levels, its `clippy.toml` and what its
+//! crates hand down. Then rust-analyzer gives the type of what each call is on, and its answer takes the place of the syntax
+//! tier's for the lints in [`TYPED`], at the same levels. Without one of them on, no workspace is loaded.
+//!
+//! - `load`: the workspace in rust-analyzer's database;
+//! - `bodies`: which calls there are, and what their receivers are.
+//!
+//! What rust-analyzer can't answer is no clean answer: it is in [`Report::untyped`], and nagz exits with 4.
+
+pub(crate) mod bodies;
+pub(crate) mod load;
+
+use crate::builds::NEVER;
+use crate::modtree::View;
+use crate::needed::Whole;
+use crate::source::{lint_typed, predicate};
+use crate::tree::{InCrates, lint_files, on_threads, with_crates};
+use crate::{Cache, Config, Dir, Lint, Report, nesting};
+use bodies::Answers;
+use ra_ap_cfg::{CfgAtom, CfgDiff, CfgExpr, CfgOptions};
+use ra_ap_hir as hir;
+use ra_ap_ide_db::RootDatabase;
+use ra_ap_ide_db::base_db::salsa::Setter;
+use ra_ap_ide_db::base_db::{Crate, SourceDatabase, TargetKind, all_crates};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, ast};
+use ra_ap_vfs::{FileId, Vfs};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The lints that types answer.
+pub const TYPED: &[Lint] = &[Lint::ExpectUsed, Lint::UnwrapUsed];
+
+/// Why nothing was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The directory isn't one that can be loaded.
+    Argument(String),
+    /// The workspace, or something it needs, can't be loaded.
+    Load(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Error::Argument(why) | Error::Load(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// What the types cost.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Work {
+    /// Cargo and the build scripts, and rust-analyzer's reading of the workspace.
+    pub load: Duration,
+    /// Names, macros and types.
+    pub infer: Duration,
+    pub crates: usize,
+    pub bodies: usize,
+    /// Those whose types were inferred for a call in them, with what these need.
+    pub inferred: usize,
+}
+
+/// [`lint_tree`](crate::lint_tree) with the answers of types for the lints in [`TYPED`], and what those cost: nothing when
+/// none of them is on.
+///
+/// # Errors
+/// The workspace can't be loaded.
+pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -> Result<(Report, Option<Work>), Error> {
+    let source = Dir::new(root);
+    let mut report = lint_files(&source, base, cache, threads);
+    let whole = Whole::with_conf_dir(&source, base.conf_dir.as_deref());
+    let work = with_crates(&whole, base, threads, |files| {
+        let lints = wanted(files);
+        if lints.is_empty() {
+            return Ok(None);
+        }
+        if !root.join("Cargo.toml").is_file() {
+            // Cargo would go on to a workspace further up, and the answer would be about other code than what was asked for.
+            return Err(Error::Argument(format!("{}: no Cargo.toml in it, which --types needs", root.display())));
+        }
+        if let Some(first) = report.too_deep.first() {
+            // rust-analyzer has no limit of its own for it: it takes minutes, or the stack.
+            return Err(Error::Load(format!("{first} nests too deep for rust-analyzer")));
+        }
+        let (tier, work) = Tier::read(root, files, &lints, threads)?;
+        tier.answer(files, &lints, threads, &mut report);
+        Ok(Some(work))
+    })?;
+    Ok((report, work))
+}
+
+/// The lints of [`TYPED`] that a file may have a finding of. One that is only named in an `allow` may be among them.
+fn wanted(files: &[InCrates<'_>]) -> Vec<Lint> {
+    let may = |lint: Lint, file: &InCrates<'_>| {
+        file.crates.iter().any(|of| {
+            let above = of.views.iter().flat_map(|v| &v.above.attrs);
+            of.config.may_report(lint, above) || (of.config.on.has(lint) && names(file.text, lint))
+        })
+    };
+    TYPED.iter().copied().filter(|&lint| files.iter().any(|file| may(lint, file))).collect()
+}
+
+/// Whether `text` has the name of `lint` or of a group of it.
+fn names(text: &str, lint: Lint) -> bool {
+    std::iter::once(lint.name()).chain(lint.groups().iter().copied()).any(|name| text.contains(name))
+}
+
+/// A workspace, and what its types say.
+struct Tier {
+    db: RootDatabase,
+    answers: Answers,
+    /// The files in the root, by their paths from it.
+    files: HashMap<PathBuf, FileId>,
+    root: PathBuf,
+    crates: Vec<Crate>,
+}
+
+impl Tier {
+    fn read(root: &Path, linted: &[InCrates<'_>], lints: &[Lint], threads: usize) -> Result<(Tier, Work), Error> {
+        let start = Instant::now();
+        let root = std::fs::canonicalize(root).map_err(|e| Error::Load(format!("{}: {e}", root.display())))?;
+        let build = load::Build { without: &[], tests: true, threads };
+        let (mut db, vfs) = load::database(&root, &build).map_err(Error::Load)?;
+        let files = files_in(&vfs, &root);
+        // Cargo doesn't build a target whose `required-features` are off.
+        let unbuilt = linted.iter().filter(|f| !f.crates.is_empty() && f.crates.iter().flat_map(|c| &c.views).all(is_unbuilt));
+        let unbuilt: BTreeSet<&Path> = unbuilt.map(|f| f.path).collect();
+        let ours: BTreeSet<FileId> = files.iter().filter(|(path, _)| !unbuilt.contains(path.as_path())).map(|(_, id)| *id).collect();
+        let is_ours = |k: &Crate| k.data(&db).origin.is_local() && ours.contains(&k.data(&db).root_file_id);
+        let crates: Vec<Crate> = all_crates(&db).iter().copied().filter(is_ours).collect();
+        if crates.is_empty() {
+            return Err(Error::Load("the workspace has no crate in this directory".into()));
+        }
+        for &krate in &crates {
+            as_clippy_builds(&mut db, krate);
+        }
+        let load = start.elapsed();
+        let start = Instant::now();
+        let answers = hir::attach_db(&db, || bodies::read(&db, &crates, lints, threads));
+        let work = Work { load, infer: start.elapsed(), crates: crates.len(), bodies: answers.bodies, inferred: answers.inferred };
+        Ok((Tier { db, answers, files, root, crates }, work))
+    }
+
+    /// Puts the answers of the types in `report`, in place of the syntax tier's.
+    fn answer(&self, files: &[InCrates<'_>], lints: &[Lint], threads: usize, report: &mut Report) {
+        let mut findings = std::mem::take(&mut report.findings);
+        findings.retain(|(_, f)| !lints.contains(&f.lint));
+        let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
+        let (ids, by_file) = (&self.files, &self.answers.sites);
+        let sites = |path: &Path| ids.get(path).and_then(|id| by_file.get(id));
+        let none = Vec::new();
+        // Sites are places in the text that rust-analyzer has. It is the same but for a byte order mark and
+        // `\r\n`, unless the file changed.
+        let read: HashMap<&Path, &str> =
+            files.iter().filter_map(|f| Some((f.path, &**self.db.file_text(*ids.get(f.path)?).text(&self.db)))).collect();
+        let done = on_threads(files, threads, |file| {
+            let sites = sites(file.path).unwrap_or(&none);
+            if sites.is_empty() && !bodies::may_call(file.text, lints) {
+                return None;
+            }
+            let text = &file.text.strip_prefix('\u{feff}').unwrap_or(file.text).replace("\r\n", "\n");
+            if read.get(file.path).is_some_and(|read| read != text) {
+                return Some(Err("the file changed while it was checked"));
+            }
+            let year = file.crates.first().map_or(2024, |c| c.config.edition);
+            // One that nests too deep has no answer: the syntax tier says so already.
+            let (answer, too_deep) = nesting::watch(|| {
+                let tree = nesting::tree_in(text, year)?;
+                let mut typed = lint_typed(text, &tree, &file.crates, lints, sites);
+                let unseen = std::mem::take(&mut typed.unseen).into_iter();
+                let unseen: Vec<_> = unseen.map(|(lint, line, name)| (lint, line, Above::of(&name))).collect();
+                Some((typed.findings, typed.unknown, unseen))
+            });
+            answer.filter(|_| !too_deep).map(Ok)
+        });
+        let mut untyped: BTreeSet<(String, u32, String)> = BTreeSet::new();
+        for ((file, path), answer) in files.iter().zip(shown).zip(done) {
+            let (found, unknown, unseen) = match answer {
+                None => continue,
+                Some(Err(why)) => {
+                    untyped.insert((path, 1, why.to_owned()));
+                    continue;
+                }
+                Some(Ok(answer)) => answer,
+            };
+            findings.extend(found.into_iter().map(|f| (path.clone(), f)));
+            for (lint, line) in unknown {
+                untyped.insert((path.clone(), line, format!("rust-analyzer has no type for what `{}` is about", lint.name())));
+            }
+            for (lint, line, above) in unseen {
+                if let Some(why) = self.why_unseen(file, &above) {
+                    untyped.insert((path.clone(), line, format!("{why}, so `{}` has no answer", lint.name())));
+                }
+            }
+        }
+        let paths: HashMap<FileId, &PathBuf> = self.files.iter().map(|(path, id)| (*id, path)).collect();
+        for (file, range, why) in &self.answers.gaps {
+            // One in a file outside of the root is for that file's own workspace.
+            if let Some(path) = paths.get(file) {
+                let text = self.db.file_text(*file).text(&self.db);
+                let line = text.get(..range.start().into()).map_or(1, |before| before.matches('\n').count() + 1);
+                untyped.insert((path.to_string_lossy().into_owned(), u32::try_from(line).unwrap_or(u32::MAX), why.clone()));
+            }
+        }
+        report.untyped = untyped.into_iter().map(|(path, line, why)| (path, format!("line {line}: {why}"))).collect();
+        findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
+        report.findings = findings;
+    }
+
+    /// Why the types have no answer for a call in `file` at `above`, or nothing when no build of this machine's target has it:
+    /// clippy doesn't look there.
+    fn why_unseen(&self, file: &InCrates<'_>, above: &Above) -> Option<&'static str> {
+        const WITHOUT_TEST: &str = "only a build without `cfg(test)` has this code, and --types looks at the one with it";
+        if let Some(owners) = self.files.get(file.path).and_then(|id| self.answers.owners.get(id)) {
+            return match self.may_have(owners, &above.cfgs)? {
+                With::Test if !above.in_macro => Some("rust-analyzer has no body with this code"),
+                With::Test if above.names_test => {
+                    Some("a macro has this code under a `cfg` with `test`, and --types looks at the build with it")
+                }
+                // A macro may drop its arguments.
+                With::Test => None,
+                With::NoTest => Some(WITHOUT_TEST),
+            };
+        }
+        // rust-analyzer has it as no module: a `cfg` on a `mod` leaves it out, or an `include!` has it.
+        if file.crates.iter().flat_map(|c| &c.views).all(is_unbuilt) || file.under.is_empty() {
+            return None;
+        }
+        let package = self.package_of(file.path);
+        if package.is_empty() {
+            return Some("no crate of the workspace that --types loads has this file");
+        }
+        let ways = file.under.iter().filter_map(|cfgs| self.may_have(&package, &[parsed(cfgs), above.cfgs.clone()].concat()));
+        let ways: Vec<With> = ways.collect();
+        if ways.contains(&With::Test) && !above.in_macro {
+            return Some("rust-analyzer has no body with this code");
+        }
+        ways.contains(&With::NoTest).then_some(WITHOUT_TEST)
+    }
+
+    /// The build of one of `crates` that has what is under all of `cfgs`: the one with `cfg(test)` if it does.
+    fn may_have(&self, crates: &[Crate], cfgs: &[CfgExpr]) -> Option<With> {
+        let has = |options: &CfgOptions| cfgs.iter().all(|cfg| options.check(cfg) != Some(false));
+        if crates.iter().any(|k| has(k.cfg_options(&self.db))) {
+            return Some(With::Test);
+        }
+        let without_test = |k: &Crate| {
+            let mut options = k.cfg_options(&self.db).clone();
+            options.apply_diff(CfgDiff::new(Vec::new(), vec![flag("test")]));
+            !matches!(k.data(&self.db).target_kind, TargetKind::Test | TargetKind::Bench) && has(&options)
+        };
+        crates.iter().any(without_test).then_some(With::NoTest)
+    }
+
+    /// The crates of the package whose directory is the nearest above `path`.
+    fn package_of(&self, path: &Path) -> Vec<Crate> {
+        let path = self.root.join(path);
+        let dir = |k: &Crate| k.env(&self.db).get("CARGO_MANIFEST_DIR").map(PathBuf::from).filter(|dir| path.starts_with(dir));
+        let dirs: Vec<(Crate, PathBuf)> = self.crates.iter().filter_map(|k| Some((*k, dir(k)?))).collect();
+        let nearest = dirs.iter().map(|(_, dir)| dir.components().count()).max();
+        dirs.iter().filter(|(_, dir)| Some(dir.components().count()) == nearest).map(|(k, _)| *k).collect()
+    }
+}
+
+/// Which build has some code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum With {
+    Test,
+    NoTest,
+}
+
+/// The predicates `cfgs` as rust-analyzer has them.
+fn parsed(cfgs: &[String]) -> Vec<CfgExpr> {
+    let text = cfgs.iter().map(|cfg| format!("#[cfg({cfg})]\n")).chain(["fn f() {}\n".to_owned()]).collect::<String>();
+    nesting::tree(&text).map_or_else(Vec::new, |tree| tree.syntax().children().flat_map(|n| cfgs_on(&n)).collect())
+}
+
+/// The `cfg`s among the attributes of `node`.
+fn cfgs_on(node: &SyntaxNode) -> Vec<CfgExpr> {
+    let Some(node) = ast::AnyHasAttrs::cast(node.clone()) else { return Vec::new() };
+    let cfgs = ast::attrs_including_inner(&node).filter_map(|a| match a.meta()? {
+        ast::Meta::CfgMeta(m) => Some(CfgExpr::parse_from_ast(m.cfg_predicate()?)),
+        _ => None,
+    });
+    cfgs.collect()
+}
+
+/// Whether no build has the crate of `view`.
+fn is_unbuilt(view: &View) -> bool {
+    view.above.attrs.iter().filter_map(|a| predicate(a)).any(|cfg| cfg == NEVER)
+}
+
+/// What is around a call in its file.
+struct Above {
+    /// The `cfg`s.
+    cfgs: Vec<CfgExpr>,
+    /// It is in a macro's arguments.
+    in_macro: bool,
+    /// Those have a `cfg` that names `test`.
+    names_test: bool,
+}
+
+impl Above {
+    fn of(name: &SyntaxToken) -> Above {
+        let around: Vec<SyntaxNode> = name.parent_ancestors().collect();
+        let args = around.iter().rfind(|n| n.kind() == SyntaxKind::TOKEN_TREE);
+        let is_test = |t: &SyntaxToken| {
+            let of_cfg =
+                |tree: &SyntaxNode| tree.prev_sibling_or_token().and_then(NodeOrToken::into_token).is_some_and(|t| t.text() == "cfg");
+            t.text() == "test" && t.parent_ancestors().any(|tree| of_cfg(&tree))
+        };
+        let names_test = args.is_some_and(|a| a.descendants_with_tokens().filter_map(NodeOrToken::into_token).any(|t| is_test(&t)));
+        Above { cfgs: around.iter().flat_map(cfgs_on).collect(), in_macro: args.is_some(), names_test }
+    }
+}
+
+fn flag(name: &str) -> CfgAtom {
+    CfgAtom::Flag(hir::Symbol::intern(name))
+}
+
+/// Gives `krate` the `cfg`s that it has when clippy looks at it.
+fn as_clippy_builds(db: &mut RootDatabase, krate: Crate) {
+    let mut options = krate.cfg_options(db).clone();
+    options.apply_diff(CfgDiff::new(vec![flag("clippy")], vec![flag("rust_analyzer")]));
+    krate.set_cfg_options(db).to(options);
+}
+
+/// The Rust files in `root`, by their paths from it.
+fn files_in(vfs: &Vfs, root: &Path) -> HashMap<PathBuf, FileId> {
+    let files = vfs.iter().filter_map(|(id, path)| {
+        let path: &Path = path.as_path()?.as_ref();
+        Some((path.strip_prefix(root).ok()?.to_path_buf(), id))
+    });
+    files.collect()
+}

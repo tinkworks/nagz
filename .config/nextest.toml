@@ -2,9 +2,9 @@
 slow-timeout = { period = "10s", terminate-after = 3 }
 leak-timeout = { period = "500ms", result = "fail" }
 
-# Real `cargo doc` and `cargo check` on a small workspace, several times, in a debug build.
+# Real `cargo doc`, `cargo clippy` and `cargo check` on small workspaces, several times, in a debug build.
 [[profile.default.overrides]]
-filter = "binary(doclinks)"
+filter = "binary(doclinks) + binary(types)"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # Every lint on deep nesting and on the cuts of the fixtures, in a debug build. A shard of the cuts took 5 to 7 s on an
