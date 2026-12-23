@@ -93,15 +93,27 @@ pub(crate) fn holds(text: &str, test: bool) -> Option<bool> {
     eval(&parse(&read(text)), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
 }
 
-/// [`holds`] when the features `on` are the ones that are on, and no tool or build script sets a name of its own. What a
-/// target decides is still `None`.
+/// [`holds`] when the features `on` are the ones that are on. What a target decides is still `None`, and so is a name that a
+/// build script, `.cargo/config.toml` or rustc may set: nagz reads none of them. `fuzzing` is off, as only a fuzzer sets it.
 pub(crate) fn holds_with(text: &str, test: bool, on: &BTreeSet<String>) -> Option<bool> {
+    with(text, test, on, None)
+}
+
+/// Whether a target decides the predicate, in a build with `cfg(test)` or one without, when the features `on` are the ones
+/// that are on. A name that a build script may set is taken for off here: code under it is looked at like any other.
+pub(crate) fn a_target_decides(text: &str, on: &BTreeSet<String>) -> bool {
+    [false, true].into_iter().any(|test| with(text, test, on, Some(false)).is_none())
+}
+
+/// [`holds_with`], with `other` for a name that nagz doesn't know.
+fn with(text: &str, test: bool, on: &BTreeSet<String>, other: Option<bool>) -> Option<bool> {
     let value = |atom: &str| match atom.split_once('=') {
         Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
         Some(_) => None,
         None if atom == "test" => Some(test),
+        None if atom == "fuzzing" => Some(false),
         None if matches!(atom, "unix" | "windows" | "debug_assertions") => None,
-        None => Some(settled(atom) == Some(true)),
+        None => settled(atom).or(other),
     };
     eval(&parse(&read(text)), &value)
 }
@@ -425,6 +437,23 @@ pub(crate) fn target_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_a_build_script_may_set_is_not_known_and_no_target_decides_it() {
+        let on = BTreeSet::from(["a".to_string()]);
+        for (cfg, holds, target) in [
+            ("has_x", None, false),
+            ("not(has_x)", None, false),
+            ("any(test,has_x)", None, false),
+            ("unix", None, true),
+            ("any(has_x,target_os=\"linux\")", None, true),
+            ("fuzzing", Some(false), false),
+            ("miri", Some(false), false),
+            ("feature=\"a\"", Some(true), false),
+        ] {
+            assert_eq!((holds_with(cfg, false, &on), a_target_decides(cfg, &on)), (holds, target), "{cfg}");
+        }
+    }
 
     #[test]
     fn every_reading_of_a_predicate_reads_its_strings_as_rustc_does() {

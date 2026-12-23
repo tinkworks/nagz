@@ -1050,6 +1050,91 @@ fn a_target_whose_required_features_are_off_gives_no_level() {
     }
 }
 
+/// #53 (2): cargo asks whether the dependency has the feature in the run.
+#[test]
+fn a_target_that_needs_a_dependency_s_feature_is_built_when_the_dependency_has_it() {
+    let test = format!("#![deny(clippy::unwrap_used)]\n{LOAD}");
+    let b = "[package]\nname = \"b\"\nedition = \"2024\"\n[features]\nx = []\n";
+    let optional = "[dependencies]\nb = { path = \"b\", features = [\"x\"], optional = true }\n[features]\ndefault = [\"y\"]\n";
+    for (need, manifest, built) in [
+        ("b/x", "[dependencies]\nb = { path = \"b\", features = [\"x\"] }\n", true),
+        ("b/x", "[dependencies]\nb = { path = \"b\" }\n", false),
+        ("b/x", "[dev-dependencies]\nb = { path = \"b\", features = [\"x\"] }\n", true),
+        // It goes by the name that the package gives it.
+        ("bb/x", "[dependencies]\nbb = { package = \"b\", path = \"b\", features = [\"x\"] }\n", true),
+        ("b/x", "[dependencies]\nbb = { package = \"b\", path = \"b\", features = [\"x\"] }\n", false),
+        ("b/x", &format!("{optional}y = []\n"), false),
+        ("b/x", &format!("{optional}y = [\"dep:b\"]\n"), true),
+        ("b/x", &format!("{optional}y = [\"b\"]\n"), true),
+        ("b/x", &format!("{optional}y = [\"b/x\"]\n"), true),
+        ("b/x", &format!("{optional}y = [\"b?/x\"]\n"), false),
+        // A feature with the dependency's name that doesn't turn it on.
+        ("b/x", &format!("{optional}y = [\"b\"]\nb = []\nz = [\"dep:b\"]\n"), false),
+    ] {
+        let manifest =
+            format!("{PACKAGE}{manifest}[[test]]\nname = \"t\"\nrequired-features = [\"{need}\"]\n[workspace]\nmembers = [\"b\"]\n");
+        let files = [
+            ("Cargo.toml", manifest.as_str()),
+            ("src/lib.rs", "pub mod m;\n"),
+            ("tests/t.rs", &test),
+            ("src/m.rs", UNWRAP),
+            ("b/Cargo.toml", b),
+            ("b/src/lib.rs", ""),
+        ];
+        let want = if built { &["error unwrap_used src/m.rs:1"][..] } else { &[] };
+        same_as_clippy(&files, &[], want, built);
+    }
+}
+
+/// #53 (1): nagz sees neither what a build script prints nor `.cargo/config.toml`, and a proc macro's crate has a name of its
+/// own.
+#[test]
+fn code_for_tests_or_a_name_that_nagz_can_t_see_has_the_other_build_s_level() {
+    let lib = |cfg: &str| format!("#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, {cfg}))]\nmod m;\n");
+    let unwrap = &["error unwrap_used src/m.rs:1"][..];
+    let script = "fn main() { println!(\"cargo::rustc-check-cfg=cfg(has_x)\"); println!(\"cargo::rustc-cfg=has_x\"); }\n";
+    let files = [("Cargo.toml", DENY_UNWRAP), ("build.rs", script), ("src/lib.rs", &lib("has_x")), ("src/m.rs", UNWRAP)];
+    same_as_clippy(&files, &[], unwrap, true);
+    let config = "[build]\nrustflags = [\"--cfg\", \"tokio_unstable\"]\n";
+    let lib_of = lib("tokio_unstable");
+    let files = [("Cargo.toml", DENY_UNWRAP), (".cargo/config.toml", config), ("src/lib.rs", &lib_of), ("src/m.rs", UNWRAP)];
+    same_as_clippy(&files, &[], unwrap, true);
+    let manifest = format!("{DENY_UNWRAP}[lib]\nproc-macro = true\n");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib("proc_macro")), ("src/m.rs", UNWRAP)];
+    same_as_clippy(&files, &[], unwrap, true);
+}
+
+/// #53 (1): `std` is off in the workspace, though the fuzz targets beside it ask for it.
+#[test]
+fn a_workspace_beside_this_one_turns_no_feature_on() {
+    let lib = "#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, not(feature = \"std\")))]\npub mod m;\n";
+    let fuzz = "[package]\nname = \"fuzz\"\nedition = \"2024\"\n[dependencies]\na = { path = \"..\", features = [\"std\"] }\n";
+    let excludes = "[workspace]\nexclude = [\"fuzz\"]\n";
+    for (of_root, of_fuzz) in [(excludes, ""), ("", "[workspace]\n")] {
+        let manifest = format!("{DENY_UNWRAP}[features]\nstd = []\n{of_root}");
+        let files = [
+            ("Cargo.toml", manifest.as_str()),
+            ("src/lib.rs", lib),
+            ("src/m.rs", UNWRAP),
+            ("fuzz/Cargo.toml", &format!("{fuzz}{of_fuzz}")),
+            ("fuzz/src/lib.rs", ""),
+        ];
+        same_as_clippy(&files, &[], &["error unwrap_used src/m.rs:1"], true);
+    }
+}
+
+/// #53 (3): rustc refuses this crate, but nagz follows no `include!`, so all it can say is what it saw.
+#[test]
+fn a_file_that_is_not_utf_8_is_not_said_to_be_in_no_crate() {
+    let d = Dir::new();
+    d.write("Cargo.toml", PACKAGE);
+    d.write("src/lib.rs", "include!(\"parts/x.rs\");\n");
+    d.write("src/parts/x.rs", "");
+    std::fs::write(d.0.join("src/parts/x.rs"), b"// \xe9\n").expect("a file");
+    let stderr = String::from_utf8_lossy(&d.nagz(&[]).stderr).to_string();
+    assert!(stderr.contains("note: src/parts/x.rs wasn't checked") && stderr.contains("no crate is seen to use it"), "{stderr}");
+}
+
 #[test]
 fn only_attributes_that_set_a_level_make_a_way_of_their_own() {
     let mut files = vec![("Cargo.toml".to_string(), PACKAGE.to_string()), ("tests/common/mod.rs".to_string(), UNWRAP.to_string())];

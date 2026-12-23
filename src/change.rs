@@ -70,7 +70,7 @@ pub struct Change {
     pub hits: usize,
     /// The files of a crate that couldn't be read as UTF-8 text, as they are at the head: what is added may lack theirs.
     pub unreadable: Vec<String>,
-    /// The others that couldn't be read at the head, which no crate uses: see [`Report::skipped`](crate::Report::skipped).
+    /// The others that couldn't be read at the head, which no crate is seen to use: see [`Report::skipped`](crate::Report::skipped).
     pub skipped: Vec<String>,
     /// The files that a crate has in more ways than nagz follows, at the head: see [`Report::cut`](crate::Report::cut).
     pub cut: Vec<String>,
