@@ -470,7 +470,7 @@ pub(super) fn check(
     if !walk {
         return;
     }
-    for node in root.descendants() {
+    for node in super::walk::nodes(&root, super::wants_in_arguments) {
         super::check(&node, config, own, Some(&place), &mut |lint, at, start, message| {
             if let Some(start) = in_file(start) {
                 sink(lint, start, message, attrs(at));

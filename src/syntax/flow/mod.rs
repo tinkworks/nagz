@@ -24,6 +24,31 @@ use crate::Config;
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::SOURCE_FILE
+            | SyntaxKind::REF_PAT
+            | SyntaxKind::OR_PAT
+            | SyntaxKind::LET_STMT
+            | SyntaxKind::BIN_EXPR
+            | SyntaxKind::STMT_LIST
+            | SyntaxKind::IF_EXPR
+            | SyntaxKind::EXPR_STMT
+            | SyntaxKind::IMPL
+            | SyntaxKind::METHOD_CALL_EXPR
+            | SyntaxKind::MATCH_EXPR
+            | SyntaxKind::LET_EXPR
+            | SyntaxKind::LOOP_EXPR
+            | SyntaxKind::FOR_EXPR
+            | SyntaxKind::FN
+            | SyntaxKind::RETURN_EXPR
+            | SyntaxKind::BREAK_EXPR
+            | SyntaxKind::PARENTHESIZED_ARG_LIST
+    )
+}
+
 /// Run the lints of this module on `node` itself.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
@@ -70,7 +95,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         K::FOR_EXPR => loops::single_element_loop(node, config, sink),
         K::FN => units::return_type(node, config, sink),
         K::RETURN_EXPR | K::BREAK_EXPR => units::returned_unit(node, sink),
-        K::PATH_SEGMENT => units::closure_bound(node, sink),
+        K::PARENTHESIZED_ARG_LIST => units::closure_bound(node, sink),
         _ => {}
     }
 }

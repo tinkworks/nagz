@@ -2,6 +2,7 @@
 //! prelude or its modules: `Vec`, `Some`, `Wake`. A name that its module gives to something else is not std's. What
 //! other files give by a glob, or a macro writes, isn't known.
 
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -77,18 +78,15 @@ impl Imports {
 
     fn read(root: &SyntaxNode) -> Imports {
         let mut out = Imports { modules: vec![Module::default()], ids: HashMap::new() };
-        for node in root.descendants() {
-            crate::work::step(1);
-            if node.kind() == SyntaxKind::MODULE {
-                let parent = out.id_around(&node);
-                let name =
-                    ast::Module::cast(node.clone()).and_then(|m| m.name()).map_or_else(String::new, |n| super::bare(n.text()).to_string());
-                out.modules.push(Module { name, parent: Some(parent), ..Module::default() });
-                out.ids.insert(node.clone(), out.modules.len() - 1);
-            }
+        for node in nodes(root, |kind| kind == SyntaxKind::MODULE) {
+            let parent = out.id_around(&node);
+            let name =
+                ast::Module::cast(node.clone()).and_then(|m| m.name()).map_or_else(String::new, |n| super::bare(n.text()).to_string());
+            out.modules.push(Module { name, parent: Some(parent), ..Module::default() });
+            out.ids.insert(node.clone(), out.modules.len() - 1);
         }
-        for node in root.descendants() {
-            crate::work::step(1);
+        let names = |kind| ast::Item::can_cast(kind) || matches!(kind, SyntaxKind::TYPE_PARAM | SyntaxKind::CONST_PARAM);
+        for node in nodes(root, names) {
             let here = out.id_around(&node);
             if let Some(u) = ast::Use::cast(node.clone()) {
                 if let Some(tree) = u.use_tree() {

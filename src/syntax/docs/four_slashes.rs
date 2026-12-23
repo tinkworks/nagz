@@ -13,8 +13,6 @@ use std::cell::RefCell;
 struct Lines {
     root: SyntaxNode,
     text: String,
-    /// Whether any comment of four slashes is in it, which nearly no file has.
-    any: bool,
     /// Where each line starts.
     starts: Vec<usize>,
     /// The topmost line with a comment of four slashes, over the item whose own line is the one that is named: the last
@@ -30,8 +28,7 @@ impl Lines {
     fn new(root: SyntaxNode) -> Lines {
         let text = root.text().to_string();
         let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
-        let any = text.contains("////");
-        Lines { root, text, any, starts, last: None }
+        Lines { root, text, starts, last: None }
     }
 
     /// The line `at` is in, from 0.
@@ -69,6 +66,10 @@ impl Lines {
 
 /// The comment lines of four slashes above `item`.
 pub(in crate::syntax) fn check(item: &SyntaxNode, list: &List, sink: &mut Sink<'_>) {
+    // Nearly no file has one: then its lines aren't read.
+    if !crate::syntax::scan::names().four_slashes {
+        return;
+    }
     let Some(root) = item.ancestors().last() else { return };
     let start = usize::from(head_start(item));
     let top = LINES.with_borrow_mut(|slot| {
@@ -76,9 +77,6 @@ pub(in crate::syntax) fn check(item: &SyntaxNode, list: &List, sink: &mut Sink<'
             *slot = Some(Lines::new(root));
         }
         let lines = slot.as_mut()?;
-        if !lines.any {
-            return None;
-        }
         let own = lines.line_of(start);
         lines.top(own)
     });

@@ -16,6 +16,8 @@ pub(crate) struct Names {
     pub(crate) option_renamed: bool,
     /// Which of [`ON_DEMAND`] the file names, a bit for each: an attribute that sets the level of one does.
     on_demand: u8,
+    /// Four slashes are in a token: every comment that starts with them, which nearly no file has, and some strings.
+    pub(crate) four_slashes: bool,
 }
 
 /// Lints that are off unless something turns them on and that look at much that most files have, such as every index: they
@@ -35,7 +37,7 @@ const ALL_ON_DEMAND: u8 = 0x7f;
 
 thread_local! {
     /// The names of the file that is being linted on this thread; all of them, where none is.
-    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true, on_demand: ALL_ON_DEMAND }) };
+    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true, four_slashes: true, on_demand: ALL_ON_DEMAND }) };
     /// How many times a file was entered on this thread.
     static ENTERED: Cell<u64> = const { Cell::new(0) };
 }
@@ -82,7 +84,7 @@ pub(crate) fn names() -> Names {
 }
 
 fn read(root: &SyntaxNode) -> Names {
-    let mut names = Names { exit: false, cognitive_complexity: false, option_renamed: false, on_demand: 0 };
+    let mut names = Names { exit: false, cognitive_complexity: false, option_renamed: false, four_slashes: false, on_demand: 0 };
     // The last word that is not trivia is `Option`, so that an `as` after it renames it.
     let mut after_option = false;
     // The last name is `clippy`: a lint's may follow.
@@ -101,6 +103,7 @@ fn read(root: &SyntaxNode) -> Names {
                 if kind == SyntaxKind::AS_KW && after_option {
                     names.option_renamed = true;
                 }
+                names.four_slashes |= t.text().contains("////");
                 if !kind.is_trivia() {
                     after_option = kind == SyntaxKind::IDENT && t.text() == "Option";
                 }

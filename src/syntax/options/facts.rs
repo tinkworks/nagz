@@ -3,6 +3,7 @@
 //! lint of this module first asks.
 
 use super::super::{Place, bare};
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, AstNode, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -28,7 +29,12 @@ pub(in crate::syntax) struct Facts {
 impl Facts {
     fn of(root: &SyntaxNode) -> Facts {
         let mut out = Facts::default();
-        for node in crate::work::counted(root.descendants()) {
+        let read = |kind| {
+            use SyntaxKind as K;
+            let is_item = matches!(kind, K::STRUCT | K::ENUM | K::UNION | K::TRAIT | K::TYPE_ALIAS | K::FN | K::CONST | K::STATIC);
+            is_item || matches!(kind, K::MODULE | K::TYPE_PARAM | K::CONST_PARAM | K::USE | K::EXTERN_CRATE | K::IMPL)
+        };
+        for node in nodes(root, read) {
             match node.kind() {
                 SyntaxKind::STRUCT
                 | SyntaxKind::ENUM

@@ -13,6 +13,11 @@ use crate::{Config, Lint};
 use ra_ap_syntax::ast;
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::IF_EXPR | SyntaxKind::STMT_LIST | SyntaxKind::BLOCK_EXPR | SyntaxKind::IMPL)
+}
+
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
