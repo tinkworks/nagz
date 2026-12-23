@@ -1356,7 +1356,10 @@ impl Lint {
                  arguments of a macro other than std's, in the arguments of `thread_local!` and inside `file!()`, where nagz and clippy differ"
             }
             // clippy too says nothing of a member's manifest, and `tests/props` compares the levels of the command line.
-            Lint::LintGroupsPriority => "",
+            Lint::LintGroupsPriority => {
+                "a crate's root with an attribute that may allow the lint, or with a `cfg` and a level, under a predicate that nagz can't \
+                 know (`debug_assertions`, `panic = ..`, a name that a build script sets), of which it says nothing"
+            }
             Lint::MixedAttributesStyle => {
                 "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that depends on a feature or a \
                  target and is off for the build, which is reported"

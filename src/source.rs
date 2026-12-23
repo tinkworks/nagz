@@ -942,6 +942,25 @@ impl LineIndex {
     }
 }
 
+/// The attributes of the file `text` itself, as [`attr_text`] gives them.
+pub(crate) fn file_attrs(text: &str) -> Vec<String> {
+    nesting::tree(text).iter().flat_map(ast::HasAttrs::attrs).map(|a| attr_text(&a)).collect()
+}
+
+/// Whether the attribute `text` leaves what it is on in the build, when `known` says which predicates hold: `None` when that isn't
+/// known. Only a `cfg` may leave it out, also one in a `cfg_attr`.
+pub(crate) fn keeps(text: &str, known: &dyn Fn(&str) -> Option<bool>) -> Option<bool> {
+    if let Some(when) = predicate(text) {
+        return known(when);
+    }
+    let Some((when, attrs)) = cfg_attr(text) else { return Some(true) };
+    let kept: Vec<_> = attrs.into_iter().map(|a| keeps(a, known)).collect();
+    if kept.iter().all(|k| *k == Some(true)) || known(when) == Some(false) {
+        return Some(true);
+    }
+    if known(when).is_some() && kept.contains(&Some(false)) { Some(false) } else { None }
+}
+
 /// A crate root's inner attributes that set a level for its whole crate, in order, as [`attr_text`] gives them, and whether
 /// it has `#![no_std]`.
 pub(crate) fn crate_attrs(text: &str) -> (Vec<String>, bool) {

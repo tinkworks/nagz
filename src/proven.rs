@@ -318,6 +318,20 @@ mod tests {
         assert_eq!(judge("clippy::x", "misses a macro's", &evidence, &world), ["nothing explains the difference `gap`"]);
     }
 
+    /// The lints of a manifest are those that a fixture that is one has marks of: code's would lose `cfg-off` as a blocker there.
+    #[test]
+    fn the_lints_of_a_manifest_are_the_ones_that_its_fixtures_mark() {
+        let seeded = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded");
+        let files = std::fs::read_dir(seeded).expect("the fixtures").map(|f| f.expect("a fixture").path());
+        let manifests =
+            files.filter(|f| f.to_string_lossy().ends_with(".toml.txt")).map(|f| std::fs::read_to_string(f).expect("a fixture"));
+        let marked: std::collections::BTreeSet<String> = manifests
+            .flat_map(|text| text.lines().filter_map(|l| Some(l.split_once("#~ ")?.1.trim().to_string())).collect::<Vec<_>>())
+            .collect();
+        assert!(!marked.is_empty());
+        assert_eq!(world().of_the_manifest.into_iter().collect::<std::collections::BTreeSet<_>>(), marked);
+    }
+
     /// An entry for any lint is about code, so not about one whose findings are in a manifest; an entry that names that one is.
     #[test]
     fn a_manifests_lint_has_only_the_known_differences_that_name_it() {

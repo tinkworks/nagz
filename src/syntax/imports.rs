@@ -749,11 +749,13 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              macro or a glob it can't see gives or that is used only in a macro's tokens, a use in code that only the build with \
              `cfg(test)` has (clippy skips that build), and a glob of a module that has a `use .. as _;` when the scope has a method \
              call, which clippy counts as a use of `_` and then leaves; it reports the second of two globs that give a name too, of \
-             which rustc uses the first alone"
+             which rustc uses the first alone, and one that nothing uses when an inner module with a glob looks up a name that it gives and \
+             that a scope between the two declares"
         }
         Lint::EnumGlobUse => {
             "reports only a glob of an enum of the same file, or of one in a table of std's, when one of its variants is used: a path \
-             into another file or crate says nothing, nor does a variant that only a macro's tokens or a `cfg` may use, which isn't counted as used"
+             into another file or crate says nothing, nor does a variant that only a macro's tokens or a `cfg` may use, which isn't counted as used; it \
+             reports one that nothing uses when an inner module with a glob looks up a name that it gives and that a scope between the two declares"
         }
         _ => {
             "never reports: it needs the macros of an external crate's module, and that no other macro, `println!` too, is used \

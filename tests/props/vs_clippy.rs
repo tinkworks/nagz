@@ -577,8 +577,22 @@ fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
         ("#![warn(clippy::lint_groups_priority)]", Some(("-A", Level::Allow, "clippy::all")), 2),
         ("#![cfg_attr(any(unix, windows), allow(clippy::all))]", None, 0),
         ("#![cfg_attr(all(unix, windows), allow(clippy::all))]", None, 2),
+        // Predicates that nagz can't know: it says nothing, and so does clippy where they hold.
+        ("#![cfg_attr(debug_assertions, allow(clippy::all))]", None, 0),
+        ("#![cfg_attr(panic = \"unwind\", allow(clippy::all))]", None, 0),
+        ("#![cfg_attr(mycfg, allow(clippy::all))]", None, 0),
+        ("#![cfg(mycfg)]\n#![allow(clippy::all)]", None, 0),
+        ("#![cfg(not(mycfg))]\n#![warn(clippy::lint_groups_priority)]", Some(("-A", Level::Allow, "clippy::all")), 0),
+        // One that sets another level hides nothing.
+        ("#![cfg_attr(not(debug_assertions), deny(warnings))]", None, 2),
+        // A root that its own `cfg` turns off has no attributes.
+        ("#![cfg(all(unix, windows))]\n#![allow(clippy::all)]", None, 2),
+        ("#![cfg_attr(any(unix, windows), cfg(all(unix, windows)))]\n#![allow(clippy::all)]", None, 2),
+        ("#![cfg(test)]\n#![allow(clippy::all)]", None, 2),
+        ("#![cfg(any(unix, windows))]\n#![allow(clippy::all)]", None, 0),
     ] {
         let lib = format!("{attr}\npub fn f() {{}}\n");
+        let sets = "#![allow(clippy::all)]\nfn main() {\n    println!(\"cargo::rustc-check-cfg=cfg(mycfg)\");\n    println!(\"cargo::rustc-cfg=mycfg\");\n}\n";
         let files = [
             ("Cargo.toml", &manifest),
             ("clippy.toml", &String::new()),
@@ -587,7 +601,12 @@ fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
             ("m/src/lib.rs", &lib),
         ];
         let dir = Scratch::new("manifest-lint");
-        dir.write(&files.into_iter().map(|(path, text)| (path.to_string(), text.clone())).collect());
+        let mut files: std::collections::BTreeMap<String, String> =
+            files.into_iter().map(|(path, text)| (path.to_string(), text.clone())).collect();
+        if attr.contains("mycfg") {
+            files.extend(["build.rs", "m/build.rs"].map(|path| (path.to_string(), sets.to_string())));
+        }
+        dir.write(&files);
         let toolchain = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")).expect("rust-toolchain.toml");
         std::fs::write(dir.0.join("rust-toolchain.toml"), toolchain).expect("a file");
         let mut config = Config::with_every_preview();
