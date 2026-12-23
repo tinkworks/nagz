@@ -4,12 +4,24 @@
 //! its path is an enum and `wildcard_imports` when it is anything else, unless an exception holds. That needs to know
 //! what the path names, which is a lookup in the file and in a table of std's modules and enums ([`Cur`]). A path
 //! whose target is in another file or another crate is not known, and says nothing.
+//!
+//! What a scope declares and uses, and what a glob of a module gives, is worked out once for each file ([`Memo`]): many
+//! globs can ask for the same.
 
 use super::{Place, Sink, any_token, bare};
+use crate::work;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, WalkEvent};
-use std::collections::HashSet;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::rc::Rc;
+
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::USE)
+}
 
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
@@ -19,20 +31,23 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<
         return;
     }
     let Some(top) = item.use_tree() else { return };
-    let ctx = Ctx { modern: config.edition >= 2018, depth: 8 };
-    for tree in globs(&top) {
+    let globs = globs(&top);
+    let Some(scope) = node.parent().filter(|_| !globs.is_empty()) else { return };
+    let memo = &memo_of(node, config.edition >= 2018);
+    // The names that the item itself looks up, which don't use its globs.
+    let own = OnceCell::new();
+    for tree in globs {
         let (path, global) = full_path(&tree);
         if path.is_empty() || (!options.warn_on_all && is_exempt(&path, &options.allowed)) {
             continue;
         }
-        let cur = resolve(&path, global, node, &ctx);
+        let cur = resolve(&path, global, node, memo, DEEPEST);
         // clippy is silent on a glob that nothing uses: only one whose names are known, and one of them used, is a finding.
-        let used = provided(&cur, node, &ctx).is_some_and(|names| node.parent().is_some_and(|scope| is_used(&names, &scope, node)));
-        if !used {
+        if !is_used(&cur, &scope, node, &own, memo) {
             continue;
         }
         // A glob that gives `_` (a trait imported `as _`), used by a method call, is used as `_`: clippy says nothing of it.
-        if node.parent().is_some_and(|scope| gives_an_underscore(&cur, node, &ctx) && calls_a_method(&scope)) {
+        if gives_an_underscore(&cur, node, memo, DEEPEST) && calls_a_method(&scope, memo) {
             continue;
         }
         let (lint, message) = match classify(&cur) {
@@ -86,6 +101,7 @@ fn is_exempt(path: &[String], allowed: &HashSet<String>) -> bool {
 }
 
 /// What is known where a path has got to.
+#[derive(Clone)]
 enum Cur {
     /// A module of this file, with its items: a file, or the body of a `mod`.
     Scope(SyntaxNode),
@@ -104,20 +120,108 @@ enum Known {
     No,
 }
 
-/// How a path is looked up.
-struct Ctx {
+/// How many `use`s may be followed.
+const DEEPEST: u8 = 8;
+
+/// What was worked out for one tree. An answer that depends on how many `use`s may still be followed is kept by that number,
+/// and one that depends on whether the asking `use` is in the module, which then sees what isn't `pub`, by that.
+struct Memo {
     /// Edition 2018 or later: a path may start with a name in scope.
     modern: bool,
-    /// How many `use`s may be followed.
-    depth: u8,
+    /// What the items of a scope call each name in the namespace of types: None for a name of more than one thing.
+    defs: Kept<SyntaxNode, Rc<HashMap<String, Option<Def>>>>,
+    /// Where the import that is a leaf of a `use` leads.
+    imports: Kept<(SyntaxNode, u8), Cur>,
+    /// [`provided`], of a module.
+    provided: Kept<Glob, Option<Names>>,
+    /// [`gives_an_underscore`], of a module.
+    underscore: Kept<Glob, bool>,
+    /// The scopes that a glob was looked for in.
+    asked: RefCell<HashSet<SyntaxNode>>,
+    /// The names that a scope looks up and doesn't declare, each with how often.
+    wanted: Kept<SyntaxNode, Rc<HashMap<String, usize>>>,
+    /// Those of a scope's names that a glob there of the second node gives.
+    given: Kept<(SyntaxNode, SyntaxNode), Rc<Vec<String>>>,
+    /// [`calls_a_method`].
+    methods: Kept<SyntaxNode, bool>,
+}
+
+/// The names that a glob gives.
+type Names = Rc<HashSet<String>>;
+
+/// A glob of a module, by its body, whether the `use` is inside it, and how many `use`s may be followed.
+type Glob = (SyntaxNode, bool, u8);
+
+/// Answers by what was asked.
+struct Kept<K, V>(RefCell<HashMap<K, V>>);
+
+impl<K, V> Default for Kept<K, V> {
+    fn default() -> Kept<K, V> {
+        Kept(RefCell::default())
+    }
+}
+
+impl<K: Hash + Eq, V: Clone> Kept<K, V> {
+    /// The answer to `key`, which `find` works out the first time. `find` may ask for others.
+    fn get(&self, key: K, find: impl FnOnce() -> V) -> V {
+        if let Some(known) = self.0.borrow().get(&key) {
+            return known.clone();
+        }
+        let new = find();
+        self.0.borrow_mut().insert(key, new.clone());
+        new
+    }
+}
+
+/// The memos of one file, by the root of the tree: the file's own, and that of each macro call's arguments.
+#[derive(Default)]
+struct Memos {
+    /// Which file they are of ([`super::scan::file_number`]).
+    file: u64,
+    of: HashMap<SyntaxNode, Rc<Memo>>,
+}
+
+/// The memo of the tree that `node` is in.
+fn memo_of(node: &SyntaxNode, modern: bool) -> Rc<Memo> {
+    thread_local! {
+        static MEMOS: RefCell<Memos> = RefCell::default();
+    }
+    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    MEMOS.with_borrow_mut(|memos| {
+        let file = super::scan::file_number();
+        if memos.file != file {
+            *memos = Memos { file, of: HashMap::new() };
+        }
+        let new = || Memo {
+            modern,
+            defs: Kept::default(),
+            imports: Kept::default(),
+            provided: Kept::default(),
+            underscore: Kept::default(),
+            asked: RefCell::default(),
+            wanted: Kept::default(),
+            given: Kept::default(),
+            methods: Kept::default(),
+        };
+        Rc::clone(memos.of.entry(root).or_insert_with(|| Rc::new(new())))
+    })
 }
 
 /// What a name is in a module.
+#[derive(Clone)]
 enum Def {
     Module(Option<SyntaxNode>),
     Enum(SyntaxNode),
-    Import(Vec<String>, bool),
+    Import(Rc<Import>),
     Other,
+}
+
+/// A name that a `use` gives.
+struct Import {
+    /// Its leaf of the `use`'s tree.
+    leaf: SyntaxNode,
+    path: Vec<String>,
+    global: bool,
 }
 
 fn classify(cur: &Cur) -> Known {
@@ -151,33 +255,29 @@ fn parent_of(module: &SyntaxNode) -> Cur {
     module.parent().and_then(|m| module_of(&m)).map_or(Cur::Unknown, Cur::Scope)
 }
 
-/// Where `path` goes, from a `use` or other node `at` in a file.
-fn resolve(path: &[String], global: bool, at: &SyntaxNode, ctx: &Ctx) -> Cur {
+/// Where `path` goes, from a `use` or other node `at` in a file, when `depth` `use`s may be followed.
+fn resolve(path: &[String], global: bool, at: &SyntaxNode, memo: &Memo, depth: u8) -> Cur {
     let Some((first, rest)) = path.split_first() else { return Cur::Unknown };
-    if ctx.depth == 0 {
+    if depth == 0 {
         return Cur::Unknown;
     }
     let start = match first.as_str() {
         "crate" => Cur::Opaque,
         "self" => module_of(at).map_or(Cur::Unknown, Cur::Scope),
         "super" => module_of(at).map_or(Cur::Unknown, |m| parent_of(&m)),
-        name if global || !ctx.modern => std_root(name),
+        name if global || !memo.modern => std_root(name),
         name => {
             let mut found = None;
             for scope in at.ancestors().filter(is_container) {
-                let defs = defs(&scope, name);
-                if !defs.is_empty() {
-                    found = Some(of_defs(defs, &scope, ctx));
-                    break;
-                }
-                if is_module(&scope) {
+                found = look(&scope, name, memo, depth);
+                if found.is_some() || is_module(&scope) {
                     break;
                 }
             }
             found.unwrap_or_else(|| std_root(name))
         }
     };
-    rest.iter().fold(start, |cur, segment| advance(cur, segment, ctx))
+    rest.iter().fold(start, |cur, segment| advance(cur, segment, memo, depth))
 }
 
 fn std_root(name: &str) -> Cur {
@@ -185,10 +285,10 @@ fn std_root(name: &str) -> Cur {
 }
 
 /// `cur::segment`.
-fn advance(cur: Cur, segment: &str, ctx: &Ctx) -> Cur {
+fn advance(cur: Cur, segment: &str, memo: &Memo, depth: u8) -> Cur {
     match cur {
         Cur::Scope(module) if segment == "super" => parent_of(&module),
-        Cur::Scope(module) => of_defs(defs(&module, segment), &module, ctx),
+        Cur::Scope(module) => look(&module, segment, memo, depth).unwrap_or(Cur::Unknown),
         Cur::Opaque if segment == "super" => Cur::Opaque,
         Cur::Std(path) if path.is_empty() => Cur::Std(segment.to_string()),
         Cur::Std(path) => Cur::Std(format!("{path}::{segment}")),
@@ -196,47 +296,52 @@ fn advance(cur: Cur, segment: &str, ctx: &Ctx) -> Cur {
     }
 }
 
-/// What a name is, from what `defs` says it is in `scope`: it is known only if there is one meaning.
-fn of_defs(mut defs: Vec<Def>, scope: &SyntaxNode, ctx: &Ctx) -> Cur {
-    if defs.len() != 1 {
-        return Cur::Unknown;
-    }
-    match defs.remove(0) {
-        Def::Module(Some(body)) => Cur::Scope(body),
-        Def::Module(None) => Cur::Opaque,
-        Def::Enum(node) => Cur::Enum(node),
-        Def::Import(path, global) => resolve(&path, global, scope, &Ctx { modern: ctx.modern, depth: ctx.depth - 1 }),
-        Def::Other => Cur::Unknown,
-    }
+/// What `name` is in `scope`, if the scope has it: it is known only if there is one meaning.
+fn look(scope: &SyntaxNode, name: &str, memo: &Memo, depth: u8) -> Option<Cur> {
+    let defs = memo.defs.get(scope.clone(), || Rc::new(defs(scope)));
+    Some(match defs.get(name)? {
+        Some(Def::Module(Some(body))) => Cur::Scope(body.clone()),
+        Some(Def::Module(None)) => Cur::Opaque,
+        Some(Def::Enum(node)) => Cur::Enum(node.clone()),
+        Some(Def::Import(i)) => memo.imports.get((i.leaf.clone(), depth), || resolve(&i.path, i.global, scope, memo, depth - 1)),
+        Some(Def::Other) | None => Cur::Unknown,
+    })
 }
 
-/// What the items of `scope` call `name` in the namespace of types, which a path's start and a module are in.
-fn defs(scope: &SyntaxNode, name: &str) -> Vec<Def> {
-    let mut out = Vec::new();
-    for item in scope.children().filter_map(ast::Item::cast) {
-        let named = |n: Option<ast::Name>| n.is_some_and(|n| bare(n.text()) == name);
+/// What the items of `scope` call each name in the namespace of types, which a path's start and a module are in: None for
+/// two things of one name.
+fn defs(scope: &SyntaxNode) -> HashMap<String, Option<Def>> {
+    let mut out = HashMap::new();
+    let mut put = |name: Option<String>, def: Def| {
+        if let Some(name) = name {
+            out.entry(name).and_modify(|d| *d = None).or_insert(Some(def));
+        }
+    };
+    let text = |n: Option<ast::Name>| n.map(|n| bare(n.text()).to_string());
+    for item in work::counted(scope.children()).filter_map(ast::Item::cast) {
         match &item {
-            ast::Item::Module(m) if named(m.name()) => out.push(Def::Module(m.item_list().map(|l| l.syntax().clone()))),
-            ast::Item::Enum(e) if named(e.name()) => out.push(Def::Enum(e.syntax().clone())),
-            ast::Item::Struct(i) if named(i.name()) => out.push(Def::Other),
-            ast::Item::Union(i) if named(i.name()) => out.push(Def::Other),
-            ast::Item::Trait(i) if named(i.name()) => out.push(Def::Other),
-            ast::Item::TypeAlias(i) if named(i.name()) => out.push(Def::Other),
+            ast::Item::Module(m) => put(text(m.name()), Def::Module(m.item_list().map(|l| l.syntax().clone()))),
+            ast::Item::Enum(e) => put(text(e.name()), Def::Enum(e.syntax().clone())),
+            ast::Item::Struct(i) => put(text(i.name()), Def::Other),
+            ast::Item::Union(i) => put(text(i.name()), Def::Other),
+            ast::Item::Trait(i) => put(text(i.name()), Def::Other),
+            ast::Item::TypeAlias(i) => put(text(i.name()), Def::Other),
             ast::Item::ExternCrate(c) => {
-                let own = c.rename().map(|r| named(r.name()));
-                if own.unwrap_or_else(|| c.name_ref().is_some_and(|n| bare(n.text()) == name)) {
-                    out.push(Def::Other);
-                }
+                let name = match c.rename() {
+                    Some(rename) => text(rename.name()),
+                    None => c.name_ref().map(|n| bare(n.text()).to_string()),
+                };
+                put(name, Def::Other);
             }
             ast::Item::Use(u) => {
                 if let Some(tree) = u.use_tree() {
                     let mut leaves = Vec::new();
                     leaves_of(&tree, &[], is_global(&tree), &mut leaves);
-                    out.extend(leaves.into_iter().filter(|(n, ..)| n == name).map(|(_, path, global)| {
+                    for (name, Import { leaf, path, global }) in leaves {
                         // `use a::{self}` names `a` by an `a` that is not in the module before it: it is the crate's.
-                        let own = path.len() == 1 || path.first().is_some_and(|f| f == name);
-                        Def::Import(path, global || own)
-                    }));
+                        let own = path.len() == 1 || path.first() == Some(&name);
+                        put(Some(name), Def::Import(Rc::new(Import { leaf, path, global: global || own })));
+                    }
                 }
             }
             _ => {}
@@ -247,56 +352,58 @@ fn defs(scope: &SyntaxNode, name: &str) -> Vec<Def> {
 
 /// Does the module that a glob of `cur`, used at `from`, imports have a `use .. as _;`, which the glob gives as `_`? Used by a
 /// method call, that is the name clippy finds the glob used by, and says nothing of it. A trait that is named is no such name.
-fn gives_an_underscore(cur: &Cur, from: &SyntaxNode, ctx: &Ctx) -> bool {
+fn gives_an_underscore(cur: &Cur, from: &SyntaxNode, memo: &Memo, depth: u8) -> bool {
     let Cur::Scope(body) = cur else { return false };
-    if ctx.depth == 0 {
+    if depth == 0 {
         return true;
     }
     let inside = from.ancestors().any(|a| a == *body);
-    let deeper = Ctx { modern: ctx.modern, depth: ctx.depth - 1 };
-    body.children().filter_map(ast::Item::cast).any(|item| {
-        let visible = inside || ast::AnyHasVisibility::cast(item.syntax().clone()).is_some_and(|v| v.visibility().is_some());
-        match &item {
-            ast::Item::Use(u) if visible => u.use_tree().is_none_or(|tree| {
-                tree.syntax().descendants().filter_map(ast::Rename::cast).any(|r| r.underscore_token().is_some())
-                    || globs(&tree).iter().any(|glob| {
-                        let (path, global) = full_path(glob);
-                        gives_an_underscore(&resolve(&path, global, u.syntax(), &deeper), u.syntax(), &deeper)
-                    })
-            }),
-            _ => false,
-        }
+    memo.underscore.get((body.clone(), inside, depth), || {
+        work::counted(body.children()).filter_map(ast::Item::cast).any(|item| {
+            let visible = inside || ast::AnyHasVisibility::cast(item.syntax().clone()).is_some_and(|v| v.visibility().is_some());
+            match &item {
+                ast::Item::Use(u) if visible => u.use_tree().is_none_or(|tree| {
+                    tree.syntax().descendants().filter_map(ast::Rename::cast).any(|r| r.underscore_token().is_some())
+                        || globs(&tree).iter().any(|glob| {
+                            let (path, global) = full_path(glob);
+                            gives_an_underscore(&resolve(&path, global, u.syntax(), memo, depth - 1), u.syntax(), memo, depth - 1)
+                        })
+                }),
+                _ => false,
+            }
+        })
     })
 }
 
 /// Is there a method call, or what may be one, in `scope`?
-fn calls_a_method(scope: &SyntaxNode) -> bool {
-    any_token(scope, |kind, _| kind == SyntaxKind::DOT as u16)
+fn calls_a_method(scope: &SyntaxNode, memo: &Memo) -> bool {
+    memo.methods.get(scope.clone(), || any_token(scope, |kind, _| kind == SyntaxKind::DOT as u16))
 }
 
 /// The names that a glob of `cur` gives to a `use` at `from`, or None when they aren't known.
-fn provided(cur: &Cur, from: &SyntaxNode, ctx: &Ctx) -> Option<HashSet<String>> {
+fn provided(cur: &Cur, from: &SyntaxNode, memo: &Memo, depth: u8) -> Option<Names> {
     match cur {
-        Cur::Enum(e) => {
+        Cur::Enum(e) => memo.provided.get((e.clone(), false, 0), || {
             let list = ast::Enum::cast(e.clone())?.variant_list()?;
-            Some(list.variants().filter_map(|v| v.name()).map(|n| bare(n.text()).to_string()).collect())
+            Some(Rc::new(work::counted(list.variants()).filter_map(|v| v.name()).map(|n| bare(n.text()).to_string()).collect()))
+        }),
+        Cur::Scope(body) if depth > 0 => {
+            let inside = from.ancestors().any(|a| a == *body);
+            memo.provided.get((body.clone(), inside, depth), || module_names(body, inside, memo, depth))
         }
-        Cur::Scope(body) => module_names(body, from, ctx),
-        Cur::Std(path) => STD_VARIANTS.iter().find(|(p, _)| p == path).map(|(_, v)| v.iter().map(ToString::to_string).collect()),
-        Cur::Opaque | Cur::Unknown => None,
+        Cur::Std(path) => STD_VARIANTS.iter().find(|(p, _)| p == path).map(|(_, v)| Rc::new(v.iter().map(ToString::to_string).collect())),
+        Cur::Scope(_) | Cur::Opaque | Cur::Unknown => None,
     }
 }
 
-/// The names that a glob of the module with `body` gives to a `use` at `from`: those it declares and, for a name
-/// that isn't `pub`, only where `from` is in it. None when it has something that may declare more.
-fn module_names(body: &SyntaxNode, from: &SyntaxNode, ctx: &Ctx) -> Option<HashSet<String>> {
-    if ctx.depth == 0 {
-        return None;
-    }
-    let inside = from.ancestors().any(|a| a == *body);
-    let deeper = Ctx { modern: ctx.modern, depth: ctx.depth - 1 };
-    let mut out = HashSet::new();
-    for item in body.children().filter_map(ast::Item::cast) {
+/// The names that a glob of the module with `body` gives to a `use`: those it declares and, for a name that isn't `pub`, only
+/// where the `use` is `inside` it. None when it has something that may declare more.
+fn module_names(body: &SyntaxNode, inside: bool, memo: &Memo, depth: u8) -> Option<Names> {
+    let mut own = HashSet::new();
+    // What its globs give, each module's once.
+    let mut others: Vec<Names> = Vec::new();
+    let mut seen = HashSet::new();
+    for item in work::counted(body.children()).filter_map(ast::Item::cast) {
         // What a `cfg` may leave out is not a name that is known.
         if crate::source::own_attrs(item.syntax()).any(|a| crate::source::predicate(&a).is_some()) {
             continue;
@@ -308,15 +415,30 @@ fn module_names(body: &SyntaxNode, from: &SyntaxNode, ctx: &Ctx) -> Option<HashS
                 let tree = u.use_tree()?;
                 for glob in globs(&tree) {
                     let (path, global) = full_path(&glob);
-                    out.extend(provided(&resolve(&path, global, u.syntax(), &deeper), u.syntax(), &deeper)?);
+                    let names = provided(&resolve(&path, global, u.syntax(), memo, depth - 1), u.syntax(), memo, depth - 1)?;
+                    if seen.insert(Rc::as_ptr(&names)) {
+                        others.push(names);
+                    }
                 }
-                out.extend(imported(&tree));
+                own.extend(imported(&tree));
             }
-            _ if visible => out.extend(item_name(&item)),
+            _ if visible => own.extend(item_name(&item)),
             _ => {}
         }
     }
-    Some(out)
+    // The largest set is taken as it is when the others add nothing to it: a module that only hands on another's names.
+    others.sort_by_key(|names| std::cmp::Reverse(names.len()));
+    let mut others = others.into_iter();
+    let Some(first) = others.next() else { return Some(Rc::new(own)) };
+    own.retain(|name| !first.contains(name));
+    for names in others {
+        own.extend(work::counted(names.iter()).filter(|name| !first.contains(*name)).cloned());
+    }
+    if own.is_empty() {
+        return Some(first);
+    }
+    own.extend(work::counted(first.iter()).cloned());
+    Some(Rc::new(own))
 }
 
 /// What the items of `scope` declare, as a name of anything, and no glob gives.
@@ -334,7 +456,7 @@ fn declared(scope: &SyntaxNode) -> HashSet<String> {
 fn imported(tree: &ast::UseTree) -> Vec<String> {
     let mut leaves = Vec::new();
     leaves_of(tree, &[], false, &mut leaves);
-    leaves.into_iter().map(|(name, ..)| name).collect()
+    leaves.into_iter().map(|(name, _)| name).collect()
 }
 
 /// The name that an item declares.
@@ -358,22 +480,62 @@ fn item_name(item: &ast::Item) -> Option<String> {
     name.map(|n| bare(n.text()).to_string())
 }
 
-/// Does a name that `given` has occur in `scope`, outside `glob` itself and code a `cfg` may leave out, and is not declared there?
-fn is_used(given: &HashSet<String>, scope: &SyntaxNode, glob: &SyntaxNode) -> bool {
-    let own = declared(scope);
-    let mut walk = scope.preorder_with_tokens();
+/// Does a name that a glob of `cur` gives occur in `scope`, outside the `use` that is the `glob` and code a `cfg` may leave out,
+/// and is not declared there? `own` is what the `use` itself looks up.
+fn is_used(cur: &Cur, scope: &SyntaxNode, glob: &SyntaxNode, own: &OnceCell<HashMap<String, usize>>, memo: &Memo) -> bool {
+    let Some(given) = provided(cur, glob, memo, DEEPEST) else { return false };
+    if given.is_empty() {
+        return false;
+    }
+    // Most scopes have one glob, and most globs are used soon after: only a scope that is asked about again is read to its end.
+    if memo.asked.borrow_mut().insert(scope.clone()) {
+        let own = declared(scope);
+        return each_name(scope, Some(glob), &mut |name| given.contains(name) && !own.contains(name));
+    }
+    let wanted = memo.wanted.get(scope.clone(), || {
+        let mut names = looked_up(scope);
+        for name in declared(scope) {
+            names.remove(&name);
+        }
+        Rc::new(names)
+    });
+    let both = || -> Vec<String> {
+        if given.len() < wanted.len() {
+            work::counted(given.iter()).filter(|n| wanted.contains_key(*n)).cloned().collect()
+        } else {
+            work::counted(wanted.keys()).filter(|n| given.contains(*n)).cloned().collect()
+        }
+    };
+    let both = match cur {
+        Cur::Scope(node) | Cur::Enum(node) => memo.given.get((scope.clone(), node.clone()), || Rc::new(both())),
+        _ => Rc::new(both()),
+    };
+    both.iter().any(|name| wanted.get(name) > own.get_or_init(|| looked_up(glob)).get(name))
+}
+
+/// The names that `node` looks up outside code that a `cfg` may leave out, each with how often.
+fn looked_up(node: &SyntaxNode) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    each_name(node, None, &mut |name| {
+        *out.entry(name.to_string()).or_default() += 1;
+        false
+    });
+    out
+}
+
+/// Call `found` on each name that `node` looks up, outside `skipped` and code that a `cfg` may leave out, until it says yes: did it?
+fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn FnMut(&str) -> bool) -> bool {
+    let mut walk = node.preorder_with_tokens();
     while let Some(event) = walk.next() {
+        work::step(1);
         match event {
             WalkEvent::Enter(NodeOrToken::Node(n))
-                if n == *glob || crate::source::own_attrs(&n).any(|a| crate::source::predicate(&a).is_some()) =>
+                if skipped == Some(&n) || crate::source::own_attrs(&n).any(|a| crate::source::predicate(&a).is_some()) =>
             {
                 walk.skip_subtree();
             }
-            WalkEvent::Enter(NodeOrToken::Token(t)) if t.kind() == SyntaxKind::IDENT && is_use_of_a_name(&t) => {
-                let name = bare(t.text());
-                if given.contains(name) && !own.contains(name) {
-                    return true;
-                }
+            WalkEvent::Enter(NodeOrToken::Token(t)) if t.kind() == SyntaxKind::IDENT && is_use_of_a_name(&t) && found(bare(t.text())) => {
+                return true;
             }
             _ => {}
         }
@@ -395,8 +557,8 @@ fn is_use_of_a_name(token: &ra_ap_syntax::SyntaxToken) -> bool {
     }
 }
 
-/// The name that each import of a `use` tree gives, with its path.
-fn leaves_of(tree: &ast::UseTree, above: &[String], global: bool, out: &mut Vec<(String, Vec<String>, bool)>) {
+/// The name that each import of a `use` tree gives, with what it is.
+fn leaves_of(tree: &ast::UseTree, above: &[String], global: bool, out: &mut Vec<(String, Import)>) {
     let mut path = above.to_vec();
     path.extend(tree.path().iter().flat_map(names));
     if tree.star_token().is_some() {
@@ -416,7 +578,7 @@ fn leaves_of(tree: &ast::UseTree, above: &[String], global: bool, out: &mut Vec<
         None => path.last().cloned(),
     };
     if let Some(name) = name {
-        out.push((name, path, global));
+        out.push((name, Import { leaf: tree.syntax().clone(), path, global }));
     }
 }
 
@@ -641,6 +803,16 @@ mod tests {
         assert_eq!(places(WILD, &text.replace("y();", "x();")).iter().filter(|p| p.0 == 2).count(), 1);
         // A module that a macro may add to.
         assert_eq!(places(WILD, "mod a { m!(); }\nuse a::*;\nfn f() { 1; }\n"), NONE);
+    }
+
+    /// The first glob of a scope is looked for in another way than those after it.
+    #[test]
+    fn the_paths_of_a_use_do_not_use_its_own_globs() {
+        let text = "mod b { pub mod x { pub fn f() {} } }\nuse b::{*, x::*};\n";
+        assert_eq!(places(WILD, text), NONE);
+        assert_eq!(places(WILD, &format!("mod c {{ pub fn h() {{}} }}\nuse c::*;\n{text}")), NONE);
+        // The path in the other `use` does.
+        assert_eq!(places(WILD, &format!("{text}use b::{{*, x::*}};\n")), [(2, 9), (3, 9)]);
     }
 
     #[test]

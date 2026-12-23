@@ -18,6 +18,11 @@ use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::FN | SyntaxKind::IMPL | SyntaxKind::TYPE_BOUND)
+}
+
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() || !declares_a_lifetime(node) || rewritten(node) {

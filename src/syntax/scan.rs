@@ -13,11 +13,13 @@ pub(crate) struct Names {
     pub(crate) cognitive_complexity: bool,
     /// `Option as ..` is somewhere: an import that gives `Option` another name.
     pub(crate) option_renamed: bool,
+    /// Four slashes are in a token: every comment that starts with them, which nearly no file has, and some strings.
+    pub(crate) four_slashes: bool,
 }
 
 thread_local! {
     /// The names of the file that is being linted on this thread; all of them, where none is.
-    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true }) };
+    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true, four_slashes: true }) };
     /// How many times a file was entered on this thread.
     static ENTERED: Cell<u64> = const { Cell::new(0) };
 }
@@ -41,7 +43,7 @@ pub(crate) fn names() -> Names {
 }
 
 fn read(root: &SyntaxNode) -> Names {
-    let mut names = Names { exit: false, cognitive_complexity: false, option_renamed: false };
+    let mut names = Names { exit: false, cognitive_complexity: false, option_renamed: false, four_slashes: false };
     // The last word that is not trivia is `Option`, so that an `as` after it renames it.
     let mut after_option = false;
     let green = root.green();
@@ -58,6 +60,7 @@ fn read(root: &SyntaxNode) -> Names {
                 if kind == SyntaxKind::AS_KW && after_option {
                     names.option_renamed = true;
                 }
+                names.four_slashes |= t.text().contains("////");
                 if !kind.is_trivia() {
                     after_option = kind == SyntaxKind::IDENT && t.text() == "Option";
                 }

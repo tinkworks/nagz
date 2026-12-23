@@ -26,7 +26,8 @@ fail-fast = false
 retries = 0
 failure-output = "immediate-final"
 
-# The property tests (tests/props) run a compiler and many cases; the weekly run is long.
+# The property tests (tests/props) run a compiler and many cases, and src/files/props.rs makes many trees on disk; the weekly
+# run is long.
 [[profile.default.overrides]]
-filter = 'binary(props)'
+filter = 'binary(props) + test(files::props::)'
 slow-timeout = { period = "60s", terminate-after = 120 }

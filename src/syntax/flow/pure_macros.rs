@@ -2,6 +2,7 @@
 //! are the same code, as clippy compares what they expand to.
 
 use super::bare;
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -64,7 +65,7 @@ fn read(root: &SyntaxNode) -> HashSet<String> {
     // The macros that each defined macro calls, and whether it writes where it is. A name that two macros have is one
     // that is not known.
     let mut calls: HashMap<String, Option<Vec<String>>> = HashMap::new();
-    for definition in crate::work::counted(root.descendants()).filter_map(ast::MacroRules::cast) {
+    for definition in nodes(root, ast::MacroRules::can_cast).filter_map(ast::MacroRules::cast) {
         let Some(name) = definition.name().map(|n| n.text().to_string()) else { continue };
         let mut called = Some(Vec::new());
         let tokens: Vec<_> = definition

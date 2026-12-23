@@ -20,13 +20,26 @@ use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::LITERAL
+            | SyntaxKind::CAST_EXPR
+            | SyntaxKind::RANGE_EXPR
+            | SyntaxKind::BIN_EXPR
+            | SyntaxKind::CALL_EXPR
+            | SyntaxKind::METHOD_CALL_EXPR
+    )
+}
+
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if node.kind() == SyntaxKind::LITERAL {
-        metered("approx_constant", || approx_constant::check(node, config, outside, sink));
-    }
-    metered("casts_and_ranges", || casts_and_ranges::check(node, config, outside, sink));
     match node.kind() {
+        SyntaxKind::LITERAL => metered("approx_constant", || approx_constant::check(node, config, outside, sink)),
+        SyntaxKind::CAST_EXPR | SyntaxKind::RANGE_EXPR => {
+            metered("casts_and_ranges", || casts_and_ranges::check(node, config, outside, sink));
+        }
         SyntaxKind::BIN_EXPR => metered("comparisons", || comparisons::check(node, config, outside, sink)),
         SyntaxKind::CALL_EXPR => metered("std_calls", || std_calls::check(node, config, outside, sink)),
         SyntaxKind::METHOD_CALL_EXPR => {
