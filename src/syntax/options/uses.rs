@@ -276,7 +276,7 @@ pub(super) fn mutates(cx: &Cx<'_>, mention: &Mention) -> bool {
         place = parent;
     }
     let type_of_place = || ast::Expr::cast(place.clone()).map(|e| cx.expr(&e));
-    let value_use = || !matches!(type_of_place(), Some(t) if !matches!(t, Ty::Unknown | Ty::Ref(_, true)));
+    let value_use = || !matches!(type_of_place(), Some(t) if !matches!(t, Ty::Unknown | Ty::Named | Ty::Ref(_, true)));
     let Some(parent) = place.parent() else { return true };
     match parent.kind() {
         SyntaxKind::METHOD_CALL_EXPR => {

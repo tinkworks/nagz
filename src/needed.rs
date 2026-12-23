@@ -102,7 +102,7 @@ fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<PathBuf> {
 
 /// The directories that the path dependencies of `doc`, the manifest in `dir`, name, each with `dir`. `of_root` is the
 /// manifest in `root`.
-fn dependencies(doc: &Table, dir: &Path, of_root: &Table, root: &Path) -> Vec<(PathBuf, PathBuf)> {
+pub(crate) fn dependencies(doc: &Table, dir: &Path, of_root: &Table, root: &Path) -> Vec<(PathBuf, PathBuf)> {
     let from = |of_root: bool| if of_root { root } else { dir };
     path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (lexical(&from(of_root).join(p)), dir.to_path_buf())).collect()
 }

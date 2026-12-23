@@ -125,7 +125,7 @@ fn lint_for(
     let mut out = Vec::new();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
-        if lint == Lint::UnwrapUsed && config.allow_unwrap_in_consts && inner.constant {
+        if inner.constant && is_allowed_in_consts(lint, config) {
             return;
         }
         let levels = levels(lint, node, &attrs.of(node), inner, (crates, at), &macros);
@@ -136,7 +136,10 @@ fn lint_for(
         out.extend(levels.into_iter().map(|level| Finding { lint, level, line, column, message: message.clone() }));
     };
     let outside = tokens::Scope::default();
-    crate::work::metered("names_scan", || crate::syntax::scan::enter(file.syntax()));
+    crate::work::metered("names_scan", || {
+        let above = || crates[at].views.iter().flat_map(|v| &v.above.attrs);
+        crate::syntax::scan::enter(file.syntax(), |lint| config.may_report(lint, above()));
+    });
     let names = tokens::Names::new(own.year);
     for node in walk::nodes(file.syntax(), |kind| wants(kind) || crate::syntax::wants(kind)) {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
@@ -145,15 +148,11 @@ fn lint_for(
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
                     let std = metered("std_macros", || std_macro(&call)).filter(|_| !own.defines(&call));
                     if let Some((lint, message)) = std.or_else(|| metered("renamed_std_macros", || own.alias(&call).and_then(std_named))) {
-                        at(lint, &node, message.into());
+                        let scope = if lint == Lint::Panic { &tokens::Scope::outside(&node) } else { &outside };
+                        report(lint, &node, head_start(&node), message.into(), scope);
                     }
                     let found = metered("macro_arguments", || tokens::macro_arguments(&call, &names)).into_iter();
-                    let is_own = |found: &tokens::Found| match found.lint {
-                        Lint::DbgMacro => own.has("dbg"),
-                        Lint::Todo => own.has("todo"),
-                        _ => false,
-                    };
-                    for found in found.filter(|f| !is_own(f)) {
+                    for found in found.filter(|f| !is_own_macro(f.lint, own)) {
                         report(found.lint, &node, found.start, found.message.into(), &found.scope);
                     }
                 }
@@ -162,7 +161,7 @@ fn lint_for(
                 if let Some((lint, message)) =
                     metered("unwrap_and_bytes", || ast::Expr::cast(node.clone()).and_then(|e| expression(&e, None, &names)))
                 {
-                    let scope = if lint == Lint::UnwrapUsed { &tokens::Scope::outside(&node) } else { &outside };
+                    let scope = if matches!(lint, Lint::ExpectUsed | Lint::UnwrapUsed) { &tokens::Scope::outside(&node) } else { &outside };
                     report(lint, &node, tokens::expr_start(&node), message.into(), scope);
                 }
             }
@@ -224,35 +223,67 @@ fn lint_for(
     out
 }
 
-/// What `unwrap_used` or `byte_char_slices` says of `e` itself. `call` is the macro call that `e` is an argument of,
+/// What `unwrap_used`, `expect_used` or `byte_char_slices` says of `e` itself. `call` is the macro call that `e` is an argument of,
 /// when it is in a tree of its own; `names` are the file's.
 pub(crate) fn expression(e: &ast::Expr, call: Option<&SyntaxNode>, names: &tokens::Names) -> Option<(Lint, &'static str)> {
     match e {
-        ast::Expr::MethodCallExpr(call) => {
-            let no_args = call.arg_list().is_some_and(|a| a.args().next().is_none());
-            let message = tokens::unwrap_message(call.name_ref()?.text())?;
-            no_args.then_some((Lint::UnwrapUsed, message))
+        ast::Expr::MethodCallExpr(method) => {
+            let (lint, message) = tokens::unwrap_message(method.name_ref()?.text())?;
+            let found = match lint {
+                Lint::ExpectUsed => crate::syntax::scan::wanted(lint) && crate::syntax::panics::expects(method, call),
+                _ => method.arg_list().is_some_and(|a| a.args().next().is_none()),
+            };
+            found.then_some((lint, message))
         }
-        ast::Expr::CallExpr(function_call) => tokens::unwrap_by_path(function_call, call, names).map(|message| (Lint::UnwrapUsed, message)),
+        ast::Expr::CallExpr(function_call) => tokens::unwrap_by_path(function_call, call, names),
         _ => tokens::is_byte_char_slice(e).then_some((Lint::ByteCharSlices, tokens::BYTE_CHARS)),
+    }
+}
+
+/// Is `lint` silent where a constant is computed, which fails the build and not the program?
+fn is_allowed_in_consts(lint: Lint, config: &Config) -> bool {
+    match lint {
+        Lint::ExpectUsed => config.allow_expect_in_consts,
+        // Whatever the options say.
+        Lint::Panic => true,
+        Lint::UnwrapUsed => config.allow_unwrap_in_consts,
+        _ => false,
+    }
+}
+
+/// Does the file give the name of the std macro that `lint` is about to a macro of its own?
+fn is_own_macro(lint: Lint, own: &OwnMacros<'_>) -> bool {
+    match lint {
+        Lint::DbgMacro => own.has("dbg"),
+        Lint::Panic => own.has("panic"),
+        Lint::Todo => own.has("todo"),
+        Lint::Unimplemented => own.has("unimplemented"),
+        Lint::Unreachable => own.has("unreachable"),
+        _ => false,
     }
 }
 
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
 
-/// What `dbg_macro` or `todo` says of `call` itself.
+/// What `dbg_macro`, `todo` or one of the lints on a panic says of `call` itself.
 pub(crate) fn std_macro(call: &ast::MacroCall) -> Option<(Lint, &'static str)> {
     let path = call.path()?;
-    // `dbg!` and `std::dbg!` are std's; `my::dbg!` isn't.
-    let std_path = path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"));
-    std_named(path.segment()?.name_ref()?.text()).filter(|_| std_path)
+    std_named(path.segment()?.name_ref()?.text()).filter(|_| is_std_path(&path))
 }
 
-/// What `dbg_macro`, `todo` or a print lint says of a call of std's macro `name`.
+/// Can a macro called by `path` be std's? `dbg!` and `std::dbg!` are; `my::dbg!` isn't.
+pub(crate) fn is_std_path(path: &ast::Path) -> bool {
+    path.qualifier().is_none_or(|q| matches!(q.to_string().as_str(), "std" | "core" | "::std" | "::core"))
+}
+
+/// What `dbg_macro`, `todo`, a lint on a panic or a print lint says of a call of std's macro `name`.
 fn std_named(name: &str) -> Option<(Lint, &'static str)> {
     match name {
         "dbg" => Some((Lint::DbgMacro, tokens::DBG)),
         "todo" => Some((Lint::Todo, tokens::TODO)),
+        "panic" => Some((Lint::Panic, tokens::PANIC)),
+        "unimplemented" => Some((Lint::Unimplemented, tokens::UNIMPLEMENTED)),
+        "unreachable" => Some((Lint::Unreachable, tokens::UNREACHABLE)),
         name => crate::printing::of(name),
     }
 }
@@ -473,6 +504,9 @@ fn levels(
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
         Lint::DbgMacro => config.allow_dbg_in_tests,
+        Lint::ExpectUsed => config.allow_expect_in_tests,
+        Lint::IndexingSlicing => config.allow_indexing_slicing_in_tests,
+        Lint::Panic => config.allow_panic_in_tests,
         // Never in tests, whatever the options say: clippy's `is_in_test`.
         Lint::DisallowedNames | Lint::ExplicitWrite => true,
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {

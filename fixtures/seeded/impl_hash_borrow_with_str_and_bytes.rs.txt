@@ -1,0 +1,85 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::impl_hash_borrow_with_str_and_bytes)]
+
+use std::borrow::Borrow;
+use std::hash::{Hash, Hasher};
+
+pub struct A(String);
+
+impl Hash for A { //~ clippy::impl_hash_borrow_with_str_and_bytes
+    fn hash<H: Hasher>(&self, into: &mut H) {}
+}
+
+impl Borrow<str> for A {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<[u8]> for A {
+    fn borrow(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+#[derive(Hash)] //~ clippy::impl_hash_borrow_with_str_and_bytes
+pub struct B(String);
+
+impl std::borrow::Borrow<[u8]> for B {
+    fn borrow(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+impl std::borrow::Borrow<str> for B {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+pub mod silent {
+    use super::*;
+
+    #[derive(Hash)]
+    pub struct A(String);
+    impl Borrow<str> for A {
+        fn borrow(&self) -> &str {
+            &self.0
+        }
+    }
+
+    #[derive(Hash)]
+    pub struct B(String);
+    impl Borrow<[u8]> for B {
+        fn borrow(&self) -> &[u8] {
+            self.0.as_bytes()
+        }
+    }
+
+    pub struct C(String);
+    impl Borrow<str> for C {
+        fn borrow(&self) -> &str {
+            &self.0
+        }
+    }
+    impl Borrow<[u8]> for C {
+        fn borrow(&self) -> &[u8] {
+            self.0.as_bytes()
+        }
+    }
+
+    #[allow(clippy::impl_hash_borrow_with_str_and_bytes)]
+    #[derive(Hash)]
+    pub struct D(String);
+    impl Borrow<str> for D {
+        fn borrow(&self) -> &str {
+            &self.0
+        }
+    }
+    impl Borrow<[u8]> for D {
+        fn borrow(&self) -> &[u8] {
+            self.0.as_bytes()
+        }
+    }
+}

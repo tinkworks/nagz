@@ -34,7 +34,7 @@ impl Level {
 /// rustc's `warnings`: no group of lints but whatever is at warn, so it is kept apart from every lint's own level.
 const WARNINGS: &str = "warnings";
 
-/// An entry of clippy.toml's `disallowed-methods`: a path, and what clippy says about it.
+/// An entry of clippy.toml's `disallowed-methods` and the other lists of paths: a path, and what clippy says about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisallowedPath {
     /// The fully qualified path, as written.
@@ -72,6 +72,26 @@ impl DisallowedPath {
     }
 }
 
+/// An entry of clippy.toml's `enforced-import-renames`: a path, and the name that a `use` of it must give it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRename {
+    /// The fully qualified path, as written.
+    pub path: String,
+    pub rename: String,
+}
+
+impl ImportRename {
+    /// The entries of a list of tables (`{ path, rename }`).
+    pub(crate) fn list(value: &toml::Value) -> Result<Vec<ImportRename>, String> {
+        let entry = |entry: &toml::Value| {
+            let text = |name: &str| entry.get(name).and_then(toml::Value::as_str).map(str::to_string);
+            Some(ImportRename { path: text("path")?, rename: text("rename")? })
+        };
+        let list = value.as_array().and_then(|all| all.iter().map(entry).collect());
+        list.ok_or_else(|| "`enforced-import-renames` is a list of tables with a `path` and a `rename`".to_string())
+    }
+}
+
 /// Which lints run, at what level, and the `clippy.toml` options the ported lints read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -86,6 +106,16 @@ pub struct Config {
     pub allow_unwrap_in_tests: bool,
     /// `allow-unwrap-in-consts` in clippy.toml: `unwrap_used` is silent where a constant is computed. On by default.
     pub allow_unwrap_in_consts: bool,
+    /// `allow-expect-in-tests` in clippy.toml: `expect_used` is silent in test code.
+    pub allow_expect_in_tests: bool,
+    /// `allow-expect-in-consts` in clippy.toml: `expect_used` is silent where a constant is computed. On by default.
+    pub allow_expect_in_consts: bool,
+    /// `allow-panic-in-tests` in clippy.toml: `panic` is silent in test code.
+    pub allow_panic_in_tests: bool,
+    /// `allow-indexing-slicing-in-tests` in clippy.toml: `indexing_slicing` is silent in test code.
+    pub allow_indexing_slicing_in_tests: bool,
+    /// `suppress-restriction-lint-in-const` in clippy.toml: `indexing_slicing` is silent in constants and `const fn`s.
+    pub suppress_restriction_lint_in_const: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,
     /// `allow-print-in-tests` in clippy.toml: the print lints (`print_stdout`, `print_stderr`, `print_literal`, `print_with_newline`
@@ -120,8 +150,18 @@ pub struct Config {
     pub accept_comment_above_attributes: bool,
     /// `accept-comment-above-statement` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the statement.
     pub accept_comment_above_statement: bool,
+    /// `await-holding-invalid-types` in clippy.toml.
+    pub await_holding_invalid_types: Vec<DisallowedPath>,
+    /// `disallowed-fields` in clippy.toml.
+    pub disallowed_fields: Vec<DisallowedPath>,
+    /// `disallowed-macros` in clippy.toml.
+    pub disallowed_macros: Vec<DisallowedPath>,
     /// `disallowed-methods` in clippy.toml.
     pub disallowed_methods: Vec<DisallowedPath>,
+    /// `disallowed-types` in clippy.toml.
+    pub disallowed_types: Vec<DisallowedPath>,
+    /// `enforced-import-renames` in clippy.toml.
+    pub enforced_import_renames: Vec<ImportRename>,
     /// `allow-one-hash-in-raw-strings` in clippy.toml: `r#""#` is no more hashes than `needless_raw_string_hashes` needs.
     pub allow_one_hash_in_raw_strings: bool,
     /// What `-W`, `-A`, `-D` and `-F` name on the command line, in order: they come after the manifest's levels.
@@ -174,6 +214,11 @@ impl Default for Config {
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
             allow_unwrap_in_consts: true,
+            allow_expect_in_tests: false,
+            allow_expect_in_consts: true,
+            allow_panic_in_tests: false,
+            allow_indexing_slicing_in_tests: false,
+            suppress_restriction_lint_in_const: false,
             allow_dbg_in_tests: false,
             allow_print_in_tests: false,
             no_std: false,
@@ -190,7 +235,12 @@ impl Default for Config {
             struct_field_name_threshold: 3,
             accept_comment_above_attributes: true,
             accept_comment_above_statement: true,
+            await_holding_invalid_types: Vec::new(),
+            disallowed_fields: Vec::new(),
+            disallowed_macros: Vec::new(),
             disallowed_methods: Vec::new(),
+            disallowed_types: Vec::new(),
+            enforced_import_renames: Vec::new(),
             allow_one_hash_in_raw_strings: false,
             command_line: Vec::new(),
             restriction_on_command_line: false,
@@ -265,6 +315,20 @@ impl Config {
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
+    }
+
+    /// May `lint`, which is off by default, be reported under this and under `attrs`, the attributes above a file as
+    /// [`crate::modtree::attr_text`] gives them? It may say yes for nothing.
+    pub(crate) fn may_report<'a>(&'a self, lint: Lint, attrs: impl Iterator<Item = &'a String>) -> bool {
+        let named = |text: &str| {
+            text.contains(lint.name().trim_start_matches("clippy::"))
+                || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
+        };
+        self.on.has(lint)
+            && (self.level(lint) > Level::Allow
+                || self.force_warn.contains(&lint)
+                || self.command_line.iter().any(|(name, level)| *level > Level::Allow && names(lint, name).is_some())
+                || self.crate_levels.iter().chain(attrs).any(|text| named(text)))
     }
 
     /// Check the lint `name` in a run on a tree though it is in preview, or every one with `all`: `--preview`. Its level is
@@ -424,6 +488,11 @@ impl Config {
         for (key, flag) in [
             ("allow-unwrap-in-tests", &mut self.allow_unwrap_in_tests),
             ("allow-unwrap-in-consts", &mut self.allow_unwrap_in_consts),
+            ("allow-expect-in-tests", &mut self.allow_expect_in_tests),
+            ("allow-expect-in-consts", &mut self.allow_expect_in_consts),
+            ("allow-panic-in-tests", &mut self.allow_panic_in_tests),
+            ("allow-indexing-slicing-in-tests", &mut self.allow_indexing_slicing_in_tests),
+            ("suppress-restriction-lint-in-const", &mut self.suppress_restriction_lint_in_const),
             ("allow-dbg-in-tests", &mut self.allow_dbg_in_tests),
             ("allow-one-hash-in-raw-strings", &mut self.allow_one_hash_in_raw_strings),
             ("allow-print-in-tests", &mut self.allow_print_in_tests),
@@ -452,8 +521,19 @@ impl Config {
             *flag = doc.get(key).and_then(toml::Value::as_bool).unwrap_or(*flag);
         }
         // [`manifest::clippy_toml`] has refused a list that isn't one of paths.
-        if let Some(list) = doc.get("disallowed-methods").and_then(|v| DisallowedPath::list("disallowed-methods", v).ok()) {
-            self.disallowed_methods = list;
+        for (key, field) in [
+            ("await-holding-invalid-types", &mut self.await_holding_invalid_types),
+            ("disallowed-fields", &mut self.disallowed_fields),
+            ("disallowed-macros", &mut self.disallowed_macros),
+            ("disallowed-methods", &mut self.disallowed_methods),
+            ("disallowed-types", &mut self.disallowed_types),
+        ] {
+            if let Some(list) = doc.get(key).and_then(|v| DisallowedPath::list(key, v).ok()) {
+                *field = list;
+            }
+        }
+        if let Some(list) = doc.get("enforced-import-renames").and_then(|v| ImportRename::list(v).ok()) {
+            self.enforced_import_renames = list;
         }
         for entry in doc.get("standard-macro-braces").and_then(toml::Value::as_array).into_iter().flatten() {
             let text = |key: &str| entry.get(key).and_then(toml::Value::as_str);

@@ -1,0 +1,38 @@
+//! `unimplemented`: a call of std's macro, in a constant too.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+
+pub fn plain(n: u8) -> u8 {
+    match n {
+        0 => unimplemented!(), //~ clippy::unimplemented
+        1 => std::unimplemented!("one {n}"), //~ clippy::unimplemented
+        _ => n,
+    }
+}
+
+pub fn in_arguments(o: Option<u8>) -> String {
+    format!("{}", o.unwrap_or_else(|| unimplemented!())) //~ clippy::unimplemented
+}
+
+pub const SIZE: usize = if size_of::<usize>() == 1 { unimplemented!() } else { 8 }; //~ clippy::unimplemented
+
+pub const fn checked(n: u8) -> u8 {
+    if n == 0 { unimplemented!() } else { n } //~ clippy::unimplemented
+}
+
+macro_rules! later {
+    () => {
+        unimplemented!()
+    };
+}
+
+pub fn from_a_macro() {
+    later!()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn in_a_test() {
+        unimplemented!("in a test"); //~ clippy::unimplemented
+    }
+}

@@ -22,6 +22,7 @@ mod expressions;
 pub(crate) mod flow;
 mod formatting;
 mod idioms;
+pub(crate) mod impls;
 pub(crate) mod imports;
 mod invisible;
 pub(crate) mod item_lints;
@@ -32,6 +33,7 @@ mod macro_calls;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
 pub(crate) mod options;
+pub(crate) mod panics;
 mod patterns;
 mod pedantic_attrs;
 pub(crate) mod raw_strings;
@@ -288,6 +290,12 @@ static FAMILIES: &[Family] = {
             Lint::ManualAssert,
             Lint::UndocumentedUnsafeBlocks,
         ]),
+        metering(panics::wants, |node, at, sink| panics::check(node, at.config, at.own, at.outside, sink)).of(&[
+            Lint::IndexingSlicing,
+            Lint::Panic,
+            Lint::PanicInResultFn,
+            Lint::StringSlice,
+        ]),
         declared("bindings", bindings::wants, |node, at, sink| bindings::check(node, at.config, at.outside, sink)).of(&[
             Lint::DisallowedNames,
             Lint::DuplicateUnderscoreArgument,
@@ -302,6 +310,16 @@ static FAMILIES: &[Family] = {
             Lint::SuspiciousArithmeticImpl,
             Lint::SuspiciousOpAssignImpl,
             Lint::ToStringTraitImpl,
+        ]),
+        declared("impls", impls::wants, |node, at, sink| impls::check(node, at.config, at.outside, sink)).of(&[
+            Lint::DeriveOrdXorPartialOrd,
+            Lint::DerivedHashWithManualEq,
+            Lint::ImplHashBorrowWithStrAndBytes,
+            Lint::InfallibleTryFrom,
+            Lint::ManualAsyncFn,
+            Lint::MustUseUnit,
+            Lint::NewRetNoSelf,
+            Lint::SelfNamedConstructors,
         ]),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
@@ -499,7 +517,7 @@ pub(crate) fn is_doc_lint(lint: Lint) -> bool {
 /// Does a token of `node` satisfy `wanted`, given its kind as a number (`SyntaxKind::X as u16`) and its text? It looks in the
 /// green tree, which allocates nothing: a lint that has something to say only where a word or a sign is written asks here
 /// first, and the walk that would make a tree of nodes is for the few places that have it.
-pub(super) fn any_token(node: &SyntaxNode, wanted: impl Fn(u16, &str) -> bool) -> bool {
+pub(super) fn any_token(node: &SyntaxNode, mut wanted: impl FnMut(u16, &str) -> bool) -> bool {
     let green = node.green();
     let mut stack = vec![green.children()];
     while let Some(children) = stack.last_mut() {

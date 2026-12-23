@@ -46,6 +46,15 @@ pub(crate) enum Std {
     BitXorAssign,
     ShlAssign,
     ShrAssign,
+    PartialOrd,
+    Ord,
+    Hash,
+    Borrow,
+    Into,
+    TryFrom,
+    Future,
+    Infallible,
+    Display,
 }
 
 /// The paths of each, after the crate's name: the first is where it is defined or the one its prelude gives.
@@ -91,6 +100,16 @@ const TABLE: &[(Std, &[&str], bool)] = &[
     (Std::BitXorAssign, &["ops::BitXorAssign"], false),
     (Std::ShlAssign, &["ops::ShlAssign"], false),
     (Std::ShrAssign, &["ops::ShrAssign"], false),
+    (Std::PartialOrd, &["cmp::PartialOrd"], true),
+    (Std::Ord, &["cmp::Ord"], true),
+    (Std::Hash, &["hash::Hash"], false),
+    (Std::Borrow, &["borrow::Borrow"], false),
+    (Std::Into, &["convert::Into"], true),
+    // The two that a later edition's prelude has: code of an earlier one doesn't compile with the bare name.
+    (Std::TryFrom, &["convert::TryFrom"], true),
+    (Std::Future, &["future::Future"], true),
+    (Std::Infallible, &["convert::Infallible"], false),
+    (Std::Display, &["fmt::Display"], false),
 ];
 
 /// std, and the two crates it is made of that have the same items.

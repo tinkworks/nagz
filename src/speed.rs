@@ -142,7 +142,12 @@ mod tests {
 
     /// The work of a run on `files`, after one run that sets up what a process sets up once.
     fn cost(files: &dyn Files) -> Counted {
-        let run = || drop(lint_files(files, &Config::with_every_preview(), &mut Cache::default(), 1));
+        let mut config = Config::with_every_preview();
+        // At allow, these look at nothing.
+        for lint in crate::syntax::scan::ON_DEMAND {
+            config.set_on_command_line(lint.name(), crate::Level::Warn);
+        }
+        let run = || drop(lint_files(files, &config, &mut Cache::default(), 1));
         run();
         counts(run)
     }

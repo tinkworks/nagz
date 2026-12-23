@@ -7,18 +7,23 @@
 //! ([`Pending`], by the hash of the file's bytes). An item that no crate can export (it is not `pub`, or is in a body)
 //! reports its candidates at once, like any lint of one file; a `pub` one waits for the crate's pass ([`check`]).
 
-use crate::hidden::Tree;
+use crate::hidden::{Hidden, Tree};
 use crate::krate::Crate;
+use crate::macros::Macros;
 use crate::names::{Names, Reach};
-use crate::outline::{At, Attrs, Item};
+use crate::outline::{At, Attrs, Item, Use};
+use crate::syntax::impls::{Renamed, Written, names_of};
+use crate::syntax::uses::mentions::Scan;
 use crate::texts::{Texts, Wanted};
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// What besides the exports decides whether a finding is there: an option of `clippy.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +37,8 @@ pub(crate) enum When {
     NonExhaustive,
     /// Unless the type it is in scores more than `type-complexity-threshold`: clippy reports that and goes no further.
     ScoreAtMost(u64),
+    /// Unless `msrv` is before the Rust in which `impl From<Local> for Foreign` is allowed.
+    FromForForeign,
 }
 
 impl When {
@@ -41,6 +48,7 @@ impl When {
             When::Aggressive => config.items.upper_case_acronyms_aggressive,
             When::Variants(n) => u64::try_from(n).is_ok_and(|n| n >= config.items.enum_variant_name_threshold),
             When::NonExhaustive => !config.items.no_non_exhaustive,
+            When::FromForForeign => !config.msrv_before(41),
             When::ScoreAtMost(score) => score <= config.type_complexity_threshold,
         }
     }
@@ -59,6 +67,17 @@ pub(crate) enum Gate {
     Entry(Vec<String>),
     /// A function, by its name: no code of the crate may name it as a value ([`crate::syntax::uses::unused_async`]).
     Unnamed(String),
+    /// A type, by its name: no code of the crate implements the trait for it ([`crate::syntax::impls`]).
+    Lacks(Implemented),
+    /// A function, by its name, that is a finding of its file's: it is none when a macro that the file calls may name it as a value.
+    ByMacro(String),
+}
+
+/// A trait and a type of the crate that may have an `impl` of it, each by its last name. `From` is an `impl<T> From<T>`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Implemented {
+    pub of: String,
+    pub ty: String,
 }
 
 /// How a candidate is exported.
@@ -74,6 +93,10 @@ pub(crate) enum Via {
     Entry(Vec<String>),
     /// A function that another file may name as a value, by its name: a finding when no file of the crate does.
     Unnamed(String),
+    /// A type that another file may implement the trait for: a finding when no file of the crate does.
+    Lacks(Implemented),
+    /// One that only its file can name, or a macro that it calls.
+    ByMacro(String),
 }
 
 /// A finding that waits for the exports.
@@ -121,6 +144,7 @@ pub(crate) fn candidates(item: &SyntaxNode) -> Vec<Candidate> {
     let mut out = Vec::new();
     crate::item_names::candidates(item, &mut out);
     crate::signatures::candidates(item, &mut out);
+    crate::syntax::impls::candidates(item, &mut out);
     out
 }
 
@@ -169,9 +193,12 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         let waits = match &c.via {
             Via::Item => exportable,
             Via::Method(_) => exportable_method(&c.node),
-            Via::Unnamed(_) => true,
+            Via::Unnamed(_) | Via::Lacks(_) | Via::ByMacro(_) => true,
             Via::Never | Via::Entry(_) => false,
         };
+        if crate::syntax::impls::has(c.lint) && !crate::syntax::impls::is_built(&c.node, config) {
+            continue;
+        }
         if !waits && c.traits.is_empty() && c.hides.is_empty() && c.spare && !matches!(c.via, Via::Entry(_)) && c.when.holds(config) {
             sink(c.lint, &c.node, c.start, c.message);
         }
@@ -188,6 +215,25 @@ fn may_export_member(method: &SyntaxNode) -> bool {
     ast::AnyHasVisibility::cast(method.clone()).is_some_and(|v| matches!(v.visibility().map(|v| v.kind()), Some(VisibilityKind::Pub)))
 }
 
+/// The findings that files have by themselves and that a macro may take back, by their file, line and column: whether every crate
+/// that asked says so.
+pub(crate) type ByMacro = std::collections::BTreeMap<(PathBuf, u32, u32), bool>;
+
+/// What the macros that `krate` may call say of `wanted`; `tests` says whether code that only tests have counts.
+fn macros_of(
+    krate: &Crate<'_>,
+    texts: &Texts<'_>,
+    tree: &Tree<'_>,
+    tests: bool,
+    wanted: &Wanted,
+    scan: &dyn Fn(&Path) -> Option<Scan>,
+) -> Macros {
+    let hidden = tree.hidden(krate, tests, false).unwrap_or_default();
+    let own: BTreeSet<&Path> = krate.modules.iter().filter(|m| tests || !m.attrs.test).map(|m| m.file).chain(hidden.files()).collect();
+    let outside = tree.outside(krate);
+    Macros::read(own, outside.get().map_or(&[], Vec::as_slice), wanted, texts, scan)
+}
+
 /// Every finding of the crate that waits for its exports, with its file.
 ///
 /// `tree` gives the files that its macros may load, and `wanted` the names that the files of its package are searched for
@@ -199,15 +245,29 @@ pub(crate) fn check<'w>(
     tree: &Tree<'_>,
     wanted: &dyn Fn() -> &'w Wanted,
     out: &mut Vec<(PathBuf, Finding)>,
+    by_macro: &mut ByMacro,
 ) {
     let read = &|path: &Path| texts.read(path).map(Cow::into_owned);
     let names = std::cell::OnceCell::new();
     let names = || names.get_or_init(|| Names::new(krate));
     let without_tests = std::cell::OnceCell::new();
-    let without_tests = || without_tests.get_or_init(|| tree.hidden(krate, false)).as_ref();
+    let without_tests = || without_tests.get_or_init(|| tree.hidden(krate, false, false)).as_ref();
     let values = std::cell::OnceCell::new();
-    let values =
-        || values.get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true), texts, wanted()));
+    let values = || {
+        values.get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true, false), texts, wanted()))
+    };
+    let macros = std::cell::OnceCell::new();
+    let macros = || macros.get_or_init(|| macros_of(krate, texts, tree, true, wanted(), &|path| texts.scan(path, wanted())));
+    // For the variants of the crate that nothing may build, all at once.
+    let of_variants = std::cell::OnceCell::new();
+    // With the files beside the crate's too, as a macro of another package may load them.
+    let more_values = std::cell::OnceCell::new();
+    let more_values = || {
+        more_values
+            .get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true, true), texts, wanted()))
+    };
+    let implemented = std::cell::OnceCell::new();
+    let implemented = || implemented.get_or_init(|| Implementations::of(krate, tree, texts, config.edition)).as_ref();
     for (m, module) in krate.modules.iter().enumerate() {
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
@@ -218,6 +278,13 @@ pub(crate) fn check<'w>(
             if levels.is_empty() {
                 continue;
             }
+            if let Gate::ByMacro(name) = &p.gate {
+                let place = (module.file.to_path_buf(), p.at.line, p.at.column);
+                let taken = macros().may_use_in(module.file, name, texts)
+                    || (macros().load_beside(texts) && more_values().as_ref().is_none_or(|v| v.contains(name)));
+                *by_macro.entry(place).or_insert(true) &= taken;
+                continue;
+            }
             if let Gate::Entry(path) = &p.gate
                 && !crate::main_recursion::is_the_entry(krate, names(), m, path, read)
             {
@@ -225,14 +292,21 @@ pub(crate) fn check<'w>(
             }
             // A name that some file may use as a value, or a crate whose files can't all be read, keeps it from being a finding.
             if let Gate::Unnamed(name) = &p.gate
-                && values().as_ref().is_none_or(|v| v.contains(name))
+                && (values().as_ref().is_none_or(|v| v.contains(name))
+                    || macros().may_use(name, texts)
+                    || (macros().load_beside(texts) && more_values().as_ref().is_none_or(|v| v.contains(name))))
+            {
+                continue;
+            }
+            if let Gate::Lacks(what) = &p.gate
+                && (!surely_built(&module.attrs, &p.attrs, config) || implemented().is_none_or(|i| i.may_have(what)))
             {
                 continue;
             }
             let reach = match &p.gate {
                 Gate::Item { back } => names().reach(m, i - back),
                 Gate::Type(of) => names().reach_of(&names().types(m, of)),
-                Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) => Reach::Private,
+                Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) | Gate::Lacks(_) | Gate::ByMacro(_) => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
                 && crate::item_names::is_built(krate, enumeration, variant, without_tests(), texts)
@@ -260,6 +334,16 @@ pub(crate) fn check<'w>(
             if skip {
                 continue;
             }
+            if let Some((enumeration, variant)) = &p.unbuilt {
+                let macros = of_variants.get_or_init(|| {
+                    let all = Wanted::new(unbuilt(krate));
+                    macros_of(krate, texts, tree, false, &all, &|path| texts.scan_once(path, &all))
+                });
+                let built = |hidden: Option<&Hidden>| crate::item_names::is_built(krate, enumeration, variant, hidden, texts);
+                if macros.may_use(variant, texts) || (macros.load_beside(texts) && built(tree.hidden(krate, false, true).as_ref())) {
+                    continue;
+                }
+            }
             let At { line, column } = p.at;
             out.extend(
                 levels
@@ -270,13 +354,90 @@ pub(crate) fn check<'w>(
     }
 }
 
+/// Whether a build with the package's features has a node with the attributes `own` in a module with `module`'s, whatever its target is.
+fn surely_built(module: &Attrs, own: &Attrs, config: &Config) -> bool {
+    crate::cfg::surely_built(module.cfg.iter().chain(&own.cfg), &config.features)
+}
+
+/// The `impl`s of the traits that [`Gate::Lacks`] asks about, as far as a crate's files say.
+struct Implementations<'k, 't, 'a> {
+    /// Those in modules, and what the `macro_rules!` there write.
+    written: BTreeSet<&'a Implemented>,
+    renamed: Renamed,
+    /// The words of the macros that are called in the place of an item, each of which may be a type that one implements it for.
+    words: BTreeSet<&'a str>,
+    /// The texts of the files that a macro may load.
+    beside: Vec<String>,
+    /// The crate's files, and what each that was asked has in bodies too: `None` for one that can't be read.
+    own: BTreeSet<&'a Path>,
+    read: RefCell<HashMap<&'a Path, Option<Rc<Written>>>>,
+    texts: &'k Texts<'t>,
+    edition: u16,
+}
+
+impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
+    /// `None` when a file of the crate, which may have one, can't be read or may be anywhere.
+    fn of(krate: &Crate<'a>, tree: &Tree<'_>, texts: &'k Texts<'t>, edition: u16) -> Option<Implementations<'k, 't, 'a>> {
+        if krate.lacks_a_file(true) {
+            return None;
+        }
+        let own: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
+        let hidden = tree.hidden(krate, true, false)?;
+        let beside: Option<Vec<_>> = hidden.files().filter(|f| !own.contains(f)).map(|f| texts.read(f).map(Cow::into_owned)).collect();
+        let (mut written, mut words, mut renamed) = (BTreeSet::new(), BTreeSet::new(), Renamed::new());
+        for item in krate.modules.iter().flat_map(|m| m.items) {
+            match item {
+                Item::Implements(what) => {
+                    written.insert(what);
+                }
+                Item::Type { name, alias: path, .. } | Item::Use(Use { path, name: Some(name), .. }) => {
+                    if let Some(of) = path.last().filter(|of| *of != name) {
+                        renamed.entry(of.clone()).or_default().push(name.clone());
+                    }
+                }
+                Item::Macro { words: more, .. } => words.extend(more.iter().map(String::as_str)),
+                _ => {}
+            }
+        }
+        Some(Implementations { written, renamed, words, beside: beside?, own, read: RefCell::default(), texts, edition })
+    }
+
+    fn may_have(&self, what: &Implemented) -> bool {
+        let names = names_of(&what.ty, &[&self.renamed]);
+        let has_one = |text: &str| names.iter().any(|name| text.contains(name));
+        self.written.iter().any(|w| w.of == what.of && names.contains(&w.ty))
+            || names.iter().any(|name| self.words.contains(name.as_str()))
+            || self.beside.iter().any(|t| has_one(t))
+            || self.own.iter().any(|file| {
+                self.texts.read(file).is_none_or(|text| {
+                    // The outlines don't have what is in bodies: a file that names the type is read for them.
+                    has_one(&text) && self.in_file(file, &text).is_none_or(|w| w.may_have(&what.of, &what.ty, &self.renamed))
+                })
+            })
+    }
+
+    fn in_file(&self, file: &'a Path, text: &str) -> Option<Rc<Written>> {
+        let read = || crate::nesting::tree_in(text, self.edition).map(|file| Rc::new(Written::of(file.syntax())));
+        self.read.borrow_mut().entry(file).or_insert_with(read).clone()
+    }
+}
+
+/// The variants that the candidates of `krate` ask for.
+fn unbuilt(krate: &Crate<'_>) -> BTreeSet<String> {
+    let items = krate.modules.iter().flat_map(|m| m.items.iter());
+    let gated = items.filter_map(|item| if let Item::Gated(p) = item { p.unbuilt.as_ref() } else { None });
+    gated.map(|(_, variant)| variant.clone()).collect()
+}
+
 /// The names of the functions of `krate` that are a finding when no code names them as a value. Every file of the package is
 /// asked for them, so only those that some level reports are among them.
 pub(crate) fn unnamed(krate: &Crate<'_>, config: &Config) -> BTreeSet<String> {
     let items = krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item)));
     let names = items.filter_map(|(m, item)| match item {
         Item::Gated(p) => match &p.gate {
-            Gate::Unnamed(name) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => Some(name.clone()),
+            Gate::Unnamed(name) | Gate::ByMacro(name) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => {
+                Some(name.clone())
+            }
             _ => None,
         },
         _ => None,

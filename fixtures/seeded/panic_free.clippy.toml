@@ -1,0 +1,5 @@
+# fixtures/seeded/panic_free.rs.txt: the options that let tests assert.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

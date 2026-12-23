@@ -242,6 +242,25 @@ fn a_directory_or_a_link_that_git_ignores_is_not_forgotten() {
     }
 }
 
+/// A link that git ignores is a module's only when a Rust file is behind it, inside the tree or not listed.
+#[cfg(unix)]
+#[test]
+fn an_ignored_link_to_a_directory_without_rust_files_hides_nothing() {
+    for (file, places_at) in [("docs/a.md", &["src/lib.rs:3:1"][..]), ("docs/deep/a.rs", &[])] {
+        let d = Dir::new();
+        d.write(".gitignore", "/src/docs\n");
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["add", "-A"]);
+        d.git(&["commit", "-q", "-m", "base"]);
+        package_with_mods(&d);
+        d.write(file, "");
+        std::os::unix::fs::symlink("../docs", d.0.join("src/docs")).expect("a symlink");
+        for args in [&["."][..], &[".", "--base", "main"]] {
+            assert_eq!(places(&d.nagz(".", args)), places_at, "{file} {args:?}");
+        }
+    }
+}
+
 /// Clippy 0.1.100 gives these places (2026-12-20): what is an integration test to it is in a `tests` directory of the
 /// workspace's root, and not of a member's.
 #[test]

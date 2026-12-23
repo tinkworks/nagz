@@ -15,6 +15,7 @@ mod complexity;
 mod conf;
 mod config;
 mod crate_lints;
+mod dependents;
 #[cfg(feature = "types")]
 pub mod doclinks;
 mod duplicate_mod;
@@ -30,6 +31,7 @@ mod item_options;
 mod krate;
 mod levels;
 mod lints;
+mod macros;
 mod main_recursion;
 mod manifest;
 mod modtree;

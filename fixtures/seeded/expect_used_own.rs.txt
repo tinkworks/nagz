@@ -1,0 +1,21 @@
+//! `expect_used` says nothing of another type's `expect`.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+
+pub struct Parser {
+    at: usize,
+}
+
+impl Parser {
+    pub fn expect(&mut self, token: &str) -> bool {
+        self.at += token.len();
+        true
+    }
+
+    pub fn both(&mut self) -> bool {
+        self.expect("fn") && self.expect("(")
+    }
+}
+
+pub fn own(p: &mut Parser, o: Option<u8>) -> bool {
+    p.expect("name") && o.expect("some") == 1 //~ clippy::expect_used
+}

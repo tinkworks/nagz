@@ -8,6 +8,7 @@
 //! A scope's names are read once, and where each import and each glob leads is worked out once; the table of each scope is kept
 //! for the file that is being linted.
 
+use super::impls::Written;
 use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
@@ -28,7 +29,8 @@ pub(crate) enum Name {
 
 /// What one scope says of a name.
 enum Entry {
-    Here,
+    /// An item, or a type in an `extern` block.
+    Here(SyntaxNode),
     /// `use a::b` (or `extern crate a`): where it leads, as written.
     Use(Vec<String>),
 }
@@ -69,6 +71,10 @@ struct Memo {
     macros: Option<Rc<HashMap<String, HashSet<String>>>>,
     /// What each `use .. as name` of the file renames: the last name of its path.
     renames: Option<Rc<HashMap<String, Vec<String>>>>,
+    /// The `impl`s of a trait that a scope has, by the last names of the trait and the type; for those that were asked.
+    impls: HashMap<SyntaxNode, HashMap<(String, String), Vec<ast::Impl>>>,
+    /// What a body says of its `impl`s, for those that were asked.
+    written: HashMap<SyntaxNode, Rc<Written>>,
 }
 
 thread_local! {
@@ -136,6 +142,83 @@ pub(crate) fn resolve(path: &ast::Path) -> Name {
     }
 }
 
+/// What the file has by one name.
+pub(super) enum Own {
+    /// The one item with it in the nearest scope that has it.
+    Item(SyntaxNode),
+    /// A generic parameter.
+    Parameter,
+    /// No scope gives it, but for a glob that isn't of std, if `globs` says there is one.
+    Nothing { globs: bool },
+    /// An import, a name that a macro may write, or one that two items have (under `cfg`s).
+    Unclear,
+}
+
+/// What gives the name `name` in the scopes around `at`.
+pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
+    with_memo(at, |memo| {
+        let mut foreign_globs = false;
+        for scope in at.ancestors() {
+            if declares_parameter(&scope, name) {
+                return Own::Parameter;
+            }
+            if !matches!(scope.kind(), SyntaxKind::STMT_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
+                continue;
+            }
+            let table = table_of(memo, &scope);
+            match table.types.get(name).map(Vec::as_slice) {
+                Some([Entry::Here(item)]) => return Own::Item(item.clone()),
+                Some(_) => return Own::Unclear,
+                None if table.from_macros.contains(name) => return Own::Unclear,
+                None => {}
+            }
+            let of_std = |glob: &Vec<String>| matches!(glob.first().map(String::as_str), Some("std" | "core" | "alloc"));
+            foreign_globs |= !table.globs.iter().all(of_std);
+            if matches!(scope.kind(), SyntaxKind::ITEM_LIST | SyntaxKind::SOURCE_FILE) {
+                break;
+            }
+        }
+        Own::Nothing { globs: foreign_globs }
+    })
+}
+
+/// How many `impl`s of one trait for one type are kept: more than code has.
+const MOST_IMPLS: usize = 16;
+
+/// The `impl`s of a trait with the last name `of` for the type `ty`, in the file's scope or module that holds `at`.
+pub(super) fn impls(at: &SyntaxNode, of: &str, ty: &str) -> Vec<ast::Impl> {
+    let Some(scope) = at.parent() else { return Vec::new() };
+    with_memo(at, |memo| {
+        let found = memo.impls.entry(scope.clone()).or_insert_with(|| {
+            let mut out: HashMap<(String, String), Vec<ast::Impl>> = HashMap::new();
+            for imp in crate::work::counted(scope.children()).filter_map(ast::Impl::cast) {
+                let last = |ty: Option<ast::Type>| match ty {
+                    Some(ast::Type::PathType(p)) => p.path().and_then(|p| segments(&p)).and_then(|mut s| s.pop()),
+                    _ => None,
+                };
+                let (Some(of), Some(ty)) = (last(imp.trait_()), last(imp.self_ty())) else { continue };
+                let same = out.entry((of, ty)).or_default();
+                if same.len() < MOST_IMPLS {
+                    same.push(imp);
+                }
+            }
+            out
+        });
+        found.get(&(of.to_string(), ty.to_string())).cloned().unwrap_or_default()
+    })
+}
+
+/// What the code in the body `list` says of the `impl`s that it has.
+pub(super) fn written(list: &SyntaxNode) -> Rc<Written> {
+    if let Some(known) = with_memo(list, |memo| memo.written.get(list).cloned()) {
+        return known;
+    }
+    // Not under the memo, which reading the names of traits takes too.
+    let written = Rc::new(Written::of(list));
+    with_memo(list, |memo| memo.written.insert(list.clone(), written.clone()));
+    written
+}
+
 /// What the names `segments` name, from the scopes around `at`.
 pub(super) fn in_scope(segments: &[String], at: &SyntaxNode) -> Name {
     with_memo(at, |memo| lookup_path(memo, segments, at, true, DEEPEST))
@@ -146,8 +229,16 @@ fn with_memo<R>(at: &SyntaxNode, f: impl FnOnce(&mut Memo) -> R) -> R {
     MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
         if memo.as_ref().is_none_or(|m| m.root != root) {
-            *memo =
-                Some(Memo { root, tables: HashMap::new(), globs: HashMap::new(), meanings: HashMap::new(), macros: None, renames: None });
+            *memo = Some(Memo {
+                root,
+                tables: HashMap::new(),
+                globs: HashMap::new(),
+                meanings: HashMap::new(),
+                macros: None,
+                renames: None,
+                impls: HashMap::new(),
+                written: HashMap::new(),
+            });
         }
         f(memo.as_mut().unwrap_or_else(|| unreachable!("it was just made")))
     })
@@ -222,7 +313,7 @@ fn meaning(memo: &mut Memo, name: &str, entries: &[Entry], scope: &SyntaxNode, d
         return known.clone();
     }
     let mut found = crate::work::counted(entries.iter()).map(|entry| match entry {
-        Entry::Here => Name::Here,
+        Entry::Here(_) => Name::Here,
         Entry::Use(path) => lookup_path(memo, path, scope, false, depth - 1),
     });
     // Two entries of one name (under `cfg`s) that mean the same thing mean it.
@@ -342,17 +433,19 @@ fn build(scope: &SyntaxNode, macros: &HashMap<String, HashSet<String>>) -> Table
                 }
             }
             ast::Item::Struct(s) => {
-                table.types.entry(named(s)).or_default().push(Entry::Here);
+                table.types.entry(named(s)).or_default().push(Entry::Here(item.syntax().clone()));
             }
-            ast::Item::Enum(e) => table.types.entry(named(e)).or_default().push(Entry::Here),
-            ast::Item::Union(e) => table.types.entry(named(e)).or_default().push(Entry::Here),
-            ast::Item::Trait(e) => table.types.entry(named(e)).or_default().push(Entry::Here),
-            ast::Item::TypeAlias(e) => table.types.entry(named(e)).or_default().push(Entry::Here),
-            ast::Item::Module(e) => table.types.entry(named(e)).or_default().push(Entry::Here),
+            ast::Item::Enum(e) => table.types.entry(named(e)).or_default().push(Entry::Here(item.syntax().clone())),
+            ast::Item::Union(e) => table.types.entry(named(e)).or_default().push(Entry::Here(item.syntax().clone())),
+            ast::Item::Trait(e) => table.types.entry(named(e)).or_default().push(Entry::Here(item.syntax().clone())),
+            ast::Item::TypeAlias(e) => table.types.entry(named(e)).or_default().push(Entry::Here(item.syntax().clone())),
+            ast::Item::Module(e) => table.types.entry(named(e)).or_default().push(Entry::Here(item.syntax().clone())),
             ast::Item::ExternBlock(b) => {
                 for item in b.extern_item_list().into_iter().flat_map(|l| l.extern_items()) {
                     match item {
-                        ast::ExternItem::TypeAlias(t) => table.types.entry(named(&t)).or_default().push(Entry::Here),
+                        ast::ExternItem::TypeAlias(t) => {
+                            table.types.entry(named(&t)).or_default().push(Entry::Here(t.syntax().clone()));
+                        }
                         ast::ExternItem::MacroCall(c) => table.from_macros.extend(idents(c.syntax())),
                         ast::ExternItem::Fn(_) | ast::ExternItem::Static(_) => {}
                     }

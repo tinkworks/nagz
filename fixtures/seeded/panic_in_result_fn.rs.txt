@@ -1,0 +1,146 @@
+//! `panic_in_result_fn`: a function that returns std's `Result` and has a `panic!` or an assertion.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+
+use std::fmt;
+use std::io;
+
+pub fn panics(n: u8) -> Result<u8, u8> { //~ clippy::panic_in_result_fn
+    if n == 0 {
+        panic!("zero"); //~ clippy::panic
+    }
+    Ok(n)
+}
+
+pub fn asserts(n: u8) -> io::Result<u8> { //~ clippy::panic_in_result_fn
+    assert!(n > 0);
+    Ok(n)
+}
+
+pub fn equal(n: u8) -> std::result::Result<u8, ()> { //~ clippy::panic_in_result_fn
+    std::assert_eq!(n, 1, "one");
+    Ok(n)
+}
+
+/// Its span starts below the attributes.
+#[must_use]
+#[inline]
+pub(crate) fn not_equal(n: u8) -> (Result<u8, ()>) { //~ clippy::panic_in_result_fn
+    let check = |n: u8| assert_ne!(n, 1);
+    check(n);
+    Ok(n)
+}
+
+type Checked<T> = Result<T, String>;
+type Twice = Checked<u8>;
+
+pub fn aliased(n: u8) -> Checked<u8> { //~ clippy::panic_in_result_fn
+    assert!(n > 0);
+    Ok(n)
+}
+
+pub fn aliased_twice(n: u8) -> Twice { //~ clippy::panic_in_result_fn
+    assert!(n > 0);
+    Ok(n)
+}
+
+pub struct Shown;
+
+impl fmt::Display for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { //~ clippy::panic_in_result_fn
+        assert!(f.width().is_none());
+        Ok(())
+    }
+}
+
+pub trait Checks {
+    fn declared(&self) -> Result<u8, u8>;
+
+    fn provided(&self) -> Result<u8, u8> { //~ clippy::panic_in_result_fn
+        assert!(self.declared().is_ok());
+        self.declared()
+    }
+}
+
+pub fn in_arguments(o: Option<u8>) -> Result<String, u8> { //~ clippy::panic_in_result_fn
+    Ok(format!("{}", o.unwrap_or_else(|| panic!("none")))) //~ clippy::panic
+}
+
+pub fn in_a_future(n: u8) -> Result<impl Future<Output = ()>, u8> { //~ clippy::panic_in_result_fn
+    Ok(async move { assert!(n > 0) })
+}
+
+pub fn within(n: u8) -> Result<u8, u8> { //~ clippy::panic_in_result_fn
+    println!("{}", {
+        assert!(n > 0);
+        n
+    });
+    Ok(n)
+}
+
+// None of these is one.
+
+pub fn returns_none(n: u8) -> Option<u8> {
+    assert!(n > 0);
+    Some(n)
+}
+
+pub fn debug_only(n: u8) -> Result<u8, u8> {
+    debug_assert!(n > 0);
+    debug_assert_eq!(n, 1);
+    Ok(n)
+}
+
+pub fn other_macros(n: u8) -> Result<u8, u8> {
+    match n {
+        0 => unreachable!(), //~ clippy::unreachable
+        1 => todo!(), //~ clippy::todo
+        2 => unimplemented!(), //~ clippy::unimplemented
+        _ => Ok(n),
+    }
+}
+
+pub async fn future(n: u8) -> Result<u8, u8> {
+    std::future::ready(()).await;
+    assert!(n > 0);
+    Ok(n)
+}
+
+pub fn constant(n: u8) -> Result<u8, u8> {
+    const { assert!(size_of::<usize>() > 1) };
+    const _: () = assert!(size_of::<usize>() > 1);
+    Ok(n)
+}
+
+pub fn inner_function(n: u8) -> Result<u8, u8> {
+    fn check(n: u8) {
+        assert!(n > 0);
+    }
+    check(n);
+    Ok(n)
+}
+
+pub fn unit(n: u8) {
+    let check = || -> Result<u8, u8> {
+        assert!(n > 0);
+        Ok(n)
+    };
+    let _ = check();
+}
+
+pub mod other {
+    pub struct Result<T>(pub T);
+
+    pub fn own(n: u8) -> Result<u8> {
+        assert!(n > 0);
+        Result(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn in_a_test() -> Result<(), String> { //~ clippy::panic_in_result_fn
+        assert_eq!(1 + 1, 2);
+        Ok(())
+    }
+}

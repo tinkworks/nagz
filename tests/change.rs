@@ -39,6 +39,12 @@ const BODIES: &[&str] = &[
     "#[cfg(test)]\nmod tests {\n    fn t(o: Option<u8>) -> u8 { o.unwrap() }\n}\n",
     "use serde;\n",
     "macro_rules! dbg { ($e:expr) => { $e } }\n",
+    // What a macro of another file, or of the other package, may use.
+    "async fn nap() {}\npub fn z() { tap!(); }\n",
+    "pub async fn rest() {}\npub fn z() { p::tap!(); }\n",
+    "#[macro_export]\nmacro_rules! tap { () => { let _ = (nap, crate::rest); } }\n",
+    "macro_rules! tap { () => { sip!() } }\n",
+    "#[macro_export]\nmacro_rules! sip { () => { let _ = crate::rest; } }\n",
     // What loads a file that may be no target.
     "pub fn i() { include!(\"bin/tool.rs\"); }\n",
     "modules!(other common);\n",
@@ -54,6 +60,7 @@ const HEADS: &[&str] = &[
     "",
     "#![allow(clippy::unwrap_used)]\n",
     "#![warn(clippy::todo)]\n",
+    "#![warn(clippy::unused_async)]\n",
     "#![deny(clippy::dbg_macro)]\n",
     "#![cfg(test)]\n",
     "#![cfg_attr(test, allow(clippy::unwrap_used))]\n",
@@ -107,6 +114,12 @@ const PACKAGES: &[&str] = &[
     "[package]\nname = \"q\"\n[dev-dependencies]\np = { path = \"../a\", features = [\"off\", \"on\"] }\n",
 ];
 
+/// The second package's manifests that name the first.
+const NAMES_A: &[&str] = &[
+    "[package]\nname = \"q\"\n[dependencies]\np = { path = \"../a\" }\n[lints.clippy]\nunused_async = \"warn\"\n",
+    "[package]\nname = \"q\"\n[lints.clippy]\nunused_async = \"warn\"\n",
+];
+
 const CLIPPY: &[&str] = &["allow-unwrap-in-tests = true\n", "too-many-arguments-threshold = 10\n"];
 
 /// Every place a file can be, and what goes in it.
@@ -145,6 +158,9 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
     files.insert(PathBuf::from("Cargo.toml"), rng.pick(ROOTS).to_string());
     for p in ["a", "b"] {
         files.insert(PathBuf::from(format!("{p}/Cargo.toml")), rng.pick(PACKAGES).to_string());
+    }
+    if rng.chance(40) {
+        files.insert(PathBuf::from("b/Cargo.toml"), rng.pick(NAMES_A).to_string());
     }
     if rng.chance(30) {
         files.insert(PathBuf::from("a/clippy.toml"), rng.pick(CLIPPY).to_string());
@@ -467,6 +483,117 @@ fn a_file_that_is_no_target_counts_from_the_change_that_loads_it() {
     assert_eq!(added(named, &files, "src/b.rs", None), ["src/h.rs", "src/main.rs"]);
 }
 
+/// `lint_change` and the difference of the full runs, each as `file:lint`, from `was` to `now`.
+fn both_ways(was: &BTreeMap<PathBuf, String>, now: &BTreeMap<PathBuf, String>) -> [Vec<String>; 2] {
+    let config = Config::with_every_preview();
+    let changed: std::collections::BTreeSet<PathBuf> =
+        was.keys().chain(now.keys()).filter(|p| was.get(*p) != now.get(*p)).cloned().collect();
+    let changed: Vec<PathBuf> = changed.into_iter().collect();
+    let (base, head) = (memory(was), memory(now));
+    let full = |files: &Memory| lint_located(files, &config, &mut Cache::default(), 1);
+    let shown = |added: Vec<Added>| {
+        let mut all: Vec<String> = added.iter().map(|a| format!("{}:{}", a.at.path, a.at.finding.lint.name())).collect();
+        all.sort();
+        all
+    };
+    let scoped = lint_change(&base, &head, &changed, &config, &mut Cache::default(), 1);
+    [shown(scoped.added), shown(subtract(&full(&base), &full(&head)))]
+}
+
+/// A crate `a` with the macros of `ext`, which names `inner`, and of `pm`, which is written with `code`.
+fn with_macros(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
+    let package = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n{more}");
+    let mut all: BTreeMap<PathBuf, String> = [
+        (
+            "a/Cargo.toml",
+            package("a", "[dependencies]\next.path = \"../ext\"\npm.path = \"../pm\"\n[lints.clippy]\nunused_async = \"warn\"\n"),
+        ),
+        ("ext/Cargo.toml", package("ext", "[dependencies]\ninner.path = \"../inner\"\n")),
+        ("inner/Cargo.toml", package("inner", "")),
+        ("pm/Cargo.toml", package("pm", "[lib]\nproc-macro = true\n[dependencies]\ncode.path = \"../code\"\n")),
+        ("code/Cargo.toml", package("code", "")),
+    ]
+    .map(|(path, text)| (PathBuf::from(path), text))
+    .into();
+    all.insert(PathBuf::from("Cargo.toml"), "[workspace]\nmembers = [\"a\"]\n".to_string());
+    for path in ["ext/src/lib.rs", "inner/src/lib.rs", "pm/src/lib.rs", "code/src/lib.rs"] {
+        all.insert(PathBuf::from(path), String::new());
+    }
+    all.extend(files.iter().map(|(path, text)| (PathBuf::from(path), text.to_string())));
+    all
+}
+
+/// A macro that stops to use a name adds a finding in a file that didn't change: of its crate, or of a package that depends on it.
+#[test]
+fn a_macro_that_changes_adds_a_finding_in_the_files_that_call_it() {
+    let one = |lib: &'static str, path: &'static str, was: &'static str, now: &'static str, finding: &str| {
+        let of = |text| with_macros(&[("a/src/lib.rs", lib), (path, text)]);
+        let [scoped, full] = both_ways(&of(was), &of(now));
+        assert_eq!(full, [finding], "{path}: {was}");
+        assert_eq!(scoped, full, "{path}: {was}");
+        let [scoped, full] = both_ways(&of(now), &of(was));
+        // What the macro's own text has is another lint's.
+        assert!(scoped == full && full.iter().all(|found| found.starts_with(path)), "{path}: {was}, back: {full:?}");
+    };
+    let (f, e) = ("a/src/lib.rs:clippy::unused_async", "a/src/lib.rs:clippy::manual_non_exhaustive");
+    let empty = "#[macro_export] macro_rules! m { () => { let _ = 1; } }\n";
+    let uses = "#[macro_export] macro_rules! m { () => { let _ = crate::f; } }\n";
+    let public = "pub async fn f() {}\npub fn b() { ext::m!(); }\n";
+    // Of its own crate, by a file that another finds by its name.
+    one("#[macro_use] mod m;\nasync fn f() {}\npub fn b() { m!(); }\n", "a/src/m.rs", uses, empty, f);
+    one("#[macro_use] mod m;\npub async fn f() {}\npub fn b() { m!(); }\n", "a/src/m.rs", uses, empty, f);
+    for lib in [public, "async fn f() {}\npub fn b() { ext::m!(); }\n"] {
+        one(lib, "ext/src/lib.rs", uses, empty, f);
+        // Of one that the crate itself doesn't name, and in a file of its own.
+        one(lib, "inner/src/lib.rs", uses, empty, f);
+        one(lib, "ext/src/more.rs", uses, empty, f);
+    }
+    let builds = "#[macro_export] macro_rules! m { () => { let _ = crate::E::__H; } }\n";
+    one("pub enum E { A, #[doc(hidden)] __H }\npub fn b() { ext::m!(); }\n", "ext/src/lib.rs", builds, empty, e);
+    // What a proc macro writes, in its package and in one that it depends on.
+    let writes = "#[proc_macro_attribute] pub fn m(_: T, i: T) -> T { \"let _ = crate::f;\".parse() }\n";
+    let not = "#[proc_macro_attribute] pub fn m(_: T, i: T) -> T { \"let _ = 1;\".parse() }\n";
+    one("pub async fn f() {}\npub fn b() { pm::m!(); }\n", "pm/src/lib.rs", writes, not, f);
+    // In a file of its own the function's file isn't linted for another reason.
+    let of = |m| {
+        with_macros(&[
+            ("a/src/lib.rs", "#[macro_use] mod m;\nmod x;\n"),
+            ("a/src/x.rs", "async fn f() {}\npub fn b() { m!(); }\n"),
+            ("a/src/m.rs", m),
+        ])
+    };
+    assert_eq!(both_ways(&of(uses), &of(empty)), [["a/src/x.rs:clippy::unused_async"]; 2]);
+}
+
+/// Which macros there are to call depends on the manifests too, and on which package has a library.
+#[test]
+fn a_package_that_changes_reaches_those_that_depend_on_it() {
+    let lib = ("a/src/lib.rs", "pub async fn f() {}\npub fn b() { ext::m!(); pm::m!(); }\n");
+    let uses = "#[macro_export] macro_rules! m { () => { let _ = crate::f; } }\n";
+    let code = [
+        ("pm/src/lib.rs", "#[proc_macro] pub fn m(_: T) -> T { code::code() }\n"),
+        ("code/src/lib.rs", "pub const C: &str = \"let _ = crate::f;\";\n"),
+    ];
+    let finding = ["a/src/lib.rs:clippy::unused_async"];
+    // What a package that the proc macro depends on says.
+    let was = with_macros(&[&[lib], &code[..]].concat());
+    let mut now = was.clone();
+    now.insert("code/src/lib.rs".into(), "pub const C: &str = \"1\";\n".into());
+    assert_eq!(both_ways(&was, &now), [finding; 2]);
+    // One that is a proc macro's no more, and one that is named no more.
+    let by_inner = with_macros(&[lib, ("inner/src/lib.rs", uses)]);
+    for (was, path, from) in [(was, "pm/Cargo.toml", "code.path"), (by_inner, "ext/Cargo.toml", "inner.path")] {
+        let mut now = was.clone();
+        now.insert(path.into(), was[&PathBuf::from(path)].replace(from, "#"));
+        assert_eq!(both_ways(&was, &now), [finding; 2], "{path}");
+    }
+    // A library that goes, whose macro stays in its other file.
+    let was = with_macros(&[lib, ("ext/src/lib.rs", "mod m;\n"), ("ext/src/m.rs", uses)]);
+    let mut now = was.clone();
+    now.remove(&PathBuf::from("ext/src/lib.rs"));
+    assert_eq!(both_ways(&was, &now), [finding; 2]);
+}
+
 /// What `lint_change` and the two full runs say that a change adds, each as `file:lint`: a workspace of the packages `a` and `b`
 /// with `files`, of which `edits` are other ones at the head.
 fn scoped_and_full(files: &[(&str, &str)], edits: &[(&str, &str)]) -> [Vec<String>; 2] {
@@ -482,12 +609,7 @@ fn scoped_and_full(files: &[(&str, &str)], edits: &[(&str, &str)]) -> [Vec<Strin
     base.extend(files.iter().map(|(p, t)| (PathBuf::from(p), t.to_string())));
     let mut head = base.clone();
     head.extend(edits.iter().map(|(p, t)| (PathBuf::from(p), t.to_string())));
-    let changed: Vec<PathBuf> = edits.iter().map(|(p, _)| PathBuf::from(p)).collect();
-    let config = Config::with_every_preview();
-    let full = |files| lint_located(&memory(files), &config, &mut Cache::default(), 1);
-    let shown = |added: Vec<Added>| sorted(added).into_iter().map(|(path, _, _, lint, ..)| format!("{path}:{lint}")).collect();
-    let scoped = lint_change(&memory(&base), &memory(&head), &changed, &config, &mut Cache::default(), 1);
-    [shown(scoped.added), shown(subtract(&full(&base), &full(&head)))]
+    both_ways(&base, &head)
 }
 
 const OWN_DBG: &str = "#[macro_export]\nmacro_rules! dbg { ($e:expr) => { $e } }\n";
