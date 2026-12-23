@@ -74,11 +74,12 @@ fn made() -> Gen<Made> {
     gens::tuple((gens::u8_range(0..=4), at, entry)).map(|(beside, at, entry)| Made { beside: beside == 0, at, entry })
 }
 
-/// `target/tmp`, which cargo names in `CARGO_TARGET_TMPDIR` for the tests in `tests/` alone: beside the tag that marks a target
-/// directory.
+/// `target/tmp`, which cargo names in `CARGO_TARGET_TMPDIR` for the tests in `tests/` alone: beside what cargo writes in a target
+/// directory. The tag is only in one that cargo made, not in one that a script made first.
 fn tmp() -> PathBuf {
     let exe = std::env::current_exe().expect("the test's path");
-    exe.ancestors().find(|dir| dir.join("CACHEDIR.TAG").is_file()).expect("a target directory").join("tmp")
+    let marked = |dir: &&Path| ["CACHEDIR.TAG", ".rustc_info.json"].iter().any(|name| dir.join(name).is_file());
+    exe.ancestors().find(marked).expect("a target directory").join("tmp")
 }
 
 /// A directory that goes away with this.

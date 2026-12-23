@@ -12,15 +12,15 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: Job to run (rust also runs types and fixtures, unless a test is given)
+        description: Job to run, alone
         type: choice
-        options: [all, rust, policy]
+        options: [all, rust, types, fixtures, policy]
         default: all
       ref:
         description: Full commit SHA
         type: string
       test:
-        description: "rust job only: run just the tests matching this nextest filter"
+        description: "rust job only: run just the tests matching this nextest filter (all then leaves out types and fixtures)"
         type: string
 
 concurrency:
@@ -76,13 +76,13 @@ jobs:
 
   rust:
     needs: scope
-    if: ${{ !cancelled() && inputs.job != 'policy' && needs.scope.outputs.only != 'true' }}
+    if: ${{ !cancelled() && (!inputs.job || inputs.job == 'all' || inputs.job == 'rust') && needs.scope.outputs.only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       # The code, the pinned toolchain and the dependencies, at the same time. If only a cache fails, it
       # warns and the job goes on. The last steps save what it didn't find.
-      - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
+      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
         id: setup
         with:
           sha: ${{ inputs.ref }}
@@ -113,9 +113,16 @@ jobs:
         with:
           path: ${{ steps.setup.outputs.toolchain-path }}
           key: ${{ steps.setup.outputs.toolchain-key }}
-      # What tests left behind: ci-setup refuses an entry with a symlink that leads out of `target`.
+      # What tests left behind (ci-setup refuses an entry with a symlink that leads out of `target`), and the crates that
+      # the job's builds no longer use: the builds above, named again, compile nothing. Without
+      # that, this job's entry kept old crates at each change: 1,070 MB on 2026-12-23, and 12 to 23 s to restore.
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
-        run: rm -rf target/tmp
+        run: |
+          rm -rf target/tmp
+          cargo clippy --locked --all-targets --profile ci --message-format=json -- -D warnings >"$RUNNER_TEMP/clippy.json"
+          cargo test --locked --no-run --profile ci --message-format=json >"$RUNNER_TEMP/test.json"
+          ci-setup prune --profile-dir target/ci "$RUNNER_TEMP/clippy.json" "$RUNNER_TEMP/test.json" ||
+            echo "::warning::ci-setup prune failed: the dependency cache is saved with what no build uses any more"
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -126,12 +133,12 @@ jobs:
   # `rust`, `types` and `fixtures` run at the same time, each with a dependency cache of its own.
   types:
     needs: scope
-    if: ${{ !cancelled() && inputs.job != 'policy' && !inputs.test && needs.scope.outputs.only != 'true' }}
+    if: ${{ !cancelled() && (inputs.job == 'types' || (!inputs.job || inputs.job == 'all') && !inputs.test) && needs.scope.outputs.only != 'true' }}
     runs-on: ubuntu-latest
     # Without a cache it builds most of a rust-analyzer twice, for clippy and for the tests.
     timeout-minutes: 20
     steps:
-      - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
+      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
         id: setup
         with:
           sha: ${{ inputs.ref }}
@@ -141,9 +148,15 @@ jobs:
       - run: rustup component add rust-src
       - run: cargo clippy --locked --all-targets --features types --profile ci -- -D warnings
       - run: cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + test(doclinks::)'
-      # What tests left behind: ci-setup refuses an entry with a symlink that leads out of `target`.
+      # What tests left behind (ci-setup refuses an entry with a symlink that leads out of `target`), and the crates that
+      # the job's builds no longer use: the builds above, named again, compile nothing.
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
-        run: rm -rf target/tmp
+        run: |
+          rm -rf target/tmp
+          cargo clippy --locked --all-targets --features types --profile ci --message-format=json -- -D warnings >"$RUNNER_TEMP/clippy.json"
+          cargo test --locked --no-run --features types --profile ci --message-format=json >"$RUNNER_TEMP/test.json"
+          ci-setup prune --profile-dir target/ci "$RUNNER_TEMP/clippy.json" "$RUNNER_TEMP/test.json" ||
+            echo "::warning::ci-setup prune failed: the dependency cache is saved with what no build uses any more"
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -153,11 +166,11 @@ jobs:
   # What compares the fixtures with real clippy, and the tests that need a build without any optimization.
   fixtures:
     needs: scope
-    if: ${{ !cancelled() && inputs.job != 'policy' && !inputs.test && needs.scope.outputs.only != 'true' }}
+    if: ${{ !cancelled() && (inputs.job == 'fixtures' || (!inputs.job || inputs.job == 'all') && !inputs.test) && needs.scope.outputs.only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
+      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
         id: setup
         with:
           sha: ${{ inputs.ref }}
@@ -166,8 +179,9 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       # The stack limits of src/nesting.rs are for a debug build, where a call takes the most stack. The `ci` profile
-      # optimizes the dependencies, the parser among them, so these tests also run in the `dev` profile, which doesn't.
-      - run: cargo nextest run --locked --cargo-profile dev --profile ci --lib -E 'test(nesting::)'
+      # optimizes the dependencies, the parser among them, so these tests also run in the `dev` profile, which doesn't, and
+      # with them the one of src/syntax/flow/ that lints deep code on a worker's stack.
+      - run: cargo nextest run --locked --cargo-profile dev --profile ci --lib -E 'test(nesting::) + test(overflows_nothing)'
         env:
           CARGO_PROFILE_DEV_DEBUG: "false"
       # Real clippy on the pinned toolchain against the fixtures' marks (fidelity.sh), then the parity scoreboard:
@@ -178,11 +192,11 @@ jobs:
           NAGZ=target/ci/nagz python3 -I scripts/scoreboard.py fixtures --check >> "$GITHUB_STEP_SUMMARY"
           python3 -I scripts/test_scoreboard.py
           python3 -I scripts/test_registry.py
+          python3 -I scripts/test_proofs.py
       # nagz on its own source, with the binary that the step above built. It fails on a finding (exit 1), and when nagz
       # couldn't check something (4) or git couldn't answer (3). A finding that clippy doesn't give is a bug of nagz: fix it
       # there or file it, and don't allow it in the source.
       - name: nagz on its own source
-        if: ${{ !inputs.test }}
         run: |
           failed=0
           lint() {
@@ -193,14 +207,22 @@ jobs:
             echo "| \`nagz $*\` | ${ms:-none} | $code |" >>"$GITHUB_STEP_SUMMARY"
             [[ $code == 0 ]] || failed=1
           }
-          printf '\n%s\n\n%s\n%s\n' 'nagz on its own source (no cache, unoptimized build):' \
+          printf '\n%s\n\n%s\n%s\n' 'nagz on its own source (no cache; nagz unoptimized, its dependencies at opt-level 1):' \
             '| command | ms | exit code |' '|---|--:|--:|' >>"$GITHUB_STEP_SUMMARY"
           lint . -D warnings
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then lint . -D warnings --base HEAD^1; fi
           exit "$failed"
-      # What tests left behind: ci-setup refuses an entry with a symlink that leads out of `target`.
+      # What tests left behind (ci-setup refuses an entry with a symlink that leads out of `target`), and the crates that
+      # the job's builds no longer use: the builds above, named again, compile nothing.
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
-        run: rm -rf target/tmp
+        run: |
+          rm -rf target/tmp
+          cargo test --locked --no-run --lib --message-format=json >"$RUNNER_TEMP/dev.json"
+          cargo build --locked --profile ci --bin nagz --message-format=json >"$RUNNER_TEMP/ci.json"
+          ci-setup prune --profile-dir target/debug --profile-dir target/ci "$RUNNER_TEMP/dev.json" "$RUNNER_TEMP/ci.json" ||
+            echo "::warning::ci-setup prune failed: the dependency cache is saved with what no build uses any more"
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "false"
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -210,7 +232,7 @@ jobs:
   # No compiling: dependencies, written rules, Cargo.lock, unused dependencies, workflows, shell, spelling.
   policy:
     needs: scope
-    if: ${{ !cancelled() && inputs.job != 'rust' && needs.scope.outputs.only != 'true' }}
+    if: ${{ !cancelled() && (!inputs.job || inputs.job == 'all' || inputs.job == 'policy') && needs.scope.outputs.only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

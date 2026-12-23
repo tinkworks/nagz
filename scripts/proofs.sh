@@ -15,6 +15,10 @@ mode=${1:-}
 
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi | cut -d' ' -f1; }
 
+# Cargo writes this tag, by which backup tools know a cache, only when it makes `target` itself.
+mkdir -p target
+[[ -e target/CACHEDIR.TAG ]] || echo "Signature: 8a477f597d28d172789f06886806bc55" >target/CACHEDIR.TAG
+
 dir=${AENEAS_DIR:-}
 if [[ -z "$dir" ]]; then
   version=nightly-2026.12.17-ab0f217
