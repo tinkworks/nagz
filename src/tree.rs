@@ -775,28 +775,34 @@ impl<'a> Libraries<'a> {
         &self.may[dir]
     }
 
-    fn read(&self, dir: &Path) -> Exports {
-        let outline = |path: &Path, text: &str| {
-            let key = self.texts.get(path).map_or_else(|| Cache::bytes_key(text.as_bytes()), |(_, key)| (*key).to_string());
-            self.known.outline(&key).cloned().unwrap_or_else(|| nesting::watch(|| outline(text, 2024)).0)
-        };
-        // The text of a macro, a string or a comment may only look like it.
-        let hands_on = |path: &PathBuf| {
+    fn outline(&self, path: &Path, text: &str) -> Outline {
+        let key = self.texts.get(path).map_or_else(|| Cache::bytes_key(text.as_bytes()), |(_, key)| (*key).to_string());
+        self.known.outline(&key).cloned().unwrap_or_else(|| nesting::watch(|| outline(text, 2024)).0)
+    }
+
+    /// Whether a file of the library of the package in `dir` does hand on something of std's: the text of a macro, a string or a
+    /// comment may only look like it.
+    fn hands_on(&self, dir: &Path) -> bool {
+        let one = |path: &PathBuf| {
             let read = self.texts.get(path.as_path());
             let may = read.is_none() || self.hands_on.contains_key(path.as_path());
             may.then(|| self.text(path)).flatten().is_some_and(|text| {
                 let may = read.is_some() || !MayHandOn::of(&text, &self.modules).is_empty();
-                may && reexports::hands_on_std(&outline(path, &text).items)
+                may && reexports::hands_on_std(&self.outline(path, &text).items)
             })
         };
         let of_library = library(dir, self.files).map_or_default(|dir| rust_files_in(&dir, self.files));
-        if !on_threads(&of_library, 1, hands_on).contains(&true) {
+        on_threads(&of_library, 1, one).contains(&true)
+    }
+
+    fn read(&self, dir: &Path) -> Exports {
+        if !self.hands_on(dir) {
             return Exports::default();
         }
         let none = Features::new();
         let (files, on) = (self.files, self.features.get(dir).unwrap_or(&none));
         // On a worker, whose stack is deep enough for a parse.
-        let read = |dir: &&Path| reexports::exports(dir, files, on, &|path| self.text(path), &outline);
+        let read = |dir: &&Path| reexports::exports(dir, files, on, &|path| self.text(path), &|path, text| self.outline(path, text));
         on_threads(&[dir], 1, read).pop().unwrap_or_default()
     }
 }
@@ -819,7 +825,22 @@ pub(crate) fn by_reexports(sides: [&Whole<'_>; 2], changed: &BTreeSet<PathBuf>, 
     }
     let (none, known) = (BTreeMap::new(), Cache::default());
     let mut may = sides.map(|side| Libraries::new(side, &none, &known, modules.clone()));
-    let mut changed = changed.clone();
+    // The files of a library that didn't change are the same on both sides: those of the head are read, and what the others were.
+    let mut had: HashSet<&PathBuf> = HashSet::new();
+    for (path, dir) in files.iter().filter(|(path, _)| path.extension().is_some_and(|e| e == "rs")) {
+        let was = sides[0].text(path).filter(|text| !MayHandOn::of(text, &modules).is_empty());
+        if was.is_some_and(|text| on_threads(&[&text], 1, |text| reexports::hands_on_std(&may[0].outline(path, text).items)) == [true]) {
+            had.insert(dir);
+        }
+    }
+    let mut asked: HashMap<PathBuf, bool> = HashMap::new();
+    let [base, head] = sides.map(|side| Libraries::new(side, &none, &known, modules.clone()));
+    let mut hands_on = |dir: &PathBuf| {
+        // Of a package whose manifest changed the library may be in another place.
+        let ask = || had.contains(dir) || head.hands_on(dir) || (changed.contains(dir) && base.hands_on(dir));
+        *asked.entry(dir.clone()).or_insert_with(ask)
+    };
+    let mut other = changed.clone();
     for (path, dir) in files {
         let [was, now] = sides.map(|side| side.text(path).unwrap_or_default());
         if was == now {
@@ -828,11 +849,10 @@ pub(crate) fn by_reexports(sides: [&Whole<'_>; 2], changed: &BTreeSet<PathBuf>, 
         // Most changes are in the body of a function, and leave what the file gives as it was: the libraries aren't read then.
         let named: Vec<_> = may.iter_mut().flat_map(|side| side.manifests.libraries(dir)).collect();
         let moved = |name: &str| reexports::may_name_a_module(&was, name) != reexports::may_name_a_module(&now, name);
-        let mut hands_on = |dir: &PathBuf| may.iter_mut().any(|side| !side.may_hand_on(dir).is_empty());
         if named.iter().any(|(name, dirs)| moved(name) && dirs.iter().any(&mut hands_on)) {
             out.insert(dir.clone());
         }
-        if changed.contains(dir) {
+        if other.contains(dir) {
             continue;
         }
         let gives = |text: &&String| {
@@ -841,20 +861,20 @@ pub(crate) fn by_reexports(sides: [&Whole<'_>; 2], changed: &BTreeSet<PathBuf>, 
         };
         let given = on_threads(&[&was, &now], 1, gives);
         if given[0] != given[1] || MayHandOn::of(&was, &modules) != MayHandOn::of(&now, &modules) || was.is_empty() || now.is_empty() {
-            changed.insert(dir.clone());
+            other.insert(dir.clone());
         }
     }
-    changed.retain(|dir| may.iter_mut().any(|side| !side.may_hand_on(dir).is_empty()));
-    if changed.is_empty() {
+    other.retain(hands_on);
+    if other.is_empty() {
         return out;
     }
     let features = sides.map(|side| enabled(side));
     let [was, now] = [0, 1].map(|i| {
         let side = Libraries::new(sides[i], &features[i], &known, modules.clone());
-        changed.iter().map(|dir| (may[i].may_hand_on(dir).clone(), side.read(dir))).collect::<Vec<_>>()
+        other.iter().map(|dir| (may[i].may_hand_on(dir).clone(), side.read(dir))).collect::<Vec<_>>()
     });
     let differ: HashSet<&PathBuf> =
-        changed.iter().zip(was.iter().zip(&now)).filter(|(_, (was, now))| was != now).map(|(dir, _)| dir).collect();
+        other.iter().zip(was.iter().zip(&now)).filter(|(_, (was, now))| was != now).map(|(dir, _)| dir).collect();
     if differ.is_empty() {
         return out;
     }
