@@ -410,7 +410,7 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-23 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 181 fixtures, 3960 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 181 fixtures, 3964 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
@@ -474,7 +474,7 @@ one find what the fixtures of the others hold.
 | `clippy::if_same_then_else` | 126 | 0 | 0 | parity |
 | `clippy::ignore_without_reason` | 8 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
-| `clippy::indexing_slicing` | 94 | 0 | 1 |  |
+| `clippy::indexing_slicing` | 98 | 0 | 1 |  |
 | `clippy::ineffective_open_options` | 7 | 0 | 0 | parity |
 | `clippy::infallible_destructuring_match` | 13 | 0 | 0 | parity |
 | `clippy::init_numbered_fields` | 44 | 0 | 0 | parity |
@@ -605,7 +605,7 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 18 | 0 | 0 | parity |
-| **all** | **5884** | **2** | **54** | |
+| **all** | **5888** | **2** | **54** | |
 
 The 54 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
@@ -637,8 +637,8 @@ The seven lints that keep code from panicking (#103: `expect_used`, `panic`, `un
 `panic_in_result_fn`, `indexing_slicing` and `string_slice`) were compared with clippy on 27 crates of crates.io, each with
 `--lib`, its default features and `--force-warn` (2026-12-23, Apple M3 Max). Outside `#[cfg(test)]` modules, all that nagz gave
 and clippy didn't is code that this build leaves out: under a `cfg` that is off, a `#[test]`, or an argument that a macro drops.
-An index or a slice is reported only where the type of what it is into is written, so nagz gives 1,697 of clippy's 2,746 `indexing_slicing`
-and 107 of 160 `string_slice`; the rest wait for types that are inferred or are another file's. It gives 226 of 246 `expect_used`
+An index or a slice is reported only where the type of what it is into is written, so nagz gives 1,704 of clippy's 2,746 `indexing_slicing`
+and 109 of 160 `string_slice`; the rest wait for types that are inferred or are another file's. It gives 227 of 246 `expect_used`
 (the others have a constant as the message and a receiver whose type isn't written), 68 of 97 `panic_in_result_fn` (the others
 return an alias of `Result` that another file defines, or are in a package that has an `assert!` of its own) and every `panic`, `unreachable` and `unimplemented`.
 

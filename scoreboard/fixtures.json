@@ -295,7 +295,7 @@
     "clippy_only": 0
   },
   "clippy::indexing_slicing": {
-    "both": 94,
+    "both": 98,
     "nagz_only": 0,
     "clippy_only": 1
   },

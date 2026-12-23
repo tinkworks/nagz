@@ -43,6 +43,46 @@ fn a_name_that_is_not_std_s_is_silent() {
 }
 
 #[test]
+fn an_import_of_the_file_s_own_type_leaves_it_known() {
+    let file = |uses: &str| {
+        let own = "pub struct Reader<'a> { bytes: &'a [u8], text: &'a str }\nfn f(r: &Reader<'_>) { r.bytes[0]; &r.text[1..]; }\n";
+        let text = format!("{own}mod a {{ pub mod b {{ pub struct Inner {{ v: Vec<u8> }} }} }}\nfn g(i: &Inner) {{ i.v[0]; }}\n{uses}\n");
+        (indices(&text).len(), slices(&text))
+    };
+    assert_eq!(file(""), (2, 1));
+    for own in [
+        "mod tests { use super::Reader; }",
+        "mod tests { use super::{Reader, a::b::Inner}; }",
+        "mod tests { mod more { use super::super::Reader; } }",
+        "mod tests { fn t() { use super::Reader; } }",
+        "mod tests { use super::r#Reader; }",
+        "use self::a::b::Inner;",
+        "mod tests { use super::Reader as Other; }",
+    ] {
+        assert_eq!(file(own), (2, 1), "{own}");
+    }
+    // Another module's, or the file's parent's.
+    for other in ["mod tests { use super::x::Reader; }", "use super::Reader;", "mod t { use self::Reader; }", "use other::Reader;"] {
+        assert_eq!(file(other), (1, 0), "{other}");
+    }
+    assert_eq!(file("mod tests { use super::b::Inner; }"), (1, 1));
+}
+
+#[test]
+fn a_container_of_alloc_s_is_std_s() {
+    for (import, ty) in [
+        ("alloc::collections::VecDeque", "VecDeque<u8>"),
+        ("alloc::collections::BTreeMap", "BTreeMap<usize, u8>"),
+        ("alloc::rc::Rc", "Rc<[u8]>"),
+        ("alloc::sync::Arc", "Arc<Vec<u8>>"),
+        ("alloc::borrow::Cow", "Cow<'_, [u8]>"),
+    ] {
+        assert_eq!(indices(&format!("extern crate alloc;\nuse {import};\nfn f(v: {ty}) {{ v[0]; }}\n")).len(), 1, "{ty}");
+    }
+    assert_eq!(slices("fn f(v: alloc::rc::Rc<str>) { &v[1..]; }\n"), 1);
+}
+
+#[test]
 fn a_type_that_is_not_written_is_silent() {
     assert_eq!(indices("fn f() { let v = vec![1]; v[0]; g()[0]; }\n").len(), 0);
     assert_eq!(indices("fn f(v: &[u8]) { let v = g(); v[0]; }\n").len(), 0);

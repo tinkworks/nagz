@@ -14,7 +14,7 @@ use std::rc::Rc;
 pub(in crate::syntax) struct Facts {
     /// The items of the file of each name, at any depth.
     pub(in crate::syntax) defs: HashMap<String, Vec<SyntaxNode>>,
-    /// The names that a `use` outside std brings in, as written after `as`.
+    /// The names that a `use` outside std brings in, as written after `as`, but for one of the file's own items ([`Near`]).
     pub(in crate::syntax) foreign: HashSet<String>,
     /// The names of the generic parameters, which hide any type of the same name.
     pub(in crate::syntax) generics: HashSet<String>,
@@ -26,9 +26,51 @@ pub(in crate::syntax) struct Facts {
     pub(in crate::syntax) foreign_glob: bool,
 }
 
+/// A `use` of one name through `super` or `self`, which may be an item of this file: `use super::Reader` in its tests.
+struct Near {
+    name: String,
+    /// The module of this file that the path starts from: an `ITEM_LIST` or the `SOURCE_FILE`.
+    from: SyntaxNode,
+    /// The modules that the path goes through from there.
+    through: Vec<String>,
+}
+
+impl Near {
+    /// The import of `path` as `name` by the `use` item `item`. `None` when the path starts elsewhere, or above the file.
+    fn of(item: &SyntaxNode, path: &[String], name: &str) -> Option<Near> {
+        let (last, modules) = path.split_last()?;
+        let ups = modules.iter().take_while(|m| matches!(m.as_str(), "self" | "super")).count();
+        // Under another name it hides no item that has its own.
+        if ups == 0 || bare(last) != name {
+            return None;
+        }
+        let supers = modules[..ups].iter().filter(|m| *m == "super").count();
+        let from = item.ancestors().filter(is_module).nth(supers)?;
+        Some(Near { name: name.to_string(), from, through: modules[ups..].iter().map(|m| bare(m).to_string()).collect() })
+    }
+
+    /// Is `item`, of the same name, what the path leads to?
+    fn is(&self, item: &SyntaxNode) -> bool {
+        let mut at = item.parent();
+        for name in self.through.iter().rev() {
+            let module = at.filter(is_module).and_then(|list| list.parent()).and_then(ast::Module::cast);
+            let Some(module) = module.filter(|m| m.name().is_some_and(|n| bare(n.text()) == name)) else { return false };
+            at = module.syntax().parent();
+        }
+        at.as_ref() == Some(&self.from)
+    }
+}
+
+/// Is `node` what holds the items of a module: the file, or the braces of a `mod`?
+fn is_module(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::SOURCE_FILE
+        || (node.kind() == SyntaxKind::ITEM_LIST && node.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE))
+}
+
 impl Facts {
     fn of(root: &SyntaxNode) -> Facts {
         let mut out = Facts::default();
+        let mut near = Vec::new();
         let read = |kind| {
             use SyntaxKind as K;
             let is_item = matches!(kind, K::STRUCT | K::ENUM | K::UNION | K::TRAIT | K::TYPE_ALIAS | K::FN | K::CONST | K::STATIC);
@@ -62,7 +104,7 @@ impl Facts {
                 }
                 SyntaxKind::USE => {
                     if let Some(tree) = ast::Use::cast(node.clone()).and_then(|u| u.use_tree()) {
-                        out.imports(&tree, &mut Vec::new());
+                        out.imports(&node, &tree, &mut Vec::new(), &mut near);
                     }
                 }
                 SyntaxKind::EXTERN_CRATE => {
@@ -80,10 +122,18 @@ impl Facts {
                 _ => {}
             }
         }
+        for import in near {
+            // Where the file has two items of the name, no lint takes either of them.
+            let own = matches!(out.defs.get(&import.name).map(Vec::as_slice), Some([one]) if import.is(one));
+            if !own {
+                out.foreign.insert(import.name);
+            }
+        }
         out
     }
 
-    fn imports(&mut self, tree: &ast::UseTree, prefix: &mut Vec<String>) {
+    /// The names that `tree`, in the `use` item `item`, brings in. One that may be the file's own goes to `near`.
+    fn imports(&mut self, item: &SyntaxNode, tree: &ast::UseTree, prefix: &mut Vec<String>, near: &mut Vec<Near>) {
         let before = prefix.len();
         if let Some(path) = tree.path() {
             let mut segments: Vec<String> = std::iter::successors(Some(path), ast::Path::qualifier)
@@ -95,7 +145,7 @@ impl Facts {
         let in_std = prefix.first().is_some_and(|f| matches!(f.as_str(), "std" | "core" | "alloc"));
         if let Some(list) = tree.use_tree_list() {
             for inner in list.use_trees() {
-                self.imports(&inner, prefix);
+                self.imports(item, &inner, prefix, near);
             }
         } else if tree.star_token().is_some() {
             self.foreign_glob |= !in_std;
@@ -103,7 +153,10 @@ impl Facts {
             let last = prefix.last().cloned().filter(|l| l != "self").or_else(|| prefix.iter().rev().nth(1).cloned());
             let name = tree.rename().and_then(|r| r.name()).map(|n| bare(n.text()).to_string()).or(last);
             if let Some(name) = name {
-                self.foreign.insert(name);
+                match Near::of(item, prefix, &name) {
+                    Some(import) => near.push(import),
+                    None => _ = self.foreign.insert(name),
+                }
             }
         }
         prefix.truncate(before);

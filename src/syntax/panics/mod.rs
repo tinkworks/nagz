@@ -206,7 +206,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::IndexingSlicing => {
             "reports only what is indexed by a written type: a binding, a parameter or a constant of one, a field of a struct of the same \
-             file, a function or a method of the same file that returns one, and what an index, `as_bytes`, `as_slice`, `to_vec`, `clone` or a \
+             file (missed where a `use` of the file imports the struct by a path that starts with `crate`, or another file's of that name), a function or a method of the same file that returns one, and what an index, `as_bytes`, `as_slice`, `to_vec`, `clone` or a \
              dereference gives of those; for `Vec`, `VecDeque`, `HashMap`, `BTreeMap`, slices and arrays, and a `Box`, an `Rc`, an `Arc` or a `Cow` \
              of one. Any other receiver waits for the type tier: one whose type has to be inferred (`vec![..]`, `collect()`), or that is of \
              another file or crate, or has a `get` of its own. An index into an array is reported when it surely isn't constant, and a \
@@ -220,7 +220,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              still reported"
         }
         Lint::PanicInResultFn => {
-            "a function whose return type is an alias of another file or crate than std (`anyhow::Result`), and an `async` one that a macro's \
+            "a function whose return type is an alias of another file or crate than std (`anyhow::Result`), or one that a `mod` of the file imports by name from its parent, and an `async` one that a macro's \
              attribute makes into one that isn't (`#[tokio::main]`), are missed; so is a panic that a macro writes, and one in a package where a file gives the name of its macro to one that others may call; in the arguments of a macro \
              that isn't std's, a panic that the macro drops counts; a macro of the name that a glob or `#[macro_use]` brings from another \
              crate is taken for std's; code under a `cfg` that is off for the build is still reported"

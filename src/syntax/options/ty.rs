@@ -542,8 +542,9 @@ impl<'a> Cx<'a> {
     fn std_container(&self, path: &ast::Path, argument: &dyn Fn(usize) -> Ty, at: &SyntaxNode) -> Option<Ty> {
         let last = path.segment()?.name_ref()?;
         // Most types are no container, and need no look at the imports; a new name for one isn't followed.
-        CONTAINERS.iter().find(|(_, _, name)| *name == last.text())?;
-        let is_one = |p: &[String]| matches!(p, [a, b, .., c] if a == "std" && CONTAINERS.contains(&(a, b, c)));
+        CONTAINERS.iter().find(|(_, name)| *name == last.text())?;
+        // `alloc` has the same types under the same names.
+        let is_one = |p: &[String]| matches!(p, [a, b, .., c] if matches!(a.as_str(), "std" | "alloc") && CONTAINERS.contains(&(b, c)));
         let found = std_path(path, Ns::Type, at, self.outside, &is_one)?;
         is_one(&found).then(|| container(last.text(), argument))
     }
@@ -716,18 +717,18 @@ fn wrapped(name: &str, argument: &dyn Fn(usize) -> Ty) -> Ty {
     }
 }
 
-/// The types of std's that [`container`] knows: the crate, the module and the name.
-const CONTAINERS: &[(&str, &str, &str)] = &[
-    ("std", "borrow", "Cow"),
-    ("std", "boxed", "Box"),
-    ("std", "collections", "BTreeMap"),
-    ("std", "collections", "HashMap"),
-    ("std", "collections", "VecDeque"),
-    ("std", "convert", "Infallible"),
-    ("std", "rc", "Rc"),
-    ("std", "string", "String"),
-    ("std", "sync", "Arc"),
-    ("std", "vec", "Vec"),
+/// The types of std's that [`container`] knows: the module and the name.
+const CONTAINERS: &[(&str, &str)] = &[
+    ("borrow", "Cow"),
+    ("boxed", "Box"),
+    ("collections", "BTreeMap"),
+    ("collections", "HashMap"),
+    ("collections", "VecDeque"),
+    ("convert", "Infallible"),
+    ("rc", "Rc"),
+    ("string", "String"),
+    ("sync", "Arc"),
+    ("vec", "Vec"),
 ];
 
 /// The type of std's called `name`, one of [`CONTAINERS`], of the types that `argument` gives.

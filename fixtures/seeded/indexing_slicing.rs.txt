@@ -166,8 +166,40 @@ pub fn own_index(o: &Own) -> u8 {
     o[0]
 }
 
+pub struct Reader<'a> {
+    pub bytes: &'a [u8],
+}
+
+impl Reader<'_> {
+    pub fn next(&self, at: usize) -> u8 {
+        self.bytes[at] //~ clippy::indexing_slicing
+    }
+}
+
+pub mod of_alloc {
+    extern crate alloc;
+    use alloc::collections::VecDeque;
+    use alloc::rc::Rc;
+
+    pub fn queue(v: VecDeque<u8>) -> u8 {
+        v[0] //~ clippy::indexing_slicing
+    }
+
+    pub fn shared(r: Rc<[u8]>) -> u8 {
+        r[0] //~ clippy::indexing_slicing
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::Reader;
+
+    #[test]
+    fn of_a_named_import() {
+        let r = Reader { bytes: &[1] };
+        assert_eq!(r.bytes[0], r.next(0)); //~ clippy::indexing_slicing
+    }
+
     #[test]
     fn in_a_test() {
         let v: Vec<u8> = Vec::from([1]);
