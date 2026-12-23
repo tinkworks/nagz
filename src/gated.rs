@@ -136,11 +136,15 @@ pub(crate) fn in_modules(node: &SyntaxNode) -> bool {
     node.ancestors().skip(1).all(|a| matches!(a.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MODULE))
 }
 
-/// Report what `item`, which is read by itself, has already, when it can't be exported: the lint of one file.
-pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String)) {
-    crate::item_names::inception_in_a_body(item, config, sink);
-    if !matches!(
-        item.kind(),
+/// The kinds of node that [`direct`] is for.
+pub(crate) fn wants(kind: SyntaxKind) -> bool {
+    kind == SyntaxKind::MODULE || is_exported_kind(kind)
+}
+
+/// The kinds of item that a crate may export and a lint here is for.
+fn is_exported_kind(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
         SyntaxKind::ENUM
             | SyntaxKind::STRUCT
             | SyntaxKind::UNION
@@ -150,7 +154,13 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
             | SyntaxKind::CONST
             | SyntaxKind::STATIC
             | SyntaxKind::IMPL
-    ) {
+    )
+}
+
+/// Report what `item`, which is read by itself, has already, when it can't be exported: the lint of one file.
+pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String)) {
+    crate::item_names::inception_in_a_body(item, config, sink);
+    if !is_exported_kind(item.kind()) {
         return;
     }
     let exportable = may_export(item);

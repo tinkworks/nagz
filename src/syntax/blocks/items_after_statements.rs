@@ -3,6 +3,7 @@
 use super::{Sink, statements};
 use crate::Lint;
 use crate::source::head_start;
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::SyntaxNode;
 use ra_ap_syntax::ast::{self, AstNode};
 use std::cell::RefCell;
@@ -110,7 +111,7 @@ fn imports_logging(node: &SyntaxNode, name: &str) -> bool {
     IMPORTED.with_borrow_mut(|last| {
         if !last.as_ref().is_some_and(|(cached, _)| *cached == root) {
             let mut names = HashSet::new();
-            for tree in root.descendants().filter_map(ast::Use::cast).filter_map(|u| u.use_tree()) {
+            for tree in nodes(&root, ast::Use::can_cast).filter_map(ast::Use::cast).filter_map(|u| u.use_tree()) {
                 collect(&tree, false, &mut names);
             }
             *last = Some((root.clone(), names));

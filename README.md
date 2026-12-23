@@ -911,6 +911,13 @@ pull request CI compares the lines with the base's (`scripts/speed.py record --b
 `why`, or by the budget of the lints it got. CI prints the table in the run's summary. `NAGZ_SPEED_ON=DIR cargo t
 no_meter_counts --no-capture` prints it for a workspace of yours, and judges nothing.
 
+One walk feeds the lints of `src/syntax/`. `FAMILIES` (`src/syntax/mod.rs`) has a line for each family with the kinds of node
+that it is for: those that `wants` beside its `check` says, or for a small one those said there. A family is called on nodes of
+those kinds alone. The walk (`src/syntax/walk.rs`) looks for them in the parser's green tree and makes a `SyntaxNode`, which is
+an allocation, only of a node that some lint wants and of those around it. A kind that a `check` looks at and its `wants` leaves
+out would be a lint that never fires, so a test runs every such family on all nodes of the fixtures and wants the same findings.
+What a lint needs of a whole file it reads once, with `walk::nodes` and the kinds it needs, or adds to the names in `scan.rs`.
+
 Times are for people to read. A pull request that ports lints or changes the engine shows this table:
 
 ```bash
@@ -941,6 +948,15 @@ The findings of the two builds are the same at the default levels. The work is 2
 after: the lints that look at every node first read the green tree for the word or the sign they need (`any_token`, which
 allocates nothing), and those of the doc lints and the lifetime lints that read a whole item do so only for items that have docs or
 declare a lifetime.
+
+The kinds of node (#68), measured on 2026-12-23, Apple M3 Max, 16 cores, load 21, 184 lints, release builds, `scripts/speed.py table
+--reps 7`, main at d0594f4 before and this change after, on simee at its pin and on lock-rules. The machine was busy, so read the
+instructions, which without a cache vary by under 1%, and not the times:
+
+| workspace | no cache, 4 threads | cached | one file changed (`--base HEAD`) | peak memory, no cache |
+|---|--:|--:|--:|--:|
+| large (1,833 files) | 125.4 to 90.4 G instructions (-28%) | 4.2 to 4.1 G | 1.49 to 1.46 G | 147 to 154 MB |
+| small (11 files) | 1,123 to 844 M instructions (-25%) | 52 to 52 M | 1,297 to 995 M (-23%) | 11 to 11 MB |
 
 ## License
 

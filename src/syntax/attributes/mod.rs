@@ -22,6 +22,13 @@ use std::borrow::Cow;
 /// What a lint found: which, where, and what it says.
 type Found = (Lint, TextSize, Cow<'static, str>);
 
+/// The kinds of node that [`check`] is for: an attribute, and what may have some that a macro's call doesn't take with it.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    use SyntaxKind as K;
+    let is_macro = matches!(kind, K::MACRO_CALL | K::MACRO_EXPR | K::MACRO_STMTS | K::MACRO_ITEMS | K::MACRO_PAT | K::MACRO_TYPE);
+    kind == K::ATTR || (!is_macro && (ast::AnyHasAttrs::can_cast(kind) || is_item_kind(kind)))
+}
+
 /// Run the lints on attributes on `node`: on it, if it is an attribute, and on the list of those that it has. `report` gets the
 /// item with the attributes, and last the `cfg` that the finding is under, when it is in only one of the two builds.
 pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&SyntaxNode, Found, Option<&'static str>)) {
@@ -104,9 +111,15 @@ fn msrv_before(node: &SyntaxNode, config: &Config, minor: u32) -> bool {
 
 /// An item of a module or a block: `check_item`'s, and not an associated or a foreign item's.
 fn is_item(node: &SyntaxNode) -> bool {
+    is_item_kind(node.kind())
+        && !node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST))
+}
+
+/// The kinds of an item, in a list of a module's or of another item's.
+pub(super) fn is_item_kind(kind: SyntaxKind) -> bool {
     use SyntaxKind as K;
     matches!(
-        node.kind(),
+        kind,
         K::CONST
             | K::ENUM
             | K::EXTERN_BLOCK
@@ -122,7 +135,7 @@ fn is_item(node: &SyntaxNode) -> bool {
             | K::TYPE_ALIAS
             | K::UNION
             | K::USE
-    ) && !node.parent().is_some_and(|p| matches!(p.kind(), K::ASSOC_ITEM_LIST | K::EXTERN_ITEM_LIST))
+    )
 }
 
 /// What the fixtures can't hold, since the crate they are in doesn't compile with it, or has no proc macro.

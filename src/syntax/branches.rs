@@ -14,6 +14,11 @@ use std::collections::HashMap;
 /// The first Rust with or-patterns inside of other patterns (`unnested_or_patterns`).
 const OR_PATTERNS: u32 = 53;
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::IF_EXPR | SyntaxKind::MATCH_ARM | SyntaxKind::LET_EXPR | SyntaxKind::PARAM | SyntaxKind::LET_STMT)
+}
+
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     match node.kind() {
