@@ -373,9 +373,10 @@ once for each level that differs, as `cargo clippy --all-targets` does, and fail
 or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
 that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
 outside tests only when a member of the workspace, or a package that one depends on by a `path`, turns `x` on: with
-`--all-features`, clippy can find more there. `any(test, has_x)` counts there too, as nagz doesn't see which names a build script
-or `.cargo/config.toml` sets: where nothing sets it, that is one level too many. A name that only another tool sets, such as
-`fuzzing` or `miri`, is off. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
+`--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
+`has_x`: a `rustflags` in cargo's configuration at the root or above it (neither the environment's nor one that only `CARGO_HOME` leads to), or the
+package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
+only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
 dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry. A crate of another
 package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
 that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.

@@ -1095,10 +1095,9 @@ fn a_target_that_needs_a_dependency_s_feature_is_built_when_the_dependency_has_i
     }
 }
 
-/// #53 (1): nagz sees neither what a build script prints nor `.cargo/config.toml`, and a proc macro's crate has a name of its
-/// own.
+/// #53 (1): what sets the name is a build script, whose output nagz doesn't see, cargo's configuration, or rustc.
 #[test]
-fn code_for_tests_or_a_name_that_nagz_can_t_see_has_the_other_build_s_level() {
+fn code_for_tests_or_a_name_that_something_sets_has_the_other_build_s_level() {
     let lib = |cfg: &str| format!("#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, {cfg}))]\nmod m;\n");
     let unwrap = &["error unwrap_used src/m.rs:1"][..];
     let script = "fn main() { println!(\"cargo::rustc-check-cfg=cfg(has_x)\"); println!(\"cargo::rustc-cfg=has_x\"); }\n";
@@ -1111,6 +1110,59 @@ fn code_for_tests_or_a_name_that_nagz_can_t_see_has_the_other_build_s_level() {
     let manifest = format!("{DENY_UNWRAP}[lib]\nproc-macro = true\n");
     let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib("proc_macro")), ("src/m.rs", UNWRAP)];
     same_as_clippy(&files, &[], unwrap, true);
+}
+
+/// Review of #119: where nothing sets the name, or only a tool that isn't clippy does, clippy has nothing.
+#[test]
+fn a_name_that_nothing_sets_gives_no_finding() {
+    let lib = |cfg: &str| {
+        format!("#![allow(unexpected_cfgs)]\n#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, {cfg}))]\n{UNWRAP}")
+    };
+    let nothing = "fn main() {}\n";
+    let tools = ["coverage", "coverage_nightly", "fuzzing", "rust_analyzer", "shuttle", "tarpaulin"];
+    for name in ["has_x", "nightly", "bench", "proc_macro"].into_iter().chain(tools) {
+        same_as_clippy(&[("Cargo.toml", DENY_UNWRAP), ("src/lib.rs", &lib(name))], &[], &[], false);
+    }
+    for name in tools {
+        same_as_clippy(&[("Cargo.toml", DENY_UNWRAP), ("build.rs", nothing), ("src/lib.rs", &lib(name))], &[], &[], false);
+    }
+    // A configuration that sets another name.
+    let config = "[build]\nrustflags = [\"--cfg\", \"has_y\"]\n[alias]\nc = \"check\"\n";
+    same_as_clippy(&[("Cargo.toml", DENY_UNWRAP), (".cargo/config.toml", config), ("src/lib.rs", &lib("has_x"))], &[], &[], false);
+    let after = "#![allow(unexpected_cfgs)]\n#[cfg(test)]\nmod tests {}\n#[cfg(any(not(test), has_x))]\npub fn b() {}\n";
+    same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", after)], &[], &[], false);
+    let script = "fn main() { println!(\"cargo::rustc-check-cfg=cfg(has_x)\"); println!(\"cargo::rustc-cfg=has_x\"); }\n";
+    let want = &["warning items_after_test_module src/lib.rs:3"];
+    same_as_clippy(&[("Cargo.toml", PACKAGE), ("build.rs", script), ("src/lib.rs", after)], &[], want, false);
+}
+
+/// Review of #119: cargo reads its configuration above the root too, and a change to what sets a name reaches the package.
+#[test]
+fn what_sets_a_name_is_seen_above_the_root_and_in_a_change() {
+    let lib = "#![cfg_attr(test, allow(clippy::unwrap_used))]\n#[cfg(any(test, has_x))]\nmod m;\n";
+    let config = "[build]\nrustflags = [\"--cfg\", \"has_x\"]\n";
+    let d = Dir::new();
+    d.write("p/Cargo.toml", DENY_UNWRAP);
+    d.write("p/src/lib.rs", lib);
+    d.write("p/src/m.rs", UNWRAP);
+    let run = || Command::new(env!("CARGO_BIN_EXE_nagz")).arg(d.0.join("p")).output().expect("nagz runs").status.code();
+    assert_eq!(run(), Some(0));
+    d.write(".cargo/config.toml", config);
+    assert_eq!(run(), Some(1));
+    for (path, text) in [(".cargo/config.toml", config), ("build.rs", "fn main() {}\n")] {
+        let d = Dir::new();
+        d.write("Cargo.toml", DENY_UNWRAP);
+        d.write("src/lib.rs", lib);
+        d.write("src/m.rs", UNWRAP);
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["add", "-A"]);
+        d.git(&["commit", "-q", "-m", "base"]);
+        assert_eq!(d.nagz(&["--base", "main"]).status.code(), Some(0));
+        d.write(path, text);
+        for args in [&[][..], &["--base", "main"]] {
+            assert_eq!(d.nagz(args).status.code(), Some(1), "{path} {args:?}");
+        }
+    }
 }
 
 /// #53 (1): `std` is off in the workspace, though the fuzz targets beside it ask for it.

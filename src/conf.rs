@@ -66,6 +66,16 @@ pub(crate) fn outside(from: &Path, there: impl Fn(&Path) -> bool, text: impl Fn(
     Some(Outside { text: text(&path), path, other })
 }
 
+/// Where cargo looks for its configuration in a directory.
+pub(crate) const CARGO: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
+
+/// The text of each cargo configuration on the disk above the directory `root`; `None` for one that can't be read.
+pub(crate) fn cargo_above(root: &Path) -> Vec<Option<String>> {
+    let Ok(root) = std::fs::canonicalize(root) else { return Vec::new() };
+    let places = root.ancestors().skip(1).flat_map(|dir| CARGO.map(|name| dir.join(name)));
+    places.filter(|path| on_disk(path)).map(|path| disk_text(&path)).collect()
+}
+
 /// Where clippy starts to look when `CLIPPY_CONF_DIR` is `value`, for [`Config::conf_dir`](crate::Config::conf_dir): from
 /// the root when it is in the tree at `root`, absolute otherwise. A relative value is one from the workspace's root, where
 /// cargo runs clippy.

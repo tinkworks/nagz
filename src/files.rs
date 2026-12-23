@@ -117,6 +117,10 @@ pub trait Files: Sync {
     fn clippy_toml_outside(&self, _from: Option<&Path>) -> Option<Outside> {
         None
     }
+    /// The text of each cargo configuration above the root, as the disk has it now. A tree that isn't on a disk has none.
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        Vec::new()
+    }
 }
 
 /// Whether a module's file may be in `dir`, which is a link or one of [`SKIPPED`]. Beside a package's manifest, one of those is
@@ -327,6 +331,9 @@ impl Files for Dir {
     }
     fn clippy_toml_outside(&self, from: Option<&Path>) -> Option<Outside> {
         conf::outside(from.or(self.root.parent())?, conf::on_disk, conf::disk_text)
+    }
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        conf::cargo_above(&self.root)
     }
 }
 

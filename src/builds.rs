@@ -24,20 +24,23 @@
 //!
 //! - `any(test, feature = "x")` in the build without `cfg(test)` is No when nothing turns `x` on. The crate's test build
 //!   has the code, so a level for the other would only add what clippy doesn't say. With `cfg(any(test, windows))` it is
-//!   Perhaps, and so it is with a name that a build script or `RUSTFLAGS` may set, such as `has_x`.
+//!   Perhaps, and so it is with a name such as `has_x` where something may set it: the package's build script, a
+//!   `rustflags` in cargo's configuration at the root or above it, or rustc (`proc_macro`). Elsewhere it is off.
 //! - A target whose `required-features` aren't all on isn't built: every build of it says No. One that needs a feature of a
 //!   dependency from outside of the tree, `tokio/net`, is taken for built when the package has that dependency.
 
-use crate::cfg;
+use crate::cfg::{self, ANY_NAME, of_cfg};
+use crate::conf::CARGO;
 use crate::files::{Files, lexical};
 use crate::manifest;
 use crate::needed::{Members, Whole};
-use crate::targets::Builds;
+use crate::targets::{Builds, scripts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
-/// The features of a package that are on in a run over its workspace.
+/// The features of a package that are on in a run over its workspace. Beside them, what else its `cfg`s and its targets ask
+/// for: each `dep/feature` that is on or may be, and the names that may be set, as [`of_cfg`] and [`ANY_NAME`] write them.
 pub(crate) type Features = BTreeSet<String>;
 
 /// The predicate that nothing satisfies, on a crate that isn't built.
@@ -173,7 +176,8 @@ impl Package<'_> {
 
 /// For each package directory, the features that `cargo clippy --workspace` turns on: those that its `default` leads to,
 /// and those that another package of the run asks for, even one that only a test needs. Each `dep/feature` that a target's
-/// `required-features` name and that is on, or may be, is among them. A package with none isn't in it.
+/// `required-features` name and that is on, or may be, is among them, and so are the names in a `cfg` that something may set.
+/// A package with none isn't in it.
 ///
 /// The run has the workspace's members and what they depend on by a `path`. A package that is in neither, such as one in a
 /// workspace of its own, turns on nothing in them; its own features are those of a run over every package of the tree.
@@ -189,7 +193,75 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
             }
         }
     }
+    let configured = configured(files);
+    for (dir, doc) in docs.iter().filter(|(_, doc)| doc.contains_key("package")) {
+        let mut names = configured.clone();
+        if scripts(doc).iter().any(|path| files.has(&dir.join(path))) {
+            names.insert(ANY_NAME.to_string());
+        }
+        if is_proc_macro(doc) {
+            names.insert(of_cfg("proc_macro"));
+        }
+        if !names.is_empty() {
+            out.entry(dir.to_path_buf()).or_default().extend(names);
+        }
+    }
     out
+}
+
+/// Whether the library of the package with this manifest is a proc macro: rustc sets `proc_macro` for it.
+fn is_proc_macro(doc: &Table) -> bool {
+    let lib = |keys: [&str; 2]| keys.into_iter().find_map(|key| doc.get("lib")?.get(key));
+    let types = lib(["crate-type", "crate_type"]).and_then(Value::as_array).into_iter().flatten();
+    lib(["proc-macro", "proc_macro"]).and_then(Value::as_bool) == Some(true) || types.into_iter().any(|t| t.as_str() == Some("proc-macro"))
+}
+
+/// The names that cargo's configuration sets for every package: the files that cargo reads when it runs in the root, but for
+/// one that only `CARGO_HOME` leads to.
+fn configured(files: &Whole<'_>) -> Features {
+    let here = CARGO.iter().map(|name| files.root().join(name)).filter(|path| files.has(path));
+    let texts: Vec<Option<String>> = here.map(|path| files.text(&path)).chain(files.cargo_configs_outside()).collect();
+    let mut out = Features::new();
+    for text in texts {
+        match text.and_then(|text| text.parse::<Table>().ok()) {
+            Some(doc) if !doc.contains_key("include") => names_set(&doc, &mut out),
+            // It says what can't be seen here.
+            _ => drop(out.insert(ANY_NAME.to_string())),
+        }
+    }
+    out
+}
+
+/// The names that the `rustflags` in `table` set, for any target, and the `rustc-cfg` that stands in for a build script.
+fn names_set(table: &Table, out: &mut Features) {
+    for (key, value) in table {
+        let texts: Vec<&str> = match value {
+            Value::Table(inner) => {
+                names_set(inner, out);
+                continue;
+            }
+            Value::String(text) => vec![text],
+            Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+            _ => continue,
+        };
+        // Of `has_x` and `x="1"`, the name.
+        let name = |cfg: &str| of_cfg(cfg.split('=').next().unwrap_or(cfg).trim());
+        if key == "rustc-cfg" {
+            out.extend(texts.into_iter().map(name));
+        } else if key == "rustflags" {
+            let mut flags = texts.into_iter().flat_map(str::split_whitespace);
+            while let Some(flag) = flags.next() {
+                if flag == "--cfg" {
+                    out.extend(flags.next().map(name));
+                } else if let Some(cfg) = flag.strip_prefix("--cfg=") {
+                    out.insert(name(cfg));
+                } else if flag.starts_with('@') {
+                    // A file of flags.
+                    out.insert(ANY_NAME.to_string());
+                }
+            }
+        }
+    }
 }
 
 /// The directories of the members among `docs`, and of the packages that they depend on by a `path`: one that the workspace
@@ -226,21 +298,33 @@ fn turned_on(docs: &BTreeMap<&Path, Table>, counts: &dyn Fn(&Path) -> bool, test
     });
     let packages: Vec<Package<'_>> = packages.collect();
     let known: BTreeMap<&str, &Package<'_>> = packages.iter().map(|p| (p.name, p)).collect();
+    let mut on: BTreeMap<&str, Features> = BTreeMap::new();
     let mut todo: Vec<Feature> = Vec::new();
+    // What is asked of an optional dependency, by the package and its name there, until something says that it is there.
+    let mut waiting: BTreeMap<&str, BTreeMap<&str, Vec<Feature>>> = BTreeMap::new();
     for package in &packages {
         if package.features.is_some_and(|f| f.contains_key("default")) {
             todo.push((package.name.to_string(), "default".to_string()));
         }
         // Cargo leaves out what only the tests of a package that is no member need.
         let used = package.dependencies.iter().filter(|d| !d.dev || tested(package.dir));
-        todo.extend(used.flat_map(|d| d.features.iter().map(|f| (d.package.to_string(), (*f).to_string()))));
+        for dependency in used {
+            let asked = dependency.features.iter().map(|f| (dependency.package.to_string(), (*f).to_string()));
+            if dependency.optional { waiting.entry(package.name).or_default().entry(dependency.key).or_default() } else { &mut todo }
+                .extend(asked);
+        }
     }
-    let mut on: BTreeMap<&str, Features> = BTreeMap::new();
     while let Some((name, feature)) = todo.pop() {
         // What is on in a package that isn't among them, nobody asks.
         let Some(package) = known.get(name.as_str()) else { continue };
         if !on.entry(package.name).or_default().insert(feature.clone()) {
             continue;
+        }
+        // It may say that dependencies are there.
+        let said = feature.strip_prefix("dep:").unwrap_or(&feature);
+        let own = &on[package.name];
+        if package.dependencies.iter().any(|d| d.optional && d.key == said && package.has(d, own)) {
+            todo.extend(waiting.get_mut(package.name).and_then(|w| w.remove(said)).into_iter().flatten());
         }
         let leads_to = package.features.and_then(|f| f.get(&feature)).and_then(Value::as_array);
         for value in leads_to.into_iter().flatten().filter_map(Value::as_str) {
@@ -250,11 +334,14 @@ fn turned_on(docs: &BTreeMap<&Path, Table>, counts: &dyn Fn(&Path) -> bool, test
                 continue;
             };
             let key = dependency.trim_end_matches('?');
-            let mut named = package.dependencies.iter().filter(|d| d.key == key).map(|d| d.package).peekable();
-            if named.peek().is_none() {
-                todo.push((key.to_string(), of_it.to_string()));
+            for dependency in package.dependencies.iter().filter(|d| d.key == key) {
+                let asked = (dependency.package.to_string(), of_it.to_string());
+                if package.has(dependency, own) {
+                    todo.push(asked);
+                } else {
+                    waiting.entry(package.name).or_default().entry(dependency.key).or_default().push(asked);
+                }
             }
-            todo.extend(named.map(|p| (p.to_string(), of_it.to_string())));
             if key == dependency {
                 // An optional dependency is a feature of its name.
                 todo.extend([key.to_string(), format!("dep:{key}")].map(|f| (name.clone(), f)));
@@ -306,11 +393,13 @@ mod tests {
         assert_eq!((may(off, &[]), may(off, &["a"])), ((true, true), (false, true)));
         let plain = "any(not(test),feature=\"a\")";
         assert_eq!((may(plain, &[]), may(plain, &["a"])), ((true, false), (true, true)));
-        // What only a target decides isn't known, nor a name that a build script may set; one that a fuzzer sets is off.
-        for perhaps in ["windows", "has_x", "proc_macro", "tokio_unstable"] {
-            assert_eq!(may(&format!("any(test,{perhaps})"), &[]), (true, true), "{perhaps}");
+        // What only a target decides isn't known, nor a name that may be set; one that nothing sets is off, and so is a fuzzer's.
+        assert_eq!(may("any(test,windows)", &[]), (true, true));
+        for name in ["has_x", "proc_macro", "tokio_unstable"] {
+            let cfg = format!("any(test,{name})");
+            assert_eq!((may(&cfg, &[]), may(&cfg, &[ANY_NAME]), may(&cfg, &[&of_cfg(name)])), ((false, true), (true, true), (true, true)));
         }
-        assert_eq!(may("any(test,fuzzing)", &[]), (false, true));
+        assert_eq!(may("any(test,fuzzing)", &[ANY_NAME]), (false, true));
         assert!(may_lack(either) && may_lack(off));
     }
 
@@ -346,8 +435,9 @@ mod tests {
     #[test]
     fn features_are_on_by_default_or_where_a_manifest_asks_for_them() {
         let a = "[package]\nname = \"a\"\n[features]\ndefault = [\"x\"]\nx = [\"y\", \"dep:z\", \"b/far\", \"c?/weak\"]\ny = []\noff = []\n\
-                 testing = []\n[dev-dependencies]\na = { path = \".\", features = [\"testing\"] }\n";
-        let b = "[package]\nname = \"b\"\n[features]\nfar = [\"a/q\"]\nnear = []\nnone = []\n";
+                 testing = []\n[dev-dependencies]\na = { path = \".\", features = [\"testing\"] }\n\
+                 [dependencies]\nb.path = \"../b\"\nc.path = \"../c\"\n";
+        let b = "[package]\nname = \"b\"\n[features]\nfar = [\"a/q\"]\nnear = []\nnone = []\n[dependencies]\na.path = \"../a\"\n";
         let c = "[package]\nname = \"c\"\n[target.'cfg(unix)'.dependencies]\nbee = { package = \"b\", path = \"../b\", features = [\"near\"] }\n";
         let files = [("a/Cargo.toml", a), ("b/Cargo.toml", b), ("c/Cargo.toml", c)];
         let on = of_files(&files);
@@ -421,5 +511,62 @@ mod tests {
         // Without the dependency it isn't.
         assert_eq!(of("[dependencies]\ntokio = { version = \"1\", optional = true }\n"), [""; 0]);
         assert_eq!(of("[dependencies]\nother = { package = \"tokio\", version = \"1\" }\n"), [""; 0]);
+    }
+
+    /// Cargo turns nothing on in a dependency that isn't there, whichever way it is asked for.
+    #[test]
+    fn what_is_asked_of_an_optional_dependency_waits_until_it_is_there() {
+        const OFF: &str = "[features]\noff = []\n";
+        let root = "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.dependencies]\na = { path = \"a\", features = [\"off\"] }\n";
+        let own = "aa = { package = \"a\", path = \"../a\", features = [\"off\"], optional = true }";
+        let weak = "aa = { package = \"a\", path = \"../a\", optional = true }";
+        let plain = "a = { path = \"../a\", optional = true }";
+        let shared = "a = { workspace = true, optional = true }";
+        for (dependency, features, on) in [
+            (own, "default = []", false),
+            (own, "default = [\"dep:aa\"]", true),
+            (own, "default = [\"aa\"]", true),
+            // A feature of that name that doesn't turn it on, and then one that does.
+            (own, "default = [\"aa\"]\naa = []\nz = [\"dep:aa\"]", false),
+            (own, "default = [\"aa\"]\naa = [\"z\"]\nz = [\"dep:aa\"]", true),
+            (weak, "default = [\"aa?/off\"]", false),
+            (weak, "default = [\"aa?/off\", \"dep:aa\"]", true),
+            (weak, "default = [\"dep:aa\", \"aa?/off\"]", true),
+            (weak, "default = [\"aa/off\"]", true),
+            (plain, "default = [\"a?/off\"]", false),
+            (shared, "default = []", false),
+            (shared, "default = [\"a\"]", true),
+        ] {
+            let b = format!("[package]\nname = \"b\"\n[dependencies]\n{dependency}\n[features]\n{features}\n");
+            let found = of_a(OFF, &[("Cargo.toml", root), ("b/Cargo.toml", &b)]);
+            assert_eq!(found, if on { &["off"][..] } else { &[] }, "{b}");
+        }
+        // One that doesn't say `workspace = true` takes nothing from there.
+        let b = "[package]\nname = \"b\"\n[dependencies]\na = { path = \"../a\" }\n";
+        assert_eq!(of_a(OFF, &[("Cargo.toml", root), ("b/Cargo.toml", b)]), [""; 0]);
+    }
+
+    #[test]
+    fn a_name_may_be_set_only_where_something_sets_it() {
+        for (more, path, text, want) in [
+            ("", "a/x.rs", "", &[][..]),
+            ("", "a/build.rs", "", &[ANY_NAME]),
+            ("build = false\n", "a/build.rs", "", &[]),
+            ("build = \"b/s.rs\"\n", "a/b/s.rs", "", &[ANY_NAME]),
+            ("[lib]\nproc-macro = true\n", "a/x.rs", "", &["cfg:proc_macro"]),
+            ("[lib]\ncrate-type = [\"proc-macro\"]\n", "a/x.rs", "", &["cfg:proc_macro"]),
+            ("[lib]\ncrate-type = [\"cdylib\"]\n", "a/x.rs", "", &[]),
+            // Cargo runs in the root.
+            ("", "a/.cargo/config.toml", "[build]\nrustflags = \"--cfg x\"\n", &[]),
+            ("", ".cargo/config.toml", "[alias]\nc = \"check --cfg x\"\n", &[]),
+            ("", ".cargo/config.toml", "[build]\nrustflags = \"-Dwarnings --cfg x --cfg=y\"\n", &["cfg:x", "cfg:y"]),
+            ("", ".cargo/config", "[target.'cfg(unix)']\nrustflags = [\"--cfg\", \"x=\\\"1\\\"\"]\n", &["cfg:x"]),
+            ("", ".cargo/config.toml", "[target.t.z]\nrustc-cfg = [\"x\"]\n", &["cfg:x"]),
+            ("", ".cargo/config.toml", "[build]\nrustflags = [\"@flags\"]\n", &[ANY_NAME]),
+            ("", ".cargo/config.toml", "include = [\"b.toml\"]\n", &[ANY_NAME]),
+            ("", ".cargo/config.toml", "[build", &[ANY_NAME]),
+        ] {
+            assert_eq!(of_a(more, &[(path, text)]), want, "{more}{path} {text}");
+        }
     }
 }

@@ -7,6 +7,7 @@
 
 use super::empty_lines::{Kind, kind};
 use super::{Place, Sink};
+use crate::builds::{Features, may_have};
 use crate::source::{head_start, own_attrs};
 use crate::{Config, Level, Lint};
 use ra_ap_syntax::ast::{self, HasModuleItem};
@@ -22,8 +23,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         _ => return,
     };
     let Some(at) = items.iter().position(is_test_module) else { return };
-    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i)).collect();
-    if after.is_empty() || after.iter().any(|i| says_nothing(i)) || after.iter().any(|i| allowed(i, config)) {
+    let on = &config.features;
+    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on)).collect();
+    if after.is_empty() || after.iter().any(|i| says_nothing(i, on)) || after.iter().any(|i| allowed(i, config)) {
         return;
     }
     let test_module = items[at].syntax();
@@ -39,29 +41,29 @@ fn is_test_module(item: &ast::Item) -> bool {
 /// items are of the expansion, which clippy leaves alone). A derive and a test make items, a macro's call or an
 /// attribute that may be one writes what isn't known, and an `unsafe extern` block doesn't look as clippy's check of
 /// where an item comes from expects, so it takes it for one a macro wrote.
-fn says_nothing(item: &ast::Item) -> bool {
+fn says_nothing(item: &ast::Item, on: &Features) -> bool {
     match item {
         ast::Item::Module(_) | ast::Item::MacroCall(_) => true,
         ast::Item::ExternBlock(b) if b.unsafe_token().is_some() => true,
-        _ => own_attrs(item.syntax()).any(|a| may_write(&a)),
+        _ => own_attrs(item.syntax()).any(|a| may_write(&a, on)),
     }
 }
 
-/// May the attribute `text` write an item in a build that has `cfg(test)`? Every one but those that stay (a level,
+/// May the attribute `text` write an item in a build that has `cfg(test)` and the features `on`? Every one but those that stay (a level,
 /// `inline`) may: std's derives and tests write items, and a macro writes what isn't known. A `cfg_attr` may when its
 /// predicate may hold in such a build and it gives one that may; one that holds only on some targets is taken to.
-fn may_write(text: &str) -> bool {
+fn may_write(text: &str, on: &Features) -> bool {
     match crate::source::cfg_attr(text) {
-        Some((when, given)) => crate::builds::may_have(when, true, &crate::builds::Features::new()) && given.into_iter().any(may_write),
+        Some((when, given)) => may_have(when, true, on) && given.into_iter().any(|a| may_write(a, on)),
         None => kind(text) != Kind::Kept,
     }
 }
 
-/// Is `item` not in a build that has `cfg(test)`?
-fn left_out(item: &ast::Item) -> bool {
+/// Is `item` not in a build that has `cfg(test)` and the features `on`?
+fn left_out(item: &ast::Item, on: &Features) -> bool {
     own_attrs(item.syntax())
         .filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string))
-        .any(|cfg| !crate::builds::may_have(&cfg, true, &crate::builds::Features::new()))
+        .any(|cfg| !may_have(&cfg, true, on))
 }
 
 /// Is the lint allowed (or expected) at `item`, by what is around it in its file? clippy takes the lint to be
