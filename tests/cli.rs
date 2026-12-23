@@ -1837,3 +1837,97 @@ fn base_reads_a_clippy_toml_above_the_root_as_the_base_had_it() {
         assert_eq!(inner.nagz(&["--base", "main"]).stdout, b"", "{text}");
     }
 }
+
+/// The files are those with a finding of real clippy: what loads a file by its name says more than a build script's module, whose
+/// `include!` is under a `cfg(test)` or an `allow`.
+#[test]
+fn a_file_that_other_code_names_is_not_guessed_to_be_a_build_script_s() {
+    let allowed = format!("#![allow(clippy::unwrap_used)]\n{MADE}");
+    let for_tests = |more: &str| format!("{more}#[cfg(test)]\nmod t {{\n{MADE}}}\n");
+    let bind = |more: &str| format!("{more}#[allow(clippy::unwrap_used)]\npub mod bind {{\n{MADE}}}\n");
+    let mods = "macro_rules! mods { ($($m:ident)*) => { $(pub mod $m;)* } }\npub mod sys { mods!(a b); }\n";
+    let near = format!("include!(\"net/a.rs\");\n#[cfg(test)]\n{MADE}");
+    let (named, nothing) = ("fn main() { println!(\"cargo:rerun-if-changed=src/sys\"); }\n", "fn main() {}\n");
+    for (script, files, want) in [
+        (nothing, vec![("src/lib.rs", "pub mod net;\n"), ("src/net.rs", &*near), ("src/net/a.rs", UNWRAP)], &["src/net/a.rs"][..]),
+        (named, vec![("src/lib.rs", &*for_tests("include!(\"sys/a.rs\");\n")), ("src/sys/a.rs", UNWRAP)], &["src/sys/a.rs"]),
+        (
+            named,
+            vec![
+                ("src/lib.rs", "pub mod sys;\npub mod bindings;\n"),
+                ("src/bindings.rs", &*allowed),
+                ("src/sys.rs", "include!(\"sys/imp.rs\");\n"),
+                ("src/sys/imp.rs", UNWRAP),
+            ],
+            &["src/sys/imp.rs"],
+        ),
+        (named, vec![("src/lib.rs", &*bind(mods)), ("src/sys/a.rs", UNWRAP), ("src/sys/b.rs", UNWRAP)], &["src/sys/a.rs", "src/sys/b.rs"]),
+        // Not run with clippy: what it loads isn't in the tree.
+        (named, vec![("src/lib.rs", &*bind("automod::dir!(pub \"src/sys\");\n")), ("src/sys/a.rs", UNWRAP)], &["src/sys/a.rs"]),
+        // What the named file loads comes with it.
+        (
+            named,
+            vec![("src/lib.rs", &*for_tests("include!(\"sys/a.rs\");\n")), ("src/sys/a.rs", "mod b;\n"), ("src/sys/b.rs", UNWRAP)],
+            &["src/sys/b.rs"],
+        ),
+    ] {
+        let files: Vec<_> = files.into_iter().chain([("build.rs", script)]).collect();
+        let (found, notes) = with_a_script(&files);
+        assert_eq!(found, want.iter().map(|path| format!("{path}:1")).collect::<Vec<_>>(), "{files:#?}");
+        assert!(notes.len() == want.len() && notes.iter().all(|note| note.contains(": linted by itself:")), "{notes:?}");
+    }
+    // An `include!` of the build script's own counts, and the strings in its macros don't: they are what the guess goes by.
+    let own = "include!(\"src/sys/a.rs\");\nfn main() {}\n";
+    let lib = for_tests("");
+    assert_eq!(with_a_script(&[("build.rs", own), ("src/lib.rs", &lib), ("src/sys/a.rs", UNWRAP)]).0, ["src/sys/a.rs:1"]);
+    let logs = "fn main() { log!(\"src/sys\"); }\n";
+    assert_eq!(with_a_script(&[("build.rs", logs), ("src/lib.rs", &lib), ("src/sys/a.rs", UNWRAP)]).0, [""; 0]);
+}
+
+/// The files are those with a finding of real clippy. The script names `src/cmds`, which one module has for tests and another not.
+#[test]
+fn a_file_that_one_of_two_modules_may_load_has_the_levels_of_each() {
+    let tests = format!("#[cfg(test)]\nmod tests {{\npub mod cases {{\n{MADE}}}\n}}\n");
+    let script = "fn main() { list(\"src/cmds\"); list(\"src/tests/cases\"); }\n";
+    let case = |lib: &str, more: &[(&str, &str)]| {
+        let lib = format!("{lib}{tests}");
+        let files = [("build.rs", script), ("src/lib.rs", &*lib), ("src/cmds/add.rs", UNWRAP), ("src/tests/cases/x.rs", UNWRAP)];
+        with_a_script(&files.into_iter().chain(more.iter().copied()).collect::<Vec<_>>())
+    };
+    let (found, notes) = case("pub mod registry;\n", &[("src/registry.rs", MADE)]);
+    assert_eq!(found, ["src/cmds/add.rs:1"]);
+    assert!(notes[0].ends_with("in `src/lib.rs` or `src/registry.rs` loads"), "{notes:?}");
+    // The other one is known to be there, and not what it hands down: the file is linted by itself too.
+    for lib in [
+        format!("macro_rules! id {{ ($($t:tt)*) => {{ $($t)* }} }}\nid! {{ pub mod cmds {{ {MADE} }} }}\n"),
+        "pub mod cmds { include!(env!(\"LIST\")); }\n".to_string(),
+        format!("pub fn run() {{ {MADE} add::f(None); }}\n"),
+    ] {
+        let (found, notes) = case(&lib, &[]);
+        assert_eq!(found, ["src/cmds/add.rs:1"], "{lib}");
+        assert!(notes[0].starts_with("src/cmds: a guess: 1 file") && notes[0].contains("and by themselves too"), "{notes:?}");
+        assert!(notes[1].starts_with("src/tests/cases: a guess: 1 file") && notes[1].ends_with(" loads"), "{notes:?}");
+    }
+}
+
+/// A file that didn't change is guessed about anew when one that did names it, or no longer does.
+#[test]
+fn base_follows_a_change_to_what_names_a_file() {
+    let d = Dir::new();
+    d.write("Cargo.toml", DENY_UNWRAP);
+    d.write("clippy.toml", "allow-unwrap-in-tests = true\n");
+    d.write("build.rs", "fn main() { list(\"src/sys\"); }\n");
+    d.write("src/lib.rs", &format!("pub mod m;\n#[cfg(test)]\nmod t {{\n{MADE}}}\n"));
+    d.write("src/m.rs", "");
+    d.write("src/sys/a.rs", UNWRAP);
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    for text in ["include!(\"sys/a.rs\");\n", "mods!(a);\n", "include!(env!(\"LIST\"));\n"] {
+        d.write("src/m.rs", text);
+        assert_eq!(places(&d.nagz(&["--base", "main"])), ["src/sys/a.rs:1:33"], "{text}");
+    }
+    d.git(&["commit", "-q", "-am", "names it"]);
+    d.write("src/m.rs", "");
+    assert_eq!(places(&d.nagz(&["--base", "main"])), [""; 0]);
+}

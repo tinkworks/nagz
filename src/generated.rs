@@ -3,11 +3,15 @@
 //!
 //! nagz runs no build script and reads nothing that one wrote, so no crate is seen to load such a file. This guesses which module
 //! does, so that the file gets the levels and the `cfg(test)` above that `include!`. Only a file that nothing else is seen to load is
-//! guessed for, in the package that has the `include!`. The first of these that there is says by which `include!` it is loaded:
+//! guessed for, in the package that has the `include!`. A file that other code names isn't either, by the rule of [`crate::idle`]: a
+//! mention is enough, such as `include!("sys/a.rs")`, `modules!(a b)` or `automod::dir!("src/sys")`. It is linted by itself, with what
+//! it loads, as any file that no crate is seen to have. The first of these that there is says by which `include!` it is loaded:
 //!
 //! 1. the file is below the directory where the modules of the module with the `include!` live, `src/tests/cases/` for one in the
 //!    `mod cases { .. }` of `src/tests.rs`: the nearest such directory counts;
-//! 2. the build script names the file or a directory above it in a string: each `include!` of the package may load it then.
+//! 2. the build script names the file or a directory above it in a string: each `include!` of the package may load it then. One
+//!    that isn't seen as a module's (in the arguments of a macro, in a function, or with a path that can't be told) may too, and then
+//!    the file is also linted by itself.
 //!
 //! A directory that holds the root of a target, as `src/` and `tests/` do, says nothing: any file may be there. A build script is
 //! read as far as its root file goes, by its tokens.
@@ -17,7 +21,9 @@
 
 use crate::cfg;
 use crate::files::{Files, lexical};
+use crate::idle::{Guessing, Text, below, unnamed};
 use crate::modtree::{MOST_VIEWS, ModTree, Summary, View, may_load, module_dir};
+use crate::needed::Whole;
 use crate::targets::{Builds, targets};
 use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind, tokenize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -32,12 +38,33 @@ pub(crate) struct Guessed {
     dirs: Vec<(PathBuf, BTreeSet<PathBuf>)>,
     /// For each file, the place in `dirs` of what says so: of the file that loads it when that is what is known.
     by: HashMap<PathBuf, usize>,
+    /// The files that something else may load too.
+    open: HashSet<PathBuf>,
+}
+
+/// Files of the package at a place, those that one directory (or file) says something of.
+struct Below<'a> {
+    package: usize,
+    dir: &'a Path,
+    files: Vec<&'a PathBuf>,
 }
 
 impl Guessed {
     /// As [`ModTree::views`]: none when nothing is guessed of `file`.
     pub(crate) fn views(&self, file: &Path) -> &[(usize, View)] {
         self.tree.views(file)
+    }
+
+    /// Whether something that isn't seen may load `file` too, with levels that nobody knows.
+    pub(crate) fn is_open(&self, file: &Path) -> bool {
+        self.open.contains(file)
+    }
+
+    /// The files of which this and `other` don't guess the same.
+    pub(crate) fn differ(&self, other: &Guessed) -> HashSet<PathBuf> {
+        let ways = |of: &Guessed, file: &Path| (of.views(file).iter().map(|(_, v)| v.clone()).collect::<HashSet<View>>(), of.is_open(file));
+        let files = self.by.keys().chain(other.by.keys());
+        files.filter(|file| ways(self, file) != ways(other, file)).cloned().collect()
     }
 
     /// The directories with files among `linted`, by their paths: the files whose `include!` may load those, and how many there are.
@@ -66,13 +93,14 @@ struct Package<'a> {
     dirs: HashMap<PathBuf, BTreeSet<usize>>,
 }
 
-/// Guess for the files `read` of the packages in `dirs`. Those of `idle` are linted by no crate.
+/// Guess for the files in `texts`, those read, of the packages in `dirs`. Those of `idle` are linted by no crate.
 pub(crate) fn guess(
     dirs: &[PathBuf],
-    read: &[(PathBuf, usize)],
+    texts: &[Text<'_>],
     idle: &HashSet<PathBuf>,
     (tree, summaries): (&ModTree, &HashMap<PathBuf, Summary>),
-    files: &dyn Files,
+    files: &Whole<'_>,
+    threads: usize,
 ) -> Guessed {
     let mut packages: BTreeMap<usize, Package<'_>> = BTreeMap::new();
     // In the files' order: how a file is had is part of its key in the cache.
@@ -91,20 +119,70 @@ pub(crate) fn guess(
         return Guessed::default();
     }
     let seen = tree.reached(summaries, files);
-    let alone: Vec<&PathBuf> = read.iter().map(|(path, _)| path).filter(|p| !seen.contains(*p) && !idle.contains(*p)).collect();
-    // One that another of them declares has what that one hands down.
-    let own_mods = |file: &&PathBuf| summaries.get(*file).into_iter().flat_map(|s| s.mods.iter().chain(&s.in_macros));
+    let alone: BTreeSet<PathBuf> = texts.iter().map(|t| t.path.to_path_buf()).filter(|p| !seen.contains(p) && !idle.contains(p)).collect();
+    let found = places_of(dirs, &alone, &packages, summaries, files);
+    if found.is_empty() {
+        return Guessed::default();
+    }
+    let starts = found.iter().flat_map(|f| &f.files).map(|file| ((*file).clone(), true)).collect();
+    let candidates = below(starts, summaries, files, &|_, to| alone.contains(to));
+    let of_script = |file: &Path| !tree.views(file).is_empty() && tree.views(file).iter().all(|(_, v)| v.builds == Builds::Script);
+    let scripts: HashSet<PathBuf> = texts.iter().map(|t| t.path).filter(|file| of_script(file)).map(Path::to_path_buf).collect();
+    let (left, open) = unnamed(candidates, Some(&Guessing { idle, scripts: &scripts }), (summaries, files, texts), threads);
+    let mut out = Guessed::default();
+    for Below { package: at, dir, files: starts } in found {
+        let package = &packages[&at];
+        let near = package.dirs.get(dir).map(|places| places.iter().map(|&i| &package.includes[i]).collect::<Vec<_>>());
+        let is_open = near.is_none() && open.contains(&dirs[at]);
+        let includes = near.unwrap_or_else(|| package.includes.iter().collect());
+        let ways: HashSet<&View> = includes.iter().map(|i| &i.view).collect();
+        if ways.len() > MOST_VIEWS {
+            continue;
+        }
+        let mut views: Vec<(usize, View)> = Vec::new();
+        for Include { view, .. } in &includes {
+            if !views.iter().any(|(_, v)| v == view) {
+                views.push((at, view.clone()));
+            }
+        }
+        let place = out.dirs.len();
+        out.dirs.push((dir.to_path_buf(), includes.iter().map(|i| i.file.to_path_buf()).collect()));
+        for start in starts {
+            for file in out.tree.guess(start, &views, tree, (summaries, files)) {
+                if is_open {
+                    out.open.insert(file.clone());
+                }
+                out.by.entry(file).or_insert(place);
+            }
+        }
+    }
+    // Not what other code names.
+    out.tree.keep(&left);
+    out.by.retain(|file, _| !out.tree.views(file).is_empty());
+    out
+}
+
+/// The files of `alone` that a module of `packages`, whose directories are among `dirs`, may load, by what says so. One that another of
+/// them declares has what that one hands down.
+fn places_of<'a>(
+    dirs: &[PathBuf],
+    alone: &'a BTreeSet<PathBuf>,
+    packages: &BTreeMap<usize, Package<'_>>,
+    summaries: &HashMap<PathBuf, Summary>,
+    files: &dyn Files,
+) -> Vec<Below<'a>> {
+    let own_mods = |file: &PathBuf| summaries.get(file).into_iter().flat_map(|s| s.mods.iter().chain(&s.in_macros));
     let declared: HashSet<PathBuf> =
         alone.iter().flat_map(|file| own_mods(file).flat_map(|decl| may_load(file, true, decl, files))).map(|(child, _)| child).collect();
     let places: HashMap<&Path, usize> = dirs.iter().enumerate().map(|(at, dir)| (dir.as_path(), at)).collect();
     let mut starts: BTreeMap<usize, Vec<&PathBuf>> = BTreeMap::new();
-    for file in alone.iter().filter(|file| !declared.contains(**file)) {
+    for file in alone.iter().filter(|file| !declared.contains(*file)) {
         let package = file.ancestors().skip(1).find_map(|dir| places.get(dir));
         if let Some(package) = package.filter(|p| packages.contains_key(p)) {
             starts.entry(*package).or_default().push(file);
         }
     }
-    let mut out = Guessed::default();
+    let mut out = Vec::new();
     for (at, starts) in starts {
         let (dir, package) = (&dirs[at], &packages[&at]);
         let Script { named, roots } = script(dir, files);
@@ -120,50 +198,22 @@ pub(crate) fn guess(
                 below.entry(of).or_default().push(start);
             }
         }
-        for (of, starts) in below {
-            let near = package.dirs.get(of).map(|places| places.iter().map(|&i| &package.includes[i]).collect::<Vec<_>>());
-            let includes = near.unwrap_or_else(|| package.includes.iter().collect());
-            let views: HashSet<&View> = includes.iter().map(|i| &i.view).collect();
-            if views.len() > MOST_VIEWS {
-                continue;
-            }
-            let mut views: Vec<(usize, View)> = Vec::new();
-            for Include { view, .. } in &includes {
-                if !views.iter().any(|(_, v)| v == view) {
-                    views.push((at, view.clone()));
-                }
-            }
-            let place = out.dirs.len();
-            out.dirs.push((of.to_path_buf(), includes.iter().map(|i| i.file.to_path_buf()).collect()));
-            for start in starts {
-                for file in out.tree.guess(start, &views, tree, (summaries, files)) {
-                    out.by.entry(file).or_insert(place);
-                }
-            }
-        }
+        out.extend(below.into_iter().map(|(dir, files)| Below { package: at, dir, files }));
     }
-    out.tree.forget_cut();
     out
 }
 
 /// What a package's build script says of its files.
-#[derive(Default, PartialEq, Eq)]
-pub(crate) struct Script {
+#[derive(Default)]
+struct Script {
     /// The files and directories that it names; `None` when the package has none.
     named: Option<BTreeSet<PathBuf>>,
     /// The directories above the roots of the package's targets.
     roots: BTreeSet<PathBuf>,
 }
 
-impl Script {
-    /// Whether there is a build script.
-    pub(crate) fn has_one(&self) -> bool {
-        self.named.is_some()
-    }
-}
-
 /// [`Script`] of the package in `dir`.
-pub(crate) fn script(dir: &Path, files: &dyn Files) -> Script {
+fn script(dir: &Path, files: &dyn Files) -> Script {
     let mut out = Script::default();
     for target in targets(dir, files) {
         out.roots.extend(target.root.ancestors().skip(1).take_while(|d| d.starts_with(dir)).map(Path::to_path_buf));

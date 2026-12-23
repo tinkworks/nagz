@@ -675,9 +675,9 @@ impl ModTree {
         added
     }
 
-    /// Say nothing of a file that is had in more ways than are followed: half a guess is none.
-    pub(crate) fn forget_cut(&mut self) {
-        self.files.retain(|file, views| views.len() <= MOST_VIEWS && !self.cut.contains(file));
+    /// Say nothing of a file that isn't one of `these`, nor of one that is had in more ways than are followed: half a guess is none.
+    pub(crate) fn keep(&mut self, these: &HashSet<PathBuf>) {
+        self.files.retain(|file, views| these.contains(file) && views.len() <= MOST_VIEWS && !self.cut.contains(file));
         self.cut.clear();
     }
 

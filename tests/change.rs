@@ -42,6 +42,11 @@ const BODIES: &[&str] = &[
     // What loads a file that may be no target.
     "pub fn i() { include!(\"bin/tool.rs\"); }\n",
     "modules!(other common);\n",
+    // What loads, or may load, a file that a build script's module is guessed to load.
+    "pub mod n { include!(\"made/c.rs\"); }\n",
+    "modules!(c);\n",
+    "id! { mod z { include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\")); } }\n",
+    "include!(env!(\"LIST\"));\n",
 ];
 
 const HEADS: &[&str] = &[

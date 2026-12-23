@@ -19,9 +19,8 @@
 //! - every `.rs` file when the `clippy.toml` that the root's own package gets is another, also one above the root;
 //! - every file that is no target of the package of a changed file, though it is in one of cargo's usual places, or that is one on
 //!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro;
-//! - every `.rs` file of the package of a file whose summary changed, or of one below it, that has an `include!` of what a build
-//!   script wrote, and of a build script that names other files now or that has a target's root in other directories: which module
-//!   loads a file is guessed by these ([`crate::generated`]).
+//! - every file of the packages read of which another module, or none, is guessed to load it now ([`crate::generated`]). Only the two
+//!   runs tell that, so both are made again with these files: rare, and the cache has the others.
 //!
 //! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
 //! of the reached files, and their findings count in all of those files.
@@ -34,7 +33,6 @@
 
 use crate::builds::enabled;
 use crate::files::Files;
-use crate::generated::script;
 use crate::manifest;
 use crate::modtree::{Summary, may_load, summarize};
 use crate::needed::Whole;
@@ -238,20 +236,14 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         other.extend(was.idle.into_iter().chain(now.idle));
         lint.extend(other.iter().cloned());
         from.extend(other);
-        // Only a build script's package has files to guess for.
-        let [was, now] = sides.map(|side| script(&dir, side));
-        if was != now && (was.has_one() || now.has_one()) {
-            under.push(dir);
-        }
     }
     // Then no file has to be looked for: each that a side's crates have is linted, one in a `vendor/` too.
     let all = all_from.iter().any(|d| d == base.root() || d == head.root());
     if all {
         all_from.clear();
     }
-    let rust = |side: &Whole<'_>| side.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs")).cloned().collect::<Vec<_>>();
     for side in sides {
-        for path in rust(side) {
+        for path in side.paths().iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
             if under.iter().any(|d| path.starts_with(d)) {
                 lint.insert(path.clone());
             }
@@ -260,26 +252,19 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
             }
         }
     }
-    let mut guessed: BTreeSet<PathBuf> = BTreeSet::new();
     for side in sides {
         let mut todo: Vec<PathBuf> = from.iter().cloned().collect();
         let mut seen: HashSet<PathBuf> = from.iter().cloned().collect();
         while let Some(path) = todo.pop() {
             let Some(text) = side.text(&path) else { continue };
             // Whether a file's modules live beside it isn't known here, so both places count.
-            let Summary { mods, in_macros, made, .. } = summarize(&text);
-            if !made.is_empty() {
-                guessed.insert(package_of(&path, &sides));
-            }
+            let Summary { mods, in_macros, .. } = summarize(&text);
             let decls = mods.iter().chain(&in_macros);
             let below = decls.flat_map(|m| [true, false].into_iter().flat_map(|beside| may_load(&path, beside, m, side)));
             let new: Vec<PathBuf> = below.map(|(child, _)| child).filter(|p| seen.insert(p.clone())).collect();
             lint.extend(new.iter().cloned());
             todo.extend(new);
         }
-    }
-    if !guessed.is_empty() {
-        lint.extend(sides.into_iter().flat_map(rust).filter(|path| guessed.iter().any(|dir| path.starts_with(dir))));
     }
     let read: BTreeSet<PathBuf> = lint.iter().map(|p| package_of(p, &sides)).collect();
     Scope { read: read.into_iter().collect(), all, lint, changed: changed.clone() }
@@ -383,11 +368,18 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
     let [base, head] = &[base, head].map(|side| Whole::with_conf_dir(side, config.conf_dir.as_deref()));
     let mut scope = reach(base, head, changed);
-    let (mut before, no_crate_s) = lint_scoped(base, config, cache, threads, Some(&scope));
-    let (mut after, no_crate_s_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    let (mut before, no_crate_s, mut guessed) = lint_scoped(base, config, cache, threads, Some(&scope));
+    let (mut after, no_crate_s_now, mut guessed_now) = lint_scoped(head, config, cache, threads, Some(&scope));
     if scope.changed.iter().any(|p| no_crate_s.contains(p) || no_crate_s_now.contains(p)) {
         // A crate of a package that wasn't read may load it: rare enough to read them all, on both sides alike.
         scope.read = vec![head.root().to_path_buf()];
+        (before, _, guessed) = lint_scoped(base, config, cache, threads, Some(&scope));
+        (after, _, guessed_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    }
+    let mut more = guessed.differ(&guessed_now);
+    more.retain(|path| !scope.all && !scope.lint.contains(path));
+    if !more.is_empty() {
+        scope.lint.extend(more);
         before = lint_scoped(base, config, cache, threads, Some(&scope)).0;
         after = lint_scoped(head, config, cache, threads, Some(&scope)).0;
     }
