@@ -11,7 +11,7 @@
 
 use crate::builds::may_have;
 use crate::krate::{Crate, Load};
-use crate::outline::At;
+use crate::outline::{At, Attrs};
 use crate::{Config, Finding, Level, Lint, cfg};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,15 +32,18 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut V
 /// The findings in the build that has `cfg(test)` or not, as `test` says.
 fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out: &mut Vec<(PathBuf, Finding)>) {
     let Some(top) = krate.modules.first() else { return };
-    let level = config.level_at(Lint::DuplicateMod, test, top.attrs.levels.iter().map(String::as_str));
+    let level_of = |attrs: &Attrs| {
+        let cfgs: Vec<&str> = attrs.cfg.iter().map(String::as_str).collect();
+        config.level_at(Lint::DuplicateMod, test, &cfgs, attrs.levels.iter().map(String::as_str))
+    };
+    let level = level_of(&top.attrs);
     if level == Level::Allow {
         return;
     }
     let mut files: BTreeMap<&Path, Vec<&Load>> = BTreeMap::new();
     let has = |cfg: &String| may_have(cfg, test, &config.features);
     for load in krate.loads.iter().filter(|l| (test || !l.attrs.test) && l.attrs.cfg.iter().all(has)) {
-        let levels = load.attrs.levels.iter().map(String::as_str);
-        if config.level_at(Lint::DuplicateMod, test, levels) != Level::Allow {
+        if level_of(&load.attrs) != Level::Allow {
             files.entry(&load.file).or_default().push(load);
         }
     }

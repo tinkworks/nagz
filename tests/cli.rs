@@ -2085,3 +2085,24 @@ fn base_follows_a_change_to_what_names_a_file() {
     d.write("src/m.rs", "");
     assert_eq!(places(&d.nagz(&["--base", "main"])), [""; 0]);
 }
+
+/// #42 (4): with another target named, a level holds only where that one and this machine's, which build scripts are for, agree.
+#[test]
+fn a_cfg_attr_for_a_target_counts_the_target_that_cargo_builds_for() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\n");
+    let os = std::env::consts::OS;
+    let text =
+        format!("#[cfg_attr(target_os = \"{os}\", warn(clippy::unwrap_used))]\npub fn f(o: Option<u8>) -> u8 {{\n    o.unwrap()\n}}\n");
+    d.write("src/lib.rs", &text);
+    let finds = |target: Option<&str>| {
+        let mut nagz = Command::new(env!("CARGO_BIN_EXE_nagz"));
+        nagz.arg(&d.0).args(["--preview", "all"]).env_remove("CLIPPY_CONF_DIR").env_remove("CARGO_BUILD_TARGET");
+        let out = nagz.envs(target.map(|t| ("CARGO_BUILD_TARGET", t))).output().expect("nagz runs");
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).contains("clippy::unwrap_used")
+    };
+    assert_eq!([None, Some(""), Some("wasm32-unknown-unknown")].map(finds), [true, true, false]);
+    d.write(".cargo/config.toml", "[build]\ntarget = \"wasm32-unknown-unknown\"\n");
+    assert!(!finds(None));
+}

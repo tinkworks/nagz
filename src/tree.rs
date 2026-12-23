@@ -302,6 +302,7 @@ impl<'f> Packages<'f> {
         let mut config = if takes_shared { self.workspace.clone() } else { Config::default() };
         config.force_warn.clone_from(&self.workspace.force_warn);
         config.deny_warnings = self.workspace.deny_warnings;
+        config.build_target.clone_from(&self.workspace.build_target);
         config.on = self.workspace.on;
         config.take_lints(&lints);
         // After the manifest's levels, `warnings` among them.

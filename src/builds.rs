@@ -20,6 +20,8 @@
 //! Clippy agrees wherever each Perhaps is on. Where one is off, it lacks that crate's level and nagz has it, as it has
 //! any code under a `cfg` that is off. In the last cell clippy has nothing.
 //!
+//! A `cfg_attr` that sets a level is judged more closely, by what is known of a run here: [`cfg::holds_here`].
+//!
 //! Two things that look like Perhaps are known, from the workspace's manifests ([`enabled`]):
 //!
 //! - `any(test, feature = "x")` in the build without `cfg(test)` is No when nothing turns `x` on. The crate's test build
@@ -29,7 +31,7 @@
 //! - A target whose `required-features` aren't all on isn't built: every build of it says No. One that needs a feature of a
 //!   dependency from outside of the tree, `tokio/net`, is taken for built when the package has that dependency.
 
-use crate::cfg::{self, ANY_NAME, of_cfg};
+use crate::cfg::{self, ANY_NAME, built_for, of_cfg, unsure_of};
 use crate::conf::CARGO;
 use crate::files::{Files, lexical};
 use crate::manifest;
@@ -54,15 +56,6 @@ pub(crate) fn may_have(cfg: &str, test: bool, on: &Features) -> bool {
         None if cfg::holds(cfg, !test) == Some(true) => cfg::holds_with(cfg, test, on) != Some(false),
         None => true,
     }
-}
-
-/// Whether some build may lack what is under the predicate `cfg`, whatever the features: the other predicates change no
-/// answer here.
-pub(crate) fn may_lack(cfg: &str) -> bool {
-    [false, true].iter().any(|&test| match cfg::holds(cfg, test) {
-        Some(holds) => !holds,
-        None => cfg::holds(cfg, !test) == Some(true),
-    })
 }
 
 /// What one crate's builds say of a place.
@@ -115,12 +108,17 @@ struct Dependency<'a> {
     local: bool,
     /// Only the package's own tests, benchmarks and examples have it.
     dev: bool,
+    /// It is in a `[target]` table.
+    some_targets: bool,
+    /// A build script or a proc macro has it, and cargo builds it apart for them, with the features that those ask for.
+    apart: bool,
 }
 
 /// The dependencies of the manifest `doc`, for every target; `shared` is the `[workspace.dependencies]` it takes some from.
 fn dependencies<'a>(doc: &'a Table, shared: Option<&'a Table>) -> Vec<Dependency<'a>> {
     let mut out = Vec::new();
-    for (dev, key, own) in manifest::dependency_tables(doc) {
+    let host = is_proc_macro(doc);
+    for (manifest::TableKind { dev, build, target }, key, own) in manifest::dependency_tables(doc) {
         let inherits = own.get("workspace").and_then(Value::as_bool) == Some(true);
         let both = [Some(own), shared.filter(|_| inherits).and_then(|s| s.get(key))];
         let text = |name: &str| both.iter().flatten().find_map(|d| d.get(name)?.as_str());
@@ -132,6 +130,8 @@ fn dependencies<'a>(doc: &'a Table, shared: Option<&'a Table>) -> Vec<Dependency
             optional: own.get("optional").and_then(Value::as_bool) == Some(true),
             local: text("path").is_some(),
             dev,
+            some_targets: target,
+            apart: host || build,
         });
     }
     out
@@ -148,6 +148,12 @@ struct Package<'a> {
 }
 
 impl Package<'_> {
+    /// The package with only the dependencies that it has on every target and in its own builds.
+    fn everywhere(mut self) -> Self {
+        self.dependencies.retain(|d| !d.some_targets && !d.apart);
+        self
+    }
+
     /// Whether the dependency is there when the features `on` of this package are on.
     fn has(&self, dependency: &Dependency<'_>, on: &Features) -> bool {
         let key = dependency.key;
@@ -177,7 +183,8 @@ impl Package<'_> {
 /// For each package directory, the features that `cargo clippy --workspace` turns on: those that its `default` leads to,
 /// and those that another package of the run asks for, even one that only a test needs. Each `dep/feature` that a target's
 /// `required-features` name and that is on, or may be, is among them, and so are the names in a `cfg` that something may set.
-/// A package with none isn't in it.
+/// A package with none isn't in it. Where some build of a package may lack a feature that is on in another, a name says so, and so
+/// do names for what else is needed to tell what a run here settles ([`cfg::holds_here`]).
 ///
 /// The run has the workspace's members and what they depend on by a `path`. A package that is in neither, such as one in a
 /// workspace of its own, turns on nothing in them; its own features are those of a run over every package of the tree.
@@ -186,11 +193,13 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
     let docs: BTreeMap<&Path, Table> = paths.filter_map(|p| Some((p.parent()?, manifest::table(&files.text(p)?)))).collect();
     let in_run = in_run(&docs, &files.members);
     let mut out = turned_on(&docs, &|dir| in_run.contains(dir), &|dir| files.members.has(dir));
+    unsure(&docs, &in_run, &files.members, &mut out);
     if docs.keys().any(|dir| !in_run.contains(*dir)) {
-        for (dir, features) in turned_on(&docs, &|_| true, &|_| true) {
-            if !in_run.contains(&dir) {
-                out.insert(dir, features);
-            }
+        let mut on = turned_on(&docs, &|_| true, &|_| true);
+        for (dir, _) in docs.iter().filter(|(dir, doc)| doc.contains_key("package") && !in_run.contains(**dir)) {
+            let mut features = on.remove(*dir).unwrap_or_default();
+            features.insert(unsure_of("*"));
+            out.insert(dir.to_path_buf(), features);
         }
     }
     let configured = configured(files);
@@ -209,6 +218,33 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
     out
 }
 
+/// Adds to the features `on` of the packages in a run the names that say which of them some build of the package may lack.
+fn unsure(docs: &BTreeMap<&Path, Table>, in_run: &BTreeSet<PathBuf>, members: &Members, on: &mut BTreeMap<PathBuf, Features>) {
+    if on.is_empty() {
+        return;
+    }
+    let packages = packages(docs, &|dir| in_run.contains(dir));
+    // What a build script or a proc macro needs is built for them too, with what it needs itself.
+    let by_name: BTreeMap<&str, &Package<'_>> = packages.iter().map(|p| (p.name, p)).collect();
+    let apart = packages.iter().flat_map(|p| &p.dependencies).filter(|d| d.apart);
+    let mut todo: Vec<&str> = apart.map(|d| d.package).collect();
+    let mut built_apart = BTreeSet::new();
+    while let Some(name) = todo.pop() {
+        let Some(package) = by_name.get(name).filter(|_| built_apart.insert(name)) else { continue };
+        todo.extend(package.dependencies.iter().map(|d| d.package));
+    }
+    let dirs: Vec<(&Path, &str)> = packages.iter().map(|p| (p.dir, p.name)).collect();
+    let everywhere: Vec<Package<'_>> = packages.into_iter().filter(|p| members.has(p.dir)).map(Package::everywhere).collect();
+    let sure = turned_on_in(&everywhere, &|dir| members.has(dir));
+    for (dir, name) in dirs {
+        let Some(features) = on.get_mut(dir) else { continue };
+        let sure = sure.get(dir).filter(|_| !built_apart.contains(name));
+        let may_lack = |name: &&String| !name.contains('/') && sure.is_none_or(|sure| !sure.contains(*name));
+        let names: Vec<String> = features.iter().filter(may_lack).map(|name| unsure_of(name)).collect();
+        features.extend(names);
+    }
+}
+
 /// Whether the library of the package with this manifest is a proc macro: rustc sets `proc_macro` for it.
 fn is_proc_macro(doc: &Table) -> bool {
     let lib = |keys: [&str; 2]| keys.into_iter().find_map(|key| doc.get("lib")?.get(key));
@@ -224,9 +260,15 @@ fn configured(files: &Whole<'_>) -> Features {
     let mut out = Features::new();
     for text in texts {
         match text.and_then(|text| text.parse::<Table>().ok()) {
-            Some(doc) if !doc.contains_key("include") => names_set(&doc, &mut out),
+            Some(doc) if !doc.contains_key("include") => {
+                names_set(&doc, &mut out);
+                let target = doc.get("build").and_then(|build| build.get("target"));
+                let named = target.into_iter().flat_map(|t| t.as_array().map_or(std::slice::from_ref(t), Vec::as_slice));
+                // `host-tuple` is this machine's.
+                out.extend(named.map(|t| t.as_str().unwrap_or("?")).filter(|t| *t != "host-tuple").map(built_for));
+            }
             // It says what can't be seen here.
-            _ => drop(out.insert(ANY_NAME.to_string())),
+            _ => out.extend([ANY_NAME.to_string(), built_for("?")]),
         }
     }
     out
@@ -290,19 +332,28 @@ fn workspace<'a>(docs: &'a BTreeMap<&Path, Table>, dir: &'a Path) -> Option<(&'a
 /// The features that are on in a run over the packages of `docs` that `counts` names, which builds the tests of those that
 /// `tested` names.
 fn turned_on(docs: &BTreeMap<&Path, Table>, counts: &dyn Fn(&Path) -> bool, tested: &dyn Fn(&Path) -> bool) -> BTreeMap<PathBuf, Features> {
+    turned_on_in(&packages(docs, counts), tested)
+}
+
+/// The packages of `docs` that `counts` names.
+fn packages<'a>(docs: &'a BTreeMap<&'a Path, Table>, counts: &dyn Fn(&Path) -> bool) -> Vec<Package<'a>> {
     let packages = docs.iter().filter(|(dir, _)| counts(dir)).filter_map(|(&dir, doc)| {
         let shared = workspace(docs, dir).and_then(|(_, root)| root.get("workspace")?.get("dependencies")?.as_table());
         let name = doc.get("package")?.get("name")?.as_str()?;
         let features = doc.get("features").and_then(Value::as_table);
         Some(Package { dir, name, doc, features, dependencies: dependencies(doc, shared) })
     });
-    let packages: Vec<Package<'_>> = packages.collect();
+    packages.collect()
+}
+
+/// [`turned_on`], in a run over `packages`.
+fn turned_on_in(packages: &[Package<'_>], tested: &dyn Fn(&Path) -> bool) -> BTreeMap<PathBuf, Features> {
     let known: BTreeMap<&str, &Package<'_>> = packages.iter().map(|p| (p.name, p)).collect();
     let mut on: BTreeMap<&str, Features> = BTreeMap::new();
     let mut todo: Vec<Feature> = Vec::new();
     // What is asked of an optional dependency, by the package and its name there, until something says that it is there.
     let mut waiting: BTreeMap<&str, BTreeMap<&str, Vec<Feature>>> = BTreeMap::new();
-    for package in &packages {
+    for package in packages {
         if package.features.is_some_and(|f| f.contains_key("default")) {
             todo.push((package.name.to_string(), "default".to_string()));
         }
@@ -370,7 +421,6 @@ mod tests {
     fn a_target_or_a_feature_is_perhaps_and_only_no_is_left_out() {
         for perhaps in ["unix", "windows", "feature=\"a\"", "not(feature=\"a\")", "debug_assertions", "all(unix,not(miri))"] {
             assert_eq!(may(perhaps, &[]), (true, true), "{perhaps}");
-            assert!(!may_lack(perhaps), "{perhaps}");
         }
         for (no, want) in [
             ("test", (false, true)),
@@ -381,7 +431,6 @@ mod tests {
             (NEVER, (false, false)),
         ] {
             assert_eq!(may(no, &[]), want, "{no}");
-            assert!(may_lack(no), "{no}");
         }
     }
 
@@ -400,7 +449,6 @@ mod tests {
             assert_eq!((may(&cfg, &[]), may(&cfg, &[ANY_NAME]), may(&cfg, &[&of_cfg(name)])), ((false, true), (true, true), (true, true)));
         }
         assert_eq!(may("any(test,fuzzing)", &[ANY_NAME]), (false, true));
-        assert!(may_lack(either) && may_lack(off));
     }
 
     /// Each cell of the table above.
@@ -432,6 +480,16 @@ mod tests {
         on.into_iter().map(|(dir, features)| (dir.to_string_lossy().into_owned(), features)).collect()
     }
 
+    /// Those of [`of_files`] that are on, without what isn't known of them.
+    fn on_in(files: &[(&str, &str)]) -> BTreeMap<String, Features> {
+        let mut on = of_files(files);
+        for names in on.values_mut() {
+            names.retain(|name| !name.starts_with("cfg:feature="));
+        }
+        on.retain(|_, names| !names.is_empty());
+        on
+    }
+
     #[test]
     fn features_are_on_by_default_or_where_a_manifest_asks_for_them() {
         let a = "[package]\nname = \"a\"\n[features]\ndefault = [\"x\"]\nx = [\"y\", \"dep:z\", \"b/far\", \"c?/weak\"]\ny = []\noff = []\n\
@@ -440,7 +498,7 @@ mod tests {
         let b = "[package]\nname = \"b\"\n[features]\nfar = [\"a/q\"]\nnear = []\nnone = []\n[dependencies]\na.path = \"../a\"\n";
         let c = "[package]\nname = \"c\"\n[target.'cfg(unix)'.dependencies]\nbee = { package = \"b\", path = \"../b\", features = [\"near\"] }\n";
         let files = [("a/Cargo.toml", a), ("b/Cargo.toml", b), ("c/Cargo.toml", c)];
-        let on = of_files(&files);
+        let on = on_in(&files);
         let of = |dir: &str| on.get(dir).map(|f| f.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(of("a"), Some(vec!["b", "default", "q", "testing", "x", "y"]));
         assert_eq!(of("b"), Some(vec!["a", "far", "near"]));
@@ -453,7 +511,7 @@ mod tests {
         let a = format!("[package]\nname = \"a\"\n{a}");
         let mut files = vec![("a/Cargo.toml", a.as_str())];
         files.extend(others);
-        of_files(&files).remove("a").unwrap_or_default().into_iter().collect()
+        on_in(&files).remove("a").unwrap_or_default().into_iter().collect()
     }
 
     /// Each is what cargo 1.100.1 turns on (2026-12-23), by clippy's findings in code under the feature.
@@ -490,13 +548,13 @@ mod tests {
             (asks(""), uses.clone(), true),
             (asks("dev-"), uses, false),
         ] {
-            let all = of_files(&[("Cargo.toml", root), ("b/Cargo.toml", &b), ("x/Cargo.toml", &x)]);
+            let all = on_in(&[("Cargo.toml", root), ("b/Cargo.toml", &b), ("x/Cargo.toml", &x)]);
             assert_eq!(all.get("").is_some_and(|f| f.contains("std")), on, "{x}{b}");
         }
         // A package in a workspace of its own still has its own features.
         let y = "[package]\nname = \"y\"\n[features]\ndefault = [\"q\"]\nq = []\ntesting = []\n[workspace]\n\
                  [dev-dependencies]\ny = { path = \".\", features = [\"testing\"] }\n";
-        let all = of_files(&[("Cargo.toml", root), ("b/Cargo.toml", &b("")), ("y/Cargo.toml", y)]);
+        let all = on_in(&[("Cargo.toml", root), ("b/Cargo.toml", &b("")), ("y/Cargo.toml", y)]);
         assert!(all["y"].contains("q") && all["y"].contains("testing"), "{all:?}");
     }
 
@@ -546,6 +604,37 @@ mod tests {
         assert_eq!(of_a(OFF, &[("Cargo.toml", root), ("b/Cargo.toml", b)]), [""; 0]);
     }
 
+    /// Cargo builds a package apart for the build scripts and the proc macros that need it, with the features that they ask for.
+    #[test]
+    fn a_feature_that_some_build_may_lack_is_marked() {
+        const X: &str = "[features]\nx = []\n";
+        let ask = "a = { path = \"../a\", features = [\"x\"] }\n";
+        let default = "[features]\ndefault = [\"x\"]\nx = []\n";
+        let asks_default = "a = { path = \"../a\" }\n";
+        for (a, b, marked) in [
+            (X, format!("[dependencies]\n{ask}"), &[][..]),
+            (X, format!("[dev-dependencies]\n{ask}"), &[]),
+            (X, format!("[build-dependencies]\n{ask}"), &["cfg:feature=x"]),
+            (X, format!("[target.'cfg(windows)'.dependencies]\n{ask}"), &["cfg:feature=x"]),
+            (X, format!("[lib]\nproc-macro = true\n[dependencies]\n{ask}"), &["cfg:feature=x"]),
+            (default, format!("[dependencies]\n{asks_default}"), &[]),
+            (default, format!("[build-dependencies]\n{asks_default}"), &["cfg:feature=default", "cfg:feature=x"]),
+        ] {
+            let b = format!("[package]\nname = \"b\"\n{b}");
+            let all = of_files(&[
+                ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+                ("a/Cargo.toml", &format!("[package]\nname = \"a\"\n{a}")),
+                ("b/Cargo.toml", &b),
+            ]);
+            let got: Vec<&String> = all["a"].iter().filter(|name| name.starts_with("cfg:")).collect();
+            assert_eq!(got, marked, "{a}{b}");
+            assert!(all["a"].contains("x"), "{a}{b}");
+        }
+        // Of a package that no run over the workspace builds, nothing is known.
+        let excluded = of_files(&[("Cargo.toml", "[workspace]\nexclude = [\"a\"]\n"), ("a/Cargo.toml", "[package]\nname = \"a\"\n")]);
+        assert_eq!(excluded.get("a"), Some(&Features::from([unsure_of("*")])));
+    }
+
     #[test]
     fn a_name_may_be_set_only_where_something_sets_it() {
         for (more, path, text, want) in [
@@ -563,8 +652,11 @@ mod tests {
             ("", ".cargo/config", "[target.'cfg(unix)']\nrustflags = [\"--cfg\", \"x=\\\"1\\\"\"]\n", &["cfg:x"]),
             ("", ".cargo/config.toml", "[target.t.z]\nrustc-cfg = [\"x\"]\n", &["cfg:x"]),
             ("", ".cargo/config.toml", "[build]\nrustflags = [\"@flags\"]\n", &[ANY_NAME]),
-            ("", ".cargo/config.toml", "include = [\"b.toml\"]\n", &[ANY_NAME]),
-            ("", ".cargo/config.toml", "[build", &[ANY_NAME]),
+            ("", ".cargo/config.toml", "include = [\"b.toml\"]\n", &[ANY_NAME, "cfg:target=?"]),
+            ("", ".cargo/config.toml", "[build", &[ANY_NAME, "cfg:target=?"]),
+            // The targets that it builds for, but for this machine's.
+            ("", ".cargo/config.toml", "[build]\ntarget = \"a-b\"\n", &["cfg:target=a-b"]),
+            ("", ".cargo/config.toml", "[build]\ntarget = [\"a-b\", \"host-tuple\"]\n", &["cfg:target=a-b"]),
         ] {
             assert_eq!(of_a(more, &[(path, text)]), want, "{more}{path} {text}");
         }

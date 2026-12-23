@@ -73,9 +73,16 @@ const KNOWN: &[Known] = &[
     },
     Known {
         tag: "cfg-attr-other",
-        lints: &[],
-        way: Way::Either,
-        note: "#42 (4): a `cfg_attr` that turns a lint on under a condition about a feature or the platform is not read",
+        lints: &[
+            "clippy::allow_attributes",
+            "clippy::allow_attributes_without_reason",
+            "clippy::blanket_clippy_restriction_lints",
+            "clippy::duplicated_attributes",
+            "clippy::mixed_attributes_style",
+            "clippy::useless_attribute",
+        ],
+        way: Way::NagzSilent,
+        note: "Lint::gap: an attribute in a `cfg_attr` that a feature or a target decides, which is not looked at itself",
     },
     Known {
         tag: "mod-attr-and-inner",
@@ -267,13 +274,7 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("src/a.rs", "pub struct S;\nimpl S {\n    pub fn m(&self) -> u8 {\n        1\n    }\n}\n".into()),
             ],
         ),
-        (
-            "cfg-attr-other",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                ("src/lib.rs", "#[cfg_attr(unix, warn(clippy::unwrap_used))]\npub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n".into()),
-            ],
-        ),
+        ("cfg-attr-other", lib("#![cfg_attr(unix, warn(clippy::restriction))]\n")),
         (
             "mod-attr-and-inner",
             vec![
@@ -370,6 +371,35 @@ fn a_file_inside_one_loaded_twice_is_a_known_difference_too() {
     }
 }
 
+/// #42 (4): a level in a `cfg_attr` that a feature or this machine decides, in packages where clippy and nagz must agree.
+#[test]
+fn a_cfg_attr_sets_a_level_where_clippy_runs() {
+    let unwrap = "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n";
+    let gated = "#[cfg(feature = \"x\")]\nmod a;\npub fn g() {}\n";
+    let unsafe_code = "pub fn f() {\n    unsafe { std::hint::unreachable_unchecked() }\n}\n";
+    let (off, on) = ("x = []\n", "default = [\"x\"]\nx = []\n");
+    // The package's features, what its root says before the rest of it, and how many findings there are.
+    for (features, attr, rest, want) in [
+        (off, "#[cfg_attr(unix, warn(clippy::unwrap_used))]", unwrap, usize::from(cfg!(unix))),
+        (off, "#[cfg_attr(windows, warn(clippy::unwrap_used))]", unwrap, usize::from(cfg!(windows))),
+        (off, "#![cfg_attr(any(unix, windows), warn(clippy::unwrap_used))]", unwrap, 1),
+        (off, "#![cfg_attr(all(unix, windows), warn(clippy::unwrap_used))]", unwrap, 0),
+        (off, "#![warn(clippy::unwrap_used)]\n#[cfg_attr(not(feature = \"x\"), allow(clippy::unwrap_used))]", unwrap, 0),
+        (on, "#![warn(clippy::unwrap_used)]\n#[cfg_attr(not(feature = \"x\"), allow(clippy::unwrap_used))]", unwrap, 1),
+        (off, "#![cfg_attr(feature = \"x\", warn(clippy::unwrap_used))]", unwrap, 0),
+        (on, "#![cfg_attr(feature = \"x\", cfg_attr(not(test), warn(clippy::unwrap_used)))]", unwrap, 1),
+        // The code that the feature brings isn't there without it, where the level would count.
+        (off, "#![cfg_attr(not(feature = \"x\"), forbid(unsafe_code))]", gated, 0),
+        (on, "#![cfg_attr(feature = \"x\", warn(unsafe_code))]", gated, 1),
+    ] {
+        let manifest = format!("{MANIFEST_2021}[features]\n{features}[workspace]\n");
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", format!("{attr}\n{rest}")), ("src/a.rs", unsafe_code.to_string())];
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{attr}: it doesn't compile:\n{e}"));
+        assert_eq!((theirs.len(), &ours), (want, &theirs), "{features}{attr}");
+    }
+}
+
 /// What clippy and nagz report on each pinned crate, as `(file, line, lint)`.
 type Expected = &'static [(&'static str, u32, &'static str)];
 
@@ -381,7 +411,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
     ("index:inferred", &[("src/lib.rs", 3, "clippy::indexing_slicing")], &[]),
     ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
-    ("cfg-attr-other", &[("src/lib.rs", 3, "clippy::unwrap_used")], &[]),
+    ("cfg-attr-other", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),

@@ -1115,6 +1115,10 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 let mut blocks = p.kind.items(p.id, place.edition);
                 let mut tags = place.tags.clone();
                 tags.push(p.kind.tag());
+                if p.kind == Kind::UnwrapUserType {
+                    // Its `unwrap` is a `pub` method of a `pub` type too.
+                    tags.push("self:pub-method");
+                }
                 if globbed {
                     tags.push("glob-in-module");
                 }

@@ -76,7 +76,8 @@ fn left_out(item: &ast::Item, on: &Features) -> bool {
 fn allowed(item: &ast::Item, config: &Config) -> bool {
     let chain: Vec<SyntaxNode> = item.syntax().ancestors().collect();
     let attrs: Vec<String> = chain.iter().rev().flat_map(own_attrs).collect();
-    config.level_at(Lint::ItemsAfterTestModule, true, attrs.iter().map(String::as_str)) == Level::Allow
+    let cfgs: Vec<&str> = attrs.iter().filter_map(|a| crate::source::predicate(a)).collect();
+    config.level_at(Lint::ItemsAfterTestModule, true, &cfgs, attrs.iter().map(String::as_str)) == Level::Allow
 }
 
 #[cfg(test)]

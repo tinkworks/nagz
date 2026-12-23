@@ -207,7 +207,7 @@ checks it against the rest of the repository:
 - it was compared on 200 crates of crates.io or more, with the clippy that the repository pins, and with no difference. The date, the
   command and the counts are in the table: CI can't run it again, so a reviewer does;
 - the property tests' crates have findings of it (`GENERATED` in `tests/props/model.rs`, which a test holds against 1,000 of them), and no entry of their `KNOWN` is about it. An entry about every
-  lint counts for each one: `cfg-off` and `cfg-attr-other` stop every lint today;
+  lint counts for each one: `cfg-off` stops every lint today;
 - it has no `Lint::gap`.
 
 On 2026-12-23 every lint has a gap, the corpora were compared without 162 of the 210, and the property tests' crates have no finding of 157.
@@ -245,7 +245,9 @@ And what to know of nagz itself before it gates anything:
   it can miss a finding there, and gives no false one.
 - In edition 2015, the argument of `try!(..)` is read as a macro's: only the lints that look in macros' arguments see what is
   in it, and clippy reports every lint there. A crate's own `try!` is taken for std's.
-- A `cfg_attr` that depends on a feature or a target sets no level.
+- A level in a `cfg_attr` that a feature or a target decides (`cfg_attr(unix, allow(..))`) counts as in a `cargo clippy --workspace
+  --all-targets` on the machine that nagz runs on. With `--all-features`, `--features`, `--target` or `RUSTFLAGS`, clippy may differ.
+  Where nagz can't tell, it sets no level: "Lint levels" below says when. The lints about attributes don't look at one in such a `cfg_attr`.
 - `duplicate_mod` leaves two loads of a file alone when a feature or a target may leave out one and keep the other
   (`mod a;` and `#[cfg(windows)] mod b;`): whether clippy reports them, and where, depends on where it runs.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
@@ -551,7 +553,14 @@ outside tests only when a member of the workspace, or a package that one depends
 `has_x`: a `rustflags` in cargo's configuration at the root or above it (neither the environment's nor one that only `CARGO_HOME` leads to), or the
 package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
 only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
-dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry. A crate of another
+dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry.
+A `cfg_attr` for a feature or a target sets its level where its predicate is known to hold here, and only for code that the same
+run has: `#![cfg_attr(not(feature = "x"), forbid(unsafe_code))]` says nothing of code under `cfg(feature = "x")`. The target is
+this machine's; where `CARGO_BUILD_TARGET`, or else `build.target` in cargo's configuration, names another, only what is the same for both is
+known, as build scripts and proc macros are still built for this machine. Not known, so with no level, are a feature that only a
+`[target]` table turns on, one that is on in a package that a build script or a proc macro needs, any of a package outside of the workspace, `debug_assertions`,
+`panic`, `target_feature`, what differs between the C libraries of Linux (`target_env`), and a name that something may set.
+A crate of another
 package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
 that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
 One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`

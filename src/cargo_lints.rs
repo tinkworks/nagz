@@ -143,7 +143,7 @@ fn of_manifest(text: &str, levels: impl FnOnce() -> Vec<Levels>) -> Vec<Finding>
     if found.is_empty() {
         return Vec::new();
     }
-    let levels: BTreeSet<_> = levels().iter().flat_map(|config| config.levels_at(Lint::LintGroupsPriority, &[false], &[])).collect();
+    let levels: BTreeSet<_> = levels().iter().flat_map(|config| config.levels_at(Lint::LintGroupsPriority, &[false], &[], &[])).collect();
     levels
         .into_iter()
         .flat_map(|level| {

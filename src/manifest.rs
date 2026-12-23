@@ -371,7 +371,7 @@ fn is_version(text: &str) -> bool {
 pub(crate) fn path_dependencies(doc: &Table, of_root: &Table) -> Vec<(String, bool)> {
     let shared = of_root.get("workspace").and_then(|w| w.get("dependencies"));
     let path = |d: Option<&Value>| d.and_then(|d| d.get("path")).and_then(Value::as_str).map(String::from);
-    let one = |(_, name, dependency): (bool, &str, &Value)| {
+    let one = |(_, name, dependency): (TableKind, &str, &Value)| {
         if dependency.get("workspace").and_then(Value::as_bool) == Some(true) {
             path(shared.and_then(|s| s.get(name))).map(|p| (p, true))
         } else {
@@ -381,20 +381,25 @@ pub(crate) fn path_dependencies(doc: &Table, of_root: &Table) -> Vec<(String, bo
     dependency_tables(doc).filter_map(one).collect()
 }
 
-/// Each dependency in the manifest `doc`, for every target, by the name it has there, and whether only the package's own tests,
-/// benchmarks and examples have it.
-pub(crate) fn dependency_tables(doc: &Table) -> impl Iterator<Item = (bool, &str, &Value)> {
-    const KINDS: &[(&str, bool)] = &[
-        ("dependencies", false),
-        ("dev-dependencies", true),
-        ("dev_dependencies", true),
-        ("build-dependencies", false),
-        ("build_dependencies", false),
-    ];
+/// Which table of a manifest a dependency is in.
+#[derive(Clone, Copy)]
+pub(crate) struct TableKind {
+    /// Only the package's own tests, benchmarks and examples have it.
+    pub(crate) dev: bool,
+    /// Only its build script has it.
+    pub(crate) build: bool,
+    /// Only some targets have it.
+    pub(crate) target: bool,
+}
+
+/// Each dependency in the manifest `doc`, for every target, by the name it has there, and the table that it is in.
+pub(crate) fn dependency_tables(doc: &Table) -> impl Iterator<Item = (TableKind, &str, &Value)> {
+    const KINDS: &[&str] = &["dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies"];
     let targets = doc.get("target").and_then(Value::as_table).into_iter().flat_map(Table::values).filter_map(Value::as_table);
-    std::iter::once(doc).chain(targets).flat_map(|place| {
-        KINDS.iter().flat_map(move |&(kind, dev)| {
-            place.get(kind).and_then(Value::as_table).into_iter().flatten().map(move |(name, value)| (dev, name.as_str(), value))
+    std::iter::once((false, doc)).chain(targets.map(|table| (true, table))).flat_map(|(target, place)| {
+        KINDS.iter().flat_map(move |kind| {
+            let of = TableKind { dev: kind.starts_with("dev"), build: kind.starts_with("build"), target };
+            place.get(*kind).and_then(Value::as_table).into_iter().flatten().map(move |(name, value)| (of, name.as_str(), value))
         })
     })
 }
