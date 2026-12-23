@@ -50,15 +50,13 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<
     }
 }
 
-/// Is `node`, or what holds it (a file's `#![cfg]` too), under a `cfg` that the target or the build tool decides, which
-/// nagz doesn't know and clippy's one run does? The code may be one that clippy doesn't see: the lints of this family are
+/// Is `node`, or what holds it (a file's `#![cfg]` too), under a `cfg` that the target decides, which nagz doesn't know and
+/// clippy's one run does? The code may be one that clippy doesn't see: the lints of this family are
 /// silent there, and the item lints of [`super::item_lints`] with them.
 pub(super) fn under_a_cfg_that_a_target_decides(node: &SyntaxNode, config: &Config) -> bool {
     node.ancestors().any(|n| {
-        own_attrs(&n).filter_map(|a| crate::source::predicate(&a).map(str::to_string)).any(|pred| {
-            let on = &config.features;
-            crate::cfg::holds_with(&pred, false, on).is_none() || crate::cfg::holds_with(&pred, true, on).is_none()
-        })
+        let mut predicates = own_attrs(&n).filter_map(|a| crate::source::predicate(&a).map(str::to_string));
+        predicates.any(|cfg| crate::cfg::a_target_decides(&cfg, &config.features))
     })
 }
 

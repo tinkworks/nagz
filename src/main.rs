@@ -185,10 +185,10 @@ fn command_line_level(flag: &str) -> nagz::Level {
     }
 }
 
-/// Name what wasn't read and no crate uses, which is no error.
+/// Name what wasn't read and no crate is seen to use, which is no error: a macro or an `include!` that nagz doesn't follow may.
 fn note_skipped(paths: &[String]) {
     for path in paths {
-        eprintln!("note: {path} wasn't checked: it can't be read or nests too deep, and no crate uses it");
+        eprintln!("note: {path} wasn't checked: it can't be read or nests too deep, and no crate is seen to use it");
     }
 }
 

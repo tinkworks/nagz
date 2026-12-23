@@ -297,10 +297,14 @@ and a `PBT_REPLAY=tpbt2_...` line.
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
   shapes (nested and chained globs, nested modules, long method and operator chains, nested blocks, parens and types, many
   functions, modules and attributes) at four times the size within 40 times, which a factorial lookup fails.
+- **Paths against the kernel** (`src/files/props.rs`): random trees of directories, files and symbolic links (relative, absolute, to
+  one another and out of the tree), on disk and in memory, and paths that climb through them: what nagz makes of a path must be
+  the file that the kernel opens, by the name that a listing of the tree has for it.
 
 ```bash
 cargo nextest run --test props                                   # a pull request: fixed seed, few cases
 NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
+NAGZ_PROPS=weekly cargo test --profile ci --lib files::props     # 10,000 trees at a random seed, where a pull request makes 200
 NAGZ_PROPS=weekly cargo test --profile ci --test change          # 4,000 changes at a random seed, which PBT_SEED= replays
 NAGZ_PROPS=weekly cargo test --profile ci --test cuts            # every cut of the fixtures, where a pull request cuts within a budget
 PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
@@ -372,11 +376,16 @@ once for each level that differs, as `cargo clippy --all-targets` does, and fail
 `cfg(test)`, `cfg(miri)` and the like leave the code out of gives it no level when another crate has it. One that a feature
 or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
 that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
-outside tests only when a manifest of the workspace turns `x` on, and a target with `required-features` only when they all
-are: with `--all-features`, clippy can find more there. A crate of another package of the workspace judges by its
-own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file that one package has in more than 64
-ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8. One that no crate loads, such
-as a test's data, is only named on stderr.
+outside tests only when a member of the workspace, or a package that one depends on by a `path`, turns `x` on: with
+`--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
+`has_x`: a `rustflags` in cargo's configuration at the root or above it (neither the environment's nor one that only `CARGO_HOME` leads to), or the
+package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
+only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
+dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry. A crate of another
+package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
+that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
+One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
+loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.

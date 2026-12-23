@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(all(test, unix))]
+mod props;
+
 /// Directories no Rust source worth linting is in.
 pub(crate) const SKIPPED: &[&str] = &["target", "node_modules", "vendor"];
 
@@ -117,6 +120,10 @@ pub trait Files: Sync {
     fn clippy_toml_outside(&self, _from: Option<&Path>) -> Option<Outside> {
         None
     }
+    /// The text of each cargo configuration above the root, as the disk has it now. A tree that isn't on a disk has none.
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        Vec::new()
+    }
 }
 
 /// Whether a module's file may be in `dir`, which is a link or one of [`SKIPPED`]. Beside a package's manifest, one of those is
@@ -158,10 +165,13 @@ pub(crate) fn lexical(path: &Path) -> PathBuf {
 
 /// `path` as [`Files::paths`] names it: a `#[path]` may climb (`a/b/../c.rs`), and a tree's paths don't. Only what
 /// comes after the root is changed, since a root may climb itself (`../..`). As the file system does, a `..` leaves the
-/// directory that a symlink leads to and not the one it is in.
+/// directory that a symlink leads to and not the one it is in. A climb out of the root and back in by its name
+/// (`../pkg/src/b.rs`) is a path inside it, where the root's own path has that name: a tree in memory has none.
+/// `props` holds this against the kernel.
 pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
     let root = files.root();
-    let Ok(inside) = path.strip_prefix(root) else { return path.to_path_buf() };
+    // An absolute path that starts elsewhere may climb into the root.
+    let Some(inside) = path.strip_prefix(root).ok().or(path.is_absolute().then_some(path)) else { return path.to_path_buf() };
     let climbs = inside.components().any(|c| c == Component::ParentDir);
     let mut todo: Vec<PathBuf> = vec![inside.to_path_buf()];
     let (mut out, mut links) = (PathBuf::new(), 0);
@@ -171,7 +181,8 @@ pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
         let rest = parts.as_path().to_path_buf();
         match part {
             Component::CurDir => {}
-            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+            // Nothing is above `/`: `pop` leaves it as it is.
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_) | Component::RootDir)) => {
                 out.pop();
             }
             _ => out.push(part),
@@ -188,12 +199,32 @@ pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
         {
             links += 1;
             out.pop();
-            // An absolute one inside the root is the same as one from there.
-            let to = to.strip_prefix(root).ok().filter(|_| to.is_absolute()).map(Path::to_path_buf).unwrap_or(to);
-            todo.push(to);
+            // An absolute one inside the root is the same as one from there, wherever the link is.
+            let from_root = to.strip_prefix(root).ok().filter(|_| to.is_absolute()).map(Path::to_path_buf);
+            if from_root.is_some() {
+                out = PathBuf::new();
+            }
+            todo.push(from_root.unwrap_or(to));
         }
     }
-    root.join(out)
+    let back = if climbs { back_inside(root, &out) } else { None };
+    root.join(back.unwrap_or(out))
+}
+
+/// `out`, a path from `root`, without the names by which it leaves the root and comes back into it: `src/b.rs` for
+/// `../pkg/src/b.rs` from `/w/pkg`. `None` when it stays inside, ends outside, or the root's own path doesn't say.
+fn back_inside(root: &Path, out: &Path) -> Option<PathBuf> {
+    if out.is_absolute() {
+        return out.strip_prefix(root).ok().map(Path::to_path_buf);
+    }
+    let ups = out.components().take_while(|c| *c == Component::ParentDir).count();
+    let mut above = root.components();
+    for _ in 0..ups {
+        above.next_back().filter(|c| matches!(c, Component::Normal(_)))?;
+    }
+    let names = root.strip_prefix(above.as_path()).ok()?;
+    let rest: PathBuf = out.components().skip(ups).collect();
+    (ups > 0).then(|| rest.strip_prefix(names).ok().map(Path::to_path_buf)).flatten()
 }
 
 /// A directory on disk, listed once. What the listing leaves out is looked at when it is asked for.
@@ -327,6 +358,9 @@ impl Files for Dir {
     }
     fn clippy_toml_outside(&self, from: Option<&Path>) -> Option<Outside> {
         conf::outside(from.or(self.root.parent())?, conf::on_disk, conf::disk_text)
+    }
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        conf::cargo_above(&self.root)
     }
 }
 
@@ -692,5 +726,30 @@ mod tests {
         let _ = of("r/loop/../f.rs");
         let files = Links(PathBuf::from("/r"), &[("/r/c", "/r/x/y")]);
         assert_eq!(normalize(Path::new("/r/c/../f.rs"), &files), Path::new("/r/x/f.rs"));
+        // An absolute link starts from the root wherever it is, not from the link's directory.
+        let files = Links(PathBuf::from("/r"), &[("/r/a/c", "/r/x/y"), ("/r/a/d", "/r/../r/x/y")]);
+        assert_eq!(normalize(Path::new("/r/a/c/../f.rs"), &files), Path::new("/r/x/f.rs"));
+        assert_eq!(normalize(Path::new("/r/a/d/../f.rs"), &files), Path::new("/r/x/f.rs"));
+    }
+
+    #[test]
+    fn a_climb_out_of_the_root_and_back_is_a_path_from_the_root() {
+        let of = |root: &str, path: &str| {
+            let files = Links(PathBuf::from(root), &[]);
+            normalize(&files.root().join(path), &files)
+        };
+        assert_eq!(of("/w/p", "src/../../p/src/b.rs"), Path::new("/w/p/src/b.rs"));
+        assert_eq!(of("/w/p", "../../w/p/b.rs"), Path::new("/w/p/b.rs"));
+        assert_eq!(of("w/p", "../p/b.rs"), Path::new("w/p/b.rs"));
+        // An absolute path, from beside the root and from above everything.
+        assert_eq!(of("/w/p", "/w/q/../p/b.rs"), Path::new("/w/p/b.rs"));
+        assert_eq!(of("/w/p", "/../w/p/b.rs"), Path::new("/w/p/b.rs"));
+        assert_eq!(of("/w/p", "/w/q/../b.rs"), Path::new("/w/b.rs"));
+        // It ends beside the root, or the root's path doesn't say what its directory is called.
+        assert_eq!(of("/w/p", "../q/b.rs"), Path::new("/w/p/../q/b.rs"));
+        assert_eq!(of("/w/p", "../../p/b.rs"), Path::new("/w/p/../../p/b.rs"));
+        assert_eq!(of("", "../p/b.rs"), Path::new("../p/b.rs"));
+        assert_eq!(of("../p", "../p/b.rs"), Path::new("../p/b.rs"));
+        assert_eq!(of("..", "../p/b.rs"), Path::new("../../p/b.rs"));
     }
 }
