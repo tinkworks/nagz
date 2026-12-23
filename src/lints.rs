@@ -1407,9 +1407,10 @@ impl Lint {
             Lint::SingleElementLoop => {
                 "a macro that writes a jump (a `for`, a `while`, a `break`, a `continue` or an `.await`), for which clippy leaves the loop \
                  alone and this reports it: when its package isn't in the tree, when it is called under another name (`use ext::m as n`), \
-                 or when it calls a macro that its call names; the other way, a loop is left alone when a macro of the called name, in \
-                 the crate or a package that it depends on by a path, has a jump in any of its rules (only the file's own when the file \
-                 defines one), or for a proc macro when its package's code has one"
+                 when it calls a macro that its call names, or when it is a proc macro that parses the jump from a string \
+                 literal; the other way, a loop is left alone when a macro of the called name, in the crate or a \
+                 package that it depends on by a path, has a jump in any of its rules, one in a closure or a function that it writes too \
+                 (only the file's own when the file defines one), or for a proc macro when its package's code has one"
             }
             Lint::SomeFilter => {
                 "a `Some` that a glob of another crate gives; a parameter's name that a macro's arguments hide, or that a `use` or an item of \
