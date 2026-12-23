@@ -5,6 +5,7 @@
 //! that anything else could give (a glob, a macro, a `mod` of the same name) doesn't, and the lint is left silent.
 
 use super::super::{Place, bare};
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, AstNode, HasGenericParams, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -198,7 +199,7 @@ fn bound_in_function(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str)
     let Some(function) = at.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last() else { return false };
     let names = cached(&function, |cache| {
         Rc::clone(cache.locals.entry(function.clone()).or_insert_with(|| {
-            let patterns = crate::work::counted(function.descendants()).filter_map(ast::IdentPat::cast);
+            let patterns = nodes(&function, ast::IdentPat::can_cast).filter_map(ast::IdentPat::cast);
             Rc::new(patterns.filter_map(|p| p.name().map(|n| bare(n.text()).to_string())).collect())
         }))
     });

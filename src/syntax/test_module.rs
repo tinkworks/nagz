@@ -12,6 +12,11 @@ use crate::{Config, Level, Lint};
 use ra_ap_syntax::ast::{self, HasModuleItem};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::SOURCE_FILE | SyntaxKind::MODULE)
+}
+
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() {
         return;

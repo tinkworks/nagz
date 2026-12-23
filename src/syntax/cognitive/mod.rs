@@ -16,6 +16,11 @@ thread_local! {
     static SPARED: Cell<Option<(u64, u64, TextRange)>> = const { Cell::new(None) };
 }
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::FN | SyntaxKind::CLOSURE_EXPR)
+}
+
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     // What is in a macro's arguments is part of the function around the call, which counts it (and its closures).

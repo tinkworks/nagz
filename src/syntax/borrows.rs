@@ -27,6 +27,11 @@ struct Use {
     immutable_reference: bool,
 }
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::FN)
+}
+
 pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let Some(f) = ast::Fn::cast(node.clone()).filter(|_| outside.is_none()) else { return };
     // An inherent method, a function of the crate or a trait's: not a trait impl's, which the trait's signature fixes, and
