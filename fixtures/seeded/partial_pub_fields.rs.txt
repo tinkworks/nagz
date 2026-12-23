@@ -1,0 +1,70 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::partial_pub_fields)]
+
+pub struct Later {
+    a: u8,
+    b: u8,
+    /// Docs.
+    #[allow(clippy::partial_pub_fields)]
+    pub c: u8, //~ clippy::partial_pub_fields
+    pub d: u8,
+}
+
+pub struct First {
+    pub a: u8,
+    pub(crate) b: u8, //~ clippy::partial_pub_fields
+    c: u8,
+}
+
+pub struct Tuple(
+    pub u8,
+    u8, //~ clippy::partial_pub_fields
+    u8,
+);
+
+pub struct Public {
+    pub a: u8,
+    pub b: u8,
+}
+
+pub struct Private {
+    a: u8,
+    pub(crate) b: u8,
+    pub(self) c: u8,
+}
+
+pub struct One(pub u8);
+pub struct Nothing {}
+pub struct Unit;
+
+pub union Union {
+    pub a: u8,
+    b: u8,
+}
+
+#[allow(clippy::partial_pub_fields)]
+pub struct Allowed(pub u8, u8);
+
+fn body() {
+    struct Inner(pub u8, u8); //~ clippy::partial_pub_fields
+    assert!({
+        struct InArguments(u8, pub u8); //~ clippy::partial_pub_fields
+        true
+    });
+}
+
+#[derive(Clone, Debug)]
+pub struct Derived<T> {
+    pub a: T,
+    b: T, //~ clippy::partial_pub_fields
+}
+
+pub struct WithCfg {
+    pub a: u8,
+    #[cfg(not(any()))]
+    b: u8, //~ clippy::partial_pub_fields
+}
+
+#[cfg(any())]
+pub struct Gone(pub u8, u8);

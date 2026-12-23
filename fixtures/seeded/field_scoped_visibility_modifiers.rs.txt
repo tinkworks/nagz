@@ -1,0 +1,62 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::field_scoped_visibility_modifiers)]
+
+pub struct Named {
+    pub(crate) a: u8, //~ clippy::field_scoped_visibility_modifiers
+    /// Docs.
+    #[allow(clippy::field_scoped_visibility_modifiers)]
+    pub(super) b: u8, //~ clippy::field_scoped_visibility_modifiers
+    pub(self) c: u8,
+    pub(in self) d: u8,
+    pub(in crate) e: u8, //~ clippy::field_scoped_visibility_modifiers
+    pub f: u8,
+    g: u8,
+}
+
+pub struct Tuple(
+    pub(crate) u8, //~ clippy::field_scoped_visibility_modifiers
+    pub (u8, u8),
+    pub (crate::field_scoped_visibility_modifiers::Named),
+    u8,
+);
+
+pub union Union {
+    pub(crate) a: u8,
+}
+
+pub enum Enum {
+    A { a: u8 },
+}
+
+#[allow(clippy::field_scoped_visibility_modifiers)]
+pub struct Allowed {
+    pub(crate) a: u8,
+}
+
+fn body() {
+    struct Inner(pub(crate) u8); //~ clippy::field_scoped_visibility_modifiers
+    let v = vec![{
+        struct InArguments {
+            pub(crate) a: u8, //~ clippy::field_scoped_visibility_modifiers
+        }
+        1
+    }];
+}
+
+mod below {
+    pub struct Path {
+        pub(in crate::field_scoped_visibility_modifiers) a: u8, //~ clippy::field_scoped_visibility_modifiers
+    }
+}
+
+pub struct WithCfg {
+    #[cfg(any())]
+    pub(crate) a: u8,
+    #[cfg(not(any()))]
+    pub(crate) b: u8, //~ clippy::field_scoped_visibility_modifiers
+    pub(crate) c: u8, //~ clippy::field_scoped_visibility_modifiers
+}
+
+#[cfg(any())]
+pub struct Gone(pub(crate) u8);

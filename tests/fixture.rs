@@ -100,7 +100,8 @@ fn every_lint_is_in_the_fixture() {
     assert_eq!(named, all);
 }
 
-/// The lints of the attribute, doc and literal families and those that keep code from panicking, each with its seeded fixture, whose marks real clippy agrees with.
+/// The lints of the attribute, doc and literal families, those that keep code from panicking and those of
+/// `src/syntax/restrictions.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
     (Lint::BlanketClippyRestrictionLints, include_str!("../fixtures/seeded/blanket_clippy_restriction_lints.rs.txt")),
     (Lint::DeprecatedCfgAttr, include_str!("../fixtures/seeded/deprecated_cfg_attr.rs.txt")),
@@ -108,8 +109,10 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::DeprecatedSemver, include_str!("../fixtures/seeded/deprecated_semver.rs.txt")),
     (Lint::DocSuspiciousFootnotes, include_str!("../fixtures/seeded/doc_suspicious_footnotes.rs.txt")),
     (Lint::DuplicatedAttributes, include_str!("../fixtures/seeded/duplicated_attributes.rs.txt")),
+    (Lint::ElseIfWithoutElse, include_str!("../fixtures/seeded/else_if_without_else.rs.txt")),
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used.rs.txt")),
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used_own.rs.txt")),
+    (Lint::FieldScopedVisibilityModifiers, include_str!("../fixtures/seeded/field_scoped_visibility_modifiers.rs.txt")),
     (Lint::FourForwardSlashes, include_str!("../fixtures/seeded/four_forward_slashes.rs.txt")),
     (Lint::IndexingSlicing, include_str!("../fixtures/seeded/indexing_slicing.rs.txt")),
     (Lint::InlineFnWithoutBody, include_str!("../fixtures/seeded/inline_fn_without_body.rs.txt")),
@@ -119,13 +122,23 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::NonMinimalCfg, include_str!("../fixtures/seeded/non_minimal_cfg.rs.txt")),
     (Lint::Panic, include_str!("../fixtures/seeded/panic.rs.txt")),
     (Lint::PanicInResultFn, include_str!("../fixtures/seeded/panic_in_result_fn.rs.txt")),
+    (Lint::PartialPubFields, include_str!("../fixtures/seeded/partial_pub_fields.rs.txt")),
+    (Lint::PrecedenceBits, include_str!("../fixtures/seeded/precedence_bits.rs.txt")),
+    (Lint::PubUse, include_str!("../fixtures/seeded/pub_use.rs.txt")),
+    (Lint::PubWithShorthand, include_str!("../fixtures/seeded/pub_with_shorthand.rs.txt")),
+    (Lint::PubWithoutShorthand, include_str!("../fixtures/seeded/pub_without_shorthand.rs.txt")),
     (Lint::ReprPackedWithoutAbi, include_str!("../fixtures/seeded/repr_packed_without_abi.rs.txt")),
+    (Lint::SeparatedLiteralSuffix, include_str!("../fixtures/seeded/separated_literal_suffix.rs.txt")),
+    (Lint::SingleCharLifetimeNames, include_str!("../fixtures/seeded/single_char_lifetime_names.rs.txt")),
     (Lint::StringSlice, include_str!("../fixtures/seeded/string_slice.rs.txt")),
     (Lint::SuspiciousDocComments, include_str!("../fixtures/seeded/suspicious_doc_comments.rs.txt")),
     (Lint::TestAttrInDoctest, include_str!("../fixtures/seeded/test_attr_in_doctest.rs.txt")),
     (Lint::Unimplemented, include_str!("../fixtures/seeded/unimplemented.rs.txt")),
     (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
+    (Lint::UnnecessarySelfImports, include_str!("../fixtures/seeded/unnecessary_self_imports.rs.txt")),
+    (Lint::UnneededFieldPattern, include_str!("../fixtures/seeded/unneeded_field_pattern.rs.txt")),
     (Lint::Unreachable, include_str!("../fixtures/seeded/unreachable.rs.txt")),
+    (Lint::UnseparatedLiteralSuffix, include_str!("../fixtures/seeded/unseparated_literal_suffix.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
 ];
 

@@ -1,0 +1,46 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::precedence_bits)]
+
+fn mixed(a: u32, b: u32) {
+    let c = a << 8 | b; //~ clippy::precedence_bits
+    let c = a & b << 1; //~ clippy::precedence_bits
+    let c = a ^ b >> 2; //~ clippy::precedence_bits
+    let c = a << 8 | b >> 8; //~ clippy::precedence_bits
+    let c = a & 1 | b << 1; //~ clippy::precedence_bits
+    let c = 1
+        << 2 //~^ clippy::precedence_bits
+        | b;
+    let c = (a << 1 & b) << 1; //~ clippy::precedence_bits
+}
+
+fn clear(a: u32, b: u32) {
+    let c = (a << 8) | b;
+    let c = a & b | 1;
+    let c = a << 1 << b;
+    // `precedence`'s own.
+    let c = a << 8 | b + 1;
+    let c = a + 1 | b << 8;
+    let c = a << 1 + b;
+    let c = a << 8 == b;
+    let c = !(a << 8) | b;
+}
+
+#[allow(clippy::precedence_bits)]
+fn allowed(a: u32, b: u32) -> u32 {
+    a << 8 | b
+}
+
+macro_rules! shifted {
+    ($a:expr, $b:expr) => {
+        $a << 2 | $b
+    };
+}
+
+fn in_macros(a: u32, b: u32) {
+    shifted!(a, b);
+    assert!(a & 1 << b == 0); //~ clippy::precedence_bits
+    assert_eq!(a << 1 | b, 4); //~ clippy::precedence_bits
+    let v = vec![a >> 1 & b, 2]; //~ clippy::precedence_bits
+    println!("{}", a ^ 1 << b); //~ clippy::precedence_bits
+}

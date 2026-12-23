@@ -37,6 +37,7 @@ pub(crate) mod panics;
 mod patterns;
 mod pedantic_attrs;
 pub(crate) mod raw_strings;
+pub(crate) mod restrictions;
 pub(crate) mod scan;
 mod scope;
 pub(crate) use scope::{Name, resolve, segments};
@@ -321,6 +322,8 @@ static FAMILIES: &[Family] = {
             Lint::NewRetNoSelf,
             Lint::SelfNamedConstructors,
         ]),
+        declared("restrictions", restrictions::wants, |node, at, sink| restrictions::check(node, at.config, at.outside, sink))
+            .of(restrictions::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
@@ -377,6 +380,7 @@ static FAMILIES: &[Family] = {
             Lint::NeedlessElse,
             Lint::OptionEnvUnwrap,
             Lint::Precedence,
+            Lint::PrecedenceBits,
         ]),
         given(
             "formatting",

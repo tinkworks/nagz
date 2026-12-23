@@ -64,13 +64,23 @@ fn static_references(ty: &ast::Type, found: &mut Vec<TextSize>) {
     }
 }
 
-pub(super) fn pub_self(node: &SyntaxNode, sink: &mut Sink<'_>) {
+/// The visibility written on an item or a field.
+pub(super) fn visibility(node: &SyntaxNode) -> Option<ast::Visibility> {
     // What is before the item's name and not the rest of it, which can be long.
     let first = std::iter::successors(node.first_child(), SyntaxNode::next_sibling)
         .find(|n| !matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
-    let Some(vis) = first.and_then(ast::Visibility::cast) else { return };
+    first.and_then(ast::Visibility::cast)
+}
+
+/// Is `node` in an `impl`, a trait or an `extern` block, where clippy doesn't take it for an item?
+pub(super) fn is_no_item(node: &SyntaxNode) -> bool {
+    node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST))
+}
+
+pub(super) fn pub_self(node: &SyntaxNode, sink: &mut Sink<'_>) {
+    let Some(vis) = visibility(node) else { return };
     let Some(inner) = vis.visibility_inner() else { return };
-    if node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST)) {
+    if is_no_item(node) {
         return;
     }
     if inner.path().is_some_and(|p| p.syntax().text() == "self") {

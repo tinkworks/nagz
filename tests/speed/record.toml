@@ -28,7 +28,7 @@ excessive_nesting = { allocations = 0, calls = 7, lints = 1 }
 exit = { allocations = 0, calls = 375, lints = 1 }
 explicit_write = { allocations = 2706, calls = 902, lints = 1, why = "over the budget when it was set (2026-12-20): builds the text of each method call on a writer to compare it with `write!`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 exports = { allocations = 18838, calls = 386, lints = 7, why = "over the budget when it was set (2026-12-21): 7 lints of #56 keep candidates in each file's outline, with the attributes between the item and the finding and the words of the macros called in the place of items, and the crate's pass reads its names to tell which are exported; also the candidates of `from_over_into` and the two `inherent_to_string` lints, and the `impl`s that take them away (#43, 2026-12-23)" }
-expressions = { allocations = 5178, calls = 1561, lints = 6, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+expressions = { allocations = 5178, calls = 1561, lints = 7, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 flow = { allocations = 16670, calls = 2562, lints = 19 }
 formatting = { allocations = 1201, calls = 319, lints = 5 }
 functions = { allocations = 3712, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
@@ -74,6 +74,7 @@ redundant_field_names = { allocations = 365, calls = 105, lints = 1 }
 redundant_static_lifetimes = { allocations = 30, calls = 5, lints = 1 }
 renamed_std_macros = { allocations = 0, calls = 90, lints = 0 }
 rest = { allocations = 44912, calls = 1, lints = 0, why = "batch 1 of #61: the walk of a file reads its names once, and bounds each function by its tokens; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21); batch 22 of #61 looks at types, `use`s, fields and `let`s too, so more nodes are visited (2026-12-23)" }
+restrictions = { allocations = 4658, calls = 768, lints = 11 }
 single_imports = { allocations = 1706, calls = 7, lints = 1, why = "over the budget when it was set (2026-12-20): reads each `use` of the file against the names it uses" }
 size_of_functions = { allocations = 526, calls = 269, lints = 2 }
 std_calls = { allocations = 8271, calls = 1277, lints = 2, why = "over the budget when it was set (2026-12-20): resolves the path of each call against the file's imports and bindings; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
