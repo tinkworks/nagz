@@ -35,7 +35,7 @@
 //! isn't seen, though it may load one by a `#[path]` or an `include!`. All packages are read only when one of them may decide what the
 //! change adds by a file that it names: one that no crate seen has, so that it is left out or guessed for, and that isn't the same on
 //! both sides (its text, its levels or what is said of it), or that is idle ([`crate::idle`]) and has a macro that a call in
-//! a linted file may be of. A file that didn't change, and that by the change a crate of another package loads by an `include!` or a macro, or
+//! a linted file may be of, or a `#[macro_use]` that may hand one on. A file that didn't change, and that by the change a crate of another package loads by an `include!` or a macro, or
 //! names in an attribute, is missed.
 
 use crate::builds::enabled;

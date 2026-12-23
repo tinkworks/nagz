@@ -392,9 +392,13 @@ pub(crate) struct Elsewhere {
     /// [`std_names`], of the files that have any.
     names: HashMap<PathBuf, StdNames>,
     unnamed: HashMap<PathBuf, Unnamed>,
-    /// The files that may have other findings when something names an idle file, by its macros: they call one by a name of std's, or
-    /// give another name to one of std's.
+    /// The files that may have other findings when something names an idle file, by its macros or those that its `#[macro_use]` hands
+    /// on: they call one by a name of std's, or give another name to one of std's.
     by_idle: HashSet<PathBuf>,
+    /// Whether one that isn't linted would be among them. Its findings are the same on both sides while `handed` is.
+    idle_by_idle: bool,
+    /// The files that aren't idle with a `#[macro_use]`, or with macros that only such a one hands on.
+    handed: BTreeMap<PathBuf, (bool, BTreeSet<String>)>,
 }
 
 /// A file that is idle, skipped or guessed for: only as long as no other file names it, and one of a package that wasn't read may.
@@ -422,12 +426,16 @@ impl Elsewhere {
     ) -> Elsewhere {
         let configs: Vec<Arc<Config>> = configs.iter().cloned().map(Arc::new).collect();
         let mut out = Elsewhere::default();
-        let idle_macros = || {
-            let read = files.iter().zip(read).filter(|((path, _), _)| idle.contains(path));
-            read.filter_map(|(_, r)| Some(&r.as_ref()?.summary)).filter(|s| s.has_rules)
+        let summaries = |of_idle: bool| {
+            let read = files.iter().zip(read).filter(move |((path, _), _)| idle.contains(path) == of_idle);
+            read.filter_map(|(_, r)| Some(&r.as_ref()?.summary))
         };
-        let idle_names: BTreeSet<&String> = idle_macros().flat_map(|s| s.macros.open.iter().chain(&s.macros.by_attribute)).collect();
-        let idle_rules = idle_macros().next().is_some();
+        let idle_rules = summaries(true).any(|s| s.has_rules);
+        let mut idle_names: BTreeSet<&String> = summaries(true).flat_map(|s| s.macros.open.iter().chain(&s.macros.by_attribute)).collect();
+        // One in an idle file hands on the macros of the files that no crate has too ([`std_names`]).
+        if summaries(true).any(|s| s.mods.iter().any(|m| m.macro_use)) {
+            idle_names.extend(summaries(false).flat_map(|s| &s.macros.by_attribute));
+        }
         for (((path, at), read), names) in files.iter().zip(read).zip(names) {
             if !names.is_empty() {
                 out.names.insert(path.clone(), names.clone());
@@ -435,10 +443,20 @@ impl Elsewhere {
             let views = guessed.views(path);
             let left_out = idle.contains(path) || set_aside.contains(path);
             let text = || read.as_ref().and_then(|r| std::str::from_utf8(&r.bytes).ok()).unwrap_or_default();
-            if idle_rules && !left_out {
+            if idle_rules || !idle_names.is_empty() {
                 let calls = idle_names.iter().any(|name| !names.open.contains(*name) && text().contains(name.as_str()));
-                if calls || (!names.others && may_rename_a_lint_s_macro(text())) {
-                    out.by_idle.insert(path.clone());
+                if calls || (idle_rules && !names.others && may_rename_a_lint_s_macro(text())) {
+                    if left_out {
+                        out.idle_by_idle = true;
+                    } else {
+                        out.by_idle.insert(path.clone());
+                    }
+                }
+            }
+            if let Some(Read { summary, .. }) = read.as_ref().filter(|_| !idle.contains(path)) {
+                let hands_on = summary.mods.iter().any(|m| m.macro_use);
+                if hands_on || !summary.macros.by_attribute.is_empty() {
+                    out.handed.insert(path.clone(), (hands_on, summary.macros.by_attribute.clone()));
                 }
             }
             if left_out || !views.is_empty() {
@@ -459,7 +477,9 @@ impl Elsewhere {
     /// Whether a package that wasn't read may decide what the change from this to `other` adds, by a file that it names. `counts` says
     /// of which files the findings do.
     pub(crate) fn is_unsure(&self, other: &Elsewhere, counts: impl Fn(&PathBuf) -> bool) -> bool {
-        self.unnamed != other.unnamed || self.by_idle.iter().chain(&other.by_idle).any(counts)
+        self.unnamed != other.unnamed
+            || self.by_idle.iter().chain(&other.by_idle).any(counts)
+            || ((self.idle_by_idle || other.idle_by_idle) && self.handed != other.handed)
     }
 
     /// The files of which this and `other` don't say the same, where that may be another finding. `text` has those that didn't change.
