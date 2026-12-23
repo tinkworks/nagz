@@ -971,7 +971,14 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
         Item::Piece(p) => matches!(p.kind, Kind::WildcardModule | Kind::WildcardPub | Kind::EnumGlob),
         Item::Mod(_) => false,
     });
-    let mut again: Vec<(&'static str, bool)> = Vec::new();
+    // Which of the loads of a file loaded twice are real depends on the target or on a feature.
+    let undecided = |k: &&Child| {
+        let mut cfgs = k.attrs.iter().filter_map(Attr::cfg);
+        matches!(k.form, Form::File | Form::Twice) && cfgs.any(|p| !matches!(p, Pred::Test | Pred::NotTest | Pred::On | Pred::Off))
+    };
+    let twice = children.iter().any(|k| k.form == Form::Twice);
+    let twice_cfg = twice && children.iter().any(undecided);
+    let mut again: Vec<&'static str> = Vec::new();
     let mut imported: Vec<String> = Vec::new();
     for item in items {
         match item {
@@ -999,7 +1006,7 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 if !children.iter().any(|k| std::ptr::eq(*k, c)) {
                     continue;
                 }
-                write_mod(tree, file, place, c, name, (&mut again, children.iter().any(|k| k.form == Form::Twice)));
+                write_mod(tree, file, place, c, name, (&mut again, twice, twice_cfg));
             }
             Item::Import { child, named, public } => {
                 if children.is_empty() {
@@ -1040,22 +1047,26 @@ fn loads_files(items: &[Item]) -> bool {
     })
 }
 
-fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, (again, shared): (&mut Vec<(&'static str, bool)>, bool)) {
+fn write_mod(
+    tree: &mut Tree,
+    file: &str,
+    place: &Place,
+    c: &Child,
+    name: &str,
+    (again, shared, twice_cfg): (&mut Vec<&'static str>, bool, bool),
+) {
     let vis = if c.public { "pub " } else { "" };
     let mut form = c.form;
     // `Twice` loads again the first file module beside it that holds no file modules.
     if form == Form::Twice {
         match (again.first(), place.dir.as_deref(), place.path_dir.as_deref()) {
-            (Some((target, cfg_target)), Some(dir), Some(path_dir)) => {
+            (Some(target), Some(dir), Some(path_dir)) => {
                 let rel = dir.strip_prefix(path_dir).unwrap_or("").trim_start_matches('/');
                 let path = if rel.is_empty() { format!("{target}.rs") } else { format!("{rel}/{target}.rs") };
                 let mut tags = place.tags.clone();
                 tags.push(form.tag());
-                let mut tags = with_cfg(&tags, &c.attrs, place.builds);
-                if *cfg_target {
-                    // A module loaded twice, one of them under a `cfg`: which loads are real depends on the build.
-                    tags.push("cfg-off");
-                }
+                tags.extend(twice_cfg.then_some("twice-cfg"));
+                let tags = with_cfg(&tags, &c.attrs, place.builds);
                 attr_lines(tree, file, &c.attrs, false, &tags);
                 tree.push(file, format!("#[path = \"{path}\"]"), &tags);
                 tree.push(file, format!("{vis}mod {name};"), &tags);
@@ -1076,6 +1087,7 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
     // The levels that the module's file sets hold for the attributes of its `mod` too.
     let both = (form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty()).then_some("mod-attr-and-inner");
     tags.extend(both);
+    tags.extend((twice_cfg && form == Form::File).then_some("twice-cfg"));
     let tags = with_cfg(&tags, &c.attrs, place.builds);
     attr_lines(tree, file, &c.attrs, false, &tags);
     let child_tags = {
@@ -1137,7 +1149,7 @@ fn write_mod(tree: &mut Tree, file: &str, place: &Place, c: &Child, name: &str, 
             };
             // A file module that two others load can't hold modules of its own: they would sit in two places.
             if form == Form::File && !loads_files(&c.items) {
-                again.push((NAMES[usize::from(c.name) % NAMES.len()], c.attrs.iter().any(|a| a.cfg().is_some())));
+                again.push(NAMES[usize::from(c.name) % NAMES.len()]);
             }
             attr_lines(tree, &path, &c.inner, true, &inner.tags);
             tree.files.entry(path.clone()).or_default();

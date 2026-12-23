@@ -115,6 +115,8 @@ And what to know of nagz itself before it gates anything:
 - In edition 2015, the argument of `try!(..)` is read as a macro's: only the lints that look in macros' arguments see what is
   in it, and clippy reports every lint there. A crate's own `try!` is taken for std's.
 - A `cfg_attr` that depends on a feature or a target sets no level.
+- `duplicate_mod` leaves two loads of a file alone when a feature or a target may leave out one and keep the other
+  (`mod a;` and `#[cfg(windows)] mod b;`): whether clippy reports them, and where, depends on where it runs.
 - `missing_safety_doc` reports an item unless nagz proves that it is hidden in every build that has it (the rule is at the
   top of `src/names.rs`). Where rustc calls a name ambiguous, clippy takes the item of one glob; nagz hides an item only
   when both come from globs of modules and the first is seen to give the name in each build that has the other, and it

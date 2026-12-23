@@ -249,7 +249,9 @@ pub(crate) struct Scope {
     /// A constant is computed there ([`const_context`]).
     pub(crate) constant: bool,
     /// What makes it one is in the arguments, so the macro may read it in its own way.
-    written: bool,
+    pub(crate) written: bool,
+    /// The finding is on an attribute that a `cfg_attr` gives: a build that its last predicate leaves out has no such attribute.
+    pub(crate) given: bool,
 }
 
 impl Scope {

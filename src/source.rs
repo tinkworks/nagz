@@ -55,7 +55,7 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
     // A library's file, as far as anything says.
     let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, open: true, hidden: false, mod_rs: true };
-    let crates = [Crates { config, views: vec![view] }];
+    let crates = [Crates { config, views: vec![view], seen: true }];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree_in(text, config.edition)?;
         Some((lint_syntax(text, &file, &crates, &StdNames::default()), crate::crate_lints::lint_alone(text, &file, config, above)))
@@ -73,6 +73,8 @@ pub(crate) struct Crates<'a> {
     pub(crate) config: &'a Config,
     /// How they have it, each way once.
     pub(crate) views: Vec<View>,
+    /// Whether a crate is seen to have the file, so that `views` says which builds do. A macro may load any other.
+    pub(crate) seen: bool,
 }
 
 /// The lints that read one file and nothing else: [`lint_source_with`] without those that need its crate. `file` is
@@ -200,7 +202,7 @@ fn lint_for(
     if config.restriction_on_command_line {
         let roots: Vec<Crates<'_>> = crates
             .iter()
-            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_root.is_none()).cloned().collect() })
+            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_root.is_none()).cloned().collect(), seen: c.seen })
             .collect();
         let root = file.syntax();
         for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, (&roots, at), &macros) {
@@ -478,6 +480,11 @@ fn levels(
         Having::of(view.builds, only_tests(view), above.chain(cfgs.iter().copied()), &of.config.features)
     };
     let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
+    // Code that no build has is reported all the same. An attribute that no build is given isn't there to report: one in a
+    // `cfg_attr(not(test), ..)` of an integration test.
+    if inner.given && !some_crate && crates[at].seen {
+        return BTreeSet::new();
+    }
     let mut levels = BTreeSet::new();
     for view in &crates[at].views {
         // clippy leaves a build script's prints to it: that is how it talks to cargo.

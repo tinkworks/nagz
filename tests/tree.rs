@@ -131,6 +131,46 @@ fn a_path_attribute_and_an_inline_module_lead_to_the_file_and_hand_down_their_al
     assert_eq!(found(&d), [("a/src/plain/mod.rs".to_string(), Lint::UnwrapUsed)]);
 }
 
+/// #42: what clippy 1.100.1 reports with `--all-targets` (2026-12-23). An integration test and a benchmark have only a build
+/// with `cfg(test)`, and an example only one without.
+#[test]
+fn an_attribute_that_a_cfg_attr_gives_to_no_build_of_the_target_is_not_there() {
+    let d = one_package("allow_attributes = \"warn\"\ninline_always = \"warn\"\n");
+    let gives = |on: &str| format!("#[cfg_attr({on}, allow(clippy::todo), inline(always))]\npub fn f() -> u8 {{ 1 }}\n");
+    let text = format!("{}{}", gives("not(test)"), gives("test").replace("f()", "g()"));
+    let main = format!("{text}fn main() {{}}\n");
+    for file in ["a/src/lib.rs", "a/tests/t.rs", "a/benches/b.rs"] {
+        d.write(file, &text);
+    }
+    d.write("a/examples/e.rs", &main);
+    d.write("a/src/bin/b.rs", &main);
+    // A module of the test, and one that both a test and an example have.
+    d.write("a/tests/m/main.rs", "mod only;\n#[path = \"../../shared.rs\"]\nmod shared;\n");
+    d.write("a/tests/m/only.rs", &text);
+    d.write("a/examples/m/main.rs", "#[path = \"../../shared.rs\"]\nmod shared;\nfn main() {}\n");
+    d.write("a/shared.rs", &text);
+    // A macro loads it: in which builds isn't seen.
+    d.write("a/src/lib.rs", &format!("{text}macro_rules! on {{ ($($t:tt)*) => {{ $($t)* }} }}\non! {{ mod loaded; }}\n"));
+    d.write("a/src/loaded.rs", &text);
+    let report = lint_tree(d.path(), &Config::default(), &mut Cache::default(), 2);
+    for lint in [Lint::AllowAttributes, Lint::InlineAlways] {
+        let of =
+            |file: &str| -> Vec<u32> { report.findings.iter().filter(|(p, f)| p == file && f.lint == lint).map(|(_, f)| f.line).collect() };
+        for (file, lines) in [
+            ("a/src/lib.rs", &[1, 3][..]),
+            ("a/src/bin/b.rs", &[1, 3]),
+            ("a/src/loaded.rs", &[1, 3]),
+            ("a/tests/t.rs", &[3]),
+            ("a/tests/m/only.rs", &[3]),
+            ("a/benches/b.rs", &[3]),
+            ("a/examples/e.rs", &[1]),
+            ("a/shared.rs", &[1, 3]),
+        ] {
+            assert_eq!(of(file), lines, "{file} {lint:?}");
+        }
+    }
+}
+
 #[test]
 fn a_cfg_test_mod_makes_its_file_test_code_for_cfg_attr_test_allows() {
     let d = one_package("unwrap_used = \"warn\"\n");

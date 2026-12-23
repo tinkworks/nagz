@@ -12,58 +12,82 @@ pub(super) mod list;
 mod lists;
 pub(super) mod meta;
 
-use super::{Sink, docs};
+use super::docs;
 use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
 use std::borrow::Cow;
 
-/// Run the lints on attributes on `node`: on it, if it is an attribute, and on the list of those that it has.
-pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+/// What a lint found: which, where, and what it says.
+type Found = (Lint, TextSize, Cow<'static, str>);
+
+/// Run the lints on attributes on `node`: on it, if it is an attribute, and on the list of those that it has. `report` gets the
+/// item with the attributes, and last the `cfg` that the finding is under, when it is in only one of the two builds.
+pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&SyntaxNode, Found, Option<&'static str>)) {
     use SyntaxKind as K;
     match node.kind() {
         K::ATTR => {
             if let (Some(attr), Some(owner)) = (ast::Attr::cast(node.clone()), node.parent()) {
-                cfg_attrs::check(&meta::Attr::of(&attr), &owner, config, sink);
+                cfg_attrs::check(&meta::Attr::of(&attr), &owner, config, &mut |lint, owner, at, message| {
+                    report(owner, (lint, at, message), None);
+                });
             }
         }
         // The attributes of a call are gone with it.
         K::MACRO_CALL | K::MACRO_EXPR | K::MACRO_STMTS | K::MACRO_ITEMS | K::MACRO_PAT | K::MACRO_TYPE => {}
-        kind => {
+        _ => {
             let list = list::of(node);
             let is_item = is_item(node);
             if list.entries.is_empty() && !is_item {
                 return;
             }
-            let mut found: Vec<(Lint, TextSize, Cow<'static, str>)> = Vec::new();
-            let mut collect = |lint: Lint, _: &SyntaxNode, at: TextSize, message: Cow<'static, str>| found.push((lint, at, message));
-            if is_item {
-                metered("docs", || docs::four_slashes(node, &list, &mut collect));
-            }
-            if !list.entries.is_empty() {
-                lint_attrs::check(&list, node, &mut collect);
-                lists::duplicated(&list, node, &mut collect);
-                metered("docs", || docs::check(&list, node, &mut collect));
-                if is_item {
-                    lists::mixed(&list, node, &mut collect);
+            if !list.by_build {
+                for found in of_list(&list, node, config) {
+                    report(node, found, None);
                 }
+                return;
             }
-            match kind {
-                K::USE => lint_attrs::useless(&list, node, true, &mut collect),
-                K::EXTERN_CRATE => lint_attrs::useless(&list, node, false, &mut collect),
-                K::STRUCT | K::ENUM | K::UNION => item_attrs::repr_packed(&list, node, config, &mut collect),
-                K::FN => item_attrs::inline_without_body(&list, node, &mut collect),
-                _ => {}
+            let [plain, test] = [false, true].map(|test| of_list(&list::in_build(node, test), node, config));
+            for found in &plain {
+                report(node, found.clone(), (!test.contains(found)).then_some("cfg(not(test))"));
             }
-            // These come after macros and `cfg`s are expanded: what a `cfg` takes away has no finding.
-            if !found.is_empty() && !list.removed && !list::is_removed(node) {
-                for (lint, at, message) in found {
-                    sink(lint, node, at, message);
-                }
+            for found in test.into_iter().filter(|f| !plain.contains(f)) {
+                report(node, found, Some("cfg(test)"));
             }
         }
     }
+}
+
+/// What the lints find on the attributes of `node`, which are in `list`.
+fn of_list(list: &list::List, node: &SyntaxNode, config: &Config) -> Vec<Found> {
+    use SyntaxKind as K;
+    let mut found: Vec<Found> = Vec::new();
+    let mut collect = |lint: Lint, _: &SyntaxNode, at: TextSize, message: Cow<'static, str>| found.push((lint, at, message));
+    let is_item = is_item(node);
+    if is_item {
+        metered("docs", || docs::four_slashes(node, list, &mut collect));
+    }
+    if !list.entries.is_empty() {
+        lint_attrs::check(list, node, &mut collect);
+        lists::duplicated(list, node, &mut collect);
+        metered("docs", || docs::check(list, node, &mut collect));
+        if is_item {
+            lists::mixed(list, node, &mut collect);
+        }
+    }
+    match node.kind() {
+        K::USE => lint_attrs::useless(list, node, true, &mut collect),
+        K::EXTERN_CRATE => lint_attrs::useless(list, node, false, &mut collect),
+        K::STRUCT | K::ENUM | K::UNION => item_attrs::repr_packed(list, node, config, &mut collect),
+        K::FN => item_attrs::inline_without_body(list, node, &mut collect),
+        _ => {}
+    }
+    // These come after macros and `cfg`s are expanded: what a `cfg` takes away has no finding.
+    if !found.is_empty() && (list.removed || list::is_removed(node)) {
+        found.clear();
+    }
+    found
 }
 
 /// Whether the Rust version that the crate says it needs, at `node`, is before 1.`minor`: the nearest
@@ -155,6 +179,24 @@ mod tests {
         assert_eq!(found(&format!("#[cfg(feature = \"a\")]\n{twice}")), 1);
         assert_eq!(found("#[allow(dead_code)]\n#[cfg_attr(feature = \"a\", allow(dead_code))]\nfn f() {}\n"), 0);
         assert_eq!(found("#[allow(dead_code)]\n#[cfg_attr(clippy, allow(dead_code))]\nfn f() {}\n"), 1);
+    }
+
+    /// #42: what clippy 1.100.1 reports for a library with `--all-targets` (2026-12-23).
+    #[test]
+    fn a_cfg_attr_that_asks_for_test_gives_its_attributes_in_one_of_the_builds() {
+        let duplicated = |text: &str| places(Lint::DuplicatedAttributes, &format!("{text}fn f() {{}}\n"));
+        assert_eq!(duplicated("#[allow(dead_code)]\n#[cfg_attr(test, allow(dead_code))]\n"), [(2, 24)]);
+        assert_eq!(duplicated("#[cfg_attr(not(test), allow(dead_code))]\n#[cfg_attr(test, allow(dead_code))]\n"), []);
+        assert_eq!(duplicated("#[allow(dead_code)]\n#[cfg_attr(all(test, feature = \"a\"), allow(dead_code))]\n"), []);
+        // The one build has the first two, the other the last two.
+        let both = "#[cfg_attr(test, allow(dead_code))]\n#[allow(dead_code)]\n#[cfg_attr(not(test), allow(dead_code))]\n";
+        assert_eq!(duplicated(both), [(2, 9), (3, 29)]);
+        assert_eq!(places(Lint::BlanketClippyRestrictionLints, "#[cfg_attr(test, warn(clippy::restriction))]\nmod a {}\n"), [(1, 23)]);
+        let useless = |attrs: &str| places(Lint::UselessAttribute, &format!("{attrs}\nuse std::io;\n"));
+        assert_eq!(useless("#[cfg_attr(test, allow(foo))]"), [(1, 1)]);
+        // An `allow` that a `use` may have ends the check, in the builds that have it.
+        assert_eq!(useless("#[cfg_attr(test, allow(unused))]\n#[allow(foo)]"), [(2, 1)]);
+        assert_eq!(useless("#[cfg_attr(test, allow(unused))]\n#[cfg_attr(not(test), allow(unused))]\n#[allow(foo)]"), []);
     }
 
     #[test]
