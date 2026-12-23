@@ -10,6 +10,7 @@ pub enum Lint {
     AllowAttributesWithoutReason,
     AlmostCompleteRange,
     ApproxConstant,
+    AwaitHoldingInvalidType,
     BlanketClippyRestrictionLints,
     BlockScrutinee,
     BlocksInConditions,
@@ -31,8 +32,11 @@ pub enum Lint {
     DeprecatedCfgAttr,
     DeprecatedClippyCfgAttr,
     DeprecatedSemver,
+    DisallowedFields,
+    DisallowedMacros,
     DisallowedMethods,
     DisallowedNames,
+    DisallowedTypes,
     DocBrokenLink,
     DocCommentDoubleSpaceLinebreaks,
     DocLazyContinuation,
@@ -93,6 +97,7 @@ pub enum Lint {
     MapUnwrapOr,
     MatchSingleBinding,
     MisrefactoredAssignOp,
+    MissingEnforcedImportRenames,
     MissingSafetyDoc,
     MistypedLiteralSuffixes,
     MixedAttributesStyle,
@@ -122,12 +127,14 @@ pub enum Lint {
     NonsensicalOpenOptions,
     NonstandardMacroBraces,
     OctalEscapes,
+    OnlyUsedInRecursion,
     OptionEnvUnwrap,
     OptionOption,
     Panic,
     PanicInResultFn,
     PartialeqNeImpl,
     PermissionsSetReadonlyFalse,
+    PointersInNomemAsmBlock,
     PossibleMissingComma,
     PossibleMissingElse,
     Precedence,
@@ -146,6 +153,7 @@ pub enum Lint {
     ReserveAfterInitialization,
     SameFunctionsInIfCondition,
     SelfAssignment,
+    SelfOnlyUsedInRecursion,
     SerdeApiMisuse,
     ShouldPanicWithoutExpect,
     SimilarNames,
@@ -214,6 +222,7 @@ impl Lint {
         Lint::AllowAttributesWithoutReason,
         Lint::AlmostCompleteRange,
         Lint::ApproxConstant,
+        Lint::AwaitHoldingInvalidType,
         Lint::BlanketClippyRestrictionLints,
         Lint::BlockScrutinee,
         Lint::BlocksInConditions,
@@ -235,8 +244,11 @@ impl Lint {
         Lint::DeprecatedCfgAttr,
         Lint::DeprecatedClippyCfgAttr,
         Lint::DeprecatedSemver,
+        Lint::DisallowedFields,
+        Lint::DisallowedMacros,
         Lint::DisallowedMethods,
         Lint::DisallowedNames,
+        Lint::DisallowedTypes,
         Lint::DocBrokenLink,
         Lint::DocCommentDoubleSpaceLinebreaks,
         Lint::DocLazyContinuation,
@@ -297,6 +309,7 @@ impl Lint {
         Lint::MapUnwrapOr,
         Lint::MatchSingleBinding,
         Lint::MisrefactoredAssignOp,
+        Lint::MissingEnforcedImportRenames,
         Lint::MissingSafetyDoc,
         Lint::MistypedLiteralSuffixes,
         Lint::MixedAttributesStyle,
@@ -326,12 +339,14 @@ impl Lint {
         Lint::NonsensicalOpenOptions,
         Lint::NonstandardMacroBraces,
         Lint::OctalEscapes,
+        Lint::OnlyUsedInRecursion,
         Lint::OptionEnvUnwrap,
         Lint::OptionOption,
         Lint::Panic,
         Lint::PanicInResultFn,
         Lint::PartialeqNeImpl,
         Lint::PermissionsSetReadonlyFalse,
+        Lint::PointersInNomemAsmBlock,
         Lint::PossibleMissingComma,
         Lint::PossibleMissingElse,
         Lint::Precedence,
@@ -350,6 +365,7 @@ impl Lint {
         Lint::ReserveAfterInitialization,
         Lint::SameFunctionsInIfCondition,
         Lint::SelfAssignment,
+        Lint::SelfOnlyUsedInRecursion,
         Lint::SerdeApiMisuse,
         Lint::ShouldPanicWithoutExpect,
         Lint::SimilarNames,
@@ -412,6 +428,7 @@ impl Lint {
             Lint::AllowAttributesWithoutReason => "clippy::allow_attributes_without_reason",
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
             Lint::ApproxConstant => "clippy::approx_constant",
+            Lint::AwaitHoldingInvalidType => "clippy::await_holding_invalid_type",
             Lint::BlanketClippyRestrictionLints => "clippy::blanket_clippy_restriction_lints",
             Lint::BlockScrutinee => "clippy::block_scrutinee",
             Lint::BlocksInConditions => "clippy::blocks_in_conditions",
@@ -433,8 +450,11 @@ impl Lint {
             Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
             Lint::DeprecatedClippyCfgAttr => "clippy::deprecated_clippy_cfg_attr",
             Lint::DeprecatedSemver => "clippy::deprecated_semver",
+            Lint::DisallowedFields => "clippy::disallowed_fields",
+            Lint::DisallowedMacros => "clippy::disallowed_macros",
             Lint::DisallowedMethods => "clippy::disallowed_methods",
             Lint::DisallowedNames => "clippy::disallowed_names",
+            Lint::DisallowedTypes => "clippy::disallowed_types",
             Lint::DocBrokenLink => "clippy::doc_broken_link",
             Lint::DocCommentDoubleSpaceLinebreaks => "clippy::doc_comment_double_space_linebreaks",
             Lint::DocLazyContinuation => "clippy::doc_lazy_continuation",
@@ -495,6 +515,7 @@ impl Lint {
             Lint::MapUnwrapOr => "clippy::map_unwrap_or",
             Lint::MatchSingleBinding => "clippy::match_single_binding",
             Lint::MisrefactoredAssignOp => "clippy::misrefactored_assign_op",
+            Lint::MissingEnforcedImportRenames => "clippy::missing_enforced_import_renames",
             Lint::MissingSafetyDoc => "clippy::missing_safety_doc",
             Lint::MistypedLiteralSuffixes => "clippy::mistyped_literal_suffixes",
             Lint::MixedAttributesStyle => "clippy::mixed_attributes_style",
@@ -524,12 +545,14 @@ impl Lint {
             Lint::NonsensicalOpenOptions => "clippy::nonsensical_open_options",
             Lint::NonstandardMacroBraces => "clippy::nonstandard_macro_braces",
             Lint::OctalEscapes => "clippy::octal_escapes",
+            Lint::OnlyUsedInRecursion => "clippy::only_used_in_recursion",
             Lint::OptionEnvUnwrap => "clippy::option_env_unwrap",
             Lint::OptionOption => "clippy::option_option",
             Lint::Panic => "clippy::panic",
             Lint::PanicInResultFn => "clippy::panic_in_result_fn",
             Lint::PartialeqNeImpl => "clippy::partialeq_ne_impl",
             Lint::PermissionsSetReadonlyFalse => "clippy::permissions_set_readonly_false",
+            Lint::PointersInNomemAsmBlock => "clippy::pointers_in_nomem_asm_block",
             Lint::PossibleMissingComma => "clippy::possible_missing_comma",
             Lint::PossibleMissingElse => "clippy::possible_missing_else",
             Lint::Precedence => "clippy::precedence",
@@ -548,6 +571,7 @@ impl Lint {
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
             Lint::SameFunctionsInIfCondition => "clippy::same_functions_in_if_condition",
             Lint::SelfAssignment => "clippy::self_assignment",
+            Lint::SelfOnlyUsedInRecursion => "clippy::self_only_used_in_recursion",
             Lint::SerdeApiMisuse => "clippy::serde_api_misuse",
             Lint::ShouldPanicWithoutExpect => "clippy::should_panic_without_expect",
             Lint::SimilarNames => "clippy::similar_names",
@@ -654,6 +678,7 @@ impl Lint {
             | Lint::PubUnderscoreFields
             | Lint::RefOptionRef
             | Lint::SameFunctionsInIfCondition
+            | Lint::SelfOnlyUsedInRecursion
             | Lint::ShouldPanicWithoutExpect
             | Lint::SimilarNames
             | Lint::StringSlice
@@ -690,6 +715,7 @@ impl Lint {
             | Lint::SerdeApiMisuse
             | Lint::UselessAttribute => Level::Deny,
             Lint::AlmostCompleteRange
+            | Lint::AwaitHoldingInvalidType
             | Lint::BlanketClippyRestrictionLints
             | Lint::BlockScrutinee
             | Lint::BlocksInConditions
@@ -705,8 +731,11 @@ impl Lint {
             | Lint::DefaultInsteadOfIterEmpty
             | Lint::DeprecatedCfgAttr
             | Lint::DeprecatedClippyCfgAttr
+            | Lint::DisallowedFields
+            | Lint::DisallowedMacros
             | Lint::DisallowedMethods
             | Lint::DisallowedNames
+            | Lint::DisallowedTypes
             | Lint::DocLazyContinuation
             | Lint::DocNestedRefdefs
             | Lint::DocOverindentedListItems
@@ -744,6 +773,7 @@ impl Lint {
             | Lint::ManualTake
             | Lint::MatchSingleBinding
             | Lint::MisrefactoredAssignOp
+            | Lint::MissingEnforcedImportRenames
             | Lint::MissingSafetyDoc
             | Lint::MixedAttributesStyle
             | Lint::MixedCaseHexLiterals
@@ -765,8 +795,10 @@ impl Lint {
             | Lint::NonMinimalCfg
             | Lint::NonstandardMacroBraces
             | Lint::OctalEscapes
+            | Lint::OnlyUsedInRecursion
             | Lint::PartialeqNeImpl
             | Lint::PermissionsSetReadonlyFalse
+            | Lint::PointersInNomemAsmBlock
             | Lint::PossibleMissingElse
             | Lint::Precedence
             | Lint::PrintLiteral
@@ -834,6 +866,7 @@ impl Lint {
             | Lint::NeedlessBorrowedReference
             | Lint::NeedlessIfs
             | Lint::NeedlessLifetimes
+            | Lint::OnlyUsedInRecursion
             | Lint::PartialeqNeImpl
             | Lint::Precedence
             | Lint::RedundantAtRestPattern
@@ -867,8 +900,11 @@ impl Lint {
             | Lint::CmpNull
             | Lint::CollapsibleIf
             | Lint::DefaultInsteadOfIterEmpty
+            | Lint::DisallowedFields
+            | Lint::DisallowedMacros
             | Lint::DisallowedMethods
             | Lint::DisallowedNames
+            | Lint::DisallowedTypes
             | Lint::DocLazyContinuation
             | Lint::DocOverindentedListItems
             | Lint::DuplicateUnderscoreArgument
@@ -882,6 +918,7 @@ impl Lint {
             | Lint::LegacyNumericConstants
             | Lint::MainRecursion
             | Lint::ManualNonExhaustive
+            | Lint::MissingEnforcedImportRenames
             | Lint::MissingSafetyDoc
             | Lint::MixedAttributesStyle
             | Lint::MixedCaseHexLiterals
@@ -914,6 +951,7 @@ impl Lint {
             | Lint::WritelnEmptyString
             | Lint::ZeroPtr => &["clippy::all", "clippy::style"],
             Lint::AlmostCompleteRange
+            | Lint::AwaitHoldingInvalidType
             | Lint::BlanketClippyRestrictionLints
             | Lint::BlockScrutinee
             | Lint::CrateInMacroDef
@@ -932,6 +970,7 @@ impl Lint {
             | Lint::MultiAssignments
             | Lint::OctalEscapes
             | Lint::PermissionsSetReadonlyFalse
+            | Lint::PointersInNomemAsmBlock
             | Lint::PossibleMissingElse
             | Lint::ReprPackedWithoutAbi
             | Lint::SuspiciousArithmeticImpl
@@ -989,6 +1028,7 @@ impl Lint {
             | Lint::PubUnderscoreFields
             | Lint::RefOptionRef
             | Lint::SameFunctionsInIfCondition
+            | Lint::SelfOnlyUsedInRecursion
             | Lint::ShouldPanicWithoutExpect
             | Lint::SimilarNames
             | Lint::StructExcessiveBools
@@ -1287,9 +1327,19 @@ impl Lint {
             | Lint::PermissionsSetReadonlyFalse
             | Lint::SuspiciousOpenOptions => crate::syntax::options::gap(self),
             Lint::CognitiveComplexity | Lint::TooManyLines => crate::syntax::cognitive::gap(self),
-            Lint::DisallowedMethods | Lint::Exit | Lint::UnusedAsync | Lint::UnusedAsyncTraitImpl | Lint::UnusedSelf => {
-                crate::syntax::uses::gap(self)
-            }
+            Lint::AwaitHoldingInvalidType
+            | Lint::DisallowedFields
+            | Lint::DisallowedMacros
+            | Lint::DisallowedMethods
+            | Lint::DisallowedTypes
+            | Lint::Exit
+            | Lint::MissingEnforcedImportRenames
+            | Lint::OnlyUsedInRecursion
+            | Lint::PointersInNomemAsmBlock
+            | Lint::SelfOnlyUsedInRecursion
+            | Lint::UnusedAsync
+            | Lint::UnusedAsyncTraitImpl
+            | Lint::UnusedSelf => crate::syntax::uses::gap(self),
             Lint::FnParamsExcessiveBools
             | Lint::OptionOption
             | Lint::RefOptionRef

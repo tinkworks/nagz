@@ -39,6 +39,7 @@ impl Dir {
     /// `nagz <args>`, run in the directory `cwd` of this one.
     fn nagz(&self, cwd: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_nagz"))
+            .args(["--preview", "all"])
             .args(args)
             .current_dir(self.0.join(cwd))
             .env_remove("CLIPPY_CONF_DIR")
@@ -237,6 +238,25 @@ fn a_directory_or_a_link_that_git_ignores_is_not_forgotten() {
         }
         for args in [&["."][..], &[".", "--base", "main"]] {
             assert_eq!(places(&d.nagz(".", args)), [""; 0], "{file} {args:?}");
+        }
+    }
+}
+
+/// A link that git ignores is a module's only when a Rust file is behind it, inside the tree or not listed.
+#[cfg(unix)]
+#[test]
+fn an_ignored_link_to_a_directory_without_rust_files_hides_nothing() {
+    for (file, places_at) in [("docs/a.md", &["src/lib.rs:3:1"][..]), ("docs/deep/a.rs", &[])] {
+        let d = Dir::new();
+        d.write(".gitignore", "/src/docs\n");
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["add", "-A"]);
+        d.git(&["commit", "-q", "-m", "base"]);
+        package_with_mods(&d);
+        d.write(file, "");
+        std::os::unix::fs::symlink("../docs", d.0.join("src/docs")).expect("a symlink");
+        for args in [&["."][..], &[".", "--base", "main"]] {
+            assert_eq!(places(&d.nagz(".", args)), places_at, "{file} {args:?}");
         }
     }
 }

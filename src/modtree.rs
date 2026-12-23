@@ -212,6 +212,9 @@ pub struct Summary {
     /// It has no `serde(default)`: a build that doesn't know the field writes a cache back without it, and such a cache must not
     /// answer that there are none.
     pub in_macros: Vec<ModDecl>,
+    /// Each `include!` of a file in `OUT_DIR` where items are, as a `mod` with no name in its place: a build script may write
+    /// `mod`s there ([`crate::generated`]). It has no `serde(default)` for the reason above.
+    pub made: Vec<ModDecl>,
     pub macros: StdNames,
     /// The text has a `macro_rules!`, which a file that renames a macro of std's may not know the names of.
     pub has_rules: bool,
@@ -223,12 +226,13 @@ pub struct Summary {
 pub fn summarize(text: &str) -> Summary {
     let (modules, macros) = (declares_file_module(text), arguments::may_rename_std(text));
     let has_rules = text.contains("macro_rules");
-    if !modules && !macros {
+    let made = text.contains("OUT_DIR") && text.contains("include");
+    if !modules && !macros && !made {
         return Summary { has_rules, ..Summary::default() };
     }
     let Some(source) = nesting::tree(text) else { return Summary { has_rules, ..Summary::default() } };
     let mut summary = Summary { has_rules, ..Summary::default() };
-    if modules {
+    if modules || made {
         let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
         kept_texts(&texts, &mut summary.inner);
         summary.cfgs = cfgs_of(&texts);
@@ -281,6 +285,7 @@ fn collect(
             ast::Item::Module(module) => module,
             ast::Item::MacroCall(call) => {
                 in_tokens(call.token_tree(), inline, &mut out.in_macros);
+                out.made.extend(made_by_a_script(&call, inline, (above, cfgs)));
                 continue;
             }
             ast::Item::MacroRules(rules) => {
@@ -335,6 +340,32 @@ fn collect(
             });
         }
     }
+}
+
+/// The [`Summary::made`] of `call`, in the modules `inline` that hand down `above` and are under `cfgs`.
+fn made_by_a_script(call: &ast::MacroCall, inline: &[(String, Option<String>)], (above, cfgs): (&Inherited, &[String])) -> Option<ModDecl> {
+    let name = call.path()?.segment()?.name_ref()?;
+    if name.text() != "include" || !call.token_tree()?.syntax().text().to_string().contains("OUT_DIR") {
+        return None;
+    }
+    // rustc gives a macro's call no level.
+    let texts: Vec<String> = call.attrs().map(|a| attr_text(&a)).filter(|t| t.starts_with("cfg(")).collect();
+    let mut above = above.clone();
+    kept_texts(&texts, &mut above);
+    let (inline, inline_paths) = around_it(inline);
+    Some(ModDecl {
+        inline,
+        inline_paths,
+        name: String::new(),
+        path: None,
+        cfg_paths: Vec::new(),
+        above,
+        public: false,
+        macro_use: false,
+        cfgs: cfgs.iter().cloned().chain(cfgs_of(&texts)).collect(),
+        open: false,
+        hidden: false,
+    })
 }
 
 /// The names of the modules `inline` and their `#[path]`s, as a [`ModDecl`] has them.
@@ -427,6 +458,25 @@ pub(crate) fn loads(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files
 /// Where the file that `decl` loads may be. `mod_rs` says whether the modules of `file` live beside it, as those of a crate
 /// root do, or in the directory of its name.
 fn places(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Vec<PathBuf> {
+    let (nested, name_of_file) = around(file, mod_rs, decl);
+    let candidates = if let Some(path) = &decl.path {
+        vec![nested.join(path)]
+    } else {
+        let dir = nested.join(name_of_file);
+        vec![dir.join(format!("{}.rs", decl.name)), dir.join(&decl.name).join("mod.rs")]
+    };
+    candidates.into_iter().map(|c| normalize(&c, files)).collect()
+}
+
+/// The directory of the modules of the module that `decl` is in, in `file`.
+pub(crate) fn module_dir(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> PathBuf {
+    let (nested, name_of_file) = around(file, mod_rs, decl);
+    normalize(&nested.join(name_of_file), files)
+}
+
+/// The directory that a `#[path]` of `decl`, in `file`, starts from, and the one in it that its modules without a `#[path]` are in:
+/// none, an empty path, when they are in the first.
+fn around(file: &Path, mod_rs: bool, decl: &ModDecl) -> (PathBuf, PathBuf) {
     let dir = file.parent().unwrap_or(Path::new(""));
     // As rustc's `mod_dir_path`: the modules of a file that isn't a crate root, a `mod.rs` or a `#[path]` file live in the
     // directory of its name, but a `#[path]` at its top level, or on an inline module, starts from the file's directory.
@@ -441,13 +491,7 @@ fn places(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Vec<P
             nested.push(name);
         }
     }
-    let candidates = if let Some(path) = &decl.path {
-        vec![nested.join(path)]
-    } else {
-        nested.extend(name_of_file);
-        vec![nested.join(format!("{}.rs", decl.name)), nested.join(&decl.name).join("mod.rs")]
-    };
-    candidates.into_iter().map(|c| normalize(&c, files)).collect()
+    (nested, name_of_file.map_or_default(PathBuf::from))
 }
 
 /// Whether `path` is in the tree of `root`.
@@ -496,9 +540,24 @@ pub(crate) struct View {
     pub(crate) mod_rs: bool,
 }
 
+impl View {
+    /// How a file is had that the `include!` `decl` of [`Summary::made`] loads, in a file with this `summary` that is had as `self`.
+    /// Whether the build script's `mod` is `pub` isn't known.
+    pub(crate) fn of_included(&self, summary: &Summary, decl: &ModDecl) -> View {
+        let mut above = self.above.clone();
+        for more in [&summary.inner, &decl.above] {
+            above.attrs.extend(more.attrs.iter().cloned());
+            above.test |= more.test;
+            above.test_code |= more.test_code;
+        }
+        let of_root = self.of_root.or(Some(self.above.attrs.len() + summary.inner.attrs.len()));
+        View { above, builds: self.builds, of_root, private: true, open: false, hidden: false, mod_rs: true }
+    }
+}
+
 /// More ways for a package to have a file than this are too many to lint it for. No package written by hand comes near it,
 /// and without an end, modules that load each other twice by `#[path]` would double them at each step.
-const MOST_VIEWS: usize = 64;
+pub(crate) const MOST_VIEWS: usize = 64;
 
 /// How many files a file may be in: real module trees are far shallower.
 const DEEPEST: usize = 64;
@@ -512,8 +571,8 @@ pub(crate) struct ModTree {
     cut: BTreeSet<PathBuf>,
     /// Where a `mod` looks for a file and there is none.
     absent: BTreeSet<PathBuf>,
-    /// Those of them that aren't in the tree: nobody can say whether there is one.
-    outside: BTreeSet<PathBuf>,
+    /// Those of them that aren't in the tree, each with the file that has the `mod`: nobody can say whether there is one.
+    outside: BTreeSet<(PathBuf, PathBuf)>,
     /// The files that a `mod` loads if a `cfg_attr` says so. Their crate isn't known to have them.
     perhaps: BTreeSet<PathBuf>,
     /// Each file with a `mod` that a build may have and that has no file in the tree, and what rustc says of it.
@@ -589,6 +648,39 @@ impl ModTree {
         }
     }
 
+    /// Add `file`, had as `views` say, and what it loads, but for what the crates of `known` have: the files that are new here or had
+    /// in one more way. What a `mod` in them finds no file for isn't noted.
+    pub(crate) fn guess(
+        &mut self,
+        file: &Path,
+        views: &[(usize, View)],
+        known: &ModTree,
+        (summaries, files): (&HashMap<PathBuf, Summary>, &dyn Files),
+    ) -> Vec<PathBuf> {
+        let mut one = ModTree::default();
+        for of in views {
+            one.file(file, of.clone(), (false, &Features::new(), &[]), (summaries, files), &mut Vec::new());
+        }
+        self.cut.extend(one.cut);
+        let mut added = Vec::new();
+        for (file, views) in one.files.into_iter().filter(|(file, _)| !known.files.contains_key(file)) {
+            let have = self.files.entry(file.clone()).or_default();
+            for view in views {
+                if !have.contains(&view) {
+                    have.push(view);
+                }
+            }
+            added.push(file);
+        }
+        added
+    }
+
+    /// Say nothing of a file that isn't one of `these`, nor of one that is had in more ways than are followed: half a guess is none.
+    pub(crate) fn keep(&mut self, these: &HashSet<PathBuf>) {
+        self.files.retain(|file, views| these.contains(file) && views.len() <= MOST_VIEWS && !self.cut.contains(file));
+        self.cut.clear();
+    }
+
     /// The files that a `mod` among the tokens of a macro names, with those that they load: a crate may have them, and nobody
     /// knows what they inherit. None of them has [`ModTree::views`].
     pub(crate) fn by_macros(&self) -> &HashSet<PathBuf> {
@@ -611,8 +703,8 @@ impl ModTree {
         any_in(&self.absent, dir)
     }
 
-    /// The files that a `mod` loads from outside of the tree.
-    pub(crate) fn outside(&self) -> &BTreeSet<PathBuf> {
+    /// The files that a `mod` loads from outside of the tree, each with the file that has the `mod`.
+    pub(crate) fn outside(&self) -> &BTreeSet<(PathBuf, PathBuf)> {
         &self.outside
     }
 
@@ -717,7 +809,7 @@ impl ModTree {
                     self.file(child, (package, view), (built, on, &with), (summaries, files), around);
                 }
                 self.perhaps.extend(found);
-                self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)));
+                self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)).map(|p| (p, file.to_path_buf())));
             }
             let Some(child) = loads(file, mod_rs, decl, files) else {
                 let places = places(file, mod_rs, decl, files);
@@ -727,7 +819,7 @@ impl ModTree {
                     let without: Vec<String> = has.iter().cloned().chain(off).collect();
                     self.lost(file, decl, &places, &without, files);
                 }
-                self.outside.extend(places.iter().filter(|p| !inside(files.root(), p)).cloned());
+                self.outside.extend(places.iter().filter(|p| !inside(files.root(), p)).map(|p| (p.clone(), file.to_path_buf())));
                 self.absent.extend(places);
                 continue;
             };

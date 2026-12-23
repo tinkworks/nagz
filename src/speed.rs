@@ -142,8 +142,8 @@ mod tests {
 
     /// The work of a run on `files`, after one run that sets up what a process sets up once.
     fn cost(files: &dyn Files) -> Counted {
-        let mut config = Config::default();
-        // Off, these look at nothing.
+        let mut config = Config::with_every_preview();
+        // At allow, these look at nothing.
         for lint in crate::syntax::scan::ON_DEMAND {
             config.set_on_command_line(lint.name(), crate::Level::Warn);
         }
@@ -266,6 +266,24 @@ mod tests {
                 assert!(now.abs_diff(before) <= 2 + before / 1000, "{name}: {before} then {now}");
             }
         }
+    }
+
+    /// A family none of whose lints is on is not run: what a lint in preview costs is nothing. A family with no list in
+    /// `FAMILIES` is run all the same, and so are the lints outside of that table.
+    #[test]
+    fn a_family_with_no_lint_on_costs_nothing() {
+        let text = std::fs::read_to_string(at("tests/speed/corpus/git.rs.txt")).unwrap();
+        let work = |config: &Config| counts(|| drop(crate::lint_source(&text, config)));
+        let listed = crate::syntax::listed_meters();
+        let run = |counted: &Counted| counted.keys().filter(|name| listed.contains(*name)).count();
+        let every = work(&Config::default());
+        assert!(run(&every) > 15, "{every:?}");
+        let mut off = Config::default();
+        off.on = crate::preview::LintSet::of(&[]);
+        let none = work(&off);
+        assert_eq!(run(&none), 0, "{none:?}");
+        let all = |counted: &Counted| counted.values().map(|w| w.allocations).sum::<u64>();
+        assert!(all(&none) * 10 < all(&every) * 9, "{} of {}", all(&none), all(&every));
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! attribute (`#[command(check = "a::f")]`), or in a name that `paste!` puts together (`[<handle_ $name>]`).
 
 use super::super::bare;
-use crate::outline::is_comment;
-use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
+use super::macros::{Rule, Token, may_give_include, may_glue, read, tokens};
+use crate::outline::{after_lines, is_comment};
+use ra_ap_rustc_lexer::TokenKind;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
@@ -21,9 +22,8 @@ enum Mention<'a> {
 }
 
 /// Give `found` what `text` mentions other than to call it. A word is a call when `(` follows it, and a method or a function's
-/// own name when `.` or `fn` is before it; a turbofish is a mention. The lexer keeps comments out.
-fn mentions<'a>(text: &'a str, found: &mut dyn FnMut(Mention<'a>)) {
-    let mut at = 0usize;
+/// own name when `.` or `fn` is before it; a turbofish is a mention.
+fn mentions<'a>(tokens: &[Token<'a>], found: &mut dyn FnMut(Mention<'a>)) {
     // A mention, unless a `(` is next.
     let mut waiting = None;
     // The three tokens before, the last one last.
@@ -32,13 +32,8 @@ fn mentions<'a>(text: &'a str, found: &mut dyn FnMut(Mention<'a>)) {
     let mut attribute = 0usize;
     // The written parts of a `[<`, and whether a `.` or a `fn` is before it.
     let mut paste: Option<(Vec<&str>, bool)> = None;
-    for token in tokenize(text, FrontmatterAllowed::No) {
-        let start = at;
-        at = at.saturating_add(token.len as usize);
-        if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
-            continue;
-        }
-        let word = text.get(start..at).unwrap_or_default();
+    for token in tokens {
+        let word = token.text;
         if let Some(mention) = waiting.take()
             && token.kind != TokenKind::OpenParen
         {
@@ -127,11 +122,16 @@ pub(super) struct Indirect {
 impl Indirect {
     pub(super) fn of(text: &str) -> Indirect {
         let mut out = Indirect::default();
-        mentions(text, &mut |mention| match mention {
+        let tokens = tokens(text);
+        mentions(&tokens, &mut |mention| match mention {
             Mention::Word(_) => {}
             Mention::Text(name) => drop(out.texts.insert(name.to_string())),
             Mention::Pasted(parts) => out.pasted.add(parts),
         });
+        let macros = read(&tokens, &|_| true);
+        let apart: HashSet<&str> = macros.rules.iter().filter(|r| r.apart).map(|r| r.name.as_str()).collect();
+        out.texts.extend(macros.given.into_iter().filter(|(to, _)| apart.contains(to.as_str())).map(|(_, name)| name));
+        out.texts.extend(macros.glued);
         out
     }
 
@@ -149,6 +149,15 @@ pub(crate) struct Scan {
     /// It has an `include!`, whose file may name anything.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) includes: bool,
+    /// Its `macro_rules!`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) rules: Vec<Rule>,
+    /// The macros that it calls with a call of one of the names, and that name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) given: Vec<(String, String)>,
+    /// The macros that it calls with the word `include`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) given_include: Vec<String>,
 }
 
 /// How many names a text is searched for before it is lexed: with more it is lexed at once, or the work would grow with the
@@ -158,21 +167,29 @@ const MOST_SEARCHES: usize = 16;
 /// Which names of `wanted` `text` may use as a value.
 pub(crate) fn scan(text: &str, wanted: &BTreeSet<String>) -> Scan {
     let mut named: BTreeSet<&String> = BTreeSet::new();
-    if wanted.len() > MOST_SEARCHES || text.contains("[<") || wanted.iter().any(|name| text.contains(name.as_str())) {
+    let mut out = Scan { includes: includes(text), ..Scan::default() };
+    let by_name = wanted.len() > MOST_SEARCHES || text.contains("[<") || wanted.iter().any(|name| text.contains(name.as_str()));
+    let by_macro = || text.contains("macro_rules") || may_give_include(text) || (wanted.iter().any(|n| n.contains('_')) && may_glue(text));
+    if by_name || by_macro() {
         let mut pasted = Pasted::default();
-        mentions(text, &mut |mention| match mention {
+        let tokens = tokens(text);
+        mentions(&tokens, &mut |mention| match mention {
             Mention::Word(name) | Mention::Text(name) => named.extend(wanted.get(name)),
             Mention::Pasted(parts) => pasted.add(parts),
         });
         named.extend(wanted.iter().filter(|name| pasted.may_be(name)));
+        let macros = read(&tokens, &|name| wanted.contains(name));
+        named.extend(macros.glued.iter().filter_map(|name| wanted.get(name)));
+        (out.rules, out.given, out.given_include) = (macros.rules, macros.given, macros.given_include);
     }
-    Scan { named: named.into_iter().cloned().collect(), includes: includes(text) }
+    out.named = named.into_iter().cloned().collect();
+    out
 }
 
 /// Does `text` have an `include!`, or a `use` that gives it another name? A scan that may say yes for nothing.
 pub(crate) fn includes(text: &str) -> bool {
     text.match_indices("include").any(|(at, word)| {
-        let after = text[at + word.len()..].trim_start();
+        let after = after_lines(&text[at + word.len()..]);
         let before = text[..at].trim_end();
         let before = before.strip_suffix("r#").unwrap_or(before);
         let renames = after.strip_prefix("as").is_some_and(|a| a.starts_with(char::is_whitespace) || is_comment(a));
@@ -243,6 +260,8 @@ mod tests {
             "use std::r#include as inc;",
             "use std::include /* c */ as inc;",
             "use std::include as/* c */inc;",
+            "include // c\n!(\"x\")",
+            "include // c\n// d\n  !(\"x\")",
         ] {
             assert!(super::includes(text), "{text}");
         }
@@ -253,6 +272,7 @@ mod tests {
             "// (don't include\n// the text)",
             "use a::include;",
             "include as u8",
+            "// what to include // or\nlet x = !y;",
         ] {
             assert!(!super::includes(text), "{text}");
         }

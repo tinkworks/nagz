@@ -195,7 +195,7 @@ fn clippy(root: &Path) -> Result<BTreeSet<Found>, String> {
 
 /// What nagz reports for the crate at `root`.
 pub(crate) fn nagz(root: &Path) -> BTreeSet<Found> {
-    let report = lint_tree(root, &Config::default(), &mut Cache::default(), 2);
+    let report = lint_tree(root, &Config::with_every_preview(), &mut Cache::default(), 2);
     report
         .findings
         .iter()

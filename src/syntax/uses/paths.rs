@@ -106,6 +106,81 @@ pub(super) fn canonical<S: AsRef<str>>(path: &[S]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Are the configured path `entry` and `path` one item's?
+pub(super) fn same(entry: &str, path: &[String]) -> bool {
+    let entry = canonical(&entry.split("::").collect::<Vec<_>>());
+    entry.is_some() && entry == canonical(path)
+}
+
+/// The modules at the root of std that are those of `core` themselves, and those that are `alloc`'s. The others are std's own.
+const SHARED: &[(&str, &[&str])] = &[
+    (
+        "core",
+        &[
+            "any", "array", "cell", "char", "clone", "cmp", "convert", "default", "future", "hint", "iter", "marker", "mem", "ops",
+            "option", "pin", "ptr", "result",
+        ],
+    ),
+    ("alloc", &["borrow", "boxed", "fmt", "rc", "slice", "str", "string", "vec"]),
+];
+
+/// Are the configured path `entry` and `path`, which may be modules, one item's?
+pub(super) fn same_import(entry: &str, path: &[String]) -> bool {
+    let entry: Vec<&str> = entry.split("::").collect();
+    let home = |root: &str, module: &str| {
+        let of = SHARED.iter().find(|(_, modules)| modules.contains(&module));
+        if root == "std" { of.map_or("std", |(root, _)| root).to_string() } else { root.to_string() }
+    };
+    if let ([a, module], [b, _]) = (entry.as_slice(), path)
+        && home(a, module) != home(b, module)
+    {
+        return false;
+    }
+    canonical(&entry).is_some_and(|e| Some(e) == canonical(path))
+}
+
+/// Structs and enums of std, by module, and whether every one has something to drop: what is known not to be a trait or an alias.
+const TYPES: &[(&str, &[&str], bool)] = &[
+    ("boxed", &["Box"], true),
+    ("cell", &["Cell", "OnceCell", "RefCell", "UnsafeCell"], false),
+    ("collections", &["BTreeMap", "BTreeSet", "BinaryHeap", "HashMap", "HashSet", "LinkedList", "VecDeque"], true),
+    ("ffi", &["CStr", "OsStr"], false),
+    ("ffi", &["CString", "OsString"], true),
+    ("fs", &["File"], true),
+    ("fs", &["OpenOptions", "Permissions"], false),
+    ("io", &["Error"], false),
+    ("net", &["IpAddr", "Ipv4Addr", "Ipv6Addr", "SocketAddr"], false),
+    ("net", &["TcpListener", "TcpStream", "UdpSocket"], true),
+    ("ops", &["Range", "RangeFrom", "RangeFull", "RangeInclusive", "RangeTo", "RangeToInclusive"], false),
+    ("option", &["Option"], false),
+    ("path", &["Path"], false),
+    ("path", &["PathBuf"], true),
+    ("process", &["Command"], true),
+    ("rc", &["Rc"], true),
+    ("result", &["Result"], false),
+    ("string", &["String"], true),
+    ("sync", &["Arc"], true),
+    ("sync", &["Barrier", "Condvar", "Mutex", "Once", "OnceLock", "RwLock"], false),
+    ("time", &["Duration", "Instant", "SystemTime"], false),
+    ("vec", &["Vec"], true),
+];
+
+/// Is `path`, in its one form, a struct or an enum of std's that is known here?
+pub(super) fn is_std_type(path: &[String]) -> bool {
+    std_type(path).is_some()
+}
+
+/// Is `path` a type of std's whose every value has something to drop?
+pub(super) fn has_drop(path: &[String]) -> bool {
+    canonical(path).as_deref().and_then(std_type).unwrap_or(false)
+}
+
+fn std_type(path: &[String]) -> Option<bool> {
+    let [root, module, name] = path else { return None };
+    let found = TYPES.iter().find(|(m, names, _)| m == module && names.contains(&name.as_str()))?;
+    (root == "std").then_some(found.2)
+}
+
 /// Is `name` the name of a primitive type?
 pub(super) fn is_primitive(name: &str) -> bool {
     PRIMITIVES.contains(&name)
@@ -113,7 +188,7 @@ pub(super) fn is_primitive(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::canonical;
+    use super::{canonical, same_import};
 
     #[test]
     fn the_crates_of_std_are_one() {
@@ -121,6 +196,13 @@ mod tests {
         assert_eq!(canonical(&["core", "time", "Duration", "from_secs"]), canonical(&["std", "time", "Duration", "from_secs"]));
         assert_eq!(canonical(&["std", "collections", "hash_map", "HashMap", "new"]), canonical(&["std", "collections", "HashMap", "new"]));
         assert_eq!(canonical(&["alloc", "collections", "btree_map", "BTreeMap", "new"]).unwrap()[2], "BTreeMap");
+    }
+
+    #[test]
+    fn a_module_of_std_s_own_is_not_core_s() {
+        let same = |a: &str, b: &str| same_import(a, &b.split("::").map(String::from).collect::<Vec<_>>());
+        assert!(same("std::fmt", "alloc::fmt") && same("core::mem", "std::mem") && same("std::sync::atomic", "core::sync::atomic"));
+        assert!(!same("std::fmt", "core::fmt") && !same("std::sync", "core::sync") && !same("core::time", "std::time"));
     }
 
     #[test]
