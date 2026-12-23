@@ -18,6 +18,7 @@ use crate::targets::targets;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use toml::{Table, Value};
 
 /// A path as other crates write it, from the crate's name, and the path in std of the item that it leads to.
@@ -51,12 +52,15 @@ impl Reexports {
     }
 }
 
+/// The names of a module, one set for all of its globs.
+type Hidden = Arc<BTreeSet<String>>;
+
 /// What a library hands on, by paths from its root.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Exports {
     names: BTreeMap<Vec<String>, Vec<String>>,
     /// The modules with a glob of std's: the module, the path of the glob, and the names there that hide the glob's.
-    globs: Vec<(Vec<String>, Vec<String>, BTreeSet<String>)>,
+    globs: Vec<(Vec<String>, Vec<String>, Hidden)>,
 }
 
 impl Exports {
@@ -259,10 +263,13 @@ pub(crate) fn may_name_a_module(text: &str, name: &str) -> bool {
         ["mod", "as"].iter().any(|word| before.len() < at && before.strip_suffix(word).is_some_and(|b| !b.ends_with(in_word)))
     };
     let imported = |import: &str| {
+        // `name::{self, ..}`. Any `self` of the import counts: one look for all the places in it.
+        let itself = has_word(import, "self");
         places(import).into_iter().any(|at| {
             let (before, after) = (import[..at].trim_end(), import[at + name.len()..].trim_start());
             let of_another = before.ends_with(['{', ',']) || before.strip_suffix("::").is_some_and(|b| b.trim_end().ends_with(in_word));
-            of_another && !after.starts_with("::") && after.strip_prefix("as").is_none_or(|rest| rest.starts_with(in_word))
+            let of_a_path = after.strip_prefix("::").is_some_and(|below| !(itself && below.trim_start().starts_with('{')));
+            of_another && !of_a_path && after.strip_prefix("as").is_none_or(|rest| rest.starts_with(in_word))
         })
     };
     let all = places(text);
@@ -358,7 +365,7 @@ pub(crate) fn exports<T: AsRef<str>>(
     if names.fuel.get() == 0 { Exports::default() } else { out }
 }
 
-/// How much is looked at in one library, at most: names, the items and the globs that may give them, and the text of their `cfg`s.
+/// How much is looked at in one library, at most: names, the items and the globs that may give them, and the text of their `cfg`s and paths.
 const FUEL: usize = 100_000;
 
 /// How many modules the globs of one may lead to.
@@ -428,6 +435,11 @@ impl Names<'_, '_> {
     fn spend(&self, steps: usize) -> bool {
         self.fuel.set(self.fuel.get().saturating_sub(steps));
         self.fuel.get() > 0
+    }
+
+    /// Takes what a copy of `path` costs: one may be as long as the file, and many names may lead to it.
+    fn spend_on(&self, path: &[String]) -> bool {
+        self.spend(path.iter().map(String::len).sum::<usize>() / 64)
     }
 
     /// `None` too when no work is left.
@@ -506,6 +518,9 @@ impl Names<'_, '_> {
 
     /// What the path of a `use` in the module `m` leads to.
     fn resolve(&self, m: usize, path: &[String], depth: usize) -> Meaning {
+        if !self.spend_on(path) {
+            return Meaning::Other;
+        }
         let mut at = m;
         let mut rest = path;
         let mut from_here = false;
@@ -549,7 +564,7 @@ impl Names<'_, '_> {
 
     /// The names that the module `m` may give, those of the modules that its globs name too, and the globs of std's among those.
     /// False when a glob or a macro may give others.
-    fn given(&self, m: usize, seen: &mut HashSet<usize>, names: &mut BTreeSet<String>, globs: &mut Vec<Vec<String>>) -> bool {
+    fn given(&self, m: usize, seen: &mut HashSet<usize>, names: &mut BTreeSet<String>, globs: &mut BTreeSet<Vec<String>>) -> bool {
         if !seen.insert(m) {
             return true;
         }
@@ -566,7 +581,7 @@ impl Names<'_, '_> {
                 (Some(true), public) => match self.resolve(m, &glob.path, 1) {
                     Meaning::Module(t) if public => self.given(t, seen, names, globs),
                     Meaning::Std(path) if public => {
-                        globs.push(path);
+                        globs.insert(path);
                         true
                     }
                     _ => false,
@@ -579,12 +594,12 @@ impl Names<'_, '_> {
 
     /// Put what other crates see of the module `m`, at `path`, in `out`. `around` has the modules on the way to it.
     fn export(&self, m: usize, path: &mut Vec<String>, around: &mut Vec<usize>, out: &mut Exports) {
-        let (mut names, mut globs) = (BTreeSet::new(), Vec::new());
+        let (mut names, mut globs) = (BTreeSet::new(), BTreeSet::new());
         let all = self.given(m, &mut HashSet::new(), &mut names, &mut globs);
         for name in &names {
             path.push(name.clone());
             match self.lookup(m, name, true, 0) {
-                Some(Meaning::Std(item)) => drop(out.names.insert(path.clone(), item)),
+                Some(Meaning::Std(item)) if self.spend_on(path) => drop(out.names.insert(path.clone(), item)),
                 Some(Meaning::Module(t)) if !around.contains(&t) && around.len() < DEEPEST => {
                     around.push(t);
                     self.export(t, path, around, out);
@@ -595,7 +610,8 @@ impl Names<'_, '_> {
             path.pop();
         }
         if all {
-            out.globs.extend(globs.into_iter().map(|glob| (path.clone(), glob, names.clone())));
+            let names = Arc::new(names);
+            out.globs.extend(globs.into_iter().take_while(|_| self.spend_on(path)).map(|glob| (path.clone(), glob, Arc::clone(&names))));
         }
     }
 }
@@ -608,14 +624,19 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
 
-    /// What a library of `files` hands on of `Instant` and `sleep`, as `path = item`.
-    fn handed_on(files: &[(&str, &str)], features: &[&str]) -> Vec<String> {
+    /// What a library of `files` hands on.
+    fn exported(files: &[(&str, &str)], features: &[&str]) -> Exports {
         let manifest = ("Cargo.toml", "[package]\nname = \"shim\"\nedition = \"2024\"\n");
         let all = files.iter().chain([&manifest]).map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()));
         let files = Memory::new(all);
         let on: BTreeSet<String> = features.iter().map(ToString::to_string).collect();
         let text = |path: &Path| files.text(path);
-        let found: Exports = exports(Path::new(""), &files, &on, &text, &|_, text| outline(text, 2024));
+        exports(Path::new(""), &files, &on, &text, &|_, text| outline(text, 2024))
+    }
+
+    /// What a library of `files` hands on of `Instant` and `sleep`, as `path = item`.
+    fn handed_on(files: &[(&str, &str)], features: &[&str]) -> Vec<String> {
+        let found = exported(files, features);
         let wanted = ["std::time::Instant::now", "std::thread::sleep"];
         found.under("shim", wanted.into_iter()).into_iter().map(|(p, i)| format!("{} = {}", p.join("::"), i.join("::"))).collect()
     }
@@ -755,8 +776,15 @@ mod tests {
         assert!(!MayHandOn::of("pub use std::time;", &modules).one_of(&modules_of("std::mem::take")));
         assert!(may_name_a_module("pub mod  shim {", "shim") && may_name_a_module("use a::b as shim;", "shim"));
         assert_eq!(imports("use a; reuse b; use c::{d, use e}; user; use").collect::<Vec<_>>(), [" a", " c::{d, use e}", ""]);
-        for text in ["use a::shim;", "pub use a :: {b, shim};", "use a::{shim, b};", "use a::{b::c, d::{shim}};", "// use it\nuse a::shim;"]
-        {
+        for text in [
+            "use a::shim;",
+            "pub use a :: {b, shim};",
+            "use a::{shim, b};",
+            "use a::{b::c, d::{shim}};",
+            "// use it\nuse a::shim;",
+            "use a::shim::{self, b as c};",
+            "use a::{shim :: {b, self}};",
+        ] {
             assert!(may_name_a_module(text, "shim"), "{text}");
         }
         for text in [
@@ -834,6 +862,36 @@ mod tests {
         assert_eq!(all.len(), n);
     }
 
+    /// The bytes of the names in `found`, those that are shared once.
+    fn held(found: &Exports) -> usize {
+        let of = |path: &[String]| path.iter().map(String::len).sum::<usize>();
+        let shared: BTreeMap<_, usize> =
+            found.globs.iter().map(|(.., hidden)| (std::sync::Arc::as_ptr(hidden), hidden.iter().map(String::len).sum())).collect();
+        let globs = found.globs.iter().map(|(module, glob, _)| of(module) + of(glob)).sum::<usize>();
+        found.names.iter().map(|(path, item)| of(path) + of(item)).sum::<usize>() + globs + shared.values().sum::<usize>()
+    }
+
+    #[test]
+    fn what_a_library_hands_on_is_not_held_many_times() {
+        let n = 2_000;
+        let items = |one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<String>();
+        let long = "x".repeat(50_000);
+        let names = items(&|i| format!("pub use self::Z{i}; "));
+        for (what, text) in [
+            ("one glob", format!("{}{names}", "pub use std::time::*; ".repeat(n))),
+            ("globs", format!("{}{names}", items(&|i| format!("pub use std::m{i}::*; ")))),
+            ("a long item", format!("pub use std::{long} as X; {}", items(&|i| format!("pub use self::X as Y{i}; ")))),
+            ("a long glob", format!("pub mod m {{ pub use std::{long}::*; }} {}", items(&|i| format!("pub use self::m as Y{i}; ")))),
+            ("a long module", format!("pub mod {long} {{ {} }}", items(&|i| format!("pub use std::time as Y{i}; ")))),
+            ("globs in a long module", format!("pub mod {long} {{ {} }}", items(&|i| format!("pub use std::m{i}::*; ")))),
+        ] {
+            let found = is_quick(what, || exported(&[("src/lib.rs", &text)], &[]));
+            assert!(held(&found) <= 8_000_000, "{what} holds {}", held(&found));
+        }
+        // A glob that is there twice still gives its names.
+        assert_eq!(of("pub use std::time::*; pub use std::time::*;"), ["shim::Instant = std::time::Instant"]);
+    }
+
     /// As clippy 1.100.1 has it (2026-12-23).
     #[test]
     fn a_function_that_the_library_renames_is_found() {
@@ -907,6 +965,8 @@ mod tests {
             format!("{own}pub fn f() {{ clock_shim::Instant::now(); }}\n"),
             format!("{own}mod m {{ use super::*; pub fn f() {{ clock_shim::Instant::now(); }} }}\n"),
             "use other::clock_shim;\nmod m { use super::*; pub fn f() { clock_shim::Instant::now(); } }\n".to_string(),
+            "use other::clock_shim::{self, Instant as I};\nmod m { use super::*; pub fn f() { clock_shim::Instant::now(); } }\n"
+                .to_string(),
             "use other::{a, clock_shim};\nmod m { use super::*; pub fn f() { clock_shim::Instant::now(); } }\n".to_string(),
             "use other::clock_shim;\nuse clock_shim::Instant;\npub fn f() { Instant::now(); }\n".to_string(),
             "use clock_shim::Instant; mod m { pub struct Instant; impl Instant { fn now() { Instant::now(); } } }".to_string(),

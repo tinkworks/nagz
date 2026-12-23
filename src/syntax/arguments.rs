@@ -117,7 +117,7 @@ pub(crate) fn may_rename_std(text: &str) -> bool {
 /// Whether `text` may have `use std::println as p;` or the like: an `as` after the name of a macro of std's that a lint
 /// looks for (`dbg`, `todo`, the three that panic and the four prints), with spaces or a comment between. Found in the text, so that a file with
 /// none parses no imports for it.
-fn may_rename_a_lint_s_macro(text: &str) -> bool {
+pub(crate) fn may_rename_a_lint_s_macro(text: &str) -> bool {
     let in_word = |c: char| c == '_' || c.is_alphanumeric();
     text.match_indices("as").any(|(at, _)| {
         if text[..at].ends_with(in_word) || text[at + 2..].starts_with(in_word) {

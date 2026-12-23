@@ -13,7 +13,7 @@ use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, Switches};
 use crate::reexports::{Exports, MayHandOn};
 use crate::source::{Crates, lint_syntax};
-use crate::syntax::arguments::StdNames;
+use crate::syntax::arguments::{StdNames, may_rename_a_lint_s_macro};
 use crate::targets::{Builds, Found, look, places, targets};
 use crate::work::metered;
 use crate::{Cache, Config, Finding, Lint, crate_lints, nesting, reexports};
@@ -398,8 +398,13 @@ pub(crate) struct Elsewhere {
     /// [`std_names`], of the files that have any.
     names: HashMap<PathBuf, StdNames>,
     unnamed: HashMap<PathBuf, Unnamed>,
-    /// An idle file has a macro that would be in `names`: those of the other files depend on whether one names it.
-    idle_macro: bool,
+    /// The files that may have other findings when something names an idle file, by its macros or those that its `#[macro_use]` hands
+    /// on: they call one by a name of std's, or give another name to one of std's.
+    by_idle: HashSet<PathBuf>,
+    /// Whether one that isn't linted would be among them. Its findings are the same on both sides while `handed` is.
+    idle_by_idle: bool,
+    /// The files that aren't idle with a `#[macro_use]`, or with macros that only such a one hands on.
+    handed: BTreeMap<PathBuf, (bool, BTreeSet<String>)>,
 }
 
 /// A file that is idle, skipped or guessed for: only as long as no other file names it, and one of a package that wasn't read may.
@@ -427,16 +432,39 @@ impl Elsewhere {
     ) -> Elsewhere {
         let configs: Vec<Arc<Config>> = configs.iter().cloned().map(Arc::new).collect();
         let mut out = Elsewhere::default();
-        let all_have_others = names.iter().all(|n| n.others);
+        let summaries = |of_idle: bool| {
+            let read = files.iter().zip(read).filter(move |((path, _), _)| idle.contains(path) == of_idle);
+            read.filter_map(|(_, r)| Some(&r.as_ref()?.summary))
+        };
+        let idle_rules = summaries(true).any(|s| s.has_rules);
+        let mut idle_names: BTreeSet<&String> = summaries(true).flat_map(|s| s.macros.open.iter().chain(&s.macros.by_attribute)).collect();
+        // One in an idle file hands on the macros of the files that no crate has too ([`std_names`]).
+        if summaries(true).any(|s| s.mods.iter().any(|m| m.macro_use)) {
+            idle_names.extend(summaries(false).flat_map(|s| &s.macros.by_attribute));
+        }
         for (((path, at), read), names) in files.iter().zip(read).zip(names) {
             if !names.is_empty() {
                 out.names.insert(path.clone(), names.clone());
             }
-            let (is_idle, views) = (idle.contains(path), guessed.views(path));
-            if is_idle && let Some(Read { summary, .. }) = read {
-                out.idle_macro |= !summary.macros.is_empty() || (summary.has_rules && !all_have_others);
+            let views = guessed.views(path);
+            let left_out = idle.contains(path) || set_aside.contains(path);
+            let text = || read.as_ref().and_then(|r| std::str::from_utf8(&r.bytes).ok()).unwrap_or_default();
+            if idle_rules || !idle_names.is_empty() {
+                let calls = idle_names.iter().any(|name| !names.open.contains(*name) && text().contains(name.as_str()));
+                if calls || (idle_rules && !names.others && may_rename_a_lint_s_macro(text())) {
+                    if left_out {
+                        out.idle_by_idle = true;
+                    } else {
+                        out.by_idle.insert(path.clone());
+                    }
+                }
             }
-            let left_out = is_idle || set_aside.contains(path);
+            if let Some(Read { summary, .. }) = read.as_ref().filter(|_| !idle.contains(path)) {
+                let hands_on = summary.mods.iter().any(|m| m.macro_use);
+                if hands_on || !summary.macros.by_attribute.is_empty() {
+                    out.handed.insert(path.clone(), (hands_on, summary.macros.by_attribute.clone()));
+                }
+            }
             if left_out || !views.is_empty() {
                 let unnamed = Unnamed {
                     text: read.as_ref().map_or_default(|r| r.key.clone()),
@@ -444,7 +472,7 @@ impl Elsewhere {
                     guessed: views.iter().map(|(_, view)| view.clone()).collect(),
                     is_open: guessed.is_open(path),
                     config: configs[*at].clone(),
-                    names: names.clone(),
+                    names: StdNames { others: names.others && may_rename_a_lint_s_macro(text()), ..names.clone() },
                 };
                 out.unnamed.insert(path.clone(), unnamed);
             }
@@ -452,14 +480,21 @@ impl Elsewhere {
         out
     }
 
-    /// Whether a package that wasn't read may decide what the change from this to `other` adds, by a file that it names.
-    pub(crate) fn is_unsure(&self, other: &Elsewhere) -> bool {
-        self.idle_macro || other.idle_macro || self.unnamed != other.unnamed
+    /// Whether a package that wasn't read may decide what the change from this to `other` adds, by a file that it names. `counts` says
+    /// of which files the findings do.
+    pub(crate) fn is_unsure(&self, other: &Elsewhere, counts: impl Fn(&PathBuf) -> bool) -> bool {
+        self.unnamed != other.unnamed
+            || self.by_idle.iter().chain(&other.by_idle).any(counts)
+            || ((self.idle_by_idle || other.idle_by_idle) && self.handed != other.handed)
     }
 
-    /// The files of which this and `other` don't say the same.
-    pub(crate) fn differ(&self, other: &Elsewhere) -> HashSet<PathBuf> {
-        let named = self.names.keys().chain(other.names.keys()).filter(|path| self.names.get(*path) != other.names.get(*path));
+    /// The files of which this and `other` don't say the same, where that may be another finding. `text` has those that didn't change.
+    pub(crate) fn differ(&self, other: &Elsewhere, text: impl Fn(&Path) -> Option<String>) -> HashSet<PathBuf> {
+        let none = StdNames::default();
+        let named = self.names.keys().chain(other.names.keys()).filter(|path| {
+            let [was, now] = [self, other].map(|side| side.names.get(*path).unwrap_or(&none));
+            was.open != now.open || (was.others != now.others && text(path).is_some_and(|text| may_rename_a_lint_s_macro(&text)))
+        });
         let by_macro = self.by_macro.symmetric_difference(&other.by_macro).map(|(path, ..)| path);
         self.guessed.differ(&other.guessed).into_iter().chain(named.chain(by_macro).cloned()).collect()
     }
