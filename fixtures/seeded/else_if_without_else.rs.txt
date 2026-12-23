@@ -1,0 +1,58 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::else_if_without_else)]
+
+fn chains(a: bool, b: bool, c: Option<u8>) {
+    if a {
+    } else if b { //~ clippy::else_if_without_else
+    }
+    if a {
+    } else if b {
+    } else if let Some(1) = c { //~ clippy::else_if_without_else
+    }
+    if a {
+    } else if b {
+    } else {
+    }
+    if a {
+    } else {
+        if b {}
+    }
+    if a {
+        if b {
+        } else if a { //~ clippy::else_if_without_else
+        }
+    } else {
+    }
+    let f = || if a { g() } else if b { g() }; //~ clippy::else_if_without_else
+    while a {
+        if a { break } else
+            if b { break } //~ clippy::else_if_without_else
+    }
+}
+
+fn g() {}
+
+#[allow(clippy::else_if_without_else)]
+fn allowed(a: bool, b: bool) {
+    if a {
+    } else if b {
+    }
+}
+
+fn in_macros(a: bool, b: bool) {
+    assert!({ if a { g() } else if b { g() } a }); //~ clippy::else_if_without_else
+    let v = vec![{ if a { g() } else if b { g() } else { g() } }];
+    dbg!({
+        if a {
+        } else if b { //~ clippy::else_if_without_else
+        }
+    });
+}
+
+#[cfg(any())]
+fn gone(a: bool, b: bool) {
+    if a {
+    } else if b {
+    }
+}

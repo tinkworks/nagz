@@ -1,0 +1,55 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::single_char_lifetime_names)]
+
+struct S<'a>(&'a u8); //~ clippy::single_char_lifetime_names
+
+struct Two<'long, 'b>(&'long u8, &'b u8); //~ clippy::single_char_lifetime_names
+
+enum E<'e> { //~ clippy::single_char_lifetime_names
+    A(&'e u8),
+}
+
+trait T<'t> { //~ clippy::single_char_lifetime_names
+    type Of<'o> //~ clippy::single_char_lifetime_names
+    where
+        Self: 'o;
+    fn m<'m>(&'m self) {} //~ clippy::single_char_lifetime_names
+}
+
+impl<'i> S<'i> { //~ clippy::single_char_lifetime_names
+    fn f<'long>(a: &'long u8) {}
+}
+
+fn higher(f: impl for<'h> Fn(&'h u8), g: &dyn for<'d> Fn(&'d u8)) {} //~ clippy::single_char_lifetime_names
+fn bound<F>(f: F)
+where
+    F: for<'w> Fn(&'w u8), //~ clippy::single_char_lifetime_names
+{
+    let p: for<'p> fn(&'p u8) = |_| {}; //~ clippy::single_char_lifetime_names
+    'l: loop {
+        break 'l;
+    }
+}
+
+type Alias<'y> = &'y u8; //~ clippy::single_char_lifetime_names
+
+fn raw<'r#z>(a: &'r#z u8) {} //~ clippy::single_char_lifetime_names
+fn wide<'é>(a: &'é u8) {}
+fn on_a_parameter<#[allow(clippy::single_char_lifetime_names)] 'q>(a: &'q u8) {}
+
+#[allow(clippy::single_char_lifetime_names)]
+fn allowed<'a>(a: &'a u8) {}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Derived<'v>(&'v u8); //~ clippy::single_char_lifetime_names
+
+fn in_macros() {
+    dbg!({
+        fn inner<'n>(a: &'n u8) {} //~ clippy::single_char_lifetime_names
+        1
+    });
+}
+
+#[cfg(any())]
+fn gone<'a>(a: &'a u8) {}

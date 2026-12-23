@@ -1,0 +1,63 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unneeded_field_pattern)]
+
+struct S {
+    a: u8,
+    b: u8,
+    c: Option<T>,
+}
+
+struct T {
+    x: u8,
+}
+
+struct Pair(u8, u8);
+
+fn patterns(s: S, p: Pair) {
+    let S { a: _, .. } = s; //~ clippy::unneeded_field_pattern
+    let S { a: _, #[cfg(not(any()))] b, .. } = s; //~ clippy::unneeded_field_pattern
+    let S { a: _, b: _, c: _ } = s; //~ clippy::unneeded_field_pattern
+    let S { a: _, b, .. } = s; //~ clippy::unneeded_field_pattern
+    let S {
+        a: _, //~ clippy::unneeded_field_pattern
+        b,
+        #[allow(clippy::unneeded_field_pattern)]
+        c: _, //~ clippy::unneeded_field_pattern
+    } = s;
+    let S { a, b, .. } = s;
+    let S { a: (_), b, .. } = s;
+    let S { a: _x, b, .. } = s;
+    let S { .. } = s;
+    let Pair { 0: _, 1: b } = p; //~ clippy::unneeded_field_pattern
+    let Pair(_, b) = p;
+}
+
+fn others(s: S) {
+    if let S { a, c: Some(T { x: _ }), .. } = s {} //~ clippy::unneeded_field_pattern
+}
+
+fn arms(s: S) {
+    match s {
+        S { a: 1, b: _, .. } | S { a: _, b: 2, .. } => {} //~ clippy::unneeded_field_pattern
+        _ => {}
+    }
+    let f = |S { a: _, b, .. }: S| b; //~ clippy::unneeded_field_pattern
+}
+
+fn parameter(S { a: _, b, c }: S) {} //~ clippy::unneeded_field_pattern
+
+#[allow(clippy::unneeded_field_pattern)]
+fn allowed(s: S) {
+    let S { a: _, .. } = s;
+}
+
+fn in_macros(s: &S) {
+    let m = matches!(s, S { a: _, b: 1, .. }); //~ clippy::unneeded_field_pattern
+    assert!(matches!(s, S { a: _, .. })); //~ clippy::unneeded_field_pattern
+}
+
+#[cfg(any())]
+fn gone(s: S) {
+    let S { a: _, .. } = s;
+}
