@@ -86,6 +86,7 @@ jobs:
         id: setup
         with:
           sha: ${{ inputs.ref }}
+          fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.152
@@ -160,6 +161,7 @@ jobs:
         id: setup
         with:
           sha: ${{ inputs.ref }}
+          fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.152
@@ -176,6 +178,26 @@ jobs:
           NAGZ=target/ci/nagz python3 -I scripts/scoreboard.py fixtures --check >> "$GITHUB_STEP_SUMMARY"
           python3 -I scripts/test_scoreboard.py
           python3 -I scripts/test_registry.py
+      # nagz on its own source, with the binary that the step above built. It fails on a finding (exit 1), and when nagz
+      # couldn't check something (4) or git couldn't answer (3). A finding that clippy doesn't give is a bug of nagz: fix it
+      # there or file it, and don't allow it in the source.
+      - name: nagz on its own source
+        if: ${{ !inputs.test }}
+        run: |
+          failed=0
+          lint() {
+            local code=0 ms
+            target/ci/nagz "$@" 2>"$RUNNER_TEMP/nagz.txt" || code=$?
+            cat "$RUNNER_TEMP/nagz.txt"
+            ms=$(sed -n 's/.* total_ms=\([0-9]*\)$/\1/p' "$RUNNER_TEMP/nagz.txt")
+            echo "| \`nagz $*\` | ${ms:-none} | $code |" >>"$GITHUB_STEP_SUMMARY"
+            [[ $code == 0 ]] || failed=1
+          }
+          printf '\n%s\n\n%s\n%s\n' 'nagz on its own source (no cache, unoptimized build):' \
+            '| command | ms | exit code |' '|---|--:|--:|' >>"$GITHUB_STEP_SUMMARY"
+          lint . -D warnings
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then lint . -D warnings --base HEAD^1; fi
+          exit "$failed"
       # What tests left behind: ci-setup refuses an entry with a symlink that leads out of `target`.
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         run: rm -rf target/tmp
