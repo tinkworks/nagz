@@ -65,7 +65,7 @@ tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad0
 unsafe_code = "forbid"
 unused_must_use = "deny"
 unreachable_pub = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(loom)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(aeneas)", "cfg(kani)","cfg(loom)"] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.rustdoc]
