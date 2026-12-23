@@ -154,6 +154,15 @@ impl Package<'_> {
         self
     }
 
+    /// Whether `key/x` turns on a feature `key` too: of an optional dependency, one that `[features]` has, or else the one that
+    /// cargo makes of its name when nothing there says `dep:key`.
+    fn has_feature_of(&self, key: &str) -> bool {
+        let named = format!("dep:{key}");
+        let values = || self.features.into_iter().flat_map(Table::values).filter_map(Value::as_array).flatten();
+        self.dependencies.iter().any(|d| d.optional && d.key == key)
+            && (self.features.is_some_and(|f| f.contains_key(key)) || !values().any(|v| v.as_str() == Some(&named)))
+    }
+
     /// Whether the dependency is there when the features `on` of this package are on.
     fn has(&self, dependency: &Dependency<'_>, on: &Features) -> bool {
         let key = dependency.key;
@@ -394,8 +403,10 @@ fn turned_on_in(packages: &[Package<'_>], tested: &dyn Fn(&Path) -> bool) -> BTr
                 }
             }
             if key == dependency {
-                // An optional dependency is a feature of its name.
-                todo.extend([key.to_string(), format!("dep:{key}")].map(|f| (name.clone(), f)));
+                todo.push((name.clone(), format!("dep:{key}")));
+                if package.has_feature_of(key) {
+                    todo.push((name.clone(), key.to_string()));
+                }
             }
         }
     }
@@ -500,8 +511,8 @@ mod tests {
         let files = [("a/Cargo.toml", a), ("b/Cargo.toml", b), ("c/Cargo.toml", c)];
         let on = on_in(&files);
         let of = |dir: &str| on.get(dir).map(|f| f.iter().map(String::as_str).collect::<Vec<_>>());
-        assert_eq!(of("a"), Some(vec!["b", "default", "q", "testing", "x", "y"]));
-        assert_eq!(of("b"), Some(vec!["a", "far", "near"]));
+        assert_eq!(of("a"), Some(vec!["default", "q", "testing", "x", "y"]));
+        assert_eq!(of("b"), Some(vec!["far", "near"]));
         // It has no `[features]`, and still what is asked of it.
         assert_eq!(of("c"), Some(vec!["weak"]));
     }
@@ -569,6 +580,29 @@ mod tests {
         // Without the dependency it isn't.
         assert_eq!(of("[dependencies]\ntokio = { version = \"1\", optional = true }\n"), [""; 0]);
         assert_eq!(of("[dependencies]\nother = { package = \"tokio\", version = \"1\" }\n"), [""; 0]);
+    }
+
+    /// Each is what cargo 1.100.1 turns on (2026-12-23), by clippy's findings in code under `feature = "b"`.
+    #[test]
+    fn a_feature_of_a_dependency_turns_on_one_of_the_dependency_s_name_only_when_there_is_one() {
+        for (optional, rest, on) in [
+            (true, "", true),
+            (true, "b = [\"dep:b\"]\n", true),
+            (true, "b = []\nt = [\"dep:b\"]\n", true),
+            (true, "t = [\"dep:b\"]\n", false),
+            (false, "", false),
+            (false, "b = []\n", false),
+        ] {
+            let a = format!(
+                "[dependencies]\nb = {{ path = \"../b\", optional = {optional} }}\n[features]\ndefault = [\"s\"]\ns = [\"b/q\"]\n{rest}"
+            );
+            let all = on_in(&[
+                ("a/Cargo.toml", &format!("[package]\nname = \"a\"\n{a}")),
+                ("b/Cargo.toml", "[package]\nname = \"b\"\n[features]\nq = []\n"),
+            ]);
+            assert_eq!(all["a"].contains("b"), on, "{a}");
+            assert!(all["b"].contains("q"), "{a}");
+        }
     }
 
     /// Cargo turns nothing on in a dependency that isn't there, whichever way it is asked for.

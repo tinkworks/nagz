@@ -37,7 +37,7 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
         config.level_at(Lint::DuplicateMod, test, &cfgs, attrs.levels.iter().map(String::as_str))
     };
     let level = level_of(&top.attrs);
-    if level == Level::Allow {
+    if level == Level::Allow || config.is_silent(Lint::DuplicateMod, level) {
         return;
     }
     let mut files: BTreeMap<&Path, Vec<&Load>> = BTreeMap::new();

@@ -8,8 +8,8 @@
 //! checkout: it lints only what the working tree's change since the merge base of `REV` and `HEAD`
 //! reaches, on both sides, and prints only the findings the change adds. `--force-warn`
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
-//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides. `-W`, `-A`, `-D` and
-//! `-F` set the level of a lint or a group (`-W clippy::pedantic`) after the manifest's and before attributes.
+//! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides, and so does a
+//! later `-W`, `-A` or `-F` of it. `-W`, `-A`, `-D` and `-F` set the level of a lint or a group (`-W clippy::pedantic`) after the manifest's and before attributes.
 //!
 //! It checks the lints that are proven as correct as clippy's, and those in preview that `[workspace.metadata.nagz]` in the
 //! root's `Cargo.toml` or `--preview` names. No level turns one in preview on.
@@ -94,23 +94,21 @@ impl Args {
                     out.levels = true;
                 }
                 "--skip" => out.config.skip.push(skipped_path(&value("a file or a directory")?)?),
-                "-Dwarnings" | "--deny=warnings" => out.config.deny_warnings = true,
+                "--deny=warnings" => out.config.set_on_command_line("warnings", nagz::Level::Deny),
                 "-D" | "--deny" | "-W" | "--warn" | "-A" | "--allow" | "-F" | "--forbid" => {
                     let name = value("a lint or a group")?;
                     refuse_unknown(&arg, &name)?;
-                    if matches!(arg.as_str(), "-D" | "--deny") && name == "warnings" {
-                        out.config.deny_warnings = true;
-                    } else {
-                        out.config.set_on_command_line(&name, command_line_level(&arg));
-                        out.levels = true;
-                    }
+                    let level = command_line_level(&arg);
+                    out.config.set_on_command_line(&name, level);
+                    out.levels |= !(name == "warnings" && level == nagz::Level::Deny);
                 }
                 // `-Wclippy::pedantic`, as rustc takes it.
                 flag if flag.len() > 2 && flag.get(..2).is_some_and(|f| matches!(f, "-D" | "-W" | "-A" | "-F")) => {
                     let (letter, name) = flag.split_at(2);
                     refuse_unknown(letter, name)?;
-                    out.config.set_on_command_line(name, command_line_level(letter));
-                    out.levels = true;
+                    let level = command_line_level(letter);
+                    out.config.set_on_command_line(name, level);
+                    out.levels |= !(name == "warnings" && level == nagz::Level::Deny);
                 }
                 "--base" => out.base = Some(value("a revision")?),
                 "--doc-links" => out.doc_links = true,

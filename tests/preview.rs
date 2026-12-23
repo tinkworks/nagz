@@ -149,6 +149,27 @@ fn what_is_named_and_not_checked_is_said_and_fails_at_deny() {
     strict.deny_warnings = true;
     assert!(reasons(&run(lints, LIB, &strict)).contains("unwrap_used"));
 
+    // So it is with the flag, and the last of two holds (#139).
+    let named_at = |last: Level| {
+        let mut config = with(&["clippy::exit"]);
+        let first = if last == Level::Deny { Level::Allow } else { Level::Deny };
+        for level in [first, last] {
+            config.set_on_command_line("warnings", level);
+        }
+        let report = run(lints, LIB, &config);
+        assert!(reasons(&report).contains("`clippy::todo` (preview)"), "{last:?}: {}", reasons(&report));
+        (reasons(&report).contains("unwrap_used"), report.lints.notes()[0].contains("unwrap_used"))
+    };
+    assert_eq!([Level::Deny, Level::Warn, Level::Allow].map(named_at), [(true, true), (false, true), (false, false)]);
+
+    // One that the command line names has the level of the flag's `warnings`, not of the workspace's.
+    let mut config = with(&["clippy::exit"]);
+    config.set_on_command_line("clippy::todo", Level::Warn);
+    let denied = "[workspace.lints.rust]\nwarnings = \"deny\"\n";
+    assert!(reasons(&run(denied, LIB, &config)).contains("the command line: "));
+    config.set_on_command_line("warnings", Level::Warn);
+    assert_eq!(run(denied, LIB, &config).unchecked(), []);
+
     // Leaving the two to clippy, or checking what can be checked, settles it.
     let settled = format!("{lints}[package.metadata.nagz]\npreview = [\"clippy::todo\"]\noff = [\"clippy::await_holding_lock\"]\n");
     assert_eq!(run(&settled, LIB, &Config::default()).unchecked(), []);

@@ -8,7 +8,7 @@ mod assignments;
 mod branches;
 mod calls;
 mod imports;
-mod loops;
+pub(crate) mod loops;
 mod matches;
 mod nesting;
 pub(crate) mod options;
@@ -390,7 +390,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 10] = [
+        let inputs: [(&str, Input); 12] = [
             ("else ifs in a chain of equal blocks", |n| {
                 format!("fn f(a: bool) {{ if a {{ g(); }} {} }}\n", "else if a { g(); } ".repeat(n))
             }),
@@ -406,6 +406,13 @@ mod tests {
             }),
             ("single element loops, one in another", |n| {
                 format!("fn f(a: u8) {{ {} g(a); {} }}\n", "for _ in [a] { ".repeat(n / 4), "} ".repeat(n / 4))
+            }),
+            ("single element loops that call macros", |n| {
+                let loops: String = (0..n).map(|i| format!("for _ in [a] {{ m{i}!(a); }} ")).collect();
+                format!("fn f(a: u8) {{ {loops} }}\n")
+            }),
+            ("single element loops that call macros, one in another", |n| {
+                format!("fn f(a: u8) {{ {} g(a); {} }}\n", "for _ in [a] { m!(a); ".repeat(n / 4), "} ".repeat(n / 4))
             }),
             ("the word `for` in the tokens of a macro in a single element loop", |n| {
                 format!("fn f(a: u8) {{ for _ in [a] {{ m!({}); }} }}\n", "for ".repeat(n))

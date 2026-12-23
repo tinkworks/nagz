@@ -566,7 +566,9 @@ that one package has in more than 64 ways that differ, or below more than 64 oth
 One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
 loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
-there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
+there, which stacks the same way by itself, after the last `-W`, `-A`, `-D` or `-F` of it on the command line (no later one changes
+a `-F warnings`). When the last one, or without any the manifest, says `allow`, nothing is reported at warn, whatever an attribute says, but by
+`--force-warn`. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
 `RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
 `clippy.toml` or `.clippy.toml`, from the package's directory up to the top of the file system as clippy looks for it, so also one above
@@ -591,7 +593,7 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-23 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 195 fixtures, 4203 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 195 fixtures, 4205 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
@@ -739,7 +741,7 @@ one find what the fixtures of the others hold.
 | `clippy::precedence` | 16 | 0 | 0 | parity |
 | `clippy::print_literal` | 76 | 0 | 0 | parity |
 | `clippy::print_stderr` | 28 | 0 | 0 | parity |
-| `clippy::print_stdout` | 370 | 0 | 4 |  |
+| `clippy::print_stdout` | 371 | 0 | 4 |  |
 | `clippy::print_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::println_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::pub_underscore_fields` | 11 | 0 | 0 | parity |
@@ -758,7 +760,7 @@ one find what the fixtures of the others hold.
 | `clippy::should_panic_without_expect` | 8 | 0 | 0 | parity |
 | `clippy::similar_names` | 31 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
-| `clippy::single_element_loop` | 27 | 0 | 0 | parity |
+| `clippy::single_element_loop` | 29 | 0 | 0 | parity |
 | `clippy::some_filter` | 30 | 0 | 0 | parity |
 | `clippy::string_slice` | 20 | 0 | 0 | parity |
 | `clippy::struct_excessive_bools` | 8 | 0 | 0 | parity |
@@ -805,7 +807,7 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 21 | 0 | 0 | parity |
-| **all** | **6200** | **2** | **54** | |
+| **all** | **6203** | **2** | **54** | |
 
 The 54 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,

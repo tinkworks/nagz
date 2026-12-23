@@ -1,6 +1,7 @@
 //! The lints whose finding depends on what the crate exports: `enum_variant_names`, `upper_case_acronyms`,
 //! `manual_non_exhaustive` and `module_inception`, and the lints of `signatures` that clippy spares in an exported item
-//! (`avoid-breaking-exported-api`), and `unused_async` on a function that another file may name as a value.
+//! (`avoid-breaking-exported-api`), and `unused_async` on a function that another file may name as a value. A finding of
+//! `single_element_loop` waits for what the macros in the loop write.
 //!
 //! Whether an item is exported is for [`crate::names`] to say, from every file of the crate. So a file's candidates,
 //! the findings it would have if the item were not exported, are made as the file is read and kept in its outline
@@ -21,7 +22,7 @@ use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -71,6 +72,16 @@ pub(crate) enum Gate {
     Lacks(Implemented),
     /// A function, by its name, that is a finding of its file's: it is none when a macro that the file calls may name it as a value.
     ByMacro(String),
+    /// A loop that calls these macros, a finding of its file's: it is none when one of them may jump ([`crate::syntax::flow`]).
+    Jumps(Vec<Call>),
+}
+
+/// A macro that is called.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Call {
+    pub name: String,
+    /// By its name alone, in a file that defines one of that name.
+    pub own: bool,
 }
 
 /// A trait and a type of the crate that may have an `impl` of it, each by its last name. `From` is an `impl<T> From<T>`.
@@ -97,6 +108,8 @@ pub(crate) enum Via {
     Lacks(Implemented),
     /// One that only its file can name, or a macro that it calls.
     ByMacro(String),
+    /// A loop, by the macros that it calls.
+    Jumps(Vec<Call>),
 }
 
 /// A finding that waits for the exports.
@@ -193,7 +206,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         let waits = match &c.via {
             Via::Item => exportable,
             Via::Method(_) => exportable_method(&c.node),
-            Via::Unnamed(_) | Via::Lacks(_) | Via::ByMacro(_) => true,
+            Via::Unnamed(_) | Via::Lacks(_) | Via::ByMacro(_) | Via::Jumps(_) => true,
             Via::Never | Via::Entry(_) => false,
         };
         if crate::syntax::impls::has(c.lint) && !crate::syntax::impls::is_built(&c.node, config) {
@@ -278,10 +291,8 @@ pub(crate) fn check<'w>(
             if levels.is_empty() {
                 continue;
             }
-            if let Gate::ByMacro(name) = &p.gate {
+            if let Some(taken) = taken_back(p, module.file, texts, &macros, &more_values) {
                 let place = (module.file.to_path_buf(), p.at.line, p.at.column);
-                let taken = macros().may_use_in(module.file, name, texts)
-                    || (macros().load_beside(texts) && more_values().as_ref().is_none_or(|v| v.contains(name)));
                 *by_macro.entry(place).or_insert(true) &= taken;
                 continue;
             }
@@ -306,7 +317,7 @@ pub(crate) fn check<'w>(
             let reach = match &p.gate {
                 Gate::Item { back } => names().reach(m, i - back),
                 Gate::Type(of) => names().reach_of(&names().types(m, of)),
-                Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) | Gate::Lacks(_) | Gate::ByMacro(_) => Reach::Private,
+                Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) | Gate::Lacks(_) | Gate::ByMacro(_) | Gate::Jumps(_) => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
                 && crate::item_names::is_built(krate, enumeration, variant, without_tests(), texts)
@@ -351,6 +362,26 @@ pub(crate) fn check<'w>(
                     .map(|level| (module.file.to_path_buf(), Finding { lint: p.lint, level, line, column, message: p.message.clone() })),
             );
         }
+    }
+}
+
+/// Whether a macro takes the finding `p`, which the file `path` has by itself, back; `None` for one that no macro does. `values` are
+/// the names that some file may use as a value, those beside the crate's too.
+fn taken_back<'m>(
+    p: &Pending,
+    path: &Path,
+    texts: &Texts<'_>,
+    macros: &dyn Fn() -> &'m Macros,
+    values: &dyn Fn() -> &'m Option<HashSet<String>>,
+) -> Option<bool> {
+    match &p.gate {
+        Gate::ByMacro(name) => {
+            let macros = macros();
+            let beside = || macros.load_beside(texts) && values().as_ref().is_none_or(|v| v.contains(name));
+            Some(macros.may_use_in(path, name, texts) || beside())
+        }
+        Gate::Jumps(calls) => Some(macros().may_jump(path, calls)),
+        _ => None,
     }
 }
 

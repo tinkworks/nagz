@@ -715,7 +715,7 @@
     "clippy_only": 0
   },
   "clippy::print_stdout": {
-    "both": 370,
+    "both": 371,
     "nagz_only": 0,
     "clippy_only": 4
   },
@@ -810,7 +810,7 @@
     "clippy_only": 0
   },
   "clippy::single_element_loop": {
-    "both": 27,
+    "both": 29,
     "nagz_only": 0,
     "clippy_only": 0
   },

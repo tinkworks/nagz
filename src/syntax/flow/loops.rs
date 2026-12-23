@@ -1,13 +1,16 @@
 //! `empty_loop` and `single_element_loop`.
 
 use super::{Sink, bare, is_empty_block, peel_parens};
+use crate::gated::{Call, Candidate, Via, When};
+use crate::outline::before_lines;
 use crate::source::head_start;
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasLoopBody, HasName, RangeItem};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
+use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 /// `loop {}`, but not in a `#[panic_handler]`, where it is what the function is for.
@@ -57,27 +60,108 @@ fn single_element(iterable: ast::Expr, edition: u16) -> Option<ast::Expr> {
     }
 }
 
-pub(super) fn single_element_loop(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
-    let Some(for_loop) = ast::ForExpr::cast(node.clone()) else { return };
-    let (Some(iterable), Some(body)) = (for_loop.iterable(), for_loop.loop_body()) else { return };
-    let Some(element) = single_element(iterable.clone(), config.flow.edition) else { return };
+/// The finding of the loop `node`, as far as its file says: the node it is at, and what it says.
+fn single_element_finding(node: &SyntaxNode, edition: u16) -> Option<(SyntaxNode, Cow<'static, str>)> {
+    let for_loop = ast::ForExpr::cast(node.clone())?;
+    let (iterable, body) = (for_loop.iterable()?, for_loop.loop_body()?);
+    let element = single_element(iterable.clone(), edition)?;
     // The block has something in it, and nothing in it jumps.
-    if is_empty_block(&body) || jumps(body.syntax()) {
-        return;
+    if is_empty_block(&body) || Jumps::of(body.syntax()).in_body(body.syntax()) {
+        return None;
     }
     // A range that has a start is what was meant to be the iterable.
     let ast::Expr::RangeExpr(range) = peel_parens(element.clone()) else {
-        sink(Lint::SingleElementLoop, node, head_start(node), "for loop over a single element".into());
-        return;
+        return Some((node.clone(), "for loop over a single element".into()));
     };
     if range.start().is_some() {
         let pattern = for_loop.pat().map_or_else(String::new, |p| p.syntax().text().to_string());
         let pattern = if matches!(for_loop.pat(), Some(ast::Pat::OrPat(_))) { format!("({pattern})") } else { pattern };
         let message = format!("this loops only once with `{pattern}` being `{}`", element.syntax().text());
-        sink(Lint::SingleElementLoop, iterable.syntax(), head_start(iterable.syntax()), message.into());
+        Some((iterable.syntax().clone(), message.into()))
     } else {
-        sink(Lint::SingleElementLoop, node, head_start(node), "for loop over a single element".into());
+        Some((node.clone(), "for loop over a single element".into()))
     }
+}
+
+pub(super) fn single_element_loop(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+    if let Some((at, message)) = single_element_finding(node, config.flow.edition) {
+        sink(Lint::SingleElementLoop, &at, head_start(&at), message);
+    }
+}
+
+/// The findings of `single_element_loop` in `item` whose loop calls a macro: the crate's pass takes one back when the macro, which
+/// may be in another file, may jump. The edition isn't known here, so there may be some that are no finding.
+pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
+    for node in counted(item.descendants()).filter(|n| n.kind() == SyntaxKind::FOR_EXPR) {
+        let Some((at, message)) = single_element_finding(&node, 2021) else { continue };
+        let Some(body) = ast::ForExpr::cast(node).and_then(|f| f.loop_body()) else { continue };
+        let calls = Jumps::of(body.syntax()).calls_in(body.syntax());
+        if calls.is_empty() {
+            continue;
+        }
+        out.push(Candidate {
+            lint: Lint::SingleElementLoop,
+            start: head_start(&at),
+            node: at,
+            message: message.into(),
+            when: When::Always,
+            via: Via::Jumps(calls),
+            traits: Vec::new(),
+            hides: Vec::new(),
+            unbuilt: None,
+            spare: true,
+        });
+    }
+}
+
+/// Where `text` may have a `for` over one element: the `[` of `for x in &mut [a]`. A scan that may say yes for nothing.
+pub(crate) fn over_one(text: &str) -> impl Iterator<Item = usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices('[').map(|(at, _)| at).filter(move |&at| {
+        let mut before = &text[..at];
+        loop {
+            let above = before.trim_end_matches([' ', '\t', '(', '&']);
+            let above = if above.ends_with('\n') { before_lines(above) } else { above };
+            let above = above.strip_suffix("mut").filter(|b| b.ends_with([' ', '&'])).unwrap_or(above);
+            if above.len() == before.len() {
+                break;
+            }
+            before = above;
+        }
+        (before.ends_with("*/") || before.strip_suffix("in").is_some_and(|b| !b.ends_with(is_word))) && may_hold_one(&text[at + 1..])
+    })
+}
+
+/// How far into an array [`may_hold_one`] looks.
+const MOST_LOOKED_AT: usize = 1 << 10;
+
+/// May the array whose text after its `[` is `text` have one element? Yes for one that is long, or that has what this doesn't read: a
+/// comment, a character, a raw string, and beside its elements generics or a closure.
+fn may_hold_one(text: &str) -> bool {
+    let (mut depth, mut before, mut in_string) = (0usize, b' ', false);
+    for (at, byte) in counted(text.bytes().enumerate().take(MOST_LOOKED_AT)) {
+        let last = std::mem::replace(&mut before, byte);
+        if in_string {
+            in_string = byte != b'"' || last == b'\\';
+            if last == b'\\' {
+                // What is escaped escapes nothing.
+                before = b' ';
+            }
+            continue;
+        }
+        match byte {
+            b'"' if matches!(last, b'r' | b'#') => return true,
+            b'"' => in_string = true,
+            b'\'' | b'/' => return true,
+            b'(' | b'[' | b'{' => depth += 1,
+            b'<' | b'|' | b')' | b']' | b'}' if depth == 0 => return true,
+            b')' | b']' | b'}' => depth -= 1,
+            b';' if depth == 0 => return false,
+            b',' if depth == 0 => return text[at + 1..].trim_start().starts_with([']', '/']),
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The macros of std, which don't jump out of the code that calls them.
@@ -121,6 +205,8 @@ const STD_MACROS: &[&str] = &[
 struct Jumps {
     /// In the order of the file.
     at: Vec<(TextSize, Option<TextSize>)>,
+    /// The calls of macros that aren't std's, in the same way.
+    calls: Vec<((TextSize, Option<TextSize>), Call)>,
 }
 
 thread_local! {
@@ -143,13 +229,14 @@ impl Jumps {
     }
 
     fn read(root: &SyntaxNode) -> Jumps {
-        let mut at = Vec::new();
-        // The macros of the file that write a jump.
-        let jumping: HashSet<String> = counted(root.descendants())
-            .filter_map(ast::MacroRules::cast)
-            .filter(|m| m.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).any(|t| jump(&t)))
-            .filter_map(|m| m.name().map(|n| n.text().to_string()))
-            .collect();
+        let (mut at, mut calls) = (Vec::new(), Vec::new());
+        // The macros of the file, and whether they write a jump.
+        let mut macros: HashMap<String, bool> = HashMap::new();
+        for rules in counted(root.descendants()).filter_map(ast::MacroRules::cast) {
+            let Some(name) = rules.name() else { continue };
+            let jumps = rules.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).any(|t| jump(&t));
+            *macros.entry(bare(name.text()).to_string()).or_default() |= jumps;
+        }
         // The start of each closure, `async` or `const` block and item that is being walked.
         let mut around: Vec<TextSize> = Vec::new();
         let mut closures: Vec<bool> = Vec::new();
@@ -164,7 +251,7 @@ impl Jumps {
                         around.push(n.text_range().start());
                     }
                     // A call of a macro that the file defines: do the words of its definition jump?
-                    if n.kind() == SyntaxKind::MACRO_CALL && calls_one_of(&n, &jumping) {
+                    if n.kind() == SyntaxKind::MACRO_CALL && calls_one_that_jumps(&n, &macros) {
                         at.push((n.text_range().start(), around.last().copied()));
                     }
                 }
@@ -177,19 +264,59 @@ impl Jumps {
                     if jump(&t) {
                         at.push((t.text_range().start(), around.last().copied()));
                     }
+                    if let Some(call) = called(&t, &macros) {
+                        calls.push(((t.text_range().start(), around.last().copied()), call));
+                    }
                 }
                 WalkEvent::Leave(NodeOrToken::Token(_)) => {}
             }
         }
-        Jumps { at }
+        Jumps { at, calls }
     }
 
     /// Is there one in `body`, in no closure, `async` or `const` block or item of it?
     fn in_body(&self, body: &SyntaxNode) -> bool {
-        let range = body.text_range();
-        let first = self.at.partition_point(|(p, _)| *p < range.start());
-        counted(self.at[first..].iter().take_while(|(p, _)| *p < range.end())).any(|(_, closure)| closure.is_none_or(|c| c < range.start()))
+        those_in(&self.at, |at| *at, body).next().is_some()
     }
+
+    /// The macros that are called there, each once.
+    fn calls_in(&self, body: &SyntaxNode) -> Vec<Call> {
+        let calls: BTreeSet<&Call> = those_in(&self.calls, |(at, _)| *at, body).map(|(_, call)| call).collect();
+        calls.into_iter().cloned().collect()
+    }
+}
+
+/// Those of `all`, in the order of the file, that are in `body` and in no closure, `async` or `const` block or item of it. `at` says
+/// where one is, and where what is around it starts.
+fn those_in<'a, T>(all: &'a [T], at: impl Fn(&T) -> (TextSize, Option<TextSize>) + 'a, body: &SyntaxNode) -> impl Iterator<Item = &'a T> {
+    let range = body.text_range();
+    let first = all.partition_point(|x| at(x).0 < range.start());
+    counted(all[first..].iter())
+        .map(move |x| (x, at(x)))
+        .take_while(move |(_, (p, _))| *p < range.end())
+        .filter_map(move |(x, (_, around))| around.is_none_or(|a| a < range.start()).then_some(x))
+}
+
+/// The macro that is called where `token` is its `!`, in the tokens of another call too, unless it is one of std's. `macros` are the file's.
+fn called(token: &SyntaxToken, macros: &HashMap<String, bool>) -> Option<Call> {
+    if token.kind() != SyntaxKind::BANG {
+        return None;
+    }
+    let written = |t: &SyntaxToken| !t.kind().is_trivia();
+    let mut after = std::iter::successors(token.next_token(), SyntaxToken::next_token);
+    let mut before = std::iter::successors(token.prev_token(), SyntaxToken::prev_token).filter(written);
+    if !matches!(after.find(written)?.kind(), SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY) {
+        return None;
+    }
+    let name = before.next().filter(|t| t.kind() == SyntaxKind::IDENT)?;
+    let name = bare(name.text());
+    // In the tokens of a call a `::` may be two.
+    let by_path = before.next().is_some_and(|t| t.text().ends_with(':'));
+    let mut of_std = || before.find(|t| t.kind() != SyntaxKind::COLON).is_some_and(|t| matches!(t.text(), "std" | "core" | "alloc"));
+    if STD_MACROS.contains(&name) && (!by_path || of_std()) {
+        return None;
+    }
+    Some(Call { name: name.to_string(), own: !by_path && macros.contains_key(name) })
 }
 
 /// Is `token` a `break` or a `continue`, or the word of what the compiler writes with a `break` before clippy looks: a `for`, a
@@ -213,15 +340,53 @@ fn jump(token: &SyntaxToken) -> bool {
     }
 }
 
-/// Does `body` hold a jump, in a closure, an `async` or `const` block or an item excepted? A call of a macro that the file
-/// defines does if its definition has one: what it writes is looked for in the tokens.
-fn jumps(body: &SyntaxNode) -> bool {
-    Jumps::of(body).in_body(body)
-}
-
-/// Is `call` one of a macro of that name, which isn't one of std's?
-fn calls_one_of(call: &SyntaxNode, names: &HashSet<String>) -> bool {
+/// Is `call` one of a macro of the file, which isn't one of std's, whose definition has a jump among its tokens?
+fn calls_one_that_jumps(call: &SyntaxNode, macros: &HashMap<String, bool>) -> bool {
     let Some(path) = ast::MacroCall::cast(call.clone()).and_then(|c| c.path()) else { return false };
     let Some(name) = path.segment().and_then(|s| s.name_ref()) else { return false };
-    path.qualifier().is_none() && !STD_MACROS.contains(&bare(name.text())) && names.contains(name.text())
+    let name = name.text();
+    path.qualifier().is_none() && !STD_MACROS.contains(&bare(name)) && macros.get(bare(name)) == Some(&true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::over_one;
+
+    #[test]
+    fn a_loop_over_one_element_is_seen_in_the_text() {
+        for text in [
+            "in [a]",
+            "in[a]",
+            "in &[a]",
+            "in &mut [a]",
+            "in & mut\n    ([a])",
+            "in (&([a]))",
+            "in // c\n [a]",
+            "in /* c */ [a]",
+            "in [f(a, b)]",
+            "in [a, ]",
+            "in [a, /* b */]",
+            "in [f::<A, B>()]",
+            "in [|a, b| a]",
+            r#"in ["a], \", b\\", ]"#,
+            r#"in [r"\", ]"#,
+        ] {
+            assert_eq!(over_one(&format!("for x {text}.iter() {{}}")).count(), 1, "{text}");
+        }
+        for text in [
+            "let a = [1];",
+            "#[inline]",
+            "f(&mut [1])",
+            "x.min[0]",
+            "b_in [1]",
+            "for x in a[0] {}",
+            "for x in [a, b] {}",
+            "for x in [f(a, b), c] {}",
+            "for x in [a; 3] {}",
+            r#"for x in ["a", "b"] {}"#,
+            r#"for x in [("]", 1), ("\\", 2)] {}"#,
+        ] {
+            assert_eq!(over_one(text).count(), 0, "{text}");
+        }
+    }
 }
