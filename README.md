@@ -318,10 +318,11 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
 `Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
-a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), the files of those packages
-that another module of a build script's, or none, is guessed to load now, with the files
+a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
 that those load, however many `#[path]`s away, and in a changed file's package the files that are no
-target though they are in one of the usual places. When what a macro writes changes, the packages that depend on its own by a path are
+target though they are in one of the usual places. It lints two more kinds of files of those packages: one that another module of a
+build script's, or none, is guessed to load now, and one in which a name such as `dbg!` may be another macro now, because the file that
+has this macro became a crate's or is none's any more. When what a macro writes changes, the packages that depend on its own by a path are
 read too, as it may use a function or build a variant of theirs, and a file whose finding that decides is linted. A symbolic link's file changes with the one it leads to. A base file git
 can't give is an error (exit 3), and a module or a `clippy.toml` in the root that git ignores isn't seen. A `clippy.toml` above the
 root, or where `CLIPPY_CONF_DIR` says, reaches every file when it differs from the base's; one outside the repository, which has no
@@ -331,9 +332,11 @@ count under that key rose. A renamed file is a deleted one and a new one. `lint_
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
 equals a full run on the head minus a full run on the base, over random workspaces and edits, four edits in a row on
 each; `NAGZ_PROPS=weekly` runs 25 times the cases at a random seed, weekly in `scoreboard.yml` ("Property tests"). It doesn't when a crate of
-another package, which the change doesn't reach, loads a changed file by a `#[path]` or an `include!`: `--base` looks for such a crate
-only when the file would be left out otherwise, as no target that no crate loads, and reads every package then. Nor does it when a
-change makes a crate load, by an `include!` or a macro, a file of another package that didn't change and that no crate loaded before.
+another package, which the change doesn't reach, loads a changed file by a `#[path]` or an `include!`: `--base` reads every package
+to look for such a crate only when no crate that it sees has the file, so that the file is left out or linted by a guess, and the file,
+its levels or that guess isn't the same on both sides; or when a file in one of the usual places that is no target has a macro that
+would count in others. Nor does it when a change makes a crate load, by an `include!` or a macro, or name in an attribute, a file of another
+package that didn't change and that no crate loaded before.
 
 Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
 `duplicate_mod` (is the file loaded twice?) and `single_component_path_imports`, which clippy doesn't look for in a
