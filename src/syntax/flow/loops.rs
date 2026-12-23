@@ -5,7 +5,7 @@ use crate::source::head_start;
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasLoopBody, HasName, RangeItem};
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize, WalkEvent};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, WalkEvent};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -116,8 +116,8 @@ const STD_MACROS: &[&str] = &[
     "writeln",
 ];
 
-/// Where a file jumps: each `break` and `continue`, and each call of a macro that the file defines with one in it, with
-/// where the closure, `async` block or item around it starts. Read once for the file, since the loops in one another each ask.
+/// Where a file jumps: each word that is a [`jump`], and each call of a macro that the file defines with one in it, with
+/// where the closure, `async` or `const` block or item around it starts. Read once for the file, since the loops in one another each ask.
 struct Jumps {
     /// In the order of the file.
     at: Vec<(TextSize, Option<TextSize>)>,
@@ -144,13 +144,13 @@ impl Jumps {
 
     fn read(root: &SyntaxNode) -> Jumps {
         let mut at = Vec::new();
-        // The macros of the file that write a `break` or a `continue`.
+        // The macros of the file that write a jump.
         let jumping: HashSet<String> = counted(root.descendants())
             .filter_map(ast::MacroRules::cast)
-            .filter(|m| m.syntax().descendants_with_tokens().any(|t| matches!(t.kind(), SyntaxKind::BREAK_KW | SyntaxKind::CONTINUE_KW)))
+            .filter(|m| m.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).any(|t| jump(&t)))
             .filter_map(|m| m.name().map(|n| n.text().to_string()))
             .collect();
-        // The start of each closure and `async` block that is being walked.
+        // The start of each closure, `async` or `const` block and item that is being walked.
         let mut around: Vec<TextSize> = Vec::new();
         let mut closures: Vec<bool> = Vec::new();
         for event in counted(root.preorder_with_tokens()) {
@@ -158,7 +158,7 @@ impl Jumps {
                 WalkEvent::Enter(NodeOrToken::Node(n)) => {
                     let opens = n.kind() == SyntaxKind::CLOSURE_EXPR
                         || (ast::Item::can_cast(n.kind()) && n.kind() != SyntaxKind::MACRO_CALL)
-                        || ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some());
+                        || ast::BlockExpr::cast(n.clone()).is_some_and(|b| b.async_token().is_some() || b.const_token().is_some());
                     closures.push(opens);
                     if opens {
                         around.push(n.text_range().start());
@@ -174,7 +174,7 @@ impl Jumps {
                     }
                 }
                 WalkEvent::Enter(NodeOrToken::Token(t)) => {
-                    if matches!(t.kind(), SyntaxKind::BREAK_KW | SyntaxKind::CONTINUE_KW) {
+                    if jump(&t) {
                         at.push((t.text_range().start(), around.last().copied()));
                     }
                 }
@@ -184,7 +184,7 @@ impl Jumps {
         Jumps { at }
     }
 
-    /// Is there one in `body`, in no closure, `async` block or item of it?
+    /// Is there one in `body`, in no closure, `async` or `const` block or item of it?
     fn in_body(&self, body: &SyntaxNode) -> bool {
         let range = body.text_range();
         let first = self.at.partition_point(|(p, _)| *p < range.start());
@@ -192,7 +192,28 @@ impl Jumps {
     }
 }
 
-/// Does `body` hold a `break` or a `continue`, in a closure, an `async` block or an item excepted? A call of a macro that the file
+/// Is `token` a `break` or a `continue`, or the word of what the compiler writes with a `break` before clippy looks: a `for`, a
+/// `while` or an `.await`? A `loop` is none.
+fn jump(token: &SyntaxToken) -> bool {
+    match token.kind() {
+        SyntaxKind::BREAK_KW | SyntaxKind::CONTINUE_KW | SyntaxKind::WHILE_KW | SyntaxKind::AWAIT_KW => true,
+        // Not the one of `impl A for B` or `for<'a> fn(&'a u8)`. In the tokens of a macro, only a loop's has an `in` after it
+        // and before the next `for`.
+        SyntaxKind::FOR_KW => match token.parent().map(|p| p.kind()) {
+            Some(SyntaxKind::FOR_EXPR) => true,
+            Some(SyntaxKind::TOKEN_TREE) => {
+                counted(std::iter::successors(token.next_sibling_or_token(), SyntaxElement::next_sibling_or_token))
+                    .map(|t| t.kind())
+                    .find(|k| matches!(k, SyntaxKind::FOR_KW | SyntaxKind::IN_KW))
+                    == Some(SyntaxKind::IN_KW)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Does `body` hold a jump, in a closure, an `async` or `const` block or an item excepted? A call of a macro that the file
 /// defines does if its definition has one: what it writes is looked for in the tokens.
 fn jumps(body: &SyntaxNode) -> bool {
     Jumps::of(body).in_body(body)

@@ -14,6 +14,8 @@ impl Dir {
         let name = format!("nagz-test-roots-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         std::fs::create_dir_all(&path).expect("a directory");
+        // Nearer than nagz's own, which is above the tests' directory.
+        std::fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join("clippy.toml"), "").expect("a file");
         Dir(path)
     }
 
@@ -36,7 +38,12 @@ impl Dir {
 
     /// `nagz <args>`, run in the directory `cwd` of this one.
     fn nagz(&self, cwd: &str, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_nagz")).args(args).current_dir(self.0.join(cwd)).output().expect("nagz runs")
+        Command::new(env!("CARGO_BIN_EXE_nagz"))
+            .args(args)
+            .current_dir(self.0.join(cwd))
+            .env_remove("CLIPPY_CONF_DIR")
+            .output()
+            .expect("nagz runs")
     }
 }
 
