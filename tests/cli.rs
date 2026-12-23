@@ -4,6 +4,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// These tests are about files, levels and exit codes, on whichever lints: each run checks those in preview too. `tests/preview.rs`
+/// has the runs without.
+const EVERY: [&str; 2] = ["--preview", "all"];
+
+/// [`EVERY`], unless `args` ask for the doc links, which are no lints of these.
+fn every(args: &[&str]) -> &'static [&'static str] {
+    if args.contains(&"--doc-links") { &[] } else { &EVERY }
+}
+
 /// A directory under `CARGO_TARGET_TMPDIR`, removed on drop.
 struct Dir(PathBuf);
 
@@ -42,7 +51,11 @@ impl Dir {
     /// `nagz` on the directory `root` of this one, with `CLIPPY_CONF_DIR` when `conf_dir` is given.
     fn nagz_in(&self, root: &str, conf_dir: Option<&str>, args: &[&str]) -> Output {
         let mut nagz = Command::new(env!("CARGO_BIN_EXE_nagz"));
-        nagz.arg(self.0.join(root)).args(args).env_remove("CLIPPY_CONF_DIR").envs(conf_dir.map(|dir| ("CLIPPY_CONF_DIR", dir)));
+        nagz.arg(self.0.join(root))
+            .args(every(args))
+            .args(args)
+            .env_remove("CLIPPY_CONF_DIR")
+            .envs(conf_dir.map(|dir| ("CLIPPY_CONF_DIR", dir)));
         nagz.output().expect("nagz runs")
     }
 }
@@ -550,7 +563,7 @@ fn a_root_gives_the_same_answer_however_it_is_written() {
     link(&d, "a/b", "deep");
     let absolute = d.0.join("one").display().to_string();
     let run = |root: &str, dir: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).current_dir(d.0.join(dir)).output().expect("nagz runs");
+        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).args(EVERY).arg(root).current_dir(d.0.join(dir)).output().expect("nagz runs");
         (String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code())
     };
     let want = run("one", "");
@@ -743,7 +756,7 @@ fn what_cargo_vendor_wrote_is_left_out_whatever_its_directory_is_called() {
     assert_eq!(files_found(&d, &["--base", "main"]).0, found);
     // What is asked for is checked, the directory or one package.
     for (root, file) in [("third_party", "other/src/lib.rs"), ("third_party/other", "src/lib.rs")] {
-        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(d.0.join(root)).output().expect("nagz runs");
+        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).args(EVERY).arg(d.0.join(root)).output().expect("nagz runs");
         assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("--> {file}:")), "{root}");
     }
 }
@@ -811,7 +824,7 @@ fn a_tree_named_dot_hands_a_parent_s_allow_down() {
     d.write("src/lib.rs", "pub mod a;\n");
     d.write("src/a.rs", "#![allow(clippy::unwrap_used)]\nmod b;\n");
     d.write("src/a/b.rs", "pub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");
-    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(".").current_dir(&d.0).output().expect("nagz runs");
+    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).args(EVERY).arg(".").current_dir(&d.0).output().expect("nagz runs");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
 
@@ -1145,7 +1158,7 @@ fn what_sets_a_name_is_seen_above_the_root_and_in_a_change() {
     d.write("p/Cargo.toml", DENY_UNWRAP);
     d.write("p/src/lib.rs", lib);
     d.write("p/src/m.rs", UNWRAP);
-    let run = || Command::new(env!("CARGO_BIN_EXE_nagz")).arg(d.0.join("p")).output().expect("nagz runs").status.code();
+    let run = || Command::new(env!("CARGO_BIN_EXE_nagz")).args(EVERY).arg(d.0.join("p")).output().expect("nagz runs").status.code();
     assert_eq!(run(), Some(0));
     d.write(".cargo/config.toml", config);
     assert_eq!(run(), Some(1));
@@ -1405,7 +1418,7 @@ fn the_root_s_own_path_makes_no_file_test_code() {
     for (path, text) in [("Cargo.toml", DENY_UNWRAP), ("clippy.toml", "allow-unwrap-in-tests = true\n"), ("src/loose.rs", UNWRAP)] {
         d.write(&format!("tests/p/{path}"), text);
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(d.0.join("tests/p")).output().expect("nagz runs");
+    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).args(EVERY).arg(d.0.join("tests/p")).output().expect("nagz runs");
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -1414,7 +1427,7 @@ fn a_root_with_nothing_to_check_is_a_bad_argument() {
     let d = Dir::new();
     d.write("Cargo.toml", PACKAGE);
     for root in ["", "no-such-directory", "Cargo.toml"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(d.0.join(root)).output().expect("nagz runs");
+        let out = Command::new(env!("CARGO_BIN_EXE_nagz")).args(EVERY).arg(d.0.join(root)).output().expect("nagz runs");
         assert_eq!(out.status.code(), Some(2), "{root:?} {}", String::from_utf8_lossy(&out.stderr));
     }
 }
@@ -1523,7 +1536,7 @@ fn restriction_in_the_manifest_is_a_finding_of_each_crate_at_the_top_of_its_root
 
 /// Runs nagz in `dir` with these arguments and no others.
 fn nagz_in(dir: &Dir, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_nagz")).args(args).current_dir(&dir.0).output().expect("nagz runs")
+    Command::new(env!("CARGO_BIN_EXE_nagz")).args(every(args)).args(args).current_dir(&dir.0).output().expect("nagz runs")
 }
 
 #[test]

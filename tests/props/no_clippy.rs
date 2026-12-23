@@ -23,12 +23,12 @@ fn rs_files(files: &BTreeMap<String, String>) -> usize {
 /// Lint `files` and say what the run did: its findings, and whether every file was answered (a worker that
 /// panicked drops its files without a word).
 fn lint(files: &dyn Files, cache: &mut Cache, threads: usize) -> (Findings, usize, usize) {
-    let report = lint_files(files, &Config::default(), cache, threads);
+    let report = lint_files(files, &Config::with_every_preview(), cache, threads);
     (report.findings, report.files, report.hits)
 }
 
 fn nagz_cli(root: &Path, extra: &[&str]) -> (i32, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).args(extra).output().expect("nagz runs");
+    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).args(["--preview", "all"]).args(extra).output().expect("nagz runs");
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -92,7 +92,7 @@ fn threads_and_storage_do_not_change_the_answer() {
             }
             let dir = Scratch::new("disk");
             dir.write(&files);
-            let disk = lint_tree(&dir.0, &Config::default(), &mut Cache::default(), 3);
+            let disk = lint_tree(&dir.0, &Config::with_every_preview(), &mut Cache::default(), 3);
             prop_assert_eq!(&disk.findings, &want.0, "from disk against from memory");
         }),
         8,

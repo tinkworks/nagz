@@ -1,6 +1,7 @@
 //! Lint levels, read from the `[workspace.lints]` and `[lints]` tables of a `Cargo.toml`.
 
 use crate::builds::Features;
+use crate::preview::{self, LintSet};
 use crate::{Lint, manifest};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,6 +177,11 @@ pub struct Config {
     pub(crate) items: crate::item_options::ItemOptions,
     /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
     pub(crate) flow: crate::syntax::flow::Flow,
+    /// The lints that are checked: every one here, and in a run on a tree those that [`crate::preview`] says. A lint that isn't
+    /// among them is at allow everywhere, whatever names it.
+    pub(crate) on: LintSet,
+    /// What `--preview` names.
+    pub(crate) by_caller: BTreeSet<Lint>,
 }
 
 impl Default for Config {
@@ -222,6 +228,8 @@ impl Default for Config {
             conf_dir: None,
             items: crate::item_options::ItemOptions::default(),
             flow: crate::syntax::flow::Flow::default(),
+            on: LintSet::EVERY,
+            by_caller: BTreeSet::new(),
         }
     }
 }
@@ -278,6 +286,38 @@ impl Config {
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
+    }
+
+    /// Check the lint `name` in a run on a tree though it is in preview, or every one with `all`: `--preview`. Its level is
+    /// what it would be for clippy. A text by itself ([`lint_source`](crate::lint_source)) is of no codebase, and is
+    /// checked with every lint in any case.
+    ///
+    /// # Errors
+    /// nagz ports no lint of that name.
+    pub fn preview(&mut self, name: &str) -> Result<(), String> {
+        self.by_caller.extend(preview::asked(name)?);
+        Ok(())
+    }
+
+    /// The default with every lint in preview checked: for a comparison with clippy, and for tests.
+    #[must_use]
+    pub fn with_every_preview() -> Config {
+        Config { by_caller: Lint::ALL.iter().copied().collect(), ..Config::default() }
+    }
+
+    /// What `-W` and the like name on the command line.
+    pub(crate) fn command_line_names(&self) -> impl Iterator<Item = &str> {
+        self.command_line.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// The level of a lint that nagz doesn't port and a manifest has at `level`: `warnings` counts for it too.
+    pub(crate) fn with_warnings(&self, level: Level) -> Level {
+        if level == Level::Warn { self.warnings_level() } else { level }
+    }
+
+    /// The level of `warnings` before any attribute.
+    fn warnings_level(&self) -> Level {
+        if self.deny_warnings { self.warnings.max(Level::Deny) } else { self.warnings }
     }
 
     /// The crate root's level attributes, in order.
@@ -346,6 +386,11 @@ impl Config {
     /// lowers `forbid`. A lint that this leaves at warn then gets the level of `warnings` there, which the attributes
     /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny.
     pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
+        if self.on.has(lint) { self.level_if_on(lint, test, attrs) } else { Level::Allow }
+    }
+
+    /// [`Config::level_at`] of a lint that may not be checked: what it would be if it were.
+    pub(crate) fn level_if_on<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
         if self.force_warn.contains(&lint) {
             return Level::Warn;
         }
@@ -360,8 +405,7 @@ impl Config {
                 own = own.then(Set { level: *level, by_group });
             }
         }
-        let warnings = if self.deny_warnings { self.warnings.max(Level::Deny) } else { self.warnings };
-        let mut warnings = Set { level: warnings, by_group: true };
+        let mut warnings = Set { level: self.warnings_level(), by_group: true };
         let mut apply = |text: &str| {
             if let Some(next) = crate::source::text_level(text, test, &|name| names(lint, name)) {
                 own = own.then(next);

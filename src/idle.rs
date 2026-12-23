@@ -783,7 +783,7 @@ mod tests {
             let unwrap = b"pub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n".to_vec();
             let files = ["src/lib.rs", "src/bin/x.rs", "examples/e.rs"].map(|path| (PathBuf::from(path), unwrap.clone()));
             let memory = Memory::new(files.into_iter().chain([(PathBuf::from("Cargo.toml"), text.clone().into_bytes())]));
-            let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+            let report = lint_files(&memory, &Config::with_every_preview(), &mut Cache::default(), 1);
             assert_eq!((report.files, !report.unchecked().is_empty()), if refused { (3, true) } else { (1, false) }, "{text}");
         }
     }
@@ -867,7 +867,7 @@ mod tests {
         let deep = format!("mod q;\npub fn g() -> u8 {{ {}1{} }}\n", "(".repeat(20_000), ")".repeat(20_000));
         let files = [("Cargo.toml", manifest(OFF)), ("src/lib.rs", "mod m;\n".into()), ("src/m.rs", deep), ("src/bin/x.rs", String::new())];
         let memory = Memory::new(files.into_iter().map(|(path, text)| (PathBuf::from(path), text.into_bytes())));
-        let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+        let report = lint_files(&memory, &Config::with_every_preview(), &mut Cache::default(), 1);
         assert_eq!((report.files, report.too_deep), (3, vec!["src/m.rs".to_string()]));
     }
 
@@ -888,7 +888,7 @@ mod tests {
     fn an_idle_file_that_cannot_be_read_is_skipped() {
         let files = [("Cargo.toml", manifest(OFF).into_bytes()), ("src/lib.rs", Vec::new()), ("src/bin/x.rs", vec![0xff])];
         let memory = Memory::new(files.into_iter().map(|(path, bytes)| (PathBuf::from(path), bytes)));
-        let report = lint_files(&memory, &Config::default(), &mut Cache::default(), 1);
+        let report = lint_files(&memory, &Config::with_every_preview(), &mut Cache::default(), 1);
         assert_eq!((report.skipped, report.unreadable, report.files), (vec!["src/bin/x.rs".to_string()], Vec::new(), 1));
     }
 }
