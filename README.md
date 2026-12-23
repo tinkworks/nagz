@@ -400,7 +400,7 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-23 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 184 fixtures, 3877 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 184 fixtures, 3880 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
@@ -487,7 +487,7 @@ one find what the fixtures of the others hold.
 | `clippy::lint_groups_priority` | 10 | 0 | 0 | parity |
 | `clippy::main_recursion` | 12 | 0 | 0 | parity |
 | `clippy::manual_assert` | 9 | 0 | 0 | parity |
-| `clippy::manual_async_fn` | 11 | 0 | 0 | parity |
+| `clippy::manual_async_fn` | 12 | 0 | 0 | parity |
 | `clippy::manual_c_str_literals` | 61 | 0 | 0 | parity |
 | `clippy::manual_non_exhaustive` | 19 | 0 | 0 | parity |
 | `clippy::manual_noop_waker` | 7 | 0 | 0 | parity |
@@ -505,7 +505,7 @@ one find what the fixtures of the others hold.
 | `clippy::modulo_one` | 26 | 0 | 0 | parity |
 | `clippy::multi_assignments` | 5 | 0 | 0 | parity |
 | `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
-| `clippy::must_use_unit` | 8 | 0 | 0 | parity |
+| `clippy::must_use_unit` | 9 | 0 | 0 | parity |
 | `clippy::mut_from_ref` | 21 | 0 | 0 | parity |
 | `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
 | `clippy::needless_bool` | 5 | 0 | 0 | parity |
@@ -521,7 +521,7 @@ one find what the fixtures of the others hold.
 | `clippy::needless_raw_string_hashes` | 18 | 0 | 0 | parity |
 | `clippy::needless_raw_strings` | 91 | 0 | 0 | parity |
 | `clippy::needless_return` | 10 | 0 | 0 | parity |
-| `clippy::new_ret_no_self` | 6 | 0 | 0 | parity |
+| `clippy::new_ret_no_self` | 7 | 0 | 0 | parity |
 | `clippy::no_mangle_with_rust_abi` | 14 | 0 | 0 | parity |
 | `clippy::non_ascii_literal` | 78 | 0 | 0 | parity |
 | `clippy::non_minimal_cfg` | 23 | 0 | 0 | parity |
@@ -537,7 +537,7 @@ one find what the fixtures of the others hold.
 | `clippy::precedence` | 16 | 0 | 0 | parity |
 | `clippy::print_literal` | 76 | 0 | 0 | parity |
 | `clippy::print_stderr` | 28 | 0 | 0 | parity |
-| `clippy::print_stdout` | 365 | 0 | 4 |  |
+| `clippy::print_stdout` | 367 | 0 | 4 |  |
 | `clippy::print_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::println_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::pub_underscore_fields` | 11 | 0 | 0 | parity |
@@ -584,7 +584,7 @@ one find what the fixtures of the others hold.
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
 | `clippy::unused_async` | 36 | 0 | 0 | parity |
 | `clippy::unused_async_trait_impl` | 5 | 0 | 0 | parity |
-| `clippy::unused_self` | 69 | 0 | 1 |  |
+| `clippy::unused_self` | 71 | 0 | 1 |  |
 | `clippy::unused_unit` | 52 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
 | `clippy::unwrap_used` | 63 | 0 | 0 | parity |
@@ -598,8 +598,8 @@ one find what the fixtures of the others hold.
 | `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
-| `unsafe_code` | 20 | 0 | 0 | parity |
-| **all** | **5760** | **2** | **53** | |
+| `unsafe_code` | 21 | 0 | 0 | parity |
+| **all** | **5768** | **2** | **53** | |
 
 The 53 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
@@ -675,7 +675,9 @@ written in the head of an `impl` or in a signature, so they are ported as far as
 names there mean. An alias, an import that isn't std's, `impl Trait` in a result or an attribute that may be a macro is no
 finding. `from_over_into` and `inherent_to_string` ask that the crate has no `impl<T> From<T>` or `Display` for the type: each
 file's outline has those, and the crate's pass gives the finding if no file has one for a type of that name, no macro called
-in the place of an item names it, and every file of the crate was found (`src/gated.rs`, `Gate::Lacks`). Code under a `cfg` that
+in the place of an item names it, and every file of the crate was found (`src/gated.rs`, `Gate::Lacks`). The outlines leave out what is
+in bodies, where rustc takes an `impl` for a type outside too (`const _: () = { impl Display for S { .. } };`): each file of the crate that
+names the type is parsed for them, and for the macros called there with the type's name, but std's (`src/syntax/impls/written.rs`). Code under a `cfg` that
 the target decides, or a feature that is off, has no finding of theirs. Of the 115 lints that the census has on by default in the tiers `items` and
 `syntax`, three aren't ported: `manual_map` and `unneeded_struct_pattern` (#55, they need types) and `macro_metavars_in_unsafe` (#57).
 
@@ -688,7 +690,8 @@ don't build without its dev-dependencies, and two in files that the build on mac
 doesn't: a type that is itself called `Hash` (`blake3`), a result that is an imported type (`generator`), and code under a
 feature that isn't a default (`managed`). The other 152 are in crates that don't build offline, the 95 of
 `new_ret_no_self` among them: those of one version of each crate (104) were read by eye, not compared with clippy. Only the seeded fixtures
-compare those lints with it.
+compare those lints with it. That run was before bodies were read for `impl`s; since then two of
+the 175 are gone, both right (`from_over_into` in `termwiz`, for a type that a macro's call in an `impl` names).
 
 ### Batch 1 of #61: 23 lints
 

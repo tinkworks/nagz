@@ -8,7 +8,7 @@ use crate::Lint;
 use crate::gated::{Candidate, Implemented, Via, When, in_modules};
 use crate::source::{head_start, own_attrs};
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{AstNode, SyntaxNode};
 
 /// `impl Into<T> for U`, which `impl From<U> for T` gives and more.
 pub(super) fn from_over_into(imp: &ast::Impl, out: &mut Vec<Candidate>) {
@@ -40,11 +40,7 @@ pub(super) fn lacks(of: &str, adt: &SyntaxNode, imp: &SyntaxNode) -> Option<Via>
         return Some(Via::Lacks(Implemented { of: of.to_string(), ty }));
     }
     let list = adt.parent().filter(|list| imp.parent().as_ref() == Some(list))?;
-    let macro_names_it = |item: SyntaxNode| {
-        matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::EXPR_STMT)
-            && super::super::any_token(&item, |_, text| super::bare(text) == ty)
-    };
-    (super::scope::impls(adt, of, &ty).is_empty() && !crate::work::counted(list.children()).any(macro_names_it)).then_some(Via::Never)
+    (!super::scope::written(&list).may_have(of, &ty, &super::Renamed::new())).then_some(Via::Never)
 }
 
 /// The finding of `lint` on `node`.

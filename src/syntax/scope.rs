@@ -8,6 +8,7 @@
 //! A scope's names are read once, so a lookup costs what the scopes around it hold; the table of each is kept for the
 //! file that is being linted.
 
+use super::impls::Written;
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -57,6 +58,8 @@ struct Memo {
     renames: Option<Rc<HashMap<String, Vec<String>>>>,
     /// The `impl`s of a trait that a scope has, by the last names of the trait and the type; for those that were asked.
     impls: HashMap<SyntaxNode, HashMap<(String, String), Vec<ast::Impl>>>,
+    /// What a body says of its `impl`s, for those that were asked.
+    written: HashMap<SyntaxNode, Rc<Written>>,
 }
 
 thread_local! {
@@ -190,6 +193,17 @@ pub(super) fn impls(at: &SyntaxNode, of: &str, ty: &str) -> Vec<ast::Impl> {
     })
 }
 
+/// What the code in the body `list` says of the `impl`s that it has.
+pub(super) fn written(list: &SyntaxNode) -> Rc<Written> {
+    if let Some(known) = with_memo(list, |memo| memo.written.get(list).cloned()) {
+        return known;
+    }
+    // Not under the memo, which reading the names of traits takes too.
+    let written = Rc::new(Written::of(list));
+    with_memo(list, |memo| memo.written.insert(list.clone(), written.clone()));
+    written
+}
+
 /// What the names `segments` name, from the scopes around `at`.
 pub(super) fn in_scope(segments: &[String], at: &SyntaxNode) -> Name {
     with_memo(at, |memo| lookup_path(memo, segments, at, true, DEEPEST))
@@ -200,7 +214,8 @@ fn with_memo<R>(at: &SyntaxNode, f: impl FnOnce(&mut Memo) -> R) -> R {
     MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
         if memo.as_ref().is_none_or(|m| m.root != root) {
-            *memo = Some(Memo { root, tables: HashMap::new(), macros: None, renames: None, impls: HashMap::new() });
+            *memo =
+                Some(Memo { root, tables: HashMap::new(), macros: None, renames: None, impls: HashMap::new(), written: HashMap::new() });
         }
         f(memo.as_mut().unwrap_or_else(|| unreachable!("it was just made")))
     })

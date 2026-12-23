@@ -76,3 +76,7 @@ pub fn holds() {
     fn inner() {} //~ clippy::must_use_unit
     inner();
 }
+
+#[unsafe(no_mangle)]
+#[must_use]
+pub extern "C" fn must_use_unit_unmangled() {} //~ clippy::must_use_unit

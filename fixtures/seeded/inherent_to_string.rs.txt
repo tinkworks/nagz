@@ -120,3 +120,37 @@ pub fn body() {
         }
     }
 }
+
+// Each has a `Display`, in a body: `inherent_to_string_shadow_display`.
+pub struct ItsInConst;
+impl ItsInConst {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+const _: () = {
+    impl fmt::Display for ItsInConst {
+        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Ok(())
+        }
+    }
+};
+
+macro_rules! its_display {
+    ($t:ty) => {
+        impl fmt::Display for $t {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                Ok(())
+            }
+        }
+    };
+}
+pub struct ItsByMacro;
+impl ItsByMacro {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+pub fn calls() {
+    its_display!(ItsByMacro);
+}

@@ -11,14 +11,17 @@ use crate::hidden::Tree;
 use crate::krate::Crate;
 use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item, Use};
+use crate::syntax::impls::{Renamed, Written, names_of};
 use crate::texts::{Texts, Wanted};
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// What besides the exports decides whether a finding is there: an option of `clippy.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,7 +220,7 @@ pub(crate) fn check<'w>(
     let values =
         || values.get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true), texts, wanted()));
     let implemented = std::cell::OnceCell::new();
-    let implemented = || implemented.get_or_init(|| Implementations::of(krate, tree, texts));
+    let implemented = || implemented.get_or_init(|| Implementations::of(krate, tree, texts, config.edition));
     for (m, module) in krate.modules.iter().enumerate() {
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
@@ -287,51 +290,65 @@ pub(crate) fn check<'w>(
 }
 
 /// The `impl`s of the traits that [`Gate::Lacks`] asks about, as far as a crate's files say.
-struct Implementations<'a> {
-    /// The trait and the type of each, the type by every name that its own may be another one for.
-    written: BTreeSet<(&'a str, &'a str)>,
+struct Implementations<'k, 't, 'a> {
+    /// Those in modules, and what the `macro_rules!` there write.
+    written: BTreeSet<&'a Implemented>,
+    renamed: Renamed,
     /// The words of the macros that are called in the place of an item, each of which may be a type that one implements it for.
     words: BTreeSet<&'a str>,
     /// The texts of the files that a macro may load.
     beside: Vec<String>,
+    /// The crate's files, and what each that was asked has in bodies too: `None` for one that can't be read.
+    own: BTreeSet<&'a Path>,
+    read: RefCell<HashMap<&'a Path, Option<Rc<Written>>>>,
+    texts: &'k Texts<'t>,
+    edition: u16,
 }
 
-impl<'a> Implementations<'a> {
+impl<'k, 't, 'a> Implementations<'k, 't, 'a> {
     /// `None` when a file of the crate, which may have one, can't be read or may be anywhere.
-    fn of(krate: &Crate<'a>, tree: &Tree<'_>, texts: &Texts<'_>) -> Option<Implementations<'a>> {
+    fn of(krate: &Crate<'a>, tree: &Tree<'_>, texts: &'k Texts<'t>, edition: u16) -> Option<Implementations<'k, 't, 'a>> {
         if !krate.is_whole() {
             return None;
         }
         let own: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
         let hidden = tree.hidden(krate, true)?;
         let beside: Option<Vec<_>> = hidden.files().filter(|f| !own.contains(f)).map(|f| texts.read(f).map(Cow::into_owned)).collect();
-        let mut out = Implementations { written: BTreeSet::new(), words: BTreeSet::new(), beside: beside? };
-        // What an alias or a `use .. as ..` gives a name to, by that name.
-        let mut renamed: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        let mut todo = Vec::new();
+        let (mut written, mut words, mut renamed) = (BTreeSet::new(), BTreeSet::new(), Renamed::new());
         for item in krate.modules.iter().flat_map(|m| m.items) {
             match item {
-                Item::Implements(what) => todo.push((what.of.as_str(), what.ty.as_str())),
+                Item::Implements(what) => {
+                    written.insert(what);
+                }
                 Item::Type { name, alias: path, .. } | Item::Use(Use { path, name: Some(name), .. }) => {
                     if let Some(of) = path.last().filter(|of| *of != name) {
-                        renamed.entry(name).or_default().push(of);
+                        renamed.entry(of.clone()).or_default().push(name.clone());
                     }
                 }
-                Item::Macro { words, .. } => out.words.extend(words.iter().map(String::as_str)),
+                Item::Macro { words: more, .. } => words.extend(more.iter().map(String::as_str)),
                 _ => {}
             }
         }
-        while let Some((of, ty)) = todo.pop() {
-            if out.written.insert((of, ty)) {
-                todo.extend(renamed.get(ty).into_iter().flatten().map(|ty| (of, *ty)));
-            }
-        }
-        Some(out)
+        Some(Implementations { written, renamed, words, beside: beside?, own, read: RefCell::default(), texts, edition })
     }
 
     fn may_have(&self, what: &Implemented) -> bool {
-        let ty = what.ty.as_str();
-        self.written.contains(&(what.of.as_str(), ty)) || self.words.contains(ty) || self.beside.iter().any(|t| t.contains(ty))
+        let names = names_of(&what.ty, &[&self.renamed]);
+        let has_one = |text: &str| names.iter().any(|name| text.contains(name));
+        self.written.iter().any(|w| w.of == what.of && names.contains(&w.ty))
+            || names.iter().any(|name| self.words.contains(name.as_str()))
+            || self.beside.iter().any(|t| has_one(t))
+            || self.own.iter().any(|file| {
+                self.texts.read(file).is_none_or(|text| {
+                    // The outlines don't have what is in bodies: a file that names the type is read for them.
+                    has_one(&text) && self.in_file(file, &text).is_none_or(|w| w.may_have(&what.of, &what.ty, &self.renamed))
+                })
+            })
+    }
+
+    fn in_file(&self, file: &'a Path, text: &str) -> Option<Rc<Written>> {
+        let read = || crate::nesting::tree_in(text, self.edition).map(|file| Rc::new(Written::of(file.syntax())));
+        self.read.borrow_mut().entry(file).or_insert_with(read).clone()
     }
 }
 

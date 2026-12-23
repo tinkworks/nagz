@@ -114,7 +114,12 @@ fn path_holds_self(path: &ast::Path, adt: Option<&SyntaxNode>) -> Holds {
     let own = scope::own(&names[0], path.syntax());
     let head = match (&own, names.len()) {
         (Own::Item(item), 1) if Some(item) == adt => return Holds::Yes,
-        (Own::Item(item), 1) if is_adt(item) => Holds::No,
+        // A parameter that is left out has its default, which may be the type (`struct Builder<T = Thing>(T)`).
+        (Own::Item(item), 1) if is_adt(item) => {
+            let given = args_of(path).iter().filter(|a| !matches!(a, ast::GenericArg::LifetimeArg(_))).count();
+            let all = parameters(item).iter().filter(|p| !p.starts_with('\'')).count();
+            if given < all { Holds::Unknown } else { Holds::No }
+        }
         (Own::Parameter, 1) => return Holds::No,
         // `T::Item<..>` says nothing of what it is given.
         (Own::Parameter, _) => return Holds::Unknown,

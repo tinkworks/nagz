@@ -114,3 +114,18 @@ pub fn body() {
         }
     }
 }
+
+pub struct FoiInConst(u8);
+const _: () = {
+    impl<T: Copy + Into<u8>> From<T> for FoiInConst {
+        fn from(of: T) -> Self {
+            FoiInConst(of.into())
+        }
+    }
+};
+
+impl Into<FoiTarget> for FoiInConst {
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}

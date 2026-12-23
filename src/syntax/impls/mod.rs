@@ -10,9 +10,12 @@ mod conversions;
 mod derives;
 mod functions;
 mod types;
+mod written;
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) use written::{Renamed, Written, names_of};
 
 use super::scope;
 use super::{Place, Sink, bare};
@@ -162,10 +165,10 @@ fn may_be_rewritten(node: &SyntaxNode) -> bool {
     around.flat_map(|n| own_attrs(&n).collect::<Vec<_>>()).any(|a| !is_no_macro(&a))
 }
 
-/// Is `attribute` one of the compiler's or a tool's, or what a derive of serde's reads?
+/// Is `attribute` one of the compiler's or a tool's, or what a derive of serde's reads? `#[unsafe(..)]` holds only the compiler's.
 fn is_no_macro(attribute: &str) -> bool {
     let name = attribute.split(['(', '=']).next().unwrap_or_default();
-    matches!(name, "derive" | "repr" | "serde" | "macro_use" | "path")
+    matches!(name, "derive" | "repr" | "serde" | "macro_use" | "path" | "unsafe")
         || ["clippy::", "rustfmt::", "diagnostic::"].iter().any(|tool| name.starts_with(tool))
         || super::uses::is_plain(attribute)
 }
@@ -193,8 +196,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
             "a type that another file has, or an alias of `String`; a type with a derive that isn't std's or serde's, or an attribute that may \
-             be a macro, which may give it a `Display`; a type whose `Display` is in another module, or that has generic parameters and a \
-             `Display`; a type with the last name of one that has a `Display` elsewhere in the crate, or that a macro names; a crate with a \
+             be a macro, which may give it a `Display`; a type whose `Display` is in another module or in a body, or that has generic parameters and a \
+             `Display`; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"
         }
         Lint::ManualAsyncFn => {
@@ -204,7 +207,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::MustUseUnit => "a `must_use` in a `cfg_attr`; a function that an attribute may rewrite or a macro writes",
         Lint::NewRetNoSelf => {
             "a result with a type in it that the file doesn't settle: an import that isn't of std, an alias, `impl Trait`, `dyn Trait`, \
-             an associated type, what an `async fn` gives; an `impl` for a type that another file has; a function that an attribute may rewrite \
+             an associated type, what an `async fn` gives; a type of the file whose parameter is left out for its default; an `impl` for a type that another file or module has, or for an alias of it; a function that an attribute may rewrite \
              or a macro writes"
         }
         _ => {

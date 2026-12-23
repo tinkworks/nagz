@@ -91,7 +91,8 @@ fn is_an_async_block(function: &ast::Fn) -> bool {
 fn captures_every_lifetime(function: &ast::Fn, imp: Option<&ast::Impl>, opaque: &SyntaxNode, config: &Config) -> bool {
     // `use<'a>`: what it names, and nothing else.
     let named = opaque.descendants().find(|n| n.kind() == SyntaxKind::USE_BOUND_GENERIC_ARGS);
-    if named.is_none() && config.edition >= 2024 {
+    // That of a trait's method has them all in every edition.
+    if named.is_none() && (config.edition >= 2024 || imp.is_some_and(|i| i.trait_().is_some())) {
         return true;
     }
     let of_items = [Some(function.syntax()), imp.map(AstNode::syntax)].into_iter().flatten().flat_map(parameters);

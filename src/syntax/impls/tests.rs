@@ -70,6 +70,46 @@ fn a_macro_that_may_write_the_impl_takes_the_finding_away() {
     assert_eq!(in_crate(&files, Lint::InherentToString).len(), 0);
 }
 
+/// Each as clippy 1.100.1 has it: it gives none of these, or another lint where the type has a `Display`.
+#[test]
+fn an_impl_in_a_body_takes_the_finding_away() {
+    let of = |lint, text: &str, lib: &str, other: &str| {
+        in_crate(&[("src/lib.rs", &format!("mod m;\n{text}{lib}")), ("src/m.rs", other)], lint).len()
+    };
+    let by_macro = "macro_rules! d { ($t:ty) => { impl std::fmt::Display for $t {} }; }\n";
+    for (lint, text, imp) in [(Lint::FromOverInto, INTO, FROM), (Lint::InherentToString, TO_STRING, DISPLAY)] {
+        let shapes = [
+            format!("const _: () = {{\n{imp}}};\n"),
+            format!("pub fn f() {{\n{imp}}}\n"),
+            format!("pub struct T;\nimpl T {{ fn f() {{ if true {{\n{imp}}} }} }}\n"),
+            format!("pub fn f() {{ let _ = || {{\n{imp}}}; }}\n"),
+            format!("pub fn f() {{ type Other = crate::S; {} }}\n", imp.replace("for crate::S", "for Other")),
+        ];
+        for shape in &shapes {
+            assert_eq!([of(lint, text, shape, ""), of(lint, text, "", shape)], [0, 0], "{lint:?}: {shape}");
+        }
+        assert_eq!(of(lint, text, "", &shapes[0].replace("for crate::S", "for Third")), 1, "{lint:?}: another type");
+    }
+    let call = |body: &str| of(Lint::InherentToString, TO_STRING, by_macro, &format!("use crate::S;\npub fn g() {{ {body} }}\n"));
+    assert_eq!([call("d!(S);"), call("let _ = d!(S);"), call("assert!({ d!(S); true });"), call("include!(\"S.in\");")], [0; 4]);
+    assert_eq!([call("println!(\"{}\", S.to_string());"), call("d!(Third); let _ = S;"), call("assert!(S != S);")], [1; 3]);
+    // The alias is the crate's.
+    let other = format!("pub fn g() {{ {} }}\n", DISPLAY.replace("crate::S", "crate::Other"));
+    assert_eq!(of(Lint::InherentToString, TO_STRING, "type Other = S;\n", &other), 0);
+    let renamed = format!("pub fn g() {{ use std::fmt::Display as D; {} }}\n", DISPLAY.replace("std::fmt::Display", "D"));
+    assert_eq!(of(Lint::InherentToString, TO_STRING, "", &renamed), 0);
+}
+
+#[test]
+fn a_parameter_that_is_left_out_may_be_the_type() {
+    let of = |ty: &str| {
+        let types = "struct A;\nstruct D<'a, const N: usize, T = A>(&'a T);\nstruct L<'a>(&'a u8);\n";
+        places(Lint::NewRetNoSelf, &format!("{types}impl A {{\n    fn new() -> {ty} {{ g() }}\n}}\n")).len()
+    };
+    assert_eq!([of("D<'static, 3>"), of("D<3>"), of("Vec<D<3>>"), of("D<3, A>")], [0; 4]);
+    assert_eq!([of("D<3, u8>"), of("L"), of("L<'static>")], [1; 3]);
+}
+
 #[test]
 fn code_that_a_build_may_leave_out_is_silent() {
     let of = |attribute: &str| {
@@ -152,6 +192,7 @@ fn a_type_in_a_body_is_settled_by_the_body() {
     };
     assert_eq!([of(""), of("m!(T);")], [vec![(4, 9)], vec![(4, 9)]]);
     assert_eq!([of("m!(S);").len(), of("impl std::fmt::Display for S {}").len()], [0, 0]);
+    assert_eq!([of("const _: () = { impl std::fmt::Display for S {} };").len(), of("if a { m!(S) }").len()], [0, 0]);
 }
 
 #[test]
@@ -174,7 +215,7 @@ fn an_into_with_more_than_its_method_is_silent() {
 fn a_function_that_a_macro_may_rewrite_is_silent() {
     let of =
         |attribute: &str| places(Lint::MustUseUnit, &format!("#![no_std]\n#![feature(f)]\n{attribute}\n#[must_use]\nfn f() {{}}\n")).len();
-    assert_eq!([of("#[inline]"), of("#[instrument]"), of("#[other::macro_of]")], [1, 0, 0]);
+    assert_eq!([of("#[inline]"), of("#[unsafe(no_mangle)]"), of("#[instrument]"), of("#[other::macro_of]")], [1, 1, 0, 0]);
     let hash = |attribute: &str| {
         places(Lint::DerivedHashWithManualEq, &format!("{attribute}\n#[derive(Hash)]\nstruct A;\nimpl PartialEq for A {{}}\n")).len()
     };

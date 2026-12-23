@@ -117,3 +117,21 @@ impl Lacks for Other {
 pub fn new() -> u8 {
     0
 }
+
+pub struct Made;
+pub struct Builder<T = Made>(T);
+
+impl Made {
+    // `Builder<Made>`.
+    pub fn new() -> Builder {
+        Builder(Made)
+    }
+}
+
+pub struct Other2;
+
+impl Other2 {
+    pub fn new() -> Builder<u8> { //~ clippy::new_ret_no_self
+        Builder(0)
+    }
+}

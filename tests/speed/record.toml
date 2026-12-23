@@ -29,7 +29,7 @@ flow = { allocations = 40287, calls = 24620, lints = 19, why = "over the budget 
 formatting = { allocations = 1201, calls = 319, lints = 5 }
 functions = { allocations = 3712, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
 if_not_else = { allocations = 252, calls = 92, lints = 1 }
-impls = { allocations = 15590, calls = 24620, lints = 11, why = "over the budget when it was set (2026-12-23): 11 lints of #43 compare the name of the trait of each `impl` with 8 names, and resolve the types in the heads that match" }
+impls = { allocations = 15606, calls = 24620, lints = 11, why = "over the budget when it was set (2026-12-23): 11 lints of #43 compare the name of the trait of each `impl` with 8 names, and resolve the types in the heads that match" }
 imports = { allocations = 4847, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): resolves the path of each glob `use` against the file's modules, enums and std's table, and the names the file uses" }
 invisible_characters = { allocations = 418, calls = 418, lints = 1, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 item_lints = { allocations = 1154, calls = 24620, lints = 5, why = "over the budget when it was set (2026-12-21): reads the signature, fields and types of each item for `Box`, `LinkedList`, numbered fields, `no_mangle` and underscore fields" }

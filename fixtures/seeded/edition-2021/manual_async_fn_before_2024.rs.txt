@@ -51,3 +51,14 @@ impl P {
         async {}
     }
 }
+
+pub trait T {
+    fn required(&self) -> impl Future<Output = ()>;
+}
+
+// The future of a trait's method has every lifetime in this edition too.
+impl T for P {
+    fn required(&self) -> impl Future<Output = ()> { //~ clippy::manual_async_fn
+        async {}
+    }
+}
