@@ -33,7 +33,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut V
 fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out: &mut Vec<(PathBuf, Finding)>) {
     let Some(top) = krate.modules.first() else { return };
     let level = config.level_at(Lint::DuplicateMod, test, top.attrs.levels.iter().map(String::as_str));
-    if level == Level::Allow {
+    if level == Level::Allow || config.is_silent(Lint::DuplicateMod, level) {
         return;
     }
     let mut files: BTreeMap<&Path, Vec<&Load>> = BTreeMap::new();

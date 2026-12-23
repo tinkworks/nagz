@@ -590,7 +590,9 @@ that one package has in more than 64 ways that differ, or below more than 64 oth
 One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
 loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
-there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
+there, which stacks the same way by itself, after the last `-W`, `-A`, `-D` or `-F` of it on the command line (no later one changes
+a `-F warnings`). When the last one, or without any the manifest, says `allow`, nothing is reported at warn, whatever an attribute says, but by
+`--force-warn`. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
 `RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
 `clippy.toml` or `.clippy.toml`, from the package's directory up to the top of the file system as clippy looks for it, so also one above
