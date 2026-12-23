@@ -19,6 +19,7 @@ mod duplicate_mod;
 mod files;
 mod gaps;
 mod gated;
+mod generated;
 pub mod git;
 mod hidden;
 mod idle;

@@ -71,6 +71,18 @@ const MODS: &[&str] = &[
     "#[cfg(any(test, feature = \"on\"))]\npub mod x;\n",
     "#[cfg(all(not(test), feature = \"off\"))]\n#[path = \"p.rs\"]\nmod p;\n",
     "#[cfg(any(test, feature = \"off\"))]\n#[path = \"p.rs\"]\nmod p;\n",
+    // What a build script wrote may load the files that no other `mod` does.
+    "#[cfg(test)]\nmod made {\n    include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n}\n",
+    "#[allow(clippy::unwrap_used)]\nmod x {\n    include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n}\n",
+    "#[cfg(test)]\nmod x;\n#[cfg(test)]\ninclude!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n",
+];
+
+/// Build scripts, by the directories that they name.
+const SCRIPTS: &[&str] = &[
+    "fn main() {}\n",
+    "fn main() { list(\"cases\"); }\n",
+    "fn main() { list(\"src/y\"); }\n",
+    "fn main() { list(root().join(\"src\").join(\"x\")); }\n",
 ];
 
 const ROOTS: &[&str] = &[
@@ -106,6 +118,10 @@ const RS: &[&str] = &[
     "a/tests/other.rs",
     "a/tests/common/mod.rs",
     "a/src/bin/tool.rs",
+    "a/src/made/c.rs",
+    "a/src/x/made/c.rs",
+    "a/cases/c.rs",
+    "a/cases/x.rs",
     "b/src/main.rs",
     "b/src/x.rs",
 ];
@@ -133,6 +149,9 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
             files.insert(PathBuf::from(path), rust(rng));
         }
     }
+    if rng.chance(60) {
+        files.insert(PathBuf::from("a/build.rs"), rng.pick(SCRIPTS).to_string());
+    }
     if rng.chance(30) {
         // A file that a test loads through a second one, which leads out of the test's directory.
         files.insert(PathBuf::from("a/tests/it.rs"), "#![allow(clippy::unwrap_used)]\nmod common;\n".to_string());
@@ -145,7 +164,7 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
 fn edit(rng: &mut Rng, base: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, String> {
     let mut head = base.clone();
     for _ in 0..=rng.below(3) {
-        match rng.below(12) {
+        match rng.below(13) {
             0 => {
                 head.insert(PathBuf::from("Cargo.toml"), rng.pick(ROOTS).to_string());
             }
@@ -172,6 +191,13 @@ fn edit(rng: &mut Rng, base: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, St
                     } else if !text.starts_with("#!") {
                         text.insert_str(0, mods);
                     }
+                }
+            }
+            10 => {
+                if rng.chance(30) {
+                    head.remove(&PathBuf::from("a/build.rs"));
+                } else {
+                    head.insert(PathBuf::from("a/build.rs"), rng.pick(SCRIPTS).to_string());
                 }
             }
             9 => {

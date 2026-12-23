@@ -13,7 +13,7 @@
 //! - an `include!` whose path can't be told: then no file of the package is idle, unless the text says `OUT_DIR`.
 //!
 //! Any other file that no crate is seen to have, such as a `src/old.rs`, isn't idle: nothing says that cargo leaves it out, and
-//! nagz lints it by itself.
+//! nagz lints it by itself, or as the module that [`crate::generated`] takes it for.
 
 use crate::files::{Files, normalize};
 use crate::modtree::{ModTree, Summary, may_load};

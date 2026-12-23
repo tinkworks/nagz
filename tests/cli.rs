@@ -1596,3 +1596,127 @@ fn restriction_on_the_command_line_is_a_finding_that_a_later_allow_keeps() {
     same_as_clippy(&files, &["-Wclippy::restriction", "-A", "clippy::restriction"], &want, false);
     same_as_clippy(&files, &["-A", "clippy::restriction"], &[], false);
 }
+
+const SCRIPT: &str =
+    "fn main() {\n    let dir = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src/tests/cases\");\n    list(&dir);\n}\n";
+const MADE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n";
+const CASE: &str = "fn error_of(o: Option<u8>) -> u8 { o.unwrap() }\n#[test]\nfn t() { error_of(None); }\n";
+
+/// The findings of `nagz . -D warnings` on a package with `allow-unwrap-in-tests` and `files`, each as `<path>:<line>`, and the notes.
+fn with_a_script(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let d = Dir::new();
+    d.write("Cargo.toml", DENY_UNWRAP);
+    d.write("clippy.toml", "allow-unwrap-in-tests = true\n");
+    for (path, text) in files {
+        d.write(path, text);
+    }
+    let out = d.nagz(&["-D", "warnings"]);
+    let found: Vec<String> = places(&out).iter().map(|at| at.rsplit_once(':').map_or(at.clone(), |(line, _)| line.to_string())).collect();
+    assert_eq!(out.status.code(), Some(i32::from(!found.is_empty())), "{files:#?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    (found, stderr.lines().filter_map(|l| l.strip_prefix("note: ")).map(String::from).collect())
+}
+
+/// #101: the helper in the case isn't in a `#[test]`, so only the `#[cfg(test)]` above the `include!` makes it test code.
+#[test]
+fn a_file_that_a_build_script_s_module_loads_has_the_levels_of_that_module() {
+    let tests = format!("mod cases {{\n{MADE}}}\n");
+    let lib = "#[cfg(test)]\nmod tests;\n";
+    let case = "src/tests/cases/words.rs";
+    let named = "fn main() { list(\"checks/cases\"); }\n";
+    let note =
+        |at: &str, by: &str| format!("{at}: a guess: 1 file here linted as what the `include!` of a build script's output in `{by}` loads");
+    let by_tests = note("src/tests/cases", "src/tests.rs");
+    let inline = format!("#[cfg(test)]\nmod tests {{\n{MADE}}}\n");
+    let on_call = format!("mod tests {{\n#[cfg(test)]\n{MADE}}}\n");
+    let of_level = format!("#[allow(clippy::unwrap_used)]\nmod tests {{\n{MADE}}}\n");
+    let inner = format!("#![allow(clippy::unwrap_used)]\n{MADE}");
+    for (files, want) in [
+        // By where the modules of `mod cases` live, whatever the script says.
+        (vec![("build.rs", SCRIPT), ("src/lib.rs", lib), ("src/tests.rs", &tests), (case, CASE)], &by_tests),
+        (vec![("build.rs", "fn main() {}\n"), ("src/lib.rs", lib), ("src/tests.rs", &tests), (case, CASE)], &by_tests),
+        // The nearest `include!` counts, and not another that has no `cfg(test)`.
+        (
+            vec![
+                ("build.rs", SCRIPT),
+                ("src/lib.rs", &format!("mod bindings {{\n{MADE}}}\n{lib}")),
+                ("src/tests.rs", &tests),
+                (case, CASE),
+            ],
+            &by_tests,
+        ),
+        (vec![("build.rs", SCRIPT), ("src/lib.rs", &inline), ("src/tests/a.rs", CASE)], &note("src/tests", "src/lib.rs")),
+        (vec![("build.rs", SCRIPT), ("src/lib.rs", &on_call), ("src/tests/a.rs", CASE)], &note("src/tests", "src/lib.rs")),
+        (vec![("build.rs", SCRIPT), ("src/lib.rs", &of_level), ("src/tests/a.rs", CASE)], &note("src/tests", "src/lib.rs")),
+        // By what the script names.
+        (vec![("build.rs", named), ("src/lib.rs", &inline), ("checks/cases/a.rs", CASE)], &note("checks/cases", "src/lib.rs")),
+        (vec![("build.rs", named), ("tests/all.rs", &inner), ("checks/cases/a.rs", CASE)], &note("checks/cases", "tests/all.rs")),
+    ] {
+        assert_eq!(with_a_script(&files), (vec![], vec![want.clone()]), "{files:#?}");
+    }
+    // What the file loads itself is had as it is, and counts with it.
+    let files =
+        [("build.rs", SCRIPT), ("src/lib.rs", lib), ("src/tests.rs", &tests), (case, "mod more;\n"), ("src/tests/cases/more.rs", CASE)];
+    assert_eq!(with_a_script(&files), (vec![], vec![by_tests.replace("1 file ", "2 files ")]));
+}
+
+#[test]
+fn a_file_that_no_build_script_s_module_is_guessed_to_load_is_linted_by_itself_and_named() {
+    let tests = format!("mod cases {{\n{MADE}}}\n");
+    let lib = "#[cfg(test)]\nmod tests;\n";
+    let alone = |path: &str| {
+        let why = "linted by itself: no crate is seen to load it, so the levels and `cfg(test)` of its modules are unknown";
+        (vec![format!("{path}:1")], vec![format!("{path}: {why}")])
+    };
+    // Beside the root of a crate, where any file may be, though the script names the directory.
+    let root = format!("#[cfg(test)]\n{MADE}");
+    let names_src = "fn main() { list(\"src\"); }\n";
+    assert_eq!(with_a_script(&[("build.rs", names_src), ("src/lib.rs", &root), ("src/old.rs", UNWRAP)]), alone("src/old.rs"));
+    // Elsewhere in the package, or with no build script.
+    let files = [("build.rs", SCRIPT), ("src/lib.rs", lib), ("src/tests.rs", &tests), ("src/net/old.rs", UNWRAP)];
+    assert_eq!(with_a_script(&files), alone("src/net/old.rs"));
+    let files = [("src/lib.rs", lib), ("src/tests.rs", &tests), ("src/tests/cases/words.rs", UNWRAP)];
+    assert_eq!(with_a_script(&files), alone("src/tests/cases/words.rs"));
+    // One without a finding isn't named.
+    assert_eq!(with_a_script(&[("src/lib.rs", ""), ("src/old.rs", "pub fn quiet() {}\n")]), (vec![], vec![]));
+    // The module that loads it isn't for tests: its findings stay.
+    let plain = format!("mod cases {{\n{MADE}}}\n");
+    let (found, notes) = with_a_script(&[("build.rs", SCRIPT), ("src/lib.rs", &plain), ("src/cases/a.rs", UNWRAP)]);
+    assert_eq!((found, notes.len()), (vec!["src/cases/a.rs:1".to_string()], 1));
+    // A file that a crate is seen to load has the levels of that `mod`, whatever is guessed of those beside it.
+    let both = format!("mod cases;\n{lib}");
+    let files = [
+        ("build.rs", "fn main() { list(\"src/cases\"); }\n"),
+        ("src/lib.rs", &both),
+        ("src/tests.rs", &tests),
+        ("src/cases/mod.rs", UNWRAP),
+    ];
+    assert_eq!(with_a_script(&files), (vec!["src/cases/mod.rs:1".to_string()], vec![]));
+}
+
+/// The `#[cfg(test)]` above the `include!` goes: `--base` finds what that adds in a file that didn't change.
+#[test]
+fn base_follows_a_change_to_the_module_that_loads_a_build_script_s_files() {
+    let d = Dir::new();
+    d.write("Cargo.toml", DENY_UNWRAP);
+    d.write("clippy.toml", "allow-unwrap-in-tests = true\n");
+    d.write("build.rs", "fn main() { list(\"checks\"); }\n");
+    d.write("src/lib.rs", "#[cfg(test)]\nmod tests;\n");
+    d.write("src/tests.rs", MADE);
+    d.write("checks/a.rs", UNWRAP);
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    for (path, text, back) in [
+        ("src/lib.rs", "mod tests;\n", "#[cfg(test)]\nmod tests;\n"),
+        ("src/tests.rs", "\n", MADE),
+        ("build.rs", "fn main() {}\n", "fn main() { list(\"checks\"); }\n"),
+    ] {
+        assert_eq!(places(&d.nagz(&["--base", "main"])), [""; 0]);
+        d.write(path, text);
+        let out = d.nagz(&["--base", "main"]);
+        assert_eq!((places(&out), out.status.code()), (vec!["checks/a.rs:1:33".to_string()], Some(1)), "{path}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).matches("note: checks").count(), 1, "{path}");
+        d.write(path, back);
+    }
+}

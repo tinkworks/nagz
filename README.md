@@ -84,7 +84,22 @@ such as `println!` take and a word after `fn` or `.`. An `include!` whose path n
 unless its file says `OUT_DIR`. So nagz may lint one that clippy doesn't read. It misses the findings of one that a macro loads without
 naming it (`all_tests!()` of a crate that isn't in the tree, or a macro of your own that is given `env!("LIST")`), that a file which a
 build script wrote loads, or that a macro with the name of one of std's loads. When cargo refuses the manifest, every file
-is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read it.
+is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy may not read it: without
+the levels and the `cfg(test)` of any module. When it has a finding, a `note:` on stderr names it; the exit code doesn't change.
+
+nagz runs no build script and reads nothing that one wrote. When a module has `include!(concat!(env!("OUT_DIR"), "/cases.rs"))`, the
+`mod`s that load its files may be in there, so nagz **guesses**: a file of the package that nothing else is seen to load gets the levels
+and the `cfg(test)` above that `include!` when it is
+
+- below the directory where the modules of the module with the `include!` live (`src/tests/cases/` for one in the `mod cases { .. }` of
+  `src/tests.rs`), the nearest such directory first; or else
+- a file that a string in the build script's root file names, or below a directory that one names (`"src/tests/cases"`,
+  `.join("src").join("cases")`, `"cargo:rerun-if-changed=checks"`). Then each such `include!` of the package may load it, and it has the levels
+  of each.
+
+A directory that holds the root of a target, as `src/` and `tests/` do, counts for neither. A `note:` on stderr names the directory, how many
+files and which `include!`. Where the guess is wrong, the levels are too: a finding can be missing or one too many. The lints that need a whole
+crate don't see such a file in it, and a macro that has the `include!` in its arguments (`cfg_if! { .. }`) isn't looked into.
 
 ### Use it in a repository
 
@@ -149,7 +164,8 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
 
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
 `Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
-a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
+a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`, when it or a file below it
+has an `include!` of what a build script wrote, or when the build script names other paths), with the files
 that those load, however many `#[path]`s away, and in a changed file's package the files that are no
 target though they are in one of the usual places. A symbolic link's file changes with the one it leads to. A base file git
 can't give is an error (exit 3), and a module that git ignores isn't seen. The base side is read from git's object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path

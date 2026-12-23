@@ -152,6 +152,7 @@ fn main() {
             started.elapsed().as_millis()
         );
         note_skipped(&report.skipped);
+        note_unseen(&report.guessed, &report.alone);
         warn(&report.warnings);
         exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &unchecked, &[])
     };
@@ -180,6 +181,16 @@ fn command_line_level(flag: &str) -> nagz::Level {
 fn note_skipped(paths: &[String]) {
     for path in paths {
         eprintln!("note: {path} wasn't checked: it can't be read or nests too deep, and no crate uses it");
+    }
+}
+
+/// Name what no crate is seen to load: what was guessed of it, and the files whose findings may not be clippy's.
+fn note_unseen(guessed: &[(String, String)], alone: &[String]) {
+    for (path, why) in guessed {
+        eprintln!("note: {path}: {why}");
+    }
+    for path in alone {
+        eprintln!("note: {path}: linted by itself: no crate is seen to load it, so the levels and `cfg(test)` of its modules are unknown");
     }
 }
 
@@ -236,6 +247,7 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
         started.elapsed().as_millis()
     );
     note_skipped(&found.skipped);
+    note_unseen(&found.guessed, &found.alone);
     warn(&found.warnings);
     let denied = found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny);
     Ok(exit_code(denied, &found.unchecked, &found.unchecked_base))
