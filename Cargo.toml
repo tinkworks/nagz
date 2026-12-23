@@ -109,6 +109,11 @@ inherits = "dev"
 debug = false
 incremental = false
 
+# The tests spend much of their time in the parser. CI caches built dependencies, so optimizing them costs a pull request
+# build time only when it changes one; nagz itself stays unoptimized. Debug assertions and overflow checks stay on in both.
+[profile.ci.package."*"]
+opt-level = 1
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

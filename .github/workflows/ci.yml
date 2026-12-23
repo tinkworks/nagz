@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: Job to run
+        description: Job to run (rust also runs types and fixtures, unless a test is given)
         type: choice
         options: [all, rust, policy]
         default: all
@@ -107,18 +107,72 @@ jobs:
           set -o pipefail
           cargo nextest run --locked --cargo-profile ci --profile ci --no-capture -E 'test(=speed::tests::no_meter_counts_more_than_its_record)' |
             grep -E '^(\||All: )' | sed 's/^All: /\n&/' >> "$GITHUB_STEP_SUMMARY"
-      # The doc-link check, which the default build doesn't have, against real rustdoc (tests/doclinks.rs). rust-analyzer
-      # reads the standard library's source, and does it several times faster with `opt-level = 1`, which costs less in
-      # building than it saves; debug assertions and overflow checks stay on.
-      - if: ${{ !inputs.test }}
-        run: |
-          rustup component add rust-src
-          cargo clippy --locked --all-targets --features types --profile ci -- -D warnings
-          CARGO_PROFILE_CI_OPT_LEVEL=1 cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + test(doclinks::)'
+      # Main saves for everyone, after the tests passed.
+      - if: github.event_name == 'push' && steps.setup.outputs.toolchain != 'hit'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.toolchain-path }}
+          key: ${{ steps.setup.outputs.toolchain-key }}
+      # What tests left behind: ci-setup refuses an entry with a symlink that leads out of `target`.
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
+        run: rm -rf target/tmp
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.deps-path }}
+          key: ${{ steps.setup.outputs.deps-key }}
+
+  # The doc-link check, which the default build doesn't have, against real rustdoc (tests/doclinks.rs).
+  # `rust`, `types` and `fixtures` run at the same time, each with a dependency cache of its own.
+  types:
+    needs: scope
+    if: ${{ !cancelled() && inputs.job != 'policy' && !inputs.test && needs.scope.outputs.only != 'true' }}
+    runs-on: ubuntu-latest
+    # Without a cache it builds most of a rust-analyzer twice, for clippy and for the tests.
+    timeout-minutes: 20
+    steps:
+      - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
+        id: setup
+        with:
+          sha: ${{ inputs.ref }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: rustup component add rust-src
+      - run: cargo clippy --locked --all-targets --features types --profile ci -- -D warnings
+      - run: cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + test(doclinks::)'
+      # What tests left behind: ci-setup refuses an entry with a symlink that leads out of `target`.
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
+        run: rm -rf target/tmp
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.deps-path }}
+          key: ${{ steps.setup.outputs.deps-key }}
+
+  # What compares the fixtures with real clippy, and the tests that need a build without any optimization.
+  fixtures:
+    needs: scope
+    if: ${{ !cancelled() && inputs.job != 'policy' && !inputs.test && needs.scope.outputs.only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: tinkworks/ci-setup@31ccb01ef1864eeaf21444e19c8086e9e8dfb1f9 # v0.3.10
+        id: setup
+        with:
+          sha: ${{ inputs.ref }}
+          fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.152
+      # The stack limits of src/nesting.rs are for a debug build, where a call takes the most stack. The `ci` profile
+      # optimizes the dependencies, the parser among them, so these tests also run in the `dev` profile, which doesn't.
+      - run: cargo nextest run --locked --cargo-profile dev --profile ci --lib -E 'test(nesting::)'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "false"
       # Real clippy on the pinned toolchain against the fixtures' marks (fidelity.sh), then the parity scoreboard:
       # fails when a lint that was at parity with clippy no longer is (README, scoreboard/fixtures.json).
-      - if: ${{ !inputs.test }}
-        run: |
+      - run: |
           scripts/fidelity.sh
           cargo build --locked --profile ci --bin nagz
           NAGZ=target/ci/nagz python3 -I scripts/scoreboard.py fixtures --check >> "$GITHUB_STEP_SUMMARY"
@@ -144,12 +198,6 @@ jobs:
           lint . -D warnings
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then lint . -D warnings --base HEAD^1; fi
           exit "$failed"
-      # Main saves for everyone, after the tests passed.
-      - if: github.event_name == 'push' && steps.setup.outputs.toolchain != 'hit'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.setup.outputs.toolchain-path }}
-          key: ${{ steps.setup.outputs.toolchain-key }}
       # What tests left behind: ci-setup refuses an entry with a symlink that leads out of `target`.
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         run: rm -rf target/tmp
@@ -214,7 +262,7 @@ jobs:
   # The one check to require. On main it also lists the merges this run covers.
   ci:
     if: always()
-    needs: [scope, rust, policy]
+    needs: [scope, rust, types, fixtures, policy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
