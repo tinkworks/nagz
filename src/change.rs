@@ -16,6 +16,7 @@
 //! - every `.rs` file in and below the directory of a changed file whose module summary changed (its `mod x;`s
 //!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]` or it gives
 //!   another of std's macro names to a macro of its own;
+//! - every `.rs` file when the `clippy.toml` that the root's own package gets is another, also one above the root;
 //! - every file that is no target of the package of a changed file, though it is in one of cargo's usual places, or that is one on
 //!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro;
 //! - every `.rs` file of the package of a file whose summary changed, or of one below it, that has an `include!` of what a build
@@ -211,6 +212,13 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
             }
         }
     }
+    // The root's `clippy.toml` may be outside of the tree or where `CLIPPY_CONF_DIR` says, and then no path in `changed` tells
+    // which packages it is for. When the root has one of its own, no package reads one from above.
+    let [was, now] = sides.map(|side| side.clippy_toml(side.root()).map(|found| (side.clippy_text(&found.path), found.path)));
+    if was != now {
+        under.push(head.root().to_path_buf());
+        all_from.push(head.root().to_path_buf());
+    }
     if changed.iter().any(|p| is_config(p)) {
         // A manifest may turn on a feature of another package.
         let [was, now] = sides.map(|side| enabled(side));
@@ -373,7 +381,7 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 /// between the two, as both name it (a deleted or added file included); the two sides share a root.
 #[must_use]
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
-    let (base, head) = (&Whole::new(base), &Whole::new(head));
+    let [base, head] = &[base, head].map(|side| Whole::with_conf_dir(side, config.conf_dir.as_deref()));
     let mut scope = reach(base, head, changed);
     let (mut before, no_crate_s) = lint_scoped(base, config, cache, threads, Some(&scope));
     let (mut after, no_crate_s_now) = lint_scoped(head, config, cache, threads, Some(&scope));

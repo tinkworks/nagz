@@ -57,7 +57,7 @@ template, so a bump is made there and copied out, never here.
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `needed.rs` (what a listing leaves out and a crate needs: links, members and modules in `vendor/` or `target/`; and what `cargo vendor` wrote, which it leaves out), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
   `generated.rs` (which module loads a file that only a build script's `mod` may load: a guess, for its levels),
   `idle.rs` (the files in cargo's usual places that the manifest makes no target, and what only they load: not linted),
-  `config.rs` (levels from `Cargo.toml`), `manifest.rs` (what cargo and clippy refuse or warn about in `Cargo.toml` and `clippy.toml`), `nesting.rs` (the only place that parses a file to lint: the limit on nesting), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
+  `config.rs` (levels from `Cargo.toml`), `conf.rs` (which `clippy.toml` a package gets, above the root too), `manifest.rs` (what cargo and clippy refuse or warn about in `Cargo.toml` and `clippy.toml`), `nesting.rs` (the only place that parses a file to lint: the limit on nesting), `cache.rs`, `change.rs` (a change against its base: what it reaches, what it adds) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
 - `src/doclinks/` — `--doc-links` (README, "Doc links"), only with the `types` feature: `load.rs` (the workspace as a doc build
   sees it, or an error), `profile.rs` (which crates have `debug_assertions`), `items.rs` (whose docs rustdoc reads), `bodies.rs` (the impls in
