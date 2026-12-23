@@ -59,7 +59,7 @@ impl Root {
 /// The findings in every crate of `packages`, each once, by file. `sources` are the packages' files; one that a
 /// `#[path]` loads from elsewhere is read. `made` has the outlines that this run made already, by the files' keys:
 /// the cache gets the ones that are used, and `too_deep` the files that nest too deep for one. With the findings, the files that a crate has below more modules than a walk follows,
-/// and the places of the files' own `unused_async` findings that a macro of their crates takes back.
+/// and the places of the files' own `unused_async` and `single_element_loop` findings that a macro of their crates takes back.
 pub(crate) fn lint_packages(
     packages: &[Package<'_>],
     sources: &[Source<'_>],
