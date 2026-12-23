@@ -18,6 +18,7 @@ use crate::{Cache, Config, Finding, Lint, crate_lints, nesting};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What a run found and how much of it was new work.
@@ -381,6 +382,79 @@ fn unreached(path: &Path) -> Inherited {
     Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests") }
 }
 
+/// What the files read say of others: a change may alter it where the file it is said of stays the same.
+#[derive(Default)]
+pub(crate) struct Elsewhere {
+    guessed: Guessed,
+    /// [`std_names`], of the files that have any.
+    names: HashMap<PathBuf, StdNames>,
+    unnamed: HashMap<PathBuf, Unnamed>,
+    /// An idle file has a macro that would be in `names`: those of the other files depend on whether one names it.
+    idle_macro: bool,
+}
+
+/// A file that is idle, skipped or guessed for: only as long as no other file names it, and one of a package that wasn't read may.
+/// This is all that its findings depend on, whether one does or not.
+#[derive(PartialEq)]
+struct Unnamed {
+    /// Its [`Cache::bytes_key`].
+    text: String,
+    left_out: bool,
+    guessed: Vec<View>,
+    is_open: bool,
+    config: Arc<Config>,
+    names: StdNames,
+}
+
+impl Elsewhere {
+    /// What a run on a part of the tree says of its `files`, `names` in their order. Those of `idle` and `set_aside` aren't linted.
+    fn new(
+        files: &[(PathBuf, usize)],
+        read: &[Option<Read>],
+        names: &[StdNames],
+        configs: &[Config],
+        guessed: &Guessed,
+        (idle, set_aside): (&HashSet<PathBuf>, &HashSet<PathBuf>),
+    ) -> Elsewhere {
+        let configs: Vec<Arc<Config>> = configs.iter().cloned().map(Arc::new).collect();
+        let mut out = Elsewhere::default();
+        let all_have_others = names.iter().all(|n| n.others);
+        for (((path, at), read), names) in files.iter().zip(read).zip(names) {
+            if !names.is_empty() {
+                out.names.insert(path.clone(), names.clone());
+            }
+            let (is_idle, views) = (idle.contains(path), guessed.views(path));
+            if is_idle && let Some(Read { summary, .. }) = read {
+                out.idle_macro |= !summary.macros.is_empty() || (summary.has_rules && !all_have_others);
+            }
+            let left_out = is_idle || set_aside.contains(path);
+            if left_out || !views.is_empty() {
+                let unnamed = Unnamed {
+                    text: read.as_ref().map_or_default(|r| r.key.clone()),
+                    left_out,
+                    guessed: views.iter().map(|(_, view)| view.clone()).collect(),
+                    is_open: guessed.is_open(path),
+                    config: configs[*at].clone(),
+                    names: names.clone(),
+                };
+                out.unnamed.insert(path.clone(), unnamed);
+            }
+        }
+        out
+    }
+
+    /// Whether a package that wasn't read may decide what the change from this to `other` adds, by a file that it names.
+    pub(crate) fn is_unsure(&self, other: &Elsewhere) -> bool {
+        self.idle_macro || other.idle_macro || self.unnamed != other.unnamed
+    }
+
+    /// The files of which this and `other` don't say the same.
+    pub(crate) fn differ(&self, other: &Elsewhere) -> HashSet<PathBuf> {
+        let named = self.names.keys().chain(other.names.keys()).filter(|path| self.names.get(*path) != other.names.get(*path));
+        self.guessed.differ(&other.guessed).into_iter().chain(named.cloned()).collect()
+    }
+}
+
 /// How a file is had that no crate is seen to have: as the modules that [`Guessed`] takes it for, by itself, or both, unless it is
 /// idle. `package` is its package's configuration, with the attributes of the crate's root and without: a guess has those.
 fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Config, &'a Config)) -> Vec<Crates<'a>> {
@@ -485,8 +559,6 @@ pub(crate) struct Scope {
     pub(crate) all: bool,
     /// The files linted; the others read only give the module tree its summaries.
     pub(crate) lint: HashSet<PathBuf>,
-    /// The files that changed, which are among them.
-    pub(crate) changed: Vec<PathBuf>,
 }
 
 /// The packages of `source`, with the workspace's configuration last, and the Rust files that `in_scope` names with their
@@ -631,15 +703,14 @@ fn without_findings(
 }
 
 /// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
-/// and holds only the linted files. With it come the files that no crate has ([`crate::idle`], and those skipped), as far as
-/// the packages read say, and what is guessed of those that none is seen to have.
+/// and holds only the linted files. With it comes what the packages read say of each other's files, unless every file is linted.
 pub(crate) fn lint_scoped(
     source: &Whole<'_>,
     base: &Config,
     cache: &mut Cache,
     threads: usize,
     scope: Option<&Scope>,
-) -> (Report, HashSet<PathBuf>, Guessed) {
+) -> (Report, Elsewhere) {
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
@@ -655,6 +726,10 @@ pub(crate) fn lint_scoped(
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
     let names = std_names(&files, &summaries, &packages, &tree);
+    let mut elsewhere = Elsewhere::default();
+    if scope.is_some_and(|s| !s.all) {
+        elsewhere = Elsewhere::new(&files, &read, &names, configs, &guessed, (&idle, &set_aside));
+    }
     let work: Vec<Work<'_>> = files
         .iter()
         .zip(&read)
@@ -741,7 +816,7 @@ pub(crate) fn lint_scoped(
     note_unseen(&mut report, &guessed, unseen.map(|((path, _), _)| path).collect(), root);
     let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !base.skip.is_empty() && counts(p)).collect();
     report.skips = skips(&base.skip, source, &counted, &set_aside);
-    (report, idle.into_iter().chain(set_aside).collect(), guessed)
+    (report, Elsewhere { guessed, ..elsewhere })
 }
 
 /// Fill [`Report::guessed`] and [`Report::alone`], where `unseen` are the files that no crate is seen to have: none

@@ -19,17 +19,20 @@
 //! - every `.rs` file when the `clippy.toml` that the root's own package gets is another, also one above the root;
 //! - every file that is no target of the package of a changed file, though it is in one of cargo's usual places, or that is one on
 //!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro;
-//! - every file of the packages read of which another module, or none, is guessed to load it now ([`crate::generated`]). Only the two
-//!   runs tell that, so both are made again with these files: rare, and the cache has the others.
+//! - every file of the packages read of which another module, or none, is guessed to load it now ([`crate::generated`]), or in which a
+//!   name such as `dbg!` may be another macro now, by a file that is a crate's on one side only. Only the two runs tell that
+//!   ([`Elsewhere`](crate::tree::Elsewhere)), so both are made again with these files: rare, and the cache has the others.
 //!
 //! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
 //! of the reached files, and their findings count in all of those files.
 //!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
-//! isn't seen, though it may load one by a `#[path]` or an `include!`. Only when no crate seen has a changed file, which would
-//! be left out then ([`crate::idle`]), are all packages read. A file that didn't change, and that by the change a crate of
-//! another package loads by an `include!` or a macro, is missed.
+//! isn't seen, though it may load one by a `#[path]` or an `include!`. All packages are read only when one of them may decide what the
+//! change adds by a file that it names: one that no crate seen has, so that it is left out or guessed for, and that isn't the same on
+//! both sides (its text, its levels or what is said of it), or that is idle ([`crate::idle`]) and has a macro that would count in
+//! the other files. A file that didn't change, and that by the change a crate of another package loads by an `include!` or a macro, or
+//! names in an attribute, is missed.
 
 use crate::builds::enabled;
 use crate::conf::CARGO;
@@ -278,7 +281,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         }
     }
     let read: BTreeSet<PathBuf> = lint.iter().map(|p| package_of(p, &sides)).collect();
-    Scope { read: read.into_iter().collect(), all, lint, changed: changed.clone() }
+    Scope { read: read.into_iter().collect(), all, lint }
 }
 
 /// The item path of each `(line, column)` in `text` (1-based, column in characters): empty for a place in no item, and for
@@ -379,15 +382,15 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
     let [base, head] = &[base, head].map(|side| Whole::with_conf_dir(side, config.conf_dir.as_deref()));
     let mut scope = reach(base, head, changed);
-    let (mut before, no_crate_s, mut guessed) = lint_scoped(base, config, cache, threads, Some(&scope));
-    let (mut after, no_crate_s_now, mut guessed_now) = lint_scoped(head, config, cache, threads, Some(&scope));
-    if scope.changed.iter().any(|p| no_crate_s.contains(p) || no_crate_s_now.contains(p)) {
-        // A crate of a package that wasn't read may load it: rare enough to read them all, on both sides alike.
+    let (mut before, mut was) = lint_scoped(base, config, cache, threads, Some(&scope));
+    let (mut after, mut now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    if was.is_unsure(&now) && !scope.read.iter().any(|dir| dir == head.root()) {
+        // Rare enough to read all packages, on both sides alike.
         scope.read = vec![head.root().to_path_buf()];
-        (before, _, guessed) = lint_scoped(base, config, cache, threads, Some(&scope));
-        (after, _, guessed_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+        (before, was) = lint_scoped(base, config, cache, threads, Some(&scope));
+        (after, now) = lint_scoped(head, config, cache, threads, Some(&scope));
     }
-    let mut more = guessed.differ(&guessed_now);
+    let mut more = was.differ(&now);
     more.retain(|path| !scope.all && !scope.lint.contains(path));
     if !more.is_empty() {
         scope.lint.extend(more);
