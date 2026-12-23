@@ -2290,7 +2290,7 @@ fn cap_lints_in_rustflags_caps_every_level_but_force_warn() {
 fn a_cap_counts_for_what_was_not_checked() {
     let d = Dir::new();
     let other = ["--preview", "clippy::needless_bool"];
-    d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lints.clippy]\ntodo = \"deny\"\n");
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lints.clippy]\nmodule_name_repetitions = \"deny\"\ntodo = \"deny\"\n");
     d.write("src/lib.rs", "pub fn f() {}\n");
     assert_eq!(under(&d, &[], &other).0, Some(4));
     assert_eq!(under(&d, &[("RUSTFLAGS", "--cap-lints=warn")], &other).0, Some(0));
