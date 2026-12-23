@@ -1,8 +1,9 @@
 //! The two sides of a change in a git checkout: a commit's tree, read from the object store, and the working
 //! tree. Paths are relative to the directory git runs in, so a subdirectory of a repository works too.
 
+use crate::conf::{self, Outside};
 use crate::files::{Dir, Files, Listing, Store, named};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -101,6 +102,9 @@ const SUBMODULE: &str = "160000";
 
 /// A commit's tree under a directory, read from git's object store: nothing is checked out.
 pub struct Commit {
+    dir: PathBuf,
+    /// Its commit's name.
+    name: String,
     /// The object of each file.
     store: Store<String>,
     /// The submodules: git has no file of theirs.
@@ -147,7 +151,8 @@ impl Commit {
             let to = to.ok_or_else(|| GitError(format!("git cat-file couldn't give the link {}", path.display())))?;
             links.insert(path, PathBuf::from(String::from_utf8_lossy(&to).into_owned()));
         }
-        Ok(Commit { store: Store::new(blobs, links), unlisted, batch: Mutex::new(batch), failed: AtomicUsize::new(0) })
+        let (dir, name) = (dir.to_path_buf(), commit.to_string());
+        Ok(Commit { dir, name, store: Store::new(blobs, links), unlisted, batch: Mutex::new(batch), failed: AtomicUsize::new(0) })
     }
 }
 
@@ -156,6 +161,39 @@ impl Commit {
     #[must_use]
     pub fn failed(&self) -> usize {
         self.failed.load(Ordering::Relaxed)
+    }
+
+    fn blob(&self, oid: &str) -> Option<Vec<u8>> {
+        let mut batch = self.batch.lock().ok()?;
+        let bytes = batch.as_mut().and_then(|b| b.read(oid));
+        if bytes.is_none() {
+            // Out of step with git's stream or gone: no later answer can be trusted.
+            *batch = None;
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        bytes
+    }
+
+    /// Which of `paths`, from the top of the repository, the commit has as files, by their absolute path: the object of
+    /// each, or `None` for a link.
+    fn held(&self, top: &Path, paths: impl Iterator<Item = PathBuf>) -> HashMap<PathBuf, Option<String>> {
+        let paths: Vec<String> = paths.map(|p| p.to_string_lossy().into_owned()).collect();
+        let args = ["ls-tree", "-z", &self.name, "--"].into_iter().chain(paths.iter().map(String::as_str));
+        let Ok(listing) = git(top, &args.collect::<Vec<_>>()) else {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+            return HashMap::new();
+        };
+        let entries = listing.split(|&b| b == 0).filter_map(|entry| {
+            let entry = String::from_utf8_lossy(entry);
+            let (meta, path) = entry.split_once('\t')?;
+            let mut meta = meta.split_whitespace();
+            match (meta.next()?, meta.next()?, meta.next()?) {
+                (LINK, ..) => Some((top.join(path), None)),
+                (_, "blob", oid) => Some((top.join(path), Some(oid.to_string()))),
+                _ => None,
+            }
+        });
+        entries.collect()
     }
 }
 
@@ -197,17 +235,24 @@ impl Files for Commit {
     }
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         let (_, oid) = self.store.get(path)?;
-        let mut batch = self.batch.lock().ok()?;
-        let bytes = batch.as_mut().and_then(|b| b.read(oid));
-        if bytes.is_none() {
-            // Out of step with git's stream or gone: no later answer can be trusted.
-            *batch = None;
-            self.failed.fetch_add(1, Ordering::Relaxed);
-        }
-        bytes
+        self.blob(oid)
     }
     fn link_to(&self, path: &Path) -> Option<PathBuf> {
         self.store.link(path)
+    }
+    fn clippy_toml_outside(&self, from: Option<&Path>) -> Option<Outside> {
+        let dir = std::fs::canonicalize(&self.dir).ok()?;
+        let from = from.or(dir.parent())?;
+        // In the repository it is the commit's; above it, there is only what the disk has now.
+        let top = dir.ancestors().find(|d| d.join(".git").exists()).filter(|top| from.starts_with(top));
+        let Some(top) = top else { return conf::outside(from, conf::on_disk, conf::disk_text) };
+        let held = self.held(top, conf::candidates(from).filter_map(|p| Some(p.strip_prefix(top).ok()?.to_path_buf())));
+        let there = |path: &Path| if path.starts_with(top) { held.contains_key(path) } else { conf::on_disk(path) };
+        conf::outside(from, there, |path| match held.get(path) {
+            Some(Some(oid)) => String::from_utf8(self.blob(oid)?).ok(),
+            // Of a link, the commit says only where it led.
+            Some(None) | None => conf::disk_text(path),
+        })
     }
 }
 
@@ -301,5 +346,9 @@ impl Files for Worktree {
     }
     fn link_to(&self, path: &Path) -> Option<PathBuf> {
         std::fs::read_link(self.dir.join(path)).ok()
+    }
+    fn clippy_toml_outside(&self, from: Option<&Path>) -> Option<Outside> {
+        let dir = std::fs::canonicalize(&self.dir).ok()?;
+        conf::outside(from.or(dir.parent())?, conf::on_disk, conf::disk_text)
     }
 }

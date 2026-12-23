@@ -14,12 +14,14 @@
 //!
 //! A file that is here only because of its name is linted when a crate has it, and forgotten otherwise.
 
+use crate::conf::{self, Outside, Place};
 use crate::files::{Files, Listing, SKIPPED, lexical, named, skipped};
 use crate::manifest::{self, path_dependencies};
 use crate::modtree::inside;
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use toml::{Table, Value};
 
 /// The packages that `cargo --workspace` checks from the root of a tree.
@@ -195,6 +197,10 @@ pub(crate) struct Whole<'f> {
     pub(crate) members: Members,
     /// The packages that `cargo vendor` wrote, whose files aren't in `paths`.
     vendored: HashSet<PathBuf>,
+    /// [`Config::conf_dir`](crate::Config::conf_dir).
+    conf_dir: Option<PathBuf>,
+    /// The clippy configuration outside of the tree, once a package asked for it.
+    conf_outside: OnceLock<Option<Outside>>,
 }
 
 /// The packages of `source` that `cargo vendor` wrote and that aren't members.
@@ -224,6 +230,8 @@ impl<'f> Whole<'f> {
             outside: BTreeSet::new(),
             members,
             vendored,
+            conf_dir: None,
+            conf_outside: OnceLock::new(),
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
         whole.link(&own_links, &mut links);
@@ -264,6 +272,33 @@ impl<'f> Whole<'f> {
         }
         whole.paths.sort();
         whole
+    }
+
+    /// The tree of `source`, whose packages take their `clippy.toml` from `conf_dir` when it is given.
+    pub(crate) fn with_conf_dir(source: &'f dyn Files, conf_dir: Option<&Path>) -> Whole<'f> {
+        Whole { conf_dir: conf_dir.map(Path::to_path_buf), ..Whole::new(source) }
+    }
+
+    /// Where the configuration is that clippy reads for the package in `dir`.
+    pub(crate) fn clippy_toml(&self, dir: &Path) -> Option<Place> {
+        let from_outside = self.conf_dir.as_deref().filter(|dir| dir.is_absolute());
+        let in_tree = || {
+            let from = self.conf_dir.as_ref().map(|dir| self.root().join(dir));
+            conf::in_tree(self, from.as_deref().unwrap_or(dir))
+        };
+        let outside = || {
+            let found = self.conf_outside.get_or_init(|| self.source.clippy_toml_outside(from_outside)).as_ref();
+            found.map(|o| Place { path: o.path.clone(), other: o.other.clone() })
+        };
+        if from_outside.is_some() { outside() } else { in_tree().or_else(outside) }
+    }
+
+    /// The text of the configuration `path`, which [`Whole::clippy_toml`] gave.
+    pub(crate) fn clippy_text(&self, path: &Path) -> Option<String> {
+        match self.conf_outside.get() {
+            Some(Some(outside)) if outside.path == path => outside.text.clone(),
+            _ => self.text(path),
+        }
     }
 
     fn add(&mut self, path: PathBuf, optional: bool) {

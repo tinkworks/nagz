@@ -4,6 +4,7 @@
 //! Only `.rs` files and `Cargo.toml`s matter, and only outside `target/`, `node_modules/`,
 //! `vendor/` and hidden directories, unless a crate needs one there ([`crate::needed`]): then it is asked for by its path.
 
+use crate::conf::{self, Outside};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
@@ -109,6 +110,11 @@ pub trait Files: Sync {
     }
     /// What the symlink `path` holds; `None` when it isn't one.
     fn link_to(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
+    /// The `.clippy.toml` or `clippy.toml` that clippy finds outside of the tree: from `from`, an absolute path that isn't
+    /// in it, or else from the directory above the root, up to the top of the file system. A tree that isn't on a disk has none.
+    fn clippy_toml_outside(&self, _from: Option<&Path>) -> Option<Outside> {
         None
     }
 }
@@ -336,6 +342,9 @@ impl Files for Dir {
     }
     fn link_to(&self, path: &Path) -> Option<PathBuf> {
         std::fs::read_link(path).ok()
+    }
+    fn clippy_toml_outside(&self, from: Option<&Path>) -> Option<Outside> {
+        conf::outside(from.or(self.root.parent())?, conf::on_disk, conf::disk_text)
     }
 }
 
