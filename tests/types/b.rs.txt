@@ -1,0 +1,28 @@
+//! Another package, whose `clippy.toml` allows `unwrap` in tests and doesn't allow `expect` in constants.
+use a::{Parser, maybe, own};
+
+const ONE: u8 = Some(1).expect("one");
+const TWO: u8 = Some(1).unwrap();
+
+fn main() {
+    own().value.unwrap();
+    Parser.expect('x');
+    Parser.expect('x').expect("one");
+    maybe().map(|n| n + ONE + TWO).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_in_tests() {
+        own().value.unwrap();
+        own().value.expect("one");
+    }
+}
+
+#[test]
+fn a_test() {
+    own().value.unwrap();
+}

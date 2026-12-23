@@ -42,7 +42,7 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
 
 ```bash
 cargo fmt --check && cargo lint && cargo t
-# A change to src/doclinks/ too (the tests need `rustup component add rust-src`):
+# A change to src/doclinks/ or src/types/ too (the tests need `rustup component add rust-src`):
 cargo clippy --all-targets --features types -- -D warnings && cargo t --features types
 ```
 
@@ -68,6 +68,9 @@ template, so a bump is made there and copied out, never here.
   bodies, which are among them), `tree.rs` (where in the docs each item is, hidden ones shown by a `use` too), `uses.rs`
   (what a `use` names), `docs.rs` (their text and its places), `links.rs` (Markdown), `resolve.rs` (what a link names), `textual.rs` (which `macro_rules!` it can name),
   `levels.rs`, `config.rs` (cargo's flags). `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
+- `src/types/` — `--types` (README, "Types"), only with the `types` feature: `load.rs` (a workspace in rust-analyzer, for
+  `--doc-links` too), `bodies.rs` (the calls and their receivers' types), `mod.rs` (their answers in place of the syntax
+  tier's). `source::lint_typed` gives them their levels. `tests/types.rs` compares it with real clippy.
 - `tests/props/` — property tests (tear): generated crates against real clippy (`KNOWN` lists the differences filed as #42) and
   properties that need no clippy (README, "Property tests"). `NAGZ_PROPS=weekly` runs many cases at a random seed.
   `src/files/props.rs` holds the paths of `files.rs` against the kernel, on trees with symbolic links.

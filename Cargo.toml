@@ -13,14 +13,19 @@ categories = ["development-tools"]
 name = "doclinks"
 required-features = ["types"]
 
+[[test]]
+name = "types"
+required-features = ["types"]
+
 [features]
-# `nagz --doc-links`: the lints that need name resolution, on rust-analyzer's `ra_ap_hir`. Off by default: it is most of a
+# `nagz --types` and `nagz --doc-links`: the lints that need types or name resolution, on rust-analyzer's `ra_ap_hir`. Off by default: it is most of a
 # rust-analyzer, minutes to build, and a run loads the whole workspace.
 types = [
     "dep:ra_ap_cfg",
     "dep:ra_ap_hir",
     "dep:ra_ap_hir_def",
     "dep:ra_ap_hir_expand",
+    "dep:ra_ap_hir_ty",
     "dep:ra_ap_ide_db",
     "dep:ra_ap_load-cargo",
     "dep:ra_ap_paths",
@@ -40,6 +45,7 @@ ra_ap_cfg = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_hir = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_hir_def = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_hir_expand = { version = "=0.0.372", default-features = false, optional = true }
+ra_ap_hir_ty = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_ide_db = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_load-cargo = { version = "=0.0.372", default-features = false, optional = true }
 ra_ap_paths = { version = "=0.0.372", default-features = false, optional = true }
