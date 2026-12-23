@@ -362,6 +362,14 @@ fn nagz_finds_what_clippy_finds() {
     .check();
 }
 
+/// Seed 7204 of the weekly run: which loads there are of a file inside one loaded twice depends on the target too.
+#[test]
+fn a_file_inside_one_loaded_twice_is_a_known_difference_too() {
+    if let Err(e) = check(&model::path_in_a_file_loaded_twice()) {
+        panic!("{e}");
+    }
+}
+
 /// What clippy and nagz report on each pinned crate, as `(file, line, lint)`.
 type Expected = &'static [(&'static str, u32, &'static str)];
 

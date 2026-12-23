@@ -1167,6 +1167,10 @@ fn write_mod(
             // Loaded again by a sibling, under that sibling's attributes.
             t.push("loaded-twice");
         }
+        if twice_cfg && form == Form::File && !loads_files(&c.items) {
+            // The sibling loads again what the file loads by a `#[path]` too.
+            t.push("twice-cfg");
+        }
         if c.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
             t.push("cfg-attr-other");
         }
@@ -1529,6 +1533,24 @@ fn package(depth: u8) -> Gen<Package> {
         example,
         clippy_toml,
     })
+}
+
+/// A library with a file that is loaded twice, once under `cfg(unix)`, and that loads another by a `#[path]`.
+pub(crate) fn path_in_a_file_loaded_twice() -> Case {
+    let child = |name, form, attrs, items| Item::Mod(Child { name, form, public: false, attrs, inner: Vec::new(), items });
+    let inside = child(0, Form::Path, Vec::new(), Vec::new());
+    let items = vec![child(0, Form::File, Vec::new(), vec![inside]), child(1, Form::Twice, vec![Attr::Cfg(Pred::Unix)], Vec::new())];
+    let package = Package {
+        edition: 2021,
+        lints: Vec::new(),
+        inherit: false,
+        lib: Root { inner: Vec::new(), items },
+        bin: None,
+        test: None,
+        example: None,
+        clippy_toml: Vec::new(),
+    };
+    Case { packages: vec![package], workspace_lints: Vec::new() }
 }
 
 /// A crate: one package, or two in a workspace. `depth` is how deep modules nest.
