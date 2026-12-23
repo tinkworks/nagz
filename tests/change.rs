@@ -244,7 +244,10 @@ fn memory(files: &BTreeMap<PathBuf, String>) -> Memory {
     Memory::new(files.iter().map(|(p, t)| (p.clone(), t.as_bytes().to_vec())))
 }
 
-fn sorted(mut added: Vec<Added>) -> Vec<(String, u32, u32, String, String, usize, usize)> {
+/// A finding that a change adds: its path, line, column, lint and item, and how many the base and the head have.
+type Row = (String, u32, u32, String, String, usize, usize);
+
+fn sorted(mut added: Vec<Added>) -> Vec<Row> {
     let mut out: Vec<_> = added
         .drain(..)
         .map(|a| (a.at.path, a.at.finding.line, a.at.finding.column, a.at.finding.lint.name().to_string(), a.at.item, a.base, a.head))
@@ -283,6 +286,61 @@ fn a_change_adds_exactly_what_the_full_runs_differ_by() {
 fn a_change_adds_exactly_what_the_full_runs_differ_by_with_paths_skipped() {
     let (cases, seed) = cases_and_seed();
     changes_and_full_runs(cases / 2, seed, &["a/src/x", "a/src/p.rs", "a/tests", "b/src"]);
+}
+
+/// The files of `a` that `b` may name in a macro, from `a/src`, and what more may be in one: macros that count for the calls in the
+/// others when something names their file, and such calls.
+const NAMED_BY_B: &[&str] = &[
+    "bin/tool.rs",
+    "y/x.rs",
+    "x/x.rs",
+    "made/c.rs",
+    "p.rs",
+    "q/x.rs",
+    "../cases/c.rs",
+    "../cases/x.rs",
+    "../tests/other.rs",
+    "../tests/it.rs",
+    "../tests/common/mod.rs",
+];
+const MACROS: &[&str] =
+    &[OWN_DBG, "macro_rules! d { ($e:expr) => { $e } }\n", "use std::dbg as d;\npub fn h(v: u8) -> u8 { d!(v) }\n", BODIES[2]];
+
+/// #142: a package that the change doesn't reach names files of the one that it does.
+#[test]
+fn a_change_adds_what_the_full_runs_differ_by_when_an_unread_package_names_files() {
+    let (cases, seed) = cases_and_seed();
+    for (cases, skip) in [(cases, &[][..]), (cases / 2, &["a/src/x", "a/src/p.rs", "a/tests"])] {
+        eprintln!("change test, files named by b: {cases} cases, skip {skip:?}, PBT_SEED={seed}");
+        let mut rng = Rng(seed);
+        let mut config = Config::with_every_preview();
+        config.skip = skip.iter().map(PathBuf::from).collect();
+        let of_a: Vec<&str> = RS.iter().copied().filter(|path| path.starts_with("a/")).collect();
+        let more = |rng: &mut Rng, files: &mut BTreeMap<PathBuf, String>| {
+            files.entry(PathBuf::from(rng.pick(&of_a))).or_default().push_str(rng.pick(MACROS));
+        };
+        for case in 0..cases {
+            let mut base = workspace(&mut rng);
+            if rng.chance(60) {
+                base.insert(PathBuf::from("a/Cargo.toml"), PACKAGES[5].to_string());
+            }
+            base.retain(|path, _| !path.starts_with("b"));
+            let names: String = (0..rng.below(3)).map(|_| format!("loads!(\"../../a/src/{}\");\n", rng.pick(NAMED_BY_B))).collect();
+            let b = BTreeMap::from([(PathBuf::from("b/Cargo.toml"), NAMES_A[1].to_string()), (PathBuf::from("b/src/main.rs"), names)]);
+            base.extend(b.clone());
+            for _ in 0..rng.below(4) {
+                more(&mut rng, &mut base);
+            }
+            let mut head = edit(&mut rng, &base);
+            if rng.chance(50) {
+                more(&mut rng, &mut head);
+            }
+            head.retain(|path, _| !path.starts_with("b"));
+            head.extend(b);
+            let [scoped, full] = scoped_and_full(&config, &base, &head);
+            assert_eq!(scoped, full, "seed {seed}, case {case}\nbase {base:#?}\nhead {head:#?}");
+        }
+    }
 }
 
 /// Each of `cases` edits, linted as a change and by two full runs, with `skip` left out.
@@ -504,21 +562,27 @@ fn a_file_that_is_no_target_counts_from_the_change_that_loads_it() {
     assert_eq!(added(named, &files, "src/b.rs", None), ["src/h.rs", "src/main.rs"]);
 }
 
-/// `lint_change` and the difference of the full runs, each as `file:lint`, from `was` to `now`.
-fn both_ways(was: &BTreeMap<PathBuf, String>, now: &BTreeMap<PathBuf, String>) -> [Vec<String>; 2] {
-    let config = Config::with_every_preview();
+/// `lint_change` from `was` to `now`.
+fn change_of(config: &Config, was: &BTreeMap<PathBuf, String>, now: &BTreeMap<PathBuf, String>) -> nagz::Change {
     let changed: std::collections::BTreeSet<PathBuf> =
         was.keys().chain(now.keys()).filter(|p| was.get(*p) != now.get(*p)).cloned().collect();
     let changed: Vec<PathBuf> = changed.into_iter().collect();
-    let (base, head) = (memory(was), memory(now));
-    let full = |files: &Memory| lint_located(files, &config, &mut Cache::default(), 1);
-    let shown = |added: Vec<Added>| {
-        let mut all: Vec<String> = added.iter().map(|a| format!("{}:{}", a.at.path, a.at.finding.lint.name())).collect();
+    lint_change(&memory(was), &memory(now), &changed, config, &mut Cache::default(), 1)
+}
+
+/// What `lint_change` adds from `was` to `now`, and the difference of the full runs, as [`sorted`] has them.
+fn scoped_and_full(config: &Config, was: &BTreeMap<PathBuf, String>, now: &BTreeMap<PathBuf, String>) -> [Vec<Row>; 2] {
+    let full = |files| lint_located(&memory(files), config, &mut Cache::default(), 1);
+    [sorted(change_of(config, was, now).added), sorted(subtract(&full(was), &full(now)))]
+}
+
+/// [`scoped_and_full`], each finding as `file:lint`.
+fn both_ways(was: &BTreeMap<PathBuf, String>, now: &BTreeMap<PathBuf, String>) -> [Vec<String>; 2] {
+    scoped_and_full(&Config::with_every_preview(), was, now).map(|added| {
+        let mut all: Vec<String> = added.into_iter().map(|(path, _, _, lint, ..)| format!("{path}:{lint}")).collect();
         all.sort();
         all
-    };
-    let scoped = lint_change(&base, &head, &changed, &config, &mut Cache::default(), 1);
-    [shown(scoped.added), shown(subtract(&full(&base), &full(&head)))]
+    })
 }
 
 /// A crate `a` with the macros of `ext`, which names `inner`, and of `pm`, which is written with `code`.
@@ -615,9 +679,8 @@ fn a_package_that_changes_reaches_those_that_depend_on_it() {
     assert_eq!(both_ways(&was, &now), [finding; 2]);
 }
 
-/// What `lint_change` and the two full runs say that a change adds, each as `file:lint`: a workspace of the packages `a` and `b`
-/// with `files`, of which `edits` are other ones at the head.
-fn scoped_and_full(files: &[(&str, &str)], edits: &[(&str, &str)]) -> [Vec<String>; 2] {
+/// A workspace of the packages `a` and `b` with `files`, and the one that `edits` make of it.
+fn two_packages(files: &[(&str, &str)], edits: &[(&str, &str)]) -> [BTreeMap<PathBuf, String>; 2] {
     let manifest = |name: &str| {
         let lints = "[lints.clippy]\nunwrap_used = \"warn\"\ndbg_macro = \"warn\"\n";
         format!("[package]\nname = \"{name}\"\nedition = \"2024\"\nautobins = false\n{lints}")
@@ -630,7 +693,7 @@ fn scoped_and_full(files: &[(&str, &str)], edits: &[(&str, &str)]) -> [Vec<Strin
     base.extend(files.iter().map(|(p, t)| (PathBuf::from(p), t.to_string())));
     let mut head = base.clone();
     head.extend(edits.iter().map(|(p, t)| (PathBuf::from(p), t.to_string())));
-    both_ways(&base, &head)
+    [base, head]
 }
 
 const OWN_DBG: &str = "#[macro_export]\nmacro_rules! dbg { ($e:expr) => { $e } }\n";
@@ -640,7 +703,8 @@ const OWN_DBG: &str = "#[macro_export]\nmacro_rules! dbg { ($e:expr) => { $e } }
 fn a_macro_of_a_file_that_is_no_target_any_more_adds_the_findings_it_hid() {
     let files =
         [("a/src/lib.rs", "mod m;\nmod q;\n"), ("a/src/m.rs", "loads!(x);\n"), ("a/src/q.rs", BODIES[2]), ("a/src/bin/x.rs", OWN_DBG)];
-    let [scoped, full] = scoped_and_full(&files, &[("a/src/m.rs", "")]);
+    let [base, head] = two_packages(&files, &[("a/src/m.rs", "")]);
+    let [scoped, full] = both_ways(&base, &head);
     assert_eq!(full, ["a/src/q.rs:clippy::dbg_macro"]);
     assert_eq!(scoped, full);
 }
@@ -654,14 +718,16 @@ fn a_file_that_an_unread_package_names_is_no_other_one_by_a_change() {
     let lib = "#[allow(clippy::unwrap_used)]\n#[path = \"bin/x.rs\"]\nmod x;\n";
     let by_b = names("bin/x.rs");
     let files = [("a/src/lib.rs", "mod m;\n"), ("a/src/m.rs", lib), ("a/src/bin/x.rs", BODIES[0]), ("b/src/lib.rs", &by_b)];
-    let [scoped, full] = scoped_and_full(&files, &[("a/src/m.rs", "")]);
+    let [base, head] = two_packages(&files, &[("a/src/m.rs", "")]);
+    let [scoped, full] = both_ways(&base, &head);
     assert_eq!(full, ["a/src/bin/x.rs:clippy::unwrap_used"]);
     assert_eq!(scoped, full);
     // The build script stops to name its directory, which without `b` would take the `allow` from it.
     let lib = "#[allow(clippy::unwrap_used)]\nmod made {\n    include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n}\n";
     for (by_b, added) in [(names("y/x.rs"), &[][..]), (String::new(), &["a/src/y/x.rs:clippy::unwrap_used"])] {
         let files = [("a/src/lib.rs", lib), ("a/build.rs", SCRIPTS[2]), ("a/src/y/x.rs", BODIES[0]), ("b/src/lib.rs", &by_b)];
-        let [scoped, full] = scoped_and_full(&files, &[("a/build.rs", SCRIPTS[0])]);
+        let [base, head] = two_packages(&files, &[("a/build.rs", SCRIPTS[0])]);
+        let [scoped, full] = both_ways(&base, &head);
         assert_eq!(full, added, "{by_b}");
         assert_eq!(scoped, full, "{by_b}");
     }
@@ -675,9 +741,61 @@ fn a_macro_of_a_file_that_an_unread_package_names_counts() {
     for (own, calls) in [(OWN_DBG, BODIES[2]), ("macro_rules! d { ($e:expr) => { $e } }\n", renamed)] {
         for (by_b, added) in [("loads!(\"../../a/src/bin/x.rs\");\n", &[][..]), ("", &["a/src/q.rs:clippy::dbg_macro"])] {
             let files = [("a/src/lib.rs", "mod q;\n"), ("a/src/q.rs", ""), ("a/src/bin/x.rs", own), ("b/src/lib.rs", by_b)];
-            let [scoped, full] = scoped_and_full(&files, &[("a/src/q.rs", calls)]);
+            let [base, head] = two_packages(&files, &[("a/src/q.rs", calls)]);
+            let [scoped, full] = both_ways(&base, &head);
             assert_eq!(full, added, "{own}{by_b}");
             assert_eq!(scoped, full, "{own}{by_b}");
         }
     }
+}
+
+/// The same for a call in a file that is linted only because another file with such a macro goes: `src/m/j.rs`, to a test's crate.
+#[test]
+fn a_macro_of_a_file_that_an_unread_package_names_counts_in_a_file_that_the_change_reaches_by_another() {
+    for (by_b, added) in [("loads!(\"../../a/src/bin/x.rs\");\n", &[][..]), ("", &["a/src/q.rs:clippy::dbg_macro"])] {
+        let files = [
+            ("a/src/lib.rs", "mod m;\nmod q;\n"),
+            ("a/src/m/mod.rs", "mod j;\n"),
+            ("a/src/m/j.rs", OWN_DBG),
+            ("a/src/q.rs", BODIES[2]),
+            ("a/src/bin/x.rs", OWN_DBG),
+            ("a/tests/it.rs", "#[path = \"../src/m/j.rs\"]\nmod j;\n"),
+            ("b/src/lib.rs", by_b),
+        ];
+        let [base, head] = two_packages(&files, &[("a/src/m/mod.rs", "")]);
+        let [scoped, full] = both_ways(&base, &head);
+        assert_eq!(full, added, "{by_b}");
+        assert_eq!(scoped, full, "{by_b}");
+    }
+}
+
+/// `src/bin/x.rs` is no target, and `b` isn't read for its macro where no call may be of it. Only a run that reads `b` says that its
+/// `mod` has no file.
+#[test]
+fn a_macro_that_no_linted_file_may_call_reads_no_other_package() {
+    let renamed = "use std::dbg as d;\npub fn h(v: u8) -> u8 { d!(v) }\n";
+    let own = "macro_rules! own { () => {} }\n";
+    for (macros, now, read) in [(own, BODIES[2], false), (OWN_DBG, BODIES[0], false), (OWN_DBG, BODIES[2], true), (own, renamed, true)] {
+        let files = [("a/src/lib.rs", "mod q;\n"), ("a/src/q.rs", ""), ("a/src/bin/x.rs", macros), ("b/src/lib.rs", "mod gone;\n")];
+        let [base, head] = two_packages(&files, &[("a/src/q.rs", now)]);
+        let unchecked = change_of(&Config::with_every_preview(), &base, &head).unchecked;
+        assert_eq!(unchecked.iter().any(|(path, _)| path == "b/src/lib.rs"), read, "{macros}{now}: {unchecked:?}");
+    }
+}
+
+/// The first `macro_rules!` of a package matters to a file that gives another name to a macro of std's, and to no other.
+#[test]
+fn another_file_s_first_macro_reaches_the_files_that_rename_one_of_std_s() {
+    let renamed = "use std::dbg as d;\npub fn h(v: u8) -> u8 { d!(v) }\n";
+    let files = [
+        ("a/src/lib.rs", "mod m;\nmod q;\nmod r;\n"),
+        ("a/src/m/mod.rs", "macro_rules! d { () => {} }\n"),
+        ("a/src/q.rs", BODIES[2]),
+        ("a/src/r.rs", renamed),
+    ];
+    let [base, head] = two_packages(&files, &[("a/src/m/mod.rs", "")]);
+    let [scoped, full] = both_ways(&base, &head);
+    assert_eq!(full, ["a/src/r.rs:clippy::dbg_macro"]);
+    assert_eq!(scoped, full);
+    assert_eq!(change_of(&Config::with_every_preview(), &base, &head).head_files, 2, "src/m/mod.rs and src/r.rs");
 }

@@ -335,7 +335,7 @@ each; `NAGZ_PROPS=weekly` runs 25 times the cases at a random seed, weekly in `s
 another package, which the change doesn't reach, loads a changed file by a `#[path]` or an `include!`: `--base` reads every package
 to look for such a crate only when no crate that it sees has the file, so that the file is left out or linted by a guess, and the file,
 its levels or that guess isn't the same on both sides; or when a file in one of the usual places that is no target has a macro that
-would count in others. Nor does it when a change makes a crate load, by an `include!` or a macro, or name in an attribute, a file of another
+a call in a file that is linted may be of. Nor does it when a change makes a crate load, by an `include!` or a macro, or name in an attribute, a file of another
 package that didn't change and that no crate loaded before.
 
 Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
