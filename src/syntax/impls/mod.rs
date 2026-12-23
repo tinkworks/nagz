@@ -156,7 +156,7 @@ pub(crate) fn is_built(node: &SyntaxNode, config: &Config) -> bool {
 }
 
 /// Is what `other` is always there when `node` is? Its own `cfg`s, and those of what holds it and not `node`, are on.
-fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
+pub(super) fn is_there_with(other: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
     let shared = other.ancestors().find(|a| a.text_range().contains_range(node.text_range()));
     let apart = other.ancestors().take_while(|a| Some(a) != shared.as_ref());
     let on = |c: &String| [false, true].iter().all(|t| crate::cfg::holds_with(c, *t, &config.features) == Some(true));

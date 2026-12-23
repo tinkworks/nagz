@@ -1,0 +1,45 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::separated_literal_suffix)]
+
+const A: u8 = 1_u8; //~ clippy::separated_literal_suffix
+const B: f32 = 1_f32; //~ clippy::separated_literal_suffix
+const C: f64 = 1.0_f64; //~ clippy::separated_literal_suffix
+const D: f64 = 1e3_f64; //~ clippy::separated_literal_suffix
+const E: usize = 0x1f_usize; //~ clippy::separated_literal_suffix
+const F: u8 = 0b1_u8; //~ clippy::separated_literal_suffix
+const G: i32 = -1_i32; //~ clippy::separated_literal_suffix
+const H: u64 = 1_000_u64; //~ clippy::separated_literal_suffix
+const I: u64 = 1__u64; //~ clippy::separated_literal_suffix
+const J: u32 = 0xf32;
+const K: u32 = 1_32;
+const L: u8 = 1u8;
+const M: f64 = 1_0.0;
+
+enum Variant {
+    A = 1_isize, //~ clippy::separated_literal_suffix
+}
+
+struct Sized<const N: usize>([u8; 4_usize]); //~ clippy::separated_literal_suffix
+
+fn body(n: u8, s: Sized<1_usize>) -> u8 { //~ clippy::separated_literal_suffix
+    match n {
+        1_u8 => 1, //~ clippy::separated_literal_suffix
+        2_u8..=9 => 2, //~ clippy::separated_literal_suffix
+        _ => 3,
+    }
+}
+
+#[allow(clippy::separated_literal_suffix)]
+const ALLOWED: u8 = 1_u8;
+
+fn in_macros() {
+    let v = vec![0_u8; 4]; //~ clippy::separated_literal_suffix
+    println!("{}", 1_u8); //~ clippy::separated_literal_suffix
+    assert_eq!(1_u8, 2); //~ clippy::separated_literal_suffix
+    let x = matches!(1, 1_u8); //~ clippy::separated_literal_suffix
+    let y = [vec![vec![1_i8]]]; //~ clippy::separated_literal_suffix
+}
+
+#[cfg(any())]
+const GONE: u8 = 1_u8;

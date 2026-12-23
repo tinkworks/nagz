@@ -1,0 +1,52 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::pub_with_shorthand)]
+
+pub(crate) fn f() {} //~ clippy::pub_with_shorthand
+pub(super) const C: u8 = 1; //~ clippy::pub_with_shorthand
+pub(self) static S: u8 = 1; //~ clippy::pub_with_shorthand
+pub (crate) type T = u8; //~ clippy::pub_with_shorthand
+pub(in crate) fn g() {}
+pub(in crate::pub_with_shorthand) fn h() {}
+pub fn i() {}
+fn j() {}
+
+#[derive(Clone)]
+pub(crate) struct Named { //~ clippy::pub_with_shorthand
+    pub(crate) a: u8,
+}
+
+pub(crate) enum Enum { //~ clippy::pub_with_shorthand
+    A,
+}
+
+pub(crate) trait Trait { //~ clippy::pub_with_shorthand
+    fn f();
+}
+
+pub(crate) mod inner { //~ clippy::pub_with_shorthand
+    pub(crate) use std::fmt; //~ clippy::pub_with_shorthand
+    pub(super) union U { //~ clippy::pub_with_shorthand
+        a: u8,
+    }
+}
+
+impl Named {
+    pub(crate) fn method() {
+        pub(crate) fn in_a_function() {} //~ clippy::pub_with_shorthand
+    }
+}
+
+unsafe extern "C" {
+    pub(crate) fn foreign();
+}
+
+#[allow(clippy::pub_with_shorthand)]
+pub(crate) fn allowed() {}
+
+thread_local! {
+    pub(crate) static LOCAL: u8 = const { 1 };
+}
+
+#[cfg(any())]
+pub(crate) fn gone() {}

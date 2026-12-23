@@ -47,6 +47,12 @@ pub(super) fn is_odd(text: &str) -> bool {
     text.len() > 1 && Number::of(text).is_some_and(|n| [false, true].iter().any(|&fractions| !n.lints(fractions).is_empty()))
 }
 
+/// The suffix of the number `text`, if it has one, and whether an underscore is before it.
+pub(super) fn suffix(text: &str) -> Option<(&str, bool)> {
+    let suffix = Number::of(text).map(|n| n.suffix).filter(|s| !s.is_empty())?;
+    Some((suffix, text[..text.len() - suffix.len()].ends_with('_')))
+}
+
 /// Is an octal digit at `at`?
 pub(super) fn is_octal(text: &str, at: usize) -> bool {
     matches!(text.as_bytes().get(at), Some(b'0'..=b'7'))
