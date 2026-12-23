@@ -18,7 +18,7 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 ## Use
 
 ```bash
-nagz [root] [--cache FILE] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
+nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
 nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
 nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
 nagz [root] -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
@@ -34,17 +34,18 @@ one file. What one run used last, of one version of nagz and one choice of level
 - A set that no run has used for 14 days goes (`--cache-max-age DAYS`), at the end of a run that writes the file. The last use is
   recorded to the day, so it may go a day later. The newest set of each version of nagz and each choice of levels
   stays, however old.
-- While the file is over 32 MiB (`--cache-max-size MIB`), the least recently used set goes, the newest ones too. What the run at hand
-  used stays whatever it takes, and a line on stderr says so when that is more than the limit.
+- While the file that such a run writes is over 32 MiB (`--cache-max-size MIB`), the least recently used set goes, the newest ones too. What the run at hand
+  used stays whatever it takes, and a line on stderr says so when that is more than the limit. Raise the limit when large trees share a file:
+  a run on one may drop another's set.
 - A run that adds nothing, drops nothing and used nothing recorded over a day ago (with the default age) doesn't write the
   file.
 - Runs may share the file at the same time: each locks it to write, adds to what the others wrote, and puts a new file in its
   place. So its directory has to be writable. A run that can't get the lock in 2 seconds, or can't write, says `cache not
   written` on stderr; its findings and its exit code are the same. Where files can't be locked, two runs that end at once may
   lose what one of them added.
-- A symbolic link is followed, and stays. A file that isn't a cache of nagz is never overwritten, unless it is empty.
+- A symbolic link is followed, and stays. A hard link isn't: the other name keeps the old content. A file that isn't a cache of nagz is never overwritten, unless it is empty.
 - nagz deletes no file but its own unfinished one. A run that is killed while it writes leaves that behind, as
-  `.FILE.<process>-<n>.tmp`; delete it by hand.
+  `.nagz-cache-<process>-<n>.tmp`; delete it by hand.
 
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` and
 `--doc-links` too.

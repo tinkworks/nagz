@@ -16,7 +16,7 @@ use crate::{Config, Finding};
 use ring::digest;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +37,7 @@ fn hex(head: &[u8], bytes: &[u8]) -> String {
     hex
 }
 
-/// How the bytes of every format of the cache begin, but the first's, which was one JSON object.
+/// How the bytes of every format of the cache begin, but the first's, which was one JSON object. Its number and a line's end follow.
 const MAGIC: &[u8] = b"nagz-cache ";
 /// How the bytes of this format begin.
 const HEADER: &[u8] = b"nagz-cache 2\n";
@@ -79,8 +79,8 @@ impl Limits {
         // The record may be behind the last use by the slack, and a set must not go early for it.
         let oldest = now.saturating_sub(self.max_age.as_secs().saturating_add(self.slack()));
         let mut gone: Vec<bool> = sets.iter().map(|s| s.used < oldest && newest.get(s.key) != Some(&s.used)).collect();
-        let size = |set: &SetLine<'_>| set.len as u64;
-        let mut total: u64 = sets.iter().zip(&gone).filter(|(_, gone)| !**gone).map(|(s, _)| size(s)).sum();
+        let held: u64 = sets.iter().zip(&gone).filter(|(_, gone)| !**gone).map(|(s, _)| s.size()).sum();
+        let mut total = held + HEADER.len() as u64;
         let mut by_use: Vec<usize> = (0..sets.len()).filter(|&i| !gone[i] && sets[i].used < now).collect();
         by_use.sort_by_key(|&i| (sets[i].used, sets[i].key));
         for i in by_use {
@@ -88,7 +88,7 @@ impl Limits {
                 break;
             }
             gone[i] = true;
-            total -= size(&sets[i]);
+            total -= sets[i].size();
         }
         gone
     }
@@ -104,6 +104,18 @@ struct SetLine<'a> {
     key: &'a str,
     used: u64,
     len: usize,
+}
+
+impl SetLine<'_> {
+    /// The line of the set, before its JSON.
+    fn text(&self) -> String {
+        format!("{} {} {}\n", self.key, self.used, self.len)
+    }
+
+    /// How many bytes the set takes, its line too.
+    fn size(&self) -> u64 {
+        (self.text().len() as u64).saturating_add(self.len as u64)
+    }
 }
 
 /// Something kept, with its last use.
@@ -234,18 +246,19 @@ struct SetOf<'a> {
 #[serde(deny_unknown_fields)]
 struct First {
     entries: BTreeMap<String, Vec<IgnoredAny>>,
-    modules: Option<IgnoredAny>,
-    #[serde(rename = "outlines")]
-    _outlines: Option<IgnoredAny>,
-    #[serde(rename = "scans")]
-    _scans: Option<IgnoredAny>,
+    modules: Option<BTreeMap<String, serde_json::Value>>,
+    #[serde(default)]
+    outlines: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    scans: BTreeMap<String, serde_json::Value>,
 }
 
 impl First {
     /// Whether nagz made it: every key begins with a hash, and without a key it has the other maps.
     fn is_ours(&self) -> bool {
         let hashed = |key: &String| key.get(..64).is_some_and(|hash| hash.bytes().all(|b| b.is_ascii_hexdigit()));
-        self.entries.keys().all(hashed) && (!self.entries.is_empty() || self.modules.is_some())
+        let others = self.modules.iter().flatten().chain(&self.outlines).chain(&self.scans);
+        self.entries.keys().chain(others.map(|(key, _)| key)).all(hashed) && (!self.entries.is_empty() || self.modules.is_some())
     }
 }
 
@@ -383,7 +396,13 @@ impl Cache {
     /// Whether `bytes` are a cache of some version of nagz, and not a file that somebody else made: only that may be replaced. An empty
     /// file is one.
     pub(crate) fn is_one(bytes: &[u8]) -> bool {
-        bytes.is_empty() || bytes.starts_with(MAGIC) || serde_json::from_slice::<First>(bytes).is_ok_and(|first| first.is_ours())
+        let numbered = |rest: &[u8]| {
+            let end = rest.iter().position(|b| !b.is_ascii_digit());
+            end.is_some_and(|end| end > 0 && rest[end] == b'\n')
+        };
+        bytes.is_empty()
+            || bytes.strip_prefix(MAGIC).is_some_and(numbered)
+            || serde_json::from_slice::<First>(bytes).is_ok_and(|first| first.is_ours())
     }
 
     /// Read a cache written by [`Cache::to_bytes`]. Bytes that aren't one give an empty cache, and a set that can't be read is left
@@ -452,9 +471,9 @@ impl Cache {
         all.extend(self.others.iter().map(|o| (o.key.as_str(), past(o.used, now), o.json.as_slice())));
         let lines: Vec<SetLine<'_>> = all.iter().map(|&(key, used, json)| SetLine { key, used, len: json.len() }).collect();
         let mut out = HEADER.to_vec();
-        for ((key, used, json), gone) in all.iter().zip(limits.dropped(&lines, now)) {
+        for ((line, (_, _, json)), gone) in lines.iter().zip(&all).zip(limits.dropped(&lines, now)) {
             if !gone {
-                out.extend_from_slice(format!("{key} {used} {}\n", json.len()).as_bytes());
+                out.extend_from_slice(line.text().as_bytes());
                 out.extend_from_slice(json);
             }
         }
@@ -467,15 +486,36 @@ impl Cache {
         fn stale<T>(all: &BTreeMap<String, Kept<T>>, before: u64, now: u64) -> bool {
             all.values().any(|kept| kept.is_touched() && !(before..=now).contains(&kept.used))
         }
+        /// Say that the sets with what the run used were used `now`.
+        fn mark<'a, T>(all: &'a BTreeMap<String, Kept<T>>, set: impl Fn(&'a str) -> &'a str, used: &mut HashSet<(&'a str, u64)>) {
+            used.extend(all.iter().filter(|(_, kept)| kept.is_touched()).map(|(key, kept)| (set(key), kept.used)));
+        }
         let now = seconds(now);
         let before = now.saturating_sub(limits.slack());
-        let lines: Vec<SetLine<'_>> = self.lines.iter().map(|(key, used, len)| SetLine { key, used: *used, len: *len }).collect();
-        self.added
+        let mut lines: Vec<SetLine<'_>> = self.lines.iter().map(|(key, used, len)| SetLine { key, used: *used, len: *len }).collect();
+        if self.added
             || stale(&self.entries, before, now)
             || stale(&self.modules, before, now)
             || stale(&self.outlines, before, now)
             || stale(&self.scans, before, now)
-            || limits.dropped(&lines, now).contains(&true)
+        {
+            return true;
+        }
+        if !limits.dropped(&lines, now).contains(&true) {
+            return false;
+        }
+        // Perhaps only what this run used, which stays: a run that is over the limit by itself would write the file every time.
+        let (own, mut used) = (own(), HashSet::new());
+        mark(&self.entries, levels_of, &mut used);
+        mark(&self.modules, |_| "files", &mut used);
+        mark(&self.outlines, |_| "files", &mut used);
+        mark(&self.scans, |_| "files", &mut used);
+        for line in &mut lines {
+            if line.key.strip_prefix(&own).is_some_and(|key| used.contains(&(key, line.used))) {
+                line.used = now;
+            }
+        }
+        limits.dropped(&lines, now).contains(&true)
     }
 
     /// Put what `run` used or made in this cache, which another process wrote in the meantime.
@@ -486,14 +526,24 @@ impl Cache {
         put(&mut self.entries, run.entries);
         put(&mut self.modules, run.modules);
         put(&mut self.outlines, run.outlines);
-        put(&mut self.scans, run.scans);
+        for (key, mut kept) in run.scans.into_iter().filter(|(_, kept)| kept.is_touched()) {
+            // The two runs may have asked for the names of two crates.
+            for (of, scan) in self.scans.remove(&key).map_or_default(|there| there.value) {
+                if kept.len() < MOST_SCANS {
+                    kept.entry(of).or_insert(scan);
+                }
+            }
+            self.scans.insert(key, kept);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{ALGORITHM, Cache, HEADER, Limits};
+    use crate::outline::Outline;
     use crate::summarize;
+    use crate::syntax::uses::mentions::Scan;
     use std::time::{Duration, SystemTime};
 
     /// What the cache keeps of a file is pinned to `ALGORITHM`: a change to it that keeps the number would make a cache of
@@ -551,11 +601,11 @@ mod tests {
         let one = run(&[], &[B1], &limits, 0);
         let two = run(&one, &[A1], &limits, 100);
         assert_eq!(keys(&two), [A1, B1]);
-        let small = Limits { max_bytes: 40, ..limits };
+        let small = Limits { max_bytes: 120, ..limits };
         assert_eq!(keys(&run(&two, &[A1], &small, 100)), [A1], "the least recently used one goes first");
         // Of two that no longer fit, the one used first.
         let three = run(&run(&two, &[C1], &limits, 101), &[A2], &limits, 102);
-        let sizes = Limits { max_bytes: 120, ..limits };
+        let sizes = Limits { max_bytes: 280, ..limits };
         assert_eq!(keys(&run(&three, &[A2], &sizes, 103)), [A1, A2, C1]);
         // What a run uses stays, however little may.
         let none = Limits { max_age: Duration::ZERO, max_bytes: 0 };
@@ -572,6 +622,63 @@ mod tests {
         assert!(cache.is_due(&limits, day(0) + Duration::from_hours(25)));
         cache.insert(A2.to_owned(), Vec::new());
         assert!(cache.is_due(&limits, day(0)));
+    }
+
+    type Make = fn(&mut Cache);
+    type Ask = fn(&Cache) -> bool;
+
+    /// What a run used stays although it is over the limit, so the next run has no reason to write it again.
+    #[test]
+    fn a_run_over_the_limit_by_itself_writes_once() {
+        let limits = Limits { max_bytes: 0, ..Limits::default() };
+        let later = day(0) + Duration::from_mins(1);
+        // Each kind alone: together, one would speak for the others of its set.
+        let kinds: [(Make, Ask); 4] = [
+            (|c| c.insert(A1.to_owned(), Vec::new()), |c| c.get(A1).is_some()),
+            (|c| c.insert_summary("m".into(), summarize("mod a;\n")), |c| c.summary("m").is_some()),
+            (|c| c.insert_outline("o".into(), Outline::default()), |c| c.outline("o").is_some()),
+            (|c| c.insert_scan("s".into(), "f".into(), Scan::default()), |c| c.scan("s", "f").is_some()),
+        ];
+        for (i, (make, ask)) in kinds.into_iter().enumerate() {
+            let mut first = Cache::default();
+            make(&mut first);
+            let cache = Cache::from_bytes(&first.to_bytes_within(&limits, day(0)));
+            assert!(ask(&cache), "{i}");
+            assert!(!cache.is_due(&limits, later), "{i}");
+            assert!(cache.is_due(&limits, day(2)), "{i}: its use is still recorded");
+        }
+        let bytes = run(&[], &[A1], &limits, 0);
+        let other = [bytes.as_slice(), format!("0.0.9/1/files {} 2\n{{}}", super::seconds(day(0))).as_bytes()].concat();
+        let cache = Cache::from_bytes(&other);
+        assert!(cache.get(A1).is_some());
+        assert!(cache.is_due(&limits, later), "another set can go");
+    }
+
+    #[test]
+    fn the_limit_counts_the_lines_of_the_sets_too() {
+        let limits = Limits { max_bytes: 1000, ..Limits::default() };
+        let used = super::seconds(day(0));
+        let empty: String = (0..100).map(|i| format!("0.0.9/1/{i} {used} 0\n")).collect();
+        let bytes = run(&[HEADER, empty.as_bytes()].concat(), &[A1], &limits, 1);
+        assert!(bytes.len() <= 1000 && bytes.len() > 900, "{}", bytes.len());
+    }
+
+    /// Two crates with the same file ask it for different names.
+    #[test]
+    fn absorbing_a_run_keeps_the_scans_for_other_names() {
+        let with = |names: &[&str]| {
+            let mut cache = Cache::default();
+            for of in names {
+                cache.insert_scan("a".into(), (*of).to_owned(), Scan::default());
+            }
+            cache
+        };
+        let mut one = with(&["f"]);
+        one.absorb(with(&["g"]));
+        assert!(one.scan("a", "f").is_some() && one.scan("a", "g").is_some());
+        one.absorb(with(&["h", "i", "j"]));
+        assert_eq!(one.scans["a"].len(), super::MOST_SCANS);
+        assert!(["h", "i", "j"].iter().all(|of| one.scan("a", of).is_some()), "the run's own come first");
     }
 
     /// The set of another nagz is carried as it is, byte for byte, and goes by the same rules.
@@ -633,7 +740,22 @@ mod tests {
         }
         let stranger = first.replace(&hash, "name");
         let more = first.replace("modules", "packages");
-        for other in ["\n", "fn main() {}", "{}", "[]", r#"{"entries":{}}"#, stranger.as_str(), more.as_str(), "nagz-cache"] {
+        for other in [
+            "\n",
+            "fn main() {}",
+            "{}",
+            "[]",
+            r#"{"entries":{}}"#,
+            stranger.as_str(),
+            more.as_str(),
+            "nagz-cache",
+            "nagz-cache is mine\n",
+            "nagz-cache \n",
+            "nagz-cache 2 notes\n",
+            r#"{"entries":{},"modules":{"react":"18"}}"#,
+            r#"{"entries":{},"modules":[]}"#,
+            r#"{"entries":{},"modules":{},"scans":{"a":1}}"#,
+        ] {
             assert!(!Cache::is_one(other.as_bytes()), "{other}");
         }
     }

@@ -120,7 +120,7 @@ fn a_link_stays_a_link_and_the_file_behind_it_keeps_its_permissions() {
     assert_eq!(d.files(), ["link", "precious", "real"]);
 }
 
-/// Every run prunes all it may, and none loses what another one that ran at the same time found.
+/// No run loses what another one that ran at the same time found.
 #[test]
 fn runs_at_once_on_one_file_keep_each_other_s_sets() {
     let d = Dir::new();

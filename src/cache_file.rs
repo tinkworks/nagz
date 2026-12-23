@@ -115,10 +115,9 @@ fn replace(path: &Path, old: &File, bytes: &[u8]) -> io::Result<()> {
 
 /// A new file in the directory of `path`, under a name that nothing had.
 fn new_beside(path: &Path) -> io::Result<(PathBuf, File)> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut n = 0;
     loop {
-        let new = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
+        let new = path.with_file_name(format!(".nagz-cache-{}-{n}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&new) {
             // A run that was killed left one, and had this one's process number.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
