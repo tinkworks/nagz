@@ -5,7 +5,7 @@
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The names one module gives, each with the full paths of what it brings in (an item of its own is `""`).
@@ -15,7 +15,11 @@ struct Module {
     parent: Option<usize>,
     bound: HashMap<String, Vec<String>>,
     /// The paths of the modules it takes everything from.
-    globs: Vec<String>,
+    globs: HashSet<String>,
+    /// The modules around it that are among those, each once, in the order of its globs.
+    supers: Vec<usize>,
+    /// One of them is no module around it.
+    others: bool,
     /// The names that it gives to a struct, and how many things it gives each.
     structs: HashMap<String, usize>,
 }
@@ -46,11 +50,11 @@ thread_local! {
 }
 
 /// What a name can be.
-enum Way {
+enum Way<'a> {
     /// Nothing the module gives: the prelude's, or another crate's.
     Unbound,
     /// Items, or imports of these paths.
-    Bound(Vec<String>),
+    Bound(&'a [String]),
     /// A glob that isn't of a module of this file may bring it in.
     Maybe,
 }
@@ -149,7 +153,15 @@ impl Imports {
                 self.tree(here, &t, prefix);
             }
         } else if tree.star_token().is_some() {
-            self.modules[here].globs.push(prefix.join("::"));
+            if !prefix.is_empty() && prefix.iter().all(|s| s == "super") {
+                let up = prefix.iter().try_fold(here, |at, _| self.modules[at].parent).unwrap_or(0);
+                if !self.modules[here].supers.contains(&up) {
+                    self.modules[here].supers.push(up);
+                }
+            } else {
+                self.modules[here].others = true;
+            }
+            self.modules[here].globs.insert(prefix.join("::"));
         } else {
             let last = prefix.last().cloned().unwrap_or_default();
             // `use a::b::{self}` brings in `b`, and a rename brings in another name.
@@ -171,26 +183,27 @@ impl Imports {
     }
 
     /// What `name` is in the module `at`, through the globs of `super` that it has.
-    fn way(&self, at: usize, name: &str, depth: usize) -> Way {
+    fn way(&self, at: usize, name: &str) -> Way<'_> {
+        self.way_from(at, name, 0, &mut HashSet::new())
+    }
+
+    /// [`Imports::way`], `depth` globs on. `seen` has the modules that were asked, each with its `depth`: they don't give the name,
+    /// since the first that does, or may, ends the search.
+    fn way_from(&self, at: usize, name: &str, depth: usize, seen: &mut HashSet<(usize, usize)>) -> Way<'_> {
+        crate::work::step(1);
         let m = &self.modules[at];
         if let Some(ways) = m.bound.get(name) {
-            return Way::Bound(ways.clone());
+            return Way::Bound(ways);
         }
-        let mut maybe = false;
-        for glob in &m.globs {
-            let ups = glob.split("::").try_fold(0, |n, s| (s == "super").then_some(n + 1));
-            match (ups, depth < 8) {
-                (Some(ups), true) if ups > 0 => {
-                    let mut up = at;
-                    for _ in 0..ups {
-                        up = self.modules[up].parent.unwrap_or(up);
-                    }
-                    match self.way(up, name, depth + 1) {
-                        Way::Unbound => {}
-                        found => return found,
-                    }
+        let mut maybe = m.others;
+        for &up in &m.supers {
+            if depth >= 8 {
+                maybe = true;
+            } else if seen.insert((up, depth + 1)) {
+                match self.way_from(up, name, depth + 1, seen) {
+                    Way::Unbound => {}
+                    found => return found,
                 }
-                _ => maybe = true,
             }
         }
         if maybe { Way::Maybe } else { Way::Unbound }
@@ -201,11 +214,11 @@ impl Imports {
     /// it is one of those. A glob of std's module counts as giving the name.
     pub(super) fn is_std(&self, node: &SyntaxNode, name: &str, std_paths: &[&str], prelude: bool) -> bool {
         let at = self.id_around(node);
-        match self.way(at, name, 0) {
+        match self.way(at, name) {
             Way::Bound(ways) => ways.iter().all(|w| std_paths.contains(&w.as_str())),
             Way::Maybe => prelude,
             Way::Unbound => {
-                prelude || self.modules[at].globs.iter().any(|g| std_paths.iter().any(|p| p.rsplit_once("::").is_some_and(|(m, _)| m == g)))
+                prelude || std_paths.iter().any(|p| p.rsplit_once("::").is_some_and(|(m, _)| self.modules[at].globs.contains(m)))
             }
         }
     }
@@ -214,7 +227,7 @@ impl Imports {
     /// called? A glob of a module that isn't the file's is taken not to bring in a crate's name, as it is taken not to
     /// bring in a name of the prelude.
     pub(super) fn is_free(&self, node: &SyntaxNode, name: &str) -> bool {
-        matches!(self.way(self.id_around(node), name, 0), Way::Unbound | Way::Maybe)
+        matches!(self.way(self.id_around(node), name), Way::Unbound | Way::Maybe)
     }
 
     /// Does the path with these segments mean one of the items `full`, spelled in full (`std::task::Wake`)? The path may

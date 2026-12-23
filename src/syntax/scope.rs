@@ -5,8 +5,8 @@
 //! The answer is [`Name::Foreign`] only when a `use`, a path or a prelude leads out of the crate by itself. A path that
 //! begins at the crate (`use crate::prelude::Add`), a name a glob of the crate or a macro may give, and one the file
 //! can't follow is [`Name::Unknown`], which no lint takes for a finding: those are stated misses, never false findings.
-//! A scope's names are read once, so a lookup costs what the scopes around it hold; the table of each is kept for the
-//! file that is being linted.
+//! A scope's names are read once, and where each import and each glob leads is worked out once; the table of each scope is kept
+//! for the file that is being linted.
 
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
@@ -43,6 +43,16 @@ struct Table {
     from_macros: HashSet<String>,
 }
 
+/// The globs of a scope, by where they lead.
+#[derive(Default)]
+struct Globs {
+    /// The paths of those that lead to a module of std's with an item that is asked about: a path that is there twice, or more
+    /// often, is here twice.
+    std: Vec<Vec<String>>,
+    /// One leads to a module that the file can't settle.
+    unknown: bool,
+}
+
 /// How many imports a name is followed through.
 const DEEPEST: usize = 12;
 
@@ -50,6 +60,10 @@ const DEEPEST: usize = 12;
 struct Memo {
     root: SyntaxNode,
     tables: HashMap<SyntaxNode, Rc<Table>>,
+    /// Where the globs of a scope lead, by how many imports may be followed.
+    globs: HashMap<(SyntaxNode, usize), Rc<Globs>>,
+    /// What the names that a scope has are, by how many imports may be followed.
+    meanings: HashMap<(SyntaxNode, usize), HashMap<String, Name>>,
     /// The identifiers in each `macro_rules!` of the file, by its name.
     macros: Option<Rc<HashMap<String, HashSet<String>>>>,
     /// What each `use .. as name` of the file renames: the last name of its path.
@@ -131,7 +145,8 @@ fn with_memo<R>(at: &SyntaxNode, f: impl FnOnce(&mut Memo) -> R) -> R {
     MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
         if memo.as_ref().is_none_or(|m| m.root != root) {
-            *memo = Some(Memo { root, tables: HashMap::new(), macros: None, renames: None });
+            *memo =
+                Some(Memo { root, tables: HashMap::new(), globs: HashMap::new(), meanings: HashMap::new(), macros: None, renames: None });
         }
         f(memo.as_mut().unwrap_or_else(|| unreachable!("it was just made")))
     })
@@ -174,34 +189,18 @@ fn find(memo: &mut Memo, name: &str, at: &SyntaxNode, prefix: bool, globs: bool,
             continue;
         }
         let table = table_of(memo, &scope);
-        let mut found: Vec<Name> = Vec::new();
-        for entry in table.types.get(name).into_iter().flatten() {
-            found.push(match entry {
-                Entry::Here => Name::Here,
-                Entry::Use(path) => lookup_path(memo, path, &scope, false, depth - 1),
-            });
-        }
-        if let Some(first) = found.first() {
-            // Two entries of one name (under `cfg`s) that mean the same thing mean it.
-            return if found.iter().all(|f| f == first) { first.clone() } else { Name::Unknown };
+        if let Some(entries) = table.types.get(name) {
+            return meaning(memo, name, entries, &scope, depth);
         }
         if table.from_macros.contains(name) {
             return Name::Unknown;
         }
         if globs {
             // A glob gives a name that its module has; one of std's is taken to have it when std has an item of that name.
-            let mut candidates = Vec::new();
-            for glob in &table.globs {
-                match lookup_path(memo, glob, &scope, false, depth - 1) {
-                    Name::Foreign(mut path) => {
-                        path.push(name.to_string());
-                        if crate::syntax::std_items::exists(&path) {
-                            candidates.push(path);
-                        }
-                    }
-                    _ => blocked = true,
-                }
-            }
+            let globs = globs_of(memo, &table, &scope, depth);
+            blocked |= globs.unknown;
+            let with_name = |glob: &Vec<String>| glob.iter().cloned().chain([name.to_string()]).collect::<Vec<_>>();
+            let mut candidates: Vec<_> = globs.std.iter().map(with_name).filter(|path| crate::syntax::std_items::exists(path)).collect();
             match candidates.len() {
                 0 => {}
                 1 => return Name::Foreign(candidates.remove(0)),
@@ -213,6 +212,46 @@ fn find(memo: &mut Memo, name: &str, at: &SyntaxNode, prefix: bool, globs: bool,
         }
     }
     outside(name, prefix, blocked)
+}
+
+/// What `name` is in `scope`, which has these `entries` for it.
+fn meaning(memo: &mut Memo, name: &str, entries: &[Entry], scope: &SyntaxNode, depth: usize) -> Name {
+    let key = (scope.clone(), depth);
+    if let Some(known) = memo.meanings.get(&key).and_then(|names| names.get(name)) {
+        return known.clone();
+    }
+    let mut found = crate::work::counted(entries.iter()).map(|entry| match entry {
+        Entry::Here => Name::Here,
+        Entry::Use(path) => lookup_path(memo, path, scope, false, depth - 1),
+    });
+    // Two entries of one name (under `cfg`s) that mean the same thing mean it.
+    let first = found.next().unwrap_or(Name::Unknown);
+    let out = if found.all(|f| f == first) { first } else { Name::Unknown };
+    memo.meanings.entry(key).or_default().insert(name.to_string(), out.clone());
+    out
+}
+
+/// Where the globs of `scope`, whose table is `table`, lead.
+fn globs_of(memo: &mut Memo, table: &Table, scope: &SyntaxNode, depth: usize) -> Rc<Globs> {
+    let key = (scope.clone(), depth);
+    if let Some(known) = memo.globs.get(&key) {
+        return Rc::clone(known);
+    }
+    let mut out = Globs::default();
+    for glob in crate::work::counted(table.globs.iter()) {
+        match lookup_path(memo, glob, scope, false, depth - 1) {
+            Name::Foreign(path) => {
+                // Two globs that give a name make it unknown, and more say no more.
+                if crate::syntax::std_items::has_items(&path) && out.std.iter().filter(|p| **p == path).count() < 2 {
+                    out.std.push(path);
+                }
+            }
+            _ => out.unknown = true,
+        }
+    }
+    let out = Rc::new(out);
+    memo.globs.insert(key, Rc::clone(&out));
+    out
 }
 
 /// A name that no scope of the file has: the prelude's, which a glob may shadow, or a crate's.
