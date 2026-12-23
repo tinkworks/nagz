@@ -25,7 +25,8 @@
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
 //! isn't seen, though it may load one by a `#[path]` or an `include!`. Only when no crate seen has a changed file, which would
-//! be left out then ([`crate::idle`]), are all packages read.
+//! be left out then ([`crate::idle`]), are all packages read. A file that didn't change, and that by the change a crate of
+//! another package loads by an `include!` or a macro, is missed.
 
 use crate::builds::enabled;
 use crate::files::Files;

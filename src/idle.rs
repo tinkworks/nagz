@@ -10,7 +10,7 @@
 //! - its name, as a word or in a string, in a macro's call or definition or in an attribute: `include!("bin/x.rs")`,
 //!   `modules!(x)`, `macro_rules! all { () => { mod x; } }`, `automod::dir!("tests")`. Only what is given to the macros of
 //!   [`Kind::Code`] doesn't count, as in `println!("{}", x)`; a macro called in there does;
-//! - an `include!` whose path can't be told: then no file of the package is idle.
+//! - an `include!` whose path can't be told: then no file of the package is idle, unless the text says `OUT_DIR`.
 //!
 //! Any other file that no crate is seen to have, such as a `src/old.rs`, isn't idle: nothing says that cargo leaves it out, and
 //! nagz lints it by itself.
@@ -56,20 +56,21 @@ pub(crate) fn idle(
     for path in below(others, summaries, files, &|from, to| from.is_none() || idle.contains(to)) {
         idle.remove(&path);
     }
-    let known: HashSet<&Path> = texts.iter().map(|text| text.path).collect();
+    // Those of the start: to build them again for each file that turns out not to be idle would make a long chain slow.
+    let first = idle.clone();
+    let names = Names::new(&first, files);
+    let known: HashMap<&Path, &Text<'_>> = texts.iter().map(|text| (text.path, text)).collect();
+    let mut of_tree: Vec<&Text<'_>> = texts.iter().filter(|text| !idle.contains(text.path)).collect();
     let mut asked: HashSet<PathBuf> = HashSet::new();
     // The files that have no `.rs` name or aren't listed, and that one of the others names.
     let mut more: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     loop {
-        // A file that turns out not to be idle may name another.
-        let of_tree = texts.iter().filter(|text| !idle.contains(text.path));
-        let of_tree = of_tree.map(|text| (text.path, text.bytes, text.too_deep, Kind::Code));
+        let of_tree_now = of_tree.iter().map(|text| (text.path, text.bytes, text.too_deep, Kind::Code));
         let named = more.iter().map(|(path, bytes)| (path.as_path(), bytes.as_slice(), false, Kind::Load));
-        let asking: Vec<_> = of_tree.chain(named).filter(|(path, ..)| asked.insert(path.to_path_buf())).collect();
+        let asking: Vec<_> = of_tree_now.chain(named).filter(|(path, ..)| asked.insert(path.to_path_buf())).collect();
         if idle.is_empty() || asking.is_empty() {
             return idle;
         }
-        let names = Names::new(&idle, files);
         let found = on_threads(&asking, threads, |(path, bytes, too_deep, kind)| {
             let Ok(text) = std::str::from_utf8(bytes) else { return Found::default() };
             let mut asker = Asker {
@@ -84,19 +85,25 @@ pub(crate) fn idle(
             };
             scan(text, *kind, &mut asker);
             asker.found.unsure |= too_deep;
-            if asker.found.unsure {
-                asker.take(idle.iter().map(PathBuf::as_path), false);
-            }
             asker.found
         });
-        let (mut loaded, mut others) = (BTreeSet::new(), BTreeSet::new());
-        for one in found {
+        let (mut loaded, mut others, mut unsure) = (BTreeSet::new(), BTreeSet::new(), HashSet::new());
+        for (one, (path, ..)) in found.into_iter().zip(&asking) {
             loaded.extend(one.loaded);
             others.extend(one.others);
+            if one.unsure {
+                unsure.insert(package_of(path, files).unwrap_or(files.root()));
+            }
+        }
+        if !unsure.is_empty() {
+            loaded.extend(idle.iter().filter(|path| path.ancestors().any(|dir| unsure.contains(dir))).cloned());
         }
         let starts = loaded.iter().filter(|path| idle.contains(*path)).flat_map(either).collect();
+        // A file that turns out not to be idle may name another.
+        of_tree.clear();
         for path in below(starts, summaries, files, &|_, to| idle.contains(to)) {
             idle.remove(&path);
+            of_tree.extend(known.get(path.as_path()));
         }
         more = others
             .into_iter()
@@ -135,9 +142,10 @@ fn below(
 
 /// The idle files, by what a text that names one of them has.
 struct Names<'a> {
+    all: Vec<&'a Path>,
     /// By the name of the module that it would be: `x` for `x.rs` and for `x/mod.rs`.
     modules: HashMap<String, Vec<&'a Path>>,
-    /// By the name of the directory that it is in, for a macro that loads all in it.
+    /// By the name of each directory that it is below, for a macro that loads all in it.
     dirs: HashMap<String, Vec<&'a Path>>,
     /// By each end of its path: `x.rs`, `bin/x.rs` and `src/bin/x.rs`.
     ends: HashMap<PathBuf, Vec<&'a Path>>,
@@ -155,7 +163,8 @@ fn name(path: Option<&Path>) -> String {
 
 impl<'a> Names<'a> {
     fn new(idle: &'a HashSet<PathBuf>, files: &dyn Files) -> Names<'a> {
-        let mut names = Names { modules: HashMap::new(), dirs: HashMap::new(), ends: HashMap::new(), reals: HashMap::new() };
+        let all = idle.iter().map(PathBuf::as_path).collect();
+        let mut names = Names { all, modules: HashMap::new(), dirs: HashMap::new(), ends: HashMap::new(), reals: HashMap::new() };
         for file in idle {
             names.add(file, file);
             names.reals.entry(files.real(file)).or_default().push(file);
@@ -184,7 +193,9 @@ impl<'a> Names<'a> {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let module = if stem == "mod" { dir.clone() } else { stem };
         self.modules.entry(module).or_default().push(file);
-        self.dirs.entry(dir).or_default().push(file);
+        for above in path.ancestors().skip(1).filter(|above| above.file_name().is_some()) {
+            self.dirs.entry(name(Some(above))).or_default().push(file);
+        }
         let mut end = PathBuf::new();
         for part in path.iter().rev() {
             end = if end.as_os_str().is_empty() { part.into() } else { Path::new(part).join(end) };
@@ -193,9 +204,13 @@ impl<'a> Names<'a> {
     }
 }
 
+/// The longest path that Linux takes, in bytes.
+const LONGEST: usize = 4096;
+
 /// How a text names files.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum By {
+    Any,
     Module,
     Dir,
     End,
@@ -217,7 +232,7 @@ struct Asker<'a> {
     names: &'a Names<'a>,
     files: &'a Whole<'a>,
     /// The files that are read anyway.
-    known: &'a HashSet<&'a Path>,
+    known: &'a HashMap<&'a Path, &'a Text<'a>>,
     /// The names that were asked for, each with whether files of any package count: one may be there a thousand times, and lead to a
     /// thousand files.
     asked: HashSet<(By, String, bool)>,
@@ -242,6 +257,7 @@ impl Asker<'_> {
     fn named(&mut self, by: By, name: &str, anywhere: bool) {
         let names = self.names;
         let named = match by {
+            By::Any => Some(&names.all),
             By::Module => names.modules.get(name),
             By::Dir => names.dirs.get(name),
             By::End => names.ends.get(Path::new(name)),
@@ -261,20 +277,27 @@ impl Asker<'_> {
     /// The string `value`: in an attribute of rustc's own (`of_attr`) or in a macro, by its call or in its definition. `include` says
     /// that it is all that an `include!` has.
     fn string(&mut self, value: &str, of_attr: bool, defined: bool, include: bool) {
+        // No system takes a longer path, and a text may have a great many `/`.
+        if value.len() > LONGEST {
+            return;
+        }
         let names = self.names;
         let parts: Vec<&str> = value.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
         let up = parts.iter().rposition(|p| *p == "..").map_or(0, |i| i + 1);
         self.leaves |= up > 0 && !is_rust(value);
         let Some(last) = parts[up..].last().copied() else { return };
         let anywhere = defined || up > 0;
-        let is_file = last.contains('.') && !last.contains(['*', '?', '[', '{']);
+        // A pattern may lead to any file below the directory before it: `tests/**/*.rs`.
+        let is_pattern = |part: &str| part.contains(['*', '?', '[', '{']);
+        let pattern = parts[up..].iter().position(|part| is_pattern(part));
+        let is_file = last.contains('.') && pattern.is_none();
         let from_here: Vec<PathBuf> = if is_file || include {
             let dirs = self.path.parent().into_iter().chain(self.package);
             dirs.map(|dir| normalize(&dir.join(value), self.files)).filter(|p| self.files.has(p)).collect()
         } else {
             Vec::new()
         };
-        self.found.others.extend(from_here.iter().filter(|p| !self.known.contains(p.as_path())).cloned());
+        self.found.others.extend(from_here.iter().filter(|p| !self.known.contains_key(p.as_path())).cloned());
         for path in &from_here {
             self.take(names.reals.get(&self.files.real(path)).into_iter().flatten().copied(), true);
         }
@@ -289,7 +312,18 @@ impl Asker<'_> {
         } else if include && from_here.is_empty() && !is_rust(last) {
             self.found.unsure = true;
         }
-        if !of_attr && !is_rust(last) {
+        if of_attr {
+            return;
+        }
+        if let Some(at) = pattern {
+            if let Some(dir) = parts[up..up + at].last() {
+                self.named(By::Dir, dir, anywhere);
+            } else if is_rust(last) || parts[up..].iter().any(|part| part.chars().all(|c| c == '*')) {
+                // By no directory's name. `"{}"` and the like in another macro are no path.
+                self.named(By::Any, "", anywhere);
+            }
+        }
+        if pattern.is_some() || !is_rust(last) {
             self.named(By::Module, last, anywhere);
             // A part of a path, or a directory whose files the macro loads.
             for dir in parts[up..].iter().rev().take(2) {
@@ -380,6 +414,8 @@ fn scan(text: &str, kind: Kind, asker: &mut Asker<'_>) {
         /// In a macro's definition, or in a file that a macro names.
         defined: bool,
     }
+    // What a build script wrote isn't read.
+    let made = text.contains("OUT_DIR");
     let mut open = vec![Open { kind, defined: kind == Kind::Load }];
     let mut at = 0;
     // The last three tokens, but for blanks and comments.
@@ -398,7 +434,7 @@ fn scan(text: &str, kind: Kind, asker: &mut Asker<'_>) {
         // What an `include!` has first says what it loads. A `$path` in a definition is what the call gives.
         let include = second == "!" && third == "include" && matches!(first, "(" | "[" | "{") && here.kind == Kind::Load;
         let literal = matches!(token.kind, TokenKind::Literal { kind: LiteralKind::Str { .. } | LiteralKind::RawStr { .. }, .. });
-        if include && !literal && word != "$" && !text.contains("OUT_DIR") {
+        if include && !literal && word != "$" && !made {
             asker.found.unsure = true;
         }
         match token.kind {
@@ -560,9 +596,27 @@ mod tests {
         // `automod` lists the directory.
         let listed = [("src/lib.rs", ""), ("tests/all.rs", "automod::dir!(\"tests\");\n"), ("tests/x.rs", "")];
         assert_eq!(read(&tests, &listed), ["src/lib.rs", "tests/all.rs", "tests/x.rs"]);
+        let ui = "tests/ui/main.rs";
+        for (pattern, in_ui, beside) in [
+            ("tests/*.rs", true, true),
+            ("tests/**/*.rs", true, true),
+            ("tests/{ui,no}/*.rs", true, true),
+            ("tests/ui/m[a-n]in.rs", true, false),
+            ("tests/*/main.rs", true, true),
+            ("tests/ui/*", true, false),
+            ("./*.rs", true, true),
+            ("**/ma?n.rs", true, true),
+            ("tests", true, true),
+            // No path: a text for another macro.
+            ("{} of {:?}", false, false),
+        ] {
+            let all = format!("globs!(\"{pattern}\");\n");
+            let read = read(&tests, &[("src/lib.rs", ""), ("tests/all.rs", &all), ("tests/x.rs", ""), (ui, "")]);
+            assert_eq!([ui, "tests/x.rs"].map(|file| read.contains(&file.to_string())), [in_ui, beside], "{pattern}");
+        }
     }
 
-    /// Each is a crate that clippy finds `x.rs` in (2026-12-23), by a way that isn't a `mod` or an `include!` with its path: the file
+    /// Each is a crate that clippy finds `x.rs` in (2026-12-22), by a way that isn't a `mod` or an `include!` with its path: the file
     /// is linted, and one that nothing names isn't.
     #[test]
     fn a_file_that_a_macro_names_in_any_way_is_not_idle() {
@@ -661,7 +715,7 @@ mod tests {
         let memory = Memory::new(idle.iter().map(|path| (path.clone(), Vec::new())));
         let files = Whole::new(&memory);
         let names = Names::new(&idle, &files);
-        let known = HashSet::new();
+        let known = HashMap::new();
         for text in
             [|i: usize| format!("\"q{i}/main.rs\" "), |i| format!("\"q{i}/main\" main "), |i| format!("\"examples/e{}/main.rs\" ", i % 200)]
         {
@@ -757,7 +811,7 @@ mod tests {
         assert_eq!(found(&files, Lint::UnwrapUsed), ["examples/n/main.rs:1", "m/src/bin/x.rs:1", "src/lib.rs:1"]);
     }
 
-    /// `m/src/bin/x.rs` is no target of `m`, and another package has it. Clippy 1.100.1 finds it in each (2026-12-23).
+    /// `m/src/bin/x.rs` is no target of `m`, and another package has it. Clippy 1.100.1 finds it in each (2026-12-22).
     #[test]
     fn a_file_that_another_package_names_is_not_idle() {
         let unwrap = "pub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n";
@@ -770,9 +824,12 @@ mod tests {
         let up = "macro_rules! at { ($p:literal) => { include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), $p)); } }\npub mod p { at!(\"/../m/src/bin/x.rs\"); }\n";
         let whole = "#[macro_export]\nmacro_rules! all { () => { #[path = \"../../m/src/bin/x.rs\"] pub mod x; } }\n";
         let word = "#[macro_export]\nmacro_rules! all { () => { pub mod x; } }\n";
+        let at = "#[macro_export]\nmacro_rules! at { ($p:literal) => { include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), $p)); } }\n";
         let put_together = "#[macro_export]\nmacro_rules! all { () => { pub mod p { include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/m/src/bin/x.rs\")); } } }\n";
         for (package, lib, of_other, z) in [
             ("", "n::all!();\n", put_together, false),
+            // Below the caller's package, so without a `..`.
+            ("", "pub mod p { n::at!(\"/m/src/bin/x.rs\"); }\n", at, false),
             ("", "pub mod p { include!(\"../m/src/bin/x.rs\"); }\n", "", false),
             // An `include!` whose path is put together may load any.
             ("", below, "", true),

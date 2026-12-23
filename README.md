@@ -80,10 +80,11 @@ places (`src/lib.rs`, `src/main.rs`, `src/bin/`, `tests/`, `benches/`, `examples
 `autobins = false` and the like, a `path` elsewhere, `build = false` or, in edition 2015, a `[[bin]]`, isn't linted, and
 neither is a file that only such files load. It is when a crate may load it, and a mention is enough: a `mod` in any other file, or
 its name in a macro's call or definition (`include!("bin/x.rs")`, `modules!(x)`, `automod::dir!("tests")`), but for what std's macros
-such as `println!` take. An `include!` whose path nagz can't tell keeps every such file of its package. So nagz may lint one that clippy
-doesn't read. It misses the findings of one that a macro loads without naming it (`all_tests!()` of a crate that isn't in the tree), or
-that a macro with the name of one of std's loads. When cargo refuses the manifest, every file is linted. Any other
-file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read it.
+such as `println!` take and a word after `fn` or `.`. An `include!` whose path nagz can't tell keeps every such file of its package,
+unless its file says `OUT_DIR`. So nagz may lint one that clippy doesn't read. It misses the findings of one that a macro loads without
+naming it (`all_tests!()` of a crate that isn't in the tree, or a macro of your own that is given `env!("LIST")`), that a file which a
+build script wrote loads, or that a macro with the name of one of std's loads. When cargo refuses the manifest, every file
+is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read it.
 
 ### Use it in a repository
 
@@ -156,7 +157,8 @@ count under that key rose. A renamed file is a deleted one and a new one. `lint_
 equals a full run on the head minus a full run on the base, over random workspaces and edits, four edits in a row on
 each; `NAGZ_PROPS=weekly` runs 25 times the cases at a random seed, weekly in `scoreboard.yml` ("Property tests"). It doesn't when a crate of
 another package, which the change doesn't reach, loads a changed file by a `#[path]` or an `include!`: `--base` looks for such a crate
-only when the file would be left out otherwise, as no target that no crate loads, and reads every package then.
+only when the file would be left out otherwise, as no target that no crate loads, and reads every package then. Nor does it when a
+change makes a crate load, by an `include!` or a macro, a file of another package that didn't change and that no crate loaded before.
 
 Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
 `duplicate_mod` (is the file loaded twice?) and `single_component_path_imports`, which clippy doesn't look for in a
