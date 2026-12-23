@@ -22,7 +22,7 @@ name: Release
 # version is published by hand; until then the crates-io job only warns.
 #
 # The Homebrew formula in tinkworks/homebrew-tap follows each stable release (`formula`, `homebrew`). The secret
-# HOMEBREW_TAP_TOKEN can write there and nowhere else. It is in the environment `release`, which only main and v* tags
+# HOMEBREW_TAP_TOKEN can write there and nowhere else. Its place is the environment `release`, which only main
 # can use, and only `homebrew` names that environment. A failure there fails nothing else.
 on:
   pull_request:

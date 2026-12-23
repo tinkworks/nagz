@@ -169,8 +169,8 @@ Once, by the owner:
 9. In the crate's settings on crates.io, add a trusted publisher: this repository, workflow `release.yml`,
    environment `crates-io`. Then turn on "Require trusted publishing for all new versions", so that a leaked token
    can't publish.
-10. For Homebrew, add an environment called `release` that only `main` and `v*` tags can use, without required
-    reviewers or a wait timer: the run would wait for them, and the next dispatch refuses until it has finished. Put
+10. For Homebrew, add an environment called `release` that only `main` can use (not `v*` tags: anybody who can
+    push can make one, on a commit with a changed workflow), without required reviewers or a wait timer: the run would wait for them, and the next dispatch refuses until it has finished. Put
     the secret `HOMEBREW_TAP_TOKEN` in it, a fine-grained token with contents read and write on
     tinkworks/homebrew-tap only, and not in the repository's or the organization's secrets, which a workflow on any
     branch can read. Then add the first formula and its README row to the tap with a pull request there. Releases
