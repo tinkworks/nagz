@@ -157,3 +157,32 @@ fn gap_nested_items() {
         if x > 0 { break; }
     }
 }
+
+// The macros of another file (#123): clippy sees what they write, and a `for` is a loop with a `break`.
+mod sel_macros;
+use sel_macros::{sel_each, sel_plain};
+macro_rules! sel_calls_each {
+    ($x:expr) => {
+        sel_each!($x)
+    };
+}
+fn sel_other_file(a: u8) {
+    for x in [a] {
+        sel_each!(x);
+    }
+    for x in [a] {
+        crate::sel_exported!(x);
+    }
+    for x in [a] {
+        println!("{:?}", sel_each!(x));
+    }
+    for x in [a] {
+        sel_calls_each!(x);
+    }
+    for x in [a] { //~ clippy::single_element_loop
+        sel_plain!(x);
+    }
+    for x in [a] { //~ clippy::single_element_loop
+        let _ = || sel_each!(x);
+    }
+}

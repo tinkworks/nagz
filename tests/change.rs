@@ -387,6 +387,27 @@ fn a_mod_dropped_from_the_head_is_found_by_the_base_side_s_walk() {
     assert_eq!(got, [("b/src/y.rs", "g")]);
 }
 
+/// #123: a macro of another file says whether a loop over one element is a finding, in a file that the change leaves as it is.
+#[test]
+fn a_macro_that_no_longer_jumps_adds_the_findings_of_its_callers() {
+    let m = |body: &str| format!("macro_rules! each {{ ($x:expr) => {{ {body} }} }}\n");
+    let base = BTreeMap::from([
+        (PathBuf::from("Cargo.toml"), "[package]\nname = \"a\"\nedition = \"2024\"\n".to_string()),
+        (PathBuf::from("src/lib.rs"), "#[macro_use]\nmod m;\npub mod n;\n".to_string()),
+        (PathBuf::from("src/m.rs"), m("for i in 0..$x {}")),
+        (PathBuf::from("src/n.rs"), "pub fn f(a: u8) { for x in [a] { each!(x); } }\n".to_string()),
+    ]);
+    let mut head = base.clone();
+    head.insert(PathBuf::from("src/m.rs"), m("g($x)"));
+    let added = |from, to| {
+        let changed = [PathBuf::from("src/m.rs")];
+        let change = lint_change(&memory(from), &memory(to), &changed, &Config::with_every_preview(), &mut Cache::default(), 1);
+        change.added.into_iter().map(|a| (a.at.path, a.at.finding.lint.name())).collect::<Vec<_>>()
+    };
+    assert_eq!(added(&base, &head), [("src/n.rs".to_string(), "clippy::single_element_loop")]);
+    assert_eq!(added(&head, &base), []);
+}
+
 #[test]
 fn an_allow_dropped_from_a_mod_adds_the_findings_of_the_file_below() {
     let root = "[package]\nname = \"a\"\n[lints]\nworkspace = true\n[workspace.lints.clippy]\ntodo = \"warn\"\n";
@@ -608,4 +629,71 @@ fn a_package_that_changes_reaches_those_that_depend_on_it() {
     let mut now = was.clone();
     now.remove(&PathBuf::from("ext/src/lib.rs"));
     assert_eq!(both_ways(&was, &now), [finding; 2]);
+}
+
+/// What `lint_change` and the two full runs say that a change adds, each as `file:lint`: a workspace of the packages `a` and `b`
+/// with `files`, of which `edits` are other ones at the head.
+fn scoped_and_full(files: &[(&str, &str)], edits: &[(&str, &str)]) -> [Vec<String>; 2] {
+    let manifest = |name: &str| {
+        let lints = "[lints.clippy]\nunwrap_used = \"warn\"\ndbg_macro = \"warn\"\n";
+        format!("[package]\nname = \"{name}\"\nedition = \"2024\"\nautobins = false\n{lints}")
+    };
+    let mut base = BTreeMap::from([
+        (PathBuf::from("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\n".to_string()),
+        (PathBuf::from("a/Cargo.toml"), manifest("a")),
+        (PathBuf::from("b/Cargo.toml"), manifest("b")),
+    ]);
+    base.extend(files.iter().map(|(p, t)| (PathBuf::from(p), t.to_string())));
+    let mut head = base.clone();
+    head.extend(edits.iter().map(|(p, t)| (PathBuf::from(p), t.to_string())));
+    both_ways(&base, &head)
+}
+
+const OWN_DBG: &str = "#[macro_export]\nmacro_rules! dbg { ($e:expr) => { $e } }\n";
+
+/// #142: `src/bin/x.rs` is no target once nothing names it, and then its `dbg!` isn't the one that `src/q.rs` calls, which didn't change.
+#[test]
+fn a_macro_of_a_file_that_is_no_target_any_more_adds_the_findings_it_hid() {
+    let files =
+        [("a/src/lib.rs", "mod m;\nmod q;\n"), ("a/src/m.rs", "loads!(x);\n"), ("a/src/q.rs", BODIES[2]), ("a/src/bin/x.rs", OWN_DBG)];
+    let [scoped, full] = scoped_and_full(&files, &[("a/src/m.rs", "")]);
+    assert_eq!(full, ["a/src/q.rs:clippy::dbg_macro"]);
+    assert_eq!(scoped, full);
+}
+
+/// #142: the package `b`, which the change doesn't reach, names a file of `a`, so it isn't idle at the head and no module is guessed
+/// to load it at the base.
+#[test]
+fn a_file_that_an_unread_package_names_is_no_other_one_by_a_change() {
+    let names = |file: &str| format!("loads!(\"../../a/src/{file}\");\n");
+    // It is linted by itself when `a` loads it no more.
+    let lib = "#[allow(clippy::unwrap_used)]\n#[path = \"bin/x.rs\"]\nmod x;\n";
+    let by_b = names("bin/x.rs");
+    let files = [("a/src/lib.rs", "mod m;\n"), ("a/src/m.rs", lib), ("a/src/bin/x.rs", BODIES[0]), ("b/src/lib.rs", &by_b)];
+    let [scoped, full] = scoped_and_full(&files, &[("a/src/m.rs", "")]);
+    assert_eq!(full, ["a/src/bin/x.rs:clippy::unwrap_used"]);
+    assert_eq!(scoped, full);
+    // The build script stops to name its directory, which without `b` would take the `allow` from it.
+    let lib = "#[allow(clippy::unwrap_used)]\nmod made {\n    include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n}\n";
+    for (by_b, added) in [(names("y/x.rs"), &[][..]), (String::new(), &["a/src/y/x.rs:clippy::unwrap_used"])] {
+        let files = [("a/src/lib.rs", lib), ("a/build.rs", SCRIPTS[2]), ("a/src/y/x.rs", BODIES[0]), ("b/src/lib.rs", &by_b)];
+        let [scoped, full] = scoped_and_full(&files, &[("a/build.rs", SCRIPTS[0])]);
+        assert_eq!(full, added, "{by_b}");
+        assert_eq!(scoped, full, "{by_b}");
+    }
+}
+
+/// #142: only `b` names the file with `a`'s own `dbg!`, which the changed file calls, or with a macro that may be the one that the
+/// changed file calls by the name that it gives to std's.
+#[test]
+fn a_macro_of_a_file_that_an_unread_package_names_counts() {
+    let renamed = "use std::dbg as d;\npub fn h(v: u8) -> u8 { d!(v) }\n";
+    for (own, calls) in [(OWN_DBG, BODIES[2]), ("macro_rules! d { ($e:expr) => { $e } }\n", renamed)] {
+        for (by_b, added) in [("loads!(\"../../a/src/bin/x.rs\");\n", &[][..]), ("", &["a/src/q.rs:clippy::dbg_macro"])] {
+            let files = [("a/src/lib.rs", "mod q;\n"), ("a/src/q.rs", ""), ("a/src/bin/x.rs", own), ("b/src/lib.rs", by_b)];
+            let [scoped, full] = scoped_and_full(&files, &[("a/src/q.rs", calls)]);
+            assert_eq!(full, added, "{own}{by_b}");
+            assert_eq!(scoped, full, "{own}{by_b}");
+        }
+    }
 }

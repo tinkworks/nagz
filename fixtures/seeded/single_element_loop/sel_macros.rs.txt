@@ -1,0 +1,19 @@
+macro_rules! sel_each {
+    ($x:expr) => {
+        for i in 0..$x {
+            let _ = i;
+        }
+    };
+}
+macro_rules! sel_plain {
+    ($x:expr) => {
+        let _ = $x;
+    };
+}
+#[macro_export]
+macro_rules! sel_exported {
+    ($x:expr) => {
+        while $x > 200 {}
+    };
+}
+pub(crate) use {sel_each, sel_plain};

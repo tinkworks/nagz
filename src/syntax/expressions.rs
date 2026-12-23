@@ -1,5 +1,7 @@
-//! `double_parens`, `int_plus_one`, `multi_assignments`, `needless_else`, `option_env_unwrap` and `precedence`.
+//! `double_parens`, `int_plus_one`, `multi_assignments`, `needless_else`, `option_env_unwrap`, `precedence` and
+//! `precedence_bits`.
 
+use super::scan::wanted;
 use super::{Place, Sink, after, arguments, bare, before, between};
 use crate::Lint;
 use crate::source::head_start;
@@ -76,14 +78,20 @@ fn precedence(op: ArithOp, e: &ast::BinExpr, sink: &mut Sink<'_>) {
     if !shift && !matches!(op, ArithOp::BitAnd | ArithOp::BitOr | ArithOp::BitXor) {
         return;
     }
-    // A shift beside a bit operation is `precedence_bits`'.
-    let unclear = [e.lhs(), e.rhs()].into_iter().flatten().any(|side| {
-        let ast::Expr::BinExpr(side) = side else { return false };
-        matches!(side.op_kind(), Some(BinaryOp::ArithOp(ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div | ArithOp::Rem)))
-    });
-    if unclear {
-        sink(Lint::Precedence, e.syntax(), head_start(e.syntax()), "operator precedence might not be obvious".into());
-    }
+    let beside = |wanted: fn(ArithOp) -> bool| {
+        [e.lhs(), e.rhs()].into_iter().flatten().any(|side| {
+            let ast::Expr::BinExpr(side) = side else { return false };
+            matches!(side.op_kind(), Some(BinaryOp::ArithOp(op)) if wanted(op))
+        })
+    };
+    let lint = if beside(|op| matches!(op, ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div | ArithOp::Rem)) {
+        Lint::Precedence
+    } else if !shift && wanted(Lint::PrecedenceBits) && beside(|op| matches!(op, ArithOp::Shl | ArithOp::Shr)) {
+        Lint::PrecedenceBits
+    } else {
+        return;
+    };
+    sink(lint, e.syntax(), head_start(e.syntax()), "operator precedence might not be obvious".into());
 }
 
 /// `|x| -> T { x }.method()`.
@@ -195,6 +203,21 @@ mod tests {
         assert_eq!(count(r#"println!("{a:?}", a = b = d = c)"#), 1);
         assert_eq!(count("dbg!(a = b = c)"), 1);
         assert_eq!(places(Lint::OptionEnvUnwrap, "fn f() { option_env!(\"A\").r#unwrap() }"), [(1, 10)]);
+    }
+
+    #[test]
+    fn a_shift_beside_a_bit_operation_is_another_lint_s() {
+        // clippy 1.100.1's answers (2026-12-23): a `+` on either side makes it `precedence`'s.
+        let which = |text: &str| {
+            let text = format!("fn f() {{ let x = {text}; }}");
+            [Lint::Precedence, Lint::PrecedenceBits].map(|lint| places(lint, &text).len())
+        };
+        assert_eq!(which("a << 8 | b"), [0, 1]);
+        assert_eq!(which("a & b >> 1"), [0, 1]);
+        assert_eq!(which("a << 8 | b + 1"), [1, 0]);
+        assert_eq!(which("a << b << 1"), [0, 0]);
+        assert_eq!(which("(a << 8) | b"), [0, 0]);
+        assert_eq!(which("vec![a << 8 | b]"), [0, 1]);
     }
 
     #[test]

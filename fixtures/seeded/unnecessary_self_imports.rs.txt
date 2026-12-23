@@ -1,0 +1,26 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::unnecessary_self_imports)]
+
+use std::fmt::{self}; //~ clippy::unnecessary_self_imports
+pub use std::io::{self as other}; //~ clippy::unnecessary_self_imports
+use std::{collections::{self}, mem}; //~ clippy::unnecessary_self_imports
+use std::{
+    borrow::{self}, //~ clippy::unnecessary_self_imports
+    char::{self, from_u32},
+    ops::{self as renamed}, //~ clippy::unnecessary_self_imports
+};
+use std::ptr::{self, null};
+use std::rc::{Rc};
+#[allow(clippy::unnecessary_self_imports)]
+use std::hash::{self};
+
+#[doc(hidden)]
+pub use std::env::{self}; //~ clippy::unnecessary_self_imports
+
+fn body() {
+    use std::vec::{self}; //~ clippy::unnecessary_self_imports
+}
+
+#[cfg(any())]
+use std::gone::{self};

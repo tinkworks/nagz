@@ -38,7 +38,7 @@ pub(crate) struct Names {
     /// `Option as ..` is somewhere: an import that gives `Option` another name.
     pub(crate) option_renamed: bool,
     /// Which of [`ON_DEMAND`] the file names, a bit for each: an attribute that sets the level of one does.
-    on_demand: u8,
+    on_demand: u32,
     /// Four slashes are in a token: every comment that starts with them, which nearly no file has, and some strings.
     pub(crate) four_slashes: bool,
 }
@@ -46,17 +46,59 @@ pub(crate) struct Names {
 /// Lints that are off unless something turns them on and that look at much that most files have, such as every index: they
 /// don't look where nothing does ([`wanted`]).
 pub(crate) const ON_DEMAND: &[Lint] = &[
+    Lint::ElseIfWithoutElse,
     Lint::ExpectUsed,
+    Lint::FieldScopedVisibilityModifiers,
     Lint::IndexingSlicing,
     Lint::Panic,
     Lint::PanicInResultFn,
+    Lint::PartialPubFields,
+    Lint::PrecedenceBits,
+    Lint::PubUse,
+    Lint::PubWithShorthand,
+    Lint::PubWithoutShorthand,
+    Lint::SeparatedLiteralSuffix,
+    Lint::SingleCharLifetimeNames,
     Lint::StringSlice,
     Lint::Unimplemented,
+    Lint::UnnecessarySelfImports,
+    Lint::UnneededFieldPattern,
     Lint::Unreachable,
+    Lint::UnseparatedLiteralSuffix,
 ];
 
 /// All of [`ON_DEMAND`].
-const ALL_ON_DEMAND: u8 = 0x7f;
+const ALL_ON_DEMAND: u32 = on_demand(ON_DEMAND);
+
+/// The bits of `lints`. One that isn't in [`ON_DEMAND`] doesn't compile where this is a constant.
+const fn on_demand(lints: &[Lint]) -> u32 {
+    let mut bits = 0;
+    let mut i = 0;
+    while i < lints.len() {
+        let mut at = 0;
+        while ON_DEMAND[at] as usize != lints[i] as usize {
+            at += 1;
+        }
+        bits |= 1 << at;
+        i += 1;
+    }
+    bits
+}
+
+/// Some of [`ON_DEMAND`], to ask of all of them at once: a constant.
+#[derive(Clone, Copy)]
+pub(crate) struct Demand(u32);
+
+impl Demand {
+    pub(crate) const fn of(lints: &[Lint]) -> Demand {
+        Demand(on_demand(lints))
+    }
+
+    /// May one of them be reported in the file that is being linted?
+    pub(crate) fn is_there(self) -> bool {
+        names().on_demand & self.0 != 0
+    }
+}
 
 thread_local! {
     /// The names of the file that is being linted on this thread; all of them, where none is.
@@ -87,18 +129,11 @@ pub(crate) fn wanted(lint: Lint) -> bool {
 }
 
 /// Which of [`ON_DEMAND`] `word` names after `clippy::`.
-fn named_on_demand(word: &str) -> u8 {
-    match word {
-        "expect_used" => 1,
-        "indexing_slicing" => 1 << 1,
-        "panic" => 1 << 2,
-        "panic_in_result_fn" => 1 << 3,
-        "string_slice" => 1 << 4,
-        "unimplemented" => 1 << 5,
-        "unreachable" => 1 << 6,
-        "restriction" => ALL_ON_DEMAND,
-        _ => 0,
+fn named_on_demand(word: &str) -> u32 {
+    if word == "restriction" {
+        return ALL_ON_DEMAND;
     }
+    ON_DEMAND.iter().position(|l| l.name().strip_prefix("clippy::") == Some(word)).map_or(0, |i| 1 << i)
 }
 
 /// The names of the file that is being linted.
@@ -179,7 +214,9 @@ mod tests {
     fn each_lint_on_demand_has_its_bit() {
         for (i, lint) in ON_DEMAND.iter().enumerate() {
             assert_eq!(named_on_demand(lint.name().trim_start_matches("clippy::")), 1 << i, "{}", lint.name());
+            // A name for the group turns every one of them on.
+            assert_eq!(lint.groups(), ["clippy::restriction"], "{}", lint.name());
         }
-        assert_eq!(u32::from(ALL_ON_DEMAND), (1 << ON_DEMAND.len()) - 1);
+        assert_eq!(ALL_ON_DEMAND, (1 << ON_DEMAND.len()) - 1);
     }
 }

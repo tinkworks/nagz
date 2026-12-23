@@ -606,6 +606,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
     // The token before, and the one before that is no space.
     let (mut last, mut solid) = (K::EOF, K::EOF);
     let mut new_line = false;
+    let restricted = super::restrictions::is_on();
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
         let (kind, text) = (token.kind(), token.text());
         // A `&`, `*` or `-` after a value is an operator of two sides.
@@ -659,6 +660,7 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 super::idioms::may_matter(&token)
             }
         };
+        let found = found || (restricted && super::restrictions::may_matter(kind, text, last, solid));
         if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
             return true;
         }
