@@ -303,6 +303,55 @@ mod tests {
         assert_eq!(places(Lint::SingleElementLoop, text), [(4, 5)]);
     }
 
+    // Real clippy 1.99.1 and 1.100.1 (2026-12-23), by hand, on each body here and in the next test.
+    #[test]
+    fn a_for_a_while_or_an_await_in_the_body_of_a_loop_is_a_jump() {
+        let macros = "macro_rules! each { ($n:expr) => { for y in 0..$n { g(y); } }; }\n\
+                      macro_rules! until { ($n:expr) => { while $n > 200 {} }; }\n";
+        for body in [
+            "for y in 0..x { g(y); }",
+            "'l: for y in 0..x { g(y); }",
+            "while x > 200 {}",
+            "while let Some(1) = Some(x) {}",
+            "if x > 1 { let z = { for y in 0..x {} }; }",
+            "std::future::ready(x).await;",
+            "each!(x);",
+            "until!(x);",
+            "dbg!({ for y in 0..x {} 1 });",
+            "dbg!({ for P { y } in [P { y: x }] {} 1 });",
+        ] {
+            let text = format!("{macros}struct P {{ y: u8 }}\nasync fn f(a: u8) {{\n    for x in [a] {{ {body} }}\n}}\n");
+            assert_eq!(places(Lint::SingleElementLoop, &text), [], "{body}");
+        }
+        // The loop in the body has a body of its own.
+        let nested = "fn f(a: u8) {\n    for x in [a] {\n        for y in [x] { g(y); }\n    }\n}\n";
+        assert_eq!(places(Lint::SingleElementLoop, nested), [(3, 9)]);
+    }
+
+    #[test]
+    fn a_for_that_is_no_loop_of_the_body_is_no_jump() {
+        let macros = "macro_rules! copy { ($t:ident) => { struct $t; impl Clone for $t { fn clone(&self) -> $t { $t } } }; }\n\
+                      macro_rules! any { () => { let _h: Option<for<'a> fn(&'a u8)> = None; }; }\n";
+        for body in [
+            "loop {}",
+            "loop { return; }",
+            "let c = || for y in 0..x { g(y); };",
+            "let c = || { while x > 200 {} };",
+            "let c = async { for y in 0..x { g(y); } };",
+            "let c = async { std::future::ready(x).await };",
+            "let c = const { while false {} 1 };",
+            "fn i() { for y in 0..3 { g(y); } while false {} }",
+            "struct Z; impl Clone for Z { fn clone(&self) -> Z { Z } }",
+            "let c: Option<for<'a> fn(&'a u8)> = None;",
+            "copy!(Q);",
+            "any!();",
+            "dbg!({ struct T; impl Clone for T { fn clone(&self) -> T { T } } 1 });",
+        ] {
+            let text = format!("{macros}async fn f(a: u8) {{\n    for x in [a] {{ {body} }}\n}}\n");
+            assert_eq!(places(Lint::SingleElementLoop, &text), [(4, 5)], "{body}");
+        }
+    }
+
     #[test]
     fn nothing_here_is_found_in_the_code_of_a_macro_call_that_isnt_a_std_one() {
         let text = "fn f(a: bool) { my::m!(if a { if a { g(); } } else { g(); }); }\n";
@@ -316,7 +365,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 9] = [
+        let inputs: [(&str, Input); 10] = [
             ("else ifs in a chain of equal blocks", |n| {
                 format!("fn f(a: bool) {{ if a {{ g(); }} {} }}\n", "else if a { g(); } ".repeat(n))
             }),
@@ -332,6 +381,9 @@ mod tests {
             }),
             ("single element loops, one in another", |n| {
                 format!("fn f(a: u8) {{ {} g(a); {} }}\n", "for _ in [a] { ".repeat(n / 4), "} ".repeat(n / 4))
+            }),
+            ("the word `for` in the tokens of a macro in a single element loop", |n| {
+                format!("fn f(a: u8) {{ for _ in [a] {{ m!({}); }} }}\n", "for ".repeat(n))
             }),
             ("matches of one arm", |n| format!("fn f(x: u8) {{ {} }}\n", "match x { y => g(y) } ".repeat(n))),
             ("or-patterns of many numbers", |n| {
