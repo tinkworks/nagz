@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 20] = [
+        let inputs: [(&str, Input); 21] = [
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -89,6 +89,9 @@ mod tests {
             ("findings in one documented item", |n| format!("{}fn f() {{ {} }}\n", "/// a\n".repeat(n), "g((a)); ".repeat(n))),
             ("loops beside macros in one function", |n| {
                 format!("fn f() {{ {} }}\n", "macro_rules! q { () => {} } for i in 0..3 { q!(); println!(\"{}\", a[i]); } ".repeat(n))
+            }),
+            ("loops over one element that call a macro in one function", |n| {
+                format!("fn f() {{ {} }}\n", "macro_rules! q { () => {} } for i in [0] { q!(); } ".repeat(n))
             }),
             ("loops over calls in functions that return unit", |n| {
                 (0..n).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect()
@@ -156,10 +159,11 @@ mod tests {
     /// found once, so the steps are about 22 for each function (measured 176,002), where each loop walking the file took 8,000 times that.
     /// With the lints of batch 12 they are 48 for each (384,003, and 768,003 for 16,000 functions: they grow with the file).
     /// With those of #61's batch 22, #103 and #43 they are 60 (480,001, and 960,001 for 16,000 functions).
+    /// They are 73 since the children that a node's attributes are looked for among count too (584,001, and 1,168,001 for 16,000 functions).
     #[test]
     fn loops_in_unit_functions_do_not_walk_the_file_each() {
         let text: String = (0..8000).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect();
         let n = steps(|| drop(lint_source(&text, &Config::default())));
-        assert!(n < 8000 * 72, "{n} steps for 8000 functions");
+        assert!(n < 8000 * 88, "{n} steps for 8000 functions");
     }
 }

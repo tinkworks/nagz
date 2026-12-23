@@ -6,14 +6,13 @@
 
 use super::levels::Flags;
 use super::{Error, config};
+use crate::types::load::{Build, database, debug_assertions};
 use ra_ap_cfg::{CfgAtom, CfgDiff};
 use ra_ap_hir as hir;
 use ra_ap_ide_db::RootDatabase;
-use ra_ap_ide_db::base_db::salsa::{Durability, Setter};
-use ra_ap_ide_db::base_db::{self, FileSet, SourceDatabase, SourceRoot};
-use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
+use ra_ap_ide_db::base_db::salsa::Setter;
+use ra_ap_ide_db::base_db::{self, SourceDatabase};
 use ra_ap_paths::{AbsPathBuf, Utf8PathBuf};
-use ra_ap_project_model::{CargoConfig, CfgOverrides, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource};
 use ra_ap_vfs::{Vfs, VfsPath};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -178,7 +177,9 @@ pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Re
     let manifest = workspace_manifest.parse::<toml::Table>().map_err(|e| Error::Load(format!("the workspace's Cargo.toml: {e}")))?;
     let asserts = |p: &Package| args.profile.debug_assertions(&manifest, &p.name, metadata.workspace_members.contains(&p.id));
     let without: Vec<&Package> = metadata.packages.iter().filter(|p| !asserts(p)).collect();
-    let (mut db, vfs) = database(&metadata.workspace_root, &without.iter().map(|p| p.name.as_str()).collect::<Vec<_>>())?;
+    let names: Vec<&str> = without.iter().map(|p| p.name.as_str()).collect();
+    let build = Build { without: &names, tests: false, threads: 1 };
+    let (mut db, vfs) = database(&metadata.workspace_root, &build).map_err(Error::Load)?;
     let cfgs = cfg_args(&args.rustdoc);
     let mut crates = Vec::new();
     let mut gaps = Vec::new();
@@ -282,95 +283,11 @@ fn as_documented(db: &mut RootDatabase, krate: base_db::Crate, off: &[CfgAtom], 
     }
 }
 
-fn debug_assertions() -> CfgAtom {
-    CfgAtom::Flag(hir::Symbol::intern("debug_assertions"))
-}
-
 /// The `--cfg` arguments in `RUSTDOCFLAGS`.
 fn cfg_args(args: &[String]) -> Vec<CfgAtom> {
     let next = args.iter().zip(args.iter().skip(1)).filter(|(a, _)| *a == "--cfg").map(|(_, v)| v.as_str());
     let joined = args.iter().filter_map(|a| a.strip_prefix("--cfg="));
     next.chain(joined).map(config::atom).collect()
-}
-
-/// rust-analyzer's database of the workspace at `root`. rust-analyzer goes on when a part fails (a build script, the
-/// standard library's source, the proc macros); here each is an error.
-/// `without`: the packages rustc builds without `debug_assertions`.
-fn database(root: &Path, without: &[&str]) -> Result<(RootDatabase, Vfs), Error> {
-    let load = |what: &str, why: &dyn std::fmt::Display| Error::Load(format!("{what}: {why}"));
-    let utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).map_err(|p| load("not UTF-8", &p.display()))?;
-    let path = AbsPathBuf::try_from(utf8).map_err(|p| load("not an absolute path", &p))?;
-    // Off unless said: rust-analyzer asks for rustc's `cfg`s with `-O`.
-    let cfg_overrides = CfgOverrides {
-        global: CfgDiff::new(vec![debug_assertions()], Vec::new()),
-        selective: without.iter().map(|&name| (name.to_owned(), CfgDiff::new(Vec::new(), vec![debug_assertions()]))).collect(),
-    };
-    let config = CargoConfig { sysroot: Some(RustLibSource::Discover), cfg_overrides, ..CargoConfig::default() };
-    let manifest = ProjectManifest::from_manifest_file(path.join("Cargo.toml")).map_err(|e| load("the manifest", &e))?;
-    let mut workspace = ProjectWorkspace::load(manifest, &config, &|_| {}).map_err(|e| load("the workspace", &format!("{e:#}")))?;
-    if let ProjectWorkspaceKind::Cargo { error: Some(e), .. } = &workspace.kind {
-        return Err(load("cargo metadata", &format!("{e:#}")));
-    }
-    if workspace.rustc_cfg.is_empty() {
-        return Err(load("rustc --print cfg", &"no answer"));
-    }
-    if workspace.sysroot.rust_lib_src_root().is_none() || workspace.sysroot.is_rust_lib_src_empty() {
-        let why = workspace.sysroot.error().unwrap_or("not installed").to_owned();
-        return Err(load("the standard library's source (`rustup component add rust-src`)", &why));
-    }
-    let scripts = workspace.run_build_scripts(&config, &|_| {}).map_err(|e| load("cargo check", &format!("{e:#}")))?;
-    if let Some(why) = scripts.error() {
-        return Err(load("cargo check, for the build scripts and proc macros, failed", &why));
-    }
-    workspace.set_build_scripts(scripts);
-    let options = LoadCargoConfig {
-        load_out_dirs_from_check: true,
-        with_proc_macro_server: ProcMacroServerChoice::Sysroot,
-        prefill_caches: false,
-        num_worker_threads: 1,
-        proc_macro_processes: 1,
-    };
-    let (mut db, vfs, server) =
-        load_workspace(workspace, &config.extra_env, &options).map_err(|e| load("the workspace", &format!("{e:#}")))?;
-    join_packages(&mut db, &vfs);
-    // rustc skips a byte order mark; rust-analyzer's parser doesn't, and takes the file's first attribute for something else.
-    for (file, _) in vfs.iter() {
-        let text = db.file_text(file).text(&db).strip_prefix('\u{feff}').map(str::to_owned);
-        if let Some(text) = text {
-            db.set_file_text(file, &text);
-        }
-    }
-    // Crates with a proc macro keep the server alive; a workspace without one may have none.
-    let macros: BTreeSet<_> = base_db::all_crates(&db)
-        .iter()
-        .filter(|k| k.data(&db).target_kind.is_proc_macro())
-        .filter_map(|k| Some(k.extra_data(&db).display_name.as_ref()?.to_string()))
-        .collect();
-    if let (None, Some(first)) = (server, macros.first()) {
-        return Err(load("the proc macro server didn't start, needed for", first));
-    }
-    Ok((db, vfs))
-}
-
-/// Puts the files of the workspace's packages in one source root. rust-analyzer has one for each, and finds no file across
-/// two: not a `#[path]` module in another package's directory, nor an `include!` of its file.
-fn join_packages(db: &mut RootDatabase, vfs: &Vfs) {
-    let mut first = None;
-    let mut files = FileSet::default();
-    let mut ids = Vec::new();
-    for (file, path) in vfs.iter() {
-        let id = db.file_source_root(file).source_root_id(db);
-        if !db.source_root(id).source_root(db).is_library {
-            first.get_or_insert(id);
-            files.insert(file, path.clone());
-            ids.push(file);
-        }
-    }
-    let Some(root) = first else { return };
-    for file in ids {
-        db.set_file_source_root_with_durability(file, root, Durability::LOW);
-    }
-    db.set_source_root_with_durability(root, SourceRoot::new_local(files).into(), Durability::LOW);
 }
 
 #[cfg(test)]

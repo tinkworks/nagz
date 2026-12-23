@@ -1,4 +1,5 @@
 //! `nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
+//! `nagz [root] --types [the options above, but --base and --skip]`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
 //!
@@ -19,6 +20,9 @@
 //! With `--cache`, what a file's bytes and levels gave before is taken from `FILE`, and what is new is added. What no run has used
 //! for `--cache-max-age` days (14) goes, but not the newest set of its levels and version of nagz; then the least recently used
 //! goes until the file has at most `--cache-max-size` MiB (32). A file that isn't a cache of nagz is left as it is.
+//!
+//! With `--types`, in a build with the `types` feature, `unwrap_used` and `expect_used` are answered with the types of the
+//! workspace, which it loads, in place of the syntax. No level is another, and neither lint is on for it.
 //!
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
 //! the workspace's docs.
@@ -48,6 +52,7 @@ struct Args {
     config: Config,
     base: Option<String>,
     doc_links: bool,
+    types: bool,
     private_items: bool,
     packages: Vec<String>,
     /// A `--preview`, or a `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
@@ -110,6 +115,7 @@ impl Args {
                 }
                 "--base" => out.base = Some(value("a revision")?),
                 "--doc-links" => out.doc_links = true,
+                "--types" => out.types = true,
                 "--document-private-items" => out.private_items = true,
                 "--package" | "-p" => out.packages.push(value("a package's name")?),
                 option if option.starts_with('-') => return Err(format!("unknown argument {option}")),
@@ -136,6 +142,9 @@ impl Args {
                     .into(),
             );
         }
+        if out.types && (out.base.is_some() || out.doc_links || !out.config.skip.is_empty()) {
+            return Err("--types reads the whole workspace: it takes no --base, --doc-links or --skip".into());
+        }
         if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
             return Err("--document-private-items and --package go with --doc-links".into());
         }
@@ -151,7 +160,7 @@ fn main() {
         println!("nagz {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let Args { root, cache_file, limits, threads, mut config, base, doc_links, private_items, packages, .. } =
+    let Args { root, cache_file, limits, threads, mut config, base, doc_links, types, private_items, packages, .. } =
         Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
             eprintln!("nagz: {why}");
             std::process::exit(2);
@@ -180,7 +189,7 @@ fn main() {
             eprintln!("{}: not a directory that can be read: {e}", root.display());
             std::process::exit(2);
         }
-        let report = lint_tree(&root, &config, &mut cache, threads);
+        let report = if types { with_types(&root, &config, &mut cache, threads) } else { lint_tree(&root, &config, &mut cache, threads) };
         note_skips(&report.skips);
         let unchecked = report.unchecked();
         if report.files == 0 && report.unchecked_files().is_empty() {
@@ -342,6 +351,35 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
     warn(&found.warnings);
     let denied = found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny);
     Ok(exit_code(denied, &found.unchecked, &found.unchecked_base))
+}
+
+/// `--types`: the report with the answers of types, and a line on stderr that says what they cost.
+#[cfg(feature = "types")]
+fn with_types(root: &Path, config: &Config, cache: &mut Cache, threads: usize) -> nagz::Report {
+    use nagz::types::{Error, lint_tree_typed};
+    let (report, work) = lint_tree_typed(root, config, cache, threads).unwrap_or_else(|e| {
+        eprintln!("nagz --types: {e}");
+        std::process::exit(if matches!(e, Error::Argument(_)) { 2 } else { 4 });
+    });
+    if let Some(work) = work {
+        eprintln!(
+            "types: load_ms={} infer_ms={} crates={} bodies={} inferred={}",
+            work.load.as_millis(),
+            work.infer.as_millis(),
+            work.crates,
+            work.bodies,
+            work.inferred
+        );
+    } else {
+        eprintln!("note: --types: no lint on types is on, so nothing was loaded for them");
+    }
+    report
+}
+
+#[cfg(not(feature = "types"))]
+fn with_types(_: &Path, _: &Config, _: &mut Cache, _: usize) -> nagz::Report {
+    eprintln!("--types needs a nagz built with `--features types`");
+    std::process::exit(2);
 }
 
 /// `--doc-links`: print rustdoc's findings on the links in the docs; the exit code.

@@ -1,0 +1,239 @@
+//! `nagz --types` against real clippy on a workspace with the shapes that only types tell apart, and each of its exit codes.
+//! rustc's standard library source has to be there (`rustup component add rust-src`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const LINTS: [&str; 2] = ["clippy::expect_used", "clippy::unwrap_used"];
+
+/// A directory under `CARGO_TARGET_TMPDIR`, removed on drop.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nagz-test-types-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("a directory");
+        Dir(path.canonicalize().expect("a path"))
+    }
+
+    fn write(&self, rel: &str, text: &str) -> &Dir {
+        let path = self.0.join(rel);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+        std::fs::write(path, text).expect("a file");
+        self
+    }
+
+    /// A workspace of one library, with both lints at warn and on in nagz.
+    fn library(name: &str, lib: &str) -> Dir {
+        let dir = Dir::new(name);
+        dir.write("Cargo.toml", &format!("{PACKAGE}\n{LEVELS}")).write("src/lib.rs", lib);
+        dir
+    }
+
+    fn nagz(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&self.0).args(args).output().expect("nagz runs")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const PACKAGE: &str = "[package]\nname = \"one\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\noff = []\n\n[workspace]\n";
+const LEVELS: &str = "[lints.clippy]\nexpect_used = \"warn\"\nunwrap_used = \"warn\"\n\n\
+                      [workspace.metadata.nagz]\npreview = [\"clippy::expect_used\", \"clippy::unwrap_used\"]\n";
+
+/// How often each `level: message at file:line:column by lint` is there.
+type Findings = BTreeMap<String, usize>;
+
+/// What clippy finds, in any of its builds.
+fn clippy(dir: &Dir) -> Findings {
+    let mut command = Command::new("cargo");
+    command.args(["clippy", "--workspace", "--all-targets", "--keep-going", "--message-format=json", "--target-dir", "target/clippy"]);
+    let out = command.current_dir(&dir.0).env_remove("CLIPPY_CONF_DIR").output().expect("cargo runs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    // Two builds of a target say the same twice; two calls that start together end apart.
+    let mut found: BTreeSet<(String, u64)> = BTreeSet::new();
+    for line in String::from_utf8(out.stdout).expect("utf-8").lines() {
+        let json: serde_json::Value = serde_json::from_str(line).expect("json");
+        let message = &json["message"];
+        let Some(lint) = message["code"]["code"].as_str().filter(|c| LINTS.contains(c)) else { continue };
+        let span = message["spans"].as_array().expect("spans").iter().find(|s| s["is_primary"] == true).expect("a primary span");
+        let (level, text) = (message["level"].as_str().expect("a level"), message["message"].as_str().expect("a message"));
+        let file = span["file_name"].as_str().expect("a file");
+        let place = format!("{level}: {text} at {file}:{}:{} by {lint}", span["line_start"], span["column_start"]);
+        found.insert((place, span["byte_end"].as_u64().expect("an end")));
+    }
+    let mut out = Findings::new();
+    for (place, _) in found {
+        *out.entry(place).or_default() += 1;
+    }
+    out
+}
+
+fn nagz(out: &Output) -> Findings {
+    let mut found = Findings::new();
+    for block in String::from_utf8(out.stdout.clone()).expect("utf-8").split("\n\n").filter(|b| !b.is_empty()) {
+        let lines: Vec<&str> = block.lines().collect();
+        let place = lines[1].trim_start().trim_start_matches("--> ");
+        let lint = lines[2].split('`').nth(1).expect("a lint");
+        if LINTS.contains(&lint) {
+            *found.entry(format!("{} at {place} by {lint}", lines[0])).or_default() += 1;
+        }
+    }
+    found
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// The same messages at the same places and levels.
+#[test]
+fn findings_are_clippys() {
+    let dir = Dir::new("parity");
+    let members = "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"3\"\n\n[workspace.lints.clippy]\nexpect_used = \"warn\"\nunwrap_used = \"warn\"\n\n\
+                   [workspace.metadata.nagz]\npreview = [\"clippy::expect_used\", \"clippy::unwrap_used\"]\n";
+    let package = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lints]\nworkspace = true\n\n{rest}")
+    };
+    dir.write("Cargo.toml", members);
+    dir.write("a/Cargo.toml", &package("a", "[features]\noff = []\n\n[[test]]\nname = \"needs\"\nrequired-features = [\"off\"]\n"));
+    dir.write("b/Cargo.toml", &package("b", "[dependencies]\na.path = \"../a\"\n"));
+    dir.write("b/clippy.toml", "allow-unwrap-in-tests = true\nallow-expect-in-consts = false\n");
+    dir.write("a/src/lib.rs", include_str!("types/a.rs.txt"))
+        .write("a/src/part.rs", "\u{feff}pub fn part() -> u8 {\r\n    super::own().value.unwrap()\r\n}\r\n");
+    dir.write("a/src/included.rs", "{\n    crate::maybe().unwrap()\n}\n");
+    dir.write("a/tests/needs.rs", "#[test]\nfn off() {\n    a::maybe().unwrap();\n}\n");
+    dir.write("a/tests/on.rs", "#[test]\nfn on() {\n    a::maybe().unwrap();\n    a::Parser.expect('x');\n}\n");
+    dir.write("a/examples/ex.rs", "fn main() {\n    a::fails().expect_err(\"no\");\n}\n");
+    dir.write("a/build.rs", "fn main() {\n    std::env::var(\"PATH\").unwrap();\n}\n");
+    dir.write("b/src/main.rs", include_str!("types/b.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(ours, clippys, "{}", stderr(&out));
+    assert!(clippys.len() > 40, "{clippys:#?}");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // Without the types it is another answer: the workspace has what they are for.
+    assert_ne!(nagz(&dir.nagz(&[])), clippys);
+}
+
+/// Each is a call that has no answer, so the run is no pass, and the rest is still checked.
+#[test]
+fn what_has_no_answer_is_said() {
+    let lib = "pub fn known() {\n    Some(1).unwrap();\n}\n\n\
+               pub fn no_type() {\n    missing::thing().unwrap();\n}\n\n\
+               #[allow(clippy::unwrap_used)]\npub fn no_type_and_allowed() {\n    missing::thing().unwrap();\n}\n\n\
+               pub fn no_macro() {\n    missing!(Some(1).unwrap());\n}\n\n\
+               missing_items! { fn f() { Some(1).unwrap(); } }\n\n\
+               #[cfg(not(test))]\npub fn no_test() {\n    Some(1).unwrap();\n}\n\n\
+               #[cfg(target_os = \"solaris\")]\npub fn elsewhere() {\n    Some(1).unwrap();\n}\n\n\
+               pub fn other_macro() {\n    missing!(1);\n}\n\n\
+               #[cfg(not(test))]\nmod plain;\n";
+    let dir = Dir::library("gaps", lib);
+    dir.write("src/plain.rs", "pub fn f() {\n    Some(1).unwrap();\n}\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert_eq!(
+        nagz(&out).into_keys().collect::<Vec<_>>(),
+        ["warning: used `unwrap()` on an `Option` value at src/lib.rs:2:5 by clippy::unwrap_used"]
+    );
+    let gaps: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")).map(|(_, l)| l).collect();
+    let lines: Vec<&str> = gaps.iter().filter_map(|l| l.split(':').next()).collect();
+    assert_eq!(lines, ["6", "15", "18", "22", "2"], "{err}");
+    for (gap, why) in gaps.iter().zip(["no type", "can't expand", "`missing_items`", "without `cfg(test)`", "without `cfg(test)`"]) {
+        assert!(gap.contains(why), "{gap}: {why}");
+    }
+}
+
+/// The calls that the syntax tier misses too: only their text says that they have no answer.
+#[test]
+fn what_the_syntax_misses_has_no_answer_either() {
+    let lib = "mod msg;\n\
+               #[cfg(not(test))]\npub fn by_method() -> u8 {\n    msg::gives().expect(msg::MSG)\n}\n\
+               #[cfg(not(test))]\npub fn by_path(v: Option<u8>) -> u8 {\n    msg::Opt::unwrap(v)\n}\n\
+               pub struct A {\n    pub a: [u8; msg::length().expect(msg::MSG)],\n}\n\
+               items! {\n    #[cfg(not(test))]\n    pub fn made() -> u8 {\n        msg::gives().expect(msg::MSG)\n    }\n}\n\
+               #[cfg(not(test))]\nmod plain;\n\
+               #[cfg(target_os = \"solaris\")]\nmod solaris;\n\
+               #[allow(clippy::expect_used)]\npub struct B {\n    pub b: [u8; msg::length().expect(msg::MSG)],\n}\n\
+               pub fn module(v: Option<u8>) -> u8 {\n    msg::unwrap(v)\n}\n\
+               #[cfg(all(test, not(test)))]\npub fn never() -> u8 {\n    msg::gives().expect(msg::MSG)\n}\n";
+    let msg = "#![allow(dead_code)]\npub const MSG: &str = \"no value\";\npub type Opt = Option<u8>;\n\
+               pub const fn length() -> Option<usize> {\n    Some(1)\n}\npub fn gives() -> Opt {\n    None\n}\n\
+               pub fn unwrap(v: Opt) -> u8 {\n    v.unwrap_or(1)\n}\n";
+    let dir = Dir::library("missed", &format!("macro_rules! items {{\n    ($($t:tt)*) => {{ $($t)* }};\n}}\n{lib}"));
+    let call = "pub fn f() -> u8 {\n    crate::msg::gives().expect(crate::msg::MSG)\n}\n";
+    dir.write("clippy.toml", "allow-expect-in-consts = false\n").write("src/msg.rs", msg);
+    dir.write("src/plain.rs", call).write("src/solaris.rs", call);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert_eq!(nagz(&out), Findings::new());
+    let gaps = err.lines().filter_map(|l| l.strip_prefix("error: ")?.split_once(" wasn't checked: line "));
+    let gaps: Vec<(&str, &str)> = gaps.map(|(file, rest)| (file, rest.split(':').next().expect("a line"))).collect();
+    assert_eq!(
+        gaps,
+        [("src/lib.rs", "7"), ("src/lib.rs", "11"), ("src/lib.rs", "14"), ("src/lib.rs", "19"), ("src/plain.rs", "2")],
+        "{err}"
+    );
+    // Clippy finds each of them, and none of the others.
+    let found = clippy(&dir);
+    let place = |f: &String| Some(f.split_once(" at ")?.1.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
+    let clippys: BTreeSet<String> = found.keys().filter_map(place).collect();
+    let ours: BTreeSet<String> = gaps.iter().map(|(file, line)| format!("{file}:{line}")).collect();
+    assert_eq!(ours, clippys);
+}
+
+/// Nothing is loaded when no lint on types is on, and a workspace that would not load is fine then.
+#[test]
+fn no_lint_on_types_loads_nothing() {
+    let dir = Dir::new("off");
+    let cargo = PACKAGE.replace("off = []", "off = [\"missing\"]");
+    dir.write("Cargo.toml", &cargo).write("src/lib.rs", "pub fn f() {\n    Some(1).unwrap();\n}\n");
+    let out = dir.nagz(&["--types", "--preview", "clippy::needless_return"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("no lint on types is on"), "{}", stderr(&out));
+    let on = ["--types", "--preview", "clippy::unwrap_used", "-W", "clippy::unwrap_used"];
+    let out = dir.nagz(&on);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert!(out.stdout.is_empty() && stderr(&out).contains("missing"), "{}", stderr(&out));
+}
+
+/// What a build script would have made isn't there, so there is no answer.
+#[test]
+fn a_build_script_that_fails_is_said() {
+    let dir = Dir::library("script", "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n");
+    dir.write("build.rs", "fn main() {\n    std::process::exit(1);\n}\n");
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+}
+
+/// rust-analyzer would take minutes for it, or the whole stack.
+#[test]
+fn a_file_that_nests_too_deep_loads_nothing() {
+    let deep = format!("pub fn f() {{\n    Some({}1{}).unwrap();\n}}\n", "(".repeat(20_000), ")".repeat(20_000));
+    let out = Dir::library("deep", &deep).nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(stderr(&out).contains("src/lib.rs nests too deep"), "{}", stderr(&out));
+}
+
+/// What would be an answer about something else is refused.
+#[test]
+fn other_modes_and_directories_are_refused() {
+    let dir = Dir::library("refused", "pub fn f() {\n    Some(1).unwrap();\n}\n");
+    for args in [&["--types", "--doc-links"][..], &["--types", "--base", "HEAD"], &["--types", "--skip", "src"]] {
+        assert_eq!(dir.nagz(args).status.code(), Some(2), "{args:?}");
+    }
+    let inner = Command::new(env!("CARGO_BIN_EXE_nagz"))
+        .arg(dir.0.join("src"))
+        .args(["--types", "--preview", "clippy::unwrap_used", "-W", "clippy::unwrap_used"])
+        .output()
+        .expect("nagz runs");
+    assert_eq!(inner.status.code(), Some(2), "{}", stderr(&inner));
+    assert!(stderr(&inner).contains("no Cargo.toml"), "{}", stderr(&inner));
+}
