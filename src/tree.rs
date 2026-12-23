@@ -174,6 +174,8 @@ impl<'f> Packages<'f> {
             packages.shared = packages.lints(&manifest, &doc, true);
             if let Some(shared) = &packages.shared {
                 packages.workspace.take_lints(shared);
+                // The flags come after it, also for what is said of the lints that they name.
+                packages.workspace.command_line_from(base);
             }
             packages.workspace.take_workspace_package(&doc);
             match Switches::read(&doc) {
@@ -301,7 +303,6 @@ impl<'f> Packages<'f> {
         let takes_shared = lints.inherits || (dir == self.root && !doc.contains_key("package"));
         let mut config = if takes_shared { self.workspace.clone() } else { Config::default() };
         config.force_warn.clone_from(&self.workspace.force_warn);
-        config.deny_warnings = self.workspace.deny_warnings;
         config.on = self.workspace.on;
         config.take_lints(&lints);
         // After the manifest's levels, `warnings` among them.

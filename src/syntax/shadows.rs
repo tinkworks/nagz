@@ -3,7 +3,7 @@
 
 use crate::preview::LintSet;
 use crate::source::own_attrs;
-use crate::{Finding, Lint};
+use crate::{Finding, Level, Lint};
 use ra_ap_syntax::SyntaxNode;
 
 /// The lints that don't look where the other one is not allowed.
@@ -16,13 +16,17 @@ pub(crate) fn hides_one_of(lint: Lint, on: &LintSet) -> bool {
 }
 
 /// Drop the findings of a lint that a finding of the lint that shadows it, at the same place, says clippy doesn't make, and then
-/// those of a lint that is off and was looked for only for that ([`hides_one_of`]).
+/// those that were looked for only for that: of a lint that is off ([`hides_one_of`]), or at allow, as they aren't printed
+/// ([`Config::levels_at`](crate::Config::levels_at)).
 pub(crate) fn drop_shadowed(found: &mut Vec<Finding>, on: &LintSet) {
     for &(shadow, hidden) in SHADOWS {
         let shadows: std::collections::HashSet<(u32, u32)> =
             found.iter().filter(|f| f.lint == shadow).map(|f| (f.line, f.column)).collect();
         if !shadows.is_empty() {
-            found.retain(|f| (f.lint != hidden || !shadows.contains(&(f.line, f.column))) && (f.lint != shadow || on.has(shadow)));
+            found.retain(|f| {
+                (f.lint != hidden || !shadows.contains(&(f.line, f.column)))
+                    && (f.lint != shadow || (on.has(shadow) && f.level != Level::Allow))
+            });
         }
     }
 }
