@@ -13,6 +13,8 @@ impl Dir {
         let name = format!("nagz-test-cli-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         std::fs::create_dir_all(&path).expect("a directory");
+        // Nearer than nagz's own, which is above the tests' directory.
+        std::fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join("clippy.toml"), "").expect("a file");
         Dir(path)
     }
 
@@ -34,7 +36,14 @@ impl Dir {
     }
 
     fn nagz(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_nagz")).arg(&self.0).args(args).output().expect("nagz runs")
+        self.nagz_in("", None, args)
+    }
+
+    /// `nagz` on the directory `root` of this one, with `CLIPPY_CONF_DIR` when `conf_dir` is given.
+    fn nagz_in(&self, root: &str, conf_dir: Option<&str>, args: &[&str]) -> Output {
+        let mut nagz = Command::new(env!("CARGO_BIN_EXE_nagz"));
+        nagz.arg(self.0.join(root)).args(args).env_remove("CLIPPY_CONF_DIR").envs(conf_dir.map(|dir| ("CLIPPY_CONF_DIR", dir)));
+        nagz.output().expect("nagz runs")
     }
 }
 
@@ -1599,4 +1608,112 @@ fn restriction_on_the_command_line_is_a_finding_that_a_later_allow_keeps() {
     same_as_clippy(&files, &["-W", "clippy::restriction"], &want, false);
     same_as_clippy(&files, &["-Wclippy::restriction", "-A", "clippy::restriction"], &want, false);
     same_as_clippy(&files, &["-A", "clippy::restriction"], &[], false);
+}
+
+/// A crate in the directory `photos`, a workspace of its own, with an `unwrap()` in its tests.
+fn nested() -> Dir {
+    let d = Dir::new();
+    d.write("photos/Cargo.toml", &format!("{DENY_UNWRAP}[workspace]\n"));
+    d.write("photos/src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n    {UNWRAP}}}\n"));
+    d
+}
+
+const NOT_IN_TESTS: &str = "allow-unwrap-in-tests = false\n";
+
+/// #99. As clippy 1.100.1 looks for the file (`lookup_conf_file`), and as `cargo clippy` answers for the first two (2026-12-23).
+#[test]
+fn a_clippy_toml_above_the_root_counts_until_a_nearer_one_does() {
+    let d = nested();
+    let code = |d: &Dir| d.nagz_in("photos", None, &[]).status.code();
+    assert_eq!(code(&d), Some(1));
+    d.write("clippy.toml", ALLOW_IN_TESTS);
+    assert_eq!(code(&d), Some(0));
+    // A directory of that name is none, and `.clippy.toml` comes first.
+    d.write("photos/clippy.toml/x", "");
+    assert_eq!(code(&d), Some(0));
+    d.write(".clippy.toml", NOT_IN_TESTS);
+    let out = d.nagz_in("photos", None, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr.contains("/clippy.toml: clippy reads the `.clippy.toml` beside it"), "{stderr}");
+    std::fs::remove_dir_all(d.0.join("photos/clippy.toml")).expect("a directory of ours");
+    d.write("photos/clippy.toml", ALLOW_IN_TESTS);
+    assert_eq!(code(&d), Some(0));
+    // From further up, and one that clippy refuses.
+    let d = nested();
+    d.write("clippy.toml", ALLOW_IN_TESTS);
+    d.write("photos/deep/er/Cargo.toml", &format!("{DENY_UNWRAP}[workspace]\n"));
+    d.write("photos/deep/er/src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n    {UNWRAP}}}\n"));
+    assert_eq!(d.nagz_in("photos/deep/er", None, &[]).status.code(), Some(0));
+    d.write("clippy.toml", "allow-unwrap-in-tests = true\nno-such-key = 1\n");
+    d.write("photos/src/lib.rs", "");
+    assert_eq!(code(&d), Some(4));
+}
+
+/// #99. As `cargo clippy` 1.100.1 reads the variable (2026-12-23): from the workspace's root, and then upwards.
+#[test]
+fn clippy_conf_dir_is_where_the_search_starts_for_every_package() {
+    let d = nested();
+    d.write("photos/clippy.toml", NOT_IN_TESTS);
+    d.write("photos/conf/clippy.toml", ALLOW_IN_TESTS);
+    d.write("photos/conf/empty/x", "");
+    d.write("conf/clippy.toml", ALLOW_IN_TESTS);
+    let absolute = d.0.join("conf").to_string_lossy().into_owned();
+    for (dir, want) in [
+        ("conf", 0),
+        ("conf/empty", 0),
+        ("conf/clippy.toml", 0),
+        ("../conf", 0),
+        (absolute.as_str(), 0),
+        ("src", 1),
+        (".", 1),
+        ("", 2),
+        ("nowhere", 2),
+    ] {
+        let out = d.nagz_in("photos", Some(dir), &[]);
+        assert_eq!(out.status.code(), Some(want), "{dir:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// #99: what a change above the root, or in `CLIPPY_CONF_DIR`, adds in files that it didn't touch.
+#[test]
+fn base_reads_a_clippy_toml_above_the_root_as_the_base_had_it() {
+    for (file, conf_dir) in [("clippy.toml", None), ("conf/clippy.toml", Some("../conf")), ("photos/conf/clippy.toml", Some("conf"))] {
+        let d = nested();
+        d.write(file, ALLOW_IN_TESTS);
+        // With a link in the tree, a path from outside of it is one more that has to be told apart.
+        #[cfg(unix)]
+        link(&d, "lib.rs", "photos/src/again.rs");
+        d.git(&["init", "-q", "-b", "main"]);
+        d.git(&["add", "-A"]);
+        d.git(&["commit", "-q", "-m", "all"]);
+        let run = || {
+            let out = d.nagz_in("photos", conf_dir, &["--base", "main"]);
+            (places(&out).len(), out.status.code())
+        };
+        assert_eq!(run(), (0, Some(0)), "{file}");
+        d.write("photos/src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n    {UNWRAP}    pub fn g() {{}}\n}}\n"));
+        assert_eq!(run(), (0, Some(0)), "{file}: allowed on both sides");
+        d.write(file, NOT_IN_TESTS);
+        assert_eq!(run(), (1, Some(1)), "{file}: allowed at the base only");
+        d.git(&["checkout", "-q", "photos/src/lib.rs"]);
+        assert_eq!(run(), (1, Some(1)), "{file}: and nothing else changed");
+        std::fs::remove_file(d.0.join(file)).expect("a file of ours");
+        assert_eq!(run(), (1, Some(1)), "{file}: gone");
+        // What the base had already is no news.
+        d.git(&["commit", "-q", "-a", "-m", "gone"]);
+        assert_eq!(run(), (0, Some(0)), "{file}: gone at the base too");
+        d.write(file, ALLOW_IN_TESTS);
+        assert_eq!(run(), (0, Some(0)), "{file}: added");
+    }
+    // Above the repository there is no base: the disk's counts on both sides.
+    let d = nested();
+    let inner = Dir(d.0.join("photos"));
+    inner.git(&["init", "-q", "-b", "main"]);
+    inner.git(&["add", "-A"]);
+    inner.git(&["commit", "-q", "-m", "all"]);
+    for text in [ALLOW_IN_TESTS, NOT_IN_TESTS] {
+        d.write("clippy.toml", text);
+        assert_eq!(inner.nagz(&["--base", "main"]).stdout, b"", "{text}");
+    }
 }

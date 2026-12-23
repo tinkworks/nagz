@@ -12,6 +12,7 @@ mod cargo_lints;
 mod cfg;
 mod change;
 mod complexity;
+mod conf;
 mod config;
 mod crate_lints;
 #[cfg(feature = "types")]
@@ -51,6 +52,7 @@ mod work;
 pub use cache::{Cache, Limits};
 pub use cache_file::CacheFile;
 pub use change::{Added, Change, Located, items_at, lint_change, lint_located, subtract};
+pub use conf::{CONF_DIR, Outside, conf_dir};
 pub use config::{Config, Level};
 pub use files::{Dir, Files, Listing, Memory};
 pub use lints::Lint;

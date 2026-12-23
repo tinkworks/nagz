@@ -56,7 +56,7 @@ template, so a bump is made there and copied out, never here.
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `needed.rs` (what a listing leaves out and a crate needs: links, members and modules in `vendor/` or `target/`; and what `cargo vendor` wrote, which it leaves out), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),
   `idle.rs` (the files in cargo's usual places that the manifest makes no target, and what only they load: not linted),
-  `config.rs` (levels from `Cargo.toml`), `manifest.rs` (what cargo and clippy refuse or warn about in `Cargo.toml` and `clippy.toml`), `nesting.rs` (the only place that parses a file to lint: the limit on nesting), `cache.rs` (the cache's sets and which go), `cache_file.rs` (the file of `--cache`: its lock and its replacement), `change.rs` (a change against its base: what it reaches, what it adds) and
+  `config.rs` (levels from `Cargo.toml`), `conf.rs` (which `clippy.toml` a package gets, above the root too), `manifest.rs` (what cargo and clippy refuse or warn about in `Cargo.toml` and `clippy.toml`), `nesting.rs` (the only place that parses a file to lint: the limit on nesting), `cache.rs` (the cache's sets and which go), `cache_file.rs` (the file of `--cache`: its lock and its replacement), `change.rs` (a change against its base: what it reaches, what it adds) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
 - `src/doclinks/` — `--doc-links` (README, "Doc links"), only with the `types` feature: `load.rs` (the workspace as a doc build
   sees it, or an error), `profile.rs` (which crates have `debug_assertions`), `items.rs` (whose docs rustdoc reads), `bodies.rs` (the impls in
@@ -85,9 +85,9 @@ template, so a bump is made there and copied out, never here.
 ## Releasing
 
 Dispatching the Release workflow publishes main's newest green commit (binaries for Linux x86_64 and aarch64 musl
-and macOS arm64 on the GitHub release, and the crate on crates.io), and its bump pull request moves main to the
-next version. [RELEASING.md](RELEASING.md), which is the same in every tool, says what that takes. Other
-repositories pin a release the way they pin repo-rules: a line in `ci/tools.txt` and its SHA-256s.
+and macOS arm64 on the GitHub release, the crate on crates.io, and the formula in tinkworks/homebrew-tap), and its
+bump pull request moves main to the next version. [RELEASING.md](RELEASING.md), which is the same in every tool, says
+what that takes. Other repositories pin a release the way they pin repo-rules: a line in `ci/tools.txt` and its SHA-256s.
 
 ## Main is red
 

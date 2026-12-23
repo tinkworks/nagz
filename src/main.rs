@@ -18,7 +18,10 @@
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
 //! the workspace's docs.
 //!
-//! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file is one), 3 git couldn't
+//! The `clippy.toml` of a package is the one that clippy reads: the nearest from the package up to the top of the file system,
+//! above `root` too, or from `CLIPPY_CONF_DIR` when that is set.
+//!
+//! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file and a `CLIPPY_CONF_DIR` that names nothing are two), 3 git couldn't
 //! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
 //! nests too deep or is outside of the tree, a `mod` with no file, or a `Cargo.toml` or `clippy.toml` that cargo or clippy
 //! refuses. What they only
@@ -26,7 +29,7 @@
 //! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
 //! their level.
 
-use nagz::{Cache, CacheFile, Config, Limits, Lint, git, lint_change, lint_tree};
+use nagz::{CONF_DIR, Cache, CacheFile, Config, Limits, Lint, conf_dir, git, lint_change, lint_tree};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -133,13 +136,19 @@ fn main() {
         println!("nagz {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let Args { root, cache_file, limits, threads, config, base, doc_links, private_items, packages, .. } =
+    let Args { root, cache_file, limits, threads, mut config, base, doc_links, private_items, packages, .. } =
         Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
             eprintln!("nagz: {why}");
             std::process::exit(2);
         });
     if doc_links {
         std::process::exit(check_doc_links(&root, packages, private_items, config.deny_warnings));
+    }
+    if let Some(value) = std::env::var_os(CONF_DIR) {
+        config.conf_dir = Some(conf_dir(&root, &value).unwrap_or_else(|why| {
+            eprintln!("nagz: {why}");
+            std::process::exit(2);
+        }));
     }
     let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let started = Instant::now();

@@ -50,7 +50,7 @@ In CI, pass `-D warnings`: without it a finding at warn is printed and the exit 
 `--doc-links` too.
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root that isn't a directory or has no Rust file
-is one), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but something wasn't checked, or
+is one, and so is a `CLIPPY_CONF_DIR` that names nothing), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but something wasn't checked, or
 not as clippy would have: stderr names it and says why. That is one of:
 
 - a file of a crate that isn't UTF-8 text, or a directory that can't be listed and may hold one;
@@ -142,7 +142,8 @@ And what to know of nagz itself before it gates anything:
   `cfg` it doesn't know, two `cfg`s that aren't known to be on together, another crate's name, or a name that a `cfg`
   leaves out of some builds, and a crate that asks for more proofs than a bound of work per crate allows (`FUEL_BASE`) is
   read without them.
-- Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`).
+- Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`). A `clippy.toml` above that root counts,
+  as it does for clippy.
 
 From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
 
@@ -170,7 +171,9 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
 a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
 that those load, however many `#[path]`s away, and in a changed file's package the files that are no
 target though they are in one of the usual places. A symbolic link's file changes with the one it leads to. A base file git
-can't give is an error (exit 3), and a module that git ignores isn't seen. The base side is read from git's object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path
+can't give is an error (exit 3), and a module or a `clippy.toml` in the root that git ignores isn't seen. A `clippy.toml` above the
+root, or where `CLIPPY_CONF_DIR` says, reaches every file when it differs from the base's; one outside the repository, which has no
+base, is read from the disk for both sides, and so is one that is a symbolic link outside of the root. The base side is read from git's object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path
 (`impl Foo::bar`), not by line, so a finding that an edit above it moved isn't new; a finding is printed when its
 count under that key rose. A renamed file is a deleted one and a new one. `lint_change` does the same on any two
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
@@ -396,7 +399,9 @@ as a test's data, is only named on stderr.
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
 `RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
-`clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests`,
+`clippy.toml` or `.clippy.toml`, from the package's directory up to the top of the file system as clippy looks for it, so also one above
+the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (a relative one is from the root; one that only cargo's
+`[env]` sets isn't read), gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests`,
 `check-private-items`, `excessive-nesting-threshold`, `lint-commented-code`, `standard-macro-braces`,
 `unreadable-literal-lint-fractions`, `allow-print-in-tests`, `allow-one-hash-in-raw-strings`, for batch 1 (#61)
 `cognitive-complexity-threshold`, `too-many-lines-threshold`, `max-struct-bools`, `max-fn-params-bools`, `struct-field-name-threshold`,
