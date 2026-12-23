@@ -28,6 +28,24 @@ nagz --version                             # prints `nagz <version>` and checks 
 
 `root` is a directory, the current one when left out; it and the options go in any order.
 
+`--cache FILE` keeps what nagz found by the hash of a file's bytes and its levels, so runs, checkouts and branches can share
+one file. What one run used last, of one version of nagz and one choice of levels, is a set. The file stays small by itself:
+
+- A set that no run has used for 14 days goes (`--cache-max-age DAYS`), at the end of a run that writes the file. The last use is
+  recorded to the day, so it may go a day later. The newest set of each version of nagz and each choice of levels
+  stays, however old.
+- While the file is over 32 MiB (`--cache-max-size MIB`), the least recently used set goes, the newest ones too. What the run at hand
+  used stays whatever it takes, and a line on stderr says so when that is more than the limit.
+- A run that adds nothing, drops nothing and used nothing recorded over a day ago (with the default age) doesn't write the
+  file.
+- Runs may share the file at the same time: each locks it to write, adds to what the others wrote, and puts a new file in its
+  place. So its directory has to be writable. A run that can't get the lock in 2 seconds, or can't write, says `cache not
+  written` on stderr; its findings and its exit code are the same. Where files can't be locked, two runs that end at once may
+  lose what one of them added.
+- A symbolic link is followed, and stays. A file that isn't a cache of nagz is never overwritten, unless it is empty.
+- nagz deletes no file but its own unfinished one. A run that is killed while it writes leaves that behind, as
+  `.FILE.<process>-<n>.tmp`; delete it by hand.
+
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` and
 `--doc-links` too.
 
@@ -289,7 +307,7 @@ and a `PBT_REPLAY=tpbt2_...` line.
 - **The files that clippy reads** (`targets`): packages with random `auto*` keys, editions, `[[..]]` tables, build scripts and files in
   the usual places, each file with one finding: nagz and clippy must report the same files. Then files that are no target and that
   `mod`s and macros load in 8 ways, one from another: nagz must report each that clippy does, and none that nothing names.
-- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
+- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, pruned, warm after an edit and
   off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
   shapes (nested and chained globs, nested modules, long method and operator chains, nested blocks, parens and types, many
