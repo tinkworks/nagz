@@ -125,7 +125,7 @@ def parse_clippy(stdout, root):
 
 
 def compiled(root, stdout):
-    """The files of `root` that a clippy run compiled: the dep-info beside each artifact in its JSON messages, so
+    """The files of `root` that a clippy run read, its manifest among them: the dep-info beside each artifact in its JSON messages, so
     nothing that another run left in the target directory counts."""
     found, rootp = set(), str(root.resolve()) + "/"
     for m in messages(stdout):
@@ -146,7 +146,8 @@ def compiled(root, stdout):
                         found.add(path)
     if not found:
         raise Failed(f"no dep-info for {root}: can't tell which files clippy compiled")
-    return found
+    # It read the manifest there too, for `lint_groups_priority`.
+    return found | {"Cargo.toml"}
 
 
 def only_lints(returncode, stderr):

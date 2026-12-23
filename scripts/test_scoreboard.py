@@ -31,6 +31,20 @@ class ForeignSettings(unittest.TestCase):
         compare.assert_not_called()
 
 
+class Compiled(unittest.TestCase):
+    def test_what_clippy_read_is_the_files_of_the_dep_info_and_the_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d).resolve()
+            (root / "libp.rmeta").touch()
+            (root / "p.d").write_text(f"{root}/libp.rmeta: src/lib.rs {root}/src/a.rs /elsewhere/b.rs target/out.rs\n")
+            message = {"reason": "compiler-artifact", "target": {"src_path": f"{root}/src/lib.rs", "kind": ["lib"]}, "filenames": [f"{root}/libp.rmeta"]}
+            self.assertEqual(sb.compiled(root, json.dumps(message)), {"Cargo.toml", "src/lib.rs", "src/a.rs"})
+
+    def test_a_run_that_compiled_nothing_read_no_manifest_either(self):
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(sb.Failed):
+            sb.compiled(pathlib.Path(d), "")
+
+
 class TargetDirectory(unittest.TestCase):
     def test_follows_cargo_target_dir(self):
         # The directory needn't exist: cargo metadata only reports it.

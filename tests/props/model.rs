@@ -2,6 +2,7 @@
 //! written as files. Every line the model writes carries tags that say what it is, so that a difference between
 //! nagz and clippy can be traced to the construct that caused it.
 
+use crate::snippets;
 use std::collections::BTreeMap;
 use std::path::Path;
 use tear_pbt::prelude::*;
@@ -88,56 +89,176 @@ pub(crate) const LINTS: &[&str] = &[
 pub(crate) const GENERATED: &[&str] = &[
     "clippy::allow_attributes",
     "clippy::allow_attributes_without_reason",
+    "clippy::almost_complete_range",
+    "clippy::approx_constant",
     "clippy::blanket_clippy_restriction_lints",
+    "clippy::block_scrutinee",
+    "clippy::blocks_in_conditions",
     "clippy::borrowed_box",
+    "clippy::box_collection",
+    "clippy::builtin_type_shadow",
     "clippy::byte_char_slices",
+    "clippy::chars_last_cmp",
+    "clippy::chars_next_cmp",
     "clippy::checked_conversions",
+    "clippy::cmp_null",
     "clippy::collapsible_else_if",
+    "clippy::collapsible_if",
     "clippy::dbg_macro",
+    "clippy::decimal_bitwise_operands",
+    "clippy::deprecated_clippy_cfg_attr",
+    "clippy::derive_ord_xor_partial_ord",
+    "clippy::derived_hash_with_manual_eq",
+    "clippy::disallowed_names",
     "clippy::doc_lazy_continuation",
+    "clippy::doc_link_with_quotes",
+    "clippy::doc_markdown",
+    "clippy::doc_overindented_list_items",
     "clippy::double_comparisons",
+    "clippy::double_parens",
     "clippy::duplicate_mod",
+    "clippy::duplicate_underscore_argument",
     "clippy::duplicated_attributes",
+    "clippy::elidable_lifetime_names",
+    "clippy::else_if_without_else",
     "clippy::empty_docs",
+    "clippy::empty_line_after_doc_comments",
+    "clippy::empty_line_after_outer_attr",
+    "clippy::empty_loop",
     "clippy::enum_glob_use",
+    "clippy::enum_variant_names",
     "clippy::expect_used",
+    "clippy::explicit_write",
     "clippy::extra_unused_lifetimes",
+    "clippy::extra_unused_type_parameters",
+    "clippy::field_scoped_visibility_modifiers",
     "clippy::fn_params_excessive_bools",
+    "clippy::four_forward_slashes",
+    "clippy::from_over_into",
+    "clippy::if_not_else",
+    "clippy::if_same_then_else",
+    "clippy::ignore_without_reason",
+    "clippy::inconsistent_digit_grouping",
     "clippy::indexing_slicing",
     "clippy::ineffective_open_options",
+    "clippy::infallible_destructuring_match",
+    "clippy::infallible_try_from",
+    "clippy::inherent_to_string",
     "clippy::init_numbered_fields",
+    "clippy::inline_always",
+    "clippy::inline_fn_without_body",
+    "clippy::int_plus_one",
+    "clippy::items_after_statements",
     "clippy::items_after_test_module",
+    "clippy::just_underscores_and_digits",
+    "clippy::large_digit_groups",
     "clippy::legacy_numeric_constants",
+    "clippy::let_with_type_underscore",
+    "clippy::linkedlist",
     "clippy::manual_assert",
+    "clippy::manual_range_patterns",
+    "clippy::manual_take",
     "clippy::many_single_char_names",
+    "clippy::match_single_binding",
+    "clippy::misrefactored_assign_op",
     "clippy::missing_safety_doc",
+    "clippy::mistyped_literal_suffixes",
     "clippy::mixed_attributes_style",
+    "clippy::mixed_case_hex_literals",
     "clippy::module_inception",
+    "clippy::modulo_one",
+    "clippy::multi_assignments",
+    "clippy::multiple_bound_locations",
+    "clippy::must_use_unit",
+    "clippy::mut_from_ref",
+    "clippy::needless_arbitrary_self_type",
     "clippy::needless_bool",
+    "clippy::needless_bool_assign",
+    "clippy::needless_borrowed_reference",
+    "clippy::needless_doctest_main",
+    "clippy::needless_else",
+    "clippy::needless_ifs",
     "clippy::needless_lifetimes",
+    "clippy::needless_parens_on_range_literals",
+    "clippy::needless_pub_self",
     "clippy::needless_range_loop",
+    "clippy::needless_raw_string_hashes",
+    "clippy::needless_raw_strings",
     "clippy::needless_return",
+    "clippy::new_ret_no_self",
     "clippy::no_mangle_with_rust_abi",
+    "clippy::non_ascii_literal",
     "clippy::non_minimal_cfg",
     "clippy::nonsensical_open_options",
+    "clippy::nonstandard_macro_braces",
+    "clippy::octal_escapes",
+    "clippy::only_used_in_recursion",
+    "clippy::option_env_unwrap",
     "clippy::option_option",
     "clippy::panic",
     "clippy::panic_in_result_fn",
+    "clippy::partial_pub_fields",
+    "clippy::partialeq_ne_impl",
     "clippy::permissions_set_readonly_false",
+    "clippy::possible_missing_comma",
+    "clippy::possible_missing_else",
+    "clippy::precedence",
+    "clippy::precedence_bits",
+    "clippy::print_literal",
+    "clippy::print_stderr",
     "clippy::print_stdout",
+    "clippy::print_with_newline",
+    "clippy::println_empty_string",
+    "clippy::pub_with_shorthand",
+    "clippy::pub_without_shorthand",
+    "clippy::redundant_at_rest_pattern",
     "clippy::redundant_field_names",
+    "clippy::redundant_pattern",
+    "clippy::redundant_static_lifetimes",
+    "clippy::repr_packed_without_abi",
+    "clippy::reserve_after_initialization",
     "clippy::same_functions_in_if_condition",
+    "clippy::self_assignment",
+    "clippy::self_named_constructors",
+    "clippy::separated_literal_suffix",
+    "clippy::should_panic_without_expect",
     "clippy::similar_names",
+    "clippy::single_char_lifetime_names",
+    "clippy::single_element_loop",
     "clippy::string_slice",
+    "clippy::struct_excessive_bools",
+    "clippy::suspicious_arithmetic_impl",
+    "clippy::suspicious_assignment_formatting",
+    "clippy::suspicious_doc_comments",
+    "clippy::suspicious_op_assign_impl",
     "clippy::suspicious_open_options",
+    "clippy::suspicious_unary_op_formatting",
+    "clippy::tabs_in_doc_comments",
+    "clippy::test_attr_in_doctest",
+    "clippy::to_string_trait_impl",
     "clippy::todo",
     "clippy::too_many_arguments",
+    "clippy::toplevel_ref_arg",
     "clippy::type_complexity",
     "clippy::undocumented_unsafe_blocks",
     "clippy::unimplemented",
+    "clippy::unnecessary_clippy_cfg",
+    "clippy::unneeded_field_pattern",
+    "clippy::unneeded_wildcard_pattern",
     "clippy::unreachable",
+    "clippy::unreadable_literal",
+    "clippy::unseparated_literal_suffix",
+    "clippy::unused_unit",
+    "clippy::unusual_byte_groupings",
     "clippy::unwrap_used",
+    "clippy::upper_case_acronyms",
     "clippy::useless_attribute",
+    "clippy::useless_concat",
+    "clippy::write_literal",
+    "clippy::write_with_newline",
+    "clippy::writeln_empty_string",
+    "clippy::zero_prefixed_literal",
+    "clippy::zero_ptr",
     "unsafe_code",
 ];
 
@@ -218,6 +339,8 @@ pub(crate) enum Attr {
     Cfg(Pred),
     /// `#[cfg_attr(pred, allow(lint))]`.
     Conditional(Pred, Level, u8),
+    /// `#[warn(lint)]`, of the lint that a snippet is about.
+    Own(&'static str),
 }
 
 impl Attr {
@@ -227,6 +350,7 @@ impl Attr {
             Attr::Lint(l, n) => format!("#{bang}[{}({})]", l.word(), lint_name(*n)),
             Attr::Cfg(p) => format!("#{bang}[cfg({})]", p.text()),
             Attr::Conditional(p, l, n) => format!("#{bang}[cfg_attr({}, {}({}))]", p.text(), l.word(), lint_name(*n)),
+            Attr::Own(lint) => format!("#{bang}[warn({lint})]"),
         }
     }
 
@@ -389,6 +513,8 @@ pub(crate) enum Kind {
     IndexInConstFn,
     SliceStr,
     SliceInMacros,
+    /// One of [`snippets::SNIPPETS`], by its place there.
+    Snippet(u8),
 }
 
 impl Kind {
@@ -542,6 +668,7 @@ impl Kind {
             Kind::IndexInConstFn => "index:in-const-fn",
             Kind::SliceStr => "slice:str",
             Kind::SliceInMacros => "slice:in-macros",
+            Kind::Snippet(ix) => snippets::snippet(ix).0,
         }
     }
 
@@ -558,6 +685,7 @@ impl Kind {
         let opt = "o: Option<u8>";
         let ret = |sig: &str, ty: &str, body: &str| one(format!("pub fn {f}({sig}) -> {ty} {{\n{body}\n}}"));
         match self {
+            Kind::Snippet(ix) => snippets::items(ix, n),
             Kind::UnwrapOption => ret(opt, "u8", "    o.unwrap()"),
             Kind::UnwrapResult => ret("r: Result<u8, ()>", "u8", "    r.unwrap()"),
             Kind::UnwrapErr => ret("r: Result<(), u8>", "u8", "    r.unwrap_err()"),
@@ -829,6 +957,7 @@ impl Kind {
     /// Whether the code is compiled only when testing: a `#[test]` function, or a `#[cfg(test)]` module.
     fn test_only(self) -> bool {
         matches!(self, Kind::UnwrapInTestFn | Kind::UnwrapInTestMod | Kind::DbgInTestFn | Kind::PanicInTestFn)
+            || matches!(self, Kind::Snippet(ix) if snippets::snippet(ix).1.contains("#[test]\n"))
     }
 
     /// The name of a `pub fn` the last item defines, which another module can import by name.
@@ -1069,6 +1198,9 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
     }
+    if attrs.contains(&Attr::Cfg(Pred::TestOrWindows)) {
+        tags.push("cfg-tests-or-windows");
+    }
     if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
         tags.push("cfg-target");
     }
@@ -1082,9 +1214,10 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
 }
 
 impl Kind {
-    /// [`Kind::tag`], and what else it is: the `unwrap` of a type of the crate's own is a `pub` method of a `pub` type too.
+    /// [`Kind::tag`], and what else it is: a method that takes `&self` in a `pub` type of the crate's own.
     fn tags(self) -> impl Iterator<Item = &'static str> {
-        [self.tag()].into_iter().chain((self == Kind::UnwrapUserType).then_some("self:pub-method"))
+        let snippet = matches!(self, Kind::Snippet(ix) if snippets::snippet(ix).1.contains("(&self) -> "));
+        [self.tag()].into_iter().chain((snippet || self == Kind::UnwrapUserType).then_some("self:pub-method"))
     }
 }
 
@@ -1206,6 +1339,26 @@ fn loads_files(items: &[Item]) -> bool {
     })
 }
 
+/// Adds to `t`, the tags of what is in a module, those of its own attributes, `inner`, and what it has from its `mod`'s, `outer`.
+fn tag_inside(t: &mut Vec<&'static str>, inner: &[Attr], outer: &[&'static str]) {
+    if inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
+        t.push("cfg-attr-other");
+    }
+    if inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
+        t.push("cfg-attr-test-raises");
+    }
+    if inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
+        t.push("cfg-attr-test");
+    }
+    for inherited in
+        ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "cfg-tests-or-windows", "glob-in-module"]
+    {
+        if outer.contains(&inherited) && !t.contains(&inherited) {
+            t.push(inherited);
+        }
+    }
+}
+
 fn write_mod(
     tree: &mut Tree,
     file: &str,
@@ -1249,33 +1402,17 @@ fn write_mod(
     tags.extend((twice_cfg && form == Form::File).then_some("twice-cfg"));
     let tags = with_cfg(&tags, &c.attrs, place.builds);
     attr_lines(tree, file, &c.attrs, false, &tags);
-    let child_tags = {
-        let mut t = place.tags.clone();
-        if shared && form == Form::File {
-            // Loaded again by a sibling, under that sibling's attributes.
-            t.push("loaded-twice");
-        }
-        if twice_cfg && form == Form::File && !loads_files(&c.items) {
-            // The sibling loads again what the file loads by a `#[path]` too.
-            t.push("twice-cfg");
-        }
-        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
-            t.push("cfg-attr-other");
-        }
-        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
-            t.push("cfg-attr-test-raises");
-        }
-        if c.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
-            t.push("cfg-attr-test");
-        }
-        t.extend(both);
-        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "glob-in-module"] {
-            if tags.contains(&inherited) && !t.contains(&inherited) {
-                t.push(inherited);
-            }
-        }
-        t
-    };
+    let mut child_tags = place.tags.clone();
+    if shared && form == Form::File {
+        // Loaded again by a sibling, under that sibling's attributes.
+        child_tags.push("loaded-twice");
+    }
+    if twice_cfg && form == Form::File && !loads_files(&c.items) {
+        // The sibling loads again what the file loads by a `#[path]` too.
+        child_tags.push("twice-cfg");
+    }
+    child_tags.extend(both);
+    tag_inside(&mut child_tags, &c.inner, &tags);
     match form {
         Form::Inline => {
             tree.push(file, format!("{vis}mod {name} {{"), &tags);
@@ -1553,6 +1690,15 @@ fn piece() -> Gen<Item> {
     gens::tuple((Kind::arbitrary(), attrs(2, 5))).map(|(kind, attrs)| Item::Piece(Piece { kind, attrs, id: 0 }))
 }
 
+/// A snippet, at its lint's level in the manifest or, for half of them, at one of its own: few manifests turn its lint on.
+fn snippet() -> Gen<Item> {
+    let last = u8::try_from(snippets::SNIPPETS.len() - 1).unwrap_or(u8::MAX);
+    gens::tuple((gens::u8_range(0..=last), gens::bool(), attrs(2, 5))).map(|(ix, warn, mut attrs)| {
+        attrs.extend(warn.then(|| Attr::Own(snippets::snippet(ix).0)));
+        Item::Piece(Piece { kind: Kind::Snippet(ix), attrs, id: 0 })
+    })
+}
+
 fn module(depth: u8) -> Gen<Vec<Item>> {
     let mut item = vec![(8, piece())];
     if depth > 0 {
@@ -1568,11 +1714,18 @@ fn module(depth: u8) -> Gen<Vec<Item>> {
             }),
         ));
     }
-    gens::vec(gens::frequency(item), 0..=4)
+    // The snippets come on top, so that they leave the other kinds of code as frequent as they are.
+    gens::tuple((gens::vec(gens::frequency(item), 0..=4), gens::vec(snippet(), 0..=3))).map(|(mut items, snippets)| {
+        items.extend(snippets);
+        items
+    })
 }
 
 fn root(depth: u8) -> Gen<Root> {
-    gens::tuple((lint_attrs(2, 3), module(depth))).map(|(inner, items)| Root { inner, items })
+    // An attribute of the root counts for `Cargo.toml` too, a `cfg_attr` where its predicate holds.
+    let conditional = gens::tuple((pred(), level(), lint_ix())).map(|(p, l, n)| vec![Attr::Conditional(p, l, n)]);
+    let inner = gens::frequency([(5, lint_attrs(2, 3)), (1, conditional)]);
+    gens::tuple((inner, module(depth))).map(|(inner, items)| Root { inner, items })
 }
 
 fn manifest_lint() -> Gen<ManifestLint> {

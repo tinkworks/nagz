@@ -197,7 +197,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::InfallibleTryFrom => {
             "an `impl` that an attribute may rewrite; an error that has no value but isn't written as `Infallible`, `!` or an `enum` of the file with no variants: an alias, a `struct` \
-             with such a field, a tuple; an `impl` that a macro writes"
+             with such a field, a tuple; an `impl` under a `cfg` that a feature or a target decides; an `impl` that a macro writes"
         }
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
             "a type that another file has, or an alias of `String`; a type with a derive that isn't std's or serde's, or an attribute that may \
@@ -209,10 +209,12 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
             "before edition 2024, a function with more than one lifetime, or with a type that may hide one, and in any edition such a function with a `use<..>`; \
              a function that an attribute may rewrite or a macro writes"
         }
-        Lint::MustUseUnit => "a `must_use` in a `cfg_attr`; a function that an attribute may rewrite or a macro writes",
+        Lint::MustUseUnit => {
+            "a `must_use` in a `cfg_attr`; a function under a `cfg` that a feature or a target decides; a function that an attribute may rewrite or a macro writes"
+        }
         Lint::NewRetNoSelf => {
             "a result with a type in it that the file doesn't settle: an import that isn't of std, an alias, `impl Trait`, `dyn Trait`, \
-             an associated type, what an `async fn` gives; a type of the file whose parameter is left out for its default; an `impl` for a type that another file or module has, or for an alias of it; a function that an attribute may rewrite \
+             an associated type, what an `async fn` gives; a type of the file whose parameter is left out for its default; an `impl` for a type that another file or module has, or for an alias of it; one under a `cfg` that a feature or a target decides; a function that an attribute may rewrite \
              or a macro writes"
         }
         _ => {

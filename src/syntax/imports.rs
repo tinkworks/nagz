@@ -523,8 +523,39 @@ fn looked_up(node: &SyntaxNode) -> HashMap<String, usize> {
     out
 }
 
+/// The scopes inside the one that is read, from the outermost in. A name in an inner module is looked up in the outer one only
+/// through a glob (`use super::*`), and not when the module declares it: what is there is what each module or block with a glob of its
+/// own declares, and `None` for a module without one.
+#[derive(Default)]
+struct Inner(Vec<(SyntaxNode, Option<HashSet<String>>)>);
+
+impl Inner {
+    fn enter(&mut self, node: &SyntaxNode) {
+        let module = node.kind() == SyntaxKind::ITEM_LIST;
+        if module || (node.kind() == SyntaxKind::STMT_LIST && !self.0.is_empty()) {
+            let uses = work::counted(node.children()).filter_map(ast::Use::cast);
+            let glob = uses.filter_map(|u| u.use_tree()).any(|tree| !globs(&tree).is_empty());
+            if module || glob {
+                self.0.push((node.clone(), glob.then(|| declared(node))));
+            }
+        }
+    }
+
+    fn leave(&mut self, node: &SyntaxNode) {
+        if self.0.last().is_some_and(|(n, _)| n == node) {
+            self.0.pop();
+        }
+    }
+
+    /// Whether `name`, looked up here, may be one of the scope that is read.
+    fn lets_out(&self, name: &str) -> bool {
+        self.0.last().is_none_or(|(_, own)| own.as_ref().is_some_and(|own| !own.contains(name)))
+    }
+}
+
 /// Call `found` on each name that `node` looks up, outside `skipped` and code that a `cfg` may leave out, until it says yes: did it?
 fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn FnMut(&str) -> bool) -> bool {
+    let mut inner = Inner::default();
     let mut walk = node.preorder_with_tokens();
     while let Some(event) = walk.next() {
         work::step(1);
@@ -534,7 +565,11 @@ fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn Fn
             {
                 walk.skip_subtree();
             }
-            WalkEvent::Enter(NodeOrToken::Token(t)) if t.kind() == SyntaxKind::IDENT && is_use_of_a_name(&t) && found(bare(t.text())) => {
+            WalkEvent::Enter(NodeOrToken::Node(n)) if n != *node => inner.enter(&n),
+            WalkEvent::Leave(NodeOrToken::Node(n)) => inner.leave(&n),
+            WalkEvent::Enter(NodeOrToken::Token(t))
+                if t.kind() == SyntaxKind::IDENT && is_use_of_a_name(&t) && inner.lets_out(bare(t.text())) && found(bare(t.text())) =>
+            {
                 return true;
             }
             _ => {}
@@ -713,7 +748,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              used: a glob of std, another crate or another file says nothing, as does a `pub(crate)` use, a name that only a `cfg`, a \
              macro or a glob it can't see gives or that is used only in a macro's tokens, a use in code that only the build with \
              `cfg(test)` has (clippy skips that build), and a glob of a module that has a `use .. as _;` when the scope has a method \
-             call, which clippy counts as a use of `_` and then leaves"
+             call, which clippy counts as a use of `_` and then leaves; it reports the second of two globs that give a name too, of \
+             which rustc uses the first alone"
         }
         Lint::EnumGlobUse => {
             "reports only a glob of an enum of the same file, or of one in a table of std's, when one of its variants is used: a path \
@@ -891,6 +927,23 @@ mod tests {
     fn levels_apply_to_the_use() {
         let text = "mod m { pub fn f() {} }\n#[allow(clippy::wildcard_imports)]\nuse m::*;\n#[allow(clippy::enum_glob_use)]\nuse m::*;\nfn g() { use m::*; f() }\n";
         assert_eq!(places(WILD, text), [(5, 5), (6, 14)]);
+    }
+
+    /// Found by the property tests: clippy says nothing of the first four.
+    #[test]
+    fn a_name_that_an_inner_module_looks_up_is_the_outer_ones_only_through_a_glob() {
+        let own = "pub mod c {\n    pub struct S;\n    pub fn f() -> S { S }\n}\n";
+        assert_eq!(places(WILD, &format!("use self::c::*;\n{own}")), NONE);
+        assert_eq!(places(WILD, &format!("use self::c::*;\n{own}pub use self::c::*;\n")), NONE);
+        assert_eq!(
+            places(WILD, "use self::c::*;\npub mod c {\n    use super::*;\n    pub struct S;\n    pub fn f() -> S { S }\n}\n"),
+            NONE
+        );
+        assert_eq!(places(WILD, &format!("use self::c::*;\n{own}mod d {{ fn g() {{ S; }} }}\n")), NONE);
+        for user in ["use super::*; fn g() { S; }", "fn g() { use super::*; S; }", "mod e { use super::super::*; fn g() { S; } }"] {
+            assert_eq!(places(WILD, &format!("use self::c::*;\n{own}mod d {{ {user} }}\n"))[0], (1, 5), "{user}");
+        }
+        assert_eq!(places(WILD, &format!("use self::c::*;\n{own}pub fn g() -> S {{ f() }}\n")), [(1, 5)]);
     }
 
     #[test]

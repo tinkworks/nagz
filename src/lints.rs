@@ -1355,9 +1355,8 @@ impl Lint {
                 "a literal in a `macro_rules!` body, which clippy reports where it is written when the macro is called, and in the \
                  arguments of a macro other than std's, in the arguments of `thread_local!` and inside `file!()`, where nagz and clippy differ"
             }
-            Lint::LintGroupsPriority => {
-                "the manifests of a workspace's members, which clippy doesn't read either; lint levels given by the command line"
-            }
+            // clippy too says nothing of a member's manifest, and `tests/props` compares the levels of the command line.
+            Lint::LintGroupsPriority => "",
             Lint::MixedAttributesStyle => {
                 "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that depends on a feature or a \
                  target and is off for the build, which is reported"
