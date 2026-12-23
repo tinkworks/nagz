@@ -8,9 +8,11 @@ use crate::nesting;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
 use crate::syntax::flow::loops::{self, over_one};
+use crate::work::counted;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// A line and a column, 1-based.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -348,8 +350,9 @@ pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
     let mut out = Vec::new();
     let Some(item) = ast::AnyHasAttrs::cast(node.clone()) else { return out };
     let inner = item.inner_attributes_node().filter(|n| n != node);
-    let inner = inner.and_then(ast::AnyHasAttrs::cast);
-    for attr in item.attrs_with_doc().chain(inner.iter().flat_map(HasAttrs::attrs_with_doc)) {
+    // Each child is looked at, and a block's are its statements.
+    let children = counted(node.children().chain(inner.iter().flat_map(SyntaxNode::children)));
+    for attr in children.filter_map(ast::AnyAttr::cast) {
         match attr {
             ast::AnyAttr::Attr(a) => {
                 if let Some(meta) = a.meta() {
@@ -629,6 +632,8 @@ impl Reader<'_> {
         if node.kind() != SyntaxKind::MODULE && !those_in(&self.loops, node).is_empty() {
             loops::candidates(node, &mut candidates);
         }
+        // What each node between says, once for all the candidates in it: a long body has many.
+        let mut said: HashMap<SyntaxNode, Option<Attrs>> = HashMap::new();
         for c in candidates {
             // What can't be exported has been reported by the file.
             let gate = match &c.via {
@@ -648,7 +653,8 @@ impl Reader<'_> {
             let mut between: Vec<SyntaxNode> = c.node.ancestors().take_while(|a| a != node).collect();
             between.reverse();
             for around in between {
-                own = own.and_then(|own| attrs_of(metas(&around)).map(|more| own.then(&more)));
+                let more = said.entry(around).or_insert_with_key(|around| attrs_of(metas(around)));
+                own = own.and_then(|own| more.as_ref().map(|more| own.then(more)));
             }
             let Some(attrs) = own else { continue };
             out.push(Item::Gated(Pending {
