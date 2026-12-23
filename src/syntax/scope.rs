@@ -8,6 +8,7 @@
 //! A scope's names are read once, so a lookup costs what the scopes around it hold; the table of each is kept for the
 //! file that is being linted.
 
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -251,7 +252,7 @@ fn table_of(memo: &mut Memo, scope: &SyntaxNode) -> Rc<Table> {
 /// The identifiers in each `macro_rules!` of a file.
 fn macro_rules_of(root: &SyntaxNode) -> Rc<HashMap<String, HashSet<String>>> {
     let mut out: HashMap<String, HashSet<String>> = HashMap::new();
-    for node in root.descendants().filter(|n| n.kind() == SyntaxKind::MACRO_RULES) {
+    for node in nodes(root, |kind| kind == SyntaxKind::MACRO_RULES) {
         if let Some(rules) = ast::MacroRules::cast(node) {
             let Some(name) = rules.name() else { continue };
             out.entry(name.text().to_string()).or_default().extend(idents(rules.syntax()));

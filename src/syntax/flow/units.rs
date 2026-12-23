@@ -2,6 +2,7 @@
 
 use super::{DEEPEST, Sink, peel_parens};
 use crate::source::head_start;
+use crate::syntax::walk::nodes;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
@@ -261,7 +262,7 @@ fn never_functions(root: &SyntaxNode) -> Rc<HashSet<String>> {
             let _ = seen;
             return Rc::clone(names);
         }
-        let names: HashSet<String> = crate::work::counted(root.descendants())
+        let names: HashSet<String> = nodes(root, ast::Fn::can_cast)
             .filter_map(ast::Fn::cast)
             .filter(|f| f.ret_type().is_some_and(|r| matches!(r.ty(), Some(ast::Type::NeverType(_)))))
             .filter_map(|f| f.name().map(|n| n.text().to_string()))
@@ -361,16 +362,17 @@ fn is_unit(e: &ast::Expr) -> bool {
     }
 }
 
-/// `Fn(..) -> ()`, `FnMut(..) -> ()` and `FnOnce(..) -> ()` as a bound or a type.
+/// `Fn(..) -> ()`, `FnMut(..) -> ()` and `FnOnce(..) -> ()` as a bound or a type: `node` is the list of its
+/// arguments, which few paths have.
 pub(super) fn closure_bound(node: &SyntaxNode, sink: &mut Sink<'_>) {
-    let Some(segment) = ast::PathSegment::cast(node.clone()) else { return };
-    let (Some(_), Some(ret), Some(name)) = (segment.parenthesized_arg_list(), segment.ret_type(), segment.name_ref()) else { return };
-    let path = node.parent().and_then(ast::Path::cast);
+    let Some(segment) = node.parent().and_then(ast::PathSegment::cast) else { return };
+    let (Some(ret), Some(name)) = (segment.ret_type(), segment.name_ref()) else { return };
+    let path = segment.syntax().parent().and_then(ast::Path::cast);
     if path.is_none_or(|p| p.qualifier().is_some()) || !matches!(name.text(), "Fn" | "FnMut" | "FnOnce") || !is_unit_type(ret.ty()) {
         return;
     }
     let Some(arrow) = ret.thin_arrow_token() else { return };
-    sink(Lint::UnusedUnit, node, arrow_start(&arrow), "unneeded unit return type".into());
+    sink(Lint::UnusedUnit, segment.syntax(), arrow_start(&arrow), "unneeded unit return type".into());
 }
 
 /// A block that ends in `()`: the last expression of any block is one, as an early pass sees it.

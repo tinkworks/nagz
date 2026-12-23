@@ -21,6 +21,23 @@ use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::Cell;
 use types::{Context, Exported};
 
+/// The kinds of node that [`check`] is for: the file is where it reads the names it has.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::SOURCE_FILE
+            | SyntaxKind::FN
+            | SyntaxKind::CONST
+            | SyntaxKind::STATIC
+            | SyntaxKind::TYPE_ALIAS
+            | SyntaxKind::LET_STMT
+            | SyntaxKind::CLOSURE_EXPR
+            | SyntaxKind::RECORD_FIELD
+            | SyntaxKind::TUPLE_FIELD
+            | SyntaxKind::RECORD_EXPR
+    )
+}
+
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;

@@ -395,11 +395,16 @@ once for each level that differs, as `cargo clippy --all-targets` does, and fail
 `cfg(test)`, `cfg(miri)` and the like leave the code out of gives it no level when another crate has it. One that a feature
 or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
 that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
-outside tests only when a manifest of the workspace turns `x` on, and a target with `required-features` only when they all
-are: with `--all-features`, clippy can find more there. A crate of another package of the workspace judges by its
-own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file that one package has in more than 64
-ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8. One that no crate loads, such
-as a test's data, is only named on stderr.
+outside tests only when a member of the workspace, or a package that one depends on by a `path`, turns `x` on: with
+`--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
+`has_x`: a `rustflags` in cargo's configuration at the root or above it (neither the environment's nor one that only `CARGO_HOME` leads to), or the
+package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
+only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
+dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry. A crate of another
+package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
+that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
+One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
+loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
@@ -925,6 +930,13 @@ pull request CI compares the lines with the base's (`scripts/speed.py record --b
 `why`, or by the budget of the lints it got. CI prints the table in the run's summary. `NAGZ_SPEED_ON=DIR cargo t
 no_meter_counts --no-capture` prints it for a workspace of yours, and judges nothing.
 
+One walk feeds the lints of `src/syntax/`. `FAMILIES` (`src/syntax/mod.rs`) has a line for each family with the kinds of node
+that it is for: those that `wants` beside its `check` says, or for a small one those said there. A family is called on nodes of
+those kinds alone. The walk (`src/syntax/walk.rs`) looks for them in the parser's green tree and makes a `SyntaxNode`, which is
+an allocation, only of a node that some lint wants and of those around it. A kind that a `check` looks at and its `wants` leaves
+out would be a lint that never fires, so a test runs every such family on all nodes of the fixtures and wants the same findings.
+What a lint needs of a whole file it reads once, with `walk::nodes` and the kinds it needs, or adds to the names in `scan.rs`.
+
 Times are for people to read. A pull request that ports lints or changes the engine shows this table:
 
 ```bash
@@ -955,6 +967,15 @@ The findings of the two builds are the same at the default levels. The work is 2
 after: the lints that look at every node first read the green tree for the word or the sign they need (`any_token`, which
 allocates nothing), and those of the doc lints and the lifetime lints that read a whole item do so only for items that have docs or
 declare a lifetime.
+
+The kinds of node (#68), measured on 2026-12-23, Apple M3 Max, 16 cores, load 21, 184 lints, release builds, `scripts/speed.py table
+--reps 7`, main at d0594f4 before and this change after, on simee at its pin and on lock-rules. The machine was busy, so read the
+instructions, which without a cache vary by under 1%, and not the times:
+
+| workspace | no cache, 4 threads | cached | one file changed (`--base HEAD`) | peak memory, no cache |
+|---|--:|--:|--:|--:|
+| large (1,833 files) | 125.4 to 90.4 G instructions (-28%) | 4.2 to 4.1 G | 1.49 to 1.46 G | 147 to 154 MB |
+| small (11 files) | 1,123 to 844 M instructions (-25%) | 52 to 52 M | 1,297 to 995 M (-23%) | 11 to 11 MB |
 
 ## License
 

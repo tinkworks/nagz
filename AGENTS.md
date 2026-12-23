@@ -28,6 +28,8 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
   the table of `scripts/speed.py table` with main's release build as `--before`. A lint is called through
   `work::metered`, has its line in `tests/speed/record.toml` and stays in the budget there, or says `why` (README, "Speed").
   A lint looks at the node it is called on before anything else; it never walks the file.
+  A family of `src/syntax/` says in `wants` which kinds of node it is for, and has a line in `FAMILIES`. What it needs of a whole
+  file it reads once, with `walk::nodes`, not with `descendants` (README, "Speed").
 - The simee corpus is pinned (`scoreboard/simee.pin`); moving the pin is its own pull request, with the
   new table.
 - Unit tests live in the module. `tests/cli.rs` and `tests/cache_file.rs` run the built binary. Tests write only under
@@ -50,7 +52,7 @@ template, so a bump is made there and copied out, never here.
 ## Map
 
 - `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments), `printing.rs` (the macros `print_stdout` and `print_stderr` look for),
-  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file; batch 1 of #61 is in `options/`, `cognitive/`, `uses/`, `declarations/` and `blocks/`, and `scan.rs` reads the names of a file once;
+  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` has the table of families and runs each on the kinds of node it wants, `walk.rs` is the one walk over a file; batch 1 of #61 is in `options/`, `cognitive/`, `uses/`, `declarations/` and `blocks/`, and `scan.rs` reads the names of a file once;
   `syntax/flow/` is the control flow and matches that clippy runs after expansion, with the package's edition and MSRV, `spanless.rs` for its `SpanlessEq`); `syntax/doc_markdown.rs` (the seven doc lints of batch 12, on pulldown-cmark), `lifetimes.rs`, `imports.rs`, `non_expressive_names.rs`, `item_lints.rs`, `numbers.rs` and `branches.rs` are the families of batch 12, each with `check` on every node and `gap` for what it misses, `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
   `outline.rs` is what they need of a file, `krate.rs` the crate's modules, `names.rs` what their names mean and what is exported, `cfg.rs` its predicates, `hidden.rs` the files that its macros may load, `texts.rs` what those say of a name),
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two

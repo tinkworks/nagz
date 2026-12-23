@@ -4,6 +4,7 @@ use crate::builds::Having;
 use crate::config::{Set, sets_a_level};
 use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
+use crate::syntax::walk;
 use crate::targets::Builds;
 use crate::work::metered;
 use crate::{Config, Level, Lint, cfg, nesting, tokens, work};
@@ -103,6 +104,15 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
     once
 }
 
+/// The kinds of node that the lints called in [`lint_for`] itself are for: the walk gives it no other.
+fn wants(kind: SyntaxKind) -> bool {
+    use SyntaxKind as K;
+    let of_unsafe_code = matches!(kind, K::ATTR | K::BLOCK_EXPR | K::EXTERN_BLOCK | K::IMPL | K::MACRO_CALL | K::TRAIT);
+    let of_types = matches!(kind, K::CLOSURE_EXPR | K::CONST | K::FN | K::LET_STMT | K::RECORD_FIELD | K::STATIC | K::TUPLE_FIELD);
+    let of_unwrap_and_bytes = matches!(kind, K::ARRAY_EXPR | K::CALL_EXPR | K::METHOD_CALL_EXPR | K::REF_EXPR);
+    of_unsafe_code || of_types || of_unwrap_and_bytes || matches!(kind, K::FOR_EXPR | K::IF_EXPR | K::RECORD_EXPR_FIELD | K::STMT_LIST)
+}
+
 /// What [`lint_syntax`] finds for the crates at `at` in `crates`.
 fn lint_for(
     text: &str,
@@ -128,7 +138,7 @@ fn lint_for(
     let outside = tokens::Scope::default();
     crate::work::metered("names_scan", || crate::syntax::scan::enter(file.syntax()));
     let names = tokens::Names::new(own.year);
-    for node in file.syntax().descendants() {
+    for node in walk::nodes(file.syntax(), |kind| wants(kind) || crate::syntax::wants(kind)) {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
         match node.kind() {
             SyntaxKind::MACRO_CALL => {

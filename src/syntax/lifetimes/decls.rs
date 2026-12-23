@@ -2,6 +2,7 @@
 //! say. For a name from another crate or file this has no answer.
 
 use super::refs::Scope;
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, AstNode, HasGenericArgs, HasName};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -75,7 +76,11 @@ impl Decls {
     fn scan(root: &SyntaxNode) -> Decls {
         let mut out = Decls::default();
         out.modules.insert(Vec::new());
-        for node in root.descendants() {
+        let read = |kind| {
+            use SyntaxKind as K;
+            matches!(kind, K::STRUCT | K::ENUM | K::UNION | K::TYPE_ALIAS | K::TRAIT | K::MACRO_RULES | K::MODULE | K::USE_TREE)
+        };
+        for node in nodes(root, read) {
             match node.kind() {
                 SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION | SyntaxKind::TYPE_ALIAS | SyntaxKind::TRAIT => {
                     let Some(name) = node.children().find_map(ast::Name::cast) else { continue };
