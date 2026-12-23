@@ -34,13 +34,14 @@
 //! another package loads by an `include!` or a macro, is missed.
 
 use crate::builds::enabled;
+use crate::conf::CARGO;
 use crate::dependents::dependents;
 use crate::files::Files;
 use crate::manifest;
 use crate::modtree::{Summary, may_load, summarize};
 use crate::needed::Whole;
 use crate::targets::{Found, look};
-use crate::tree::{Scope, lint_files, lint_scoped};
+use crate::tree::{Scope, Skip, lint_files, lint_scoped};
 use crate::{Cache, Config, Finding, nesting};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, TextSize};
@@ -76,7 +77,7 @@ pub struct Change {
     pub hits: usize,
     /// The files of a crate that couldn't be read as UTF-8 text, as they are at the head: what is added may lack theirs.
     pub unreadable: Vec<String>,
-    /// The others that couldn't be read at the head, which no crate uses: see [`Report::skipped`](crate::Report::skipped).
+    /// The others that couldn't be read at the head, which no crate is seen to use: see [`Report::skipped`](crate::Report::skipped).
     pub skipped: Vec<String>,
     /// The files that a crate has in more ways than nagz follows, at the head: see [`Report::cut`](crate::Report::cut).
     pub cut: Vec<String>,
@@ -91,6 +92,9 @@ pub struct Change {
     pub unchecked_base: Vec<(String, String)>,
     /// See [`Report::warnings`](crate::Report::warnings), at the head.
     pub warnings: Vec<(String, String)>,
+    /// See [`Report::skips`](crate::Report::skips): the files are those of the change at the head, and a path is there when either
+    /// side has a Rust file in it.
+    pub skips: Vec<Skip>,
     /// Every head finding under a key whose count rose, in path then source order.
     pub added: Vec<Added>,
 }
@@ -121,6 +125,11 @@ pub fn subtract(base: &[Located], head: &[Located]) -> Vec<Added> {
 /// The `Cargo.toml` and `clippy.toml` names that change a package's levels.
 fn is_config(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "Cargo.toml" || n == "clippy.toml" || n == ".clippy.toml")
+}
+
+/// Whether nagz may take names in a `cfg` for on or off by the file `path`: a build script, or cargo's configuration.
+fn sets_names(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "build.rs") || CARGO.iter().any(|name| path == Path::new(name))
 }
 
 /// `src/lib.rs` or `src/main.rs`: its inner attributes are part of its package's levels.
@@ -226,8 +235,8 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         under.push(head.root().to_path_buf());
         all_from.push(head.root().to_path_buf());
     }
-    if changed.iter().any(|p| is_config(p)) {
-        // A manifest may turn on a feature of another package.
+    if changed.iter().any(|p| is_config(p) || sets_names(p)) {
+        // A manifest may turn on a feature of another package, and a new build script or cargo's configuration names in a `cfg`.
         let [was, now] = sides.map(|side| enabled(side));
         for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir)) {
             under.push(dir.clone());
@@ -400,6 +409,9 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         after = lint_scoped(head, config, cache, threads, Some(&scope)).0;
     }
     let others = |base: Vec<String>, head: &[String]| base.into_iter().filter(|p| !head.contains(p)).collect();
+    for (now, was) in after.skips.iter_mut().zip(&before.skips) {
+        now.there |= was.there;
+    }
     let unchecked = after.unchecked();
     let unchecked_base = before.unchecked().into_iter().filter(|u| !unchecked.contains(u)).collect();
     let mut change = Change {
@@ -411,6 +423,7 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         unchecked_base,
         unchecked,
         warnings: after.warnings,
+        skips: after.skips,
         unreadable: after.unreadable,
         skipped: after.skipped,
         cut: after.cut,

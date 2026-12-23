@@ -17,6 +17,11 @@ const TRY_FROM: u32 = 34;
 /// The first Rust with the associated constants of the numeric types (`legacy_numeric_constants`).
 const NUMERIC_ASSOCIATED_CONSTANTS: u32 = 43;
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::BIN_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::PATH_EXPR | SyntaxKind::USE)
+}
+
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;

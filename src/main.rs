@@ -1,4 +1,4 @@
-//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings] [-W|-A|-D|-F LINT]..`
+//! `nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
 //!
@@ -10,6 +10,12 @@
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
 //! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides. `-W`, `-A`, `-D` and
 //! `-F` set the level of a lint or a group (`-W clippy::pedantic`) after the manifest's and before attributes.
+//!
+//! `--skip` leaves out the files at a path from `root` that no crate of the workspace is seen to load.
+//!
+//! With `--cache`, what a file's bytes and levels gave before is taken from `FILE`, and what is new is added. What no run has used
+//! for `--cache-max-age` days (14) goes, but not the newest set of its levels and version of nagz; then the least recently used
+//! goes until the file has at most `--cache-max-size` MiB (32). A file that isn't a cache of nagz is left as it is.
 //!
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
 //! the workspace's docs.
@@ -25,15 +31,16 @@
 //! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
 //! their level.
 
-use nagz::{CONF_DIR, Cache, Config, Lint, conf_dir, git, lint_change, lint_tree};
-use std::path::{Path, PathBuf};
-use std::time::Instant;
+use nagz::{CONF_DIR, Cache, CacheFile, Config, Limits, Lint, Skip, conf_dir, git, lint_change, lint_tree};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The command line.
 #[derive(Default)]
 struct Args {
     root: PathBuf,
     cache_file: Option<PathBuf>,
+    limits: Limits,
     threads: Option<usize>,
     config: Config,
     base: Option<String>,
@@ -50,10 +57,23 @@ impl Args {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         let mut out = Args::default();
         let mut root = None;
+        let mut limited = false;
         while let Some(arg) = args.next() {
             let mut value = |what: &str| args.next().filter(|v| !v.starts_with('-')).ok_or_else(|| format!("{arg} needs {what}"));
             match arg.as_str() {
                 "--cache" => out.cache_file = Some(value("a file")?.into()),
+                "--cache-max-age" => {
+                    let days = value("a number of days")?;
+                    let days: u32 = days.parse().map_err(|_| format!("--cache-max-age {days}: not a number of days"))?;
+                    out.limits.max_age = Duration::from_hours(24 * u64::from(days));
+                    limited = true;
+                }
+                "--cache-max-size" => {
+                    let size = value("a number of MiB")?;
+                    let size: u32 = size.parse().map_err(|_| format!("--cache-max-size {size}: not a number of MiB"))?;
+                    out.limits.max_bytes = u64::from(size) << 20;
+                    limited = true;
+                }
                 "--threads" => {
                     let n = value("a number")?;
                     out.threads = Some(n.parse().map_err(|_| format!("--threads {n}: not a number"))?);
@@ -64,6 +84,7 @@ impl Args {
                         .force_warn
                         .push(Lint::from_name(&name).ok_or_else(|| format!("--force-warn {name}: not a lint nagz ports"))?);
                 }
+                "--skip" => out.config.skip.push(skipped_path(&value("a file or a directory")?)?),
                 "-Dwarnings" | "--deny=warnings" => out.config.deny_warnings = true,
                 "-D" | "--deny" | "-W" | "--warn" | "-A" | "--allow" | "-F" | "--forbid" => {
                     let name = value("a lint or a group")?;
@@ -95,9 +116,19 @@ impl Args {
         if !out.root.is_dir() {
             return Err(format!("{}: not a directory", out.root.display()));
         }
-        if out.doc_links && (out.base.is_some() || out.cache_file.is_some() || !out.config.force_warn.is_empty() || out.levels) {
+        if limited && out.cache_file.is_none() {
+            return Err("--cache-max-age and --cache-max-size go with --cache".into());
+        }
+        if out.doc_links
+            && (out.base.is_some()
+                || out.cache_file.is_some()
+                || !out.config.force_warn.is_empty()
+                || !out.config.skip.is_empty()
+                || out.levels)
+        {
             return Err(
-                "--doc-links reads the whole workspace: it takes no --base, --cache, --force-warn, -W, -A, -D or -F of a lint".into()
+                "--doc-links reads the whole workspace: it takes no --base, --cache, --force-warn, --skip, -W, -A, -D or -F of a lint"
+                    .into(),
             );
         }
         if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
@@ -115,7 +146,7 @@ fn main() {
         println!("nagz {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let Args { root, cache_file, threads, mut config, base, doc_links, private_items, packages, .. } =
+    let Args { root, cache_file, limits, threads, mut config, base, doc_links, private_items, packages, .. } =
         Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
             eprintln!("nagz: {why}");
             std::process::exit(2);
@@ -131,7 +162,8 @@ fn main() {
     }
     let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let started = Instant::now();
-    let mut cache = cache_file.as_ref().and_then(|p| std::fs::read(p).ok()).map_or_default(|b| Cache::from_bytes(&b));
+    let (cache_file, cache) = cache_file.map(|path| CacheFile::load(&path)).unzip();
+    let mut cache: Cache = cache.unwrap_or_default();
     let loaded = started.elapsed();
     let code = if let Some(rev) = base {
         change(&root, &rev, &config, &mut cache, threads).unwrap_or_else(|e| {
@@ -144,6 +176,7 @@ fn main() {
             std::process::exit(2);
         }
         let report = lint_tree(&root, &config, &mut cache, threads);
+        note_skips(&report.skips);
         let unchecked = report.unchecked();
         if report.files == 0 && unchecked.is_empty() {
             eprintln!("{}: no Rust file to check", root.display());
@@ -164,8 +197,14 @@ fn main() {
         warn(&report.warnings);
         exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &unchecked, &[])
     };
-    if let Some(Err(e)) = cache_file.as_ref().map(|path| std::fs::write(path, cache.to_bytes())) {
-        eprintln!("cache not written: {e}");
+    if let Some(file) = cache_file {
+        match file.save(cache, &limits, SystemTime::now()) {
+            Err(e) => eprintln!("cache not written: {e}"),
+            Ok(Some(size)) if size > limits.max_bytes => {
+                eprintln!("note: this run alone used {size} bytes of the cache, more than --cache-max-size allows; they were kept");
+            }
+            Ok(_) => {}
+        }
     }
     std::process::exit(code);
 }
@@ -173,6 +212,32 @@ fn main() {
 /// A name that is no ported lint and no group is an error, as with `--force-warn`: a typo would pass in silence.
 fn refuse_unknown(flag: &str, name: &str) -> Result<(), String> {
     if Config::knows(name) { Ok(()) } else { Err(format!("{flag} {name}: not a lint nagz ports, nor a group")) }
+}
+
+/// The path of a `--skip`, which findings are printed with: from the root, and in it. The root itself isn't one.
+fn skipped_path(given: &str) -> Result<PathBuf, String> {
+    let mut path = PathBuf::new();
+    for part in Path::new(given).components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            _ => return Err(format!("--skip {given}: not a path from the root, as findings are printed with")),
+        }
+    }
+    if path.as_os_str().is_empty() { Err(format!("--skip {given:?}: it names no file or directory in the root")) } else { Ok(path) }
+}
+
+/// Say what each `--skip` left out. One where there is no Rust file is a bad argument: the files it is for are linted, or
+/// they are gone.
+fn note_skips(skips: &[Skip]) {
+    for Skip { path, left_out, linted, .. } in skips.iter().filter(|s| s.there) {
+        let but = if *linted == 0 { String::new() } else { format!(", and {linted} linted, which a crate loads or may load") };
+        eprintln!("note: --skip {}: {left_out} files left out{but}", path.display());
+    }
+    if let Some(skip) = skips.iter().find(|s| !s.there) {
+        eprintln!("nagz: --skip {}: no Rust file there, from the root", skip.path.display());
+        std::process::exit(2);
+    }
 }
 
 /// The level that `-W` and the like set.
@@ -185,10 +250,10 @@ fn command_line_level(flag: &str) -> nagz::Level {
     }
 }
 
-/// Name what wasn't read and no crate uses, which is no error.
+/// Name what wasn't read and no crate is seen to use, which is no error: a macro or an `include!` that nagz doesn't follow may.
 fn note_skipped(paths: &[String]) {
     for path in paths {
-        eprintln!("note: {path} wasn't checked: it can't be read or nests too deep, and no crate uses it");
+        eprintln!("note: {path} wasn't checked: it can't be read or nests too deep, and no crate is seen to use it");
     }
 }
 
@@ -221,6 +286,7 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
     if base.failed() > 0 {
         return Err(git::GitError(format!("git cat-file couldn't give {} of the base's files", base.failed())));
     }
+    note_skips(&found.skips);
     for a in &found.added {
         let (f, item) = (&a.at.finding, if a.at.item.is_empty() { "the file's top level" } else { &a.at.item });
         println!(

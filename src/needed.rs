@@ -359,6 +359,9 @@ impl Files for Whole<'_> {
     fn omits(&self, dir: &Path) -> bool {
         self.source.omits(dir)
     }
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        self.source.cargo_configs_outside()
+    }
     fn left_out(&self, dir: &Path) -> bool {
         // A member in a vendored package is listed.
         let nearest = dir.ancestors().find(|d| self.vendored.contains(*d) || self.members.dirs.contains(*d));

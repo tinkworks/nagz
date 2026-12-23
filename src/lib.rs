@@ -7,6 +7,7 @@
 
 mod builds;
 mod cache;
+mod cache_file;
 mod cargo_lints;
 mod cfg;
 mod change;
@@ -50,7 +51,8 @@ mod tokens;
 mod tree;
 mod work;
 
-pub use cache::Cache;
+pub use cache::{Cache, Limits};
+pub use cache_file::CacheFile;
 pub use change::{Added, Change, Located, items_at, lint_change, lint_located, subtract};
 pub use conf::{CONF_DIR, Outside, conf_dir};
 pub use config::{Config, Level};
@@ -59,4 +61,4 @@ pub use lints::Lint;
 pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
 pub use syntax::arguments::StdNames;
-pub use tree::{Report, lint_files, lint_tree};
+pub use tree::{Report, Skip, lint_files, lint_tree};

@@ -172,6 +172,9 @@ pub struct Config {
     /// The directory in which the search for a `clippy.toml` starts for every package, whichever has one nearer: what
     /// `CLIPPY_CONF_DIR` names, as [`conf_dir`](crate::conf_dir) gives it.
     pub conf_dir: Option<PathBuf>,
+    /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
+    /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
+    pub skip: Vec<PathBuf>,
     /// The options of the lints that read names.
     pub(crate) items: crate::item_options::ItemOptions,
     /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
@@ -220,6 +223,7 @@ impl Default for Config {
             force_warn: Vec::new(),
             deny_warnings: false,
             conf_dir: None,
+            skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
             flow: crate::syntax::flow::Flow::default(),
         }

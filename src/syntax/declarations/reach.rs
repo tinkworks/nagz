@@ -6,6 +6,7 @@
 //! on what is exported is silent on a "maybe".
 
 use crate::source::own_attrs;
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -68,7 +69,7 @@ thread_local! {
 fn named_by_a_pub_use(root: &SyntaxNode, name: &str) -> bool {
     PUB_USE_NAMES.with_borrow_mut(|cache| {
         if cache.as_ref().is_none_or(|(known, _)| known != root) {
-            let names = crate::work::counted(root.descendants())
+            let names = nodes(root, ast::Use::can_cast)
                 .filter_map(ast::Use::cast)
                 .filter(|u| is_pub(u.syntax()))
                 .flat_map(|u| {

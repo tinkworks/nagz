@@ -112,6 +112,10 @@ fn list(node: &SyntaxNode, test: Option<bool>) -> List {
 /// The attributes and doc comments of `node` in the order a parser gives them: its own, then those in its body.
 pub(in crate::syntax) fn written(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + use<> {
     let leading = |n: &SyntaxNode| {
+        // Most nodes have none, and are asked in the green tree, which allocates nothing.
+        if crate::syntax::leading(n).next().is_none() {
+            return Vec::new();
+        }
         counted(n.children()).take_while(|c| matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT)).collect::<Vec<_>>()
     };
     let own = if ast::AnyHasAttrs::can_cast(node.kind()) { leading(node) } else { Vec::new() };

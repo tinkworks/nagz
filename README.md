@@ -18,15 +18,35 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 ## Use
 
 ```bash
-nagz [root] [--cache FILE] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
+nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
 nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
 nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
 nagz [root] -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
+nagz [root] --skip bench                   # not the files in there that no crate is seen to load (repeatable)
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
 nagz --version                             # prints `nagz <version>` and checks nothing (alone, or -V)
 ```
 
 `root` is a directory, the current one when left out; it and the options go in any order.
+
+`--cache FILE` keeps what nagz found by the hash of a file's bytes and its levels, so runs, checkouts and branches can share
+one file. What one run used last, of one version of nagz and one choice of levels, is a set. The file stays small by itself:
+
+- A set that no run has used for 14 days goes (`--cache-max-age DAYS`), at the end of a run that writes the file. The last use is
+  recorded to the day, so it may go a day later. The newest set of each version of nagz and each choice of levels
+  stays, however old.
+- While the file that such a run writes is over 32 MiB (`--cache-max-size MIB`), the least recently used set goes, the newest ones too. What the run at hand
+  used stays whatever it takes, and a line on stderr says so when that is more than the limit. Raise the limit when large trees share a file:
+  a run on one may drop another's set.
+- A run that adds nothing, drops nothing and used nothing recorded over a day ago (with the default age) doesn't write the
+  file.
+- Runs may share the file at the same time: each locks it to write, adds to what the others wrote, and puts a new file in its
+  place. So its directory has to be writable. A run that can't get the lock in 2 seconds, or can't write, says `cache not
+  written` on stderr; its findings and its exit code are the same. Where files can't be locked, two runs that end at once may
+  lose what one of them added.
+- A symbolic link is followed, and stays. A hard link isn't: the other name keeps the old content. A file that isn't a cache of nagz is never overwritten, unless it is empty.
+- nagz deletes no file but its own unfinished one. A run that is killed while it writes leaves that behind, as
+  `.nagz-cache-<process>-<n>.tmp`; delete it by hand.
 
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` and
 `--doc-links` too.
@@ -84,7 +104,38 @@ such as `println!` take and a word after `fn` or `.`. An `include!` whose path n
 unless its file says `OUT_DIR`. So nagz may lint one that clippy doesn't read. It misses the findings of one that a macro loads without
 naming it (`all_tests!()` of a crate that isn't in the tree, or a macro of your own that is given `env!("LIST")`), that a file which a
 build script wrote loads, or that a macro with the name of one of std's loads. When cargo refuses the manifest, every file
-is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read it.
+is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read
+it. `--skip` leaves such files out.
+
+### Leave files out
+
+`--skip <path>` leaves out the Rust files at `path`, a file or a directory, that no crate is seen to load: programs that a benchmark
+script hands to `rustc`, or a test's fixtures. `path` starts at the root, as the paths of findings do, and is no pattern. It never
+hides a file that nagz sees a workspace member load, by a target, a `mod` or a `#[path]`: such a file is linted all the same,
+and so is one that a `mod` in a macro's tokens in such a crate names. What only a package outside of the workspace loads, such as a
+fixture's, is left out, and what is wrong with its `mod`s is no error.
+stderr says how many files of each kind there are:
+
+```
+$ nagz . -D warnings --skip bench
+note: --skip bench: 15 files left out, and 26 linted, which a crate loads or may load
+```
+
+- nagz doesn't see what an `include!`, a macro that names no `mod`, or a file that a build script wrote loads. Don't skip a
+  file that is loaded only so: clippy lints it, and nagz then says nothing of it but its place in that count.
+- A path without a Rust file, the root itself and a path out of it are a bad argument (exit 2), and so is, without `--base`,
+  a skip that leaves nothing to lint. With `--base` it is enough that one side has a Rust file there, and the counts are of the
+  files that the change reaches.
+- A file that is left out is still read: a macro it defines and a `mod` in it count for the other files as they do without `--skip`.
+- It isn't cargo's `--exclude`, which names a package.
+
+On 2026-12-23, on an Apple M3 Max, with `nagz . -D warnings` at a commit of each one's `main`, all of it in files that no target loads:
+
+| repository | findings | with | findings |
+|---|--:|---|--:|
+| tinkworks/rok at 9394ad4 | 67 | `--skip bench` | 0 |
+| tinkworks/brrrlift at b9b1abe | 87 | `--skip patches/checks` | 0 |
+| tinkworks/rune-a11y-lint at 152b86d | 3 | `--skip tests/fixtures` | 0 |
 
 ### Use it in a repository
 
@@ -92,9 +143,8 @@ The goal is nagz in place of clippy in every tinkworks repository and in simee. 
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
-- Every other lint. In the failed CI runs that GitHub still had on 2026-12-20 (the last 200 of each repository below),
-  no clippy step failed on a lint nagz ports. They failed on `cognitive_complexity`, `map_unwrap_or`,
-  `disallowed_methods` and `useless_concat`, or on one of the next line's.
+- Every other lint, and what a ported lint misses: "Which repositories can switch" below has the failures of CI that
+  nagz would have missed.
 - rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_*`, `deprecated` and the rest.
 - Compiling: every feature set, the examples, and the code for another target (`clippy --target` for macOS and Windows).
   nagz reads that code whatever its `cfg`, but doesn't check that it compiles.
@@ -124,8 +174,9 @@ And what to know of nagz itself before it gates anything:
   `cfg` it doesn't know, two `cfg`s that aren't known to be on together, another crate's name, or a name that a `cfg`
   leaves out of some builds, and a crate that asks for more proofs than a bound of work per crate allows (`FUEL_BASE`) is
   read without them.
-- Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`). A `clippy.toml` above that root counts,
-  as it does for clippy.
+- Like cargo, it leaves a nested workspace alone, with every package below its root that isn't a member of the workspace it is
+  run on: run it once for each (`nagz desktop`). Run on a directory with no `Cargo.toml` of its own, it does lint those packages.
+  A `clippy.toml` above that root counts, as it does for clippy.
 
 From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
 
@@ -145,6 +196,37 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
     nagz=$(scripts/pinned-binary.sh tinkworks/nagz)
     "$nagz" . -D warnings
 ```
+
+### Which repositories can switch
+
+A repository's pull requests move from clippy to nagz once nagz covers every clippy lint that has failed there
+(tinkworks/mek#363; #44 tracks it). Read on 2026-12-23 for the 28 Rust repositories of tinkworks: the logs of the
+failed jobs in CI runs whose last attempt failed. Left out are workflows and jobs whose name says that they run no
+clippy, spectra's runs up to 2026-08-06 and two of pgmem's in May, whose logs GitHub no longer had. 24 runs failed on a clippy lint, on 8
+lints between them, and nagz ports all 8. A ported lint can still miss the site, so nagz (43eecec) ran on the head
+commit of each of the 24 and on each repository's main, as `nagz . -D warnings` (in `desktop/` too for spectra):
+
+| repositories | clippy lints that failed (runs) | nagz on those commits | what is in the way |
+|---|---|---|---|
+| ci-verdict, kae-spectra-proc, kae-spectra-sys, lock-rules, one-unit, perf-report, release-plan, repo-rules, repo-upkeep, rune-goldens, rune-i18n-lint, rune-render-lint, rune-web-build, tlala | none | | nothing found |
+| kae-spectra-host | `doc_markdown` (2) | finds both | nothing found |
+| brrrlift, nagz, rok, rune-a11y-lint | none | | findings on main in files that their clippy step doesn't lint (#98) |
+| pgmem | `cognitive_complexity` (6) | finds all 6 with `-D clippy::cognitive_complexity`, as its CI passes to clippy | that CI step has `--lib --bins`, and nagz with the flag also reports 3 test functions on main (#105) |
+| pgmig | `cognitive_complexity` (2) | finds both, with the same flag | the same, with 1 test function |
+| spectra | `cognitive_complexity` (1), `disallowed_methods` (1) | finds the first; none of the second's 162 sites | they are in `desktop/`, whose `clippy.toml` is the one above it; #99, fixed since that run, has nagz find 139 of the 162 |
+| erk | `needless_raw_string_hashes` and `type_complexity` (the same 2), `map_unwrap_or` (1) | finds all but `map_unwrap_or` | `map_unwrap_or` |
+| tot | `map_unwrap_or` (1), `useless_concat` (1) | finds `useless_concat` | `map_unwrap_or` |
+| rust-build | `map_unwrap_or` (2), `unused_async` (1) | finds `unused_async` | `map_unwrap_or` |
+| mek | `map_unwrap_or` (2) | finds 1 | `map_unwrap_or` |
+| ci-setup, reseetz | `map_unwrap_or` (1 each) | finds neither | `map_unwrap_or` |
+
+- `map_unwrap_or` is found in 1 of its 8 runs. Six of the seven misses are one line, copied from repository to repository:
+  `lock(&self.inner).rows.get(&id).map(..).unwrap_or_default()`. That `get` gives an `Option` there takes types to know. In ci-setup
+  the receiver is a local that a block gave its value.
+- "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
+  isn't in them.
+- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 that was 06c7d635, which has 85 of the 184 lints, and of the 8 above only
+  `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
 ### A change against its base
 
@@ -203,7 +285,7 @@ loads the whole workspace and runs its build scripts and proc macros (by `cargo 
 check; what it saves over `cargo doc` is the documentation of every crate. Like cargo, it checks the whole workspace that
 `root` is in, from any directory of it that has a Rust file.
 
-It goes with `-D warnings`, not with `--base`, `--cache` or `--force-warn`, which are a bad argument here (exit 2): none of
+It goes with `-D warnings`, not with `--base`, `--cache`, `--force-warn` or `--skip`, which are a bad argument here (exit 2): none of
 them would do anything. Exit codes: 0, 1 and 2 as above (2 too for a build without the feature), and, with `-D warnings` or
 without:
 
@@ -293,15 +375,19 @@ and a `PBT_REPLAY=tpbt2_...` line.
 - **The files that clippy reads** (`targets`): packages with random `auto*` keys, editions, `[[..]]` tables, build scripts and files in
   the usual places, each file with one finding: nagz and clippy must report the same files. Then files that are no target and that
   `mod`s and macros load in 8 ways, one from another: nagz must report each that clippy does, and none that nothing names.
-- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
+- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, pruned, warm after an edit and
   off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
   shapes (nested and chained globs, nested modules, long method and operator chains, nested blocks, parens and types, many
   functions, modules and attributes) at four times the size within 40 times, which a factorial lookup fails.
+- **Paths against the kernel** (`src/files/props.rs`): random trees of directories, files and symbolic links (relative, absolute, to
+  one another and out of the tree), on disk and in memory, and paths that climb through them: what nagz makes of a path must be
+  the file that the kernel opens, by the name that a listing of the tree has for it.
 
 ```bash
 cargo nextest run --test props                                   # a pull request: fixed seed, few cases
 NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
+NAGZ_PROPS=weekly cargo test --profile ci --lib files::props     # 10,000 trees at a random seed, where a pull request makes 200
 NAGZ_PROPS=weekly cargo test --profile ci --test change          # 4,000 changes at a random seed, which PBT_SEED= replays
 NAGZ_PROPS=weekly cargo test --profile ci --test cuts            # every cut of the fixtures, where a pull request cuts within a budget
 PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
@@ -373,11 +459,16 @@ once for each level that differs, as `cargo clippy --all-targets` does, and fail
 `cfg(test)`, `cfg(miri)` and the like leave the code out of gives it no level when another crate has it. One that a feature
 or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
 that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
-outside tests only when a manifest of the workspace turns `x` on, and a target with `required-features` only when they all
-are: with `--all-features`, clippy can find more there. A crate of another package of the workspace judges by its
-own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file that one package has in more than 64
-ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8. One that no crate loads, such
-as a test's data, is only named on stderr.
+outside tests only when a member of the workspace, or a package that one depends on by a `path`, turns `x` on: with
+`--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
+`has_x`: a `rustflags` in cargo's configuration at the root or above it (neither the environment's nor one that only `CARGO_HOME` leads to), or the
+package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
+only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
+dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry. A crate of another
+package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
+that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
+One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
+loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
@@ -903,6 +994,13 @@ pull request CI compares the lines with the base's (`scripts/speed.py record --b
 `why`, or by the budget of the lints it got. CI prints the table in the run's summary. `NAGZ_SPEED_ON=DIR cargo t
 no_meter_counts --no-capture` prints it for a workspace of yours, and judges nothing.
 
+One walk feeds the lints of `src/syntax/`. `FAMILIES` (`src/syntax/mod.rs`) has a line for each family with the kinds of node
+that it is for: those that `wants` beside its `check` says, or for a small one those said there. A family is called on nodes of
+those kinds alone. The walk (`src/syntax/walk.rs`) looks for them in the parser's green tree and makes a `SyntaxNode`, which is
+an allocation, only of a node that some lint wants and of those around it. A kind that a `check` looks at and its `wants` leaves
+out would be a lint that never fires, so a test runs every such family on all nodes of the fixtures and wants the same findings.
+What a lint needs of a whole file it reads once, with `walk::nodes` and the kinds it needs, or adds to the names in `scan.rs`.
+
 Times are for people to read. A pull request that ports lints or changes the engine shows this table:
 
 ```bash
@@ -933,6 +1031,15 @@ The findings of the two builds are the same at the default levels. The work is 2
 after: the lints that look at every node first read the green tree for the word or the sign they need (`any_token`, which
 allocates nothing), and those of the doc lints and the lifetime lints that read a whole item do so only for items that have docs or
 declare a lifetime.
+
+The kinds of node (#68), measured on 2026-12-23, Apple M3 Max, 16 cores, load 21, 184 lints, release builds, `scripts/speed.py table
+--reps 7`, main at d0594f4 before and this change after, on simee at its pin and on lock-rules. The machine was busy, so read the
+instructions, which without a cache vary by under 1%, and not the times:
+
+| workspace | no cache, 4 threads | cached | one file changed (`--base HEAD`) | peak memory, no cache |
+|---|--:|--:|--:|--:|
+| large (1,833 files) | 125.4 to 90.4 G instructions (-28%) | 4.2 to 4.1 G | 1.49 to 1.46 G | 147 to 154 MB |
+| small (11 files) | 1,123 to 844 M instructions (-25%) | 52 to 52 M | 1,297 to 995 M (-23%) | 11 to 11 MB |
 
 ## License
 
