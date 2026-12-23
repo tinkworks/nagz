@@ -63,7 +63,7 @@ mod tests {
         corpora: BTreeMap<String, Value>,
         /// The entries of `KNOWN` in the property tests: tag, and lints (none for any lint).
         known: Vec<(String, Vec<String>)>,
-        /// The lints whose constructs the property tests generate, and the names of the tests.
+        /// The lints that the crates of the property tests have findings of (`GENERATED`), and the names of the tests.
         generated: Vec<String>,
         tests: String,
     }
@@ -120,7 +120,7 @@ mod tests {
             fixtures: json("scoreboard/fixtures.json"),
             corpora,
             known: known_in(&read("tests/props/vs_clippy.rs")),
-            generated: quoted(&read("tests/props/model.rs")),
+            generated: quoted(within(&read("tests/props/model.rs"), "const GENERATED: &[&str] = &[", "\n];")),
             tests,
         }
     }
@@ -171,7 +171,7 @@ mod tests {
             }
         }
         if !world.generated.iter().any(|l| l == lint) {
-            out.push("the property tests generate no code for it (tests/props/model.rs)".into());
+            out.push("the property tests' crates have no finding of it (`GENERATED` in tests/props/model.rs)".into());
         }
         let found = differences(lint, gap, evidence, world);
         for difference in &found {

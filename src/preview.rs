@@ -173,7 +173,7 @@ impl Checked {
             let lints: Vec<&NotChecked> = lints.iter().filter(|l| l.level >= Level::Deny).collect();
             if !lints.is_empty() {
                 let path = if path.is_empty() { "the command line" } else { path };
-                let how = "`preview` in `[workspace.metadata.nagz]` turns one on, and `off` leaves it to clippy";
+                let how = "in `[workspace.metadata.nagz]`, `preview` turns on one that is in preview, and `off` leaves either to clippy";
                 out.push((path.to_string(), format!("{AT_DENY}: {}; {how}", listed(&lints))));
             }
         }

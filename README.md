@@ -186,11 +186,11 @@ checks it against the rest of the repository:
 - every pinned corpus was compared with it on, at its levels and forced to warn, with no difference (`scoreboard/<name>.json`);
 - it was compared on 200 crates of crates.io or more, with the clippy that the repository pins, and with no difference. The date, the
   command and the counts are in the table: CI can't run it again, so a reviewer does;
-- the property tests generate code for it (`tests/props/model.rs`), and no entry of their `KNOWN` is about it. An entry about every
+- the property tests' crates have findings of it (`GENERATED` in `tests/props/model.rs`, which a test holds against 1,000 of them), and no entry of their `KNOWN` is about it. An entry about every
   lint counts for each one: `cfg-off` and `cfg-attr-other` stop every lint today;
 - it has no `Lint::gap`.
 
-On 2026-12-23 every lint has a gap, the corpora were compared without 136 of the 184, and the property tests generate no code for 123.
+On 2026-12-23 every lint has a gap, the corpora were compared without 136 of the 184, and the property tests' crates have no finding of 133.
 
 A difference is allowed only where clippy is wrong, and the table then has, for each, the smallest code that shows it, why
 clippy is wrong, the test that holds nagz to it, and the issue at clippy's. When a new record of the scoreboard has a difference that
@@ -428,7 +428,7 @@ glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, ma
 nearly triggers 66 of the 184 ported lints (the 23 of batch 1 (#61) too, in 33 more kinds of code: `cognitive_complexity`, `map_unwrap_or`, `unused_async` and the rest), `blanket_clippy_restriction_lints`, `byte_char_slices`, `dbg_macro`, `duplicate_mod`,
 `duplicated_attributes`, `lint_groups_priority`, `missing_safety_doc`, `mixed_attributes_style`, `needless_bool`,
 `needless_range_loop`, `needless_return`, `non_minimal_cfg`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
-`unwrap_used` and 25 of batch 12 (the doc, name, import, lifetime and number lints); the other 118 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+`unwrap_used` and 25 of batch 12 (the doc, name, import, lifetime and number lints); the others are not generated. 51 have a finding in 1,000 generated crates, at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules

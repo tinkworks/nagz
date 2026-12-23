@@ -86,6 +86,26 @@ fn off_silences_a_lint_and_the_command_line_comes_after_it() {
     assert_eq!(found(&run(&manifest, LIB, &with(&["clippy::todo"]))), ["clippy::todo", "clippy::unwrap_used"]);
 }
 
+/// Clippy looks for `needless_raw_string_hashes` only where `needless_raw_strings` is allowed, and for `unicode_not_nfc` only where
+/// `non_ascii_literal` is. That nagz leaves the first of a pair alone doesn't allow it for clippy, which has only the first here.
+#[test]
+fn a_lint_that_is_off_still_hides_what_clippy_does_not_find() {
+    let lib = "pub const A: &str = r#\"abc\"#;\npub const B: &str = \"e\u{301}\";\n";
+    let hiding = ["clippy::needless_raw_strings", "clippy::non_ascii_literal"];
+    let hidden = ["clippy::needless_raw_string_hashes", "clippy::unicode_not_nfc"];
+    let lints = |level: &str| {
+        let line = |name: &&str, level: &str| format!("{} = \"{level}\"\n", &name["clippy::".len()..]);
+        let first: String = hiding.iter().map(|n| line(n, level)).collect();
+        format!("[lints.clippy]\n{first}{}", hidden.iter().map(|n| line(n, "deny")).collect::<String>())
+    };
+    assert_eq!(found(&run(&lints("warn"), lib, &with(&["all"]))), hiding);
+    assert_eq!(found(&run(&lints("warn"), lib, &with(&hidden))), [] as [&str; 0]);
+    let off = format!("{}[package.metadata.nagz]\npreview = [\"all\"]\noff = {hiding:?}\n", lints("warn"));
+    assert_eq!(found(&run(&off, lib, &Config::default())), [] as [&str; 0]);
+    // Where the first is allowed, clippy does look for the second.
+    assert_eq!(found(&run(&lints("allow"), lib, &with(&hidden))), hidden);
+}
+
 #[test]
 fn a_name_that_nagz_does_not_know_is_refused() {
     for (table, said) in [

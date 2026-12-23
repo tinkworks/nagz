@@ -389,13 +389,17 @@ impl Config {
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
-    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none.
+    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none. One that is off has
+    /// levels only where it hides another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own.
     pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], attrs: &[&str]) -> BTreeSet<Level> {
+        if !self.on.has(lint) && !crate::syntax::shadows::hides_one_of(lint, &self.on) {
+            return BTreeSet::new();
+        }
         let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
         // Nothing else depends on the build.
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
         let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
-        let levels = builds.iter().map(|&test| self.level_at(lint, test, attrs.iter().copied()));
+        let levels = builds.iter().map(|&test| self.level_if_on(lint, test, attrs.iter().copied()));
         levels.filter(|&l| l != Level::Allow).collect()
     }
 
