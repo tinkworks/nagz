@@ -93,7 +93,8 @@ it. `--skip` leaves such files out.
 `--skip <path>` leaves out the Rust files at `path`, a file or a directory, that no crate is seen to load: programs that a benchmark
 script hands to `rustc`, or a test's fixtures. `path` starts at the root, as the paths of findings do, and is no pattern. It never
 hides a file that nagz sees a workspace member load, by a target, a `mod` or a `#[path]`: such a file is linted all the same,
-and so is one that a `mod` in a macro's tokens names. What only a package outside of the workspace loads, such as a fixture's, is left out.
+and so is one that a `mod` in a macro's tokens in such a crate names. What only a package outside of the workspace loads, such as a
+fixture's, is left out, and what is wrong with its `mod`s is no error.
 stderr says how many files of each kind there are:
 
 ```

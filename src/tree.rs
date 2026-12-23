@@ -212,8 +212,13 @@ impl<'f> Packages<'f> {
 
     /// What the files of every package found inherit.
     fn module_tree(&self, summaries: &HashMap<PathBuf, Summary>) -> ModTree {
+        self.tree_of(summaries, |_| true)
+    }
+
+    /// [`Packages::module_tree`] of the packages in the directories that `of` takes. Its views number those alone.
+    fn tree_of(&self, summaries: &HashMap<PathBuf, Summary>, of: impl Fn(&Path) -> bool) -> ModTree {
         let none = Features::new();
-        let packages = self.dirs.iter().map(|dir| (dir.as_path(), self.features.get(dir).unwrap_or(&none)));
+        let packages = self.dirs.iter().filter(|dir| of(dir)).map(|dir| (dir.as_path(), self.features.get(dir).unwrap_or(&none)));
         ModTree::walk(packages, summaries, self.files)
     }
 
@@ -488,24 +493,24 @@ fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
 fn set_aside(
     skip: &[PathBuf],
     files: &[(PathBuf, usize)],
-    walked: (&Packages<'_>, &ModTree),
+    packages: &Packages<'_>,
     summaries: &HashMap<PathBuf, Summary>,
 ) -> HashSet<PathBuf> {
     if skip.is_empty() {
         return HashSet::new();
     }
-    let (packages, tree) = walked;
+    // The crates of the members alone: a file that a package outside of the workspace loads too, or alone, by a `mod` or in a
+    // macro, is judged by what the members do with it.
+    let tree = packages.tree_of(summaries, |dir| packages.files.members.has(dir));
     let reached = tree.reached(summaries, packages.files);
-    let loaded = |path: &PathBuf| match tree.views(path) {
-        // One that is below too many modules isn't followed, and that has to be said.
-        _ if tree.cut().contains(path) => true,
-        // A `mod` in a macro or a `cfg_attr` may load it.
-        [] => reached.contains(path),
-        views => views.iter().any(|(package, _)| packages.files.members.has(&packages.dirs[*package])),
-    };
-    let skip: Vec<PathBuf> = skip.iter().map(|s| packages.root.join(s)).collect();
-    let named = |path: &PathBuf| skip.iter().any(|s| path.starts_with(s));
-    files.iter().map(|(path, _)| path).filter(|path| named(path) && !loaded(path)).cloned().collect()
+    // One that is below too many modules isn't followed, and that has to be said.
+    let loaded = |path: &PathBuf| reached.contains(path) || tree.cut().contains(path);
+    files.iter().map(|(path, _)| path).filter(|path| in_a_skip(skip, packages, path) && !loaded(path)).cloned().collect()
+}
+
+/// Whether `path` is one of `skip`, or in one.
+fn in_a_skip(skip: &[PathBuf], packages: &Packages<'_>, path: &Path) -> bool {
+    path.strip_prefix(&packages.root).is_ok_and(|path| skip.iter().any(|s| path.starts_with(s)))
 }
 
 /// [`Report::skips`], of the run's `files`.
@@ -521,13 +526,14 @@ fn skips(skip: &[PathBuf], source: &Whole<'_>, files: &[&PathBuf], set_aside: &H
 }
 
 /// A report of what isn't in a file's own answer: what of a crate is cut, outside, refused or warned about, and the directories
-/// that couldn't be listed. What is said of a file of `set_aside` isn't in it.
+/// that couldn't be listed. What is said of a file of `set_aside` isn't in it, nor is what only such files load, or a link in a
+/// `skip` that is a place for the targets of no member.
 fn without_findings(
     source: &Whole<'_>,
     packages: &Packages<'_>,
     tree: &ModTree,
     cut: &BTreeSet<PathBuf>,
-    set_aside: &HashSet<PathBuf>,
+    (skip, set_aside): (&[PathBuf], &HashSet<PathBuf>),
 ) -> Report {
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
     let said = |of_packages: &BTreeSet<(PathBuf, String)>, of_files: &BTreeSet<(PathBuf, String)>| {
@@ -537,7 +543,13 @@ fn without_findings(
     let cut: BTreeSet<String> = cut.iter().chain(tree.cut()).filter(|p| !set_aside.contains(*p)).map(|p| shown(p)).collect();
     let (unlisted, skipped): (Vec<_>, Vec<_>) = source.unlisted().iter().partition(|dir| may_hold_a_crate_s(dir, packages, tree));
     let [unlisted, skipped] = [unlisted, skipped].map(|dirs| dirs.into_iter().map(|p| shown(p)).collect());
-    let outside = tree.outside().iter().chain(&packages.outside).chain(&source.outside).collect::<BTreeSet<_>>();
+    let a_member_s = |path: &Path| {
+        let own = path.ancestors().find(|dir| source.members.has(dir) || source.lists(&dir.join("Cargo.toml")));
+        own.is_none_or(|dir| source.members.has(dir))
+    };
+    let links = source.outside.iter().filter(|path| !in_a_skip(skip, packages, path) || a_member_s(path));
+    let loaded = tree.outside().iter().filter(|(_, by)| !set_aside.contains(by)).map(|(path, _)| path);
+    let outside = loaded.chain(&packages.outside).chain(links).collect::<BTreeSet<_>>();
     Report {
         cut: cut.into_iter().collect(),
         unlisted,
@@ -567,7 +579,7 @@ pub(crate) fn lint_scoped(
     let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
     let idle = idle(&packages.idle, &tree, &summaries, source, &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
-    let set_aside = set_aside(&base.skip, &files, (&packages, &tree), &summaries);
+    let set_aside = set_aside(&base.skip, &files, &packages, &summaries);
     let counts = |p: &PathBuf| asked(p) && !forgotten(p) && !idle.contains(p);
     let linted = |p: &PathBuf| counts(p) && !set_aside.contains(p);
     let configs = &packages.configs;
@@ -626,7 +638,7 @@ pub(crate) fn lint_scoped(
     for (path, f) in found.into_iter().filter(|(path, _)| !set_aside.contains(path)) {
         crate_wide.entry(shown(&path)).or_default().push(f);
     }
-    let mut report = without_findings(source, &packages, &tree, &cut, &set_aside);
+    let mut report = without_findings(source, &packages, &tree, &cut, (&base.skip, &set_aside));
     keep_summaries(&read, cache);
     // Without any crate, every file is linted by itself.
     let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains(&files[i].0);

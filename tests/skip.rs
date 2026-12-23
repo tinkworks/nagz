@@ -98,6 +98,62 @@ fn a_file_below_too_many_modules_is_not_taken_for_one_that_no_crate_loads() {
     }
 }
 
+/// A member and a package that is none may both load a file, each by a `mod` or by one in a macro's tokens: only what the member
+/// does counts.
+#[test]
+fn only_what_a_member_loads_is_kept_by_a_mod_or_in_a_macro() {
+    let ways = |path: &str| [format!("#[path = \"{path}\"]\nmod s;\n"), format!("x! {{ #[path = \"{path}\"] mod s; }}\n")];
+    let members = ways("../fx/src/s.rs");
+    for fixture in ways("s.rs") {
+        let mut files = vec![
+            ("Cargo.toml", PACKAGE),
+            ("src/lib.rs", ""),
+            ("fx/Cargo.toml", PACKAGE),
+            ("fx/src/lib.rs", &*fixture),
+            ("fx/src/s.rs", "mod below;\npub fn g() -> u8 {\n    return 1;\n}\n"),
+            ("fx/src/below.rs", UNWRAP),
+            ("fx/src/s/below.rs", UNWRAP),
+        ];
+        let report = lint(&files, &["fx"], &mut Cache::default());
+        assert_eq!((found(&report), report.skips[0].left_out), (vec![], 4), "{fixture}");
+        for member in &members {
+            files[1].1 = member;
+            let report = lint(&files, &["fx"], &mut Cache::default());
+            assert!(found(&report).contains(&"fx/src/s.rs") && found(&report).contains(&"fx/src/below.rs"), "{member}{fixture}");
+            assert_eq!(report.skips[0].left_out, 2, "{member}{fixture}: its own root and what nobody loads");
+        }
+    }
+}
+
+/// What a file that is left out loads from outside of the tree is as little of an error as what it lacks in it.
+#[test]
+fn a_package_that_is_left_out_may_lead_out_of_the_tree() {
+    let out = "#[path = \"../../../out.rs\"]\nmod z;\n";
+    let given = "#[cfg_attr(unix, path = \"../../../out.rs\")]\nmod z;\n";
+    for text in [out, given] {
+        let mut files =
+            vec![("Cargo.toml", PACKAGE), ("src/lib.rs", ""), ("fx/Cargo.toml", PACKAGE), ("fx/src/lib.rs", text), ("fx/src/z.rs", "")];
+        assert_eq!(lint(&files, &[], &mut Cache::default()).outside, ["../out.rs"], "{text}");
+        assert_eq!(lint(&files, &["fx"], &mut Cache::default()).unchecked(), [], "{text}");
+        // A member that has the same file is told.
+        files[1].1 = "#[path = \"../../out.rs\"]\nmod z;\n";
+        assert_eq!(lint(&files, &["fx"], &mut Cache::default()).outside, ["../out.rs"], "{text}");
+    }
+}
+
+/// A `tests` that is a link out of the tree is an error in a member, and not in a package that is left out.
+#[test]
+fn a_target_directory_that_leads_out_of_the_tree_is_an_error_in_a_member_alone() {
+    let member = format!("{PACKAGE}[workspace]\nmembers = [\"fx\"]\n");
+    for (root, outside) in [(PACKAGE, &[][..]), (&member, &["fx/tests"])] {
+        let files = [("Cargo.toml", root), ("src/lib.rs", ""), ("fx/Cargo.toml", PACKAGE), ("fx/src/lib.rs", "")];
+        let bytes = files.iter().map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()));
+        let memory = Memory::with_links(bytes, [(PathBuf::from("fx/tests"), PathBuf::from("/out/t"))]);
+        assert_eq!(lint_files(&memory, &skipping(&[]), &mut Cache::default(), 1).outside, ["fx/tests"], "{root}");
+        assert_eq!(lint_files(&memory, &skipping(&["fx"]), &mut Cache::default(), 1).outside, outside, "{root}");
+    }
+}
+
 /// A run with a skip and one without may take turns with one cache.
 #[test]
 fn a_skip_is_in_no_cache_key() {
