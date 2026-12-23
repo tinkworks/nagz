@@ -227,10 +227,24 @@ const CHAIN: usize = 4;
 #[test]
 fn a_change_adds_exactly_what_the_full_runs_differ_by() {
     let (cases, seed) = cases_and_seed();
+    changes_and_full_runs(cases, seed, &[]);
+}
+
+/// The same with `--skip`, which leaves out a file only when no crate has it: a change that isn't in the crate's package can
+/// decide that. Two of the paths hold files that crates load, by a `mod` or a `#[path]`, in some of the workspaces only.
+#[test]
+fn a_change_adds_exactly_what_the_full_runs_differ_by_with_paths_skipped() {
+    let (cases, seed) = cases_and_seed();
+    changes_and_full_runs(cases / 2, seed, &["a/src/x", "a/src/p.rs", "a/tests", "b/src"]);
+}
+
+/// Each of `cases` edits, linted as a change and by two full runs, with `skip` left out.
+fn changes_and_full_runs(cases: usize, seed: u64, skip: &[&str]) {
     // Shown when a lint panics too, where no assert message carries it: `PBT_SEED={seed}` replays the run.
-    eprintln!("change test: {cases} cases, PBT_SEED={seed}");
+    eprintln!("change test: {cases} cases, skip {skip:?}, PBT_SEED={seed}");
     let mut rng = Rng(seed);
-    let config = Config::default();
+    let mut config = Config::default();
+    config.skip = skip.iter().map(PathBuf::from).collect();
     let mut last: Option<(BTreeMap<PathBuf, String>, Vec<_>)> = None;
     for case in 0..cases {
         // A full run with a cache of its own, which nothing else reads: the head's is the next case's base's.

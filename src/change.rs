@@ -35,7 +35,7 @@ use crate::manifest;
 use crate::modtree::{Summary, may_load, summarize};
 use crate::needed::Whole;
 use crate::targets::{Found, look};
-use crate::tree::{Scope, lint_files, lint_scoped};
+use crate::tree::{Scope, Skip, lint_files, lint_scoped};
 use crate::{Cache, Config, Finding, nesting};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, TextSize};
@@ -86,6 +86,9 @@ pub struct Change {
     pub unchecked_base: Vec<(String, String)>,
     /// See [`Report::warnings`](crate::Report::warnings), at the head.
     pub warnings: Vec<(String, String)>,
+    /// See [`Report::skips`](crate::Report::skips): the files are those of the change at the head, and a path is there when either
+    /// side has a Rust file in it.
+    pub skips: Vec<Skip>,
     /// Every head finding under a key whose count rose, in path then source order.
     pub added: Vec<Added>,
 }
@@ -371,6 +374,9 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         after = lint_scoped(head, config, cache, threads, Some(&scope)).0;
     }
     let others = |base: Vec<String>, head: &[String]| base.into_iter().filter(|p| !head.contains(p)).collect();
+    for (now, was) in after.skips.iter_mut().zip(&before.skips) {
+        now.there |= was.there;
+    }
     let unchecked = after.unchecked();
     let unchecked_base = before.unchecked().into_iter().filter(|u| !unchecked.contains(u)).collect();
     let mut change = Change {
@@ -382,6 +388,7 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         unchecked_base,
         unchecked,
         warnings: after.warnings,
+        skips: after.skips,
         unreadable: after.unreadable,
         skipped: after.skipped,
         cut: after.cut,

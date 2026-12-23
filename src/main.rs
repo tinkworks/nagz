@@ -1,4 +1,4 @@
-//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [-D warnings] [-W|-A|-D|-F LINT]..`
+//! `nagz [root] [--cache FILE] [--threads N] [--base REV] [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
 //!
@@ -10,6 +10,8 @@
 //! reports every place a lint fires, one an attribute allows too, as rustc's flag of that name. `-D warnings` puts what is
 //! at warn at deny, as `cargo clippy -- -D warnings` does: an attribute that sets `warnings` still decides. `-W`, `-A`, `-D` and
 //! `-F` set the level of a lint or a group (`-W clippy::pedantic`) after the manifest's and before attributes.
+//!
+//! `--skip` leaves out the files at a path from `root` that no crate of the workspace is seen to load.
 //!
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
 //! the workspace's docs.
@@ -25,8 +27,8 @@
 //! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
 //! their level.
 
-use nagz::{CONF_DIR, Cache, Config, Lint, conf_dir, git, lint_change, lint_tree};
-use std::path::{Path, PathBuf};
+use nagz::{CONF_DIR, Cache, Config, Lint, Skip, conf_dir, git, lint_change, lint_tree};
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 /// The command line.
@@ -64,6 +66,7 @@ impl Args {
                         .force_warn
                         .push(Lint::from_name(&name).ok_or_else(|| format!("--force-warn {name}: not a lint nagz ports"))?);
                 }
+                "--skip" => out.config.skip.push(skipped_path(&value("a file or a directory")?)?),
                 "-Dwarnings" | "--deny=warnings" => out.config.deny_warnings = true,
                 "-D" | "--deny" | "-W" | "--warn" | "-A" | "--allow" | "-F" | "--forbid" => {
                     let name = value("a lint or a group")?;
@@ -95,9 +98,16 @@ impl Args {
         if !out.root.is_dir() {
             return Err(format!("{}: not a directory", out.root.display()));
         }
-        if out.doc_links && (out.base.is_some() || out.cache_file.is_some() || !out.config.force_warn.is_empty() || out.levels) {
+        if out.doc_links
+            && (out.base.is_some()
+                || out.cache_file.is_some()
+                || !out.config.force_warn.is_empty()
+                || !out.config.skip.is_empty()
+                || out.levels)
+        {
             return Err(
-                "--doc-links reads the whole workspace: it takes no --base, --cache, --force-warn, -W, -A, -D or -F of a lint".into()
+                "--doc-links reads the whole workspace: it takes no --base, --cache, --force-warn, --skip, -W, -A, -D or -F of a lint"
+                    .into(),
             );
         }
         if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
@@ -144,6 +154,7 @@ fn main() {
             std::process::exit(2);
         }
         let report = lint_tree(&root, &config, &mut cache, threads);
+        note_skips(&report.skips);
         let unchecked = report.unchecked();
         if report.files == 0 && unchecked.is_empty() {
             eprintln!("{}: no Rust file to check", root.display());
@@ -173,6 +184,32 @@ fn main() {
 /// A name that is no ported lint and no group is an error, as with `--force-warn`: a typo would pass in silence.
 fn refuse_unknown(flag: &str, name: &str) -> Result<(), String> {
     if Config::knows(name) { Ok(()) } else { Err(format!("{flag} {name}: not a lint nagz ports, nor a group")) }
+}
+
+/// The path of a `--skip`, which findings are printed with: from the root, and in it. The root itself isn't one.
+fn skipped_path(given: &str) -> Result<PathBuf, String> {
+    let mut path = PathBuf::new();
+    for part in Path::new(given).components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            _ => return Err(format!("--skip {given}: not a path from the root, as findings are printed with")),
+        }
+    }
+    if path.as_os_str().is_empty() { Err(format!("--skip {given:?}: it names no file or directory in the root")) } else { Ok(path) }
+}
+
+/// Say what each `--skip` left out. One where there is no Rust file is a bad argument: the files it is for are linted, or
+/// they are gone.
+fn note_skips(skips: &[Skip]) {
+    for Skip { path, left_out, linted, .. } in skips.iter().filter(|s| s.there) {
+        let but = if *linted == 0 { String::new() } else { format!(", and {linted} linted, which a crate loads or may load") };
+        eprintln!("note: --skip {}: {left_out} files left out{but}", path.display());
+    }
+    if let Some(skip) = skips.iter().find(|s| !s.there) {
+        eprintln!("nagz: --skip {}: no Rust file there, from the root", skip.path.display());
+        std::process::exit(2);
+    }
 }
 
 /// The level that `-W` and the like set.
@@ -221,6 +258,7 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
     if base.failed() > 0 {
         return Err(git::GitError(format!("git cat-file couldn't give {} of the base's files", base.failed())));
     }
+    note_skips(&found.skips);
     for a in &found.added {
         let (f, item) = (&a.at.finding, if a.at.item.is_empty() { "the file's top level" } else { &a.at.item });
         println!(
