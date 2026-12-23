@@ -1,6 +1,7 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
 use crate::builds::{Features, enabled};
+use crate::conf::Place;
 use crate::files::{Dir, Files};
 use crate::idle::{Text, idle};
 use crate::manifest::{self, Lints};
@@ -125,6 +126,8 @@ impl<'f> Packages<'f> {
             idle: Vec::new(),
             root,
         };
+        // Where a `clippy.toml` comes from is no level: it has no place in the cache's keys.
+        packages.workspace.conf_dir = None;
         let manifest = packages.root.join("Cargo.toml");
         if files.lists(&manifest) {
             let doc = packages.manifest(&manifest, true).0;
@@ -196,21 +199,15 @@ impl<'f> Packages<'f> {
         ModTree::walk(packages, summaries, self.files)
     }
 
-    /// Take the `.clippy.toml` or `clippy.toml` that clippy reads for the package in `dir`: the nearest one from `dir` up to
-    /// the root. `used` says whether cargo checks the package.
+    /// Take the `.clippy.toml` or `clippy.toml` that clippy reads for the package in `dir` ([`crate::conf`]). `used` says
+    /// whether cargo checks the package.
     fn take_clippy_toml(&mut self, dir: &Path, used: bool, config: &mut Config) {
-        let dirs = dir.ancestors().take_while(|d| d.starts_with(&self.root));
-        let found = dirs.map(|d| [".clippy.toml", "clippy.toml"].map(|name| d.join(name))).find_map(|[first, second]| {
-            let (one, two) = (self.files.has(&first), self.files.has(&second));
-            let other = (one && two).then(|| second.clone());
-            one.then_some(first).or_else(|| two.then_some(second)).map(|path| (path, other))
-        });
-        let Some((path, other)) = found else { return };
+        let Some(Place { path, other }) = self.files.clippy_toml(dir) else { return };
         if !self.clippy.contains_key(&path) {
             if let Some(other) = other {
                 self.warnings.insert((other, "clippy reads the `.clippy.toml` beside it, and not this one".into()));
             }
-            let text = self.files.text(&path).ok_or_else(|| "it can't be read as UTF-8 text".to_string());
+            let text = self.files.clippy_text(&path).ok_or_else(|| "it can't be read as UTF-8 text".to_string());
             let doc = match text.and_then(|text| manifest::clippy_toml(&text)) {
                 Ok((doc, warnings)) => {
                     self.warnings.extend(warnings.into_iter().map(|w| (path.clone(), w)));
@@ -387,7 +384,7 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
 /// [`lint_tree`] on any [`Files`]: a directory, or files held in memory ([`crate::Memory`]).
 #[must_use]
 pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Report {
-    lint_scoped(&Whole::new(source), base, cache, threads, None).0
+    lint_scoped(&Whole::with_conf_dir(source, base.conf_dir.as_deref()), base, cache, threads, None).0
 }
 
 /// Which files a scoped run reads and which of them it lints.
