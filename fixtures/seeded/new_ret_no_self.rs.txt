@@ -1,0 +1,137 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::new_ret_no_self)]
+
+use std::rc::Rc;
+
+pub struct A;
+pub struct B;
+pub struct C;
+pub struct D<T>(T);
+pub struct E;
+pub struct Other;
+type Alias = E;
+
+impl A {
+    pub fn new() -> u8 { //~ clippy::new_ret_no_self
+        0
+    }
+}
+
+impl B {
+    pub fn new() {} //~ clippy::new_ret_no_self
+}
+
+impl C {
+    fn new(&self) -> Result<Other, String> { //~ clippy::new_ret_no_self
+        Err(String::new())
+    }
+}
+
+impl<T> D<T> {
+    pub fn new(of: T) -> T { //~ clippy::new_ret_no_self
+        of
+    }
+}
+
+pub mod silent {
+    use super::*;
+
+    pub struct A;
+    impl A {
+        pub fn new() -> Self {
+            A
+        }
+    }
+    pub struct B;
+    impl B {
+        pub fn new() -> Result<Rc<B>, String> {
+            Err(String::new())
+        }
+    }
+    pub struct C;
+    impl C {
+        pub fn new() -> (u8, [Self; 1]) {
+            (0, [C])
+        }
+    }
+    pub struct D<T>(T);
+    impl D<u8> {
+        pub fn new() -> D<u8> {
+            D(0)
+        }
+    }
+    pub struct F;
+    impl F {
+        pub fn new() -> impl Iterator<Item = Self> {
+            std::iter::once(F)
+        }
+    }
+    pub struct G;
+    impl G {
+        pub async fn new() -> Self {
+            G
+        }
+    }
+    pub struct H;
+    impl H {
+        pub fn new() -> Box<dyn Fn() -> Self> {
+            Box::new(|| H)
+        }
+    }
+    pub struct I;
+    impl I {
+        #[allow(clippy::new_ret_no_self)]
+        pub fn new() -> u8 {
+            0
+        }
+    }
+}
+
+impl E {
+    pub fn new() -> Alias {
+        E
+    }
+}
+
+pub trait Gives {
+    fn new() -> Self;
+}
+
+pub trait Lacks {
+    fn new() -> u8; //~ clippy::new_ret_no_self
+}
+
+pub trait LacksToo {
+    fn new() -> Option<String> { //~ clippy::new_ret_no_self
+        None
+    }
+}
+
+impl Lacks for Other {
+    fn new() -> u8 {
+        0
+    }
+}
+
+pub fn new() -> u8 {
+    0
+}
+
+pub struct Made;
+pub struct Builder<T = Made>(T);
+
+impl Made {
+    // `Builder<Made>`.
+    pub fn new() -> Builder {
+        Builder(Made)
+    }
+}
+
+pub struct Other2;
+
+impl Other2 {
+    pub fn new() -> Builder<u8> { //~ clippy::new_ret_no_self
+        Builder(0)
+    }
+}

@@ -1,0 +1,131 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::from_over_into)]
+
+use std::convert::Into as Turn;
+
+pub struct FoiOwn(u8);
+pub struct FoiOther(u8);
+pub struct FoiGeneric<T>(T);
+pub struct FoiBlanket(u8);
+pub struct FoiRenamed;
+pub struct FoiAllowed;
+pub struct FoiOld;
+pub struct FoiTarget;
+
+impl Into<FoiOther> for FoiOwn { //~ clippy::from_over_into
+    fn into(self) -> FoiOther {
+        FoiOther(self.0)
+    }
+}
+
+impl Into<u8> for FoiOwn { //~ clippy::from_over_into
+    fn into(self) -> u8 {
+        self.0
+    }
+}
+
+impl<T> Into<Vec<T>> for FoiGeneric<T> { //~ clippy::from_over_into
+    fn into(self) -> Vec<T> {
+        vec![self.0]
+    }
+}
+
+impl Turn<FoiTarget> for FoiRenamed { //~ clippy::from_over_into
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+impl std::convert::Into<FoiTarget> for u8 { //~ clippy::from_over_into
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+impl Into<FoiTarget> for String { //~ clippy::from_over_into
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+impl Into<FoiTarget> for &str { //~ clippy::from_over_into
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+impl Into<FoiTarget> for (u8, u8) { //~ clippy::from_over_into
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+// `From<FoiBlanket>` for it would be in conflict with this one.
+impl<T: Copy + Into<u8>> From<T> for FoiBlanket {
+    fn from(of: T) -> Self {
+        FoiBlanket(of.into())
+    }
+}
+
+impl Into<FoiTarget> for FoiBlanket {
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+#[allow(clippy::from_over_into)]
+impl Into<FoiTarget> for FoiAllowed {
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+#[clippy::msrv = "1.40"]
+impl Into<FoiTarget> for FoiOld {
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}
+
+impl From<FoiTarget> for FoiOwn {
+    fn from(_: FoiTarget) -> Self {
+        FoiOwn(0)
+    }
+}
+
+pub mod mine {
+    pub trait Into<T> {
+        fn into(self) -> T;
+    }
+
+    impl Into<u8> for super::FoiOther {
+        fn into(self) -> u8 {
+            self.0
+        }
+    }
+}
+
+pub fn body() {
+    struct FoiLocal;
+    impl Into<u8> for FoiLocal { //~ clippy::from_over_into
+        fn into(self) -> u8 {
+            0
+        }
+    }
+}
+
+pub struct FoiInConst(u8);
+const _: () = {
+    impl<T: Copy + Into<u8>> From<T> for FoiInConst {
+        fn from(of: T) -> Self {
+            FoiInConst(of.into())
+        }
+    }
+};
+
+impl Into<FoiTarget> for FoiInConst {
+    fn into(self) -> FoiTarget {
+        FoiTarget
+    }
+}

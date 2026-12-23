@@ -1,0 +1,156 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::inherent_to_string)]
+
+use std::fmt;
+
+pub struct ItsPlain;
+pub struct ItsRef<'a>(&'a str);
+pub struct ItsGeneric<T>(T);
+#[derive(Clone, Debug)]
+pub struct ItsDerived;
+pub struct ItsNot;
+pub struct ItsShown;
+pub struct ItsTyped;
+
+impl ItsPlain {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+impl<'a> ItsRef<'a> {
+    pub fn to_string<'b>(&'b self) -> std::string::String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+impl<T> ItsGeneric<T> {
+    /// Docs.
+    pub fn to_string(self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+impl ItsDerived {
+    pub const fn to_string(&mut self) -> String { //~ clippy::inherent_to_string
+        String::new()
+    }
+}
+
+pub mod no_self {
+    pub struct ItsNoSelf;
+    impl ItsNoSelf {
+        fn to_string() -> String {
+            String::new()
+        }
+    }
+    pub struct ItsMore;
+    impl ItsMore {
+        fn to_string(&self, more: u8) -> String {
+            String::new()
+        }
+    }
+    pub struct ItsParam;
+    impl ItsParam {
+        fn to_string<T>(&self) -> String {
+            String::new()
+        }
+    }
+    pub struct ItsUnsafe;
+    impl ItsUnsafe {
+        unsafe fn to_string(&self) -> String {
+            String::new()
+        }
+    }
+    pub struct ItsAsync;
+    impl ItsAsync {
+        async fn to_string(&self) -> String {
+            String::new()
+        }
+    }
+    pub struct ItsStr;
+    impl ItsStr {
+        fn to_string(&self) -> &'static str {
+            ""
+        }
+    }
+    pub struct ItsC;
+    impl ItsC {
+        extern "C" fn to_string(&self) -> String {
+            String::new()
+        }
+    }
+}
+
+impl ItsTyped {
+    fn to_string(self: Box<Self>) -> String {
+        String::new()
+    }
+}
+
+// Its `Display` makes it `inherent_to_string_shadow_display`.
+impl fmt::Display for ItsShown {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl ItsShown {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+pub trait Named {
+    fn to_string(&self) -> String;
+}
+
+impl Named for ItsNot {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+pub fn body() {
+    struct ItsInner;
+    impl ItsInner {
+        fn to_string(&self) -> String { //~ clippy::inherent_to_string
+            String::new()
+        }
+    }
+}
+
+// Each has a `Display`, in a body: `inherent_to_string_shadow_display`.
+pub struct ItsInConst;
+impl ItsInConst {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+const _: () = {
+    impl fmt::Display for ItsInConst {
+        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Ok(())
+        }
+    }
+};
+
+macro_rules! its_display {
+    ($t:ty) => {
+        impl fmt::Display for $t {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                Ok(())
+            }
+        }
+    };
+}
+pub struct ItsByMacro;
+impl ItsByMacro {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+pub fn calls() {
+    its_display!(ItsByMacro);
+}

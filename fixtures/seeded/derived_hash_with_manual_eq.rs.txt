@@ -1,0 +1,84 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::derived_hash_with_manual_eq)]
+
+use std::hash::{Hash, Hasher};
+
+#[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+pub struct A(u8);
+
+impl PartialEq for A {
+    fn eq(&self, other: &A) -> bool {
+        true
+    }
+}
+
+#[derive(Clone, std::hash::Hash)] //~ clippy::derived_hash_with_manual_eq
+pub enum B {
+    One,
+}
+
+impl std::cmp::PartialEq<B> for B {
+    fn eq(&self, other: &B) -> bool {
+        true
+    }
+}
+
+#[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+pub struct G<T>(T);
+
+impl<T: PartialEq> PartialEq for G<T> {
+    fn eq(&self, other: &Self) -> bool {
+        true
+    }
+}
+
+pub mod no_import {
+    #[derive(Hash)] //~ clippy::derived_hash_with_manual_eq
+    pub struct A(u8);
+
+    impl PartialEq for A {
+        fn eq(&self, other: &A) -> bool {
+            true
+        }
+    }
+}
+
+pub mod silent {
+    use super::{Hash, Hasher};
+
+    #[derive(PartialEq, Hash)]
+    pub struct A(u8);
+
+    // clippy leaves this one alone.
+    #[derive(PartialEq)]
+    pub struct B(u8);
+    impl Hash for B {
+        fn hash<H: Hasher>(&self, into: &mut H) {}
+    }
+
+    #[derive(PartialEq, Hash)]
+    pub struct C(u8);
+    impl PartialEq<u8> for C {
+        fn eq(&self, other: &u8) -> bool {
+            true
+        }
+    }
+
+    #[allow(clippy::derived_hash_with_manual_eq)]
+    #[derive(Hash)]
+    pub struct D(u8);
+    impl PartialEq for D {
+        fn eq(&self, other: &Self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Hash)]
+    pub struct E<T>(T);
+    impl PartialEq for E<u8> {
+        fn eq(&self, other: &Self) -> bool {
+            true
+        }
+    }
+}

@@ -22,6 +22,7 @@ mod expressions;
 pub(crate) mod flow;
 mod formatting;
 mod idioms;
+pub(crate) mod impls;
 pub(crate) mod imports;
 mod invisible;
 pub(crate) mod item_lints;
@@ -309,6 +310,16 @@ static FAMILIES: &[Family] = {
             Lint::SuspiciousArithmeticImpl,
             Lint::SuspiciousOpAssignImpl,
             Lint::ToStringTraitImpl,
+        ]),
+        declared("impls", impls::wants, |node, at, sink| impls::check(node, at.config, at.outside, sink)).of(&[
+            Lint::DeriveOrdXorPartialOrd,
+            Lint::DerivedHashWithManualEq,
+            Lint::ImplHashBorrowWithStrAndBytes,
+            Lint::InfallibleTryFrom,
+            Lint::ManualAsyncFn,
+            Lint::MustUseUnit,
+            Lint::NewRetNoSelf,
+            Lint::SelfNamedConstructors,
         ]),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {

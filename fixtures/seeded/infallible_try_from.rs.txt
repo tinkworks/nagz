@@ -1,0 +1,82 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::infallible_try_from)]
+
+use std::convert::Infallible;
+use std::convert::Infallible as Cannot;
+
+pub struct A;
+pub struct B;
+pub struct C;
+pub struct D;
+pub struct E;
+pub struct F;
+pub struct G<T>(T);
+pub enum Never {}
+pub enum Some1 {
+    One,
+}
+
+impl TryFrom<u8> for A { //~ clippy::infallible_try_from
+    type Error = Infallible;
+    fn try_from(_: u8) -> Result<Self, Self::Error> {
+        Ok(A)
+    }
+}
+
+impl std::convert::TryFrom<u8> for B { //~ clippy::infallible_try_from
+    type Error = std::convert::Infallible;
+    fn try_from(_: u8) -> Result<Self, Self::Error> {
+        Ok(B)
+    }
+}
+
+impl TryFrom<u8> for C { //~ clippy::infallible_try_from
+    type Error = Never;
+    fn try_from(_: u8) -> Result<Self, Self::Error> {
+        Ok(C)
+    }
+}
+
+impl TryFrom<u8> for D {
+    type Error = Some1;
+    fn try_from(_: u8) -> Result<Self, Self::Error> {
+        Ok(D)
+    }
+}
+
+impl TryFrom<u8> for E {
+    type Error = ();
+    fn try_from(_: u8) -> Result<Self, Self::Error> {
+        Ok(E)
+    }
+}
+
+#[allow(clippy::infallible_try_from)]
+impl TryFrom<u8> for F {
+    type Error = Infallible;
+    fn try_from(_: u8) -> Result<Self, Self::Error> {
+        Ok(F)
+    }
+}
+
+/// Docs.
+impl<T> TryFrom<(T,)> for G<T> { //~ clippy::infallible_try_from
+    fn try_from(of: (T,)) -> Result<Self, Self::Error> {
+        Ok(G(of.0))
+    }
+    type Error = Cannot;
+}
+
+pub mod mine {
+    pub enum Infallible {
+        One,
+    }
+    pub struct H;
+    impl TryFrom<u8> for H {
+        type Error = Infallible;
+        fn try_from(_: u8) -> Result<Self, Self::Error> {
+            Ok(H)
+        }
+    }
+}

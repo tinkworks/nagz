@@ -1,0 +1,96 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::derive_ord_xor_partial_ord)]
+
+use std::cmp::Ordering;
+
+#[derive(PartialEq, Eq, PartialOrd)]
+pub struct A(u8);
+
+impl Ord for A { //~ clippy::derive_ord_xor_partial_ord
+    fn cmp(&self, other: &Self) -> Ordering {
+        Ordering::Equal
+    }
+}
+
+#[derive(PartialEq, Eq, Ord)] //~ clippy::derive_ord_xor_partial_ord
+pub struct B(u8);
+
+impl PartialOrd for B {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(PartialEq, Eq)]
+#[derive(
+    Ord, //~ clippy::derive_ord_xor_partial_ord
+)]
+pub struct C(u8);
+
+impl std::cmp::PartialOrd<C> for C {
+    fn partial_cmp(&self, other: &C) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd)]
+pub struct G<'a, T: Eq>(&'a T);
+
+impl<'a, T: Eq + PartialOrd> std::cmp::Ord for G<'a, T> { //~ clippy::derive_ord_xor_partial_ord
+    fn cmp(&self, other: &Self) -> Ordering {
+        Ordering::Equal
+    }
+}
+
+pub mod silent {
+    use super::Ordering;
+
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    pub struct A(u8);
+
+    #[derive(PartialEq, Eq)]
+    pub struct B(u8);
+    impl PartialOrd for B {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for B {
+        fn cmp(&self, other: &Self) -> Ordering {
+            Ordering::Equal
+        }
+    }
+
+    // For another type.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    pub struct C(u8);
+    impl PartialEq<u8> for C {
+        fn eq(&self, other: &u8) -> bool {
+            true
+        }
+    }
+    impl PartialOrd<u8> for C {
+        fn partial_cmp(&self, other: &u8) -> Option<Ordering> {
+            None
+        }
+    }
+
+    #[allow(clippy::derive_ord_xor_partial_ord)]
+    #[derive(PartialEq, Eq, Ord)]
+    pub struct D(u8);
+    impl PartialOrd for D {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            None
+        }
+    }
+
+    #[allow(clippy::derive_ord_xor_partial_ord)]
+    #[derive(PartialEq, Eq, PartialOrd)]
+    pub struct E(u8);
+    impl Ord for E {
+        fn cmp(&self, other: &Self) -> Ordering {
+            Ordering::Equal
+        }
+    }
+}

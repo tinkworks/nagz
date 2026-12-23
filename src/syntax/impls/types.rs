@@ -1,0 +1,213 @@
+//! What the file says of a type that is written in a signature or an `impl`'s head.
+
+use crate::source::own_attr_nodes;
+use crate::syntax::scope::{self, Name, Own};
+use crate::syntax::std_items::{Std, which};
+use ra_ap_syntax::ast::{self, HasGenericArgs, HasGenericParams};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
+
+/// The primitive types, by name.
+const PRIMITIVES: &[&str] =
+    &["bool", "char", "f32", "f64", "i128", "i16", "i32", "i64", "i8", "isize", "str", "u128", "u16", "u32", "u64", "u8", "usize"];
+
+/// The derives of std's.
+const STD_DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"];
+
+/// Is `node` a `struct`, an `enum` or a `union`?
+pub(super) fn is_adt(node: &SyntaxNode) -> bool {
+    matches!(node.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION)
+}
+
+/// `ty` without the parentheses around it.
+pub(super) fn unparen(mut ty: ast::Type) -> ast::Type {
+    while let ast::Type::ParenType(p) = &ty {
+        match p.ty() {
+            Some(inner) => ty = inner,
+            None => break,
+        }
+    }
+    ty
+}
+
+/// The path of a type that is one.
+pub(super) fn path_of(ty: &ast::Type) -> Option<ast::Path> {
+    match unparen(ty.clone()) {
+        ast::Type::PathType(p) => p.path(),
+        _ => None,
+    }
+}
+
+/// The name that `path` is, when it is one name.
+pub(super) fn single(path: &ast::Path) -> Option<String> {
+    let mut names = scope::segments(path)?;
+    names.pop().filter(|_| names.is_empty())
+}
+
+/// The item of std that `ty` is, when it is a path to one that is asked about.
+pub(super) fn std_type(ty: &ast::Type) -> Option<Std> {
+    which(&scope::resolve(&path_of(ty)?))
+}
+
+/// The `struct`, `enum` or `union` of the file that `ty` names by itself.
+pub(super) fn own_adt(ty: &ast::Type) -> Option<SyntaxNode> {
+    let path = path_of(ty)?;
+    match scope::own(&single(&path)?, path.syntax()) {
+        Own::Item(item) if is_adt(&item) => Some(item),
+        _ => None,
+    }
+}
+
+/// Is `ty` one of the primitive types?
+pub(super) fn is_primitive(ty: &ast::Type) -> bool {
+    path_of(ty).is_some_and(|p| {
+        single(&p).is_some_and(|n| PRIMITIVES.contains(&n.as_str()) && matches!(scope::own(&n, p.syntax()), Own::Nothing { .. }))
+    })
+}
+
+/// The last segment's arguments in `<..>`.
+pub(super) fn args_of(path: &ast::Path) -> Vec<ast::GenericArg> {
+    path.segment().and_then(|s| s.generic_arg_list()).into_iter().flat_map(|l| l.generic_args()).collect()
+}
+
+/// Has a type another one in it?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Holds {
+    Yes,
+    No,
+    /// The file doesn't say.
+    Unknown,
+}
+
+impl Holds {
+    /// What a type made of two says: one that is there is there.
+    fn or(self, other: Holds) -> Holds {
+        match (self, other) {
+            (Holds::Yes, _) | (_, Holds::Yes) => Holds::Yes,
+            (Holds::Unknown, _) | (_, Holds::Unknown) => Holds::Unknown,
+            _ => Holds::No,
+        }
+    }
+}
+
+/// Has `ty` a `Self` in it, or the type `adt` that it is? A `struct` is looked at by its arguments, as clippy does, and not
+/// by its fields.
+pub(super) fn holds_self(ty: &ast::Type, adt: Option<&SyntaxNode>) -> Holds {
+    match ty {
+        ast::Type::ParenType(t) => t.ty().map_or(Holds::Unknown, |t| holds_self(&t, adt)),
+        ast::Type::RefType(t) => t.ty().map_or(Holds::Unknown, |t| holds_self(&t, adt)),
+        ast::Type::PtrType(t) => t.ty().map_or(Holds::Unknown, |t| holds_self(&t, adt)),
+        ast::Type::SliceType(t) => t.ty().map_or(Holds::Unknown, |t| holds_self(&t, adt)),
+        ast::Type::ArrayType(t) => t.ty().map_or(Holds::Unknown, |t| holds_self(&t, adt)),
+        ast::Type::TupleType(t) => t.fields().fold(Holds::No, |found, t| found.or(holds_self(&t, adt))),
+        ast::Type::NeverType(_) => Holds::No,
+        ast::Type::PathType(t) => t.path().map_or(Holds::Unknown, |p| path_holds_self(&p, adt)),
+        _ => Holds::Unknown,
+    }
+}
+
+fn path_holds_self(path: &ast::Path, adt: Option<&SyntaxNode>) -> Holds {
+    let Some(names) = scope::segments(path) else { return Holds::Unknown };
+    if names[0] == "Self" {
+        // `Self::Item` is some type of the trait's.
+        return if names.len() == 1 { Holds::Yes } else { Holds::Unknown };
+    }
+    let own = scope::own(&names[0], path.syntax());
+    let head = match (&own, names.len()) {
+        (Own::Item(item), 1) if Some(item) == adt => return Holds::Yes,
+        // A parameter that is left out has its default, which may be the type (`struct Builder<T = Thing>(T)`).
+        (Own::Item(item), 1) if is_adt(item) => {
+            let given = args_of(path).iter().filter(|a| !matches!(a, ast::GenericArg::LifetimeArg(_))).count();
+            let all = parameters(item).iter().filter(|p| !p.starts_with('\'')).count();
+            if given < all { Holds::Unknown } else { Holds::No }
+        }
+        (Own::Parameter, 1) => return Holds::No,
+        // `T::Item<..>` says nothing of what it is given.
+        (Own::Parameter, _) => return Holds::Unknown,
+        (Own::Nothing { .. }, 1) if PRIMITIVES.contains(&names[0].as_str()) => return Holds::No,
+        _ => match scope::resolve(path) {
+            Name::Foreign(at) if matches!(at.first().map(String::as_str), Some("std" | "core" | "alloc")) => Holds::No,
+            // An alias may be `<T as Trait>::Item`, which has nothing of its arguments in it.
+            _ => return Holds::Unknown,
+        },
+    };
+    if path.segment().is_some_and(|s| s.parenthesized_arg_list().is_some()) {
+        return Holds::Unknown;
+    }
+    args_of(path).iter().fold(head, |found, arg| {
+        found.or(match arg {
+            ast::GenericArg::TypeArg(a) => a.ty().map_or(Holds::Unknown, |t| holds_self(&t, adt)),
+            ast::GenericArg::LifetimeArg(_) | ast::GenericArg::ConstArg(_) => Holds::No,
+            ast::GenericArg::AssocTypeArg(_) => Holds::Unknown,
+        })
+    })
+}
+
+/// The names of an item's generic parameters, lifetimes too.
+pub(super) fn parameters(item: &SyntaxNode) -> Vec<String> {
+    let list = ast::AnyHasGenericParams::cast(item.clone()).and_then(|i| i.generic_param_list());
+    let name = |p: ast::GenericParam| match p {
+        ast::GenericParam::TypeParam(p) => ast::HasName::name(&p).map(|n| n.text().to_string()),
+        ast::GenericParam::ConstParam(p) => ast::HasName::name(&p).map(|n| n.text().to_string()),
+        ast::GenericParam::LifetimeParam(p) => p.lifetime().map(|l| l.text().to_string()),
+    };
+    list.into_iter().flat_map(|l| l.generic_params()).filter_map(name).collect()
+}
+
+/// Where the derive `of`, of std's, is on `adt`.
+pub(super) fn derives(adt: &SyntaxNode, of: Std) -> Option<TextSize> {
+    let wanted = format!("{of:?}");
+    derived(adt).into_iter().find_map(|(names, start)| {
+        let last = names.last()?;
+        let std = match names.as_slice() {
+            [name] if *name == wanted => match scope::own(name, adt) {
+                Own::Nothing { globs } => !globs,
+                _ => which(&scope::in_scope(&names, adt)) == Some(of),
+            },
+            _ => *last == wanted && which(&scope::in_scope(&names, adt)) == Some(of),
+        };
+        std.then_some(start)
+    })
+}
+
+/// The paths in the `#[derive(..)]`s of `adt`, each with where it starts.
+fn derived(adt: &SyntaxNode) -> Vec<(Vec<String>, TextSize)> {
+    let mut out = Vec::new();
+    for attr in own_attr_nodes(adt) {
+        let mut tokens = attr.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia());
+        // `#`, `[`, `derive`, `(`.
+        if tokens.nth(2).is_none_or(|t| t.text() != "derive") {
+            continue;
+        }
+        let mut path: (Vec<String>, Option<TextSize>) = (Vec::new(), None);
+        for token in tokens.skip(1) {
+            let start = token.text_range().start();
+            match token.kind() {
+                SyntaxKind::COMMA | SyntaxKind::R_PAREN => {
+                    if let (names, Some(start)) = std::mem::take(&mut path) {
+                        out.push((names, start));
+                    }
+                }
+                // `::a`: an empty first name, as [`scope::segments`] gives.
+                SyntaxKind::COLON | SyntaxKind::COLON2 => {
+                    if path.1.is_none() {
+                        path = (vec![String::new()], Some(start));
+                    }
+                }
+                SyntaxKind::R_BRACK => {}
+                _ => {
+                    path.0.push(super::super::bare(token.text()).to_string());
+                    path.1.get_or_insert(start);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Can a derive or another attribute of `adt` write an `impl` that isn't in the file? The derives of std's and serde's don't
+/// write one of `Display`.
+pub(super) fn may_be_given_impls(adt: &SyntaxNode) -> bool {
+    let known =
+        |names: &[String]| names.last().is_some_and(|n| STD_DERIVES.contains(&n.as_str()) || n == "Serialize" || n == "Deserialize");
+    !crate::source::own_attrs(adt).all(|a| super::is_no_macro(&a)) || !derived(adt).iter().all(|(names, _)| known(names))
+}
