@@ -106,6 +106,17 @@ fn not_this(a: u8, b: u8, v: Vec<u8>) {
         let c = move || return;
         let r = match x { 1 => 2, _ => { break } };
     }
+    // A `for` or a `while` in the block, which clippy sees as a `loop` with a `break`.
+    for (x, y) in [(a, b)] {
+        for z in 0..3 {
+            println!("{x} {y} {z}");
+        }
+    }
+    for x in [a] {
+        while v.len() < x.into() {
+            println!("{x}");
+        }
+    }
     // Not a single element of an array.
     for x in v.iter() {}
     for x in Some(a) {}
