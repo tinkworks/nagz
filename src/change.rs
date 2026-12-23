@@ -176,19 +176,40 @@ fn files_in<'a>(paths: &'a [PathBuf], dir: &Path) -> impl Iterator<Item = &'a Pa
     paths[paths.partition_point(|p| p.as_path() < dir)..].iter().take_while(move |p| p.starts_with(dir))
 }
 
-/// The summary of a file on one side, read once for all the links that lead to it: there may be many to one directory.
-fn summary_of<'m>(side: &Whole<'_>, path: &Path, known: &'m mut HashMap<PathBuf, Summary>) -> &'m Summary {
-    known.entry(side.real(path)).or_insert_with(|| side.text(path).map_or_default(|t| summarize(&t)))
+/// What one side makes of the paths in `reach`: the summaries of the files, read once for all the links that lead to one (there
+/// may be many to one directory), and where the directories lead, so that a file below a link costs no walk of its own.
+#[derive(Default)]
+struct Summaries {
+    known: HashMap<PathBuf, Summary>,
+    dirs: HashMap<PathBuf, PathBuf>,
+}
+
+impl Summaries {
+    /// The summary of the file `path` leads to. A file that a link's directory has is looked for where its directory leads, by its name: a key that is known
+    /// is no link, and one that is none is asked.
+    fn of(&mut self, side: &Whole<'_>, path: &Path) -> &Summary {
+        let by_dir = path.parent().zip(path.file_name()).map(|(dir, name)| {
+            if !self.dirs.contains_key(dir) {
+                self.dirs.insert(dir.to_path_buf(), side.real(dir));
+            }
+            self.dirs[dir].join(name)
+        });
+        let real = match by_dir {
+            Some(real) if self.known.contains_key(&real) || side.link_to(&real).is_none() => real,
+            _ => side.real(path),
+        };
+        self.known.entry(real).or_insert_with(|| side.text(path).map_or_default(|t| summarize(&t)))
+    }
 }
 
 /// `changed` with the paths by which a symbolic link of either side leads to one of them: the link itself when it leads
 /// somewhere else now.
 fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
-    let mut all: BTreeSet<PathBuf> = changed.iter().cloned().collect();
+    let mut all: Vec<PathBuf> = changed.to_vec();
     for link in sides.iter().flat_map(|side| side.links()).collect::<BTreeSet<_>>() {
         let leads = sides.map(|side| side.real(link));
         if leads[0] != leads[1] {
-            all.insert(link.clone());
+            all.push(link.clone());
             // Of a directory, every file may be another.
             all.extend(sides.iter().flat_map(|side| files_in(side.paths(), link)).cloned());
         }
@@ -197,7 +218,9 @@ fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
             all.extend(below.map(|rest| if rest.as_os_str().is_empty() { link.clone() } else { link.join(rest) }));
         }
     }
-    all.into_iter().collect()
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// What `changed` (paths as both sides name them) reaches: the files to lint on both sides and the
@@ -210,7 +233,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
     // Where what is handed down changed: these files, and every file in these directories.
     let mut from: BTreeSet<PathBuf> = BTreeSet::new();
     let mut all_from: Vec<PathBuf> = Vec::new();
-    let (mut before, mut after) = (HashMap::new(), HashMap::new());
+    let (mut before, mut after) = (Summaries::default(), Summaries::default());
     for path in changed {
         if is_config(path) {
             let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -227,7 +250,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         if is_crate_root(path) {
             under.push(package_of(path, &sides));
         }
-        let (was, now) = (summary_of(base, path, &mut before), summary_of(head, path, &mut after));
+        let (was, now) = (before.of(base, path), after.of(head, path));
         if was != now {
             let moved = [was, now].iter().any(|s| s.mods.iter().chain(&s.in_macros).any(|m| m.path.is_some()));
             under.push(if moved { package_of(path, &sides) } else { children(path) });
@@ -496,5 +519,20 @@ mod tests {
         let head = files("#![allow(clippy::todo)]\nmod a;\nmod c;\n");
         let all = reach(&Whole::new(&base), &Whole::new(&head), &[PathBuf::from("src/lib.rs")]).lint;
         assert_eq!(all.len(), 5, "a crate root reaches its package");
+    }
+
+    #[test]
+    fn a_file_below_a_link_has_the_summary_of_what_it_leads_to() {
+        let link = |a: &str, b: &str| (PathBuf::from(a), PathBuf::from(b));
+        let files = [("docs/x.rs", "mod m;\n"), ("docs/y.rs", "")].map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()));
+        // `docs/z.rs` is a link too: what is below another link may lead somewhere else than its name says.
+        let tree = Memory::with_links(files, [link("src/d1", "../docs"), link("src/d2", "../docs"), link("docs/z.rs", "y.rs")]);
+        let side = Whole::new(&tree);
+        let mut seen = Summaries::default();
+        let mods = |seen: &mut Summaries, path: &str| seen.of(&side, Path::new(path)).mods.len();
+        let got = ["src/d1/x.rs", "src/d2/x.rs", "src/d1/z.rs", "src/d2/z.rs", "docs/z.rs", "docs/x.rs", "src/d1/y.rs"]
+            .map(|p| mods(&mut seen, p));
+        assert_eq!(got, [1, 1, 0, 0, 0, 1, 0]);
+        assert_eq!(seen.known.len(), 2, "one summary for each file that the links lead to");
     }
 }
