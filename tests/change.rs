@@ -485,7 +485,7 @@ fn a_file_that_is_no_target_counts_from_the_change_that_loads_it() {
 
 /// `lint_change` and the difference of the full runs, each as `file:lint`, from `was` to `now`.
 fn both_ways(was: &BTreeMap<PathBuf, String>, now: &BTreeMap<PathBuf, String>) -> [Vec<String>; 2] {
-    let config = Config::default();
+    let config = Config::with_every_preview();
     let changed: std::collections::BTreeSet<PathBuf> =
         was.keys().chain(now.keys()).filter(|p| was.get(*p) != now.get(*p)).cloned().collect();
     let changed: Vec<PathBuf> = changed.into_iter().collect();
