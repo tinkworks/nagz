@@ -4,7 +4,7 @@
 //! Only `.rs` files and `Cargo.toml`s matter, and only outside `target/`, `node_modules/`,
 //! `vendor/` and hidden directories, unless a crate needs one there ([`crate::needed`]): then it is asked for by its path.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 
@@ -115,7 +115,9 @@ pub trait Files: Sync {
 
 /// Whether a module's file may be in `dir`, which is a link or one of [`SKIPPED`]. Beside a package's manifest, one of those is
 /// where cargo or npm keeps what it makes, and only its own `mod.rs`, or a file with its name, says that it is a module.
-fn holds_a_module(files: &dyn Files, dir: &Path) -> bool {
+///
+/// `known` has the directories that were looked at, by their real paths: many links may lead to one.
+fn holds_a_module(files: &dyn Files, dir: &Path, known: &mut HashMap<PathBuf, bool>) -> bool {
     let Some(name) = dir.file_name().map(|n| n.to_string_lossy()) else { return false };
     // No module has such a name.
     if name.contains(['.', '-']) {
@@ -124,8 +126,10 @@ fn holds_a_module(files: &dyn Files, dir: &Path) -> bool {
     if SKIPPED.contains(&&*name) && dir.parent().is_some_and(|up| files.has(&up.join("Cargo.toml"))) {
         return files.has(&dir.join("mod.rs")) || files.has(&dir.with_extension("rs"));
     }
-    let Listing { paths, links, unlisted, outside } = files.below(dir);
-    !(paths.is_empty() && links.is_empty() && unlisted.is_empty() && outside.is_empty())
+    *known.entry(files.real(dir)).or_insert_with(|| {
+        let Listing { paths, links, unlisted, outside } = files.below(dir);
+        !(paths.is_empty() && links.is_empty() && unlisted.is_empty() && outside.is_empty())
+    })
 }
 
 /// How many symlinks one path goes through before it is taken for a loop, as Linux has it.
@@ -198,34 +202,47 @@ pub struct Dir {
     set: HashSet<PathBuf>,
     /// What the listing left out without a word: every directory of [`SKIPPED`], and every link that isn't in it.
     left_out: Vec<PathBuf>,
+    /// The tree that `root` is in: what a link leads to outside of it isn't read.
+    tree: PathBuf,
 }
 
 impl Dir {
     /// List the files under `root`.
     #[must_use]
     pub fn new(root: &Path) -> Dir {
-        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        Dir::new_in(root, root)
+    }
+
+    /// List the files under `root`, a directory of `tree`.
+    pub(crate) fn new_in(root: &Path, tree: &Path) -> Dir {
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let (root, tree) = (real(root), real(tree));
         let (mut listing, mut left_out) = (Listing::default(), Vec::new());
         walk(&root, &mut listing, &mut left_out);
         listing.paths.sort();
         let set = listing.paths.iter().cloned().collect();
-        Dir { root, listing, set, left_out }
+        Dir { root, listing, set, left_out, tree }
     }
 
     /// Whether a module's file may be behind a link that `known` doesn't have, or in a directory of [`SKIPPED`]: git ignores both.
     pub(crate) fn ignored(&self, known: impl Fn(&Path) -> bool) -> bool {
+        let mut looked_at = HashMap::new();
         self.left_out.iter().chain(&self.listing.links).any(|p| {
             let link = std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
             if link && known(p) {
                 return false;
             }
-            if std::fs::metadata(p).is_ok_and(|m| m.is_dir()) { holds_a_module(self, p) } else { p.extension().is_some_and(|e| e == "rs") }
+            if std::fs::metadata(p).is_ok_and(|m| m.is_dir()) {
+                holds_a_module(self, p, &mut looked_at)
+            } else {
+                p.extension().is_some_and(|e| e == "rs")
+            }
         })
     }
 
     /// Where `path` leads, when that is in the tree.
     fn inside(&self, path: &Path) -> Option<PathBuf> {
-        std::fs::canonicalize(path).ok().filter(|real| real.starts_with(&self.root))
+        std::fs::canonicalize(path).ok().filter(|real| real.starts_with(&self.tree))
     }
 }
 
@@ -282,7 +299,8 @@ impl Files for Dir {
     fn omits(&self, dir: &Path) -> bool {
         let unlisted = self.unlisted().iter().any(|u| u.starts_with(dir) || dir.starts_with(u));
         let mut left_out = self.left_out.iter().chain(&self.listing.links).filter(|p| p.starts_with(dir));
-        unlisted || left_out.any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_dir()) && holds_a_module(self, p))
+        let mut looked_at = HashMap::new();
+        unlisted || left_out.any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_dir()) && holds_a_module(self, p, &mut looked_at))
     }
     fn unlisted(&self) -> &[PathBuf] {
         &self.listing.unlisted
@@ -466,8 +484,9 @@ impl<T> Store<T> {
             left_out.insert(dir.join(path.iter().take(at + 1).collect::<PathBuf>()));
         }
         let links = Store::<T>::inside(&self.links, dir).filter(|p| listed_dir(p)).map(|p| dir.join(p)).filter(|p| self.may_be_dir(p));
+        let mut looked_at = HashMap::new();
         files.unlisted().iter().any(|u| u.starts_with(dir) || dir.starts_with(u))
-            || left_out.into_iter().chain(links).any(|p| holds_a_module(files, &p))
+            || left_out.into_iter().chain(links).any(|p| holds_a_module(files, &p, &mut looked_at))
     }
 
     /// What the link `path` says, when it is one.

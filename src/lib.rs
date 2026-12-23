@@ -26,6 +26,7 @@ mod item_names;
 mod item_options;
 mod krate;
 mod lints;
+mod macros;
 mod main_recursion;
 mod manifest;
 mod modtree;

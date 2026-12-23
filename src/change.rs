@@ -38,7 +38,7 @@ use crate::tree::{Scope, lint_files, lint_scoped};
 use crate::{Cache, Config, Finding, nesting};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, TextSize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A finding with its file and the item it's in.
@@ -145,6 +145,16 @@ fn package_of(path: &Path, sides: &[&Whole<'_>]) -> PathBuf {
     root.to_path_buf()
 }
 
+/// Those of `paths`, which are sorted, that are in `dir`: they are together.
+fn files_in<'a>(paths: &'a [PathBuf], dir: &Path) -> impl Iterator<Item = &'a PathBuf> {
+    paths[paths.partition_point(|p| p.as_path() < dir)..].iter().take_while(move |p| p.starts_with(dir))
+}
+
+/// The summary of a file on one side, read once for all the links that lead to it: there may be many to one directory.
+fn summary_of<'m>(side: &Whole<'_>, path: &Path, known: &'m mut HashMap<PathBuf, Summary>) -> &'m Summary {
+    known.entry(side.real(path)).or_insert_with(|| side.text(path).map_or_default(|t| summarize(&t)))
+}
+
 /// `changed` with the paths by which a symbolic link of either side leads to one of them: the link itself when it leads
 /// somewhere else now.
 fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
@@ -154,7 +164,7 @@ fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
         if leads[0] != leads[1] {
             all.insert(link.clone());
             // Of a directory, every file may be another.
-            all.extend(sides.iter().flat_map(|side| side.paths()).filter(|p| p.starts_with(link)).cloned());
+            all.extend(sides.iter().flat_map(|side| files_in(side.paths(), link)).cloned());
         }
         for path in changed {
             let below = leads.iter().find_map(|to| path.strip_prefix(to).ok());
@@ -174,6 +184,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
     // Where what is handed down changed: these files, and every file in these directories.
     let mut from: BTreeSet<PathBuf> = BTreeSet::new();
     let mut all_from: Vec<PathBuf> = Vec::new();
+    let (mut before, mut after) = (HashMap::new(), HashMap::new());
     for path in changed {
         if is_config(path) {
             let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -190,14 +201,13 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         if is_crate_root(path) {
             under.push(package_of(path, &sides));
         }
-        let summary = |side: &Whole<'_>| side.text(path).map_or_default(|t| summarize(&t));
-        let (was, now) = (summary(base), summary(head));
+        let (was, now) = (summary_of(base, path, &mut before), summary_of(head, path, &mut after));
         if was != now {
-            let moved = [&was, &now].iter().any(|s| s.mods.iter().chain(&s.in_macros).any(|m| m.path.is_some()));
+            let moved = [was, now].iter().any(|s| s.mods.iter().chain(&s.in_macros).any(|m| m.path.is_some()));
             under.push(if moved { package_of(path, &sides) } else { children(path) });
             from.insert(path.clone());
             let macros = |s: &Summary| (s.macros.clone(), s.mods.iter().any(|m| m.macro_use));
-            if macros(&was) != macros(&now) {
+            if macros(was) != macros(now) {
                 under.push(package_of(path, &sides));
                 all_from.push(package_of(path, &sides));
             }
@@ -212,7 +222,9 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         }
     }
     // Which files are targets depends on which are there, and whether an idle file counts on what the others of its package name.
-    for dir in changed.iter().filter(|p| lint.contains(*p)).map(|p| package_of(p, &sides)).collect::<BTreeSet<_>>() {
+    let dirs: BTreeSet<&Path> = changed.iter().filter(|p| lint.contains(*p)).filter_map(|p| p.parent()).collect();
+    // A name is given, as a package is looked for above it.
+    for dir in dirs.into_iter().map(|dir| package_of(&dir.join("a"), &sides)).collect::<BTreeSet<_>>() {
         let [was, now] = sides.map(|side| {
             let doc = side.text(&dir.join("Cargo.toml")).map_or_default(|text| manifest::table(&text));
             look(&dir, &doc, side)
@@ -252,7 +264,8 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
             todo.extend(new);
         }
     }
-    let read: BTreeSet<PathBuf> = lint.iter().map(|p| package_of(p, &sides)).collect();
+    let dirs: HashSet<&Path> = lint.iter().filter_map(|p| p.parent()).collect();
+    let read: BTreeSet<PathBuf> = dirs.into_iter().map(|dir| package_of(&dir.join("a"), &sides)).collect();
     Scope { read: read.into_iter().collect(), all, lint, changed: changed.clone() }
 }
 

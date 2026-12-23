@@ -284,7 +284,7 @@ impl Files for Worktree {
             return true;
         }
         // A file that git ignores is in no list, and rustc reads it.
-        let disk = Dir::new(&self.dir.join(dir));
+        let disk = Dir::new_in(&self.dir.join(dir), &self.dir);
         let mut listed = disk.paths().iter().filter_map(|p| Some(dir.join(p.strip_prefix(disk.root()).ok()?)));
         self.store.omits(self, dir)
             || listed.any(|p| p.extension().is_some_and(|e| e == "rs") && !self.store.has(&p))

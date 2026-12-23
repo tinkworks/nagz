@@ -538,7 +538,7 @@ pub(crate) fn lint_scoped(
     // Those of the first pass, of a file that isn't linted, and of one that is only read for the lints of its crate.
     let mut too_deep: BTreeSet<PathBuf> = deep.into_iter().collect();
     too_deep.extend(files.iter().zip(&read).filter(|(_, r)| r.as_ref().is_some_and(|r| r.too_deep)).map(|((path, _), _)| path.clone()));
-    let (found, cut) =
+    let (found, cut, by_macro) =
         metered("crate_lints", || crate_lints::lint_packages(&package_levels, &sources, outlines, source, cache, threads, &mut too_deep));
     for (path, f) in found {
         crate_wide.entry(shown(&path)).or_default().push(f);
@@ -570,7 +570,7 @@ pub(crate) fn lint_scoped(
             }
         };
         report.hits += usize::from(hit);
-        let stays = |f: &&Finding| f.lint != Lint::SingleComponentPathImports || in_crates[i] || private.contains(&files[i].0);
+        let stays = |f: &&Finding| is_kept(f, &files[i].0, in_crates[i] || private.contains(&files[i].0), &by_macro);
         report.findings.extend(found.iter().filter(stays).cloned().map(|f| (path.clone(), f)));
         if !hit {
             cache.insert(key, found);
@@ -584,6 +584,16 @@ pub(crate) fn lint_scoped(
     }
     add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
     (report, idle)
+}
+
+/// Whether the finding `f` of the file `path` by itself is one of its crates' too. `private` says that no `pub mod` has the file, and
+/// `by_macro` which findings a macro takes back.
+fn is_kept(f: &Finding, path: &Path, private: bool, by_macro: &HashSet<crate_lints::Place>) -> bool {
+    match f.lint {
+        Lint::SingleComponentPathImports => private,
+        Lint::UnusedAsync => by_macro.is_empty() || !by_macro.contains(&(path.to_path_buf(), f.line, f.column)),
+        _ => true,
+    }
 }
 
 /// What [`crate::idle`] asks of the files read.
