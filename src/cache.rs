@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 37;
+const ALGORITHM: u32 = 38;
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -165,7 +165,7 @@ mod tests {
         let text =
             "#![cfg(unix)]\n#[cfg_attr(unix, path = \"v\")]\nmod a {\n    #[cfg(test)]\n    mod b;\n}\n#[path = \"c.rs\"]\npub mod c;\n";
         let summary = serde_json::to_string(&summarize(text)).expect("a summary serializes");
-        assert_eq!((ALGORITHM, summary.as_str()), (37, PINNED), "raise ALGORITHM, then pin the new summary");
+        assert_eq!((ALGORITHM, summary.as_str()), (38, PINNED), "raise ALGORITHM, then pin the new summary");
     }
 
     /// Two builds of nagz may take turns with one cache, and the older one drops what it doesn't know.
