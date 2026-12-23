@@ -311,7 +311,7 @@ fn year_of(edition: &toml::Value) -> Option<u16> {
 
 /// Whether `name` names `lint`: by itself (false) or by one of its groups (true). A lint's old name is its own.
 fn names(lint: Lint, name: &str) -> Option<bool> {
-    let name = crate::renamed::current(name);
+    let name = crate::old_names::current(name);
     if name == lint.name() { Some(false) } else { lint.groups().contains(&name).then_some(true) }
 }
 
@@ -334,7 +334,7 @@ impl Config {
         let named = |text: &str| {
             let bare = lint.name().trim_start_matches("clippy::");
             text.contains(bare)
-                || crate::renamed::old_names(lint.name()).any(|old| text.contains(old))
+                || crate::old_names::old_names(lint.name()).any(|old| text.contains(old))
                 || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
         };
         self.on.has(lint)

@@ -696,9 +696,10 @@ impl Lint {
         }
     }
 
-    /// The lint called `name` (with its `clippy::` prefix, if it has one).
+    /// The lint called `name` (with its `clippy::` prefix, if it has one), by a name that clippy gave it before too.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Lint> {
+        let name = crate::old_names::current(name);
         Lint::ALL.iter().copied().find(|l| l.name() == name)
     }
 

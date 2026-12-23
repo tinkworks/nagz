@@ -175,6 +175,35 @@ fn what_is_named_and_not_checked_is_said_and_fails_at_deny() {
     assert_eq!(run(&settled, LIB, &Config::default()).unchecked(), []);
 }
 
+/// A lint that clippy renamed is the same lint by its old name wherever the run is asked for it or says that it wasn't checked.
+#[test]
+fn an_old_name_is_the_lint_s_everywhere() {
+    let table = |keys: &str| format!("[lints.clippy]\noption_unwrap_used = \"deny\"\n[package.metadata.nagz]\n{keys}\n");
+    let checked = |keys: &str, config: &Config| run(&table(keys), LIB, config);
+
+    // At deny and not checked: no pass, and it is named.
+    let not_checked = checked("preview = [\"clippy::todo\"]", &Config::default());
+    assert!(reasons(&not_checked).contains("`clippy::unwrap_used` (preview)"), "{}", reasons(&not_checked));
+    // So is one that nagz doesn't port.
+    let manifest = "[lints.clippy]\nstutter = \"deny\"\n[package.metadata.nagz]\npreview = [\"clippy::todo\"]\n";
+    let not_ported = run(manifest, LIB, &Config::default());
+    assert!(reasons(&not_ported).contains("`clippy::module_name_repetitions` (not ported)"), "{}", reasons(&not_ported));
+
+    // `off` takes it, and it is off by its new name.
+    for off in ["clippy::option_unwrap_used", "clippy::unwrap_used", "clippy::result_unwrap_used"] {
+        let report = checked(&format!("preview = [\"all\"]\noff = [\"{off}\"]"), &Config::default());
+        assert_eq!((report.unchecked(), found(&report)), (vec![], vec![]), "{off}");
+    }
+    // `preview` and `--preview` turn it on.
+    let by_table = checked("preview = [\"clippy::option_unwrap_used\"]", &Config::default());
+    let by_flag = checked("", &with(&["clippy::result_unwrap_used"]));
+    for report in [by_table, by_flag] {
+        assert_eq!((report.unchecked(), found(&report)), (vec![], vec!["clippy::unwrap_used"]));
+    }
+    // A group is still none.
+    assert!(Config::default().preview("clippy::pedantic").is_err_and(|why| why.contains("is a group")));
+}
+
 #[test]
 fn a_run_with_no_lint_on_is_no_clean_answer() {
     let report = run("", "pub fn f() {}\n", &Config::default());

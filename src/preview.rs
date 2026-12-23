@@ -15,6 +15,7 @@
 
 use crate::cargo_lints::CLIPPY_GROUPS;
 use crate::manifest::Lints;
+use crate::old_names::current;
 use crate::proven::PROVEN;
 use crate::{Config, Level, Lint};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,7 +92,7 @@ fn is_group(name: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Switches {
     preview: BTreeSet<Lint>,
-    /// By name: a lint of clippy's that nagz doesn't port may be here, to say that nagz needn't check it.
+    /// By its current name: a lint of clippy's that nagz doesn't port may be here, to say that nagz needn't check it.
     off: BTreeSet<String>,
 }
 
@@ -124,7 +125,7 @@ impl Switches {
             if is_group(name) || !(of_clippy || Lint::from_name(name).is_some()) {
                 return Err(format!("`{place}.off`: `{name}` is no lint of clippy's and none that nagz ports"));
             }
-            out.off.insert(name.to_string());
+            out.off.insert(current(name).to_string());
         }
         Ok(out)
     }
@@ -213,7 +214,8 @@ impl Asked {
     /// Note what a package asks for that isn't checked: `lints` are those of the manifest at `path` that it takes its lints
     /// from, `config` its own.
     pub(crate) fn package(&mut self, path: &Path, lints: &Lints, config: &Config, switches: &Switches) {
-        for (name, level) in lints.levels.iter().filter(|(name, _)| !switches.off.contains(name) && !is_group(name)) {
+        let levels = lints.levels.iter().map(|(name, level)| (current(name), level));
+        for (name, level) in levels.filter(|(name, _)| !switches.off.contains(*name) && !is_group(name)) {
             let lint = Lint::from_name(name);
             let level = match lint {
                 Some(lint) if config.on.has(lint) => continue,
@@ -235,8 +237,8 @@ impl Asked {
     pub(crate) fn command_line(&mut self, config: &Config) {
         let forced = config.force_warn.iter().map(|lint| lint.name());
         for name in config.command_line_names().chain(forced) {
-            if let Some(lint) = Lint::from_name(crate::renamed::current(name)).filter(|l| !config.on.has(*l)) {
-                self.name(Path::new(""), name, true, config.level_if_on(lint, false, &[], std::iter::empty()));
+            if let Some(lint) = Lint::from_name(name).filter(|l| !config.on.has(*l)) {
+                self.name(Path::new(""), lint.name(), true, config.level_if_on(lint, false, &[], std::iter::empty()));
             }
         }
     }
