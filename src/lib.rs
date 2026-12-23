@@ -62,4 +62,4 @@ pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use preview::{Checked, NotChecked, State};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
 pub use syntax::arguments::StdNames;
-pub use tree::{Report, lint_files, lint_tree};
+pub use tree::{Report, Skip, lint_files, lint_tree};

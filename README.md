@@ -23,6 +23,7 @@ nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--thre
 nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
 nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable), when it is on
 nagz [root] -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
+nagz [root] --skip bench                   # not the files in there that no crate is seen to load (repeatable)
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
 nagz [root] --preview clippy::todo         # checks a lint that is in preview ("Proven and preview"; repeatable, or `all`)
 nagz --version                             # prints `nagz <version>` and checks nothing (alone, or -V)
@@ -108,7 +109,38 @@ such as `println!` take and a word after `fn` or `.`. An `include!` whose path n
 unless its file says `OUT_DIR`. So nagz may lint one that clippy doesn't read. It misses the findings of one that a macro loads without
 naming it (`all_tests!()` of a crate that isn't in the tree, or a macro of your own that is given `env!("LIST")`), that a file which a
 build script wrote loads, or that a macro with the name of one of std's loads. When cargo refuses the manifest, every file
-is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read it.
+is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read
+it. `--skip` leaves such files out.
+
+### Leave files out
+
+`--skip <path>` leaves out the Rust files at `path`, a file or a directory, that no crate is seen to load: programs that a benchmark
+script hands to `rustc`, or a test's fixtures. `path` starts at the root, as the paths of findings do, and is no pattern. It never
+hides a file that nagz sees a workspace member load, by a target, a `mod` or a `#[path]`: such a file is linted all the same,
+and so is one that a `mod` in a macro's tokens in such a crate names. What only a package outside of the workspace loads, such as a
+fixture's, is left out, and what is wrong with its `mod`s is no error.
+stderr says how many files of each kind there are:
+
+```
+$ nagz . -D warnings --skip bench
+note: --skip bench: 15 files left out, and 26 linted, which a crate loads or may load
+```
+
+- nagz doesn't see what an `include!`, a macro that names no `mod`, or a file that a build script wrote loads. Don't skip a
+  file that is loaded only so: clippy lints it, and nagz then says nothing of it but its place in that count.
+- A path without a Rust file, the root itself and a path out of it are a bad argument (exit 2), and so is, without `--base`,
+  a skip that leaves nothing to lint. With `--base` it is enough that one side has a Rust file there, and the counts are of the
+  files that the change reaches.
+- A file that is left out is still read: a macro it defines and a `mod` in it count for the other files as they do without `--skip`.
+- It isn't cargo's `--exclude`, which names a package.
+
+On 2026-12-23, on an Apple M3 Max, with `nagz . -D warnings` when it still checked every lint (`--preview all` now), at a commit of each one's `main`, all of it in files that no target loads:
+
+| repository | findings | with | findings |
+|---|--:|---|--:|
+| tinkworks/rok at 9394ad4 | 67 | `--skip bench` | 0 |
+| tinkworks/brrrlift at b9b1abe | 87 | `--skip patches/checks` | 0 |
+| tinkworks/rune-a11y-lint at 152b86d | 3 | `--skip tests/fixtures` | 0 |
 
 ### Proven and preview
 
@@ -318,7 +350,7 @@ loads the whole workspace and runs its build scripts and proc macros (by `cargo 
 check; what it saves over `cargo doc` is the documentation of every crate. Like cargo, it checks the whole workspace that
 `root` is in, from any directory of it that has a Rust file.
 
-It goes with `-D warnings`, not with `--base`, `--cache` or `--force-warn`, which are a bad argument here (exit 2): none of
+It goes with `-D warnings`, not with `--base`, `--cache`, `--preview`, `--force-warn` or `--skip`, which are a bad argument here (exit 2): none of
 them would do anything. Exit codes: 0, 1 and 2 as above (2 too for a build without the feature), and, with `-D warnings` or
 without:
 
