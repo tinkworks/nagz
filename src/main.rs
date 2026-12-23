@@ -203,6 +203,7 @@ fn main() {
         );
         note_skipped(&report.skipped);
         note_lints(&report.lints);
+        note_unseen(&report.guessed, &report.alone);
         warn(&report.warnings);
         exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &unchecked, &[])
     };
@@ -273,6 +274,16 @@ fn note_lints(lints: &nagz::Checked) {
     }
 }
 
+/// Name what no crate is seen to load: what was guessed of it, and the files whose findings may not be clippy's.
+fn note_unseen(guessed: &[(String, String)], alone: &[String]) {
+    for (path, why) in guessed {
+        eprintln!("note: {path}: {why}");
+    }
+    for path in alone {
+        eprintln!("note: {path}: linted by itself: no crate is seen to load it, so the levels and `cfg(test)` of its modules are unknown");
+    }
+}
+
 /// Say what cargo or clippy would warn about.
 fn warn(warnings: &[(String, String)]) {
     for (path, why) in warnings {
@@ -329,6 +340,7 @@ fn change(root: &Path, rev: &str, config: &Config, cache: &mut Cache, threads: u
     );
     note_skipped(&found.skipped);
     note_lints(&found.lints);
+    note_unseen(&found.guessed, &found.alone);
     warn(&found.warnings);
     let denied = found.added.iter().any(|a| a.at.finding.level >= nagz::Level::Deny);
     Ok(exit_code(denied, &found.unchecked, &found.unchecked_base))

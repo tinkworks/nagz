@@ -13,7 +13,7 @@
 //! - an `include!` whose path can't be told: then no file of the package is idle, unless the text says `OUT_DIR`.
 //!
 //! Any other file that no crate is seen to have, such as a `src/old.rs`, isn't idle: nothing says that cargo leaves it out, and
-//! nagz lints it by itself.
+//! nagz lints it by itself, or as the module that [`crate::generated`] takes it for.
 
 use crate::files::{Files, normalize};
 use crate::modtree::{ModTree, Summary, may_load};
@@ -56,11 +56,33 @@ pub(crate) fn idle(
     for path in below(others, summaries, files, &|from, to| from.is_none() || idle.contains(to)) {
         idle.remove(&path);
     }
+    unnamed(idle, None, (summaries, files, texts), threads).0
+}
+
+/// What [`crate::generated`] asks: which files no code names, but for the `include!`s of what a build script wrote.
+pub(crate) struct Guessing<'g> {
+    /// The files that are no code of any crate.
+    pub(crate) idle: &'g HashSet<PathBuf>,
+    /// The files that only a build script has: of them, an `include!` counts and nothing else.
+    pub(crate) scripts: &'g HashSet<PathBuf>,
+}
+
+/// Those of `idle` that none of the `texts` names, but for the texts of these, and the packages with an `include!` that may load any
+/// file. [`idle`] takes all files of such a package for named; one that is `guessing` is told.
+pub(crate) fn unnamed(
+    mut idle: HashSet<PathBuf>,
+    guessing: Option<&Guessing<'_>>,
+    (summaries, files, texts): (&HashMap<PathBuf, Summary>, &Whole<'_>, &[Text<'_>]),
+    threads: usize,
+) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+    let either = |path: &PathBuf| [true, false].map(|mod_rs| (path.clone(), mod_rs));
+    let mut open: HashSet<PathBuf> = HashSet::new();
     // Those of the start: to build them again for each file that turns out not to be idle would make a long chain slow.
     let first = idle.clone();
     let names = Names::new(&first, files);
     let known: HashMap<&Path, &Text<'_>> = texts.iter().map(|text| (text.path, text)).collect();
-    let mut of_tree: Vec<&Text<'_>> = texts.iter().filter(|text| !idle.contains(text.path)).collect();
+    let mut of_tree: Vec<&Text<'_>> =
+        texts.iter().filter(|text| !idle.contains(text.path) && !guessing.is_some_and(|g| g.idle.contains(text.path))).collect();
     let mut asked: HashSet<PathBuf> = HashSet::new();
     // The files that have no `.rs` name or aren't listed, and that one of the others names.
     let mut more: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -69,7 +91,7 @@ pub(crate) fn idle(
         let named = more.iter().map(|(path, bytes)| (path.as_path(), bytes.as_slice(), false, Kind::Load));
         let asking: Vec<_> = of_tree_now.chain(named).filter(|(path, ..)| asked.insert(path.to_path_buf())).collect();
         if idle.is_empty() || asking.is_empty() {
-            return idle;
+            return (idle, open);
         }
         let found = on_threads(&asking, threads, |(path, bytes, too_deep, kind)| {
             let Ok(text) = std::str::from_utf8(bytes) else { return Found::default() };
@@ -81,6 +103,8 @@ pub(crate) fn idle(
                 known: &known,
                 asked: HashSet::new(),
                 leaves: false,
+                guessing: guessing.is_some(),
+                only_includes: guessing.is_some_and(|g| g.scripts.contains(*path)),
                 found: Found::default(),
             };
             scan(text, *kind, &mut asker);
@@ -104,7 +128,9 @@ pub(crate) fn idle(
             let named = names.get(*by, name).iter().filter(|path| package.is_none_or(|package| path.starts_with(package)));
             loaded.extend(named.map(|path| path.to_path_buf()));
         }
-        if !unsure.is_empty() {
+        if guessing.is_some() {
+            open.extend(unsure.into_iter().map(Path::to_path_buf));
+        } else if !unsure.is_empty() {
             loaded.extend(idle.iter().filter(|path| path.ancestors().any(|dir| unsure.contains(dir))).cloned());
         }
         let starts = loaded.iter().filter(|path| idle.contains(*path)).flat_map(either).collect();
@@ -130,7 +156,7 @@ fn package_of<'p>(path: &'p Path, files: &Whole<'_>) -> Option<&'p Path> {
 
 /// `starts`, each with whether its modules live beside it, and what they load, as far as `follow` says of the file that loads
 /// (none for one of `starts`) and the one that is loaded.
-fn below(
+pub(crate) fn below(
     starts: Vec<(PathBuf, bool)>,
     summaries: &HashMap<PathBuf, Summary>,
     files: &dyn Files,
@@ -261,6 +287,10 @@ struct Asker<'a> {
     asked: HashSet<(By, String, bool)>,
     /// A string before this place names a directory above: a `mod` after it may be in another package.
     leaves: bool,
+    /// [`Guessing`]: an `include!` of what a build script wrote names no file, and one that isn't among items may load any.
+    guessing: bool,
+    /// [`Guessing::scripts`] has the file.
+    only_includes: bool,
     found: Found,
 }
 
@@ -275,14 +305,16 @@ impl Asker<'_> {
 
     /// The word `word` in a macro, by its call or in its definition.
     fn word(&mut self, word: &str, defined: bool) {
-        self.named(By::Module, word, defined || self.leaves);
+        if !self.only_includes {
+            self.named(By::Module, word, defined || self.leaves);
+        }
     }
 
     /// The string `value`: in an attribute of rustc's own (`of_attr`) or in a macro, by its call or in its definition. `include` says
     /// that it is all that an `include!` has.
     fn string(&mut self, value: &str, of_attr: bool, defined: bool, include: bool) {
         // No system takes a longer path, and a text may have a great many `/`.
-        if value.len() > LONGEST {
+        if value.len() > LONGEST || (self.only_includes && !include) {
             return;
         }
         let names = self.names;
@@ -418,10 +450,14 @@ fn scan(text: &str, kind: Kind, asker: &mut Asker<'_>) {
         kind: Kind,
         /// In a macro's definition, or in a file that a macro names.
         defined: bool,
+        /// Items are here: at the top of the file, or in the braces of a `mod`.
+        items: bool,
     }
     // What a build script wrote isn't read.
     let made = text.contains("OUT_DIR");
-    let mut open = vec![Open { kind, defined: kind == Kind::Load }];
+    // Where the last `include!` of a file in `OUT_DIR` ends, when that names no file, and the last one of another.
+    let (mut skipped, mut other) = (0, 0);
+    let mut open = vec![Open { kind, defined: kind == Kind::Load, items: true }];
     let mut at = 0;
     // The last three tokens, but for blanks and comments.
     let mut before = ["", "", ""];
@@ -433,13 +469,28 @@ fn scan(text: &str, kind: Kind, asker: &mut Asker<'_>) {
         if matches!(token.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }) {
             continue;
         }
+        if from < skipped {
+            before = ["", "", ""];
+            continue;
+        }
         let word = text.get(from..at).unwrap_or_default();
         let [third, second, first] = before;
-        let here = open.last().copied().unwrap_or(Open { kind, defined: false });
+        let here = open.last().copied().unwrap_or(Open { kind, defined: false, items: false });
         // What an `include!` has first says what it loads. A `$path` in a definition is what the call gives.
         let include = second == "!" && third == "include" && matches!(first, "(" | "[" | "{") && here.kind == Kind::Load;
+        if asker.guessing && made && second == "include" && first == "!" && matches!(word, "(" | "[" | "{") && from >= other {
+            let (end, in_out_dir) = brackets(&text[from..]);
+            if in_out_dir {
+                // The module tree sees one among items ([`Summary::made`]).
+                asker.found.unsure |= !here.items;
+                skipped = from + end;
+                before = ["", "", ""];
+                continue;
+            }
+            other = from + end;
+        }
         let literal = matches!(token.kind, TokenKind::Literal { kind: LiteralKind::Str { .. } | LiteralKind::RawStr { .. }, .. });
-        if include && !literal && word != "$" && !made {
+        if include && !literal && word != "$" && (!made || asker.guessing) {
             asker.found.unsure = true;
         }
         match token.kind {
@@ -447,7 +498,7 @@ fn scan(text: &str, kind: Kind, asker: &mut Asker<'_>) {
                 let is_name = first.starts_with(|c: char| c == '_' || c.is_alphabetic());
                 let next = if declared || (second == "!" && third == "macro_rules") {
                     declared &= word != "{";
-                    Open { kind: Kind::Load, defined: true }
+                    Open { kind: Kind::Load, defined: true, items: false }
                 } else if word == "[" && (first == "#" || (first == "!" && second == "#")) {
                     Open { kind: if here.kind == Kind::Load { Kind::Load } else { Kind::Attr }, ..here }
                 } else if first == "!" && !BEFORE_NOT.contains(&second) && second.ends_with(|c: char| c == '_' || c.is_alphanumeric()) {
@@ -461,7 +512,8 @@ fn scan(text: &str, kind: Kind, asker: &mut Asker<'_>) {
                 } else {
                     here
                 };
-                open.push(next);
+                let module = word == "{" && second == "mod" && is_name;
+                open.push(Open { items: here.items && module, ..next });
             }
             TokenKind::CloseParen | TokenKind::CloseBracket | TokenKind::CloseBrace if open.len() > 1 => {
                 open.pop();
@@ -482,6 +534,25 @@ fn scan(text: &str, kind: Kind, asker: &mut Asker<'_>) {
         }
         before = [second, first, word];
     }
+}
+
+/// Where the brackets that `text` starts with end, and whether they have the word `OUT_DIR` in a string.
+fn brackets(text: &str) -> (usize, bool) {
+    let (mut at, mut depth, mut found) = (0, 0_usize, false);
+    for token in tokenize(text, FrontmatterAllowed::No) {
+        let from = at;
+        at += usize::try_from(token.len).unwrap_or(0);
+        match token.kind {
+            TokenKind::OpenParen | TokenKind::OpenBracket | TokenKind::OpenBrace => depth += 1,
+            TokenKind::CloseParen | TokenKind::CloseBracket | TokenKind::CloseBrace => depth = depth.saturating_sub(1),
+            TokenKind::Literal { .. } => found |= text.get(from..at).is_some_and(|word| word.contains("OUT_DIR")),
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+    }
+    (at, found)
 }
 
 /// The text of a string's literal; none when it has an escape that isn't one.
@@ -726,7 +797,18 @@ mod tests {
         {
             let text: String = (0..2_000).map(text).collect();
             let (path, asked, found) = (Path::new("src/lib.rs"), HashSet::new(), Found::default());
-            let mut asker = Asker { path, package: None, names: &names, files: &files, known: &known, asked, leaves: false, found };
+            let mut asker = Asker {
+                path,
+                package: None,
+                names: &names,
+                files: &files,
+                known: &known,
+                asked,
+                leaves: false,
+                guessing: false,
+                only_includes: false,
+                found,
+            };
             scan(&text, Kind::Load, &mut asker);
             let asked = asker.asked.iter().map(|(by, name, _)| names.get(*by, name).len());
             let taken = asker.found.loaded.len() + asked.sum::<usize>();
