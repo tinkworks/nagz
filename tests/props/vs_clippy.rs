@@ -10,7 +10,7 @@ use std::process::Command;
 use tear_pbt::prelude::*;
 
 /// A finding: file, line, lint.
-type Found = (String, u32, String);
+pub(crate) type Found = (String, u32, String);
 
 /// Which way an excused difference goes.
 #[derive(Clone, Copy, PartialEq)]
@@ -132,7 +132,7 @@ const KNOWN: &[Known] = &[
 ];
 
 /// Writes `files` as a crate, and what clippy and nagz report for it.
-fn compare(files: &std::collections::BTreeMap<String, String>) -> Result<(BTreeSet<Found>, BTreeSet<Found>), String> {
+pub(crate) fn compare(files: &std::collections::BTreeMap<String, String>) -> Result<(BTreeSet<Found>, BTreeSet<Found>), String> {
     let dir = Scratch::new("clippy");
     dir.write(files);
     let toolchain =

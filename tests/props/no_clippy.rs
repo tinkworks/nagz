@@ -357,3 +357,31 @@ fn work_grows_with_the_size_of_the_input() {
     .max_shrink_trials(40)
     .check();
 }
+
+/// Large inputs with a file that is no target: the work isn't done again for each string, each macro or each file.
+#[test]
+fn files_that_are_no_target_take_time_in_proportion() {
+    let path = format!("m!(\"{}x.rs\");\n", "a/".repeat(800_000));
+    let includes = format!("{}//{}\n", "include!(a!());\n".repeat(10_000), "x".repeat(8_000_000));
+    let strings: String = (0..200).map(|i| format!("m!(\"{}x{i}.rs\");\n", "a/".repeat(2_000))).collect();
+    let chain = |i: usize| (format!("tests/t{i}.rs"), format!("include!(\"t{}.rs\");\n", i + 1));
+    let unsure = |i: usize| (format!("src/m{i}.rs"), "include!(env!(\"A\"));\n".to_string());
+    let mods: String = (0..5_000).map(|i| format!("mod m{i};\n")).collect();
+    let no_target = |i: usize| (format!("tests/t{i}.rs"), String::new());
+    let one = || vec![no_target(0)];
+    let names_all = |i: usize| (format!("src/m{i}.rs"), "m!(\"tests/*.rs\");\n".to_string());
+    for (what, lib, others) in [
+        ("a long path", path, one()),
+        ("many includes in a long file", includes, one()),
+        ("many long paths", strings, one()),
+        ("a chain", "include!(\"../tests/t0.rs\");\n".to_string(), (0..4_000).map(chain).collect()),
+        ("many files that name a directory", mods.clone(), (0..5_000).flat_map(|i| [names_all(i), no_target(i)]).collect()),
+        ("many files that may load any", mods, (0..5_000).flat_map(|i| [unsure(i), no_target(i)]).collect()),
+    ] {
+        let manifest = "[package]\nname = \"p\"\nedition = \"2024\"\nautotests = false\n";
+        let mut files = BTreeMap::from([("Cargo.toml".to_string(), manifest.to_string()), ("src/lib.rs".to_string(), lib)]);
+        files.extend(others);
+        let limit = Duration::from_secs(10);
+        assert!(within(limit, move || lint(&memory(&files), &mut Cache::default(), 2)).is_some(), "{what}: more than {limit:?}");
+    }
+}

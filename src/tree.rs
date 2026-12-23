@@ -2,13 +2,14 @@
 
 use crate::builds::{Features, enabled};
 use crate::files::{Dir, Files};
+use crate::idle::{Text, idle};
 use crate::manifest::{self, Lints};
 use crate::modtree::{Inherited, ModTree, Summary, View, files_below, inside, summarize};
 use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline_of};
 use crate::source::{Crates, lint_syntax};
 use crate::syntax::arguments::StdNames;
-use crate::targets::{Builds, look, places, targets};
+use crate::targets::{Builds, Found, look, places, targets};
 use crate::work::metered;
 use crate::{Cache, Config, Finding, Lint, crate_lints, nesting};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -100,6 +101,8 @@ struct Packages<'f> {
     warnings: BTreeSet<(PathBuf, String)>,
     /// The targets that are outside of the tree.
     outside: BTreeSet<PathBuf>,
+    /// The files in the usual places that are no target, each after its package's directory ([`Found::idle`]).
+    idle: Vec<(PathBuf, PathBuf)>,
 }
 
 impl<'f> Packages<'f> {
@@ -119,11 +122,12 @@ impl<'f> Packages<'f> {
             refused: files.members.wrong.iter().cloned().collect(),
             warnings: BTreeSet::new(),
             outside: BTreeSet::new(),
+            idle: Vec::new(),
             root,
         };
         let manifest = packages.root.join("Cargo.toml");
         if files.lists(&manifest) {
-            let doc = packages.manifest(&manifest, true);
+            let doc = packages.manifest(&manifest, true).0;
             packages.shared = packages.lints(&manifest, &doc, true);
             if let Some(shared) = &packages.shared {
                 packages.workspace.take_lints(shared);
@@ -143,16 +147,19 @@ impl<'f> Packages<'f> {
         }
     }
 
-    /// The manifest at `path`; what can be had of it when cargo refuses it.
-    fn manifest(&mut self, path: &Path, used: bool) -> toml::Table {
+    /// The manifest at `path`, and whether cargo takes it; what can be had of it when cargo refuses it.
+    fn manifest(&mut self, path: &Path, used: bool) -> (toml::Table, bool) {
         let Some(text) = self.files.text(path) else {
             self.refuse(path, "it can't be read as UTF-8 text".into(), used);
-            return toml::Table::new();
+            return (toml::Table::new(), false);
         };
-        manifest::manifest(&text).unwrap_or_else(|why| {
-            self.refuse(path, why, used);
-            manifest::table(&text)
-        })
+        match manifest::manifest(&text) {
+            Ok(doc) => (doc, true),
+            Err(why) => {
+                self.refuse(path, why, used);
+                (manifest::table(&text), false)
+            }
+        }
     }
 
     /// The lints in the manifest `doc` at `path`: the workspace's, or the package's own.
@@ -229,7 +236,7 @@ impl<'f> Packages<'f> {
             return if dir == self.root { Some(0) } else { self.of(dir.parent()?) };
         }
         let used = self.files.members.has(dir);
-        let doc = self.manifest(&manifest, used);
+        let (doc, sound) = self.manifest(&manifest, used);
         if dir != self.root && doc.contains_key("workspace") {
             return None;
         }
@@ -257,9 +264,9 @@ impl<'f> Packages<'f> {
         if let Some(why) = why {
             self.refuse(&manifest, why, used);
         }
-        let (found, lost) = look(dir, &doc, self.files);
-        if found.is_empty() && lost.is_empty() && doc.contains_key("package") {
-            self.refuse(&manifest, "the package has no target, such as a `src/lib.rs` or a `src/main.rs`".into(), used);
+        let Found { lost, wrong, idle, .. } = look(dir, &doc, self.files);
+        for why in wrong {
+            self.refuse(&manifest, why, used);
         }
         for lost in lost {
             match lost.path {
@@ -272,10 +279,13 @@ impl<'f> Packages<'f> {
             }
         }
         self.take_clippy_toml(dir, used, &mut config);
-        for root_file in ["src/lib.rs", "src/main.rs"] {
-            if let Some(source) = self.files.text(&dir.join(root_file)) {
+        for root_file in ["src/lib.rs", "src/main.rs"].map(|file| dir.join(file)) {
+            if let Some(source) = self.files.text(&root_file).filter(|_| !idle.contains(&root_file)) {
                 config.allow_from_crate_root(&source);
             }
+        }
+        if sound {
+            self.idle.extend(idle.into_iter().map(|path| (dir.to_path_buf(), path)));
         }
         config.features = self.features.get(dir).cloned().unwrap_or_default();
         self.dirs.push(dir.to_path_buf());
@@ -377,7 +387,7 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
 /// [`lint_tree`] on any [`Files`]: a directory, or files held in memory ([`crate::Memory`]).
 #[must_use]
 pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Report {
-    lint_scoped(&Whole::new(source), base, cache, threads, None)
+    lint_scoped(&Whole::new(source), base, cache, threads, None).0
 }
 
 /// Which files a scoped run reads and which of them it lints.
@@ -388,6 +398,8 @@ pub(crate) struct Scope {
     pub(crate) all: bool,
     /// The files linted; the others read only give the module tree its summaries.
     pub(crate) lint: HashSet<PathBuf>,
+    /// The files that changed, which are among them.
+    pub(crate) changed: Vec<PathBuf>,
 }
 
 /// The packages of `source`, with the workspace's configuration last, and the Rust files that `in_scope` names with their
@@ -458,16 +470,23 @@ fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
 }
 
 /// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
-/// and holds only the linted files.
-pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, threads: usize, scope: Option<&Scope>) -> Report {
+/// and holds only the linted files. With it come the files that no crate has ([`crate::idle`]), as far as the packages read say.
+pub(crate) fn lint_scoped(
+    source: &Whole<'_>,
+    base: &Config,
+    cache: &mut Cache,
+    threads: usize,
+    scope: Option<&Scope>,
+) -> (Report, HashSet<PathBuf>) {
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
-    let linted = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
+    let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
     let known = &*cache;
     let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, known, threads, &in_scope);
     let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
-    summaries.retain(|path, _| !forgotten(path));
-    let linted = |p: &PathBuf| linted(p) && !forgotten(p);
+    let idle = idle(&packages.idle, &tree, &summaries, source, &texts(&files, &read), threads);
+    summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
+    let linted = |p: &PathBuf| asked(p) && !forgotten(p) && !idle.contains(p);
     let configs = &packages.configs;
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
@@ -480,7 +499,7 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
             let mut crates = crates_of(tree.views(path), &packages, &in_tree);
             let in_crates = !crates.is_empty();
             if !in_crates {
-                // One that no target reaches is linted by itself.
+                // One that no target reaches is linted by itself, unless it is idle.
                 let above = unreached(path.strip_prefix(root).unwrap_or(path));
                 let view = View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true };
                 crates.push(Crates { config: &configs[*at], views: vec![view] });
@@ -557,13 +576,26 @@ pub(crate) fn lint_scoped(source: &Whole<'_>, base: &Config, cache: &mut Cache, 
             cache.insert(key, found);
         }
     }
+    report.skipped.extend(unread(&files, &read, &idle).filter(|p| asked(p)).map(|p| shown(p)));
     let places: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, (path, _))| (path.as_path(), i)).collect();
     for path in too_deep.iter().filter(|p| !forgotten(p)) {
         let used = places.get(path.as_path()).is_none_or(|&i| used(i));
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
     add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
-    report
+    (report, idle)
+}
+
+/// What [`crate::idle`] asks of the files read.
+fn texts<'a>(files: &'a [(PathBuf, usize)], read: &'a [Option<Read>]) -> Vec<Text<'a>> {
+    let read = files.iter().zip(read).filter_map(|((path, _), r)| Some((path, r.as_ref()?)));
+    read.map(|(path, r)| Text { path, bytes: &r.bytes, too_deep: r.too_deep }).collect()
+}
+
+/// The `idle` files that can't be read as text, which clippy doesn't read either.
+fn unread<'a>(files: &'a [(PathBuf, usize)], read: &'a [Option<Read>], idle: &'a HashSet<PathBuf>) -> impl Iterator<Item = &'a PathBuf> {
+    let is_text = |r: &Option<Read>| r.as_ref().is_some_and(|r| std::str::from_utf8(&r.bytes).is_ok());
+    files.iter().zip(read).filter(move |((path, _), r)| idle.contains(path) && !is_text(r)).map(|((path, _), _)| path)
 }
 
 /// The findings of whole crates, in the order of the files', then those of the root manifest.

@@ -653,6 +653,25 @@ fn an_unreadable_file_that_a_macro_s_tokens_name_is_an_error() {
 /// #50: with the levels of the root's own package, of the workspace or of a `clippy.toml` in the root, every file is
 /// reached, also one that no listing has.
 #[test]
+fn a_file_that_is_no_target_is_not_named_by_where_the_checkout_is() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\nautobins = false\n[lints.clippy]\nunwrap_used = \"warn\"\n");
+    d.write("src/bin/x.rs", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    let name = |path: &Path| path.file_name().expect("a name").to_string_lossy().into_owned();
+    // As `cargo_bin!("nagz")` does in a checkout called `nagz`: the directory's own name, and that of the one above it.
+    for (named, is_read) in [(name(&d.0), false), (name(d.0.parent().expect("a parent")), false), ("bin".to_string(), true)] {
+        d.write(
+            "src/lib.rs",
+            &format!("macro_rules! m {{ ($s:literal) => {{ pub fn s() -> &'static str {{ $s }} }} }}\nm!(\"{named}\");\n"),
+        );
+        let out = d.nagz(&[]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{named}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(stdout.contains("--> src/bin/x.rs:2"), is_read, "{named}: {stdout}");
+    }
+}
+
+#[test]
 fn a_changed_manifest_in_the_root_reaches_a_module_in_vendor() {
     let shared = "[workspace]\nmembers = [\"m\"]\n[workspace.lints.clippy]\nunwrap_used = \"deny\"\n";
     let member = "[package]\nname = \"m\"\n[lints]\nworkspace = true\n";
