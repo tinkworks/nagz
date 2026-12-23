@@ -21,7 +21,7 @@
 //!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro;
 //! - every file of the packages read of which another module, or none, is guessed to load it now ([`crate::generated`]), or in which a
 //!   name such as `dbg!` may be another macro now, by a file that is a crate's on one side only. Only the two runs tell that
-//!   ([`Elsewhere`](crate::tree::Elsewhere)), so both are made again with these files: rare, and the cache has the others.
+//!   ([`Elsewhere`]), so both are made again with these files: rare, and the cache has the others.
 //!
 //! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
 //! of the reached files, and their findings count in all of those files.
@@ -34,8 +34,8 @@
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
 //! isn't seen, though it may load one by a `#[path]` or an `include!`. All packages are read only when one of them may decide what the
 //! change adds by a file that it names: one that no crate seen has, so that it is left out or guessed for, and that isn't the same on
-//! both sides (its text, its levels or what is said of it), or that is idle ([`crate::idle`]) and has a macro that would count in
-//! the other files. A file that didn't change, and that by the change a crate of another package loads by an `include!` or a macro, or
+//! both sides (its text, its levels or what is said of it), or that is idle ([`crate::idle`]) and has a macro that a call in
+//! a linted file may be of, or a `#[macro_use]` that may hand one on. A file that didn't change, and that by the change a crate of another package loads by an `include!` or a macro, or
 //! names in an attribute, is missed.
 
 use crate::builds::enabled;
@@ -46,7 +46,7 @@ use crate::manifest;
 use crate::modtree::{Summary, may_load, summarize};
 use crate::needed::Whole;
 use crate::targets::{Found, look};
-use crate::tree::{Scope, Skip, lint_files, lint_scoped};
+use crate::tree::{Elsewhere, Scope, Skip, lint_files, lint_scoped};
 use crate::{Cache, Config, Finding, nesting};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, TextSize};
@@ -405,16 +405,19 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
     let mut scope = reach(base, head, changed);
     let (mut before, mut was) = lint_scoped(base, config, cache, threads, Some(&scope));
     let (mut after, mut now) = lint_scoped(head, config, cache, threads, Some(&scope));
-    if was.is_unsure(&now) && !scope.read.iter().any(|dir| dir == head.root()) {
+    // What another file says of one, such as a macro that takes back its finding, may differ though the file didn't change: the few
+    // there are, are linted too.
+    let all = scope.all;
+    let differ = |was: &Elsewhere, now: &Elsewhere| if all { HashSet::new() } else { was.differ(now, |path| head.text(path)) };
+    let mut more = differ(&was, &now);
+    if !scope.read.iter().any(|dir| dir == head.root()) && was.is_unsure(&now, |path| scope.lint.contains(path) || more.contains(path)) {
         // Rare enough to read all packages, on both sides alike.
         scope.read = vec![head.root().to_path_buf()];
         (before, was) = lint_scoped(base, config, cache, threads, Some(&scope));
         (after, now) = lint_scoped(head, config, cache, threads, Some(&scope));
+        more = differ(&was, &now);
     }
-    // What another file says of one, such as a macro that takes back its finding, may differ though the file didn't change: the few
-    // there are, are linted too.
-    let mut more = was.differ(&now);
-    more.retain(|path| !scope.all && !scope.lint.contains(path));
+    more.retain(|path| !scope.lint.contains(path));
     if !more.is_empty() {
         scope.lint.extend(more);
         before = lint_scoped(base, config, cache, threads, Some(&scope)).0;
