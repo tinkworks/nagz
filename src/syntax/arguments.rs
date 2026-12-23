@@ -18,7 +18,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What takes a finding in arguments: the lint, where, the message and the attributes above it in the arguments.
-type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
+pub(super) type Inner<'a> = dyn FnMut(Lint, TextSize, Cow<'static, str>, Vec<String>) + 'a;
 
 /// What a macro makes of its arguments.
 #[derive(Clone, Copy)]
@@ -98,7 +98,8 @@ pub(super) fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
 const LIKE_STD: &[&str] = &["alloc", "assert_matches", "core", "pretty_assertions", "std"];
 
 /// The macros of std that a lint knows by name and that have no arguments in [`takes`].
-const OTHERS: &[&str] = &["concat", "global_asm", "stringify"];
+const OTHERS: &[&str] =
+    &["cfg", "concat", "env", "global_asm", "include_bytes", "include_str", "module_path", "option_env", "stringify", "thread_local"];
 
 /// May a `macro_rules!` in `text` have the name of one of std's macros? A scan, not a parse: it may say yes for one in a
 /// comment or a string.
@@ -114,7 +115,7 @@ pub(crate) fn may_rename_std(text: &str) -> bool {
 }
 
 /// Whether `text` may have `use std::println as p;` or the like: an `as` after the name of a macro of std's that a lint
-/// looks for (`dbg`, `todo` and the four prints), with spaces or a comment between. Found in the text, so that a file with
+/// looks for (`dbg`, `todo`, the three that panic and the four prints), with spaces or a comment between. Found in the text, so that a file with
 /// none parses no imports for it.
 fn may_rename_a_lint_s_macro(text: &str) -> bool {
     let in_word = |c: char| c == '_' || c.is_alphanumeric();
@@ -127,7 +128,7 @@ fn may_rename_a_lint_s_macro(text: &str) -> bool {
             return true;
         }
         let word = before.rsplit(|c: char| !in_word(c)).next().unwrap_or("");
-        matches!(word, "dbg" | "todo" | "print" | "println" | "eprint" | "eprintln")
+        matches!(word, "dbg" | "todo" | "print" | "println" | "eprint" | "eprintln" | "panic" | "unimplemented" | "unreachable")
     })
 }
 
@@ -446,9 +447,10 @@ pub(super) fn check(
     metered("useless_concat", || {
         super::idioms::macro_call(call, name, own, &mut |lint, start, message| sink(lint, start, message, Vec::new()));
     });
+    super::uses::macro_call(call, name, tree, config, own, outside, sink);
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
-    let walk = may_find(tree) || super::flow::may_find(name.text(), tree, config);
+    let walk = may_find(tree) || super::flow::may_find(name.text(), tree, config) || super::uses::may_find(tree, config);
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
@@ -470,7 +472,7 @@ pub(super) fn check(
     if !walk {
         return;
     }
-    for node in root.descendants() {
+    for node in super::walk::nodes(&root, super::wants_in_arguments) {
         super::check(&node, config, own, Some(&place), &mut |lint, at, start, message| {
             if let Some(start) = in_file(start) {
                 sink(lint, start, message, attrs(at));
@@ -595,6 +597,8 @@ fn may_find(tree: &SyntaxNode) -> bool {
             K::WHITESPACE if last == K::ELSE_KW => text.contains('\n'),
             K::AT | K::CONST_KW | K::FN_KW | K::POUND | K::STATIC_KW | K::THIN_ARROW | K::USE_KW => true,
             K::IDENT => text == "option_env" || text.bytes().all(|b| b == b'_' || b.is_ascii_digit()) || super::idioms::may_matter(&token),
+            // An index, for the lints that look at one.
+            K::L_BRACK if infix && super::panics::looks_at_indices() => true,
             // `&&` at the start of a line, and a closure's `->`.
             K::AMP | K::AMP2 if infix && new_line => true,
             K::R_ANGLE if last == K::MINUS => true,

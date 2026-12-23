@@ -1,0 +1,138 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unsafe_code, unused, unconditional_recursion, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(clippy::only_used_in_recursion, clippy::pointers_in_nomem_asm_block, clippy::self_only_used_in_recursion)]
+
+// only_used_in_recursion and self_only_used_in_recursion: a parameter that no more than the calls of its own function take.
+fn p1(
+    x: u8,
+    y: u8, //~ clippy::only_used_in_recursion
+) -> u8 {
+    if x == 0 { 1 } else { p1(x - 1, y) }
+}
+fn p2(x: u8, y: u8) -> u8 { if x == 0 { 1 } else { p2(x - 1, y + 1) } } //~ clippy::only_used_in_recursion
+fn p3(x: u8, y: u8) -> u8 { if x == 0 { 1 } else { p3(y, x) } }
+fn p4(y: u8, z: u8) { p4(z, y) } //~ clippy::only_used_in_recursion
+fn p5(y: u8, z: u8) { p5(z, z) }
+fn p6(x: u8, mut y: u8) { y = 3; y += 1; y = y + 1; p6(x, y) } //~ clippy::only_used_in_recursion
+fn p7(x: &u8, y: (u8, u8), s: String) { p7(&*x, (y.0, 1), s.clone()); }
+fn p8(x: &u8, y: (u8, u8), s: String) { p8(&x, y, s); } //~ clippy::only_used_in_recursion
+fn p9(y: (u8, u8), z: u8) { p9((1, 1), y.0); }
+fn q1(x: u8) { fn q1(x: u8) {} q1(x) }
+fn q2(x: u8) { let q2 = |_: u8| (); q2(x) }
+fn q3(x: u8) { println!("{x}"); q3(x) }
+fn q4(x: u8) { println!("{}", 1); q4(x) } //~ clippy::only_used_in_recursion
+fn q5(x: u8) -> u8 { Some(1).map(|v: u8| q5(x)).unwrap() } //~ clippy::only_used_in_recursion
+fn q6(x: u8) { let y = x; q6(y) }
+fn q7(x: u8) { let x = x; q7(x) }
+fn q8(x: i64, y: bool) { q8(-x, !y && true) } //~ clippy::only_used_in_recursion
+fn q9(x: u64, y: u64) { q9(x << 1u32, y * y) } //~ clippy::only_used_in_recursion
+fn r1(x: u64) { x; r1(x) } //~ clippy::only_used_in_recursion
+fn r2(_x: u64) { r2(_x) }
+async fn r3(x: u8) { Box::pin(r3(x)).await }
+const fn r4(x: u8) { r4(x) } //~ clippy::only_used_in_recursion
+fn r5<T>(x: T) { r5::<T>(x) } //~ clippy::only_used_in_recursion
+fn r6<T: std::ops::Add<u8, Output = T>>(x: T) { r6(x + 1) }
+fn r7(x: &[u8]) { r7(&x[1..]) }
+fn r8(x: u8) { return r8(x); } //~ clippy::only_used_in_recursion
+fn r9(x: u8, y: u8) { r9(x, 1); r9(1, 2); let c = x; }
+fn s1(x: u8, y: u8) { s1(y, 1) }
+fn s2(x: u8, y: u8) -> u8 { s2(1, 2) + s2(x, y) } //~ clippy::only_used_in_recursion
+fn s3(mut x: u8) { let y = &mut x; s3(x) }
+fn s4(mut x: u8) { x = r4b(1); s4(x) } //~ clippy::only_used_in_recursion
+fn r4b(x: u8) -> u8 { x }
+fn s5(x: [u8; 2], f: fn(u8)) { s5([x[0], 1], f) } //~ clippy::only_used_in_recursion
+fn s6(x: u8) { let own = s6; own(x) }
+fn s7(x: u32) { s7(x + 1); s7(1 + x); s7(x + 'a' as u32); s7((x as u8 + 1) as u32) } //~ clippy::only_used_in_recursion
+fn s8(x: bool, n: u32) { s8(x == true, n); s8(n == 1, n) } //~ clippy::only_used_in_recursion
+#[allow(clippy::only_used_in_recursion)]
+fn s9(x: u8) { s9(x) }
+struct S {
+    next: Option<Box<S>>,
+    v: u8,
+}
+impl S {
+    fn a(&self, x: u8) { self.a(x) } //~ clippy::only_used_in_recursion
+    //~^ clippy::self_only_used_in_recursion
+    fn b(self, x: u8) { Self::b(self, x) } //~ clippy::only_used_in_recursion
+    //~^ clippy::self_only_used_in_recursion
+    fn e(&self, x: u8) { if x > 1 { self.e(x - 1) } } //~ clippy::self_only_used_in_recursion
+    fn f(&mut self, x: u8) { self.v = 1; self.f(x) } //~ clippy::only_used_in_recursion
+    fn g(self: Box<Self>, x: u8) { self.g(x) } //~ clippy::only_used_in_recursion
+    //~^ clippy::self_only_used_in_recursion
+    fn i(&self, x: u8) { Self::i(&self, x) } //~ clippy::only_used_in_recursion
+    //~^ clippy::self_only_used_in_recursion
+    fn j(
+        &self, //~ clippy::self_only_used_in_recursion
+        x: u8, //~ clippy::only_used_in_recursion
+    ) {
+        self.j(x)
+    }
+    #[allow(clippy::only_used_in_recursion)]
+    fn k(&self, x: u8) { self.k(x) } //~ clippy::self_only_used_in_recursion
+    fn l(&self, x: u8) { x.count_ones(); self.next.as_ref().unwrap().l(x) }
+}
+trait T {
+    fn a(&self, x: u8) { self.a(x) } //~ clippy::only_used_in_recursion
+    fn b(x: u8) { Self::b(x) } //~ clippy::only_used_in_recursion
+    fn d(&self, x: u8, o: &dyn T2) { self.d(x, o) } //~ clippy::only_used_in_recursion
+}
+trait T2 {
+    fn a(&self, x: u8) { self.a(x) } //~ clippy::only_used_in_recursion
+}
+struct Both;
+impl Both {
+    fn a(&self, x: u8) -> u8 { x }
+}
+impl T2 for Both {
+    // The type's own method, which isn't this one.
+    fn a(&self, x: u8) { self.a(x); }
+}
+// The attributes of the outermost function set the level.
+fn outer() {
+    #[allow(clippy::only_used_in_recursion)]
+    fn inner(x: u8) { inner(x) } //~ clippy::only_used_in_recursion
+    fn inner2(x: u8) { inner2(x) } //~ clippy::only_used_in_recursion
+}
+#[allow(clippy::only_used_in_recursion)]
+fn outer2() {
+    #[warn(clippy::only_used_in_recursion)]
+    fn inner(x: u8) { inner(x) }
+}
+
+// pointers_in_nomem_asm_block: what goes in, by the type that is written for it.
+mod pointers {
+    use std::arch::asm;
+    fn h() {}
+    fn a(p: *const u8, r: &u8, n: usize, f: fn(), s: &str) {
+        let mut q = p;
+        let u = &n;
+        let w = n;
+        unsafe {
+            asm!("/* {0} */", in(reg) p, options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", in(reg) p);
+            asm!("/* {0} */", in(reg) n, options(nomem, nostack));
+            asm!("/* {0} */", in(reg) r as *const u8, options(nostack, nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", in(reg) f, options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} {1} */", in(reg) n,
+                in(reg) p, options(nostack), options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {x} */",
+                x = in(reg) //~ clippy::pointers_in_nomem_asm_block
+                  p, options(nomem));
+            asm!("/* {0} */", inout(reg) q, options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", inout(reg) q => _, options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", inlateout(reg) p => q, options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", out(reg) q, options(nomem));
+            asm!("/* {0} */", in(reg) n as *const u8, options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", in(reg) p as usize, options(nomem));
+            asm!("/* {0} */", in(reg) &raw const n, options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", in(reg) s.as_ptr(), options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", in(reg) w, options(nomem));
+            std::arch::asm!("/* {0} */", in(reg) p, options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", in(reg) h as fn(), options(nomem)); //~ clippy::pointers_in_nomem_asm_block
+            asm!("/* {0} */", in(reg) h, options(nomem));
+            asm!("/* {0} */", lateout(reg) q, options(nomem));
+            asm!("/* {0} */", const 1, options(nomem));
+            asm!("/* {0} */", sym h, options(nomem));
+        }
+    }
+}

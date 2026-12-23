@@ -179,5 +179,28 @@ class ReplayRuns(unittest.TestCase):
         self.assertIn("nagz failed", md)
 
 
+
+class OnlyLints(unittest.TestCase):
+    LINTS = "error: Cargo.toml wasn't checked: it has these lints at deny, and nagz didn't check them: `clippy::x` (not ported)\n"
+
+    def test_a_lint_that_is_not_ported_leaves_the_answer_whole(self):
+        self.assertTrue(sb.only_lints(4, "warning: a\n" + self.LINTS + "nagz: files=1\n"))
+
+    def test_anything_else_unchecked_does_not(self):
+        self.assertFalse(sb.only_lints(4, self.LINTS + "error: src/a.rs wasn't checked: it can't be read\n"))
+        self.assertFalse(sb.only_lints(4, "nagz: files=1\n"))
+        self.assertFalse(sb.only_lints(2, self.LINTS))
+
+    def test_the_words_are_nagz_s(self):
+        text = (sb.REPO / "src/preview.rs").read_text()
+        self.assertIn("it has these lints at deny, and nagz didn't check them", text)
+
+    def test_nagz_checks_the_lints_in_preview(self):
+        done = mock.Mock(returncode=4, stdout="", stderr=self.LINTS)
+        with mock.patch.object(sb.subprocess, "run", return_value=done) as run:
+            self.assertEqual(sb.nagz("d", "n"), set())
+        self.assertEqual(run.call_args.args[0][2:4], ["--preview", "all"])
+
+
 if __name__ == "__main__":
     unittest.main()

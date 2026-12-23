@@ -254,6 +254,9 @@ impl Files for Commit {
             Some(None) | None => conf::disk_text(path),
         })
     }
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        conf::cargo_above(&self.dir)
+    }
 }
 
 /// The working tree under a directory: the files git tracks and the untracked ones it doesn't ignore.
@@ -329,7 +332,7 @@ impl Files for Worktree {
             return true;
         }
         // A file that git ignores is in no list, and rustc reads it.
-        let disk = Dir::new(&self.dir.join(dir));
+        let disk = Dir::new_in(&self.dir.join(dir), &self.dir);
         let mut listed = disk.paths().iter().filter_map(|p| Some(dir.join(p.strip_prefix(disk.root()).ok()?)));
         self.store.omits(self, dir)
             || listed.any(|p| p.extension().is_some_and(|e| e == "rs") && !self.store.has(&p))
@@ -346,6 +349,9 @@ impl Files for Worktree {
     }
     fn link_to(&self, path: &Path) -> Option<PathBuf> {
         std::fs::read_link(self.dir.join(path)).ok()
+    }
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        conf::cargo_above(&self.dir)
     }
     fn clippy_toml_outside(&self, from: Option<&Path>) -> Option<Outside> {
         let dir = std::fs::canonicalize(&self.dir).ok()?;

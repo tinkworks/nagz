@@ -5,9 +5,12 @@
 //! `vendor/` and hidden directories, unless a crate needs one there ([`crate::needed`]): then it is asked for by its path.
 
 use crate::conf::{self, Outside};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
+
+#[cfg(all(test, unix))]
+mod props;
 
 /// Directories no Rust source worth linting is in.
 pub(crate) const SKIPPED: &[&str] = &["target", "node_modules", "vendor"];
@@ -117,11 +120,17 @@ pub trait Files: Sync {
     fn clippy_toml_outside(&self, _from: Option<&Path>) -> Option<Outside> {
         None
     }
+    /// The text of each cargo configuration above the root, as the disk has it now. A tree that isn't on a disk has none.
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        Vec::new()
+    }
 }
 
 /// Whether a module's file may be in `dir`, which is a link or one of [`SKIPPED`]. Beside a package's manifest, one of those is
 /// where cargo or npm keeps what it makes, and only its own `mod.rs`, or a file with its name, says that it is a module.
-fn holds_a_module(files: &dyn Files, dir: &Path) -> bool {
+///
+/// `known` has the directories that were looked at, by their real paths: many links may lead to one.
+fn holds_a_module(files: &dyn Files, dir: &Path, known: &mut HashMap<PathBuf, bool>) -> bool {
     let Some(name) = dir.file_name().map(|n| n.to_string_lossy()) else { return false };
     // No module has such a name.
     if name.contains(['.', '-']) {
@@ -130,8 +139,10 @@ fn holds_a_module(files: &dyn Files, dir: &Path) -> bool {
     if SKIPPED.contains(&&*name) && dir.parent().is_some_and(|up| files.has(&up.join("Cargo.toml"))) {
         return files.has(&dir.join("mod.rs")) || files.has(&dir.with_extension("rs"));
     }
-    let Listing { paths, links, unlisted, outside } = files.below(dir);
-    !(paths.is_empty() && links.is_empty() && unlisted.is_empty() && outside.is_empty())
+    *known.entry(files.real(dir)).or_insert_with(|| {
+        let Listing { paths, links, unlisted, outside } = files.below(dir);
+        !(paths.is_empty() && links.is_empty() && unlisted.is_empty() && outside.is_empty())
+    })
 }
 
 /// How many symlinks one path goes through before it is taken for a loop, as Linux has it.
@@ -158,10 +169,13 @@ pub(crate) fn lexical(path: &Path) -> PathBuf {
 
 /// `path` as [`Files::paths`] names it: a `#[path]` may climb (`a/b/../c.rs`), and a tree's paths don't. Only what
 /// comes after the root is changed, since a root may climb itself (`../..`). As the file system does, a `..` leaves the
-/// directory that a symlink leads to and not the one it is in.
+/// directory that a symlink leads to and not the one it is in. A climb out of the root and back in by its name
+/// (`../pkg/src/b.rs`) is a path inside it, where the root's own path has that name: a tree in memory has none.
+/// `props` holds this against the kernel.
 pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
     let root = files.root();
-    let Ok(inside) = path.strip_prefix(root) else { return path.to_path_buf() };
+    // An absolute path that starts elsewhere may climb into the root.
+    let Some(inside) = path.strip_prefix(root).ok().or(path.is_absolute().then_some(path)) else { return path.to_path_buf() };
     let climbs = inside.components().any(|c| c == Component::ParentDir);
     let mut todo: Vec<PathBuf> = vec![inside.to_path_buf()];
     let (mut out, mut links) = (PathBuf::new(), 0);
@@ -171,7 +185,8 @@ pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
         let rest = parts.as_path().to_path_buf();
         match part {
             Component::CurDir => {}
-            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+            // Nothing is above `/`: `pop` leaves it as it is.
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_) | Component::RootDir)) => {
                 out.pop();
             }
             _ => out.push(part),
@@ -188,12 +203,32 @@ pub(crate) fn normalize(path: &Path, files: &dyn Files) -> PathBuf {
         {
             links += 1;
             out.pop();
-            // An absolute one inside the root is the same as one from there.
-            let to = to.strip_prefix(root).ok().filter(|_| to.is_absolute()).map(Path::to_path_buf).unwrap_or(to);
-            todo.push(to);
+            // An absolute one inside the root is the same as one from there, wherever the link is.
+            let from_root = to.strip_prefix(root).ok().filter(|_| to.is_absolute()).map(Path::to_path_buf);
+            if from_root.is_some() {
+                out = PathBuf::new();
+            }
+            todo.push(from_root.unwrap_or(to));
         }
     }
-    root.join(out)
+    let back = if climbs { back_inside(root, &out) } else { None };
+    root.join(back.unwrap_or(out))
+}
+
+/// `out`, a path from `root`, without the names by which it leaves the root and comes back into it: `src/b.rs` for
+/// `../pkg/src/b.rs` from `/w/pkg`. `None` when it stays inside, ends outside, or the root's own path doesn't say.
+fn back_inside(root: &Path, out: &Path) -> Option<PathBuf> {
+    if out.is_absolute() {
+        return out.strip_prefix(root).ok().map(Path::to_path_buf);
+    }
+    let ups = out.components().take_while(|c| *c == Component::ParentDir).count();
+    let mut above = root.components();
+    for _ in 0..ups {
+        above.next_back().filter(|c| matches!(c, Component::Normal(_)))?;
+    }
+    let names = root.strip_prefix(above.as_path()).ok()?;
+    let rest: PathBuf = out.components().skip(ups).collect();
+    (ups > 0).then(|| rest.strip_prefix(names).ok().map(Path::to_path_buf)).flatten()
 }
 
 /// A directory on disk, listed once. What the listing leaves out is looked at when it is asked for.
@@ -204,34 +239,47 @@ pub struct Dir {
     set: HashSet<PathBuf>,
     /// What the listing left out without a word: every directory of [`SKIPPED`], and every link that isn't in it.
     left_out: Vec<PathBuf>,
+    /// The tree that `root` is in: what a link leads to outside of it isn't read.
+    tree: PathBuf,
 }
 
 impl Dir {
     /// List the files under `root`.
     #[must_use]
     pub fn new(root: &Path) -> Dir {
-        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        Dir::new_in(root, root)
+    }
+
+    /// List the files under `root`, a directory of `tree`.
+    pub(crate) fn new_in(root: &Path, tree: &Path) -> Dir {
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let (root, tree) = (real(root), real(tree));
         let (mut listing, mut left_out) = (Listing::default(), Vec::new());
         walk(&root, &mut listing, &mut left_out);
         listing.paths.sort();
         let set = listing.paths.iter().cloned().collect();
-        Dir { root, listing, set, left_out }
+        Dir { root, listing, set, left_out, tree }
     }
 
     /// Whether a module's file may be behind a link that `known` doesn't have, or in a directory of [`SKIPPED`]: git ignores both.
     pub(crate) fn ignored(&self, known: impl Fn(&Path) -> bool) -> bool {
+        let mut looked_at = HashMap::new();
         self.left_out.iter().chain(&self.listing.links).any(|p| {
             let link = std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
             if link && known(p) {
                 return false;
             }
-            if std::fs::metadata(p).is_ok_and(|m| m.is_dir()) { holds_a_module(self, p) } else { p.extension().is_some_and(|e| e == "rs") }
+            if std::fs::metadata(p).is_ok_and(|m| m.is_dir()) {
+                holds_a_module(self, p, &mut looked_at)
+            } else {
+                p.extension().is_some_and(|e| e == "rs")
+            }
         })
     }
 
     /// Where `path` leads, when that is in the tree.
     fn inside(&self, path: &Path) -> Option<PathBuf> {
-        std::fs::canonicalize(path).ok().filter(|real| real.starts_with(&self.root))
+        std::fs::canonicalize(path).ok().filter(|real| real.starts_with(&self.tree))
     }
 }
 
@@ -288,7 +336,8 @@ impl Files for Dir {
     fn omits(&self, dir: &Path) -> bool {
         let unlisted = self.unlisted().iter().any(|u| u.starts_with(dir) || dir.starts_with(u));
         let mut left_out = self.left_out.iter().chain(&self.listing.links).filter(|p| p.starts_with(dir));
-        unlisted || left_out.any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_dir()) && holds_a_module(self, p))
+        let mut looked_at = HashMap::new();
+        unlisted || left_out.any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_dir()) && holds_a_module(self, p, &mut looked_at))
     }
     fn unlisted(&self) -> &[PathBuf] {
         &self.listing.unlisted
@@ -327,6 +376,9 @@ impl Files for Dir {
     }
     fn clippy_toml_outside(&self, from: Option<&Path>) -> Option<Outside> {
         conf::outside(from.or(self.root.parent())?, conf::on_disk, conf::disk_text)
+    }
+    fn cargo_configs_outside(&self) -> Vec<Option<String>> {
+        conf::cargo_above(&self.root)
     }
 }
 
@@ -475,8 +527,9 @@ impl<T> Store<T> {
             left_out.insert(dir.join(path.iter().take(at + 1).collect::<PathBuf>()));
         }
         let links = Store::<T>::inside(&self.links, dir).filter(|p| listed_dir(p)).map(|p| dir.join(p)).filter(|p| self.may_be_dir(p));
+        let mut looked_at = HashMap::new();
         files.unlisted().iter().any(|u| u.starts_with(dir) || dir.starts_with(u))
-            || left_out.into_iter().chain(links).any(|p| holds_a_module(files, &p))
+            || left_out.into_iter().chain(links).any(|p| holds_a_module(files, &p, &mut looked_at))
     }
 
     /// What the link `path` says, when it is one.
@@ -692,5 +745,30 @@ mod tests {
         let _ = of("r/loop/../f.rs");
         let files = Links(PathBuf::from("/r"), &[("/r/c", "/r/x/y")]);
         assert_eq!(normalize(Path::new("/r/c/../f.rs"), &files), Path::new("/r/x/f.rs"));
+        // An absolute link starts from the root wherever it is, not from the link's directory.
+        let files = Links(PathBuf::from("/r"), &[("/r/a/c", "/r/x/y"), ("/r/a/d", "/r/../r/x/y")]);
+        assert_eq!(normalize(Path::new("/r/a/c/../f.rs"), &files), Path::new("/r/x/f.rs"));
+        assert_eq!(normalize(Path::new("/r/a/d/../f.rs"), &files), Path::new("/r/x/f.rs"));
+    }
+
+    #[test]
+    fn a_climb_out_of_the_root_and_back_is_a_path_from_the_root() {
+        let of = |root: &str, path: &str| {
+            let files = Links(PathBuf::from(root), &[]);
+            normalize(&files.root().join(path), &files)
+        };
+        assert_eq!(of("/w/p", "src/../../p/src/b.rs"), Path::new("/w/p/src/b.rs"));
+        assert_eq!(of("/w/p", "../../w/p/b.rs"), Path::new("/w/p/b.rs"));
+        assert_eq!(of("w/p", "../p/b.rs"), Path::new("w/p/b.rs"));
+        // An absolute path, from beside the root and from above everything.
+        assert_eq!(of("/w/p", "/w/q/../p/b.rs"), Path::new("/w/p/b.rs"));
+        assert_eq!(of("/w/p", "/../w/p/b.rs"), Path::new("/w/p/b.rs"));
+        assert_eq!(of("/w/p", "/w/q/../b.rs"), Path::new("/w/b.rs"));
+        // It ends beside the root, or the root's path doesn't say what its directory is called.
+        assert_eq!(of("/w/p", "../q/b.rs"), Path::new("/w/p/../q/b.rs"));
+        assert_eq!(of("/w/p", "../../p/b.rs"), Path::new("/w/p/../../p/b.rs"));
+        assert_eq!(of("", "../p/b.rs"), Path::new("../p/b.rs"));
+        assert_eq!(of("../p", "../p/b.rs"), Path::new("../p/b.rs"));
+        assert_eq!(of("..", "../p/b.rs"), Path::new("../../p/b.rs"));
     }
 }

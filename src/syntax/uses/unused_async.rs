@@ -70,7 +70,7 @@ fn awaits(body: &SyntaxNode) -> bool {
 }
 
 /// The macros of std's that write no `.await` and no `mod` of their own.
-const PLAIN: &[&str] = &[
+pub(super) const PLAIN: &[&str] = &[
     "assert",
     "assert_eq",
     "assert_ne",
@@ -161,20 +161,24 @@ fn scope(function: &ast::Fn) -> Option<(bool, String)> {
 }
 
 /// The finding of a free function `item` that another file may name as a value, which waits for the crate: the crate's
-/// pass reads every file of it, this one too, for a use of the name as a value.
+/// pass reads every file of it, this one too, for a use of the name as a value. One that no other file can name is a finding of its
+/// file's ([`check`]), which the crate's pass takes back when a macro that the file calls may name it.
 pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     if item.kind() != SyntaxKind::FN {
         return;
     }
     let Some((function, _, None)) = without_await(item) else { return };
-    let Some((true, name)) = scope(&function) else { return };
+    let Some((elsewhere, name)) = scope(&function) else { return };
+    if !elsewhere && !is_local_and_unnamed_as_a_value(&function) {
+        return;
+    }
     out.push(Candidate {
         lint: Lint::UnusedAsync,
         node: item.clone(),
         start: head_start(item),
         message: MESSAGE.into(),
         when: When::Always,
-        via: Via::Unnamed(name),
+        via: if elsewhere { Via::Unnamed(name) } else { Via::ByMacro(name) },
         traits: Vec::new(),
         hides: Vec::new(),
         unbuilt: None,
@@ -187,7 +191,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
 /// an `include!`, whose file may name anything. `hidden` are the files that a macro may load ([`crate::hidden`]), which are
 /// asked too ([`super::mentions::scan`]).
 pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: &Texts<'_>, wanted: &Wanted) -> Option<HashSet<String>> {
-    if !krate.is_whole() {
+    if krate.lacks_a_file(true) {
         return None;
     }
     let hidden = hidden?;

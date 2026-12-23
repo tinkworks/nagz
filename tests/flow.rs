@@ -34,7 +34,7 @@ impl Drop for Dir {
 
 /// The lines of `lint`'s findings in `src/lib.rs` of the package in `dir`.
 fn lines(dir: &Dir, lint: Lint, cache: &mut Cache) -> Vec<u32> {
-    let report = lint_tree(&dir.0, &Config::default(), cache, 2);
+    let report = lint_tree(&dir.0, &Config::with_every_preview(), cache, 2);
     report.findings.iter().filter(|(_, f)| f.lint == lint).map(|(_, f)| f.line).collect()
 }
 

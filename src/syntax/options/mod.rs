@@ -3,11 +3,11 @@
 //! clippy asks the compiler for the type of a receiver. The default build has no type engine, so [`ty`] reads it from what is
 //! written, and where that doesn't settle it a lint is silent.
 
-mod facts;
+pub(super) mod facts;
 mod map_unwrap_or;
 mod open_options;
 mod permissions;
-mod ty;
+pub(super) mod ty;
 mod uses;
 
 use super::{Place, Sink};
@@ -15,6 +15,11 @@ use crate::work::metered;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::AstNode;
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, ast};
+
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::METHOD_CALL_EXPR)
+}
 
 /// Run every lint of this module on `node` itself. `outside` is the macro call whose arguments `node` is in.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {

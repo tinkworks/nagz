@@ -18,10 +18,16 @@
 //!   another of std's macro names to a macro of its own;
 //! - every `.rs` file when the `clippy.toml` that the root's own package gets is another, also one above the root;
 //! - every file that is no target of the package of a changed file, though it is in one of cargo's usual places, or that is one on
-//!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro.
+//!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro;
+//! - every file of the packages read of which another module, or none, is guessed to load it now ([`crate::generated`]). Only the two
+//!   runs tell that, so both are made again with these files: rare, and the cache has the others.
 //!
 //! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
 //! of the reached files, and their findings count in all of those files.
+//!
+//! What a macro writes may use a function or build a variant of a file that calls it, so a change to a macro is also looked for in the
+//! packages that depend on its own by a path ([`mod@crate::dependents`]), and a file is linted too when a macro takes back a finding of it
+//! on one side alone.
 //!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
@@ -30,16 +36,18 @@
 //! another package loads by an `include!` or a macro, is missed.
 
 use crate::builds::enabled;
+use crate::conf::CARGO;
+use crate::dependents::dependents;
 use crate::files::Files;
 use crate::manifest;
 use crate::modtree::{Summary, may_load, summarize};
 use crate::needed::Whole;
 use crate::targets::{Found, look};
-use crate::tree::{Scope, lint_files, lint_scoped};
+use crate::tree::{Scope, Skip, lint_files, lint_scoped};
 use crate::{Cache, Config, Finding, nesting};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, TextSize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A finding with its file and the item it's in.
@@ -71,7 +79,7 @@ pub struct Change {
     pub hits: usize,
     /// The files of a crate that couldn't be read as UTF-8 text, as they are at the head: what is added may lack theirs.
     pub unreadable: Vec<String>,
-    /// The others that couldn't be read at the head, which no crate uses: see [`Report::skipped`](crate::Report::skipped).
+    /// The others that couldn't be read at the head, which no crate is seen to use: see [`Report::skipped`](crate::Report::skipped).
     pub skipped: Vec<String>,
     /// The files that a crate has in more ways than nagz follows, at the head: see [`Report::cut`](crate::Report::cut).
     pub cut: Vec<String>,
@@ -86,6 +94,15 @@ pub struct Change {
     pub unchecked_base: Vec<(String, String)>,
     /// See [`Report::warnings`](crate::Report::warnings), at the head.
     pub warnings: Vec<(String, String)>,
+    /// See [`Report::lints`](crate::Report::lints), at the head.
+    pub lints: crate::Checked,
+    /// See [`Report::guessed`](crate::Report::guessed), at the head.
+    pub guessed: Vec<(String, String)>,
+    /// Those of [`Report::alone`](crate::Report::alone) at the head that have one of the findings in [`Change::added`].
+    pub alone: Vec<String>,
+    /// See [`Report::skips`](crate::Report::skips): the files are those of the change at the head, and a path is there when either
+    /// side has a Rust file in it.
+    pub skips: Vec<Skip>,
     /// Every head finding under a key whose count rose, in path then source order.
     pub added: Vec<Added>,
 }
@@ -118,6 +135,11 @@ fn is_config(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "Cargo.toml" || n == "clippy.toml" || n == ".clippy.toml")
 }
 
+/// Whether nagz may take names in a `cfg` for on or off by the file `path`: a build script, or cargo's configuration.
+fn sets_names(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "build.rs") || CARGO.iter().any(|name| path == Path::new(name))
+}
+
 /// `src/lib.rs` or `src/main.rs`: its inner attributes are part of its package's levels.
 fn is_crate_root(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "lib.rs" || n == "main.rs") && path.parent().and_then(Path::file_name).is_some_and(|d| d == "src")
@@ -146,6 +168,16 @@ fn package_of(path: &Path, sides: &[&Whole<'_>]) -> PathBuf {
     root.to_path_buf()
 }
 
+/// Those of `paths`, which are sorted, that are in `dir`: they are together.
+fn files_in<'a>(paths: &'a [PathBuf], dir: &Path) -> impl Iterator<Item = &'a PathBuf> {
+    paths[paths.partition_point(|p| p.as_path() < dir)..].iter().take_while(move |p| p.starts_with(dir))
+}
+
+/// The summary of a file on one side, read once for all the links that lead to it: there may be many to one directory.
+fn summary_of<'m>(side: &Whole<'_>, path: &Path, known: &'m mut HashMap<PathBuf, Summary>) -> &'m Summary {
+    known.entry(side.real(path)).or_insert_with(|| side.text(path).map_or_default(|t| summarize(&t)))
+}
+
 /// `changed` with the paths by which a symbolic link of either side leads to one of them: the link itself when it leads
 /// somewhere else now.
 fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
@@ -155,7 +187,7 @@ fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
         if leads[0] != leads[1] {
             all.insert(link.clone());
             // Of a directory, every file may be another.
-            all.extend(sides.iter().flat_map(|side| side.paths()).filter(|p| p.starts_with(link)).cloned());
+            all.extend(sides.iter().flat_map(|side| files_in(side.paths(), link)).cloned());
         }
         for path in changed {
             let below = leads.iter().find_map(|to| path.strip_prefix(to).ok());
@@ -175,6 +207,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
     // Where what is handed down changed: these files, and every file in these directories.
     let mut from: BTreeSet<PathBuf> = BTreeSet::new();
     let mut all_from: Vec<PathBuf> = Vec::new();
+    let (mut before, mut after) = (HashMap::new(), HashMap::new());
     for path in changed {
         if is_config(path) {
             let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -191,14 +224,13 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         if is_crate_root(path) {
             under.push(package_of(path, &sides));
         }
-        let summary = |side: &Whole<'_>| side.text(path).map_or_default(|t| summarize(&t));
-        let (was, now) = (summary(base), summary(head));
+        let (was, now) = (summary_of(base, path, &mut before), summary_of(head, path, &mut after));
         if was != now {
-            let moved = [&was, &now].iter().any(|s| s.mods.iter().chain(&s.in_macros).any(|m| m.path.is_some()));
+            let moved = [was, now].iter().any(|s| s.mods.iter().chain(&s.in_macros).any(|m| m.path.is_some()));
             under.push(if moved { package_of(path, &sides) } else { children(path) });
             from.insert(path.clone());
             let macros = |s: &Summary| (s.macros.clone(), s.mods.iter().any(|m| m.macro_use));
-            if macros(&was) != macros(&now) {
+            if macros(was) != macros(now) {
                 under.push(package_of(path, &sides));
                 all_from.push(package_of(path, &sides));
             }
@@ -211,8 +243,8 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         under.push(head.root().to_path_buf());
         all_from.push(head.root().to_path_buf());
     }
-    if changed.iter().any(|p| is_config(p)) {
-        // A manifest may turn on a feature of another package.
+    if changed.iter().any(|p| is_config(p) || sets_names(p)) {
+        // A manifest may turn on a feature of another package, and a new build script or cargo's configuration names in a `cfg`.
         let [was, now] = sides.map(|side| enabled(side));
         for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir)) {
             under.push(dir.clone());
@@ -220,7 +252,9 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         }
     }
     // Which files are targets depends on which are there, and whether an idle file counts on what the others of its package name.
-    for dir in changed.iter().filter(|p| lint.contains(*p)).map(|p| package_of(p, &sides)).collect::<BTreeSet<_>>() {
+    let dirs: BTreeSet<&Path> = changed.iter().filter(|p| lint.contains(*p)).filter_map(|p| p.parent()).collect();
+    // A name is given, as a package is looked for above it.
+    for dir in dirs.into_iter().map(|dir| package_of(&dir.join("a"), &sides)).collect::<BTreeSet<_>>() {
         let [was, now] = sides.map(|side| {
             let doc = side.text(&dir.join("Cargo.toml")).map_or_default(|text| manifest::table(&text));
             look(&dir, &doc, side)
@@ -260,7 +294,11 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
             todo.extend(new);
         }
     }
-    let read: BTreeSet<PathBuf> = lint.iter().map(|p| package_of(p, &sides)).collect();
+    let dirs: HashSet<&Path> = lint.iter().filter_map(|p| p.parent()).collect();
+    let mut read: BTreeSet<PathBuf> = dirs.into_iter().map(|dir| package_of(&dir.join("a"), &sides)).collect();
+    if !all {
+        read.extend(dependents([base, head], changed, &|path| package_of(path, &sides)));
+    }
     Scope { read: read.into_iter().collect(), all, lint, changed: changed.clone() }
 }
 
@@ -362,17 +400,30 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
     let [base, head] = &[base, head].map(|side| Whole::with_conf_dir(side, config.conf_dir.as_deref()));
     let mut scope = reach(base, head, changed);
-    let (mut before, no_crate_s) = lint_scoped(base, config, cache, threads, Some(&scope));
-    let (mut after, no_crate_s_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    let (mut before, no_crate_s, mut elsewhere) = lint_scoped(base, config, cache, threads, Some(&scope));
+    let (mut after, no_crate_s_now, mut elsewhere_now) = lint_scoped(head, config, cache, threads, Some(&scope));
     if scope.changed.iter().any(|p| no_crate_s.contains(p) || no_crate_s_now.contains(p)) {
         // A crate of a package that wasn't read may load it: rare enough to read them all, on both sides alike.
         scope.read = vec![head.root().to_path_buf()];
+        (before, _, elsewhere) = lint_scoped(base, config, cache, threads, Some(&scope));
+        (after, _, elsewhere_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    }
+    // What another file says of one, such as a macro that takes back its finding, may differ though the file didn't change: the few
+    // there are, are linted too.
+    let mut more = elsewhere.differ(&elsewhere_now);
+    more.retain(|path| !scope.all && !scope.lint.contains(path));
+    if !more.is_empty() {
+        scope.lint.extend(more);
         before = lint_scoped(base, config, cache, threads, Some(&scope)).0;
         after = lint_scoped(head, config, cache, threads, Some(&scope)).0;
     }
     let others = |base: Vec<String>, head: &[String]| base.into_iter().filter(|p| !head.contains(p)).collect();
+    for (now, was) in after.skips.iter_mut().zip(&before.skips) {
+        now.there |= was.there;
+    }
     let unchecked = after.unchecked();
-    let unchecked_base = before.unchecked().into_iter().filter(|u| !unchecked.contains(u)).collect();
+    // A lint that the base didn't check has no finding there: all of its findings at the head are the change's, which turned it on.
+    let unchecked_base = before.unchecked_files().into_iter().filter(|u| !unchecked.contains(u)).collect();
     let mut change = Change {
         base_files: before.files,
         head_files: after.files,
@@ -382,12 +433,17 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         unchecked_base,
         unchecked,
         warnings: after.warnings,
+        lints: after.lints,
+        guessed: after.guessed,
+        alone: after.alone,
+        skips: after.skips,
         unreadable: after.unreadable,
         skipped: after.skipped,
         cut: after.cut,
         added: Vec::new(),
     };
     change.added = subtract(&locate(base, before.findings), &locate(head, after.findings));
+    change.alone.retain(|path| change.added.iter().any(|a| a.at.path == *path));
     change
 }
 

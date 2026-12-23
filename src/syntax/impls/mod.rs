@@ -25,6 +25,11 @@ use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasGenericArgs};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode};
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::IMPL | SyntaxKind::FN)
+}
+
 /// Run the lints of this module on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() || !matches!(node.kind(), SyntaxKind::IMPL | SyntaxKind::FN) {

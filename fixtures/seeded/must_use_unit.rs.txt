@@ -27,7 +27,7 @@ pub fn one() -> ((),) {
 }
 
 #[must_use]
-pub async fn later() {}
+pub async fn soon() {}
 
 pub fn plain() {}
 

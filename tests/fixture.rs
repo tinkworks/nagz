@@ -100,7 +100,7 @@ fn every_lint_is_in_the_fixture() {
     assert_eq!(named, all);
 }
 
-/// The lints of the attribute, doc and literal families, each with its seeded fixture, whose marks real clippy agrees with.
+/// The lints of the attribute, doc and literal families and those that keep code from panicking, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
     (Lint::BlanketClippyRestrictionLints, include_str!("../fixtures/seeded/blanket_clippy_restriction_lints.rs.txt")),
     (Lint::DeprecatedCfgAttr, include_str!("../fixtures/seeded/deprecated_cfg_attr.rs.txt")),
@@ -108,16 +108,24 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::DeprecatedSemver, include_str!("../fixtures/seeded/deprecated_semver.rs.txt")),
     (Lint::DocSuspiciousFootnotes, include_str!("../fixtures/seeded/doc_suspicious_footnotes.rs.txt")),
     (Lint::DuplicatedAttributes, include_str!("../fixtures/seeded/duplicated_attributes.rs.txt")),
+    (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used.rs.txt")),
+    (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used_own.rs.txt")),
     (Lint::FourForwardSlashes, include_str!("../fixtures/seeded/four_forward_slashes.rs.txt")),
+    (Lint::IndexingSlicing, include_str!("../fixtures/seeded/indexing_slicing.rs.txt")),
     (Lint::InlineFnWithoutBody, include_str!("../fixtures/seeded/inline_fn_without_body.rs.txt")),
     (Lint::InvisibleCharacters, include_str!("../fixtures/seeded/invisible_characters.rs.txt")),
     (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
     (Lint::NeedlessDoctestMain, include_str!("../fixtures/seeded/needless_doctest_main.rs.txt")),
     (Lint::NonMinimalCfg, include_str!("../fixtures/seeded/non_minimal_cfg.rs.txt")),
+    (Lint::Panic, include_str!("../fixtures/seeded/panic.rs.txt")),
+    (Lint::PanicInResultFn, include_str!("../fixtures/seeded/panic_in_result_fn.rs.txt")),
     (Lint::ReprPackedWithoutAbi, include_str!("../fixtures/seeded/repr_packed_without_abi.rs.txt")),
+    (Lint::StringSlice, include_str!("../fixtures/seeded/string_slice.rs.txt")),
     (Lint::SuspiciousDocComments, include_str!("../fixtures/seeded/suspicious_doc_comments.rs.txt")),
     (Lint::TestAttrInDoctest, include_str!("../fixtures/seeded/test_attr_in_doctest.rs.txt")),
+    (Lint::Unimplemented, include_str!("../fixtures/seeded/unimplemented.rs.txt")),
     (Lint::UnnecessaryClippyCfg, include_str!("../fixtures/seeded/unnecessary_clippy_cfg.rs.txt")),
+    (Lint::Unreachable, include_str!("../fixtures/seeded/unreachable.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
 ];
 
@@ -195,4 +203,14 @@ fn a_crate_root_allows_for_the_crate() {
     c.allow_from_crate_root(root);
     let found = unwraps(&c);
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [3], "{found:?}");
+}
+
+/// The whole set as a crate turns it on, with the options that let its tests assert.
+#[test]
+fn the_lints_on_panics_are_found_together() {
+    let text = include_str!("../fixtures/seeded/panic_free.rs.txt");
+    let mut config = Config::default();
+    config.apply_clippy_toml(include_str!("../fixtures/seeded/panic_free.clippy.toml")).expect("the fixture's clippy.toml is valid");
+    let found: BTreeSet<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
+    assert_eq!(found, marks_in(text, "//~"));
 }

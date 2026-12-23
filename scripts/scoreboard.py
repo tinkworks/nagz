@@ -8,7 +8,7 @@
 
 NAGZ=path uses that nagz binary and builds nothing.
 
-Both tools run on the same tree at the same levels: clippy from the pinned toolchain, nagz from
+Both tools run on the same tree at the same levels, nagz with the lints in preview too: clippy from the pinned toolchain, nagz from
 `debug/nagz` in cargo's target directory (built if missing). A finding is (file, line, lint); two on one line count once.
 For each lint it counts findings both give, findings only nagz gives (false positives) and findings
 only clippy gives (false negatives). Writes DIR/<corpus>.json and DIR/<corpus>.md (default
@@ -149,9 +149,16 @@ def compiled(root, stdout):
     return found
 
 
+def only_lints(returncode, stderr):
+    """Whether all that nagz didn't check (exit 4) is lints it doesn't port, which the comparison leaves out: `AT_DENY` in
+    src/preview.rs has the words."""
+    errors = [line for line in stderr.splitlines() if line.startswith("error: ")]
+    return returncode == 4 and bool(errors) and all("it has these lints at deny, and nagz didn't check them" in e for e in errors)
+
+
 def nagz(root, binary, extra=(), soft=False):
-    """nagz's (file, line, lint) set; with soft, None when it failed rather than ending the run."""
-    r = subprocess.run([str(binary), str(root), *extra], capture_output=True, text=True)
+    """nagz's (file, line, lint) set, of the lints in preview too; with soft, None when it failed rather than ending the run."""
+    r = subprocess.run([str(binary), str(root), "--preview", "all", *extra], capture_output=True, text=True)
     found, path = set(), None
     for line in r.stdout.splitlines():
         m = re.match(r"\s+--> (.+):(\d+):(\d+)$", line)
@@ -160,7 +167,7 @@ def nagz(root, binary, extra=(), soft=False):
         m = re.match(r"\s+= note: `([^`]+)`", line)
         if m and path:
             found.add((path[0], path[1], m[1]))
-    if r.returncode not in (0, 1):
+    if r.returncode not in (0, 1) and not only_lints(r.returncode, r.stderr):
         if soft:
             print(f"  nagz failed ({r.returncode}): {r.stderr.strip()[-400:]}", file=sys.stderr)
             return None
@@ -295,7 +302,8 @@ def fixtures(args):
             (d / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "{edition}"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.rust]\n{rustc}[workspace.lints.clippy]\n{levels}[dependencies]\n{(REPO / "fixtures/dependencies.toml").read_text()}')
             if config:
                 (d / "clippy.toml").write_text(config)
-            clip |= clippy(d, [])
+            # A fixture may deny its lints, and an error would end the build.
+            clip |= clippy(d, ["--", "--cap-lints=warn"])
             ngz |= nagz(d, nagz_binary())
         want |= {(f"src/bin/{n}.rs" if n in programs else f"src/{n}.rs", line, lint) for f, n in zip(members, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
     if want - clip:

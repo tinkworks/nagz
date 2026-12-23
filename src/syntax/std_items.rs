@@ -132,6 +132,13 @@ pub(super) fn exists(path: &[String]) -> bool {
     item_at(path).is_some()
 }
 
+/// Whether std has a module at `path`, from the crate's name, with an item that is asked about.
+pub(super) fn has_items(path: &[String]) -> bool {
+    let Some((krate, rest)) = path.split_first() else { return false };
+    let rest = rest.join("::");
+    is_std_crate(krate) && TABLE.iter().any(|(_, paths, _)| paths.iter().any(|p| p.rsplit_once("::").is_some_and(|(m, _)| m == rest)))
+}
+
 /// Where the prelude's name `name` leads, from the crate's name.
 pub(super) fn prelude(name: &str) -> Option<Vec<String>> {
     let (_, paths, _) = TABLE.iter().find(|(_, paths, in_prelude)| *in_prelude && paths[0].ends_with(&format!("::{name}")))?;
@@ -156,6 +163,8 @@ mod tests {
         assert_eq!(item_at(&path("std::collections::hash_map::HashMap")), Some(Std::HashMap));
         assert_eq!(item_at(&path("alloc::vec::Vec")), Some(Std::Vec));
         assert_eq!(item_at(&path("serde::vec::Vec")), None);
+        assert!(has_items(&path("core::collections::hash_map")) && has_items(&path("std::vec")));
+        assert!(!has_items(&path("std")) && !has_items(&path("std::vec::Vec")) && !has_items(&path("serde::vec")));
         assert_eq!(prelude("ToString"), Some(path("std::string::ToString")));
         assert_eq!(prelude("Add"), None);
         assert_eq!(prelude("Rc"), None);

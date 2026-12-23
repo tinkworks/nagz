@@ -93,15 +93,38 @@ pub(crate) fn holds(text: &str, test: bool) -> Option<bool> {
     eval(&parse(&read(text)), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
 }
 
-/// [`holds`] when the features `on` are the ones that are on, and no tool or build script sets a name of its own. What a
-/// target decides is still `None`.
+/// Names that a fuzzer, a tool for coverage, a model checker or an editor sets, and no build of clippy's.
+const OF_TOOLS: &[&str] = &["coverage", "coverage_nightly", "fuzzing", "rust_analyzer", "shuttle", "tarpaulin"];
+
+/// [`holds`] when the features `on` are the ones that are on. What a target decides is still `None`, and so is a name that
+/// something nagz doesn't read may set, as `on` says ([`crate::builds::enabled`]). Any other name is off.
 pub(crate) fn holds_with(text: &str, test: bool, on: &BTreeSet<String>) -> Option<bool> {
+    with(text, test, on, &|name| on.contains(&of_cfg(name)), on.contains(ANY_NAME))
+}
+
+/// In a package's features, stands for every name: its build script may set any. No feature's name has a `:`.
+pub(crate) const ANY_NAME: &str = "cfg:*";
+
+/// In a package's features, says that `name` may be set.
+pub(crate) fn of_cfg(name: &str) -> String {
+    format!("cfg:{name}")
+}
+
+/// Whether a target decides the predicate, in a build with `cfg(test)` or one without, when the features `on` are the ones
+/// that are on. A name that a build script may set is taken for off here: code under it is looked at like any other.
+pub(crate) fn a_target_decides(text: &str, on: &BTreeSet<String>) -> bool {
+    [false, true].into_iter().any(|test| with(text, test, on, &|_| false, false).is_none())
+}
+
+/// [`holds_with`], where `may_be_set` says which names may be on, and `any` that each one may that no tool sets.
+fn with(text: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn(&str) -> bool, any: bool) -> Option<bool> {
     let value = |atom: &str| match atom.split_once('=') {
         Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
         Some(_) => None,
         None if atom == "test" => Some(test),
-        None if matches!(atom, "unix" | "windows" | "debug_assertions") => None,
-        None => Some(settled(atom) == Some(true)),
+        None if matches!(atom, "unix" | "windows" | "debug_assertions") || may_be_set(atom) => None,
+        None if OF_TOOLS.contains(&atom) => Some(false),
+        None => settled(atom).or(if any { None } else { Some(false) }),
     };
     eval(&parse(&read(text)), &value)
 }
@@ -430,6 +453,29 @@ pub(crate) fn target_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_may_be_set_is_not_known_and_no_target_decides_it() {
+        let on = |more: &[&str]| more.iter().chain(&["a"]).map(ToString::to_string).collect::<BTreeSet<_>>();
+        // With nothing that sets a name, with a build script, and with a configuration that sets `has_x` and `fuzzing`.
+        let (none, any, some) = (on(&[]), on(&[ANY_NAME]), on(&["cfg:has_x", "cfg:fuzzing"]));
+        for (cfg, holds, target) in [
+            ("has_x", [Some(false), None, None], false),
+            ("not(has_x)", [Some(true), None, None], false),
+            ("has_y", [Some(false), None, Some(false)], false),
+            ("unix", [None; 3], true),
+            ("any(has_x,target_os=\"linux\")", [None; 3], true),
+            ("fuzzing", [Some(false), Some(false), None], false),
+            ("miri", [Some(false); 3], false),
+            ("feature=\"a\"", [Some(true); 3], false),
+        ] {
+            assert_eq!([&none, &any, &some].map(|on| holds_with(cfg, false, on)), holds, "{cfg}");
+            assert_eq!([&none, &any, &some].map(|on| a_target_decides(cfg, on)), [target; 3], "{cfg}");
+        }
+        for tool in OF_TOOLS {
+            assert_eq!(holds_with(tool, false, &any), Some(false), "{tool}");
+        }
+    }
 
     #[test]
     fn every_reading_of_a_predicate_reads_its_strings_as_rustc_does() {

@@ -39,9 +39,20 @@ const BODIES: &[&str] = &[
     "#[cfg(test)]\nmod tests {\n    fn t(o: Option<u8>) -> u8 { o.unwrap() }\n}\n",
     "use serde;\n",
     "macro_rules! dbg { ($e:expr) => { $e } }\n",
+    // What a macro of another file, or of the other package, may use.
+    "async fn nap() {}\npub fn z() { tap!(); }\n",
+    "pub async fn rest() {}\npub fn z() { p::tap!(); }\n",
+    "#[macro_export]\nmacro_rules! tap { () => { let _ = (nap, crate::rest); } }\n",
+    "macro_rules! tap { () => { sip!() } }\n",
+    "#[macro_export]\nmacro_rules! sip { () => { let _ = crate::rest; } }\n",
     // What loads a file that may be no target.
     "pub fn i() { include!(\"bin/tool.rs\"); }\n",
     "modules!(other common);\n",
+    // What loads, or may load, a file that a build script's module is guessed to load.
+    "pub mod n { include!(\"made/c.rs\"); }\n",
+    "modules!(c);\n",
+    "id! { mod z { include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\")); } }\n",
+    "include!(env!(\"LIST\"));\n",
 ];
 
 const HEADS: &[&str] = &[
@@ -49,6 +60,7 @@ const HEADS: &[&str] = &[
     "",
     "#![allow(clippy::unwrap_used)]\n",
     "#![warn(clippy::todo)]\n",
+    "#![warn(clippy::unused_async)]\n",
     "#![deny(clippy::dbg_macro)]\n",
     "#![cfg(test)]\n",
     "#![cfg_attr(test, allow(clippy::unwrap_used))]\n",
@@ -71,6 +83,18 @@ const MODS: &[&str] = &[
     "#[cfg(any(test, feature = \"on\"))]\npub mod x;\n",
     "#[cfg(all(not(test), feature = \"off\"))]\n#[path = \"p.rs\"]\nmod p;\n",
     "#[cfg(any(test, feature = \"off\"))]\n#[path = \"p.rs\"]\nmod p;\n",
+    // What a build script wrote may load the files that no other `mod` does.
+    "#[cfg(test)]\nmod made {\n    include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n}\n",
+    "#[allow(clippy::unwrap_used)]\nmod x {\n    include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n}\n",
+    "#[cfg(test)]\nmod x;\n#[cfg(test)]\ninclude!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n",
+];
+
+/// Build scripts, by the directories that they name.
+const SCRIPTS: &[&str] = &[
+    "fn main() {}\n",
+    "fn main() { list(\"cases\"); }\n",
+    "fn main() { list(\"src/y\"); }\n",
+    "fn main() { list(root().join(\"src\").join(\"x\")); }\n",
 ];
 
 const ROOTS: &[&str] = &[
@@ -90,6 +114,12 @@ const PACKAGES: &[&str] = &[
     "[package]\nname = \"q\"\n[dev-dependencies]\np = { path = \"../a\", features = [\"off\", \"on\"] }\n",
 ];
 
+/// The second package's manifests that name the first.
+const NAMES_A: &[&str] = &[
+    "[package]\nname = \"q\"\n[dependencies]\np = { path = \"../a\" }\n[lints.clippy]\nunused_async = \"warn\"\n",
+    "[package]\nname = \"q\"\n[lints.clippy]\nunused_async = \"warn\"\n",
+];
+
 const CLIPPY: &[&str] = &["allow-unwrap-in-tests = true\n", "too-many-arguments-threshold = 10\n"];
 
 /// Every place a file can be, and what goes in it.
@@ -106,6 +136,10 @@ const RS: &[&str] = &[
     "a/tests/other.rs",
     "a/tests/common/mod.rs",
     "a/src/bin/tool.rs",
+    "a/src/made/c.rs",
+    "a/src/x/made/c.rs",
+    "a/cases/c.rs",
+    "a/cases/x.rs",
     "b/src/main.rs",
     "b/src/x.rs",
 ];
@@ -125,6 +159,9 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
     for p in ["a", "b"] {
         files.insert(PathBuf::from(format!("{p}/Cargo.toml")), rng.pick(PACKAGES).to_string());
     }
+    if rng.chance(40) {
+        files.insert(PathBuf::from("b/Cargo.toml"), rng.pick(NAMES_A).to_string());
+    }
     if rng.chance(30) {
         files.insert(PathBuf::from("a/clippy.toml"), rng.pick(CLIPPY).to_string());
     }
@@ -132,6 +169,9 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
         if rng.chance(70) {
             files.insert(PathBuf::from(path), rust(rng));
         }
+    }
+    if rng.chance(60) {
+        files.insert(PathBuf::from("a/build.rs"), rng.pick(SCRIPTS).to_string());
     }
     if rng.chance(30) {
         // A file that a test loads through a second one, which leads out of the test's directory.
@@ -145,7 +185,7 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
 fn edit(rng: &mut Rng, base: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, String> {
     let mut head = base.clone();
     for _ in 0..=rng.below(3) {
-        match rng.below(12) {
+        match rng.below(13) {
             0 => {
                 head.insert(PathBuf::from("Cargo.toml"), rng.pick(ROOTS).to_string());
             }
@@ -172,6 +212,13 @@ fn edit(rng: &mut Rng, base: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, St
                     } else if !text.starts_with("#!") {
                         text.insert_str(0, mods);
                     }
+                }
+            }
+            10 => {
+                if rng.chance(30) {
+                    head.remove(&PathBuf::from("a/build.rs"));
+                } else {
+                    head.insert(PathBuf::from("a/build.rs"), rng.pick(SCRIPTS).to_string());
                 }
             }
             9 => {
@@ -227,10 +274,24 @@ const CHAIN: usize = 4;
 #[test]
 fn a_change_adds_exactly_what_the_full_runs_differ_by() {
     let (cases, seed) = cases_and_seed();
+    changes_and_full_runs(cases, seed, &[]);
+}
+
+/// The same with `--skip`, which leaves out a file only when no crate has it: a change that isn't in the crate's package can
+/// decide that. Two of the paths hold files that crates load, by a `mod` or a `#[path]`, in some of the workspaces only.
+#[test]
+fn a_change_adds_exactly_what_the_full_runs_differ_by_with_paths_skipped() {
+    let (cases, seed) = cases_and_seed();
+    changes_and_full_runs(cases / 2, seed, &["a/src/x", "a/src/p.rs", "a/tests", "b/src"]);
+}
+
+/// Each of `cases` edits, linted as a change and by two full runs, with `skip` left out.
+fn changes_and_full_runs(cases: usize, seed: u64, skip: &[&str]) {
     // Shown when a lint panics too, where no assert message carries it: `PBT_SEED={seed}` replays the run.
-    eprintln!("change test: {cases} cases, PBT_SEED={seed}");
+    eprintln!("change test: {cases} cases, skip {skip:?}, PBT_SEED={seed}");
     let mut rng = Rng(seed);
-    let config = Config::default();
+    let mut config = Config::with_every_preview();
+    config.skip = skip.iter().map(PathBuf::from).collect();
     let mut last: Option<(BTreeMap<PathBuf, String>, Vec<_>)> = None;
     for case in 0..cases {
         // A full run with a cache of its own, which nothing else reads: the head's is the next case's base's.
@@ -275,7 +336,8 @@ fn moving_a_finding_down_adds_nothing_and_a_new_one_is_added() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("src/m.rs"), format!("\n\n{}pub fn n(o: Option<u8>) -> u8 {{ o.unwrap() }}\n", BODIES[0]));
-    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/m.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change =
+        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/m.rs")], &Config::with_every_preview(), &mut Cache::default(), 1);
     let got: Vec<_> = change.added.iter().map(|a| (a.at.item.as_str(), a.at.finding.line)).collect();
     assert_eq!(got, [("n", 4)]);
     assert_eq!((change.base_files, change.head_files), (1, 1), "src/lib.rs is read for the module tree, not linted");
@@ -297,7 +359,14 @@ fn a_mod_dropped_from_the_head_is_found_by_the_base_side_s_walk() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("a/src/x.rs"), "\n".to_string());
-    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("a/src/x.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change = lint_change(
+        &memory(&base),
+        &memory(&head),
+        &[PathBuf::from("a/src/x.rs")],
+        &Config::with_every_preview(),
+        &mut Cache::default(),
+        1,
+    );
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("b/src/y.rs", "g")]);
 }
@@ -313,7 +382,8 @@ fn an_allow_dropped_from_a_mod_adds_the_findings_of_the_file_below() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("src/x.rs"), "mod y;\n".to_string());
-    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/x.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change =
+        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/x.rs")], &Config::with_every_preview(), &mut Cache::default(), 1);
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("src/x/y.rs", "g")]);
 }
@@ -329,7 +399,8 @@ fn a_changed_path_attribute_reaches_the_whole_package() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("src/x.rs"), "#[path = \"z.rs\"]\nmod q;\n".to_string());
-    let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/x.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change =
+        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/x.rs")], &Config::with_every_preview(), &mut Cache::default(), 1);
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("src/z.rs", "g")]);
 }
@@ -345,8 +416,14 @@ fn a_module_reached_through_a_path_hands_down_to_the_files_beside_it() {
     ]);
     let mut head = base.clone();
     head.insert(PathBuf::from("src/imp/unix.rs"), "mod helpers;\n".to_string());
-    let change =
-        lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/imp/unix.rs")], &Config::default(), &mut Cache::default(), 1);
+    let change = lint_change(
+        &memory(&base),
+        &memory(&head),
+        &[PathBuf::from("src/imp/unix.rs")],
+        &Config::with_every_preview(),
+        &mut Cache::default(),
+        1,
+    );
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("src/imp/helpers.rs", "g")]);
 }
@@ -373,8 +450,8 @@ fn a_file_that_only_another_package_loads_is_linted() {
         let mut head = base.clone();
         head.insert(PathBuf::from("a/src/bin/x.rs"), BODIES[0].to_string());
         let changed = [PathBuf::from("a/src/bin/x.rs")];
-        let change = lint_change(&memory(&base), &memory(&head), &changed, &Config::default(), &mut Cache::default(), 1);
-        let full = lint_located(&memory(&head), &Config::default(), &mut Cache::default(), 1);
+        let change = lint_change(&memory(&base), &memory(&head), &changed, &Config::with_every_preview(), &mut Cache::default(), 1);
+        let full = lint_located(&memory(&head), &Config::with_every_preview(), &mut Cache::default(), 1);
         assert_eq!((change.added.len(), change.head_files, full.len()), (added, added, added), "{lib}");
     }
 }
@@ -391,7 +468,8 @@ fn a_file_that_is_no_target_counts_from_the_change_that_loads_it() {
             Some(text) => head.insert(PathBuf::from(changed), text.to_string()),
             None => head.remove(&PathBuf::from(changed)),
         };
-        let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from(changed)], &Config::default(), &mut Cache::default(), 1);
+        let change =
+            lint_change(&memory(&base), &memory(&head), &[PathBuf::from(changed)], &Config::with_every_preview(), &mut Cache::default(), 1);
         change.added.iter().map(|a| a.at.path.clone()).collect::<Vec<_>>()
     };
     let off = "edition = \"2024\"\nautobins = false\n";
@@ -403,4 +481,115 @@ fn a_file_that_is_no_target_counts_from_the_change_that_loads_it() {
     let files = [("src/b.rs", "#![allow(clippy::unwrap_used)]\nmod h;\n"), ("src/h.rs", BODIES[0]), ("src/main.rs", BODIES[0])];
     assert_eq!(added(named, &files, "src/bin/b.rs", Some("fn main() {}\n")), ["src/h.rs"]);
     assert_eq!(added(named, &files, "src/b.rs", None), ["src/h.rs", "src/main.rs"]);
+}
+
+/// `lint_change` and the difference of the full runs, each as `file:lint`, from `was` to `now`.
+fn both_ways(was: &BTreeMap<PathBuf, String>, now: &BTreeMap<PathBuf, String>) -> [Vec<String>; 2] {
+    let config = Config::with_every_preview();
+    let changed: std::collections::BTreeSet<PathBuf> =
+        was.keys().chain(now.keys()).filter(|p| was.get(*p) != now.get(*p)).cloned().collect();
+    let changed: Vec<PathBuf> = changed.into_iter().collect();
+    let (base, head) = (memory(was), memory(now));
+    let full = |files: &Memory| lint_located(files, &config, &mut Cache::default(), 1);
+    let shown = |added: Vec<Added>| {
+        let mut all: Vec<String> = added.iter().map(|a| format!("{}:{}", a.at.path, a.at.finding.lint.name())).collect();
+        all.sort();
+        all
+    };
+    let scoped = lint_change(&base, &head, &changed, &config, &mut Cache::default(), 1);
+    [shown(scoped.added), shown(subtract(&full(&base), &full(&head)))]
+}
+
+/// A crate `a` with the macros of `ext`, which names `inner`, and of `pm`, which is written with `code`.
+fn with_macros(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
+    let package = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n{more}");
+    let mut all: BTreeMap<PathBuf, String> = [
+        (
+            "a/Cargo.toml",
+            package("a", "[dependencies]\next.path = \"../ext\"\npm.path = \"../pm\"\n[lints.clippy]\nunused_async = \"warn\"\n"),
+        ),
+        ("ext/Cargo.toml", package("ext", "[dependencies]\ninner.path = \"../inner\"\n")),
+        ("inner/Cargo.toml", package("inner", "")),
+        ("pm/Cargo.toml", package("pm", "[lib]\nproc-macro = true\n[dependencies]\ncode.path = \"../code\"\n")),
+        ("code/Cargo.toml", package("code", "")),
+    ]
+    .map(|(path, text)| (PathBuf::from(path), text))
+    .into();
+    all.insert(PathBuf::from("Cargo.toml"), "[workspace]\nmembers = [\"a\"]\n".to_string());
+    for path in ["ext/src/lib.rs", "inner/src/lib.rs", "pm/src/lib.rs", "code/src/lib.rs"] {
+        all.insert(PathBuf::from(path), String::new());
+    }
+    all.extend(files.iter().map(|(path, text)| (PathBuf::from(path), text.to_string())));
+    all
+}
+
+/// A macro that stops to use a name adds a finding in a file that didn't change: of its crate, or of a package that depends on it.
+#[test]
+fn a_macro_that_changes_adds_a_finding_in_the_files_that_call_it() {
+    let one = |lib: &'static str, path: &'static str, was: &'static str, now: &'static str, finding: &str| {
+        let of = |text| with_macros(&[("a/src/lib.rs", lib), (path, text)]);
+        let [scoped, full] = both_ways(&of(was), &of(now));
+        assert_eq!(full, [finding], "{path}: {was}");
+        assert_eq!(scoped, full, "{path}: {was}");
+        let [scoped, full] = both_ways(&of(now), &of(was));
+        // What the macro's own text has is another lint's.
+        assert!(scoped == full && full.iter().all(|found| found.starts_with(path)), "{path}: {was}, back: {full:?}");
+    };
+    let (f, e) = ("a/src/lib.rs:clippy::unused_async", "a/src/lib.rs:clippy::manual_non_exhaustive");
+    let empty = "#[macro_export] macro_rules! m { () => { let _ = 1; } }\n";
+    let uses = "#[macro_export] macro_rules! m { () => { let _ = crate::f; } }\n";
+    let public = "pub async fn f() {}\npub fn b() { ext::m!(); }\n";
+    // Of its own crate, by a file that another finds by its name.
+    one("#[macro_use] mod m;\nasync fn f() {}\npub fn b() { m!(); }\n", "a/src/m.rs", uses, empty, f);
+    one("#[macro_use] mod m;\npub async fn f() {}\npub fn b() { m!(); }\n", "a/src/m.rs", uses, empty, f);
+    for lib in [public, "async fn f() {}\npub fn b() { ext::m!(); }\n"] {
+        one(lib, "ext/src/lib.rs", uses, empty, f);
+        // Of one that the crate itself doesn't name, and in a file of its own.
+        one(lib, "inner/src/lib.rs", uses, empty, f);
+        one(lib, "ext/src/more.rs", uses, empty, f);
+    }
+    let builds = "#[macro_export] macro_rules! m { () => { let _ = crate::E::__H; } }\n";
+    one("pub enum E { A, #[doc(hidden)] __H }\npub fn b() { ext::m!(); }\n", "ext/src/lib.rs", builds, empty, e);
+    // What a proc macro writes, in its package and in one that it depends on.
+    let writes = "#[proc_macro_attribute] pub fn m(_: T, i: T) -> T { \"let _ = crate::f;\".parse() }\n";
+    let not = "#[proc_macro_attribute] pub fn m(_: T, i: T) -> T { \"let _ = 1;\".parse() }\n";
+    one("pub async fn f() {}\npub fn b() { pm::m!(); }\n", "pm/src/lib.rs", writes, not, f);
+    // In a file of its own the function's file isn't linted for another reason.
+    let of = |m| {
+        with_macros(&[
+            ("a/src/lib.rs", "#[macro_use] mod m;\nmod x;\n"),
+            ("a/src/x.rs", "async fn f() {}\npub fn b() { m!(); }\n"),
+            ("a/src/m.rs", m),
+        ])
+    };
+    assert_eq!(both_ways(&of(uses), &of(empty)), [["a/src/x.rs:clippy::unused_async"]; 2]);
+}
+
+/// Which macros there are to call depends on the manifests too, and on which package has a library.
+#[test]
+fn a_package_that_changes_reaches_those_that_depend_on_it() {
+    let lib = ("a/src/lib.rs", "pub async fn f() {}\npub fn b() { ext::m!(); pm::m!(); }\n");
+    let uses = "#[macro_export] macro_rules! m { () => { let _ = crate::f; } }\n";
+    let code = [
+        ("pm/src/lib.rs", "#[proc_macro] pub fn m(_: T) -> T { code::code() }\n"),
+        ("code/src/lib.rs", "pub const C: &str = \"let _ = crate::f;\";\n"),
+    ];
+    let finding = ["a/src/lib.rs:clippy::unused_async"];
+    // What a package that the proc macro depends on says.
+    let was = with_macros(&[&[lib], &code[..]].concat());
+    let mut now = was.clone();
+    now.insert("code/src/lib.rs".into(), "pub const C: &str = \"1\";\n".into());
+    assert_eq!(both_ways(&was, &now), [finding; 2]);
+    // One that is a proc macro's no more, and one that is named no more.
+    let by_inner = with_macros(&[lib, ("inner/src/lib.rs", uses)]);
+    for (was, path, from) in [(was, "pm/Cargo.toml", "code.path"), (by_inner, "ext/Cargo.toml", "inner.path")] {
+        let mut now = was.clone();
+        now.insert(path.into(), was[&PathBuf::from(path)].replace(from, "#"));
+        assert_eq!(both_ways(&was, &now), [finding; 2], "{path}");
+    }
+    // A library that goes, whose macro stays in its other file.
+    let was = with_macros(&[lib, ("ext/src/lib.rs", "mod m;\n"), ("ext/src/m.rs", uses)]);
+    let mut now = was.clone();
+    now.remove(&PathBuf::from("ext/src/lib.rs"));
+    assert_eq!(both_ways(&was, &now), [finding; 2]);
 }

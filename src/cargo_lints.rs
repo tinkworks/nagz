@@ -31,7 +31,7 @@ const RUSTC_GROUPS: &[&str] = &[
 ];
 
 /// Lint groups of clippy.
-const CLIPPY_GROUPS: &[&str] =
+pub(crate) const CLIPPY_GROUPS: &[&str] =
     &["all", "cargo", "complexity", "correctness", "default", "nursery", "pedantic", "perf", "restriction", "style", "suspicious"];
 
 /// A finding in a manifest: where the group's name is (1-based line and column) and what clippy says.

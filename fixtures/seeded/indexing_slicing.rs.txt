@@ -1,0 +1,208 @@
+//! `indexing_slicing`: an index or a range that may be out of bounds, of anything that derefs to a slice or an array or has
+//! a `get`, but not of an array by a constant.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub struct Table {
+    pub rows: Vec<Vec<u8>>,
+    pub head: [u8; 4],
+}
+
+impl Table {
+    pub fn rows(&self) -> &[Vec<u8>] {
+        &self.rows
+    }
+
+    pub fn cell(&self, r: usize, c: usize) -> u8 {
+        self.rows[r][c] //~ clippy::indexing_slicing
+    }
+
+    pub fn first(&self) -> &Vec<u8> {
+        &self.rows()[0] //~ clippy::indexing_slicing
+    }
+
+    pub fn head(&self, n: usize) -> u8 {
+        self.head[0] + self.head[n] //~ clippy::indexing_slicing
+    }
+}
+
+pub fn plain(v: &[u8], w: Vec<u8>, n: usize) -> usize {
+    let a = v[0]; //~ clippy::indexing_slicing
+    let b = w[n]; //~ clippy::indexing_slicing
+    let c = &v[1..]; //~ clippy::indexing_slicing
+    let d = &w[..n]; //~ clippy::indexing_slicing
+    let e = &v[1..=n]; //~ clippy::indexing_slicing
+    let f = &v[..];
+    usize::from(a + b) + c.len() + d.len() + e.len() + f.len()
+}
+
+pub fn assigned(v: &mut [u8], w: &mut Vec<u8>) {
+    v[0] = 1; //~ clippy::indexing_slicing
+    w[1] += 1; //~ clippy::indexing_slicing
+    v[2..4].fill(0); //~ clippy::indexing_slicing
+}
+
+pub fn owners(b: Box<[u8]>, r: Rc<Vec<u8>>, a: &Arc<[u8]>, t: Box<[u8; 4]>, n: usize) -> u8 {
+    let c = b[0]; //~ clippy::indexing_slicing
+    let d = r[0]; //~ clippy::indexing_slicing
+    let e = a[0]; //~ clippy::indexing_slicing
+    let f = t[n]; //~ clippy::indexing_slicing
+    c + d + e + f
+}
+
+pub fn borrowed(c: Cow<'_, [u8]>, d: &Cow<'static, [u8; 2]>) -> u8 {
+    c[0] + d[1] //~ clippy::indexing_slicing
+}
+
+pub fn keyed(m: HashMap<u8, u8>, b: BTreeMap<u8, u8>, q: VecDeque<u8>) -> u8 {
+    let a = m[&1]; //~ clippy::indexing_slicing
+    let c = b[&1]; //~ clippy::indexing_slicing
+    let d = q[0]; //~ clippy::indexing_slicing
+    a + c + d
+}
+
+// Clippy looks for a `get` on the type itself, and a reference has none.
+pub fn keyed_by_reference(m: &HashMap<u8, u8>, q: &VecDeque<u8>) -> u8 {
+    m[&1] + q[0]
+}
+
+pub const FIRST: usize = 0;
+
+pub fn arrays(t: [u8; 4], n: usize, r: &[u8; 4], v: &[u8]) -> u8 {
+    let a = t[0] + t[FIRST] + t[1 + 1] + r[3];
+    let b = t[n]; //~ clippy::indexing_slicing
+    let c = r[n + 1]; //~ clippy::indexing_slicing
+    let d = t[n as u8 as usize]; //~ clippy::indexing_slicing
+    let e = t[v.len()]; //~ clippy::indexing_slicing
+    let f = t[usize::from(a)]; //~ clippy::indexing_slicing
+    let g = t[(n)]; //~ clippy::indexing_slicing
+    a + b + c + d + e + f + g
+}
+
+pub fn array_ranges(t: [u8; 4], n: usize) -> usize {
+    let a = &t[1..3];
+    let b = &t[n..]; //~ clippy::indexing_slicing
+    let c = &t[..n]; //~ clippy::indexing_slicing
+    let d = &t[1..n]; //~ clippy::indexing_slicing
+    let e = &t[n..4]; //~ clippy::indexing_slicing
+    let f = &t[n..=3]; //~ clippy::indexing_slicing
+    let g = &t[n..n + 1]; //~ clippy::indexing_slicing
+    let h = &t[..];
+    let i = &t[4..];
+    let j = &t[..=3];
+    a.len() + b.len() + c.len() + d.len() + e.len() + f.len() + g.len() + h.len() + i.len() + j.len()
+}
+
+pub const SIZE: usize = 4;
+
+pub fn named_length(t: [u8; SIZE], n: usize) -> usize {
+    let a = &t[n..]; //~ clippy::indexing_slicing
+    let b = &t[..n]; //~ clippy::indexing_slicing
+    let c = &t[1..n]; //~ clippy::indexing_slicing
+    let d = &t[n..SIZE]; //~ clippy::indexing_slicing
+    let e = &t[1..SIZE];
+    a.len() + b.len() + c.len() + d.len() + e.len() + usize::from(t[n]) //~ clippy::indexing_slicing
+}
+
+pub fn generic<const N: usize>(t: [u8; N], n: usize) -> usize {
+    let a = &t[n..];
+    let b = &t[..n];
+    a.len() + b.len() + usize::from(t[n]) //~ clippy::indexing_slicing
+}
+
+pub fn locals(n: usize) -> u8 {
+    let v: Vec<u8> = Vec::new();
+    let t: [[u8; 2]; 2] = [[0; 2]; 2];
+    for i in 0..2 {
+        let _ = t[i][0]; //~ clippy::indexing_slicing
+    }
+    let constant = 1;
+    let a = t[constant][1]; //~ clippy::indexing_slicing
+    a + v[n] //~ clippy::indexing_slicing
+}
+
+pub static TABLE: [u8; 4] = [0; 4];
+pub static WORDS: &[&str] = &["a"];
+
+pub fn statics(n: usize) -> u8 {
+    let w = WORDS[n]; //~ clippy::indexing_slicing
+    TABLE[n] + TABLE[1] + w.len() as u8 //~ clippy::indexing_slicing
+}
+
+pub const fn in_const_fn(v: &[u8]) -> u8 {
+    v[0] //~ clippy::indexing_slicing
+}
+
+pub fn in_arguments(v: &[u8], n: usize) -> String {
+    assert!(v[n] > 0); //~ clippy::indexing_slicing
+    assert_eq!(v[0], 1); //~ clippy::indexing_slicing
+    format!("{} {:?}", v[0], &v[..]) //~ clippy::indexing_slicing
+}
+
+pub fn dereferenced(v: &&[u8], b: &Box<Vec<u8>>) -> u8 {
+    let a = (*v)[0]; //~ clippy::indexing_slicing
+    a + v[1] + (**b)[0] //~ clippy::indexing_slicing
+}
+
+pub fn get(v: &[u8]) -> Option<&u8> {
+    v.get(0)
+}
+
+pub struct Own(pub Vec<u8>);
+
+impl std::ops::Index<usize> for Own {
+    type Output = u8;
+
+    fn index(&self, n: usize) -> &u8 {
+        &self.0[n] //~ clippy::indexing_slicing
+    }
+}
+
+pub fn own_index(o: &Own) -> u8 {
+    o[0]
+}
+
+pub struct Reader<'a> {
+    pub bytes: &'a [u8],
+}
+
+impl Reader<'_> {
+    pub fn next(&self, at: usize) -> u8 {
+        self.bytes[at] //~ clippy::indexing_slicing
+    }
+}
+
+pub mod of_alloc {
+    extern crate alloc;
+    use alloc::collections::VecDeque;
+    use alloc::rc::Rc;
+
+    pub fn queue(v: VecDeque<u8>) -> u8 {
+        v[0] //~ clippy::indexing_slicing
+    }
+
+    pub fn shared(r: Rc<[u8]>) -> u8 {
+        r[0] //~ clippy::indexing_slicing
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reader;
+
+    #[test]
+    fn of_a_named_import() {
+        let r = Reader { bytes: &[1] };
+        assert_eq!(r.bytes[0], r.next(0)); //~ clippy::indexing_slicing
+    }
+
+    #[test]
+    fn in_a_test() {
+        let v: Vec<u8> = Vec::from([1]);
+        assert_eq!(v[0], 1); //~ clippy::indexing_slicing
+    }
+}

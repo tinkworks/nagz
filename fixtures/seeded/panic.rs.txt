@@ -1,0 +1,89 @@
+//! `panic`: a call of std's macro or of `panic_any`, not where a constant is computed. Both tests and code outside them.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+
+use std::panic::{self, panic_any};
+
+pub fn plain(n: u8) {
+    if n == 1 {
+        panic!(); //~ clippy::panic
+    }
+    if n == 2 {
+        std::panic!("two {n}"); //~ clippy::panic
+    }
+    if n == 3 {
+        core::panic!("three"); //~ clippy::panic
+    }
+    let _ = || panic!("in a closure"); //~ clippy::panic
+}
+
+pub fn in_arguments(o: Option<u8>) -> Vec<u8> {
+    println!("{}", o.unwrap_or_else(|| panic!("none"))); //~ clippy::panic
+    vec![match o {
+        Some(n) => n,
+        None => panic!("none"), //~ clippy::panic
+    }]
+}
+
+pub fn any(n: u8) {
+    match n {
+        0 => std::panic::panic_any(n), //~ clippy::panic
+        1 => panic::panic_any("one"), //~ clippy::panic
+        _ => panic_any(2), //~ clippy::panic
+    }
+}
+
+// The build fails, and not the program.
+pub const SIZE: usize = if size_of::<usize>() == 8 { 8 } else { panic!("not 64 bits") };
+const _: () = {
+    if SIZE == 9 {
+        panic!("nine");
+    }
+};
+
+// One that runs in both.
+pub const fn checked(n: u8) -> u8 {
+    if n == 0 {
+        panic!("zero"); //~ clippy::panic
+    }
+    n
+}
+
+pub fn blocks() -> u8 {
+    const { if SIZE == 9 { panic!("nine") } else { 1 } }
+}
+
+mod own {
+    macro_rules! abort {
+        ($n:expr) => {
+            panic!("{}", $n)
+        };
+    }
+
+    pub fn panic_any(_: u8) {}
+
+    pub fn calls(n: u8) {
+        panic_any(n);
+        if n == 0 {
+            abort!(n);
+        }
+        assert!(n > 0);
+    }
+}
+
+pub fn uses_own() {
+    own::calls(1);
+    let _ = panic::catch_unwind(|| ());
+}
+
+#[allow(clippy::panic, reason = "the fixture's")] //~ clippy::allow_attributes
+pub fn allowed() {
+    panic!("allowed")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn in_a_test() {
+        panic!("in a test"); //~ clippy::panic
+    }
+}

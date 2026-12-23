@@ -5,6 +5,7 @@
 //! that anything else could give (a glob, a macro, a `mod` of the same name) doesn't, and the lint is left silent.
 
 use super::super::{Place, bare};
+use crate::syntax::walk::nodes;
 use ra_ap_syntax::ast::{self, AstNode, HasGenericParams, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;
@@ -186,9 +187,26 @@ pub(in crate::syntax) fn scopes(node: &SyntaxNode, outside: Option<&Place<'_>>) 
     }
 }
 
+/// Does a scope around `node` give `name`, which a path starts in, another meaning than the crate of that name?
+pub(in crate::syntax) fn hides_a_crate(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str) -> bool {
+    scopes(node, outside).iter().any(|(scope, of_file)| {
+        let found = bindings(scope, *of_file);
+        found.types.get(name).is_some_and(|path| path.as_deref() != Some(&[name.to_string()]))
+    })
+}
+
+/// Does a scope around `node`, out to `home`, give a value named `name`, or may a glob there? `home` itself isn't asked.
+pub(in crate::syntax) fn hides_a_value(node: &SyntaxNode, home: &SyntaxNode, name: &str) -> bool {
+    let inner = scopes(node, None).into_iter().take_while(|(scope, _)| scope != home);
+    inner.into_iter().any(|(scope, of_file)| {
+        let found = bindings(&scope, of_file);
+        found.values.contains_key(name) || found.other_glob || found.super_glob || !found.globs.is_empty()
+    })
+}
+
 /// Does a `let`, a parameter or a pattern in the function around `node` bind `name`? The function is the outermost one
 /// in the file's tree.
-fn bound_in_function(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str) -> bool {
+pub(in crate::syntax) fn bound_in_function(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str) -> bool {
     let mut at = node.clone();
     let mut place = outside;
     while let Some(p) = place {
@@ -198,7 +216,7 @@ fn bound_in_function(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str)
     let Some(function) = at.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last() else { return false };
     let names = cached(&function, |cache| {
         Rc::clone(cache.locals.entry(function.clone()).or_insert_with(|| {
-            let patterns = crate::work::counted(function.descendants()).filter_map(ast::IdentPat::cast);
+            let patterns = nodes(&function, ast::IdentPat::can_cast).filter_map(ast::IdentPat::cast);
             Rc::new(patterns.filter_map(|p| p.name().map(|n| bare(n.text()).to_string())).collect())
         }))
     });
@@ -322,7 +340,8 @@ fn prelude(names: &[String]) -> Option<Vec<String>> {
         "Into" | "From" | "TryFrom" | "TryInto" | "AsRef" | "AsMut" => "convert",
         "Iterator" | "IntoIterator" | "Extend" | "FromIterator" | "DoubleEndedIterator" | "ExactSizeIterator" => "iter",
         "PartialEq" | "Eq" | "PartialOrd" | "Ord" => "cmp",
-        "Drop" => "ops",
+        "Copy" | "Send" | "Sized" | "Sync" | "Unpin" => "marker",
+        "Drop" | "Fn" | "FnMut" | "FnOnce" => "ops",
         "drop" => "mem",
         "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
         | "f32" | "f64" => return Some(names.to_vec()),

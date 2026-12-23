@@ -334,8 +334,17 @@ pub(crate) fn clippy_toml(text: &str) -> Result<(Table, Vec<String>), String> {
             return Err(format!("`{key}` is not a list of texts"));
         }
     }
-    if let Some(list) = doc.get("disallowed-methods") {
-        crate::config::DisallowedPath::list("disallowed-methods", list)?;
+    for key in ["await-holding-invalid-types", "disallowed-fields", "disallowed-macros", "disallowed-methods", "disallowed-types"] {
+        if let Some(list) = doc.get(key) {
+            let list = crate::config::DisallowedPath::list(key, list)?;
+            // The one list whose tables have no such key.
+            if key == "await-holding-invalid-types" && list.iter().any(|p| p.replacement.is_some()) {
+                return Err(format!("unknown key `replacement` in `{key}`"));
+            }
+        }
+    }
+    if let Some(list) = doc.get("enforced-import-renames") {
+        crate::config::ImportRename::list(list)?;
     }
     for entry in doc.get("standard-macro-braces").and_then(Value::as_array).into_iter().flatten() {
         let right = entry.as_table().is_some_and(|t| {
@@ -360,22 +369,34 @@ fn is_version(text: &str) -> bool {
 /// directory for members. One that is the workspace's has its path in the root's manifest, `of_root`; the second is whether
 /// the path starts from there.
 pub(crate) fn path_dependencies(doc: &Table, of_root: &Table) -> Vec<(String, bool)> {
-    let targets = doc.get("target").and_then(Value::as_table).into_iter().flat_map(Table::values).filter_map(Value::as_table);
     let shared = of_root.get("workspace").and_then(|w| w.get("dependencies"));
-    let mut out = Vec::new();
-    for place in std::iter::once(doc).chain(targets) {
-        for kind in ["dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies"] {
-            for (name, dependency) in place.get(kind).and_then(Value::as_table).into_iter().flatten() {
-                let path = |d: Option<&Value>| d.and_then(|d| d.get("path")).and_then(Value::as_str).map(String::from);
-                if dependency.get("workspace").and_then(Value::as_bool) == Some(true) {
-                    out.extend(path(shared.and_then(|s| s.get(name))).map(|p| (p, true)));
-                } else {
-                    out.extend(path(Some(dependency)).map(|p| (p, false)));
-                }
-            }
+    let path = |d: Option<&Value>| d.and_then(|d| d.get("path")).and_then(Value::as_str).map(String::from);
+    let one = |(_, name, dependency): (bool, &str, &Value)| {
+        if dependency.get("workspace").and_then(Value::as_bool) == Some(true) {
+            path(shared.and_then(|s| s.get(name))).map(|p| (p, true))
+        } else {
+            path(Some(dependency)).map(|p| (p, false))
         }
-    }
-    out
+    };
+    dependency_tables(doc).filter_map(one).collect()
+}
+
+/// Each dependency in the manifest `doc`, for every target, by the name it has there, and whether only the package's own tests,
+/// benchmarks and examples have it.
+pub(crate) fn dependency_tables(doc: &Table) -> impl Iterator<Item = (bool, &str, &Value)> {
+    const KINDS: &[(&str, bool)] = &[
+        ("dependencies", false),
+        ("dev-dependencies", true),
+        ("dev_dependencies", true),
+        ("build-dependencies", false),
+        ("build_dependencies", false),
+    ];
+    let targets = doc.get("target").and_then(Value::as_table).into_iter().flat_map(Table::values).filter_map(Value::as_table);
+    std::iter::once(doc).chain(targets).flat_map(|place| {
+        KINDS.iter().flat_map(move |&(kind, dev)| {
+            place.get(kind).and_then(Value::as_table).into_iter().flatten().map(move |(name, value)| (dev, name.as_str(), value))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -474,6 +495,13 @@ mod tests {
             "disallowed-methods = [1]",
             "disallowed-methods = [{ reason = \"x\" }]",
             "disallowed-methods = \"a::b\"",
+            "disallowed-types = [1]",
+            "disallowed-macros = [{ reason = \"x\" }]",
+            "disallowed-fields = [{ path = 1 }]",
+            "await-holding-invalid-types = [[]]",
+            "await-holding-invalid-types = [{ path = \"a::B\", replacement = \"a::C\" }]",
+            "enforced-import-renames = [\"a::b\"]",
+            "enforced-import-renames = [{ path = \"a::b\" }]",
         ] {
             assert!(clippy_toml(bad).is_err(), "{bad}");
         }
@@ -481,6 +509,7 @@ mod tests {
             ("", 0),
             ("too-many-arguments-threshold = 3\nallow-unwrap-in-tests = true\nmsrv = \"1.85.0\"\ndisallowed-methods = [\"a::b\"]", 0),
             ("standard-macro-braces = [{ name = \"vec\", brace = \"(\" }]\nmatches-for-let-else = \"Never\"", 0),
+            ("disallowed-types = [\"a::B\"]\nenforced-import-renames = [{ path = \"a::b\", rename = \"c\" }]", 0),
             ("cyclomatic-complexity-threshold = 3", 1),
         ] {
             assert_eq!(clippy_toml(good).map(|(_, w)| w.len()), Ok(warnings), "{good}");

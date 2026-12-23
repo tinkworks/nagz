@@ -66,6 +66,12 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: a receiver that the syntax doesn't settle is an Option or a Result",
     },
     Known {
+        tag: "index:inferred",
+        lints: &["clippy::indexing_slicing"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: a receiver whose type has to be inferred",
+    },
+    Known {
         tag: "cfg-attr-other",
         lints: &[],
         way: Way::Either,
@@ -189,7 +195,7 @@ fn clippy(root: &Path) -> Result<BTreeSet<Found>, String> {
 
 /// What nagz reports for the crate at `root`.
 pub(crate) fn nagz(root: &Path) -> BTreeSet<Found> {
-    let report = lint_tree(root, &Config::default(), &mut Cache::default(), 2);
+    let report = lint_tree(root, &Config::with_every_preview(), &mut Cache::default(), 2);
     report
         .findings
         .iter()
@@ -244,6 +250,13 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nmap_unwrap_or = \"warn\"\n[workspace]\n")),
                 ("src/lib.rs", "pub fn f(v: &[u8]) -> u8 {\n    v.iter().next().map(|x| x + 1).unwrap_or(0)\n}\n".into()),
+            ],
+        ),
+        (
+            "index:inferred",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nindexing_slicing = \"warn\"\n[workspace]\n")),
+                ("src/lib.rs", "pub fn f() -> u8 {\n    let v = vec![1, 2];\n    v[0]\n}\n".into()),
             ],
         ),
         (
@@ -366,6 +379,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("return:in-closure", &[("src/lib.rs", 3, "clippy::needless_return")], &[]),
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
+    ("index:inferred", &[("src/lib.rs", 3, "clippy::indexing_slicing")], &[]),
     ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
     ("cfg-attr-other", &[("src/lib.rs", 3, "clippy::unwrap_used")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),

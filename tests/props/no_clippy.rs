@@ -3,11 +3,11 @@
 
 use crate::Scratch;
 use crate::model;
-use nagz::{Cache, Config, Files, Finding, Lint, Memory, lint_files, lint_source, lint_tree};
+use nagz::{Cache, Config, Files, Finding, Limits, Lint, Memory, lint_files, lint_source, lint_tree};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tear_pbt::prelude::*;
 
 type Findings = Vec<(String, Finding)>;
@@ -23,13 +23,61 @@ fn rs_files(files: &BTreeMap<String, String>) -> usize {
 /// Lint `files` and say what the run did: its findings, and whether every file was answered (a worker that
 /// panicked drops its files without a word).
 fn lint(files: &dyn Files, cache: &mut Cache, threads: usize) -> (Findings, usize, usize) {
-    let report = lint_files(files, &Config::default(), cache, threads);
+    let report = lint_files(files, &Config::with_every_preview(), cache, threads);
     (report.findings, report.files, report.hits)
 }
 
 fn nagz_cli(root: &Path, extra: &[&str]) -> (i32, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).args(extra).output().expect("nagz runs");
+    let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(root).args(["--preview", "all"]).args(extra).output().expect("nagz runs");
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A pruned cache answers as none does, whatever went: the run of an edit, then the one before it, each after a prune.
+#[test]
+fn pruning_never_changes_findings() {
+    let day = |n: u64| SystemTime::UNIX_EPOCH + Duration::from_hours(24 * n);
+    tuned!(
+        property(model::edited(2), |_cx, (a, b): (model::Case, model::Case)| {
+            let (a, b) = (memory(&a.write().contents()), memory(&b.write().contents()));
+            let cold = [&a, &b].map(|files| lint(files, &mut Cache::default(), 2).0);
+            let mut cache = Cache::default();
+            let _ = lint(&a, &mut cache, 2);
+            let full = cache.to_bytes_within(&Limits::default(), day(100));
+            for (days, max_bytes) in [(0, u64::MAX), (30, u64::MAX), (0, 0), (0, full.len() as u64), (0, full.len() as u64 / 2)] {
+                let limits = Limits { max_age: Duration::from_hours(24 * days), max_bytes };
+                let mut cache = Cache::from_bytes(&full);
+                prop_assert_eq!(&lint(&b, &mut cache, 2).0, &cold[1], "the edit, {days} days, {max_bytes} bytes");
+                let mut pruned = Cache::from_bytes(&cache.to_bytes_within(&limits, day(120)));
+                let again = lint(&b, &mut pruned, 2);
+                prop_assert_eq!(&again.0, &cold[1], "the edit again, {days} days, {max_bytes} bytes");
+                prop_assert_eq!(again.2, again.1, "a run's own set is never dropped, {days} days, {max_bytes} bytes");
+                prop_assert_eq!(&lint(&a, &mut pruned, 2).0, &cold[0], "back before it, {days} days, {max_bytes} bytes");
+            }
+        }),
+        6,
+        400,
+        20_261_221,
+    )
+    .check();
+}
+
+/// A lint is in `GENERATED` only when the crates that are compared with clippy have findings of it, at the levels they have there:
+/// in as many of them as the weekly run compares.
+#[test]
+fn the_crates_have_findings_of_every_lint_that_is_said_to_be_generated() {
+    let found = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    property(model::case(2), |_cx, case: model::Case| {
+        let findings = lint(&memory(&case.write().contents()), &mut Cache::default(), 1).0;
+        found.lock().expect("no panic").extend(findings.iter().map(|(_, f)| f.lint.name()));
+    })
+    .runs(1000)
+    .seed(20_261_223)
+    .slow_case_ms(None)
+    .total_generation_timeout_ms(None)
+    .check();
+    let found = found.into_inner().expect("no panic");
+    let missing: Vec<_> = model::GENERATED.iter().filter(|name| !found.contains(**name)).collect();
+    assert!(missing.is_empty(), "no generated crate has a finding of {missing:?}: {found:?}");
 }
 
 #[test]
@@ -92,7 +140,7 @@ fn threads_and_storage_do_not_change_the_answer() {
             }
             let dir = Scratch::new("disk");
             dir.write(&files);
-            let disk = lint_tree(&dir.0, &Config::default(), &mut Cache::default(), 3);
+            let disk = lint_tree(&dir.0, &Config::with_every_preview(), &mut Cache::default(), 3);
             prop_assert_eq!(&disk.findings, &want.0, "from disk against from memory");
         }),
         8,

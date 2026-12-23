@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 15] = [
+        let inputs: [(&str, Input); 20] = [
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -100,6 +100,17 @@ mod tests {
             ("code blocks in one doc", |n| format!("{}fn f() {{}}\n", "/// ```\n/// fn main() {{}}\n/// ```\n".repeat(n))),
             ("a cfg in a cfg", |n| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n))),
             ("invisible characters in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", ", \"\u{200B}\"".repeat(n))),
+            ("globs of modules, each used", |n| {
+                (0..n).map(|i| format!("mod a{i} {{ pub fn f{i}() {{}} }}\nuse a{i}::*;\nfn g{i}() {{ f{i}() }}\n")).collect()
+            }),
+            ("globs of one module", |n| {
+                format!("mod a {{ {} }}\n{}", "pub fn f() {} ".repeat(n), "use a::*;\nfn g() { h().i() }\n".repeat(n))
+            }),
+            ("modules with a glob of the one around them", |n| "mod a { use super::*; fn f() { b() } }\nfn c() {}\n".repeat(n)),
+            ("globs beside types that they may give", |n| {
+                (0..n).map(|i| format!("use a{i}::*;\nstruct S{i} {{ b: Box<T{i}> }}\n")).collect()
+            }),
+            ("imports of one name beside its uses", |n| "use std::vec::Vec as V;\nstruct S { b: Box<V<u8>> }\n".repeat(n)),
         ];
         for (name, input) in inputs {
             let [small, large] = [100, 400].map(|n| {
@@ -111,13 +122,44 @@ mod tests {
         }
     }
 
+    /// Seven modules or imports, each of which leads to the one before it `n` times. Twice as often is about twice the steps: if each
+    /// way were followed by itself, it would be about 2 to the power of seven times as many.
+    #[test]
+    fn ways_that_meet_again_are_followed_once() {
+        type Input = fn(usize) -> String;
+        fn layers(one: impl Fn(usize) -> String) -> String {
+            (1..=7).map(one).collect()
+        }
+        let globs = |n: usize| {
+            let layer = |i: usize| format!("mod l{i} {{ {} }}\n", format!("pub use super::l{}::*; ", i - 1).repeat(n));
+            format!("mod l0 {{ pub fn f() {{}} }}\n{}use l7::*;\nfn g() {{ f() }}\n", layers(layer))
+        };
+        let supers = |n: usize| {
+            let layer = |i: usize| format!("mod l{i} {{ {}", "use super::*; ".repeat(n));
+            format!("{}struct S; impl Wake for S {{}} {}", layers(layer), "}".repeat(7))
+        };
+        let imports = |n: usize| {
+            let layer = |i: usize| format!("use n{}::a as n{i};\n", i - 1).repeat(n);
+            format!("{}struct S {{ b: Box<n7> }}\n", layers(layer))
+        };
+        let inputs: [(&str, Input); 3] = [("globs", globs), ("globs of the module around", supers), ("imports", imports)];
+        for (name, input) in inputs {
+            let [small, large] = [2, 4].map(|n| {
+                let text = input(n);
+                steps(|| drop(lint_source(&text, &Config::default())))
+            });
+            assert!(large < small * 3, "{name}: {small} steps, then {large}");
+        }
+    }
+
     /// The issue's shape, `pub fn fN() -> () { for x in g(N) {} }` 8,000 times: the names of the file's `-> !` functions are
     /// found once, so the steps are about 22 for each function (measured 176,002), where each loop walking the file took 8,000 times that.
     /// With the lints of batch 12 they are 48 for each (384,003, and 768,003 for 16,000 functions: they grow with the file).
+    /// With those of #61's batch 22, #103 and #43 they are 60 (480,001, and 960,001 for 16,000 functions).
     #[test]
     fn loops_in_unit_functions_do_not_walk_the_file_each() {
         let text: String = (0..8000).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect();
         let n = steps(|| drop(lint_source(&text, &Config::default())));
-        assert!(n < 8000 * 60, "{n} steps for 8000 functions");
+        assert!(n < 8000 * 72, "{n} steps for 8000 functions");
     }
 }

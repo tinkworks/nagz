@@ -1,6 +1,7 @@
 //! Questions of a whole file that most nodes need not ask: read off its green tokens, without making a node of the tree, and
 //! kept for the file's other questions.
 
+use crate::Lint;
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::Cell;
 
@@ -13,11 +14,30 @@ pub(crate) struct Names {
     pub(crate) cognitive_complexity: bool,
     /// `Option as ..` is somewhere: an import that gives `Option` another name.
     pub(crate) option_renamed: bool,
+    /// Which of [`ON_DEMAND`] the file names, a bit for each: an attribute that sets the level of one does.
+    on_demand: u8,
+    /// Four slashes are in a token: every comment that starts with them, which nearly no file has, and some strings.
+    pub(crate) four_slashes: bool,
 }
+
+/// Lints that are off unless something turns them on and that look at much that most files have, such as every index: they
+/// don't look where nothing does ([`wanted`]).
+pub(crate) const ON_DEMAND: &[Lint] = &[
+    Lint::ExpectUsed,
+    Lint::IndexingSlicing,
+    Lint::Panic,
+    Lint::PanicInResultFn,
+    Lint::StringSlice,
+    Lint::Unimplemented,
+    Lint::Unreachable,
+];
+
+/// All of [`ON_DEMAND`].
+const ALL_ON_DEMAND: u8 = 0x7f;
 
 thread_local! {
     /// The names of the file that is being linted on this thread; all of them, where none is.
-    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true }) };
+    static CURRENT: Cell<Names> = const { Cell::new(Names { exit: true, cognitive_complexity: true, option_renamed: true, four_slashes: true, on_demand: ALL_ON_DEMAND }) };
     /// How many times a file was entered on this thread.
     static ENTERED: Cell<u64> = const { Cell::new(0) };
 }
@@ -30,9 +50,32 @@ pub(crate) fn file_number() -> u64 {
 
 /// Read the names of the file `root` once, for the nodes in it that ask [`names`]: a lint that needs them looks at many nodes,
 /// and walking up the tree to the file for each would cost more than the lint does.
-pub(crate) fn enter(root: &SyntaxNode) {
-    CURRENT.with(|c| c.set(read(root)));
+/// `on` says whether something outside the file may report one of [`ON_DEMAND`] in it.
+pub(crate) fn enter(root: &SyntaxNode, on: impl Fn(Lint) -> bool) {
+    let mut names = read(root);
+    names.on_demand |= ON_DEMAND.iter().enumerate().filter(|(_, l)| on(**l)).fold(0, |bits, (i, _)| bits | 1 << i);
+    CURRENT.with(|c| c.set(names));
     ENTERED.with(|n| n.set(n.get() + 1));
+}
+
+/// May `lint`, one of [`ON_DEMAND`], be reported in the file that is being linted?
+pub(crate) fn wanted(lint: Lint) -> bool {
+    ON_DEMAND.iter().position(|l| *l == lint).is_none_or(|i| names().on_demand & (1 << i) != 0)
+}
+
+/// Which of [`ON_DEMAND`] `word` names after `clippy::`.
+fn named_on_demand(word: &str) -> u8 {
+    match word {
+        "expect_used" => 1,
+        "indexing_slicing" => 1 << 1,
+        "panic" => 1 << 2,
+        "panic_in_result_fn" => 1 << 3,
+        "string_slice" => 1 << 4,
+        "unimplemented" => 1 << 5,
+        "unreachable" => 1 << 6,
+        "restriction" => ALL_ON_DEMAND,
+        _ => 0,
+    }
 }
 
 /// The names of the file that is being linted.
@@ -41,9 +84,11 @@ pub(crate) fn names() -> Names {
 }
 
 fn read(root: &SyntaxNode) -> Names {
-    let mut names = Names { exit: false, cognitive_complexity: false, option_renamed: false };
+    let mut names = Names { exit: false, cognitive_complexity: false, option_renamed: false, four_slashes: false, on_demand: 0 };
     // The last word that is not trivia is `Option`, so that an `as` after it renames it.
     let mut after_option = false;
+    // The last name is `clippy`: a lint's may follow.
+    let mut after_clippy = false;
     let green = root.green();
     let mut stack = vec![green.children()];
     while let Some(children) = stack.last_mut() {
@@ -58,6 +103,7 @@ fn read(root: &SyntaxNode) -> Names {
                 if kind == SyntaxKind::AS_KW && after_option {
                     names.option_renamed = true;
                 }
+                names.four_slashes |= t.text().contains("////");
                 if !kind.is_trivia() {
                     after_option = kind == SyntaxKind::IDENT && t.text() == "Option";
                 }
@@ -65,8 +111,10 @@ fn read(root: &SyntaxNode) -> Names {
                     match t.text() {
                         "exit" => names.exit = true,
                         "cognitive_complexity" => names.cognitive_complexity = true,
+                        word if after_clippy => names.on_demand |= named_on_demand(word),
                         _ => {}
                     }
+                    after_clippy = t.text() == "clippy";
                 }
             }
         }
@@ -76,6 +124,11 @@ fn read(root: &SyntaxNode) -> Names {
 
 /// Is there an identifier `name` in `node`?
 pub(crate) fn has_ident(node: &SyntaxNode, name: &str) -> bool {
+    any_ident(node, |ident| ident == name)
+}
+
+/// Is there an identifier in `node` that `wanted` is true of?
+pub(crate) fn any_ident(node: &SyntaxNode, wanted: impl Fn(&str) -> bool) -> bool {
     let green = node.green();
     let mut stack = vec![green.children()];
     while let Some(children) = stack.last_mut() {
@@ -86,11 +139,24 @@ pub(crate) fn has_ident(node: &SyntaxNode, name: &str) -> bool {
         match child {
             NodeOrToken::Node(n) => stack.push(n.children()),
             NodeOrToken::Token(t) => {
-                if SyntaxKind::from(t.kind().0) == SyntaxKind::IDENT && t.text() == name {
+                if SyntaxKind::from(t.kind().0) == SyntaxKind::IDENT && wanted(t.text()) {
                     return true;
                 }
             }
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALL_ON_DEMAND, ON_DEMAND, named_on_demand};
+
+    #[test]
+    fn each_lint_on_demand_has_its_bit() {
+        for (i, lint) in ON_DEMAND.iter().enumerate() {
+            assert_eq!(named_on_demand(lint.name().trim_start_matches("clippy::")), 1 << i, "{}", lint.name());
+        }
+        assert_eq!(u32::from(ALL_ON_DEMAND), (1 << ON_DEMAND.len()) - 1);
+    }
 }
