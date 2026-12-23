@@ -13,7 +13,7 @@ use crate::syntax::segments;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -56,6 +56,7 @@ fn calls_of_main(item: &SyntaxNode) -> Rc<Vec<Call>> {
             }
         }
         let mut calls = Vec::new();
+        let mut seen: HashSet<SyntaxNode> = HashSet::new();
         for token in tokens {
             // The name of a segment of the path of a call's callee.
             let Some(call) = token.parent_ancestors().find_map(ast::CallExpr::cast) else { continue };
@@ -65,9 +66,7 @@ fn calls_of_main(item: &SyntaxNode) -> Rc<Vec<Call>> {
             let Some(path_names) = segments(&path) else { continue };
             let last_segment = path.segment().and_then(|s| s.name_ref());
             // The last segment is the token itself.
-            if last_segment.is_some_and(|n| n.syntax().text_range() == token.text_range())
-                && !calls.iter().any(|(c, _): &(SyntaxNode, _)| c == call.syntax())
-            {
+            if last_segment.is_some_and(|n| n.syntax().text_range() == token.text_range()) && seen.insert(call.syntax().clone()) {
                 calls.push((call.syntax().clone(), path_names));
             }
         }
@@ -77,14 +76,17 @@ fn calls_of_main(item: &SyntaxNode) -> Rc<Vec<Call>> {
     })
 }
 
-/// Does a block between `call` and `item` have something called `name`, which the call may mean instead?
-fn shadowed(call: &SyntaxNode, item: &SyntaxNode, name: &str) -> bool {
+/// Does a block between `call` and `item` have something called `name`, which the call may mean instead? `known` has
+/// what each block said of a name, so that the calls in one block read it once.
+fn shadowed(call: &SyntaxNode, item: &SyntaxNode, name: &str, known: &mut HashMap<(SyntaxNode, String), bool>) -> bool {
     call.ancestors().take_while(|a| a != item).filter(|a| a.kind() == SyntaxKind::STMT_LIST).any(|block| {
-        block.descendants().any(|n| match n.kind() {
-            SyntaxKind::NAME => {
-                n.parent().is_some_and(|p| p.parent().as_ref() == Some(&block) || p.kind() == SyntaxKind::IDENT_PAT) && n.text() == name
-            }
-            _ => false,
+        *known.entry((block.clone(), name.to_string())).or_insert_with(|| {
+            block.descendants().any(|n| match n.kind() {
+                SyntaxKind::NAME => {
+                    n.parent().is_some_and(|p| p.parent().as_ref() == Some(&block) || p.kind() == SyntaxKind::IDENT_PAT) && n.text() == name
+                }
+                _ => false,
+            })
         })
     })
 }
@@ -95,6 +97,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
         return;
     }
     let calls = calls_of_main(item);
+    let mut known = HashMap::new();
     for (call, names) in calls.iter() {
         // In this item, and in no module of it.
         let mut around = call.ancestors().skip(1).take_while(|a| a != item);
@@ -102,7 +105,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
             continue;
         }
         let Some(callee) = ast::CallExpr::cast(call.clone()).and_then(|c| c.expr()) else { continue };
-        if shadowed(call, item, names.last().map_or("", String::as_str)) {
+        if shadowed(call, item, names.last().map_or("", String::as_str), &mut known) {
             continue;
         }
         out.push(Candidate {

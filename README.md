@@ -26,6 +26,7 @@ nagz [root] -D warnings                    # what is at warn is at deny, as `car
 nagz [root] --skip bench                   # not the files in there that no crate is seen to load (repeatable)
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
 nagz [root] --preview clippy::todo         # checks a lint that is in preview ("Proven and preview"; repeatable, or `all`)
+nagz [root] --message-format json|short    # one line a finding: rustc's JSON diagnostic (what check.overrideCommand reads), or `file:line:col: level: text`
 nagz --version                             # prints `nagz <version>` and checks nothing (alone, or -V)
 ```
 
@@ -49,6 +50,12 @@ one file. What one run used last, of one version of nagz and one choice of level
 - A symbolic link is followed, and stays. A hard link isn't: the other name keeps the old content. A file that isn't a cache of nagz is never overwritten, unless it is empty.
 - nagz deletes no file but its own unfinished one. A run that is killed while it writes leaves that behind, as
   `.nagz-cache-<process>-<n>.tmp`; delete it by hand.
+
+`--message-format` takes cargo's `human` (the default, as before), `json` and `short`, with `--base` too and not with
+`--doc-links`. `json` prints one object per line, in rustc's diagnostic schema (the keys of clippy's: `code.code`, `level`,
+`spans[]` with `file_name`, line, column and byte, `children`, `rendered` with the text above), without cargo's wrapper
+(`reason`, `package_id`, `target`), which rust-analyzer's check also takes. A span ends where it starts, as a finding keeps
+no end yet, and has no suggestion; SARIF and the wrapper are what #107 has left.
 
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` and
 `--doc-links` too.
