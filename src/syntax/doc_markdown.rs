@@ -85,6 +85,11 @@ const DOCUMENTED: &[SyntaxKind] = &[
     SyntaxKind::VARIANT,
 ];
 
+/// The kinds of node that [`check`] is for: those that rustdoc and clippy read docs on.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    is_documented(kind)
+}
+
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() || !is_documented(node.kind()) || !has_doc_comments(node) {
@@ -199,11 +204,7 @@ fn is_documented(kind: SyntaxKind) -> bool {
 
 /// Whether `node` has a doc comment before its first child that is no attribute, or in the list of what is inside it.
 fn has_doc_comments(node: &SyntaxNode) -> bool {
-    let leads = |n: &SyntaxNode| {
-        n.children()
-            .take_while(|c| matches!(c.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT))
-            .any(|c| c.kind() == SyntaxKind::DOC_COMMENT)
-    };
+    let leads = |n: &SyntaxNode| super::leading(n).any(|kind| kind == SyntaxKind::DOC_COMMENT);
     leads(node)
         || ast::AnyHasAttrs::cast(node.clone()).and_then(|a| a.inner_attributes_node()).is_some_and(|inner| inner != *node && leads(&inner))
 }

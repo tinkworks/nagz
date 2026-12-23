@@ -10,6 +10,7 @@
 use super::Sink;
 use crate::source::own_attrs;
 use crate::syntax::arguments::{self, OwnMacros};
+use crate::syntax::walk::nodes;
 use crate::work::{counted, step};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName};
@@ -42,7 +43,7 @@ fn imports(node: &SyntaxNode) -> Imports {
             Some((file, answer)) if *file == root => *answer,
             _ => {
                 let mut answer = Imports { other_crate: false, ready: false };
-                for n in counted(root.descendants()).filter(|n| matches!(n.kind(), SyntaxKind::USE | SyntaxKind::EXTERN_CRATE)) {
+                for n in nodes(&root, |kind| matches!(kind, SyntaxKind::USE | SyntaxKind::EXTERN_CRATE)) {
                     let text = n.text().to_string().replace(char::is_whitespace, "");
                     answer.other_crate |= text.contains("pretty_assertions") || text.contains("assert_matches");
                     answer.ready |= text.contains("task::ready") || (text.contains("task::{") && text.contains("ready"));

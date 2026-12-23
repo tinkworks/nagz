@@ -571,8 +571,8 @@ pub(crate) struct ModTree {
     cut: BTreeSet<PathBuf>,
     /// Where a `mod` looks for a file and there is none.
     absent: BTreeSet<PathBuf>,
-    /// Those of them that aren't in the tree: nobody can say whether there is one.
-    outside: BTreeSet<PathBuf>,
+    /// Those of them that aren't in the tree, each with the file that has the `mod`: nobody can say whether there is one.
+    outside: BTreeSet<(PathBuf, PathBuf)>,
     /// The files that a `mod` loads if a `cfg_attr` says so. Their crate isn't known to have them.
     perhaps: BTreeSet<PathBuf>,
     /// Each file with a `mod` that a build may have and that has no file in the tree, and what rustc says of it.
@@ -703,8 +703,8 @@ impl ModTree {
         any_in(&self.absent, dir)
     }
 
-    /// The files that a `mod` loads from outside of the tree.
-    pub(crate) fn outside(&self) -> &BTreeSet<PathBuf> {
+    /// The files that a `mod` loads from outside of the tree, each with the file that has the `mod`.
+    pub(crate) fn outside(&self) -> &BTreeSet<(PathBuf, PathBuf)> {
         &self.outside
     }
 
@@ -809,7 +809,7 @@ impl ModTree {
                     self.file(child, (package, view), (built, on, &with), (summaries, files), around);
                 }
                 self.perhaps.extend(found);
-                self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)));
+                self.outside.extend(place.into_iter().filter(|p| !inside(files.root(), p)).map(|p| (p, file.to_path_buf())));
             }
             let Some(child) = loads(file, mod_rs, decl, files) else {
                 let places = places(file, mod_rs, decl, files);
@@ -819,7 +819,7 @@ impl ModTree {
                     let without: Vec<String> = has.iter().cloned().chain(off).collect();
                     self.lost(file, decl, &places, &without, files);
                 }
-                self.outside.extend(places.iter().filter(|p| !inside(files.root(), p)).cloned());
+                self.outside.extend(places.iter().filter(|p| !inside(files.root(), p)).map(|p| (p.clone(), file.to_path_buf())));
                 self.absent.extend(places);
                 continue;
             };
