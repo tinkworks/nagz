@@ -111,9 +111,8 @@ The goal is nagz in place of clippy in every tinkworks repository and in simee. 
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
-- Every other lint. In the failed CI runs that GitHub still had on 2026-12-20 (the last 200 of each repository below),
-  no clippy step failed on a lint nagz ports. They failed on `cognitive_complexity`, `map_unwrap_or`,
-  `disallowed_methods` and `useless_concat`, or on one of the next line's.
+- Every other lint, and what a ported lint misses: "Which repositories can switch" below has the failures of CI that
+  nagz would have missed.
 - rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_*`, `deprecated` and the rest.
 - Compiling: every feature set, the examples, and the code for another target (`clippy --target` for macOS and Windows).
   nagz reads that code whatever its `cfg`, but doesn't check that it compiles.
@@ -164,6 +163,37 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
     nagz=$(scripts/pinned-binary.sh tinkworks/nagz)
     "$nagz" . -D warnings
 ```
+
+### Which repositories can switch
+
+A repository's pull requests move from clippy to nagz once nagz covers every clippy lint that has failed there
+(tinkworks/mek#363; #44 tracks it). Read on 2026-12-23 for the 28 Rust repositories of tinkworks: the logs of the
+failed jobs in CI runs whose last attempt failed. Left out are workflows and jobs whose name says that they run no
+clippy, spectra's runs up to 2026-08-06 and two of pgmem's in May, whose logs GitHub no longer had. 24 runs failed on a clippy lint, on 8
+lints between them, and nagz ports all 8. A ported lint can still miss the site, so nagz (43eecec) ran on the head
+commit of each of the 24 and on each repository's main, as `nagz . -D warnings` (in `desktop/` too for spectra):
+
+| repositories | clippy lints that failed (runs) | nagz on those commits | what is in the way |
+|---|---|---|---|
+| ci-verdict, kae-spectra-proc, kae-spectra-sys, lock-rules, one-unit, perf-report, release-plan, repo-rules, repo-upkeep, rune-goldens, rune-i18n-lint, rune-render-lint, rune-web-build, tlala | none | | nothing found |
+| kae-spectra-host | `doc_markdown` (2) | finds both | nothing found |
+| brrrlift, nagz, rok, rune-a11y-lint | none | | findings on main in files that their clippy step doesn't lint (#98) |
+| pgmem | `cognitive_complexity` (6) | finds all 6 with `-D clippy::cognitive_complexity`, as its CI passes to clippy | that CI step has `--lib --bins`, and nagz with the flag also reports 3 test functions on main (#105) |
+| pgmig | `cognitive_complexity` (2) | finds both, with the same flag | the same, with 1 test function |
+| spectra | `cognitive_complexity` (1), `disallowed_methods` (1) | finds the first; none of the second's 162 sites | they are in `desktop/`, whose `clippy.toml` is the one above it; #99, fixed since that run, has nagz find 139 of the 162 |
+| erk | `needless_raw_string_hashes` and `type_complexity` (the same 2), `map_unwrap_or` (1) | finds all but `map_unwrap_or` | `map_unwrap_or` |
+| tot | `map_unwrap_or` (1), `useless_concat` (1) | finds `useless_concat` | `map_unwrap_or` |
+| rust-build | `map_unwrap_or` (2), `unused_async` (1) | finds `unused_async` | `map_unwrap_or` |
+| mek | `map_unwrap_or` (2) | finds 1 | `map_unwrap_or` |
+| ci-setup, reseetz | `map_unwrap_or` (1 each) | finds neither | `map_unwrap_or` |
+
+- `map_unwrap_or` is found in 1 of its 8 runs. Six of the seven misses are one line, copied from repository to repository:
+  `lock(&self.inner).rows.get(&id).map(..).unwrap_or_default()`. That `get` gives an `Option` there takes types to know. In ci-setup
+  the receiver is a local that a block gave its value.
+- "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
+  isn't in them.
+- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 that was 06c7d635, which has 85 of the 184 lints, and of the 8 above only
+  `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
 ### A change against its base
 
