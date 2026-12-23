@@ -18,7 +18,7 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 ## Use
 
 ```bash
-nagz [root] [--cache FILE] [--threads N]   # lints every .rs under root at the levels of its Cargo.toml
+nagz [root] [--cache FILE] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
 nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
 nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
 nagz [root] -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
@@ -57,7 +57,8 @@ not as clippy would have: stderr names it and says why. That is one of:
   Apple M3 Max, `nesting::tree` on each);
 - a `Cargo.toml` or `clippy.toml` that cargo or clippy 1.100.1 refuses: no TOML, a level that isn't `allow`, `warn`,
   `deny` or `forbid`, `[lints] workspace = true` without a `[workspace.lints]` in the root, a member or a target's
-  file that isn't there, a directory with no `Cargo.toml` that a pattern in `members` matches (any `crates/**` matches
+  file that isn't there, two targets of a kind with one name, no target but a build script,
+  a directory with no `Cargo.toml` that a pattern in `members` matches (any `crates/**` matches
   `crates/` itself), a key that clippy doesn't have. `src/manifest.rs` has the list. The files are linted at the levels
   that could be read.
 
@@ -73,6 +74,14 @@ items (`cfg_if! { .. }`) counts, and its file is linted by itself, without what 
 name given to a macro (`modules!(vendor)`) loads is missed without a word. A package with a `.cargo-checksum.json`, which
 `cargo vendor` writes, is left out in a directory of any name, unless it is a member of the workspace, the root, or directly in a root
 that has no readable `Cargo.toml` (`nagz third_party`).
+
+nagz stands for `cargo clippy --workspace --all-targets`, and finds a package's targets by cargo's rules. A file in one of the usual
+places (`src/lib.rs`, `src/main.rs`, `src/bin/`, `tests/`, `benches/`, `examples/`, `build.rs`) that the manifest makes no target, by
+`autobins = false` and the like, a `path` elsewhere, `build = false` or, in edition 2015, a `[[bin]]`, isn't linted, and
+neither is a file that only such files load. It is when a crate loads it, or may: by a `mod`, or when a macro's call or
+definition names it (`include!("bin/x.rs")`, `modules!(x)`, `automod::dir!("tests")`). A macro that loads it without
+naming it (`all_tests!()`), or that has the name of one of std's, makes nagz miss its findings. When cargo refuses the manifest, every file is linted. Any other
+file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read it.
 
 ### Use it in a repository
 
@@ -136,14 +145,15 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
 `Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
 a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
-that those load, however many `#[path]`s away. A symbolic link's file changes with the one it leads to. A base file git
+that those load, however many `#[path]`s away, and in a changed file's package the files that are no
+target though they are in one of the usual places. A symbolic link's file changes with the one it leads to. A base file git
 can't give is an error (exit 3), and a module that git ignores isn't seen. The base side is read from git's object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path
 (`impl Foo::bar`), not by line, so a finding that an edit above it moved isn't new; a finding is printed when its
 count under that key rose. A renamed file is a deleted one and a new one. `lint_change` does the same on any two
 `Files`, such as `Memory` for a caller holding the change's texts. A property test (`tests/change.rs`) checks that it
 equals a full run on the head minus a full run on the base, over random workspaces and edits, four edits in a row on
 each; `NAGZ_PROPS=weekly` runs 25 times the cases at a random seed, weekly in `scoreboard.yml` ("Property tests"). It doesn't when a crate of
-another package, which the change doesn't reach, loads a changed file by a `#[path]`: `--base` doesn't look for such a crate.
+another package, which the change doesn't reach, loads a changed file by a `#[path]` or an `include!`: `--base` doesn't look for such a crate.
 
 Three of this tier's lints need their file's whole crate: `missing_safety_doc` (does the crate export the function?),
 `duplicate_mod` (is the file loaded twice?) and `single_component_path_imports`, which clippy doesn't look for in a
@@ -269,6 +279,8 @@ and a `PBT_REPLAY=tpbt2_...` line.
   differences filed in #42) tags its line, excuses its lint and its direction (nagz silent, or nagz extra); every other
   difference fails. The smallest crate of each entry is pinned with the findings clippy and nagz give on it, and an entry
   whose difference is gone fails the test, so the list only shrinks.
+- **The files that clippy reads** (`targets`): packages with random `auto*` keys, editions, `[[..]]` tables, build scripts and files in
+  the usual places, each file with one finding: nagz and clippy must report the same files.
 - **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
   off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14

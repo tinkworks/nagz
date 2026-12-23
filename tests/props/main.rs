@@ -26,6 +26,7 @@ macro_rules! tuned {
 
 mod model;
 mod no_clippy;
+mod targets;
 mod vs_clippy;
 
 use std::path::{Path, PathBuf};

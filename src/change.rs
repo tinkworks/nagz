@@ -15,19 +15,23 @@
 //!   root (`src/lib.rs`, `src/main.rs`);
 //! - every `.rs` file in and below the directory of a changed file whose module summary changed (its `mod x;`s
 //!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]` or it gives
-//!   another of std's macro names to a macro of its own.
+//!   another of std's macro names to a macro of its own;
+//! - every file that is no target of the package of a changed file, though it is in one of cargo's usual places, or that is one on
+//!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro.
 //!
 //! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
 //! of the reached files, and their findings count in all of those files.
 //!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
-//! isn't seen, though it may load one by a `#[path]`.
+//! isn't seen, though it may load one by a `#[path]` or an `include!`.
 
 use crate::builds::enabled;
 use crate::files::Files;
+use crate::manifest;
 use crate::modtree::{Summary, may_load, summarize};
 use crate::needed::Whole;
+use crate::targets::{Found, look};
 use crate::tree::{Scope, lint_files, lint_scoped};
 use crate::{Cache, Config, Finding, nesting};
 use ra_ap_syntax::ast::{self, HasName};
@@ -204,6 +208,18 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
             under.push(dir.clone());
             all_from.push(dir.clone());
         }
+    }
+    // Which files are targets depends on which are there, and whether an idle file counts on what the others of its package name.
+    for dir in changed.iter().filter(|p| lint.contains(*p)).map(|p| package_of(p, &sides)).collect::<BTreeSet<_>>() {
+        let [was, now] = sides.map(|side| {
+            let doc = side.text(&dir.join("Cargo.toml")).map_or_default(|text| manifest::table(&text));
+            look(&dir, &doc, side)
+        });
+        let roots = |found: &Found| found.targets.iter().map(|t| t.root.clone()).collect::<BTreeSet<PathBuf>>();
+        let mut other: BTreeSet<PathBuf> = roots(&was).symmetric_difference(&roots(&now)).cloned().collect();
+        other.extend(was.idle.into_iter().chain(now.idle));
+        lint.extend(other.iter().cloned());
+        from.extend(other);
     }
     // Then no file has to be looked for: each that a side's crates have is linted, one in a `vendor/` too.
     let all = all_from.iter().any(|d| d == base.root() || d == head.root());

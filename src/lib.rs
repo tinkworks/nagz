@@ -21,6 +21,7 @@ mod gaps;
 mod gated;
 pub mod git;
 mod hidden;
+mod idle;
 mod item_names;
 mod item_options;
 mod krate;

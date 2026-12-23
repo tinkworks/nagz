@@ -39,6 +39,9 @@ const BODIES: &[&str] = &[
     "#[cfg(test)]\nmod tests {\n    fn t(o: Option<u8>) -> u8 { o.unwrap() }\n}\n",
     "use serde;\n",
     "macro_rules! dbg { ($e:expr) => { $e } }\n",
+    // What loads a file that may be no target.
+    "pub fn i() { include!(\"bin/tool.rs\"); }\n",
+    "modules!(other common);\n",
 ];
 
 const HEADS: &[&str] = &[
@@ -82,6 +85,8 @@ const PACKAGES: &[&str] = &[
     "[package]\nname = \"p\"\n",
     "[package]\nname = \"p\"\n[features]\ndefault = [\"on\"]\non = []\noff = []\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\n[features]\non = []\noff = []\n[lints]\nworkspace = true\n[[test]]\nname = \"it\"\nrequired-features = [\"on\"]\n",
+    "[package]\nname = \"p\"\nedition = \"2024\"\nautobins = false\nautotests = false\n[lints]\nworkspace = true\n",
+    "[package]\nname = \"p\"\n[lints]\nworkspace = true\n[[bin]]\nname = \"x\"\n",
     "[package]\nname = \"q\"\n[dev-dependencies]\np = { path = \"../a\", features = [\"off\", \"on\"] }\n",
 ];
 
@@ -344,4 +349,30 @@ fn a_module_reached_through_a_path_hands_down_to_the_files_beside_it() {
         lint_change(&memory(&base), &memory(&head), &[PathBuf::from("src/imp/unix.rs")], &Config::default(), &mut Cache::default(), 1);
     let got: Vec<_> = change.added.iter().map(|a| (a.at.path.as_str(), a.at.item.as_str())).collect();
     assert_eq!(got, [("src/imp/helpers.rs", "g")]);
+}
+
+/// #66: `src/bin/x.rs` is no target, and becomes a crate's by what another file says or by which files there are.
+#[test]
+fn a_file_that_is_no_target_counts_from_the_change_that_loads_it() {
+    let manifest = |more: &str| format!("[package]\nname = \"a\"\n{more}[lints.clippy]\nunwrap_used = \"warn\"\n");
+    let added = |more: &str, base: &[(&str, &str)], changed: &str, to: Option<&str>| {
+        let base: BTreeMap<PathBuf, String> =
+            base.iter().map(|(p, t)| (PathBuf::from(p), t.to_string())).chain([(PathBuf::from("Cargo.toml"), manifest(more))]).collect();
+        let mut head = base.clone();
+        match to {
+            Some(text) => head.insert(PathBuf::from(changed), text.to_string()),
+            None => head.remove(&PathBuf::from(changed)),
+        };
+        let change = lint_change(&memory(&base), &memory(&head), &[PathBuf::from(changed)], &Config::default(), &mut Cache::default(), 1);
+        change.added.iter().map(|a| a.at.path.clone()).collect::<Vec<_>>()
+    };
+    let off = "edition = \"2024\"\nautobins = false\n";
+    let files = [("src/lib.rs", "mod m;\n"), ("src/m.rs", ""), ("src/bin/x.rs", "mod h;\n"), ("src/bin/h.rs", BODIES[0])];
+    assert_eq!(added(off, &files, "src/m.rs", Some("mod n { include!(\"bin/x.rs\"); }\n")), ["src/bin/h.rs"]);
+    assert_eq!(added(off, &files, "src/m.rs", Some("pub fn quiet() {}\n")), [""; 0]);
+    // Edition 2015: `b` is `src/b.rs` until there is a `src/bin/b.rs`, and `src/main.rs` when there is neither.
+    let named = "[[bin]]\nname = \"b\"\n";
+    let files = [("src/b.rs", "#![allow(clippy::unwrap_used)]\nmod h;\n"), ("src/h.rs", BODIES[0]), ("src/main.rs", BODIES[0])];
+    assert_eq!(added(named, &files, "src/bin/b.rs", Some("fn main() {}\n")), ["src/h.rs"]);
+    assert_eq!(added(named, &files, "src/b.rs", None), ["src/h.rs", "src/main.rs"]);
 }
