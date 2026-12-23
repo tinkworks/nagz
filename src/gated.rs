@@ -227,6 +227,8 @@ pub(crate) fn check<'w>(
     };
     let macros = std::cell::OnceCell::new();
     let macros = || macros.get_or_init(|| macros_of(krate, texts, tree, true, wanted(), &|path| texts.scan(path, wanted())));
+    // For the variants of the crate that nothing may build, all at once.
+    let of_variants = std::cell::OnceCell::new();
     // With the files beside the crate's too, as a macro of another package may load them.
     let more_values = std::cell::OnceCell::new();
     let more_values = || {
@@ -295,8 +297,10 @@ pub(crate) fn check<'w>(
                 continue;
             }
             if let Some((enumeration, variant)) = &p.unbuilt {
-                let only = crate::macros::only(variant);
-                let macros = macros_of(krate, texts, tree, false, &only, &|path| texts.scan_once(path, &only));
+                let macros = of_variants.get_or_init(|| {
+                    let all = Wanted::new(unbuilt(krate));
+                    macros_of(krate, texts, tree, false, &all, &|path| texts.scan_once(path, &all))
+                });
                 let built = |hidden: Option<&Hidden>| crate::item_names::is_built(krate, enumeration, variant, hidden, texts);
                 if macros.may_use(variant, texts) || (macros.load_beside(texts) && built(tree.hidden(krate, false, true).as_ref())) {
                     continue;
@@ -310,6 +314,13 @@ pub(crate) fn check<'w>(
             );
         }
     }
+}
+
+/// The variants that the candidates of `krate` ask for.
+fn unbuilt(krate: &Crate<'_>) -> BTreeSet<String> {
+    let items = krate.modules.iter().flat_map(|m| m.items.iter());
+    let gated = items.filter_map(|item| if let Item::Gated(p) = item { p.unbuilt.as_ref() } else { None });
+    gated.map(|(_, variant)| variant.clone()).collect()
 }
 
 /// The names of the functions of `krate` that are a finding when no code names them as a value. Every file of the package is

@@ -23,6 +23,10 @@
 //! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
 //! of the reached files, and their findings count in all of those files.
 //!
+//! What a macro writes may use a function or build a variant of a file that calls it, so a change to a macro is also looked for in the
+//! packages that depend on its own by a path ([`mod@crate::dependents`]), and a file is linted too when a macro takes back a finding of it
+//! on one side alone.
+//!
 //! The module tree of each side is walked over the packages of the reached files only, so the work grows
 //! with the change and the packages it touches, not with the repository. So a crate of a package that has no reached file
 //! isn't seen, though it may load one by a `#[path]` or an `include!`. Only when no crate seen has a changed file, which would
@@ -30,6 +34,7 @@
 //! another package loads by an `include!` or a macro, is missed.
 
 use crate::builds::enabled;
+use crate::dependents::dependents;
 use crate::files::Files;
 use crate::manifest;
 use crate::modtree::{Summary, may_load, summarize};
@@ -273,7 +278,10 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         }
     }
     let dirs: HashSet<&Path> = lint.iter().filter_map(|p| p.parent()).collect();
-    let read: BTreeSet<PathBuf> = dirs.into_iter().map(|dir| package_of(&dir.join("a"), &sides)).collect();
+    let mut read: BTreeSet<PathBuf> = dirs.into_iter().map(|dir| package_of(&dir.join("a"), &sides)).collect();
+    if !all {
+        read.extend(dependents([base, head], changed, &|path| package_of(path, &sides)));
+    }
     Scope { read: read.into_iter().collect(), all, lint, changed: changed.clone() }
 }
 
@@ -375,11 +383,19 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
     let [base, head] = &[base, head].map(|side| Whole::with_conf_dir(side, config.conf_dir.as_deref()));
     let mut scope = reach(base, head, changed);
-    let (mut before, no_crate_s) = lint_scoped(base, config, cache, threads, Some(&scope));
-    let (mut after, no_crate_s_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    let (mut before, no_crate_s, mut taken) = lint_scoped(base, config, cache, threads, Some(&scope));
+    let (mut after, no_crate_s_now, mut taken_now) = lint_scoped(head, config, cache, threads, Some(&scope));
     if scope.changed.iter().any(|p| no_crate_s.contains(p) || no_crate_s_now.contains(p)) {
         // A crate of a package that wasn't read may load it: rare enough to read them all, on both sides alike.
         scope.read = vec![head.root().to_path_buf()];
+        (before, _, taken) = lint_scoped(base, config, cache, threads, Some(&scope));
+        (after, _, taken_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    }
+    // A macro takes back a finding of another file by itself, which only that file's lint has. Where one does on one side alone, the
+    // file didn't have to change: the few there are, are linted too.
+    let more: HashSet<PathBuf> = taken.symmetric_difference(&taken_now).map(|(path, ..)| path.clone()).collect();
+    if !scope.all && !more.is_subset(&scope.lint) {
+        scope.lint.extend(more);
         before = lint_scoped(base, config, cache, threads, Some(&scope)).0;
         after = lint_scoped(head, config, cache, threads, Some(&scope)).0;
     }

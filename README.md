@@ -152,7 +152,8 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
 `Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
 a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
 that those load, however many `#[path]`s away, and in a changed file's package the files that are no
-target though they are in one of the usual places. A symbolic link's file changes with the one it leads to. A base file git
+target though they are in one of the usual places. When what a macro writes changes, the packages that depend on its own by a path are
+read too, as it may use a function or build a variant of theirs, and a file whose finding that decides is linted. A symbolic link's file changes with the one it leads to. A base file git
 can't give is an error (exit 3), and a module or a `clippy.toml` in the root that git ignores isn't seen. A `clippy.toml` above the
 root, or where `CLIPPY_CONF_DIR` says, reaches every file when it differs from the base's; one outside the repository, which has no
 base, is read from the disk for both sides, and so is one that is a symbolic link outside of the root. The base side is read from git's object store, the head side is the working tree with untracked files. Findings are counted by lint, file and item path

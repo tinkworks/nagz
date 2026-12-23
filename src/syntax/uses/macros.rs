@@ -48,6 +48,8 @@ pub(crate) struct Rule {
     pub(crate) loads: Loads,
     /// It may take the name of a call (`f ()`) and use it as a value.
     pub(crate) apart: bool,
+    /// The macros that it gives something of its own call to (`n!($($t)*)`).
+    pub(crate) gives: BTreeSet<String>,
     /// It calls a macro whose name its own call gives (`$i!(..)`).
     pub(crate) calls_given: bool,
     /// A proc macro: its call may be an attribute or a derive.
@@ -103,6 +105,11 @@ impl<'a> Around<'_, 'a> {
     /// The word here is neither a method's or a field's name, a function's own, nor a variable of a macro.
     fn is_free(self) -> bool {
         !matches!(self.before(1), "fn" | "$" | "#") && (self.before(1) != "." || self.before(2) == ".")
+    }
+
+    /// The word here is a field's name in a value (`S { f: 1 }`) or a module's or a type's in a path (`f::g`), and no `f::<T>`.
+    fn is_field_or_path(self) -> bool {
+        self.next(1) == ":" && if self.next(2) == ":" { self.next(3) != "<" } else { matches!(self.before(1), "{" | ",") }
     }
 
     /// The macro that the bracket here gives its tokens to; `$` when a call of the macro around it names that.
@@ -242,8 +249,11 @@ fn write(body: &[Token<'_>], keep: &dyn Fn(&str) -> bool, rule: &mut Rule) {
             rule.loads = Loads::Anywhere;
         } else if is_call && !PLAIN.contains(&word) {
             rule.calls.insert(word.to_string());
+            if body[at + 2..at + 2 + length(&body[at + 2..])].iter().any(|t| t.text == "$") {
+                rule.gives.insert(word.to_string());
+            }
         }
-        if here.next(1) != "(" && here.is_free() && keep(word) {
+        if here.next(1) != "(" && here.is_free() && !here.is_field_or_path() && keep(word) {
             rule.named.insert(word.to_string());
         }
         if here.next(1) == "=" && word == "path" && matches!(here.before(1), "[" | ",") {
@@ -270,16 +280,27 @@ fn takes_apart(body: &[Token<'_>]) -> bool {
     let vars = body.iter().enumerate().filter(|(_, t)| t.text == "$").map(|(at, _)| Around { tokens: body, at });
     let mut taken = BTreeSet::new();
     let mut used = Vec::new();
+    // What follows the repetition that ends `n` tokens after `var`: `$($p:ident)::+ (`.
+    let after = |var: Around<'_, '_>, n: usize| {
+        let end = (n + 1..=n + 3).find(|n| matches!(var.next(*n), "*" | "+")).filter(|_| var.next(n) == ")");
+        end.is_some_and(|end| var.next(end + 1) == "(")
+    };
     for var in vars {
         if var.next(2) == ":" {
-            if matches!(var.next(3), "ident" | "tt") && matches!(var.next(4), "(" | "$") {
+            if matches!(var.next(3), "ident" | "tt") && (matches!(var.next(4), "(" | "$") || after(var, 4)) {
                 taken.insert(var.next(1));
             }
-        } else if !matches!(var.next(2), "(" | "$" | "!") && !matches!(var.before(1), "fn" | ".") {
+        } else if !matches!(var.next(2), "(" | "$" | "!") && !after(var, 2) && !matches!(var.before(1), "fn" | ".") {
             used.push(var.next(1));
         }
     }
     used.iter().any(|name| taken.contains(name))
+}
+
+/// All that the macros of a file say, of every name, for a change to compare: its rules, the proc macros and what those write.
+pub(crate) fn all_said(text: &str) -> (Vec<Rule>, (Vec<String>, Rule)) {
+    let rules = if text.contains("macro_rules") { read(&tokens(text), &|_| true).rules } else { Vec::new() };
+    (rules, of_proc_macros(text, &|_| true))
 }
 
 /// How many tokens may be between `#[proc_macro]` and its `fn`.
@@ -333,6 +354,7 @@ mod tests {
     fn a_body_says_what_it_names_and_loads() {
         let named = |text| !rule(text).named.is_empty();
         assert!(named("() => { let _ = f; }") && named("() => { g($crate::f) }") && named("() => { 0..f }"));
+        assert!(named("() => { f::<u8> }") && !named("() => { S { a: 1, f: 1 } }") && !named("() => { $crate::f::g() }"));
         assert!(!named("() => { f() }") && !named("($f:ident) => { $f }") && !named("() => { x.f; fn f() {} }"));
         let loads = |text| rule(text).loads;
         for text in ["() => { mod a; }", "($n:ident) => { pub mod $n; }", "($n:ident $s:tt) => { mod $n $s }"] {
@@ -351,6 +373,7 @@ mod tests {
             assert_eq!(loads(text), Loads::Nothing, "{text}");
         }
         assert_eq!(rule("() => { n!(); println!(); std::o![] }").calls, ["n", "o"].map(String::from).into());
+        assert_eq!(rule("($($t:tt)*) => { n!($($t)*); o!(1); println!($($t)*) }").gives, ["n"].map(String::from).into());
         assert!(rule("($i:ident) => { $i!() }").calls_given && !rule("($i:ident) => { $i != (1) }").calls_given);
     }
 
@@ -361,6 +384,7 @@ mod tests {
             "($n:ident ($($a:expr),*)) => { $n; }",
             "($n:ident $a:tt) => { $n }",
             "($n:tt $($a:tt)*) => { [$n] }",
+            "($($p:ident)::+ ()) => { let _ = $($p)::+; }",
         ] {
             assert!(rule(text).apart, "{text}");
         }
@@ -371,6 +395,8 @@ mod tests {
             "($n:expr) => { g($n) }",
             "($($t:tt)*) => { $($t)* }",
             "($n:ident) => { g($n) }",
+            "($($p:ident)::+ ()) => { $($p)::+() }",
+            "($($n:ident),* $(,)?) => { g($($n),*) }",
         ] {
             assert!(!rule(text).apart, "{text}");
         }

@@ -474,7 +474,7 @@ pub(crate) fn lint_scoped(
     cache: &mut Cache,
     threads: usize,
     scope: Option<&Scope>,
-) -> (Report, HashSet<PathBuf>) {
+) -> (Report, HashSet<PathBuf>, HashSet<crate_lints::Place>) {
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
@@ -580,7 +580,7 @@ pub(crate) fn lint_scoped(
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
     add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
-    (report, idle)
+    (report, idle, by_macro)
 }
 
 /// Whether the finding `f` of the file `path` by itself is one of its crates' too. `private` says that no `pub mod` has the file, and

@@ -14,6 +14,7 @@ mod complexity;
 mod conf;
 mod config;
 mod crate_lints;
+mod dependents;
 #[cfg(feature = "types")]
 pub mod doclinks;
 mod duplicate_mod;

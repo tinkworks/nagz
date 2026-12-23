@@ -64,9 +64,10 @@ pub(crate) fn of(lint: Lint) -> &'static str {
                 "an enum whose hidden variant is built where this can't see: a macro's tokens, an import of it under another name, an \
              unqualified use of one of that name (of any enum), or a derive that isn't std's, which are all taken for building it; \
              a crate that has, outside tests, an `include!`, a `#[path]` in a body, or a macro called in the place of an item that \
-             has a `path = ..`, or may load a file that isn't there or isn't listed (behind a link, in `src/target/`), has no finding, and with such a macro each file beside the crate's counts as one of it, a test's too; a crate that lacks the file of a `mod` has no finding; what a macro \
-             of another package writes by itself (the variant, an `include!`, a `mod`) counts when a `path = ..` names that package and it is in the tree; \
-             else it isn't seen, and the enum is reported; \
+             has a `path = ..`, or may load a file that isn't there or isn't listed (behind a link, in `src/target/`), has no finding, and with such a macro each file beside the crate's counts as one of it, a test's too; a crate that lacks the file of a `mod` has no finding, under a `cfg` that is off as well; what a macro \
+             of another package writes by itself (the variant, of any enum, an `include!`, a `mod`) counts when a `path = ..` names that package and it is in the tree, \
+             also when only a macro of that name in the package's tests does; \
+             else, and in a file outside of the directory of that package's `lib.rs`, it isn't seen, and the enum is reported; \
              `rust-version` in Cargo.toml and `#![clippy::msrv]` before 1.40; a `pub` item in a file that no `mod` reaches (one a macro \
              declares) has no finding; a file that `include!` loads in another crate, a build script, where its `pub` items aren't exported",
                 exports!()
