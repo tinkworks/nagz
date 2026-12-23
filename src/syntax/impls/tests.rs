@@ -1,0 +1,228 @@
+use crate::crate_lints::tests::found as in_crate;
+use crate::syntax::tests::{found, places};
+use crate::work::steps;
+use crate::{Config, Level, Lint, lint_source};
+
+const INTO: &str = "pub struct S;\nimpl Into<u8> for S {\n    fn into(self) -> u8 { 0 }\n}\n";
+const TO_STRING: &str = "pub struct S;\nimpl S {\n    pub fn to_string(&self) -> String { String::new() }\n}\n";
+const DISPLAY: &str =
+    "impl std::fmt::Display for crate::S {\n    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) }\n}\n";
+const FROM: &str = "impl<T: Into<u8>> From<T> for crate::S {\n    fn from(_: T) -> Self { crate::S }\n}\n";
+
+/// Each lint's fixture, whose marks `scripts/scoreboard.py fixtures` checks against real clippy.
+#[test]
+fn a_fixture_s_marks_are_what_nagz_finds() {
+    let fixtures = [
+        (Lint::DeriveOrdXorPartialOrd, "2024", include_str!("../../../fixtures/seeded/derive_ord_xor_partial_ord.rs.txt")),
+        (Lint::DerivedHashWithManualEq, "2024", include_str!("../../../fixtures/seeded/derived_hash_with_manual_eq.rs.txt")),
+        (Lint::FromOverInto, "2024", include_str!("../../../fixtures/seeded/from_over_into.rs.txt")),
+        (Lint::ImplHashBorrowWithStrAndBytes, "2024", include_str!("../../../fixtures/seeded/impl_hash_borrow_with_str_and_bytes.rs.txt")),
+        (Lint::InfallibleTryFrom, "2024", include_str!("../../../fixtures/seeded/infallible_try_from.rs.txt")),
+        (Lint::InherentToString, "2024", include_str!("../../../fixtures/seeded/inherent_to_string.rs.txt")),
+        (Lint::InherentToStringShadowDisplay, "2024", include_str!("../../../fixtures/seeded/inherent_to_string_shadow_display.rs.txt")),
+        (Lint::ManualAsyncFn, "2021", include_str!("../../../fixtures/seeded/edition-2021/manual_async_fn_before_2024.rs.txt")),
+        (Lint::ManualAsyncFn, "2024", include_str!("../../../fixtures/seeded/manual_async_fn.rs.txt")),
+        (Lint::MustUseUnit, "2024", include_str!("../../../fixtures/seeded/must_use_unit.rs.txt")),
+        (Lint::NewRetNoSelf, "2024", include_str!("../../../fixtures/seeded/new_ret_no_self.rs.txt")),
+        (Lint::SelfNamedConstructors, "2024", include_str!("../../../fixtures/seeded/self_named_constructors.rs.txt")),
+    ];
+    for (lint, edition, text) in fixtures {
+        let manifest = format!("[package]\nname = \"a\"\nedition = \"{edition}\"\n");
+        let marks = text.lines().zip(1..).filter(|(l, _)| l.ends_with(&format!("//~ {}", lint.name())));
+        let marks: Vec<String> = marks.map(|(_, n)| format!("src/lib.rs:{n}")).collect();
+        assert_eq!(in_crate(&[("Cargo.toml", &manifest), ("src/lib.rs", text)], lint), marks, "{} {edition}", lint.name());
+    }
+}
+
+#[test]
+fn messages_are_clippy_s() {
+    let text = "#[derive(Hash)]\npub struct A;\nimpl PartialEq for A {}\n";
+    let message = "you are deriving `Hash` but have implemented `PartialEq` explicitly";
+    assert_eq!(found(Lint::DerivedHashWithManualEq, text), [(1, 10, message.to_string())]);
+    let text = "pub struct A;\nimpl A {\n    pub fn a() -> Self { A }\n}\n";
+    assert_eq!(found(Lint::SelfNamedConstructors, text), [(3, 5, "constructor `a` has the same name as the type".to_string())]);
+}
+
+#[test]
+fn an_impl_in_another_file_takes_the_finding_away() {
+    for (lint, text, line, other) in [(Lint::FromOverInto, INTO, 3, FROM), (Lint::InherentToString, TO_STRING, 4, DISPLAY)] {
+        let lib = format!("mod m;\n{text}");
+        assert_eq!(in_crate(&[("src/lib.rs", &lib), ("src/m.rs", "")], lint), [format!("src/lib.rs:{line}")]);
+        assert_eq!(in_crate(&[("src/lib.rs", &lib), ("src/m.rs", other)], lint).len(), 0, "{lint:?}: an impl");
+        // The file isn't there, so what it has isn't known.
+        assert_eq!(in_crate(&[("src/lib.rs", &lib)], lint).len(), 0, "{lint:?}: a file that is missing");
+        // The other trait's `impl` changes nothing.
+        let unrelated = if other == FROM { DISPLAY } else { FROM };
+        assert_eq!(in_crate(&[("src/lib.rs", &lib), ("src/m.rs", unrelated)], lint).len(), 1);
+    }
+}
+
+#[test]
+fn a_macro_that_may_write_the_impl_takes_the_finding_away() {
+    let display = |ty: &str| format!("macro_rules! m {{ () => {{ impl std::fmt::Display for {ty} {{}} }}; ($t:ty) => {{}}; }}\n");
+    let of =
+        |other: String| in_crate(&[("src/lib.rs", &format!("mod m;\n{TO_STRING}")), ("src/m.rs", &other)], Lint::InherentToString).len();
+    assert_eq!(of(format!("{}m!(crate::Other);\n", display("$t"))), 1);
+    assert_eq!(of(format!("{}m!(crate::S);\n", display("$t"))), 0);
+    assert_eq!(of(format!("{}m!();\n", display("crate::S"))), 0);
+    // A file beside the crate that a macro may load.
+    let files = [("src/lib.rs", "load!(m);\nmod s;\n"), ("src/s.rs", TO_STRING), ("src/m.rs", DISPLAY)];
+    assert_eq!(in_crate(&files, Lint::InherentToString).len(), 0);
+}
+
+#[test]
+fn code_that_a_build_may_leave_out_is_silent() {
+    let of = |attribute: &str| {
+        let into = format!("struct T;\n{attribute}\nimpl Into<T> for u8 {{\n    fn into(self) -> T {{ T }}\n}}\n");
+        let own = INTO.replace("impl", &format!("{attribute}\nimpl"));
+        let unit = format!("{attribute}\n#[must_use]\nfn f() {{}}\n");
+        [
+            places(Lint::FromOverInto, &into).len(),
+            in_crate(&[("src/lib.rs", &own)], Lint::FromOverInto).len(),
+            places(Lint::MustUseUnit, &unit).len(),
+        ]
+    };
+    assert_eq!(of("#[inline]"), [1, 1, 1]);
+    assert_eq!(of("#[cfg(test)]"), [1, 1, 1]);
+    assert_eq!(of("#[cfg(windows)]"), [0, 0, 0]);
+    assert_eq!(of("#[cfg(feature = \"off\")]"), [0, 0, 0]);
+}
+
+#[test]
+fn two_items_of_which_a_cfg_picks_one_settle_nothing() {
+    let two = "#[cfg(unix)]\n#[derive(Hash)]\npub struct A;\n#[cfg(windows)]\npub struct A;\nimpl PartialEq for A {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, two).len(), 0);
+    let apart = "#[derive(Hash)]\npub struct A;\n#[cfg(test)]\nimpl PartialEq for A {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, apart).len(), 0);
+    let derived = "#[derive(PartialOrd)]\npub struct A;\n#[cfg(test)]\nimpl Ord for A {}\n";
+    assert_eq!(places(Lint::DeriveOrdXorPartialOrd, derived).len(), 0);
+}
+
+#[test]
+fn names_that_the_file_does_not_settle_are_silent() {
+    // A glob may give another `Hash` to the derive, or another `u8`.
+    let hash = |uses: &str| {
+        places(Lint::DerivedHashWithManualEq, &format!("{uses}\n#[derive(Hash)]\nstruct A;\nimpl PartialEq for A {{}}\n")).len()
+    };
+    assert_eq!([hash("use std::fmt::*;"), hash("use other::*;"), hash("use other::Hash;"), hash("use std::hash::Hash;")], [1, 0, 0, 1]);
+    // Nor is a glob's `Hash` the derive's when the trait is named in full.
+    let full = "use other::*;\n#[derive(Hash)]\nstruct A;\nimpl ::std::cmp::PartialEq for A {}\n";
+    assert_eq!(places(Lint::DerivedHashWithManualEq, full), []);
+    assert_eq!(places(Lint::DerivedHashWithManualEq, &full.replace("other", "std::fmt")), [(2, 10)]);
+    let new = |ty: &str| {
+        places(
+            Lint::NewRetNoSelf,
+            &format!("use other::Thing;\nstruct A;\ntype B = A;\nimpl A {{\n    fn new() -> {ty} {{ loop {{}} }}\n}}\n"),
+        )
+        .len()
+    };
+    assert_eq!([new("Thing"), new("B"), new("Vec<Thing>"), new("Vec<A>"), new("fn() -> u8"), new("other::Thing")], [0; 6]);
+    let named = |ty: &str| {
+        places(Lint::SelfNamedConstructors, &format!("use other::Thing;\nstruct A;\nimpl A {{\n    fn a() -> {ty} {{ g() }}\n}}\n")).len()
+    };
+    // `Thing` may be an alias of `<T as Trait>::Item`.
+    assert_eq!([named("Box<A>"), named("Thing<A>"), named("Option<Thing>")], [1, 0, 0]);
+    assert_eq!([new("Vec<u8>"), new("&'static str"), new("!"), new("()")], [1; 4]);
+    // Another `String` than std's, and an attribute that may be a macro.
+    let text = TO_STRING.replace("pub struct S;", "use other::String;\npub struct S;");
+    assert_eq!(in_crate(&[("src/lib.rs", &text)], Lint::InherentToString).len(), 0);
+    for attribute in ["#[derive(Display)]", "#[display]", "#[derive(Debug, strum::AsRefStr)]"] {
+        let text = format!("{attribute}\n{TO_STRING}");
+        assert_eq!(in_crate(&[("src/lib.rs", &text)], Lint::InherentToString).len(), 0, "{attribute}");
+    }
+}
+
+#[test]
+fn an_impl_for_another_name_of_the_type_may_be_for_it() {
+    let of = |other: &str| in_crate(&[("src/lib.rs", &format!("mod m;\n{TO_STRING}")), ("src/m.rs", other)], Lint::InherentToString).len();
+    let display = |ty: &str| DISPLAY.replace("crate::S", ty);
+    assert_eq!(of(&format!("struct Other;\n{}", display("Other"))), 1);
+    assert_eq!(of(&format!("struct Third;\ntype Other = Third;\n{}", display("Other"))), 1);
+    assert_eq!(of(&format!("type Other = Third;\nuse crate::S as Third;\n{}", display("Other"))), 0);
+    assert_eq!(of(&format!("type Other = crate::S;\n{}", display("Other"))), 0);
+    assert_eq!(of(&format!("use crate::S as Other;\n{}", display("Other"))), 0);
+}
+
+#[test]
+fn a_type_in_a_body_is_settled_by_the_body() {
+    let of = |more: &str| {
+        let text =
+            format!("fn f() {{\n    struct S;\n    impl S {{\n        fn to_string(&self) -> String {{ g() }}\n    }}\n    {more}\n}}\n");
+        places(Lint::InherentToString, &text)
+    };
+    assert_eq!([of(""), of("m!(T);")], [vec![(4, 9)], vec![(4, 9)]]);
+    assert_eq!([of("m!(S);").len(), of("impl std::fmt::Display for S {}").len()], [0, 0]);
+}
+
+#[test]
+fn a_lifetime_that_a_type_hides_is_silent_before_2024() {
+    let of = |ty: &str| {
+        let text =
+            format!("use std::borrow::Cow;\nuse std::future::Future;\nfn f(of: {ty}) -> impl Future<Output = ()> {{\n    async {{}}\n}}\n");
+        in_crate(&[("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n"), ("src/lib.rs", &text)], Lint::ManualAsyncFn).len()
+    };
+    assert_eq!([of("Vec<u8>"), of("Cow<str>"), of("Vec<&u8>"), of("other::Thing")], [1, 0, 0, 0]);
+}
+
+#[test]
+fn an_into_with_more_than_its_method_is_silent() {
+    let of = |more: &str| in_crate(&[("src/lib.rs", &INTO.replace("{ 0 }\n", &format!("{{ 0 }}\n{more}")))], Lint::FromOverInto).len();
+    assert_eq!([of(""), of("    m!();\n"), of("    fn more() {}\n")], [1, 0, 0]);
+}
+
+#[test]
+fn a_function_that_a_macro_may_rewrite_is_silent() {
+    let of =
+        |attribute: &str| places(Lint::MustUseUnit, &format!("#![no_std]\n#![feature(f)]\n{attribute}\n#[must_use]\nfn f() {{}}\n")).len();
+    assert_eq!([of("#[inline]"), of("#[instrument]"), of("#[other::macro_of]")], [1, 0, 0]);
+    let hash = |attribute: &str| {
+        places(Lint::DerivedHashWithManualEq, &format!("{attribute}\n#[derive(Hash)]\nstruct A;\nimpl PartialEq for A {{}}\n")).len()
+    };
+    assert_eq!([hash("#[repr(C)]"), hash("#[rustfmt::skip]"), hash("#[pin_project]")], [1, 1, 0]);
+}
+
+#[test]
+fn an_impl_for_one_type_of_a_generic_one_is_silent() {
+    let of =
+        |head: &str| places(Lint::DerivedHashWithManualEq, &format!("struct T;\n#[derive(Hash)]\nstruct G<T>(T);\n{head} {{}}\n")).len();
+    assert_eq!([of("impl<T> PartialEq for G<T>"), of("impl PartialEq for G<T>"), of("impl PartialEq for G<u8>")], [1, 0, 0]);
+}
+
+/// Each input has one thing `n` times. With four times as many, the steps grow by about four.
+#[test]
+fn the_steps_grow_with_the_size() {
+    type Input = fn(usize) -> String;
+    let inputs: [(&str, Input); 5] = [
+        ("impls of Borrow", |n| {
+            (0..n)
+                .map(|i| format!("#[derive(Hash)] struct A{i};\nimpl Borrow<str> for A{i} {{}}\nimpl Borrow<[u8]> for A{i} {{}}\n"))
+                .collect()
+        }),
+        ("impls of Borrow for one type", |n| format!("struct A;\n{}", "impl Borrow<str> for A {}\nimpl Borrow<[u8]> for A {}\n".repeat(n))),
+        ("methods to_string", |n| {
+            (0..n)
+                .map(|i| format!("struct A{i};\nimpl A{i} {{ fn to_string(&self) -> String {{ g() }} }}\nimpl Display for A{i} {{}}\n"))
+                .collect()
+        }),
+        ("constructors", |n| {
+            format!("struct A;\nimpl A {{\n{}}}\n", "    fn a(b: u8) -> Self { A }\n    fn new() -> Vec<u8> { g() }\n".repeat(n))
+        }),
+        ("derives", |n| {
+            (0..n)
+                .map(|i| format!("#[derive(Hash, Ord)] struct A{i};\nimpl PartialEq for A{i} {{}}\nimpl PartialOrd for A{i} {{}}\n"))
+                .collect()
+        }),
+    ];
+    let mut config = Config::default();
+    for lint in [Lint::ImplHashBorrowWithStrAndBytes, Lint::InherentToString, Lint::NewRetNoSelf, Lint::DerivedHashWithManualEq] {
+        config.set(lint, Level::Warn);
+    }
+    for (name, input) in inputs {
+        let [small, large] = [100, 400].map(|n| {
+            let text = format!("use std::borrow::Borrow;\nuse std::fmt::Display;\n{}", input(n));
+            steps(|| drop(lint_source(&text, &config)))
+        });
+        assert!(small > 0, "{name}: nothing is counted");
+        assert!(large < small * 6, "{name}: {small} steps, then {large}");
+    }
+}

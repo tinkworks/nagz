@@ -1,0 +1,87 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::self_named_constructors)]
+
+pub struct Quad(u8);
+pub struct TwoWords(u8);
+pub struct Holder<T>(T);
+pub enum Kind {
+    One,
+}
+
+impl Quad {
+    pub fn quad() -> Self { //~ clippy::self_named_constructors
+        Quad(0)
+    }
+
+    pub fn other() -> Quad {
+        Quad(0)
+    }
+}
+
+impl TwoWords {
+    pub fn two_words() -> Option<TwoWords> { //~ clippy::self_named_constructors
+        None
+    }
+
+    pub fn twowords(of: u8) -> Result<(u8, Self), ()> { //~ clippy::self_named_constructors
+        Err(())
+    }
+}
+
+impl<T> Holder<T> {
+    fn holder(of: T) -> Holder<T> { //~ clippy::self_named_constructors
+        Holder(of)
+    }
+}
+
+impl Kind {
+    /// Docs.
+    pub fn kind(this: &Self) -> &Kind { //~ clippy::self_named_constructors
+        this
+    }
+}
+
+pub mod silent {
+    pub struct Quad(u8);
+    impl Quad {
+        pub fn quad(&self) -> Self {
+            Quad(0)
+        }
+    }
+    pub struct Count(u8);
+    impl Count {
+        pub fn count() -> u8 {
+            0
+        }
+    }
+    pub struct Later;
+    impl Later {
+        pub async fn later() -> Self {
+            Later
+        }
+    }
+    pub struct Named;
+    pub trait Gives {
+        fn named() -> Self;
+    }
+    impl Gives for Named {
+        fn named() -> Self {
+            Named
+        }
+    }
+    pub struct Allowed;
+    impl Allowed {
+        #[allow(clippy::self_named_constructors)]
+        pub fn allowed() -> Self {
+            Allowed
+        }
+    }
+}
+
+pub struct Typed;
+impl Typed {
+    pub fn typed(self: Box<Self>) -> Self { //~ clippy::self_named_constructors
+        Typed
+    }
+}

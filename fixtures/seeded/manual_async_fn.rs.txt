@@ -1,0 +1,74 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::manual_async_fn)]
+
+use std::future::Future;
+
+pub fn plain() -> impl Future<Output = u8> { //~ clippy::manual_async_fn
+    async { 42 }
+}
+
+fn moves(of: String) -> impl Future<Output = ()> + Send { //~ clippy::manual_async_fn
+    async move {}
+}
+
+fn full_path() -> impl Send + std::future::Future<Output = ()> {
+    async {}
+}
+
+fn by_path(of: &str) -> impl std::future::Future<Output = usize> { //~ clippy::manual_async_fn
+    async move { of.len() }
+}
+
+#[allow(clippy::elidable_lifetime_names)]
+fn uses<'a>(of: &'a str) -> impl Future<Output = ()> + use<'a> { //~ clippy::manual_async_fn
+    async {}
+}
+
+fn uses_none(of: &str) -> impl Future<Output = ()> + use<> {
+    async {}
+}
+
+fn more() -> impl Future<Output = u8> {
+    let of = 1;
+    async move { of }
+}
+
+fn not_async() -> impl Future<Output = u8> {
+    std::future::ready(1)
+}
+
+async fn is_one() -> u8 {
+    0
+}
+
+fn nested() -> impl Future<Output = u8> {
+    { async { 1 } }
+}
+
+pub struct S;
+
+impl S {
+    pub fn method(&self) -> impl Future<Output = ()> { //~ clippy::manual_async_fn
+        async {}
+    }
+}
+
+pub trait T {
+    fn required(&self) -> impl Future<Output = ()>;
+
+    fn provided(&self) -> impl Future<Output = ()> {
+        async {}
+    }
+}
+
+impl T for S {
+    fn required(&self) -> impl Future<Output = ()> { //~ clippy::manual_async_fn
+        async {}
+    }
+}
+
+#[allow(clippy::manual_async_fn)]
+fn allowed() -> impl Future<Output = ()> {
+    async {}
+}

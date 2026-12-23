@@ -71,7 +71,7 @@ fn is_rewritten(node: &SyntaxNode) -> bool {
 }
 
 /// Is an attribute (as [`crate::modtree::attr_text`] gives it) one of those that leave the code as it is?
-fn is_plain(attr: &str) -> bool {
+pub(in crate::syntax) fn is_plain(attr: &str) -> bool {
     let name = attr.split(['(', '=']).next().unwrap_or_default();
     match name {
         "allow"

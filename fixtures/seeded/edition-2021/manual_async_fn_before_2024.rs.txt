@@ -1,0 +1,53 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::manual_async_fn)]
+
+use std::future::Future;
+
+fn none(of: u8) -> impl Future<Output = u8> { //~ clippy::manual_async_fn
+    async move { of }
+}
+
+fn hidden(of: &u8) -> impl Future<Output = u8> {
+    async { 1 }
+}
+
+fn elided(of: &u8) -> impl Future<Output = u8> + '_ { //~ clippy::manual_async_fn
+    async move { *of }
+}
+
+fn named<'a>(of: &'a u8) -> impl Future<Output = u8> + 'a { //~ clippy::manual_async_fn
+    async move { *of }
+}
+
+fn two<'a>(of: &'a u8, other: &u8) -> impl Future<Output = u8> + 'a {
+    async move { *of }
+}
+
+pub struct S<'a>(&'a u8);
+
+fn hides(of: S) -> impl Future<Output = u8> {
+    async { 1 }
+}
+
+impl S<'_> {
+    fn by_value(self) -> impl Future<Output = u8> {
+        async { 1 }
+    }
+}
+
+pub struct P;
+
+impl P {
+    fn by_ref(&self) -> impl Future<Output = ()> + '_ { //~ clippy::manual_async_fn
+        async {}
+    }
+
+    fn not_captured(&self) -> impl Future<Output = ()> {
+        async {}
+    }
+
+    fn by_value(self, of: Vec<String>) -> impl Future<Output = ()> { //~ clippy::manual_async_fn
+        async {}
+    }
+}

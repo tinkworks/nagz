@@ -106,6 +106,11 @@ pub(crate) fn holds_with(text: &str, test: bool, on: &BTreeSet<String>) -> Optio
     eval(&parse(&read(text)), &value)
 }
 
+/// Whether a build with the features `on`, for tests or not, has what is under all of `predicates`, whatever its target is.
+pub(crate) fn surely_built<'a>(predicates: impl Iterator<Item = &'a String> + Clone, on: &BTreeSet<String>) -> bool {
+    [false, true].iter().any(|&test| predicates.clone().all(|p| holds_with(p, test, on) == Some(true)))
+}
+
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.
 pub(crate) fn known(text: &str) -> Option<bool> {
     eval(&parse(&read(text)), &settled)

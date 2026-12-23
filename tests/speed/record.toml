@@ -13,7 +13,7 @@ builtin_type_shadow = { allocations = 4, calls = 3, lints = 1 }
 casts_and_ranges = { allocations = 50, calls = 24620, lints = 2 }
 collapsible_else_if = { allocations = 606, calls = 92, lints = 1 }
 comparisons = { allocations = 1326, calls = 187, lints = 4 }
-crate_lints = { allocations = 26174, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate; also 0.7% more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21)" }
+crate_lints = { allocations = 26668, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate; also 0.7% more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21); also 1.9% more for the `impl`s of `Display` and `From` in the outlines (#43, 2026-12-23)" }
 disallowed_methods = { allocations = 0, calls = 2739, lints = 1 }
 doc_breaks = { allocations = 366, calls = 166, lints = 1 }
 doc_markdown = { allocations = 16951, calls = 24620, lints = 7, why = "over the budget when it was set (2026-12-21): joins the doc comments of each documented item and reads them as Markdown" }
@@ -23,12 +23,13 @@ excessive_bools = { allocations = 2774, calls = 152, lints = 2, why = "over the 
 excessive_nesting = { allocations = 0, calls = 7, lints = 1 }
 exit = { allocations = 0, calls = 375, lints = 1 }
 explicit_write = { allocations = 2706, calls = 902, lints = 1, why = "over the budget when it was set (2026-12-20): builds the text of each method call on a writer to compare it with `write!`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-exports = { allocations = 17180, calls = 24233, lints = 7, why = "over the budget when it was set (2026-12-21): 7 lints of #56 keep candidates in each file's outline, with the attributes between the item and the finding and the words of the macros called in the place of items, and the crate's pass reads its names to tell which are exported" }
+exports = { allocations = 18838, calls = 24251, lints = 7, why = "over the budget when it was set (2026-12-21): 7 lints of #56 keep candidates in each file's outline, with the attributes between the item and the finding and the words of the macros called in the place of items, and the crate's pass reads its names to tell which are exported; also the candidates of `from_over_into` and the two `inherent_to_string` lints, and the `impl`s that take them away (#43, 2026-12-23)" }
 expressions = { allocations = 5178, calls = 1561, lints = 6, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 flow = { allocations = 40287, calls = 24620, lints = 19, why = "over the budget when it was set (2026-12-20): 19 lints of #54 in one meter, 2,100 each; to be split by lint; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 formatting = { allocations = 1201, calls = 319, lints = 5 }
 functions = { allocations = 3712, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
 if_not_else = { allocations = 252, calls = 92, lints = 1 }
+impls = { allocations = 15590, calls = 24620, lints = 11, why = "over the budget when it was set (2026-12-23): 11 lints of #43 compare the name of the trait of each `impl` with 8 names, and resolve the types in the heads that match" }
 imports = { allocations = 4847, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): resolves the path of each glob `use` against the file's modules, enums and std's table, and the names the file uses" }
 invisible_characters = { allocations = 418, calls = 418, lints = 1, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 item_lints = { allocations = 1154, calls = 24620, lints = 5, why = "over the budget when it was set (2026-12-21): reads the signature, fields and types of each item for `Box`, `LinkedList`, numbered fields, `no_mangle` and underscore fields" }
@@ -62,7 +63,7 @@ raw_strings = { allocations = 418, calls = 418, lints = 2, why = "the lints of b
 redundant_field_names = { allocations = 365, calls = 105, lints = 1 }
 redundant_static_lifetimes = { allocations = 30, calls = 5, lints = 1 }
 renamed_std_macros = { allocations = 0, calls = 90, lints = 0 }
-rest = { allocations = 58022, calls = 1, lints = 0, why = "batch 1 of #61: the walk of a file reads its names once, and bounds each function by its tokens; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+rest = { allocations = 57831, calls = 1, lints = 0, why = "batch 1 of #61: the walk of a file reads its names once, and bounds each function by its tokens; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 single_imports = { allocations = 1706, calls = 7, lints = 1, why = "over the budget when it was set (2026-12-20): reads each `use` of the file against the names it uses" }
 size_of_functions = { allocations = 526, calls = 269, lints = 2 }
 std_calls = { allocations = 11445, calls = 1277, lints = 2, why = "over the budget when it was set (2026-12-20): resolves the path of each call against the file's imports and bindings; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
@@ -70,7 +71,7 @@ std_macro_arguments = { allocations = 10095, calls = 24150, lints = 0, why = "ba
 std_macros = { allocations = 450, calls = 90, lints = 4 }
 struct_field_names = { allocations = 1360, calls = 19, lints = 1, why = "over the budget when it was set (2026-12-20): reads the name of each field of each struct against the others' and the struct's" }
 tabs_in_doc_comments = { allocations = 493, calls = 166, lints = 1 }
-trait_impls = { allocations = 610, calls = 24620, lints = 5 }
+trait_impls = { allocations = 153, calls = 24620, lints = 5 }
 type_complexity = { allocations = 11331, calls = 382, lints = 1, why = "over the budget when it was set (2026-12-20): scores every type in a signature, field, `let` and closure" }
 underscores = { allocations = 2385, calls = 687, lints = 1, why = "over the budget when it was set (2026-12-20): collects the names in each pattern; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 undocumented_unsafe_blocks = { allocations = 476, calls = 407, lints = 1 }

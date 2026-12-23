@@ -21,6 +21,7 @@ mod expressions;
 pub(crate) mod flow;
 mod formatting;
 mod idioms;
+pub(crate) mod impls;
 pub(crate) mod imports;
 mod invisible;
 pub(crate) mod item_lints;
@@ -135,6 +136,7 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
     metered("mut_from_ref", || borrows::check(node, outside, sink));
     metered("items_after_test_module", || test_module::check(node, config, outside, sink));
     metered("trait_impls", || trait_impls::check(node, outside, sink));
+    metered("impls", || impls::check(node, config, outside, sink));
     if outside.is_none() {
         metered("exports", || crate::gated::direct(node, config, &mut |lint, at, start, message| sink(lint, at, start, message.into())));
     }

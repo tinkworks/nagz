@@ -108,6 +108,15 @@ impl<'a> Crate<'a> {
         !name.is_empty() && name == top(b, a)
     }
 
+    /// Whether every file that its `mod`s name was found and read.
+    pub(crate) fn is_whole(&self) -> bool {
+        let unloaded = |m: &Module<'_>| {
+            let without_items = |item: &Item| matches!(item, Item::Mod(Mod { items: None, .. }));
+            m.items.iter().enumerate().any(|(i, item)| without_items(item) && m.children.get(&i).is_none_or(Vec::is_empty))
+        };
+        self.missing.is_empty() && self.cut.is_empty() && !self.modules.iter().any(unloaded)
+    }
+
     /// Whether the module `inner` is `outer` or in it.
     pub(crate) fn holds(&self, outer: usize, inner: usize) -> bool {
         outer <= inner && inner < self.modules[outer].end

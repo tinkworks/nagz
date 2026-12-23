@@ -2,7 +2,7 @@
 //! answers ([`crate::krate`]). It depends on the file's bytes alone, so the cache keeps it by their hash.
 
 use crate::cfg;
-use crate::gated::{self, Gate, Pending, Via};
+use crate::gated::{self, Gate, Implemented, Pending, Via};
 use crate::modtree::{module_name, squeeze};
 use crate::nesting;
 use crate::safety_doc::{self, Docs};
@@ -144,6 +144,8 @@ pub(crate) enum Item {
     /// A finding of the item before it (`back` items before, for its [`Gate`](crate::gated::Gate)) that waits for what
     /// the crate exports.
     Gated(Pending),
+    /// An `impl` of a trait that a finding may wait to hear isn't there ([`Gate::Lacks`]).
+    Implements(Implemented),
 }
 
 /// A module.
@@ -580,6 +582,7 @@ impl Reader<'_> {
                 Via::Method(of) if gated::exportable_method(&c.node) => Gate::Type(of.clone()),
                 Via::Entry(path) => Gate::Entry(path.clone()),
                 Via::Unnamed(name) => Gate::Unnamed(name.clone()),
+                Via::Lacks(what) => Gate::Lacks(what.clone()),
                 // What nothing exports waits for its traits, if it has any.
                 _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,
                 _ => continue,
@@ -646,6 +649,7 @@ impl Reader<'_> {
             ast::Item::Impl(i) => {
                 let mut blocks = Vec::new();
                 let methods = self.methods(i.assoc_item_list(), &mut blocks);
+                out.extend(crate::work::metered("exports", || crate::syntax::impls::implemented(i)).map(Item::Implements));
                 // The trait documents an impl's methods.
                 if i.trait_().is_none() && !methods.is_empty() {
                     out.push(Item::Impl { of: type_path(i.self_ty()), attrs: attrs.clone(), methods });
@@ -695,7 +699,10 @@ impl Reader<'_> {
                 let (mods, paths) = (out_of_line_mods(call.syntax()), names_a_path(call.syntax()));
                 out.push(Item::Macro { name, in_use, words, mods, paths });
             }),
-            ast::Item::MacroRules(rules) => crate::work::metered("exports", || out.extend(macro_def(rules))),
+            ast::Item::MacroRules(rules) => crate::work::metered("exports", || {
+                out.extend(macro_def(rules));
+                out.extend(crate::syntax::impls::written_by(rules).into_iter().map(Item::Implements));
+            }),
             _ => {}
         }
     }

@@ -187,14 +187,7 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
 /// an `include!`, whose file may name anything. `hidden` are the files that a macro may load ([`crate::hidden`]), which are
 /// asked too ([`super::mentions::scan`]).
 pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: &Texts<'_>, wanted: &Wanted) -> Option<HashSet<String>> {
-    use crate::outline::{Item, Mod};
-    let unloaded = |m: &crate::krate::Module<'_>| {
-        m.items
-            .iter()
-            .enumerate()
-            .any(|(i, item)| matches!(item, Item::Mod(Mod { items: None, .. })) && m.children.get(&i).is_none_or(Vec::is_empty))
-    };
-    if !krate.missing.is_empty() || !krate.cut.is_empty() || krate.modules.iter().any(unloaded) {
+    if !krate.is_whole() {
         return None;
     }
     let hidden = hidden?;

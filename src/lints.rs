@@ -31,6 +31,8 @@ pub enum Lint {
     DeprecatedCfgAttr,
     DeprecatedClippyCfgAttr,
     DeprecatedSemver,
+    DeriveOrdXorPartialOrd,
+    DerivedHashWithManualEq,
     DisallowedMethods,
     DisallowedNames,
     DocBrokenLink,
@@ -60,12 +62,17 @@ pub enum Lint {
     ExtraUnusedTypeParameters,
     FnParamsExcessiveBools,
     FourForwardSlashes,
+    FromOverInto,
     IfNotElse,
     IfSameThenElse,
     IgnoreWithoutReason,
+    ImplHashBorrowWithStrAndBytes,
     InconsistentDigitGrouping,
     IneffectiveOpenOptions,
     InfallibleDestructuringMatch,
+    InfallibleTryFrom,
+    InherentToString,
+    InherentToStringShadowDisplay,
     InitNumberedFields,
     InlineAlways,
     InlineFnWithoutBody,
@@ -82,6 +89,7 @@ pub enum Lint {
     MacroUseImports,
     MainRecursion,
     ManualAssert,
+    ManualAsyncFn,
     ManualCStrLiterals,
     ManualNonExhaustive,
     ManualNoopWaker,
@@ -99,6 +107,7 @@ pub enum Lint {
     ModuloOne,
     MultiAssignments,
     MultipleBoundLocations,
+    MustUseUnit,
     MutFromRef,
     NeedlessArbitrarySelfType,
     NeedlessBool,
@@ -114,6 +123,7 @@ pub enum Lint {
     NeedlessRawStringHashes,
     NeedlessRawStrings,
     NeedlessReturn,
+    NewRetNoSelf,
     NoMangleWithRustAbi,
     NonAsciiLiteral,
     NonMinimalCfg,
@@ -142,6 +152,7 @@ pub enum Lint {
     ReserveAfterInitialization,
     SameFunctionsInIfCondition,
     SelfAssignment,
+    SelfNamedConstructors,
     SerdeApiMisuse,
     ShouldPanicWithoutExpect,
     SimilarNames,
@@ -228,6 +239,8 @@ impl Lint {
         Lint::DeprecatedCfgAttr,
         Lint::DeprecatedClippyCfgAttr,
         Lint::DeprecatedSemver,
+        Lint::DeriveOrdXorPartialOrd,
+        Lint::DerivedHashWithManualEq,
         Lint::DisallowedMethods,
         Lint::DisallowedNames,
         Lint::DocBrokenLink,
@@ -257,12 +270,17 @@ impl Lint {
         Lint::ExtraUnusedTypeParameters,
         Lint::FnParamsExcessiveBools,
         Lint::FourForwardSlashes,
+        Lint::FromOverInto,
         Lint::IfNotElse,
         Lint::IfSameThenElse,
         Lint::IgnoreWithoutReason,
+        Lint::ImplHashBorrowWithStrAndBytes,
         Lint::InconsistentDigitGrouping,
         Lint::IneffectiveOpenOptions,
         Lint::InfallibleDestructuringMatch,
+        Lint::InfallibleTryFrom,
+        Lint::InherentToString,
+        Lint::InherentToStringShadowDisplay,
         Lint::InitNumberedFields,
         Lint::InlineAlways,
         Lint::InlineFnWithoutBody,
@@ -279,6 +297,7 @@ impl Lint {
         Lint::MacroUseImports,
         Lint::MainRecursion,
         Lint::ManualAssert,
+        Lint::ManualAsyncFn,
         Lint::ManualCStrLiterals,
         Lint::ManualNonExhaustive,
         Lint::ManualNoopWaker,
@@ -296,6 +315,7 @@ impl Lint {
         Lint::ModuloOne,
         Lint::MultiAssignments,
         Lint::MultipleBoundLocations,
+        Lint::MustUseUnit,
         Lint::MutFromRef,
         Lint::NeedlessArbitrarySelfType,
         Lint::NeedlessBool,
@@ -311,6 +331,7 @@ impl Lint {
         Lint::NeedlessRawStringHashes,
         Lint::NeedlessRawStrings,
         Lint::NeedlessReturn,
+        Lint::NewRetNoSelf,
         Lint::NoMangleWithRustAbi,
         Lint::NonAsciiLiteral,
         Lint::NonMinimalCfg,
@@ -339,6 +360,7 @@ impl Lint {
         Lint::ReserveAfterInitialization,
         Lint::SameFunctionsInIfCondition,
         Lint::SelfAssignment,
+        Lint::SelfNamedConstructors,
         Lint::SerdeApiMisuse,
         Lint::ShouldPanicWithoutExpect,
         Lint::SimilarNames,
@@ -419,6 +441,8 @@ impl Lint {
             Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
             Lint::DeprecatedClippyCfgAttr => "clippy::deprecated_clippy_cfg_attr",
             Lint::DeprecatedSemver => "clippy::deprecated_semver",
+            Lint::DeriveOrdXorPartialOrd => "clippy::derive_ord_xor_partial_ord",
+            Lint::DerivedHashWithManualEq => "clippy::derived_hash_with_manual_eq",
             Lint::DisallowedMethods => "clippy::disallowed_methods",
             Lint::DisallowedNames => "clippy::disallowed_names",
             Lint::DocBrokenLink => "clippy::doc_broken_link",
@@ -448,12 +472,17 @@ impl Lint {
             Lint::ExtraUnusedTypeParameters => "clippy::extra_unused_type_parameters",
             Lint::FnParamsExcessiveBools => "clippy::fn_params_excessive_bools",
             Lint::FourForwardSlashes => "clippy::four_forward_slashes",
+            Lint::FromOverInto => "clippy::from_over_into",
             Lint::IfNotElse => "clippy::if_not_else",
             Lint::IfSameThenElse => "clippy::if_same_then_else",
             Lint::IgnoreWithoutReason => "clippy::ignore_without_reason",
+            Lint::ImplHashBorrowWithStrAndBytes => "clippy::impl_hash_borrow_with_str_and_bytes",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
             Lint::IneffectiveOpenOptions => "clippy::ineffective_open_options",
             Lint::InfallibleDestructuringMatch => "clippy::infallible_destructuring_match",
+            Lint::InfallibleTryFrom => "clippy::infallible_try_from",
+            Lint::InherentToString => "clippy::inherent_to_string",
+            Lint::InherentToStringShadowDisplay => "clippy::inherent_to_string_shadow_display",
             Lint::InitNumberedFields => "clippy::init_numbered_fields",
             Lint::InlineAlways => "clippy::inline_always",
             Lint::InlineFnWithoutBody => "clippy::inline_fn_without_body",
@@ -470,6 +499,7 @@ impl Lint {
             Lint::MacroUseImports => "clippy::macro_use_imports",
             Lint::MainRecursion => "clippy::main_recursion",
             Lint::ManualAssert => "clippy::manual_assert",
+            Lint::ManualAsyncFn => "clippy::manual_async_fn",
             Lint::ManualCStrLiterals => "clippy::manual_c_str_literals",
             Lint::ManualNonExhaustive => "clippy::manual_non_exhaustive",
             Lint::ManualNoopWaker => "clippy::manual_noop_waker",
@@ -487,6 +517,7 @@ impl Lint {
             Lint::ModuloOne => "clippy::modulo_one",
             Lint::MultiAssignments => "clippy::multi_assignments",
             Lint::MultipleBoundLocations => "clippy::multiple_bound_locations",
+            Lint::MustUseUnit => "clippy::must_use_unit",
             Lint::MutFromRef => "clippy::mut_from_ref",
             Lint::NeedlessArbitrarySelfType => "clippy::needless_arbitrary_self_type",
             Lint::NeedlessBool => "clippy::needless_bool",
@@ -502,6 +533,7 @@ impl Lint {
             Lint::NeedlessRawStringHashes => "clippy::needless_raw_string_hashes",
             Lint::NeedlessRawStrings => "clippy::needless_raw_strings",
             Lint::NeedlessReturn => "clippy::needless_return",
+            Lint::NewRetNoSelf => "clippy::new_ret_no_self",
             Lint::NoMangleWithRustAbi => "clippy::no_mangle_with_rust_abi",
             Lint::NonAsciiLiteral => "clippy::non_ascii_literal",
             Lint::NonMinimalCfg => "clippy::non_minimal_cfg",
@@ -530,6 +562,7 @@ impl Lint {
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
             Lint::SameFunctionsInIfCondition => "clippy::same_functions_in_if_condition",
             Lint::SelfAssignment => "clippy::self_assignment",
+            Lint::SelfNamedConstructors => "clippy::self_named_constructors",
             Lint::SerdeApiMisuse => "clippy::serde_api_misuse",
             Lint::ShouldPanicWithoutExpect => "clippy::should_panic_without_expect",
             Lint::SimilarNames => "clippy::similar_names",
@@ -649,6 +682,10 @@ impl Lint {
             | Lint::WildcardImports => Level::Allow,
             Lint::ApproxConstant
             | Lint::DeprecatedSemver
+            | Lint::DeriveOrdXorPartialOrd
+            | Lint::DerivedHashWithManualEq
+            | Lint::ImplHashBorrowWithStrAndBytes
+            | Lint::InherentToStringShadowDisplay
             | Lint::InlineFnWithoutBody
             | Lint::InvisibleCharacters
             | Lint::LintGroupsPriority
@@ -698,10 +735,13 @@ impl Lint {
             | Lint::ExtraUnusedLifetimes
             | Lint::ExtraUnusedTypeParameters
             | Lint::FourForwardSlashes
+            | Lint::FromOverInto
             | Lint::IfSameThenElse
             | Lint::InconsistentDigitGrouping
             | Lint::IneffectiveOpenOptions
             | Lint::InfallibleDestructuringMatch
+            | Lint::InfallibleTryFrom
+            | Lint::InherentToString
             | Lint::InitNumberedFields
             | Lint::IntPlusOne
             | Lint::ItemsAfterTestModule
@@ -709,6 +749,7 @@ impl Lint {
             | Lint::LegacyNumericConstants
             | Lint::LetWithTypeUnderscore
             | Lint::MainRecursion
+            | Lint::ManualAsyncFn
             | Lint::ManualCStrLiterals
             | Lint::ManualNonExhaustive
             | Lint::ManualNoopWaker
@@ -722,6 +763,7 @@ impl Lint {
             | Lint::ModuleInception
             | Lint::MultiAssignments
             | Lint::MultipleBoundLocations
+            | Lint::MustUseUnit
             | Lint::NeedlessArbitrarySelfType
             | Lint::NeedlessBool
             | Lint::NeedlessBoolAssign
@@ -734,6 +776,7 @@ impl Lint {
             | Lint::NeedlessPubSelf
             | Lint::NeedlessRangeLoop
             | Lint::NeedlessReturn
+            | Lint::NewRetNoSelf
             | Lint::NonMinimalCfg
             | Lint::NonstandardMacroBraces
             | Lint::OctalEscapes
@@ -750,6 +793,7 @@ impl Lint {
             | Lint::RedundantStaticLifetimes
             | Lint::ReprPackedWithoutAbi
             | Lint::ReserveAfterInitialization
+            | Lint::SelfNamedConstructors
             | Lint::SingleComponentPathImports
             | Lint::SingleElementLoop
             | Lint::SomeFilter
@@ -819,6 +863,10 @@ impl Lint {
             | Lint::ZeroPrefixedLiteral => &["clippy::all", "clippy::complexity"],
             Lint::ApproxConstant
             | Lint::DeprecatedSemver
+            | Lint::DeriveOrdXorPartialOrd
+            | Lint::DerivedHashWithManualEq
+            | Lint::ImplHashBorrowWithStrAndBytes
+            | Lint::InherentToStringShadowDisplay
             | Lint::InlineFnWithoutBody
             | Lint::InvisibleCharacters
             | Lint::LintGroupsPriority
@@ -845,26 +893,31 @@ impl Lint {
             | Lint::DocOverindentedListItems
             | Lint::DuplicateUnderscoreArgument
             | Lint::EnumVariantNames
+            | Lint::FromOverInto
             | Lint::IfSameThenElse
             | Lint::InconsistentDigitGrouping
             | Lint::InfallibleDestructuringMatch
+            | Lint::InherentToString
             | Lint::InitNumberedFields
             | Lint::ItemsAfterTestModule
             | Lint::JustUnderscoresAndDigits
             | Lint::LegacyNumericConstants
             | Lint::MainRecursion
+            | Lint::ManualAsyncFn
             | Lint::ManualNonExhaustive
             | Lint::MissingSafetyDoc
             | Lint::MixedAttributesStyle
             | Lint::MixedCaseHexLiterals
             | Lint::ModuleInception
             | Lint::MultipleBoundLocations
+            | Lint::MustUseUnit
             | Lint::NeedlessDoctestMain
             | Lint::NeedlessElse
             | Lint::NeedlessParensOnRangeLiterals
             | Lint::NeedlessPubSelf
             | Lint::NeedlessRangeLoop
             | Lint::NeedlessReturn
+            | Lint::NewRetNoSelf
             | Lint::NonMinimalCfg
             | Lint::NonstandardMacroBraces
             | Lint::PrintLiteral
@@ -873,6 +926,7 @@ impl Lint {
             | Lint::RedundantFieldNames
             | Lint::RedundantPattern
             | Lint::RedundantStaticLifetimes
+            | Lint::SelfNamedConstructors
             | Lint::SingleComponentPathImports
             | Lint::TabsInDocComments
             | Lint::ToStringTraitImpl
@@ -900,6 +954,7 @@ impl Lint {
             | Lint::EmptyLoop
             | Lint::FourForwardSlashes
             | Lint::IneffectiveOpenOptions
+            | Lint::InfallibleTryFrom
             | Lint::MisrefactoredAssignOp
             | Lint::MultiAssignments
             | Lint::OctalEscapes
@@ -1281,6 +1336,17 @@ impl Lint {
             Lint::ElidableLifetimeNames | Lint::ExtraUnusedLifetimes | Lint::NeedlessLifetimes => crate::syntax::lifetimes::gap(self),
             Lint::EnumGlobUse | Lint::MacroUseImports | Lint::WildcardImports => crate::syntax::imports::gap(self),
             Lint::ManySingleCharNames | Lint::SimilarNames => crate::syntax::non_expressive_names::gap(self),
+            Lint::DeriveOrdXorPartialOrd
+            | Lint::DerivedHashWithManualEq
+            | Lint::FromOverInto
+            | Lint::ImplHashBorrowWithStrAndBytes
+            | Lint::InfallibleTryFrom
+            | Lint::InherentToString
+            | Lint::InherentToStringShadowDisplay
+            | Lint::ManualAsyncFn
+            | Lint::MustUseUnit
+            | Lint::NewRetNoSelf
+            | Lint::SelfNamedConstructors => crate::syntax::impls::gap(self),
             Lint::SameFunctionsInIfCondition | Lint::UnnestedOrPatterns => crate::syntax::branches::gap(self),
         }
     }

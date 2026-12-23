@@ -1,0 +1,78 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::must_use_unit)]
+
+#[must_use]
+pub fn nothing() {} //~ clippy::must_use_unit
+
+#[must_use = "why"]
+pub fn with_a_reason() -> () {} //~ clippy::must_use_unit
+
+#[must_use]
+pub fn in_parens() -> (()) {} //~ clippy::must_use_unit
+
+#[must_use]
+pub fn never() -> ! { //~ clippy::must_use_unit
+    loop {}
+}
+
+#[must_use]
+pub fn gives() -> u8 {
+    0
+}
+
+#[must_use]
+pub fn one() -> ((),) {
+    ((),)
+}
+
+#[must_use]
+pub async fn later() {}
+
+pub fn plain() {}
+
+pub struct S;
+
+impl S {
+    #[must_use]
+    pub fn method(&self) {} //~ clippy::must_use_unit
+
+    #[must_use]
+    fn private(&self) -> u8 {
+        0
+    }
+}
+
+pub trait T {
+    #[must_use]
+    fn required(&self); //~ clippy::must_use_unit
+
+    #[must_use]
+    fn provided(&self) {} //~ clippy::must_use_unit
+
+    #[must_use]
+    fn gives(&self) -> u8;
+}
+
+unsafe extern "C" {
+    #[must_use]
+    fn foreign();
+}
+
+macro_rules! written {
+    () => {
+        #[must_use]
+        pub fn by_a_macro() {}
+    };
+}
+written!();
+
+#[allow(clippy::must_use_unit)]
+#[must_use]
+pub fn allowed() {}
+
+pub fn holds() {
+    #[must_use]
+    fn inner() {} //~ clippy::must_use_unit
+    inner();
+}

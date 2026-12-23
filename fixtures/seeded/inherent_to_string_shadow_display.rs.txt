@@ -1,0 +1,73 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::inherent_to_string_shadow_display)]
+
+use std::fmt::{self, Display};
+
+pub struct IsdA;
+pub struct IsdB;
+pub struct IsdC;
+pub struct IsdD;
+
+impl IsdA {
+    fn to_string(&self) -> String { //~ clippy::inherent_to_string_shadow_display
+        String::new()
+    }
+}
+
+impl fmt::Display for IsdA {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl Display for IsdB {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl IsdB {
+    pub fn to_string(self) -> String { //~ clippy::inherent_to_string_shadow_display
+        String::new()
+    }
+}
+
+impl IsdC {
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+impl fmt::Debug for IsdC {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl Display for IsdD {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl IsdD {
+    #[allow(clippy::inherent_to_string_shadow_display)]
+    fn to_string(&self) -> String {
+        String::new()
+    }
+}
+
+pub fn body() {
+    struct IsdE;
+    impl Display for IsdE {
+        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Ok(())
+        }
+    }
+    impl IsdE {
+        fn to_string(&self) -> String { //~ clippy::inherent_to_string_shadow_display
+            String::new()
+        }
+    }
+}
