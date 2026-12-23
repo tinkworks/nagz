@@ -6,6 +6,7 @@ disallowed-methods = [
     { path = "std::process::abort", reason = "no aborting" },
     { path = "std::time::Instant::now", reason = "use the clock", replacement = "crate::clock::now" },
     { path = "std::fs::NoSuchThing", allow-invalid = true },
+    { path = "std::time::Instant::elapsed", reason = "use the clock" },
     "std::vec::Vec::leak",
     "std::mem::forget",
     "std::thread::sleep",

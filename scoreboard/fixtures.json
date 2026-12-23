@@ -150,7 +150,7 @@
     "clippy_only": 0
   },
   "clippy::disallowed_methods": {
-    "both": 23,
+    "both": 50,
     "nagz_only": 0,
     "clippy_only": 0
   },

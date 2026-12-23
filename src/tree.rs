@@ -5,16 +5,19 @@ use crate::conf::Place;
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
+use crate::macros::{library, rust_files_in};
 use crate::manifest::{self, Lints};
 use crate::modtree::{Inherited, ModTree, Summary, View, files_below, inside, summarize};
 use crate::needed::{Whole, any_in};
-use crate::outline::{Outline, outline_of};
+use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, Switches};
+use crate::reexports::{Exports, MayHandOn};
 use crate::source::{Crates, lint_syntax};
 use crate::syntax::arguments::StdNames;
 use crate::targets::{Builds, Found, look, places, targets};
 use crate::work::metered;
-use crate::{Cache, Config, Finding, Lint, crate_lints, nesting};
+use crate::{Cache, Config, Finding, Lint, crate_lints, nesting, reexports};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -558,7 +561,248 @@ fn walk_crates<'a>(source: &'a Whole<'a>, base: &Config, known: &Cache, threads:
         }));
         read.extend(read_files(&files[from..], source, known, threads));
     }
+    metered("disallowed_methods", || take_reexports(&mut packages, &mut files, &read, known, threads));
     Walked { packages, files, read, summaries, tree }
+}
+
+/// Give each package with `disallowed-methods` the paths by which the libraries that it names hand on what that lists
+/// ([`mod@reexports`]). Its files get a configuration of their own then.
+fn take_reexports(packages: &mut Packages<'_>, files: &mut [(PathBuf, usize)], read: &[Option<Read>], known: &Cache, threads: usize) {
+    // In edition 2015 a path starts elsewhere.
+    let asks = |c: &Config| !c.disallowed_methods.is_empty() && c.on.has(Lint::DisallowedMethods) && c.edition >= 2018;
+    if !packages.configs.iter().any(asks) {
+        return;
+    }
+    let source = packages.files;
+    let texts: HashMap<&Path, (&str, &str)> = files
+        .iter()
+        .zip(read)
+        .filter_map(|((path, _), r)| Some((path.as_path(), (std::str::from_utf8(&r.as_ref()?.bytes).ok()?, r.as_ref()?.key.as_str()))))
+        .collect();
+    let modules: BTreeSet<String> = packages.configs.iter().filter(|c| asks(c)).flat_map(modules_of).collect();
+    let paths: Vec<&Path> = texts.keys().copied().collect();
+    let hands_on = on_threads(&paths, threads, |path| MayHandOn::of(texts[path].0, &modules));
+    let hands_on: HashMap<&Path, MayHandOn> = paths.into_iter().zip(hands_on).filter(|(_, hands_on)| !hands_on.is_empty()).collect();
+    let is_read = |path: &PathBuf| texts.contains_key(path.as_path()) || path.extension().is_none_or(|e| e != "rs");
+    if hands_on.is_empty() && source.paths().iter().all(is_read) {
+        return;
+    }
+    let mut libraries = Libraries::new(source, &packages.features, known, modules);
+    (libraries.texts, libraries.hands_on) = (texts.clone(), hands_on);
+    let dirs: HashSet<&Path> = packages.dirs.iter().map(PathBuf::as_path).collect();
+    let package_of = |path: &Path| path.ancestors().find(|dir| dirs.contains(dir)).map(Path::to_path_buf);
+    let mut of_package: HashMap<PathBuf, Vec<&str>> = HashMap::new();
+    for (path, (text, _)) in &texts {
+        if let Some(dir) = path.parent().and_then(package_of) {
+            of_package.entry(dir).or_default().push(text);
+        }
+    }
+    let mut own: HashMap<PathBuf, usize> = HashMap::new();
+    let mut configs = Vec::new();
+    for dir in &packages.dirs {
+        let Some(config) = packages.by_dir.get(dir).copied().flatten().map(|at| &packages.configs[at]).filter(|c| asks(c)) else {
+            continue;
+        };
+        let found = libraries.named_by(dir, config, of_package.get(dir).map_or(&[], Vec::as_slice));
+        if !found.is_empty() {
+            own.insert(dir.clone(), packages.configs.len() + configs.len());
+            let mut config = config.clone();
+            config.reexports = found;
+            configs.push(config);
+        }
+    }
+    if configs.is_empty() {
+        return;
+    }
+    for (dir, at) in &mut packages.by_dir {
+        if at.is_some() {
+            *at = package_of(dir).and_then(|package| own.get(&package).copied()).or(*at);
+        }
+    }
+    let of_file = |path: &Path| path.parent().and_then(package_of).and_then(|package| own.get(&package).copied());
+    let taken: Vec<Option<usize>> = files.iter().map(|(path, _)| of_file(path)).collect();
+    packages.configs.extend(configs);
+    for ((_, at), own) in files.iter_mut().zip(taken) {
+        *at = own.unwrap_or(*at);
+    }
+}
+
+/// The modules of std's with something that `disallowed-methods` lists.
+fn modules_of(config: &Config) -> BTreeSet<String> {
+    config.disallowed_methods.iter().flat_map(|d| reexports::modules_of(&d.path)).collect()
+}
+
+/// What the libraries of the tree hand on, each read once.
+struct Libraries<'a> {
+    files: &'a dyn Files,
+    features: &'a BTreeMap<PathBuf, Features>,
+    known: &'a Cache,
+    /// The modules of std's that are asked for.
+    modules: BTreeSet<String>,
+    /// The files that the run has read, each with its key, and those of them that may hand on something of `modules`.
+    texts: HashMap<&'a Path, (&'a str, &'a str)>,
+    hands_on: HashMap<&'a Path, MayHandOn>,
+    manifests: reexports::Manifests<'a>,
+    may: HashMap<PathBuf, MayHandOn>,
+    found: HashMap<PathBuf, Exports>,
+}
+
+impl<'a> Libraries<'a> {
+    fn new(files: &'a dyn Files, features: &'a BTreeMap<PathBuf, Features>, known: &'a Cache, modules: BTreeSet<String>) -> Libraries<'a> {
+        Libraries {
+            files,
+            features,
+            known,
+            modules,
+            texts: HashMap::new(),
+            hands_on: HashMap::new(),
+            manifests: reexports::Manifests::new(files),
+            may: HashMap::new(),
+            found: HashMap::new(),
+        }
+    }
+
+    /// [`Config::reexports`] of the package in `dir`, whose files have the texts `of_package`.
+    fn named_by(&mut self, dir: &Path, config: &Config, of_package: &[&str]) -> Vec<reexports::Reexport> {
+        let modules = modules_of(config);
+        let mut out = BTreeSet::new();
+        for (name, dirs) in self.manifests.libraries(dir) {
+            // What this says is of the libraries and this list alone, not of what else is in the run.
+            if !dirs.iter().all(|dir| self.may_hand_on(dir).one_of(&modules))
+                || !of_package.iter().any(|text| reexports::has_word(text, &name))
+                || of_package.iter().any(|text| reexports::may_name_a_module(text, &name))
+            {
+                continue;
+            }
+            let wanted = || config.disallowed_methods.iter().map(|d| d.path.as_str());
+            let mut each = dirs.iter().map(|dir| self.of(dir).under(&name, wanted()));
+            let first = each.next().unwrap_or_default();
+            // Where the targets name different packages, only what all of them hand on.
+            out.extend(each.fold(first, |all, one| &all & &one));
+        }
+        out.into_iter().collect()
+    }
+
+    fn of(&mut self, dir: &Path) -> &Exports {
+        if !self.found.contains_key(dir) {
+            let found = self.read(dir);
+            self.found.insert(dir.to_path_buf(), found);
+        }
+        &self.found[dir]
+    }
+
+    fn text(&self, path: &Path) -> Option<Cow<'a, str>> {
+        match self.texts.get(path) {
+            Some((text, _)) => Some(Cow::Borrowed(*text)),
+            None => self.files.text(path).map(Cow::Owned),
+        }
+    }
+
+    /// What the files of the library of the package in `dir` may hand on.
+    fn may_hand_on(&mut self, dir: &Path) -> &MayHandOn {
+        if !self.may.contains_key(dir) {
+            let files = library(dir, self.files).map_or_default(|dir| rust_files_in(&dir, self.files));
+            let of_file = |path: &PathBuf| {
+                if self.texts.contains_key(path.as_path()) {
+                    return self.hands_on.get(path.as_path()).cloned().unwrap_or_default();
+                }
+                self.files.text(path).map_or_default(|text| MayHandOn::of(&text, &self.modules))
+            };
+            let all = files.iter().map(of_file).fold(MayHandOn::default(), MayHandOn::and);
+            self.may.insert(dir.to_path_buf(), all);
+        }
+        &self.may[dir]
+    }
+
+    fn read(&self, dir: &Path) -> Exports {
+        let outline = |path: &Path, text: &str| {
+            let key = self.texts.get(path).map_or_else(|| Cache::bytes_key(text.as_bytes()), |(_, key)| (*key).to_string());
+            self.known.outline(&key).cloned().unwrap_or_else(|| nesting::watch(|| outline(text, 2024)).0)
+        };
+        // The text of a macro, a string or a comment may only look like it.
+        let hands_on = |path: &PathBuf| {
+            let read = self.texts.get(path.as_path());
+            let may = read.is_none() || self.hands_on.contains_key(path.as_path());
+            may.then(|| self.text(path)).flatten().is_some_and(|text| {
+                let may = read.is_some() || !MayHandOn::of(&text, &self.modules).is_empty();
+                may && reexports::hands_on_std(&outline(path, &text).items)
+            })
+        };
+        let of_library = library(dir, self.files).map_or_default(|dir| rust_files_in(&dir, self.files));
+        if !on_threads(&of_library, 1, hands_on).contains(&true) {
+            return Exports::default();
+        }
+        let none = Features::new();
+        let (files, on) = (self.files, self.features.get(dir).unwrap_or(&none));
+        // On a worker, whose stack is deep enough for a parse.
+        let read = |dir: &&Path| reexports::exports(dir, files, on, &|path| self.text(path), &outline);
+        on_threads(&[dir], 1, read).pop().unwrap_or_default()
+    }
+}
+
+/// The packages whose files may have other findings since what a library hands on is another on the two `sides`: those that name
+/// a library of one of `changed`. The manifests are all read, but only when one of those hands on something else. And those
+/// whose module of a library's name comes or goes with one of `files`, each a changed file and its package: it hides the
+/// library in all of their files. `changed` has the packages whose manifest or features changed.
+pub(crate) fn by_reexports(sides: [&Whole<'_>; 2], changed: &BTreeSet<PathBuf>, files: &[(&PathBuf, PathBuf)]) -> BTreeSet<PathBuf> {
+    let mut modules = BTreeSet::new();
+    for side in sides {
+        let of_tree = side.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "clippy.toml" || n == ".clippy.toml")).cloned();
+        let all: BTreeSet<PathBuf> = of_tree.chain(side.clippy_toml(side.root()).map(|place| place.path)).collect();
+        let texts = all.iter().filter_map(|path| side.clippy_text(path)).filter(|text| text.contains("disallowed-methods"));
+        modules.extend(texts.flat_map(|text| reexports::modules_of(&text)));
+    }
+    let mut out = BTreeSet::new();
+    if modules.is_empty() {
+        return out;
+    }
+    let (none, known) = (BTreeMap::new(), Cache::default());
+    let mut may = sides.map(|side| Libraries::new(side, &none, &known, modules.clone()));
+    let mut changed = changed.clone();
+    for (path, dir) in files {
+        let [was, now] = sides.map(|side| side.text(path).unwrap_or_default());
+        if was == now {
+            continue;
+        }
+        // Most changes are in the body of a function, and leave what the file gives as it was: the libraries aren't read then.
+        let named: Vec<_> = may.iter_mut().flat_map(|side| side.manifests.libraries(dir)).collect();
+        let moved = |name: &str| reexports::may_name_a_module(&was, name) != reexports::may_name_a_module(&now, name);
+        let mut hands_on = |dir: &PathBuf| may.iter_mut().any(|side| !side.may_hand_on(dir).is_empty());
+        if named.iter().any(|(name, dirs)| moved(name) && dirs.iter().any(&mut hands_on)) {
+            out.insert(dir.clone());
+        }
+        if changed.contains(dir) {
+            continue;
+        }
+        let gives = |text: &&String| {
+            let of_file = nesting::watch(|| outline(text, 2024)).0;
+            (reexports::given(&of_file.items), of_file.attrs)
+        };
+        let given = on_threads(&[&was, &now], 1, gives);
+        if given[0] != given[1] || MayHandOn::of(&was, &modules) != MayHandOn::of(&now, &modules) || was.is_empty() || now.is_empty() {
+            changed.insert(dir.clone());
+        }
+    }
+    changed.retain(|dir| may.iter_mut().any(|side| !side.may_hand_on(dir).is_empty()));
+    if changed.is_empty() {
+        return out;
+    }
+    let features = sides.map(|side| enabled(side));
+    let [was, now] = [0, 1].map(|i| {
+        let side = Libraries::new(sides[i], &features[i], &known, modules.clone());
+        changed.iter().map(|dir| (may[i].may_hand_on(dir).clone(), side.read(dir))).collect::<Vec<_>>()
+    });
+    let differ: HashSet<&PathBuf> =
+        changed.iter().zip(was.iter().zip(&now)).filter(|(_, (was, now))| was != now).map(|(dir, _)| dir).collect();
+    if differ.is_empty() {
+        return out;
+    }
+    for (side, may) in sides.into_iter().zip(&mut may) {
+        let dirs = side.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).filter_map(|p| p.parent());
+        let mut names_one = |dir: &&Path| may.manifests.libraries(dir).values().flatten().any(|to| differ.contains(to));
+        out.extend(dirs.filter(|dir| names_one(dir)).map(Path::to_path_buf));
+    }
+    out
 }
 
 /// Put the summaries that are new in `cache`.

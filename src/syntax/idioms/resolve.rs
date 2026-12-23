@@ -138,7 +138,8 @@ fn canonical(path: &[String]) -> Option<Vec<String>> {
 struct Cache {
     root: Option<SyntaxNode>,
     scopes: HashMap<SyntaxNode, Rc<Bindings>>,
-    locals: HashMap<SyntaxNode, Rc<HashSet<String>>>,
+    /// By the function, or by the one that a macro's arguments were put in.
+    locals: HashMap<SyntaxNode, HashSet<String>>,
 }
 
 thread_local! {
@@ -156,12 +157,11 @@ fn cached<T>(node: &SyntaxNode, ask: impl FnOnce(&mut Cache) -> T) -> T {
     })
 }
 
-/// What `scope`, a block or a module, binds. A scope of the file's own tree is read once.
+/// What `scope`, a block or a module, binds, read once. One in a macro's arguments isn't in the file's own tree: it is kept as
+/// long as what is known of that.
 fn bindings(scope: &SyntaxNode, of_file: bool) -> Rc<Bindings> {
-    if !of_file {
-        return Rc::new(Bindings::of(scope));
-    }
-    cached(scope, |cache| Rc::clone(cache.scopes.entry(scope.clone()).or_insert_with(|| Rc::new(Bindings::of(scope)))))
+    let ask = |cache: &mut Cache| Rc::clone(cache.scopes.entry(scope.clone()).or_insert_with(|| Rc::new(Bindings::of(scope))));
+    if of_file { cached(scope, ask) } else { CACHE.with_borrow_mut(ask) }
 }
 
 /// The scopes that a name written at `node` is looked up in, innermost first, and whether each is in the file's own tree:
@@ -205,22 +205,25 @@ pub(in crate::syntax) fn hides_a_value(node: &SyntaxNode, home: &SyntaxNode, nam
 }
 
 /// Does a `let`, a parameter or a pattern in the function around `node` bind `name`? The function is the outermost one
-/// in the file's tree.
+/// in the file's tree, and in a macro's arguments those of each call around `node` count too.
 pub(in crate::syntax) fn bound_in_function(node: &SyntaxNode, outside: Option<&Place<'_>>, name: &str) -> bool {
-    let mut at = node.clone();
-    let mut place = outside;
-    while let Some(p) = place {
-        at = p.call.clone();
-        place = p.outside;
+    let mut functions = Vec::new();
+    let (mut at, mut place) = (node, outside);
+    loop {
+        functions.extend(at.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last());
+        let Some(p) = place else { break };
+        (at, place) = (p.call, p.outside);
     }
-    let Some(function) = at.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last() else { return false };
-    let names = cached(&function, |cache| {
-        Rc::clone(cache.locals.entry(function.clone()).or_insert_with(|| {
-            let patterns = nodes(&function, ast::IdentPat::can_cast).filter_map(ast::IdentPat::cast);
-            Rc::new(patterns.filter_map(|p| p.name().map(|n| bare(n.text()).to_string())).collect())
-        }))
-    });
-    names.contains(name)
+    // `at` is in the file's own tree now.
+    cached(at, |cache| {
+        functions.into_iter().any(|function| {
+            let names = cache.locals.entry(function).or_insert_with_key(|function| {
+                let patterns = nodes(function, ast::IdentPat::can_cast).filter_map(ast::IdentPat::cast);
+                patterns.filter_map(|p| p.name().map(|n| bare(n.text()).to_string())).collect()
+            });
+            names.contains(name)
+        })
+    })
 }
 
 /// The std path that `path`, written at `node` (in the arguments of the macro call `outside`, if it is), names: `core`

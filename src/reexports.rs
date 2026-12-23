@@ -1,0 +1,797 @@
+//! What of std's the libraries of the tree hand on by a `pub use`, for `disallowed_methods`: `clock::Instant::now` is
+//! `std::time::Instant::now` where `clock` has `pub use std::time::Instant;`.
+//!
+//! A library is read when a crate that depends on it by a `path` names it, and only one with a `pub use` of std's. A name counts
+//! when the library gives it to std's item in a build for each host that clippy commonly runs on ([`cfg::on_hosts`]). One that
+//! may be something else has no path here, and the lint is silent: another item or import of the name, a glob of another crate,
+//! a macro that may write it, a `cfg` that isn't known.
+
+use crate::builds::Features;
+use crate::cfg;
+use crate::files::{Files, lexical};
+use crate::krate::Crate;
+use crate::manifest::{self, dependency_tables};
+use crate::modtree::inside;
+use crate::outline::{Attrs, Item, Outline, Use, Vis};
+use crate::syntax::scan::places;
+use crate::targets::targets;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use toml::{Table, Value};
+
+/// A path as other crates write it, from the crate's name, and the path in std of the item that it leads to.
+pub(crate) type Reexport = (Vec<String>, Vec<String>);
+
+/// What a library hands on, by paths from its root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Exports {
+    names: BTreeMap<Vec<String>, Vec<String>>,
+    /// The modules with a glob of std's: the module, the path of the glob, and the names there that hide the glob's.
+    globs: Vec<(Vec<String>, Vec<String>, BTreeSet<String>)>,
+}
+
+impl Exports {
+    /// Those that the configured paths `wanted` go through, under the crate's name `krate`.
+    pub(crate) fn under<'w>(&self, krate: &str, wanted: impl Iterator<Item = &'w str> + Clone) -> BTreeSet<Reexport> {
+        let named = |path: &[String]| std::iter::once(krate.to_string()).chain(path.iter().cloned()).collect::<Vec<_>>();
+        let wanted: Vec<Vec<String>> = wanted.map(|w| of_std(&w.split("::").map(String::from).collect::<Vec<_>>())).collect();
+        let mut out = BTreeSet::new();
+        for (path, item) in &self.names {
+            if wanted.iter().any(|w| w.starts_with(&of_std(item))) {
+                out.insert((named(path), item.clone()));
+            }
+        }
+        for (module, glob, hidden) in &self.globs {
+            let given =
+                wanted.iter().filter_map(|w| w.strip_prefix(of_std(glob).as_slice())?.first()).filter(|name| !hidden.contains(*name));
+            for name in given {
+                let more = |path: &[String]| path.iter().chain([name]).cloned().collect::<Vec<_>>();
+                out.insert((named(&more(module)), more(glob)));
+            }
+        }
+        out
+    }
+}
+
+/// `path` with `core` and `alloc` as `std`.
+fn of_std(path: &[String]) -> Vec<String> {
+    let mut out = path.to_vec();
+    if let Some(first) = out.first_mut().filter(|f| matches!(f.as_str(), "core" | "alloc")) {
+        *first = "std".to_string();
+    }
+    out
+}
+
+fn is_std(name: &str) -> bool {
+    matches!(name, "std" | "core" | "alloc")
+}
+
+/// What follows each `pub` or `pub(..)` of `text`, without the spaces before it.
+fn after_pub(text: &str) -> impl Iterator<Item = &str> {
+    places(text, *b"pub").filter_map(|at| {
+        let rest = text[at + 3..].trim_start();
+        let rest = if rest.starts_with('(') { &rest[rest.find(')')? + 1..] } else { rest };
+        Some(rest.trim_start())
+    })
+}
+
+/// Which of some modules of std's a text may hand something of on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MayHandOn {
+    /// Std itself, by a name or a glob: any module.
+    all: bool,
+    modules: BTreeSet<String>,
+}
+
+impl MayHandOn {
+    /// Of `modules`. A scan, not a parse: a `use` of std's under another name first, and one with a comment after its `pub`,
+    /// are missed.
+    pub(crate) fn of(text: &str, modules: &BTreeSet<String>) -> MayHandOn {
+        let mut out = MayHandOn::default();
+        for rest in after_pub(text) {
+            if !["use", "extern"].iter().any(|word| rest.strip_prefix(word).is_some_and(|r| !r.starts_with(in_word))) {
+                continue;
+            }
+            let import = &rest[..rest.find(';').unwrap_or(rest.len())];
+            for root in ["std", "core", "alloc"] {
+                for (at, _) in import.match_indices(root).filter(|(at, _)| !import[..*at].ends_with(in_word)) {
+                    let after = &import[at + root.len()..];
+                    let below = after.trim_start().strip_prefix("::").map(str::trim_start);
+                    out.all |= !after.starts_with(in_word)
+                        && below.is_none_or(|b| b.starts_with('*') || (b.starts_with('{') && (has_word(b, "self") || b.contains('*'))));
+                    if below.is_some() {
+                        out.modules.extend(modules.iter().filter(|module| has_word(import, module)).cloned());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn and(mut self, other: MayHandOn) -> MayHandOn {
+        self.all |= other.all;
+        self.modules.extend(other.modules);
+        self
+    }
+
+    /// Something of one of `modules`?
+    pub(crate) fn one_of(&self, modules: &BTreeSet<String>) -> bool {
+        (self.all && !modules.is_empty()) || !self.modules.is_disjoint(modules)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.all && self.modules.is_empty()
+    }
+}
+
+/// Is one of `items` a `use` of std's that others may see?
+pub(crate) fn hands_on_std(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Use(u) => u.vis != Vis::Private && u.path.iter().find(|name| !name.is_empty()).is_some_and(|name| is_std(name)),
+        Item::Mod(m) => m.items.as_deref().is_some_and(hands_on_std),
+        _ => false,
+    })
+}
+
+/// All that [`exports`] asks of the `items` of a file, and not where they are.
+pub(crate) fn given(items: &[Item]) -> Vec<String> {
+    let one = |item: &Item| match item {
+        Item::Mod(m) => Some(format!("{} {:?} {:?} {:?} {:?}", m.name, m.vis, m.attrs, m.paths, m.items.as_deref().map(given))),
+        Item::Use(u) => Some(format!("{u:?}")),
+        Item::Trait { name, vis, attrs, .. } => Some(format!("{name} {vis:?} {:?}", attrs.cfg)),
+        Item::Fn { name, vis, cfg, .. } | Item::Type { name, vis, cfg, .. } | Item::Value { name, vis, cfg, .. } => {
+            Some(format!("{name} {vis:?} {cfg:?}"))
+        }
+        Item::Macro { mods, .. } => Some(format!("! {mods:?}")),
+        _ => None,
+    };
+    items.iter().filter_map(one).collect()
+}
+
+/// The modules of std's that the paths in `text`, one or a file of them, start in.
+pub(crate) fn modules_of(text: &str) -> BTreeSet<String> {
+    let after =
+        ["std::", "core::", "alloc::"].into_iter().flat_map(|root| text.match_indices(root).map(|(at, root)| &text[at + root.len()..]));
+    let first = after.map(|rest| &rest[..rest.find(|c| !in_word(c)).unwrap_or(rest.len())]);
+    first.filter(|module| !module.is_empty()).map(String::from).collect()
+}
+
+fn in_word(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+/// Is `word` in `text`, and not as a part of a longer one?
+pub(crate) fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| !text[..at].ends_with(in_word) && !text[at + word.len()..].starts_with(in_word))
+}
+
+/// May the crate with a file of this text have a module of its own named `name`, which hides the crate of that name?
+pub(crate) fn may_name_a_module(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].trim_end();
+        !text[at + name.len()..].starts_with(in_word)
+            && ["mod", "as"].iter().any(|word| before.len() < at && before.strip_suffix(word).is_some_and(|b| !b.ends_with(in_word)))
+    })
+}
+
+/// The manifests of a tree, each read once.
+pub(crate) struct Manifests<'a> {
+    files: &'a dyn Files,
+    read: HashMap<PathBuf, Table>,
+}
+
+impl<'a> Manifests<'a> {
+    pub(crate) fn new(files: &'a dyn Files) -> Manifests<'a> {
+        Manifests { files, read: HashMap::new() }
+    }
+
+    fn of(&mut self, dir: &Path) -> &Table {
+        let read = || self.files.text(&dir.join("Cargo.toml")).map_or_default(|text| manifest::table(&text));
+        self.read.entry(dir.to_path_buf()).or_insert_with(read)
+    }
+
+    /// The libraries of the tree that the crates of the package in `dir` name: its dependencies by a `path`, and its own. Each
+    /// name has the directories of the packages that it may be, more than one where the targets differ.
+    pub(crate) fn libraries(&mut self, dir: &Path) -> BTreeMap<String, BTreeSet<PathBuf>> {
+        let root = self.files.root();
+        let shared = self.of(root).get("workspace").and_then(|w| w.get("dependencies")).cloned();
+        let text = |d: Option<&Value>, key: &str| d.and_then(|d| d.get(key)).and_then(Value::as_str).map(String::from);
+        let mut named = Vec::new();
+        for (_, key, own) in dependency_tables(self.of(dir)) {
+            let inherits = own.get("workspace").and_then(Value::as_bool) == Some(true);
+            let (from, says) = if inherits { (root, shared.as_ref().and_then(|s| s.get(key))) } else { (dir, Some(own)) };
+            let to = text(says, "path").map(|path| lexical(&from.join(path))).filter(|to| inside(root, to));
+            let renamed = text(says, "package").is_some_and(|package| package != key);
+            named.extend(to.map(|to| (key.replace('-', "_"), renamed, to)));
+        }
+        let mut out: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+        for (key, renamed, to) in named {
+            let name = if renamed { None } else { library_name(self.of(&to)) };
+            out.entry(name.unwrap_or(key)).or_default().insert(to);
+        }
+        if let Some(own) = library_name(self.of(dir)) {
+            out.entry(own).or_default().insert(dir.to_path_buf());
+        }
+        out
+    }
+}
+
+/// The name that the manifest `doc` gives the package's library.
+fn library_name(doc: &Table) -> Option<String> {
+    let of = |table: &str| doc.get(table)?.get("name")?.as_str();
+    of("lib").or_else(|| of("package")).map(|name| name.replace('-', "_"))
+}
+
+/// What the library of the package in `dir` hands on, with the features `on`. `text` gives the text of a file, and `outline` its
+/// outline.
+pub(crate) fn exports<T: AsRef<str>>(
+    dir: &Path,
+    files: &dyn Files,
+    on: &Features,
+    text: &dyn Fn(&Path) -> Option<T>,
+    outline: &dyn Fn(&Path, &str) -> Outline,
+) -> Exports {
+    // In edition 2015 a path starts elsewhere.
+    let Some(lib) = targets(dir, files).into_iter().find(|t| t.lib && !t.edition_2015) else { return Exports::default() };
+    let mut outlines: HashMap<PathBuf, Outline> = HashMap::new();
+    // The files that hand nothing on: what they have of a name is their own, and they aren't parsed.
+    let mut own: HashSet<PathBuf> = HashSet::new();
+    let krate = loop {
+        let krate = Crate::walk(&lib.root, &Attrs::default(), &outlines, files);
+        let missing: Vec<PathBuf> = krate.missing.iter().filter(|p| !outlines.contains_key(*p)).cloned().collect();
+        if missing.is_empty() {
+            break krate;
+        }
+        for path in missing {
+            // One of another package may change without this one.
+            let text = if inside(lib.root.parent().unwrap_or(dir), &path) { text(&path) } else { None };
+            let hands_on = |text: &str| after_pub(text).any(|rest| ["use", "extern", "mod"].iter().any(|word| rest.starts_with(word)));
+            let found = if let Some(text) = text.as_ref().map(AsRef::as_ref).filter(|text| hands_on(text)) {
+                outline(&path, text)
+            } else {
+                own.insert(path.clone());
+                Outline::default()
+            };
+            outlines.insert(path, found);
+        }
+    };
+    let names =
+        Names { tables: krate.modules.iter().map(|m| Given::of(m.items)).collect(), krate: &krate, on, own: &own, fuel: Cell::new(FUEL) };
+    let mut out = Exports::default();
+    names.export(0, &mut Vec::new(), &mut vec![0], &mut out);
+    // One that isn't read to its end may lack the name that hides another.
+    if names.fuel.get() == 0 { Exports::default() } else { out }
+}
+
+/// How many names are looked at in one library, at most.
+const FUEL: usize = 100_000;
+
+/// How many modules the globs of one may lead to.
+const MOST_GLOBS: usize = 256;
+
+/// How many modules and imports may lead to a name.
+const DEEPEST: usize = 16;
+
+/// What a name is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Meaning {
+    /// The item of this path in std, or in `core` or `alloc`.
+    Std(Vec<String>),
+    /// A module of the library.
+    Module(usize),
+    /// Something else, or nobody can tell.
+    Other,
+}
+
+/// The names that a module gives by itself.
+#[derive(Default)]
+struct Given<'a> {
+    /// The places of its items, by their names.
+    items: BTreeMap<&'a str, Vec<usize>>,
+    globs: Vec<&'a Use>,
+    /// A macro is called in the place of an item, which may give any name.
+    has_macro: bool,
+}
+
+impl<'a> Given<'a> {
+    fn of(items: &'a [Item]) -> Given<'a> {
+        let mut out = Given::default();
+        for (i, item) in items.iter().enumerate() {
+            let name = match item {
+                Item::Mod(m) => &m.name,
+                Item::Use(Use { name: Some(name), .. })
+                | Item::Fn { name, .. }
+                | Item::Trait { name, .. }
+                | Item::Type { name, .. }
+                | Item::Value { name, .. } => name,
+                Item::Use(u) => {
+                    out.globs.push(u);
+                    continue;
+                }
+                Item::Macro { .. } => {
+                    out.has_macro = true;
+                    continue;
+                }
+                _ => continue,
+            };
+            out.items.entry(name).or_default().push(i);
+        }
+        out
+    }
+}
+
+struct Names<'c, 'a> {
+    krate: &'c Crate<'a>,
+    tables: Vec<Given<'a>>,
+    on: &'c Features,
+    own: &'c HashSet<PathBuf>,
+    fuel: Cell<usize>,
+}
+
+impl Names<'_, '_> {
+    /// Takes one step from what is left of the work, unless none is.
+    fn step(&self) -> bool {
+        self.fuel.set(self.fuel.get().saturating_sub(1));
+        self.fuel.get() > 0
+    }
+
+    fn holds(&self, cfgs: &[String]) -> Option<bool> {
+        cfg::on_hosts(cfgs.iter().map(String::as_str), self.on)
+    }
+
+    /// What `name` is in the module `m`, `None` when nothing there gives it. `public` asks for what other crates see.
+    fn lookup(&self, m: usize, name: &str, public: bool, depth: usize) -> Option<Meaning> {
+        if depth > DEEPEST || !self.step() || self.own.contains(self.krate.modules[m].file) {
+            return Some(Meaning::Other);
+        }
+        let mut found: Vec<Meaning> = Vec::new();
+        for &i in self.tables[m].items.get(name).into_iter().flatten() {
+            let (vis, meanings) = self.meanings(m, i, depth);
+            for (holds, meaning) in meanings {
+                match holds {
+                    Some(false) => {}
+                    Some(true) if !public || vis == Vis::Public => found.push(meaning()),
+                    _ => found.push(Meaning::Other),
+                }
+            }
+        }
+        if found.is_empty() {
+            for glob in &self.tables[m].globs {
+                match self.holds(&glob.cfg) {
+                    Some(false) => continue,
+                    Some(true) => {}
+                    None => return Some(Meaning::Other),
+                }
+                match self.resolve(m, &glob.path, depth + 1) {
+                    Meaning::Module(t) => found.extend(self.lookup(t, name, true, depth + 1)),
+                    // Whether std has the name isn't known here, only when it is asked for ([`Exports::globs`]).
+                    Meaning::Std(_) => {}
+                    Meaning::Other => found.push(Meaning::Other),
+                }
+                if public && glob.vis != Vis::Public && !found.is_empty() {
+                    return Some(Meaning::Other);
+                }
+            }
+            if self.tables[m].has_macro {
+                found.push(Meaning::Other);
+            }
+        }
+        let first = found.pop()?;
+        Some(if found.iter().all(|other| *other == first) { first } else { Meaning::Other })
+    }
+
+    /// Who sees the item `i` of the module `m`, and what it may be: whether the hosts' builds have it so, and what it is then.
+    #[expect(clippy::type_complexity, reason = "what a name leads to is only looked for when a build has it")]
+    fn meanings<'s>(&'s self, m: usize, i: usize, depth: usize) -> (Vis, Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)>) {
+        let module = &self.krate.modules[m];
+        let other =
+            |cfg: &[String]| -> Vec<(Option<bool>, Box<dyn Fn() -> Meaning + 's>)> { vec![(self.holds(cfg), Box::new(|| Meaning::Other))] };
+        match &module.items[i] {
+            Item::Mod(found) => {
+                let children = module.children.get(&i).map_or(&[][..], Vec::as_slice);
+                if children.is_empty() {
+                    return (found.vis, other(&found.attrs.cfg));
+                }
+                let one = |&child: &usize| -> (Option<bool>, Box<dyn Fn() -> Meaning + 's>) {
+                    (self.holds(&self.krate.modules[child].attrs.cfg), Box::new(move || Meaning::Module(child)))
+                };
+                (found.vis, children.iter().map(one).collect())
+            }
+            Item::Use(u) => (u.vis, vec![(self.holds(&u.cfg), Box::new(move || self.resolve(m, &u.path, depth + 1)))]),
+            Item::Fn { vis, cfg, .. } | Item::Type { vis, cfg, .. } | Item::Value { vis, cfg, .. } => (*vis, other(cfg)),
+            Item::Trait { vis, attrs, .. } => (*vis, other(&attrs.cfg)),
+            _ => (Vis::Private, other(&[])),
+        }
+    }
+
+    /// What the path of a `use` in the module `m` leads to.
+    fn resolve(&self, m: usize, path: &[String], depth: usize) -> Meaning {
+        let mut at = m;
+        let mut rest = path;
+        let mut from_here = false;
+        while let Some((first, more)) = rest.split_first() {
+            at = match first.as_str() {
+                "crate" => 0,
+                "self" => at,
+                "super" => match self.krate.modules[at].parent {
+                    Some(parent) => parent,
+                    None => return Meaning::Other,
+                },
+                _ => break,
+            };
+            (rest, from_here) = (more, true);
+        }
+        let Some((first, more)) = rest.split_first() else { return Meaning::Module(at) };
+        let (first, more, external) = match more.split_first() {
+            // `::std::time`.
+            Some((name, more)) if first.is_empty() => (name, more, true),
+            _ => (first, more, false),
+        };
+        // A glob or a macro that gave the name of a crate would make it ambiguous, which rustc refuses.
+        let is_the_crate = is_std(first) && !from_here && (external || !self.tables[at].items.contains_key(first.as_str()));
+        let mut meaning = match () {
+            () if is_the_crate => Meaning::Std(vec![first.clone()]),
+            () if external => return Meaning::Other,
+            () => self.lookup(at, first, false, depth).unwrap_or(Meaning::Other),
+        };
+        for name in more {
+            meaning = match meaning {
+                Meaning::Std(mut path) => {
+                    path.push(name.clone());
+                    Meaning::Std(path)
+                }
+                Meaning::Module(t) => self.lookup(t, name, false, depth + 1).unwrap_or(Meaning::Other),
+                Meaning::Other => return Meaning::Other,
+            };
+        }
+        meaning
+    }
+
+    /// The names that the module `m` may give, those of the modules that its globs name too, and the globs of std's among those.
+    /// False when a glob or a macro may give others.
+    fn given(&self, m: usize, seen: &mut HashSet<usize>, names: &mut BTreeSet<String>, globs: &mut Vec<Vec<String>>) -> bool {
+        if !seen.insert(m) {
+            return true;
+        }
+        // Each is a call in the one before.
+        if seen.len() > MOST_GLOBS {
+            return false;
+        }
+        let table = &self.tables[m];
+        names.extend(table.items.keys().map(|name| (*name).to_string()));
+        let mut all = !table.has_macro && !self.own.contains(self.krate.modules[m].file);
+        for glob in &table.globs {
+            all &= match (self.holds(&glob.cfg), glob.vis == Vis::Public && self.step()) {
+                (Some(false), _) => true,
+                (Some(true), public) => match self.resolve(m, &glob.path, 1) {
+                    Meaning::Module(t) if public => self.given(t, seen, names, globs),
+                    Meaning::Std(path) if public => {
+                        globs.push(path);
+                        true
+                    }
+                    _ => false,
+                },
+                (None, _) => false,
+            };
+        }
+        all
+    }
+
+    /// Put what other crates see of the module `m`, at `path`, in `out`. `around` has the modules on the way to it.
+    fn export(&self, m: usize, path: &mut Vec<String>, around: &mut Vec<usize>, out: &mut Exports) {
+        let (mut names, mut globs) = (BTreeSet::new(), Vec::new());
+        let all = self.given(m, &mut HashSet::new(), &mut names, &mut globs);
+        for name in &names {
+            path.push(name.clone());
+            match self.lookup(m, name, true, 0) {
+                Some(Meaning::Std(item)) => drop(out.names.insert(path.clone(), item)),
+                Some(Meaning::Module(t)) if !around.contains(&t) && around.len() < DEEPEST => {
+                    around.push(t);
+                    self.export(t, path, around, out);
+                    around.pop();
+                }
+                _ => {}
+            }
+            path.pop();
+        }
+        if all {
+            out.globs.extend(globs.into_iter().map(|glob| (path.clone(), glob, names.clone())));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Exports, MayHandOn, after_pub, exports, may_name_a_module, modules_of};
+    use crate::outline::outline;
+    use crate::{Cache, Config, Files, Lint, Memory, lint_change, lint_files, lint_located, subtract};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
+
+    /// What a library of `files` hands on of `Instant` and `sleep`, as `path = item`.
+    fn handed_on(files: &[(&str, &str)], features: &[&str]) -> Vec<String> {
+        let manifest = ("Cargo.toml", "[package]\nname = \"shim\"\nedition = \"2024\"\n");
+        let all = files.iter().chain([&manifest]).map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec()));
+        let files = Memory::new(all);
+        let on: BTreeSet<String> = features.iter().map(ToString::to_string).collect();
+        let text = |path: &Path| files.text(path);
+        let found: Exports = exports(Path::new(""), &files, &on, &text, &|_, text| outline(text, 2024));
+        let wanted = ["std::time::Instant::now", "std::thread::sleep"];
+        found.under("shim", wanted.into_iter()).into_iter().map(|(p, i)| format!("{} = {}", p.join("::"), i.join("::"))).collect()
+    }
+
+    fn of(text: &str) -> Vec<String> {
+        handed_on(&[("src/lib.rs", text)], &[])
+    }
+
+    const INSTANT: [&str; 1] = ["shim::Instant = std::time::Instant"];
+
+    #[test]
+    fn a_pub_use_of_std_is_handed_on() {
+        assert_eq!(of("pub use std::time::{Instant, SystemTime};"), INSTANT);
+        assert_eq!(of("pub use ::std::time::Instant;"), INSTANT);
+        assert_eq!(of("pub use core::time::Instant;"), ["shim::Instant = core::time::Instant"]);
+        assert_eq!(of("pub use std::time::Instant as Clock;"), ["shim::Clock = std::time::Instant"]);
+        assert_eq!(of("pub use std::thread::sleep;"), ["shim::sleep = std::thread::sleep"]);
+        assert_eq!(of("pub use std::time;"), ["shim::time = std::time"]);
+        assert_eq!(of("pub extern crate std as s;"), ["shim::s = std"]);
+        assert_eq!(of("pub mod a { pub mod b { pub use std::time::Instant; } }"), ["shim::a::b::Instant = std::time::Instant"]);
+        assert_eq!(of("pub use std::time::*;"), INSTANT);
+        assert_eq!(of("mod a { pub use std::time::*; } pub use a::*;"), INSTANT);
+    }
+
+    #[test]
+    fn a_name_is_followed_through_the_library() {
+        for text in [
+            "mod imp { pub use std::time::Instant; } pub use imp::Instant;",
+            "mod imp { pub use std::time::Instant; } pub use self::imp::*;",
+            "mod imp { pub(crate) mod a { pub use std::time::Instant; } pub use super::imp::a::Instant; } pub use crate::imp::Instant;",
+        ] {
+            assert_eq!(of(text), INSTANT, "{text}");
+        }
+        let files = [("src/lib.rs", "mod imp;\npub use imp::Instant;"), ("src/imp.rs", "pub use std::time::Instant;")];
+        assert_eq!(handed_on(&files, &[]), INSTANT);
+        // A file that hands nothing on isn't read for its names.
+        let files = [("src/lib.rs", "mod imp;\npub use imp::*;\npub use std::thread::sleep;"), ("src/imp.rs", "pub struct Instant;")];
+        assert_eq!(handed_on(&files, &[]), ["shim::sleep = std::thread::sleep"]);
+    }
+
+    #[test]
+    fn what_may_be_something_else_is_not_handed_on() {
+        for text in [
+            "use std::time::Instant;",
+            "pub(crate) use std::time::Instant;",
+            "mod a { pub use std::time::Instant; }",
+            "pub use other::Instant; pub use std::fmt;",
+            "pub struct Instant; pub use std::time::*;",
+            "use other::Instant; pub use std::time::*;",
+            "pub use other::*; pub use std::time::*;",
+            "m! {} pub use std::time::*;",
+            "#[cfg(windows)] pub struct Instant; pub use a::*; mod a { pub use std::time::Instant; }",
+            "mod a { pub struct Instant; } pub use a::*; pub use std::time::*;",
+            "mod std { pub mod time { pub struct Instant; } } pub use std::time::Instant;",
+            "mod time { pub struct Instant; } pub use time::Instant; pub use std::fmt;",
+            "pub use a::Instant; mod a { pub use super::Instant; } pub use std::fmt;",
+            "pub use self::std::time::Instant;",
+            "mod a; pub use a::Instant; pub use std::fmt;",
+            "#[cfg(target_arch = \"wasm32\")] pub use std::time::Instant;",
+            "#[cfg(windows)] pub use std::time::Instant;",
+            "#[cfg(not(target_os = \"macos\"))] pub use std::time::Instant; #[cfg(target_os = \"macos\")] pub use mac::Instant;",
+            "#[cfg(feature = \"std\")] pub use std::time::Instant; #[cfg(not(feature = \"std\"))] pub use fake::Instant;",
+        ] {
+            assert_eq!(of(text), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_cfg_picks_what_the_common_hosts_have() {
+        let wasm =
+            "#[cfg(not(target_arch = \"wasm32\"))] pub use std::time::Instant; #[cfg(target_arch = \"wasm32\")] pub use web::Instant;";
+        assert_eq!(of(wasm), INSTANT);
+        let modules = "#[cfg(target_family = \"wasm\")] mod imp { pub struct Instant; } #[cfg(not(target_family = \"wasm\"))] mod imp { pub use std::time::Instant; } pub use imp::Instant;";
+        assert_eq!(of(modules), INSTANT);
+        let feature = "#[cfg(feature = \"std\")] pub use std::time::Instant; #[cfg(not(feature = \"std\"))] pub use fake::Instant;";
+        assert_eq!(handed_on(&[("src/lib.rs", feature)], &["std"]), INSTANT);
+        // The library is built without `cfg(test)` for another crate.
+        assert_eq!(of("#[cfg(not(test))] pub use std::time::Instant; #[cfg(test)] pub use fake::Instant;"), INSTANT);
+        assert_eq!(of("#[cfg(test)] pub use std::time::Instant; #[cfg(not(test))] pub use fake::Instant;"), [""; 0]);
+    }
+
+    #[test]
+    fn modules_that_lead_to_each_other_end() {
+        assert_eq!(of("pub mod a { pub use super::b; pub use std::time::Instant; } pub mod b { pub use super::a; }").len(), 2);
+        // As deep as the modules are many.
+        let chain: String = (0..20_000).map(|i| format!("pub mod m{i} {{ pub use super::m{}::*; }} ", i + 1)).collect();
+        assert_eq!(
+            of(&format!("{chain} pub mod m20000 {{ pub use std::time::Instant; }} pub use m0::*; pub use std::thread::sleep;")).len(),
+            0
+        );
+        let many: String = (0..60)
+            .map(|i| format!("pub mod m{i} {{ {} }} ", (0..60).map(|j| format!("pub use super::m{j}::*; ")).collect::<String>()))
+            .collect();
+        assert_eq!(of(&format!("{many} pub use std::time::Instant;")), [""; 0]);
+    }
+
+    #[test]
+    fn the_scans_find_what_they_look_for() {
+        for text in ["pub", "ppub u", "pupub(crate)  x pub", "p\u{e9}pub\u{e9}pubpub", "pu b", "puub pbub upub bpub", ""] {
+            let want: Vec<&str> =
+                text.match_indices("pub").map(|(at, _)| text[at + 3..].trim_start().trim_start_matches("(crate)").trim_start()).collect();
+            assert_eq!(after_pub(text).collect::<Vec<_>>(), want, "{text}");
+        }
+        let modules = modules_of("a = [\"std::time::Instant::now\", { path = \"core::mem::take\" }, \"std::\", \"other::x\"]");
+        assert_eq!(modules.iter().map(String::as_str).collect::<Vec<_>>(), ["mem", "time"]);
+        let one_of = |text: &str| MayHandOn::of(text, &modules).one_of(&modules);
+        for text in [
+            "pub use std::time;",
+            "pub(crate) use {b::c, core::{fmt, mem}};",
+            "pub\n  extern crate alloc;",
+            "pub use ::std as s;",
+            "pub use std::*;",
+            "pub use std::{self as s, fmt};",
+            "pub use b::c; pub use std :: time::Instant;",
+        ] {
+            assert!(one_of(text), "{text}");
+        }
+        for text in [
+            "use std::time;",
+            "pub use a::b; use std::time;",
+            "pub use my_std::time;",
+            "pub user: std::time",
+            "pub use std::fmt;",
+            "pub use stdx;",
+            "pub",
+        ] {
+            assert!(!one_of(text), "{text}");
+        }
+        // Not what another list of the run asks for.
+        assert!(!MayHandOn::of("pub use std::time;", &modules).one_of(&modules_of("std::mem::take")));
+        assert!(may_name_a_module("pub mod  shim {", "shim") && may_name_a_module("use a::b as shim;", "shim"));
+        assert!(!may_name_a_module("use shim::a; mod shims; amod shim", "shim"));
+    }
+
+    const CLIPPY: &str = "disallowed-methods = [\"std::time::Instant::now\", \"std::thread::sleep\"]\n";
+    const SHIM: &str = "[package]\nname = \"clock-shim\"\nedition = \"2024\"\n";
+    const GALLERY: &str = "[package]\nname = \"gallery\"\nedition = \"2024\"\n[dependencies]\nclock-shim = { path = \"../clock-shim\" }\n";
+
+    fn tree(files: &[(&str, &str)]) -> Memory {
+        let mut all: BTreeMap<&str, &str> = BTreeMap::from([
+            ("Cargo.toml", "[workspace]\nmembers = [\"clock-shim\", \"gallery\"]\nresolver = \"3\"\n"),
+            ("clippy.toml", CLIPPY),
+            ("clock-shim/Cargo.toml", SHIM),
+            ("clock-shim/src/lib.rs", "pub use std::time::Instant;\n"),
+            ("gallery/Cargo.toml", GALLERY),
+            ("gallery/src/lib.rs", "use clock_shim::Instant;\npub fn f() { Instant::now(); }\n"),
+        ]);
+        all.extend(files.iter().copied());
+        Memory::new(all.into_iter().filter(|(_, text)| !text.is_empty()).map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())))
+    }
+
+    /// The places of `disallowed_methods` in a workspace of a library and a crate that depends on it, with `files` in the place of
+    /// the usual ones, or without those that are empty.
+    fn found(files: &[(&str, &str)]) -> Vec<String> {
+        let (files, config) = (tree(files), Config::with_every_preview());
+        let mut cache = Cache::default();
+        let first = lint_files(&files, &config, &mut cache, 2);
+        let again = lint_files(&files, &config, &mut Cache::from_bytes(&cache.to_bytes()), 1);
+        assert_eq!((&first.findings, again.hits), (&again.findings, again.files));
+        let ours = first.findings.iter().filter(|(_, f)| f.lint == Lint::DisallowedMethods);
+        ours.map(|(path, f)| format!("{path}:{}:{}", f.line, f.column)).collect()
+    }
+
+    /// Each as clippy 1.100.1 has it (2026-12-23), but for the misses that are named.
+    #[test]
+    fn a_path_through_a_library_of_the_tree_is_std_s() {
+        assert_eq!(found(&[]), ["gallery/src/lib.rs:2:14"]);
+        let text = "mod a { pub fn f() { clock_shim::Instant::now(); ::clock_shim::Instant::now(); } }\npub fn g() { println!(\"{:?}\", clock_shim::Instant::now()); }\n";
+        assert_eq!(
+            found(&[("gallery/src/lib.rs", text)]),
+            ["gallery/src/lib.rs:1:22", "gallery/src/lib.rs:1:50", "gallery/src/lib.rs:2:31"]
+        );
+        // By the name that the package gives it, and as the workspace has it.
+        let renamed = "[package]\nname = \"gallery\"\nedition = \"2021\"\n[dependencies]\nmy-clock = { workspace = true }\n";
+        let root = "[workspace]\nmembers = [\"clock-shim\", \"gallery\"]\n[workspace.dependencies]\nmy-clock = { path = \"clock-shim\", package = \"clock-shim\" }\n";
+        let text = "pub fn f() { my_clock::Instant::now(); }\n";
+        assert_eq!(
+            found(&[("Cargo.toml", root), ("gallery/Cargo.toml", renamed), ("gallery/src/lib.rs", text)]),
+            ["gallery/src/lib.rs:1:14"]
+        );
+        // By the name of its library.
+        let lib = format!("{SHIM}[lib]\nname = \"tick\"\n");
+        assert_eq!(
+            found(&[("clock-shim/Cargo.toml", &lib), ("gallery/src/lib.rs", "pub fn f() { tick::Instant::now(); }\n")]),
+            ["gallery/src/lib.rs:1:14"]
+        );
+        // A program of the library's own package.
+        let main = ("clock-shim/src/main.rs", "fn main() { clock_shim::Instant::now(); }\n");
+        assert_eq!(found(&[main]), ["clock-shim/src/main.rs:1:13", "gallery/src/lib.rs:2:14"]);
+    }
+
+    #[test]
+    fn what_the_crate_itself_names_so_is_its_own() {
+        let own = "mod clock_shim { pub struct Instant; impl Instant { pub fn now() {} } }\n";
+        for text in [
+            format!("{own}pub fn f() {{ clock_shim::Instant::now(); }}\n"),
+            format!("{own}mod m {{ use super::*; pub fn f() {{ clock_shim::Instant::now(); }} }}\n"),
+            "use other::clock_shim;\nuse clock_shim::Instant;\npub fn f() { Instant::now(); }\n".to_string(),
+            "use clock_shim::Instant; mod m { pub struct Instant; impl Instant { fn now() { Instant::now(); } } }".to_string(),
+            "mod up;\nmod clock_shim { pub struct Instant; impl Instant { pub fn now() {} } }\n".to_string(),
+        ] {
+            let up = ("gallery/src/up.rs", "use super::*;\npub fn f() { clock_shim::Instant::now(); }\n");
+            let files = [("gallery/src/lib.rs", text.as_str()), up];
+            let files = if text.contains("mod up;") { &files[..] } else { &files[..1] };
+            assert_eq!(found(files), [""; 0], "{text}");
+        }
+        // Edition 2015, where the path starts at the crate's root.
+        let old = GALLERY.replace("2024", "2015");
+        assert_eq!(found(&[("gallery/Cargo.toml", &old)]), [""; 0]);
+        // A package that doesn't depend on the library, and one that isn't there.
+        assert_eq!(found(&[("gallery/Cargo.toml", "[package]\nname = \"gallery\"\nedition = \"2024\"\n")]), [""; 0]);
+        assert_eq!(found(&[("clock-shim/Cargo.toml", ""), ("clock-shim/src/lib.rs", "")]), [""; 0]);
+    }
+
+    #[test]
+    fn a_change_to_a_library_is_a_finding_in_what_depends_on_it() {
+        let std = "pub use std::time::Instant;\n";
+        let own = "pub struct Instant;\nimpl Instant { pub fn now() {} }\n";
+        let features = |default: &str| format!("{SHIM}[features]\ndefault = [{default}]\nreal = []\n");
+        let by_feature = "#[cfg(feature = \"real\")] pub use std::time::Instant;\n#[cfg(not(feature = \"real\"))] mod imp;\n#[cfg(not(feature = \"real\"))] pub use imp::Instant;\n";
+        let moved = format!("{SHIM}[lib]\npath = \"src/imp.rs\"\n");
+        let (on, off) = (features("\"real\""), features(""));
+        let (lib, imp, manifest) = ("clock-shim/src/lib.rs", "clock-shim/src/imp.rs", "clock-shim/Cargo.toml");
+        let states: Vec<Vec<(&str, &str)>> = vec![
+            vec![],
+            vec![(lib, own)],
+            vec![(lib, "mod imp;\npub use imp::Instant;\n"), (imp, std)],
+            vec![(lib, "mod imp;\npub use imp::Instant;\n"), (imp, own)],
+            vec![(lib, "mod imp;\npub use imp::Instant;\n"), (imp, "#![cfg(windows)]\npub use std::time::Instant;\n")],
+            vec![(lib, own), (imp, std), (manifest, &moved)],
+            vec![(lib, by_feature), (imp, own), (manifest, &on)],
+            vec![(lib, by_feature), (imp, own), (manifest, &off)],
+            vec![("clippy.toml", "")],
+            vec![("gallery/Cargo.toml", "[package]\nname = \"gallery\"\nedition = \"2024\"\n")],
+        ];
+        let config = Config::with_every_preview();
+        let mut any = 0;
+        for base in states.iter().map(|files| tree(files)) {
+            for head in states.iter().map(|files| tree(files)) {
+                let all: BTreeSet<PathBuf> = base.paths().iter().chain(head.paths()).cloned().collect();
+                let changed: Vec<PathBuf> = all.into_iter().filter(|p| base.read(p) != head.read(p)).collect();
+                let [was, now] = [&base, &head].map(|side| lint_located(side, &config, &mut Cache::default(), 1));
+                let change = lint_change(&base, &head, &changed, &config, &mut Cache::default(), 1);
+                let places = |added: Vec<crate::Added>| {
+                    let mut all: Vec<_> = added.into_iter().map(|a| (a.at.path, a.at.finding.line, a.at.finding.lint.name())).collect();
+                    all.sort_unstable();
+                    all
+                };
+                let (got, want) = (places(change.added), places(subtract(&was, &now)));
+                assert_eq!(got, want, "{changed:?}");
+                any += got.iter().filter(|(path, _, lint)| path == "gallery/src/lib.rs" && *lint == Lint::DisallowedMethods.name()).count();
+            }
+        }
+        // From each of the six states without a finding to each of the four with one.
+        assert_eq!(any, 24);
+    }
+
+    /// The module of the library's name hid it in another file of the package.
+    #[test]
+    fn a_module_that_goes_is_a_finding_in_the_files_beside_it() {
+        let up = ("gallery/src/up.rs", "use super::*;\npub fn f() { clock_shim::Instant::now(); }\n");
+        let own = ("gallery/src/own.rs", "pub mod clock_shim { pub struct Instant; impl Instant { pub fn now() {} } }\n");
+        let lib = ("gallery/src/lib.rs", "mod own;\nmod up;\npub use own::*;\n");
+        let (base, head) = (tree(&[lib, own, up]), tree(&[lib, (own.0, "pub fn f() {}\n"), up]));
+        let changed = [PathBuf::from(own.0)];
+        let change = lint_change(&base, &head, &changed, &Config::with_every_preview(), &mut Cache::default(), 1);
+        let got: Vec<_> =
+            change.added.iter().filter(|a| a.at.finding.lint == Lint::DisallowedMethods).map(|a| a.at.path.as_str()).collect();
+        assert_eq!(got, ["gallery/src/up.rs"]);
+    }
+
+    /// A change to that file is seen in the package that it is in, not in the library's.
+    #[test]
+    fn a_module_from_another_package_is_not_read() {
+        let lib = "#[path = \"../../gallery/src/made.rs\"]\nmod made;\npub use made::Instant;\npub use std::thread::sleep;\n";
+        assert_eq!(found(&[("clock-shim/src/lib.rs", lib), ("gallery/src/made.rs", "pub use std::time::Instant;\n")]), [""; 0]);
+    }
+}

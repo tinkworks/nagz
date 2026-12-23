@@ -5,6 +5,29 @@ use crate::Lint;
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 use std::cell::Cell;
 
+/// Where `word`, of three different ASCII letters, is in `text`, also in a longer word. It is for what every file is asked:
+/// most bytes are stepped over, by how far a `word` can start after the ones looked at.
+pub(crate) fn places(text: &str, word: [u8; 3]) -> impl Iterator<Item = usize> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(last) = bytes.get(at + 2) {
+            let from = at;
+            at += if *last == word[1] {
+                1
+            } else if *last == word[0] {
+                2
+            } else {
+                3
+            };
+            if *last == word[2] && bytes[from..].starts_with(&word) {
+                return Some(from);
+            }
+        }
+        None
+    })
+}
+
 /// Names that a file may have, which a lint needs to know of before it looks at the many nodes that could be its.
 #[derive(Clone, Copy)]
 pub(crate) struct Names {

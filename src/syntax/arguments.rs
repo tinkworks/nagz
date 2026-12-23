@@ -201,6 +201,8 @@ pub(crate) struct OwnMacros<'a> {
     renames: OnceCell<bool>,
     /// A `use` of another crate's than std's has a `*`.
     globs: OnceCell<bool>,
+    /// See [`OwnMacros::listed`].
+    listed: OnceCell<Vec<String>>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -217,7 +219,16 @@ struct Found {
 
 impl<'a> OwnMacros<'a> {
     pub(crate) fn new(text: &'a str, file: &SyntaxNode, package: &'a StdNames, year: u16) -> OwnMacros<'a> {
-        OwnMacros { year, text, file: file.clone(), package, found: OnceCell::new(), renames: OnceCell::new(), globs: OnceCell::new() }
+        OwnMacros {
+            year,
+            text,
+            file: file.clone(),
+            package,
+            found: OnceCell::new(),
+            renames: OnceCell::new(),
+            globs: OnceCell::new(),
+            listed: OnceCell::new(),
+        }
     }
 
     fn found(&self) -> &Found {
@@ -253,6 +264,32 @@ impl<'a> OwnMacros<'a> {
                 .any(|t| t.parent().and_then(ast::Use::cast).and_then(|u| u.use_tree()).is_some_and(|t| foreign_glob(&t, None)))
         };
         (!*self.globs.get_or_init(globs)).then_some(alias.as_str())
+    }
+
+    /// The last names that `names` gives, and each name that a `use .. as` of the file, in any scope, gives to one of those.
+    pub(crate) fn listed<'n, I: Iterator<Item = &'n str>>(&self, names: impl FnOnce() -> I) -> &[String] {
+        self.listed.get_or_init(|| {
+            let mut out: Vec<String> = names().map(String::from).collect();
+            let import = |at: usize| &self.text[at..at + self.text[at..].find(';').unwrap_or(0)];
+            if super::scan::places(self.text, *b"use").any(|at| import(at).contains("as")) {
+                let trees = tokens_of(self.text, &self.file, "as").filter_map(|t| ast::UseTree::cast(t.parent()?.parent()?));
+                let renamed = |tree: ast::UseTree| {
+                    let old = tree.path()?.segment()?.name_ref()?;
+                    let listed = out.iter().any(|name| name == bare(old.text()));
+                    if listed { Some(bare(tree.rename()?.name()?.text()).to_string()) } else { None }
+                };
+                let renamed: Vec<String> = trees.filter_map(renamed).collect();
+                out.extend(renamed);
+            }
+            out.sort_unstable();
+            out.dedup();
+            out
+        })
+    }
+
+    /// The text of `tree`, when it is in the file's own tree.
+    pub(crate) fn text_of(&self, tree: &SyntaxNode) -> Option<&str> {
+        self.text.get(std::ops::Range::<usize>::from(tree.text_range()))
     }
 
     /// Is one of `names` a word in a `macro_rules!` of the function around `node`?
@@ -450,7 +487,8 @@ pub(super) fn check(
     super::uses::macro_call(call, name, tree, config, own, outside, sink);
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
-    let walk = may_find(tree) || super::flow::may_find(name.text(), tree, config) || super::uses::may_find(tree, config);
+    let walk =
+        may_find(tree) || super::flow::may_find(name.text(), tree, config) || super::uses::may_find(tree, config, own, outside.is_none());
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
         return;
     }
