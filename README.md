@@ -18,6 +18,9 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 
 ## Use
 
+nagz gives clippy 1.100.1's findings. When the root's `rust-toolchain.toml` or `rust-toolchain` pins an older release (`1.N` or `1.N.P`; `stable` or a
+nightly says nothing), nagz warns once on stderr: findings of lints that changed in between can differ from those of that `cargo clippy`.
+
 ```bash
 nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
 nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
@@ -26,7 +29,7 @@ nagz [root] -D warnings                    # what is at warn is at deny, as `car
 nagz [root] --skip bench                   # not the files in there that no crate is seen to load (repeatable)
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
 nagz [root] --preview clippy::todo         # checks a lint that is in preview ("Proven and preview"; repeatable, or `all`)
-nagz --version                             # prints `nagz <version>` and checks nothing (alone, or -V)
+nagz --version                             # prints `nagz <version> (matches clippy 1.100.1)` and checks nothing (alone, or -V)
 ```
 
 `root` is a directory, the current one when left out; it and the options go in any order.
