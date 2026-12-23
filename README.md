@@ -452,26 +452,33 @@ nagz [root] --types        # with every other option but --base, --skip and --do
 
 - **It turns no lint on.** Both lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With neither on, it says so and loads nothing.
-- **What changes:** without types nagz reports what the syntax shows, so it leaves out a call on a field or on a function's
-  result, and can take another type's `unwrap` for std's. With `--types` the type of the receiver decides, by clippy's rules.
+- **What changes:** without types nagz goes by the syntax. It reports another type's `unwrap` as if it were std's, and it misses
+  an `expect` whose argument it can't see to be a message, such as `x.expect(msg::MSG)`, and a call by path through another
+  file's alias, such as `msg::Opt::unwrap(x)`. With `--types` the type of the receiver decides, by clippy's rules.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
   `cfg(test)`. It infers the types of a body only when a call of one of the names is in it.
 - **What has no answer is an error** (exit code 4, with the file and line): a receiver without a type, a macro that can't be
-  expanded and has one of the names in its arguments, code that only a build without `cfg(test)` has. A workspace that can't
-  be loaded, or a file that nests too deep, gives that error and no findings.
-- **Not seen:** code behind a feature that is off or for another target, as with `cargo clippy --all-targets`.
+  expanded and has one of the names in its arguments, code that only a build without `cfg(test)` has, a constant in a type
+  (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
+  can't be loaded, or a file that nests too deep, gives that error and no findings.
+- **Not seen**, with nothing said: code behind a feature that is off or for another target, as with `cargo clippy
+  --all-targets`. And three that clippy reports: a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint
+  without the flag either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a
+  macro's arguments, under a `cfg` that `cfg(test)` turns off.
 
 `tests/types.rs` compares it with clippy. On an M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
-`-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way around, by place, level and message:
+`-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way
+around, by place, level and message:
 
 | | findings | `nagz --types` | peak memory | clippy, dependencies built | clippy, nothing built |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| tinkworks/mek at 619a442, nothing built | 4,110 | 30.0 s | 2.9 GB | | 58.0 s |
-| the same, build scripts and proc macros built | 4,110 | 17.8 s | 2.8 GB | 5.5 s | |
-| nagz itself, build scripts and proc macros built | 223 | 6.3 s | 1.0 GB | 1.6 s | |
+| tinkworks/mek at 619a442, nothing built | 4,110 | 24.8 s | 2.9 GB | | 57.4 s |
+| the same, build scripts and proc macros built | 4,110 | 16.6 s | 2.9 GB | 5.7 s | |
+| nagz itself, build scripts and proc macros built | 224 | 6.9 s | 1.1 GB | 1.7 s | |
 
-So it beats clippy only where nothing is built, and it isn't the check for every edit: each run reads the whole workspace again.
+Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats
+clippy only where nothing is built, and it isn't the check for every edit: each run reads the whole workspace again.
 
 ## Property tests
 

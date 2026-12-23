@@ -14,21 +14,20 @@ pub(crate) mod bodies;
 pub(crate) mod load;
 
 use crate::builds::NEVER;
-use crate::cfg::holds;
 use crate::modtree::View;
 use crate::needed::Whole;
-use crate::source::{Typed, lint_typed, predicate};
+use crate::source::{lint_typed, predicate};
 use crate::tree::{InCrates, lint_files, on_threads, with_crates};
-use crate::{Cache, Config, Dir, Finding, Lint, Report, nesting};
+use crate::{Cache, Config, Dir, Lint, Report, nesting};
 use bodies::Answers;
 use ra_ap_cfg::{CfgAtom, CfgDiff, CfgExpr, CfgOptions};
 use ra_ap_hir as hir;
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::salsa::Setter;
 use ra_ap_ide_db::base_db::{Crate, SourceDatabase, TargetKind, all_crates};
-use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, ast};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, ast};
 use ra_ap_vfs::{FileId, Vfs};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -117,6 +116,8 @@ struct Tier {
     answers: Answers,
     /// The files in the root, by their paths from it.
     files: HashMap<PathBuf, FileId>,
+    root: PathBuf,
+    crates: Vec<Crate>,
 }
 
 impl Tier {
@@ -142,17 +143,13 @@ impl Tier {
         let start = Instant::now();
         let answers = hir::attach_db(&db, || bodies::read(&db, &crates, lints, threads));
         let work = Work { load, infer: start.elapsed(), crates: crates.len(), bodies: answers.bodies, inferred: answers.inferred };
-        Ok((Tier { db, answers, files }, work))
+        Ok((Tier { db, answers, files, root, crates }, work))
     }
 
     /// Puts the answers of the types in `report`, in place of the syntax tier's.
     fn answer(&self, files: &[InCrates<'_>], lints: &[Lint], threads: usize, report: &mut Report) {
-        let (by_syntax, mut findings): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut report.findings).into_iter().partition(|(_, f)| lints.contains(&f.lint));
-        let mut syntactic: BTreeMap<&str, Vec<&Finding>> = BTreeMap::new();
-        for (path, f) in &by_syntax {
-            syntactic.entry(path).or_default().push(f);
-        }
+        let mut findings = std::mem::take(&mut report.findings);
+        findings.retain(|(_, f)| !lints.contains(&f.lint));
         let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
         let (ids, by_file) = (&self.files, &self.answers.sites);
         let sites = |path: &Path| ids.get(path).and_then(|id| by_file.get(id));
@@ -161,9 +158,9 @@ impl Tier {
         // `\r\n`, unless the file changed.
         let read: HashMap<&Path, &str> =
             files.iter().filter_map(|f| Some((f.path, &**self.db.file_text(*ids.get(f.path)?).text(&self.db)))).collect();
-        let done = on_threads(&files.iter().zip(&shown).collect::<Vec<_>>(), threads, |(file, shown)| {
-            let (sites, others) = (sites(file.path).unwrap_or(&none), syntactic.get(shown.as_str()));
-            if sites.is_empty() && others.is_none() {
+        let done = on_threads(files, threads, |file| {
+            let sites = sites(file.path).unwrap_or(&none);
+            if sites.is_empty() && !bodies::may_call(file.text, lints) {
                 return None;
             }
             let text = &file.text.strip_prefix('\u{feff}').unwrap_or(file.text).replace("\r\n", "\n");
@@ -174,16 +171,16 @@ impl Tier {
             // One that nests too deep has no answer: the syntax tier says so already.
             let (answer, too_deep) = nesting::watch(|| {
                 let tree = nesting::tree_in(text, year)?;
-                let typed = lint_typed(text, &tree, &file.crates, sites);
-                let unseen = others.into_iter().flatten().filter(|f| !typed.seen.contains(&(f.lint, f.line, f.column)));
-                let unseen: Vec<_> = unseen.map(|f| (f.lint, f.line, Above::of(text, &tree, f))).collect();
-                Some((typed, unseen))
+                let mut typed = lint_typed(text, &tree, &file.crates, lints, sites);
+                let unseen = std::mem::take(&mut typed.unseen).into_iter();
+                let unseen: Vec<_> = unseen.map(|(lint, line, name)| (lint, line, Above::of(&name))).collect();
+                Some((typed.findings, typed.unknown, unseen))
             });
             answer.filter(|_| !too_deep).map(Ok)
         });
         let mut untyped: BTreeSet<(String, u32, String)> = BTreeSet::new();
         for ((file, path), answer) in files.iter().zip(shown).zip(done) {
-            let (Typed { findings: found, unknown, .. }, unseen) = match answer {
+            let (found, unknown, unseen) = match answer {
                 None => continue,
                 Some(Err(why)) => {
                     untyped.insert((path, 1, why.to_owned()));
@@ -215,32 +212,82 @@ impl Tier {
         report.findings = findings;
     }
 
-    /// Why the types have no answer for a call that the syntax tier reports in `file` at `above`, or nothing when no build of
-    /// this machine's target has it: clippy doesn't look there.
+    /// Why the types have no answer for a call in `file` at `above`, or nothing when no build of this machine's target has it:
+    /// clippy doesn't look there.
     fn why_unseen(&self, file: &InCrates<'_>, above: &Above) -> Option<&'static str> {
         const WITHOUT_TEST: &str = "only a build without `cfg(test)` has this code, and --types looks at the one with it";
-        let owners = self.files.get(file.path).and_then(|id| self.answers.owners.get(id));
-        let Some(owners) = owners else {
-            // No crate has the file: a `cfg` on a `mod` leaves it out.
-            let only_without = |view: &View| {
-                let mut cfgs = view.above.attrs.iter().filter_map(|a| predicate(a));
-                let off_with = cfgs.clone().any(|cfg| holds(cfg, true) == Some(false));
-                off_with && cfgs.all(|cfg| holds(cfg, false) != Some(false))
+        if let Some(owners) = self.files.get(file.path).and_then(|id| self.answers.owners.get(id)) {
+            return match self.may_have(owners, &above.cfgs)? {
+                With::Test if !above.in_macro => Some("rust-analyzer has no body with this code"),
+                With::Test if above.names_test => {
+                    Some("a macro has this code under a `cfg` with `test`, and --types looks at the build with it")
+                }
+                // A macro may drop its arguments.
+                With::Test => None,
+                With::NoTest => Some(WITHOUT_TEST),
             };
-            return file.crates.iter().flat_map(|c| &c.views).any(only_without).then_some(WITHOUT_TEST);
-        };
-        let has = |options: &CfgOptions| above.cfgs.iter().all(|cfg| options.check(cfg) != Some(false));
-        if owners.iter().any(|k| has(k.cfg_options(&self.db))) {
-            // A macro may drop its arguments.
-            return (!above.in_macro).then_some("rust-analyzer has no code here");
+        }
+        // rust-analyzer has it as no module: a `cfg` on a `mod` leaves it out, or an `include!` has it.
+        if file.crates.iter().flat_map(|c| &c.views).all(is_unbuilt) || file.under.is_empty() {
+            return None;
+        }
+        let package = self.package_of(file.path);
+        if package.is_empty() {
+            return Some("no crate of the workspace that --types loads has this file");
+        }
+        let ways = file.under.iter().filter_map(|cfgs| self.may_have(&package, &[parsed(cfgs), above.cfgs.clone()].concat()));
+        let ways: Vec<With> = ways.collect();
+        if ways.contains(&With::Test) && !above.in_macro {
+            return Some("rust-analyzer has no body with this code");
+        }
+        ways.contains(&With::NoTest).then_some(WITHOUT_TEST)
+    }
+
+    /// The build of one of `crates` that has what is under all of `cfgs`: the one with `cfg(test)` if it does.
+    fn may_have(&self, crates: &[Crate], cfgs: &[CfgExpr]) -> Option<With> {
+        let has = |options: &CfgOptions| cfgs.iter().all(|cfg| options.check(cfg) != Some(false));
+        if crates.iter().any(|k| has(k.cfg_options(&self.db))) {
+            return Some(With::Test);
         }
         let without_test = |k: &Crate| {
             let mut options = k.cfg_options(&self.db).clone();
             options.apply_diff(CfgDiff::new(Vec::new(), vec![flag("test")]));
             !matches!(k.data(&self.db).target_kind, TargetKind::Test | TargetKind::Bench) && has(&options)
         };
-        owners.iter().any(without_test).then_some(WITHOUT_TEST)
+        crates.iter().any(without_test).then_some(With::NoTest)
     }
+
+    /// The crates of the package whose directory is the nearest above `path`.
+    fn package_of(&self, path: &Path) -> Vec<Crate> {
+        let path = self.root.join(path);
+        let dir = |k: &Crate| k.env(&self.db).get("CARGO_MANIFEST_DIR").map(PathBuf::from).filter(|dir| path.starts_with(dir));
+        let dirs: Vec<(Crate, PathBuf)> = self.crates.iter().filter_map(|k| Some((*k, dir(k)?))).collect();
+        let nearest = dirs.iter().map(|(_, dir)| dir.components().count()).max();
+        dirs.iter().filter(|(_, dir)| Some(dir.components().count()) == nearest).map(|(k, _)| *k).collect()
+    }
+}
+
+/// Which build has some code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum With {
+    Test,
+    NoTest,
+}
+
+/// The predicates `cfgs` as rust-analyzer has them.
+fn parsed(cfgs: &[String]) -> Vec<CfgExpr> {
+    let text = cfgs.iter().map(|cfg| format!("#[cfg({cfg})]\n")).chain(["fn f() {}\n".to_owned()]).collect::<String>();
+    nesting::tree(&text).map_or_else(Vec::new, |tree| tree.syntax().children().flat_map(|n| cfgs_on(&n)).collect())
+}
+
+/// The `cfg`s among the attributes of `node`.
+fn cfgs_on(node: &SyntaxNode) -> Vec<CfgExpr> {
+    let Some(node) = ast::AnyHasAttrs::cast(node.clone()) else { return Vec::new() };
+    let cfgs = ast::attrs_including_inner(&node).filter_map(|a| match a.meta()? {
+        ast::Meta::CfgMeta(m) => Some(CfgExpr::parse_from_ast(m.cfg_predicate()?)),
+        _ => None,
+    });
+    cfgs.collect()
 }
 
 /// Whether no build has the crate of `view`.
@@ -248,28 +295,27 @@ fn is_unbuilt(view: &View) -> bool {
     view.above.attrs.iter().filter_map(|a| predicate(a)).any(|cfg| cfg == NEVER)
 }
 
-/// What is around a finding of the syntax tier in its file.
+/// What is around a call in its file.
 struct Above {
     /// The `cfg`s.
     cfgs: Vec<CfgExpr>,
     /// It is in a macro's arguments.
     in_macro: bool,
+    /// Those have a `cfg` that names `test`.
+    names_test: bool,
 }
 
 impl Above {
-    fn of(text: &str, tree: &SourceFile, finding: &Finding) -> Above {
-        let line: usize = text.split_inclusive('\n').take(finding.line.saturating_sub(1) as usize).map(str::len).sum();
-        let column: usize = text[line..].chars().take(finding.column.saturating_sub(1) as usize).map(char::len_utf8).sum();
-        let at = TextSize::try_from(line + column).unwrap_or_default();
-        let token = tree.syntax().token_at_offset(at).right_biased();
-        let around: Vec<SyntaxNode> = token.iter().flat_map(SyntaxToken::parent_ancestors).collect();
-        let metas = around.iter().cloned().filter_map(ast::AnyHasAttrs::cast);
-        let metas = metas.flat_map(|n| ast::attrs_including_inner(&n).filter_map(|a| a.meta()).collect::<Vec<_>>());
-        let cfgs = metas.filter_map(|m| match m {
-            ast::Meta::CfgMeta(m) => Some(CfgExpr::parse_from_ast(m.cfg_predicate()?)),
-            _ => None,
-        });
-        Above { cfgs: cfgs.collect(), in_macro: around.iter().any(|n| n.kind() == SyntaxKind::TOKEN_TREE) }
+    fn of(name: &SyntaxToken) -> Above {
+        let around: Vec<SyntaxNode> = name.parent_ancestors().collect();
+        let args = around.iter().rfind(|n| n.kind() == SyntaxKind::TOKEN_TREE);
+        let is_test = |t: &SyntaxToken| {
+            let of_cfg =
+                |tree: &SyntaxNode| tree.prev_sibling_or_token().and_then(NodeOrToken::into_token).is_some_and(|t| t.text() == "cfg");
+            t.text() == "test" && t.parent_ancestors().any(|tree| of_cfg(&tree))
+        };
+        let names_test = args.is_some_and(|a| a.descendants_with_tokens().filter_map(NodeOrToken::into_token).any(|t| is_test(&t)));
+        Above { cfgs: around.iter().flat_map(cfgs_on).collect(), in_macro: args.is_some(), names_test }
     }
 }
 

@@ -52,7 +52,7 @@ pub(crate) struct Site {
 }
 
 /// The names that the two lints look for, each with its lint and whether it takes the other side of a `Result`.
-fn named(name: &str) -> Option<(Lint, bool)> {
+pub(crate) fn named(name: &str) -> Option<(Lint, bool)> {
     match name {
         "unwrap" => Some((Lint::UnwrapUsed, false)),
         "unwrap_err" => Some((Lint::UnwrapUsed, true)),
@@ -63,7 +63,7 @@ fn named(name: &str) -> Option<(Lint, bool)> {
 }
 
 /// Whether `text` may lead to a call of a name of one of `lints`: it has the name as a word, or includes a file.
-fn may_call(text: &str, lints: &[Lint]) -> bool {
+pub(crate) fn may_call(text: &str, lints: &[Lint]) -> bool {
     let word = |c: char| c == '_' || c.is_alphanumeric();
     let has = |name: &str| {
         text.match_indices(name).any(|(at, _)| {
@@ -338,10 +338,8 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
         if let Some(callee) = callee
             && !matches!(infer.assoc_resolutions_for_expr(callee), Some((CandidateId::FunctionId(f), _)) if FunctionSignature::of(db, f).name.as_str() == name_of(lint, err))
         {
-            if !is_unknown(infer.expr_ty(callee)) {
-                continue;
-            }
-            out.sites.push((file, Site { lint, range, verdict: Verdict::Unknown, constant: !runs.contains(&id), attrs }));
+            let verdict = if is_unknown(infer.expr_ty(callee)) { Verdict::Unknown } else { Verdict::Quiet };
+            out.sites.push((file, Site { lint, range, verdict, constant: !runs.contains(&id), attrs }));
             continue;
         }
         let verdict = verdict(db, def, infer.expr_ty(receiver), lint, err);

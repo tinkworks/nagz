@@ -507,7 +507,7 @@ pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, 
         if crates.is_empty() {
             crates.extend(alone_as(path, source.root(), &guessed, (&packages.configs[*at], &in_tree[*at])));
         }
-        Some(InCrates { path: path.strip_prefix(source.root()).unwrap_or(path), text, crates })
+        Some(InCrates { path: path.strip_prefix(source.root()).unwrap_or(path), text, crates, under: tree.under(path) })
     });
     then(&all.collect::<Vec<_>>())
 }
@@ -518,6 +518,8 @@ pub(crate) struct InCrates<'a> {
     pub(crate) path: &'a Path,
     pub(crate) text: &'a str,
     pub(crate) crates: Vec<Crates<'a>>,
+    /// [`ModTree::under`]: none for a file that no crate is seen to have.
+    pub(crate) under: Vec<Vec<String>>,
 }
 
 /// Which files a scoped run reads and which of them it lints.

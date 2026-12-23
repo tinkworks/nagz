@@ -150,6 +150,45 @@ fn what_has_no_answer_is_said() {
     }
 }
 
+/// The calls that the syntax tier misses too: only their text says that they have no answer.
+#[test]
+fn what_the_syntax_misses_has_no_answer_either() {
+    let lib = "mod msg;\n\
+               #[cfg(not(test))]\npub fn by_method() -> u8 {\n    msg::gives().expect(msg::MSG)\n}\n\
+               #[cfg(not(test))]\npub fn by_path(v: Option<u8>) -> u8 {\n    msg::Opt::unwrap(v)\n}\n\
+               pub struct A {\n    pub a: [u8; msg::length().expect(msg::MSG)],\n}\n\
+               items! {\n    #[cfg(not(test))]\n    pub fn made() -> u8 {\n        msg::gives().expect(msg::MSG)\n    }\n}\n\
+               #[cfg(not(test))]\nmod plain;\n\
+               #[cfg(target_os = \"solaris\")]\nmod solaris;\n\
+               #[allow(clippy::expect_used)]\npub struct B {\n    pub b: [u8; msg::length().expect(msg::MSG)],\n}\n\
+               pub fn module(v: Option<u8>) -> u8 {\n    msg::unwrap(v)\n}\n\
+               #[cfg(all(test, not(test)))]\npub fn never() -> u8 {\n    msg::gives().expect(msg::MSG)\n}\n";
+    let msg = "#![allow(dead_code)]\npub const MSG: &str = \"no value\";\npub type Opt = Option<u8>;\n\
+               pub const fn length() -> Option<usize> {\n    Some(1)\n}\npub fn gives() -> Opt {\n    None\n}\n\
+               pub fn unwrap(v: Opt) -> u8 {\n    v.unwrap_or(1)\n}\n";
+    let dir = Dir::library("missed", &format!("macro_rules! items {{\n    ($($t:tt)*) => {{ $($t)* }};\n}}\n{lib}"));
+    let call = "pub fn f() -> u8 {\n    crate::msg::gives().expect(crate::msg::MSG)\n}\n";
+    dir.write("clippy.toml", "allow-expect-in-consts = false\n").write("src/msg.rs", msg);
+    dir.write("src/plain.rs", call).write("src/solaris.rs", call);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert_eq!(nagz(&out), Findings::new());
+    let gaps = err.lines().filter_map(|l| l.strip_prefix("error: ")?.split_once(" wasn't checked: line "));
+    let gaps: Vec<(&str, &str)> = gaps.map(|(file, rest)| (file, rest.split(':').next().expect("a line"))).collect();
+    assert_eq!(
+        gaps,
+        [("src/lib.rs", "7"), ("src/lib.rs", "11"), ("src/lib.rs", "14"), ("src/lib.rs", "19"), ("src/plain.rs", "2")],
+        "{err}"
+    );
+    // Clippy finds each of them, and none of the others.
+    let found = clippy(&dir);
+    let place = |f: &String| Some(f.split_once(" at ")?.1.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
+    let clippys: BTreeSet<String> = found.keys().filter_map(place).collect();
+    let ours: BTreeSet<String> = gaps.iter().map(|(file, line)| format!("{file}:{line}")).collect();
+    assert_eq!(ours, clippys);
+}
+
 /// Nothing is loaded when no lint on types is on, and a workspace that would not load is fine then.
 #[test]
 fn no_lint_on_types_loads_nothing() {

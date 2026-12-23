@@ -583,6 +583,9 @@ pub(crate) struct ModTree {
     built: HashSet<(PathBuf, usize)>,
     /// See [`ModTree::by_macros`].
     by_macros: HashSet<PathBuf>,
+    /// See [`ModTree::under`].
+    #[cfg(feature = "types")]
+    under: HashMap<PathBuf, BTreeSet<Vec<String>>>,
 }
 
 impl ModTree {
@@ -693,6 +696,13 @@ impl ModTree {
         self.files.get(file).map_or(&[], Vec::as_slice)
     }
 
+    /// The predicates of every `cfg` above `file`, once for each `mod` or target that has it: a view has only those that nagz
+    /// judges, which none on a target's name is.
+    #[cfg(feature = "types")]
+    pub(crate) fn under(&self, file: &Path) -> Vec<Vec<String>> {
+        self.under.get(file).into_iter().flatten().cloned().collect()
+    }
+
     /// Whether no target's crate has any file.
     pub(crate) fn is_empty(&self) -> bool {
         self.files.is_empty()
@@ -744,6 +754,8 @@ impl ModTree {
         if around.iter().any(|f| f == file) {
             return;
         }
+        #[cfg(feature = "types")]
+        self.under.entry(file.to_path_buf()).or_default().insert(conds.to_vec());
         let known = self.files.entry(file.to_path_buf()).or_default();
         let seen = known.iter().any(|(of, known)| *of == package && *known == view);
         // A way that is known is walked again only when a build may have it and the walks before had it in none.
