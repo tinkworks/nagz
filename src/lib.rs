@@ -27,6 +27,7 @@ mod idle;
 mod item_names;
 mod item_options;
 mod krate;
+mod levels;
 mod lints;
 mod main_recursion;
 mod manifest;
