@@ -18,7 +18,9 @@
 //!   another of std's macro names to a macro of its own;
 //! - every `.rs` file when the `clippy.toml` that the root's own package gets is another, also one above the root;
 //! - every file that is no target of the package of a changed file, though it is in one of cargo's usual places, or that is one on
-//!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro.
+//!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro;
+//! - every file of the packages read of which another module, or none, is guessed to load it now ([`crate::generated`]). Only the two
+//!   runs tell that, so both are made again with these files: rare, and the cache has the others.
 //!
 //! `missing_safety_doc` and `duplicate_mod` depend on a file's whole crate. They run on every file of the packages
 //! of the reached files, and their findings count in all of those files.
@@ -87,6 +89,10 @@ pub struct Change {
     pub unchecked_base: Vec<(String, String)>,
     /// See [`Report::warnings`](crate::Report::warnings), at the head.
     pub warnings: Vec<(String, String)>,
+    /// See [`Report::guessed`](crate::Report::guessed), at the head.
+    pub guessed: Vec<(String, String)>,
+    /// Those of [`Report::alone`](crate::Report::alone) at the head that have one of the findings in [`Change::added`].
+    pub alone: Vec<String>,
     /// See [`Report::skips`](crate::Report::skips): the files are those of the change at the head, and a path is there when either
     /// side has a Rust file in it.
     pub skips: Vec<Skip>,
@@ -371,11 +377,18 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
     let [base, head] = &[base, head].map(|side| Whole::with_conf_dir(side, config.conf_dir.as_deref()));
     let mut scope = reach(base, head, changed);
-    let (mut before, no_crate_s) = lint_scoped(base, config, cache, threads, Some(&scope));
-    let (mut after, no_crate_s_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    let (mut before, no_crate_s, mut guessed) = lint_scoped(base, config, cache, threads, Some(&scope));
+    let (mut after, no_crate_s_now, mut guessed_now) = lint_scoped(head, config, cache, threads, Some(&scope));
     if scope.changed.iter().any(|p| no_crate_s.contains(p) || no_crate_s_now.contains(p)) {
         // A crate of a package that wasn't read may load it: rare enough to read them all, on both sides alike.
         scope.read = vec![head.root().to_path_buf()];
+        (before, _, guessed) = lint_scoped(base, config, cache, threads, Some(&scope));
+        (after, _, guessed_now) = lint_scoped(head, config, cache, threads, Some(&scope));
+    }
+    let mut more = guessed.differ(&guessed_now);
+    more.retain(|path| !scope.all && !scope.lint.contains(path));
+    if !more.is_empty() {
+        scope.lint.extend(more);
         before = lint_scoped(base, config, cache, threads, Some(&scope)).0;
         after = lint_scoped(head, config, cache, threads, Some(&scope)).0;
     }
@@ -394,6 +407,8 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         unchecked_base,
         unchecked,
         warnings: after.warnings,
+        guessed: after.guessed,
+        alone: after.alone,
         skips: after.skips,
         unreadable: after.unreadable,
         skipped: after.skipped,
@@ -401,6 +416,7 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         added: Vec::new(),
     };
     change.added = subtract(&locate(base, before.findings), &locate(head, after.findings));
+    change.alone.retain(|path| change.added.iter().any(|a| a.at.path == *path));
     change
 }
 

@@ -104,8 +104,28 @@ such as `println!` take and a word after `fn` or `.`. An `include!` whose path n
 unless its file says `OUT_DIR`. So nagz may lint one that clippy doesn't read. It misses the findings of one that a macro loads without
 naming it (`all_tests!()` of a crate that isn't in the tree, or a macro of your own that is given `env!("LIST")`), that a file which a
 build script wrote loads, or that a macro with the name of one of std's loads. When cargo refuses the manifest, every file
-is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy doesn't read
-it. `--skip` leaves such files out.
+is linted. Any other file that no crate is seen to load, such as a `src/old.rs`, is linted by itself, though clippy may not read it: without
+the levels and the `cfg(test)` of any module. When it has a finding, a `note:` on stderr names it; the exit code doesn't change.
+`--skip` leaves such files out.
+
+nagz runs no build script and reads nothing that one wrote. When a module has `include!(concat!(env!("OUT_DIR"), "/cases.rs"))`, the
+`mod`s that load its files may be in there, so nagz **guesses**: a file of the package that no crate is seen to load, and that no other code names, gets the levels
+and the `cfg(test)` above that `include!` when it is
+
+- below the directory where the modules of the module with the `include!` live (`src/tests/cases/` for one in the `mod cases { .. }` of
+  `src/tests.rs`), the nearest such directory first; or else
+- a file that a string in the build script's root file names, or below a directory that one names (`"src/tests/cases"`,
+  `.join("src").join("cases")`, `"cargo:rerun-if-changed=checks"`). Then each such `include!` of the package may load it, and it has the levels
+  of each. When the package also has one in the arguments of a macro (`cfg_if! { .. }`) or in a function, or an `include!` whose path nagz
+  can't tell (`include!(env!("LIST"))`), the file is linted by itself too.
+
+Code that names the file, by the rule above (`include!("sys/a.rs")`, `modules!(a b)`, `automod::dir!("src/sys")`), may load it: then nagz
+guesses nothing, and the file is linted by itself with what it loads. A name that is there by chance costs findings that clippy doesn't have. Of
+a build script, only an `include!` counts so.
+
+A directory that holds the root of a target, as `src/` and `tests/` do, counts for neither. A `note:` on stderr names the directory, how many
+files and which `include!`. Where the guess is wrong, the levels are too: a finding can be missing or one too many. One can be missing where the
+nearest directory's `include!` is for tests and another module loads the file. The lints that need a whole crate don't see such a file in it.
 
 ### Leave files out
 
@@ -232,7 +252,8 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 
 `--base` lints, on both sides, only the files the change can reach: the files it changed, every file under a changed
 `Cargo.toml` or `clippy.toml` or in the package of a changed crate root, and every file in and below the directory of
-a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), with the files
+a changed file whose `mod`s or inner attributes changed (the whole package when its `mod`s have a `#[path]`), the files of those packages
+that another module of a build script's, or none, is guessed to load now, with the files
 that those load, however many `#[path]`s away, and in a changed file's package the files that are no
 target though they are in one of the usual places. A symbolic link's file changes with the one it leads to. A base file git
 can't give is an error (exit 3), and a module or a `clippy.toml` in the root that git ignores isn't seen. A `clippy.toml` above the
