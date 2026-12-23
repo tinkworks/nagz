@@ -7,6 +7,7 @@ use crate::modtree::{module_name, squeeze};
 use crate::nesting;
 use crate::safety_doc::{self, Docs};
 use crate::source::{LineIndex, head_start};
+use crate::syntax::flow::loops::{self, over_one};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
@@ -232,7 +233,7 @@ pub(crate) fn after_lines(text: &str) -> &str {
 }
 
 /// `text` without the space and the `//` comments at its end. A `//` in a string is taken for one too.
-fn before_lines(text: &str) -> &str {
+pub(crate) fn before_lines(text: &str) -> &str {
     let mut rest = text.trim_end();
     for _ in 0..MOST_LINES {
         let line = rest.rfind('\n').map_or(0, |at| at + 1);
@@ -300,6 +301,7 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
         has_async: text.contains("async"),
         paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         keys: given_keys(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
+        loops: over_one(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
     };
     let mut items = Vec::new();
     for item in file.items() {
@@ -500,6 +502,8 @@ struct Reader<'a> {
     paths: Vec<TextSize>,
     /// Where it has an attribute whose key a macro's call gives.
     keys: Vec<TextSize>,
+    /// Where it may have a `for` over one element, which `single_element_loop` may leave to the crate.
+    loops: Vec<TextSize>,
 }
 
 /// Those of `places`, which are in order, that are in `node`.
@@ -621,6 +625,10 @@ impl Reader<'_> {
         if self.has_async {
             crate::syntax::uses::unused_async::candidates(node, &mut candidates);
         }
+        // Those of a module's items are theirs.
+        if node.kind() != SyntaxKind::MODULE && !those_in(&self.loops, node).is_empty() {
+            loops::candidates(node, &mut candidates);
+        }
         for c in candidates {
             // What can't be exported has been reported by the file.
             let gate = match &c.via {
@@ -630,6 +638,7 @@ impl Reader<'_> {
                 Via::Unnamed(name) => Gate::Unnamed(name.clone()),
                 Via::Lacks(what) => Gate::Lacks(what.clone()),
                 Via::ByMacro(name) => Gate::ByMacro(name.clone()),
+                Via::Jumps(calls) => Gate::Jumps(calls.clone()),
                 // What nothing exports waits for its traits, if it has any.
                 _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,
                 _ => continue,

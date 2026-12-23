@@ -1,10 +1,11 @@
 //! What the macros that a crate calls do to it where its own text doesn't show it: a macro of another package of the tree, or of
-//! another file, that uses one of its names or loads a file ([`crate::syntax::uses::macros`] reads one file's).
+//! another file, that uses one of its names, loads a file or jumps out of a loop ([`crate::syntax::uses::macros`] reads one file's).
 //!
-//! Only a name that would be a finding is asked for, after all else let it through: the packages that a crate depends on are read
-//! for that alone. A macro of a package that isn't in the tree can't be read, and is taken for one that knows none of the names.
+//! Only a name or a loop that would be a finding is asked for, after all else let it through: the packages that a crate depends on are read
+//! for that alone. A macro of a package that isn't in the tree can't be read, and is taken for one that knows none of the names and doesn't jump.
 
 use crate::files::Files;
+use crate::gated::Call;
 use crate::krate::Crate;
 use crate::manifest;
 use crate::modtree::inside;
@@ -105,6 +106,8 @@ pub(crate) struct Macros {
     all_taken: OnceCell<(HashSet<String>, bool)>,
     /// See [`Macros::load_beside`].
     beside: OnceCell<bool>,
+    /// The macros that may jump: found once for all loops.
+    jumping: OnceCell<HashSet<String>>,
 }
 
 /// Macros by their names: those that are called with a `!`, and those that an attribute or a derive may name.
@@ -159,13 +162,14 @@ impl Macros {
                     all.named.extend(rule.named);
                     all.calls.extend(rule.calls);
                     all.loads = all.loads.max(rule.loads);
+                    all.jumps |= rule.jumps;
                 }
                 rules.extend(names.into_iter().map(|name| Rule { name, is_proc: true, ..all.clone() }));
             } else {
                 rules.extend(package.files.iter().filter_map(|f| scan(f)).flat_map(|s| s.rules));
             }
         }
-        Macros { rules, own, files, takers: OnceCell::new(), all_taken: OnceCell::new(), beside: OnceCell::new() }
+        Macros { rules, own, files, takers: OnceCell::new(), all_taken: OnceCell::new(), beside: OnceCell::new(), jumping: OnceCell::new() }
     }
 
     /// The macros that `starts` says yes to, and those that call one of them.
@@ -237,6 +241,21 @@ impl Macros {
         *any || taken.contains(name) || self.calls(&self.reaching(|i, rule| i >= self.own && rule.named.contains(name)), texts)
     }
 
+    /// May one of `calls`, which the file `path` has in a loop, write a `break`, a `continue` or what the compiler makes one of? By their
+    /// names alone, but for one that the file itself defines.
+    pub(crate) fn may_jump(&self, path: &Path, calls: &[Call]) -> bool {
+        let jumping = self.jumping.get_or_init(|| self.reaching(|_, rule| rule.jumps).called.into_iter().map(str::to_string).collect());
+        let of_file = || self.files.get(path).into_iter().flat_map(|scan| &scan.rules);
+        calls.iter().any(|call| {
+            if call.own {
+                let mut rules = of_file().filter(|rule| rule.name == call.name);
+                rules.any(|rule| rule.jumps || rule.calls.iter().any(|name| jumping.contains(name)))
+            } else {
+                jumping.contains(&call.name)
+            }
+        })
+    }
+
     /// Does the crate call a macro of another package that writes a `mod name;`?
     pub(crate) fn load_beside(&self, texts: &Texts<'_>) -> bool {
         *self.beside.get_or_init(|| self.call_one_that_loads(Loads::Beside, texts))
@@ -300,6 +319,61 @@ mod tests {
         assert!(unused(&lib, &rule("m", "let _ = crate::f();"), &[]));
         assert!(unused(&lib, &(rule("other", "let _ = crate::f; include!(\"x.in\");") + &rule("m", "")), &[]));
         assert!(unused("pub fn b() { ext::m!(); }\nasync fn f() {}\n", &rule("m", "let _ = 1;"), &[]));
+    }
+
+    /// The lines of `src/n.rs` where `single_element_loop` is found, with `body` in the loop, when `src/m.rs` has the macros `m`.
+    fn loops(m: &str, body: &str, ext: &str) -> bool {
+        let n = format!("pub fn f(a: u8) {{\n    for x in [a] {{ {body} }}\n}}\n");
+        reported(Lint::SingleElementLoop, "#[macro_use] mod m;\nmod n;\n", ext, &[("src/m.rs", m), ("src/n.rs", &n)])
+    }
+
+    /// #123.
+    #[test]
+    fn a_macro_of_another_file_or_package_may_jump_out_of_a_loop() {
+        let each = "macro_rules! each { ($x:expr) => { for i in 0..$x { g(i); } } }\n";
+        for body in ["each!(x);", "crate::m::each!(x);", "crate::each! { x }", "println!(\"{:?}\", each!(x));", "if x > 1 { each![x] }"] {
+            assert!(!loops(each, body, ""), "{body}");
+        }
+        for jump in ["break", "continue", "while a() {}", "f.await", "loop { break }"] {
+            assert!(!loops(&rule("j", jump), "j!();", ""), "{jump}");
+            assert!(!loops("", "ext::j!();", &rule("j", jump)), "{jump}");
+        }
+        assert!(!loops("", "ext::m!();", &(rule("j", "break") + &rule("m", "$crate::j!()"))));
+        // None of these writes one in the loop's own body, or is called there.
+        for (m, body) in [
+            (rule("j", "loop {}"), "j!();"),
+            (rule("j", "impl A for B {}"), "j!();"),
+            (rule("j", "let await_all = 1;"), "j!();"),
+            (rule("j", "break"), "g(x);"),
+            (rule("j", "break"), "g(|| j!());"),
+            (rule("j", "break"), "k!();"),
+            (rule("println", "break"), "println!(\"{x}\"); std::println!();"),
+        ] {
+            assert!(loops(&m, body, ""), "{m}{body}");
+        }
+    }
+
+    /// A macro that the loop's file defines is the one that it calls by the name alone.
+    #[test]
+    fn a_macro_of_the_loop_s_own_file_comes_before_another_s() {
+        let of = |own: &str, body: &str| {
+            let n = format!("{own}pub fn f(a: u8) {{\n    for x in [a] {{ {body} }}\n}}\n");
+            let files = [("src/m.rs", &*(rule("j", "break") + &rule("k", "1"))), ("src/n.rs", &n)];
+            reported(Lint::SingleElementLoop, "#[macro_use] mod m;\nmod n;\n", "", &files)
+        };
+        assert!(of("macro_rules! j { () => { 1 } }\n", "j!();"));
+        assert!(!of("macro_rules! j { () => { 1 } }\n", "crate::j!();"));
+        assert!(!of("macro_rules! o { () => { j!() } }\n", "o!();") && of("macro_rules! o { () => { k!() } }\n", "o!();"));
+    }
+
+    #[test]
+    fn a_proc_macro_may_jump_by_its_code_and_not_by_its_messages() {
+        let of = |pm: &str| {
+            let pm = format!("#[proc_macro] pub fn m(_: T) -> T {{ {pm} }}\n");
+            let lib = "pub fn f(a: u8) {\n    for x in [a] { pm::m!(x); }\n}\n";
+            reported(Lint::SingleElementLoop, lib, "", &[("pm/src/lib.rs", &pm)])
+        };
+        assert!(!of("quote! { for i in 0..3 {} }") && of("quote! { 1 }") && of("panic!(\"can't continue for x in y\")"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use super::items::{is_no_item, visibility};
 use super::literals::{is_expression, suffix};
 use super::scan::{Demand, wanted};
 use super::{Place, Sink};
-use crate::source::{head_start, own_attrs};
+use crate::source::{cfg_attr, head_start, own_attrs, predicate};
 use crate::work::counted;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
@@ -94,9 +94,24 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 }
 
 /// Is `node` in a build with the package's features, whatever its target is, with the macro calls that it is in the arguments of?
+/// Not when a `cfg_attr` on it or around it gives a `cfg`: whether that one is on isn't asked.
 fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
     let calls = std::iter::successors(outside, |p| p.outside).map(|p| p.call);
-    std::iter::once(node).chain(calls).all(|n| super::impls::is_built(n, config))
+    std::iter::once(node).chain(calls).all(|n| {
+        let mut predicates = Vec::new();
+        for attribute in n.ancestors().flat_map(|a| own_attrs(&a)) {
+            if gives_a_cfg(&attribute) {
+                return false;
+            }
+            predicates.extend(predicate(&attribute).map(str::to_string));
+        }
+        crate::cfg::surely_built(predicates.iter(), &config.features)
+    })
+}
+
+/// Is the attribute `cfg_attr(a, cfg(b))`? `cfg_attr(a, doc(cfg(b)))` isn't.
+fn gives_a_cfg(attribute: &str) -> bool {
+    cfg_attr(attribute).is_some_and(|(_, given)| given.into_iter().any(|a| predicate(a).is_some() || gives_a_cfg(a)))
 }
 
 /// Can the token have one of these lints find something in the arguments of a macro of std's? `last` is the kind of the token
@@ -161,7 +176,7 @@ fn number(node: &SyntaxNode, sink: &mut Sink<'_>) {
 fn is_kept(field: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
     let mut has_cfg = false;
     for attribute in own_attrs(field) {
-        if attribute.starts_with("cfg_attr(") && attribute.contains("cfg(") {
+        if gives_a_cfg(&attribute) {
             return false;
         }
         has_cfg |= attribute.starts_with("cfg(");
@@ -267,25 +282,32 @@ fn self_import(node: &SyntaxNode, tree: &ast::UseTree, is_all: bool, sink: &mut 
 /// What the lints of this module and `precedence_bits` get wrong, which [`Lint::gap`] says.
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
-        Lint::PrecedenceBits => "code that a macro writes, and that in the arguments of a macro that isn't std's",
+        Lint::PrecedenceBits => {
+            "code that a macro writes, and that in the arguments of a macro that isn't std's; code under a `cfg` that is off, which is \
+             reported"
+        }
         Lint::FieldScopedVisibilityModifiers => {
-            "a field with a `cfg_attr` that gives a `cfg`, or a field or a struct under a `cfg` that is off or that the target decides, which is left alone; a struct \
-             that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute macro rewrites, which \
-             is reported as it is written"
+            "a field or a struct under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, and a \
+             field under one that `test` decides, which are left alone; a struct in a file whose `mod` has a `cfg` that is off, which is \
+             reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute macro \
+             rewrites, which is reported as it is written"
         }
         Lint::PartialPubFields => {
-            "a struct that has a field with a `cfg_attr` that gives a `cfg`, or that is or has a field under a `cfg` that is off or that the target decides, which is left alone; \
-             one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute macro rewrites, which \
-             is reported as it is written"
+            "a struct that is under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, or that has \
+             a field under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that \
+             is off, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an \
+             attribute macro rewrites, which is reported as it is written"
         }
         Lint::UnneededFieldPattern => {
-            "a pattern that has a field with a `cfg_attr` that gives a `cfg`, or that is or has a field under a `cfg` that is off or that the target decides, \
-             which is left alone; one that a macro writes or that is in the arguments of a macro that isn't std's"
+            "a pattern that is under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, or that has \
+             a field under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that \
+             is off, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         _ => {
-            "code under a `cfg` that is off or that the target decides, which is left alone; code that a macro writes, which clippy \
-             reports where it is written, and that in the arguments of a macro that isn't std's; code that an attribute macro \
-             rewrites, which is reported as it is written"
+            "code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code \
+             in a file whose `mod` has a `cfg` that is off, which is reported; code that a macro writes, which clippy reports where it is \
+             written, and that in the arguments of a macro that isn't std's; code that an attribute macro rewrites, which is reported as \
+             it is written"
         }
     }
 }
@@ -378,6 +400,10 @@ mod tests {
         assert_eq!(count("#[cfg(unix)]\npub use a::b;"), 0);
         assert_eq!(count("#[cfg(feature = \"x\")]\nmod m { pub use a::b; }"), 0);
         assert_eq!(count("#[cfg(test)]\nmod m { pub use a::b; }"), 1);
+        assert_eq!(count("#[cfg_attr(not(any()), cfg(feature = \"x\"))]\npub use a::b;"), 0);
+        assert_eq!(count("#[cfg_attr(not(any()), cfg(feature = \"x\"))]\nmod m { pub use a::b; }"), 0);
+        assert_eq!(count("#[cfg_attr(not(any()), doc(hidden))]\npub use a::b;"), 1);
+        assert_eq!(count("#[cfg_attr(docsrs, doc(cfg(feature = \"x\")))]\npub use a::b;"), 1);
         assert_eq!(places(Lint::UnseparatedLiteralSuffix, "#[cfg(windows)]\nfn f() { vec![1u8]; }"), []);
     }
 

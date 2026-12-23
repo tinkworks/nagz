@@ -96,8 +96,11 @@ impl ImportRename {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     levels: BTreeMap<Lint, Set>,
-    /// The level of `warnings` in the manifest.
+    /// The level of `warnings` that the manifest and the command line set, but for a last `-D warnings`: that is
+    /// [`Config::deny_warnings`].
     warnings: Level,
+    /// The last of them says `allow`, after a `forbid` too: rustc then prints no warning, whatever an attribute says.
+    no_warnings: bool,
     /// `too-many-arguments-threshold` in clippy.toml.
     pub too_many_arguments_threshold: usize,
     /// `type-complexity-threshold` in clippy.toml.
@@ -183,7 +186,8 @@ pub struct Config {
     pub(crate) numbers: crate::syntax::numbers::Options,
     /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
     pub force_warn: Vec<Lint>,
-    /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
+    /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
+    /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
     /// The directory in which the search for a `clippy.toml` starts for every package, whichever has one nearer: what
     /// `CLIPPY_CONF_DIR` names, as [`conf_dir`](crate::conf_dir) gives it.
@@ -210,6 +214,7 @@ impl Default for Config {
         Config {
             levels,
             warnings: Level::Warn,
+            no_warnings: false,
             too_many_arguments_threshold: 7,
             type_complexity_threshold: 250,
             allow_unwrap_in_tests: false,
@@ -358,6 +363,13 @@ impl Config {
         reported(level, warnings_level(self.warnings, self.deny_warnings))
     }
 
+    /// Whether what `lint` finds at `level` isn't printed: at warn, after a last `-A warnings` or a manifest's, which a
+    /// `#![warn(warnings)]` doesn't take back. The lint isn't allowed there for that: clippy still looks, and what it finds
+    /// counts for other findings.
+    pub(crate) fn is_silent(&self, lint: Lint, level: Level) -> bool {
+        level == Level::Warn && self.no_warnings && !self.deny_warnings && !self.force_warn.contains(&lint)
+    }
+
     /// The crate root's level attributes, in order.
     pub(crate) fn crate_levels(&self) -> &[String] {
         &self.crate_levels
@@ -374,8 +386,12 @@ impl Config {
     /// manifest's levels and before attributes. A name that no ported lint has is ignored, as in a manifest; the command
     /// line refuses one first, with [`Config::knows`].
     pub fn set_on_command_line(&mut self, name: &str, level: Level) {
-        if name == WARNINGS && self.warnings != Level::Forbid {
-            self.warnings = level;
+        if name == WARNINGS {
+            self.no_warnings = level == Level::Allow;
+            self.deny_warnings = level == Level::Deny;
+            if !self.deny_warnings && self.warnings != Level::Forbid {
+                self.warnings = level;
+            }
         }
         // clippy looks at each `-W` of the group as it is given: a later `-A` of it doesn't take that back.
         if name == "clippy::restriction" && level > Level::Allow {
@@ -390,6 +406,8 @@ impl Config {
         for (name, level) in &other.command_line {
             self.set_on_command_line(name, *level);
         }
+        // A caller may have set it without a flag.
+        self.deny_warnings = other.deny_warnings;
     }
 
     /// The Rust version the crate must build with: `msrv` in clippy.toml, else `rust-version` in Cargo.toml (its own or
@@ -422,7 +440,8 @@ impl Config {
     /// says whether the build is one with `cfg(test)`, for a `cfg_attr`.
     /// The innermost attribute naming the lint or one of its groups decides, as rustc does, except that nothing
     /// lowers `forbid`. A lint that this leaves at warn then gets the level of `warnings` there, which the attributes
-    /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny.
+    /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny. What is at warn may
+    /// not be printed all the same: [`Config::is_silent`].
     pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
         if self.on.has(lint) { self.level_if_on(lint, test, attrs) } else { Level::Allow }
     }
@@ -453,10 +472,12 @@ impl Config {
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
-    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none. One that is off has
-    /// levels only where it hides another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own.
+    /// whether they have `cfg(test)`. clippy prints a finding for each. One that is off has levels only where it hides
+    /// another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own. So has one that isn't
+    /// printed ([`Config::is_silent`]), and its level is then `allow`, which is there for nothing else.
     pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], attrs: &[&str]) -> BTreeSet<Level> {
-        if !self.on.has(lint) && !crate::syntax::shadows::hides_one_of(lint, &self.on) {
+        let hides = crate::syntax::shadows::hides_one_of(lint, &self.on);
+        if !self.on.has(lint) && !hides {
             return BTreeSet::new();
         }
         let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
@@ -464,7 +485,8 @@ impl Config {
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
         let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
         let levels = builds.iter().map(|&test| self.level_if_on(lint, test, attrs.iter().copied()));
-        levels.filter(|&l| l != Level::Allow).collect()
+        let levels = levels.filter(|&l| l != Level::Allow);
+        levels.map(|l| if self.is_silent(lint, l) { Level::Allow } else { l }).filter(|&l| l != Level::Allow || hides).collect()
     }
 
     /// Apply a `clippy.toml`: the options that the ported lints read, which are the fields of [`Config`] named after
@@ -599,6 +621,7 @@ impl Config {
             let level = *level;
             if name == WARNINGS {
                 self.warnings = level;
+                self.no_warnings = level == Level::Allow;
             }
             self.items.note_manifest_level(name, level);
             if name == "clippy::restriction" && level > Level::Allow {
@@ -763,6 +786,8 @@ mod tests {
             ("deny", false, "", Level::Deny),
             ("allow", false, "", Level::Allow),
             ("allow", true, "", Level::Deny),
+            ("allow", true, "#![warn(warnings)]", Level::Warn),
+            ("allow", false, "#![warn(warnings)]", Level::Allow),
             ("warn", true, "", Level::Deny),
             ("warn", true, "#![allow(warnings)]", Level::Allow),
             ("warn", true, "#![warn(warnings)]", Level::Warn),

@@ -557,7 +557,9 @@ that one package has in more than 64 ways that differ, or below more than 64 oth
 One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
 loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
-there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
+there, which stacks the same way by itself, after the last `-W`, `-A`, `-D` or `-F` of it on the command line (no later one changes
+a `-F warnings`). When the last one, or without any the manifest, says `allow`, nothing is reported at warn, whatever an attribute says, but by
+`--force-warn`. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
 `RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
 `clippy.toml` or `.clippy.toml`, from the package's directory up to the top of the file system as clippy looks for it, so also one above
@@ -582,7 +584,7 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-23 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 207 fixtures, 4333 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 207 fixtures, 4335 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
@@ -734,12 +736,12 @@ one find what the fixtures of the others hold.
 | `clippy::precedence_bits` | 13 | 0 | 0 | parity |
 | `clippy::print_literal` | 76 | 0 | 0 | parity |
 | `clippy::print_stderr` | 28 | 0 | 0 | parity |
-| `clippy::print_stdout` | 373 | 0 | 4 |  |
+| `clippy::print_stdout` | 374 | 0 | 4 |  |
 | `clippy::print_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::println_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::pub_underscore_fields` | 11 | 0 | 0 | parity |
 | `clippy::pub_use` | 57 | 0 | 3 |  |
-| `clippy::pub_with_shorthand` | 49 | 0 | 0 | parity |
+| `clippy::pub_with_shorthand` | 50 | 0 | 0 | parity |
 | `clippy::pub_without_shorthand` | 11 | 0 | 0 | parity |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
@@ -758,7 +760,7 @@ one find what the fixtures of the others hold.
 | `clippy::similar_names` | 31 | 0 | 0 | parity |
 | `clippy::single_char_lifetime_names` | 391 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
-| `clippy::single_element_loop` | 27 | 0 | 0 | parity |
+| `clippy::single_element_loop` | 29 | 0 | 0 | parity |
 | `clippy::some_filter` | 30 | 0 | 0 | parity |
 | `clippy::string_slice` | 20 | 0 | 0 | parity |
 | `clippy::struct_excessive_bools` | 8 | 0 | 0 | parity |
@@ -808,9 +810,9 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 22 | 0 | 0 | parity |
-| **all** | **7074** | **2** | **61** | |
+| **all** | **7078** | **2** | **61** | |
 
-The 54 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
+The 61 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
 `cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), three
 `println!`s in other macros' arguments, which this leaves to std's macros, and a `use std::println as say` in a crate where
@@ -818,7 +820,8 @@ another file has a `macro_rules!`, which may give the name. The 2 that only nagz
 item under `cfg(feature = "cargo-clippy")`, a feature that the fixtures' crate doesn't have: `Lint::gap` names both. The other
 19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
 batch 12 (`enum_glob_use` 4 and `wildcard_imports` 11: a glob of another file, or one a file can't tell is of its own module,
-which `Lint::gap` says), and one is an `indexing_slicing` in the arguments of a macro that isn't std's.
+which `Lint::gap` says), and one is an `indexing_slicing` in the arguments of a macro that isn't std's. The last 7 are of the batch of #112:
+4 `unseparated_literal_suffix` and one `pub_use` in the arguments of such macros, a `pub_use` that a `macro_rules!` writes and one under `cfg(unix)`.
 
 Those lints were also compared with clippy on this repository, on tinkworks/mek, pgmig, ci-setup, one-unit and tot at
 main (2026-12-20, with each one's own `clippy.toml` and CI arguments, `--force-warn` as well as `-W`), and on 212 crates of
