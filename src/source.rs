@@ -6,8 +6,12 @@ use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::walk;
 use crate::targets::Builds;
+#[cfg(feature = "types")]
+use crate::types::bodies::{Site, Verdict, named};
 use crate::work::metered;
 use crate::{Config, Level, Lint, cfg, nesting, tokens, work};
+#[cfg(feature = "types")]
+use ra_ap_syntax::SyntaxElement;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
@@ -102,6 +106,123 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
         }
     }
     once
+}
+
+/// What the types say of the calls at `sites` in one file, at the levels that the crates which have it give there, and which
+/// calls for `lints` in its text have no site.
+#[cfg(feature = "types")]
+pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], lints: &[Lint], sites: &[Site]) -> Typed {
+    let lines = LineIndex::new(text);
+    let attrs = AttrsAbove::default();
+    let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
+    let mut out = Typed::default();
+    let at_levels = |lint: Lint, node: &SyntaxNode, scope: &tokens::Scope| {
+        let asked = crates.iter().enumerate().filter(|(_, of)| !(scope.constant && is_allowed_in_consts(lint, of.config)));
+        asked.flat_map(|(at, _)| levels(lint, node, &attrs.of(node), scope, (crates, at), &macros)).collect::<BTreeSet<Level>>()
+    };
+    for site in sites {
+        let node = match file.syntax().covering_element(site.range) {
+            NodeOrToken::Node(node) => Some(node),
+            NodeOrToken::Token(token) => token.parent(),
+        };
+        let Some(node) = node else { continue };
+        // What is in a macro's arguments has no node of its own: it is where the call is.
+        let call = node.ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last().and_then(|tree| tree.parent());
+        let start = if call.is_some() { site.range.start() } else { tokens::expr_start(&node) };
+        let (line, column) = lines.position(text, start);
+        let node = call.unwrap_or(node);
+        let scope = tokens::Scope { attrs: Rc::new(site.attrs.clone()), constant: site.constant, ..tokens::Scope::default() };
+        let found = at_levels(site.lint, &node, &scope);
+        match site.verdict {
+            Verdict::Quiet => {}
+            Verdict::Unknown if found.is_empty() => {}
+            Verdict::Unknown => out.unknown.push((site.lint, line)),
+            Verdict::Fires(message) => {
+                let finding = |level| Finding { lint: site.lint, level, line, column, message: message.into() };
+                out.findings.extend(found.into_iter().map(finding));
+            }
+        }
+    }
+    // A call ends where it does however it starts, in a macro's arguments too.
+    let seen: BTreeSet<(Lint, TextSize)> = sites.iter().map(|s| (s.lint, s.range.end())).collect();
+    for (lint, name, end) in calls(file).filter(|(lint, ..)| lints.contains(lint)) {
+        if seen.contains(&(lint, end)) {
+            continue;
+        }
+        let Some(within) = name.parent() else { continue };
+        let call = within.ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last().and_then(|tree| tree.parent());
+        let node = call.unwrap_or(within);
+        let scope = tokens::Scope { constant: tokens::in_const_context(&node), ..tokens::Scope::default() };
+        if !at_levels(lint, &node, &scope).is_empty() {
+            out.unseen.push((lint, lines.position(text, name.text_range().start()).0, name));
+        }
+    }
+    out
+}
+
+/// The calls in `file` that may be of a method of [`named`], by a method or by a path, each with its name and its end. In a
+/// macro's arguments they are what looks like one; what a macro's definition or an attribute has is none.
+#[cfg(feature = "types")]
+fn calls(file: &SourceFile) -> impl Iterator<Item = (Lint, SyntaxToken, TextSize)> {
+    use SyntaxKind as K;
+    let names = file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == K::IDENT);
+    names.filter_map(|name| {
+        let (lint, _) = named(name.text().trim_start_matches("r#"))?;
+        let parent = name.parent()?;
+        let takes_one = |args: &ast::ArgList| args.args().next().is_some();
+        let end = if parent.kind() == K::TOKEN_TREE {
+            let above = || parent.ancestors().map(|n| n.kind());
+            if !above().any(|k| k == K::MACRO_CALL) || above().any(|k| matches!(k, K::MACRO_RULES | K::MACRO_DEF | K::ATTR)) {
+                return None;
+            }
+            let near = |mut e: Option<SyntaxElement>, next: fn(&SyntaxElement) -> Option<SyntaxElement>| {
+                while e.as_ref().is_some_and(|e| e.kind().is_trivia()) {
+                    e = e.as_ref().and_then(next);
+                }
+                e
+            };
+            let before = near(name.prev_sibling_or_token(), SyntaxElement::prev_sibling_or_token)?;
+            let after = near(name.next_sibling_or_token(), SyntaxElement::next_sibling_or_token)?;
+            // `::` is two tokens there.
+            if !matches!(before.kind(), K::DOT | K::COLON | K::COLON2) {
+                return None;
+            }
+            let args =
+                after.into_node().filter(|n| n.kind() == K::TOKEN_TREE && n.first_token().is_some_and(|t| t.kind() == K::L_PAREN))?;
+            args.text_range().end()
+        } else {
+            let of = parent.parent()?;
+            if let Some(call) = ast::MethodCallExpr::cast(of.clone()) {
+                let args = call.arg_list()?;
+                if args.args().count() != usize::from(name.text().contains("expect")) {
+                    return None;
+                }
+                call.syntax().text_range().end()
+            } else {
+                // The last name of the path that is called.
+                let path = ast::PathSegment::cast(of)?.syntax().parent()?;
+                let callee = path.parent().and_then(ast::PathExpr::cast)?;
+                let call = callee.syntax().ancestors().skip(1).find(|n| n.kind() != K::PAREN_EXPR).and_then(ast::CallExpr::cast)?;
+                let is_callee = call.expr().is_some_and(|e| e.syntax().text_range().contains_range(callee.syntax().text_range()));
+                if !is_callee || !call.arg_list().as_ref().is_some_and(takes_one) {
+                    return None;
+                }
+                call.syntax().text_range().end()
+            }
+        };
+        Some((lint, name, end))
+    })
+}
+
+/// What [`lint_typed`] gives.
+#[cfg(feature = "types")]
+#[derive(Default)]
+pub(crate) struct Typed {
+    pub(crate) findings: Vec<Finding>,
+    /// The calls whose receiver has no type and that aren't allowed, by lint and line.
+    pub(crate) unknown: Vec<(Lint, u32)>,
+    /// The calls that no site is for and that aren't allowed, by lint, line and name.
+    pub(crate) unseen: Vec<(Lint, u32, SyntaxToken)>,
 }
 
 /// The kinds of node that the lints called in [`lint_for`] itself are for: the walk gives it no other.

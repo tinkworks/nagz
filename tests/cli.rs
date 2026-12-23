@@ -2197,3 +2197,12 @@ fn a_cfg_attr_for_a_target_counts_the_target_that_cargo_builds_for() {
     d.write(".cargo/config.toml", "[build]\ntarget = \"wasm32-unknown-unknown\"\n");
     assert!(!finds(None));
 }
+
+/// The default build has no types, and doesn't answer as if it had.
+#[cfg(not(feature = "types"))]
+#[test]
+fn types_need_their_feature() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_nagz")).args([".", "--types"]).output().expect("nagz runs");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("--features types"));
+}
