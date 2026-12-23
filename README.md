@@ -86,7 +86,7 @@ not as clippy would have: stderr names it and says why. That is one of:
 - a lint that a manifest or the command line names, at deny, and that nagz didn't check, and a run with no lint on at all: both
   in "Proven and preview".
 
-`--doc-links` has its own 4 and 5, below.
+`--types` adds what types can't answer to the 4s, and `--doc-links` has its own 4 and 5, below.
 
 What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, is a warning on stderr. nagz can't tell a lint of clippy's
 that it doesn't port from a typing error: it says of both that they weren't checked ("Proven and preview"), and of a name of rustc's
@@ -439,6 +439,39 @@ file, line, column, level and message agree on all 1,239 broken and 1,582 of 1,5
 on 1,658 and 1,582 of 1,583 with private items. The one missing was a second message at a place nagz reports: rustdoc says
 it again for an item re-exported under another name. nagz does too since, by the fixture; simee wasn't run again, and the
 times are from before that change.
+
+### Types
+
+`--types` answers `clippy::unwrap_used` and `clippy::expect_used` with the types of the workspace, in a build with the `types`
+feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
+library source: `rustup component add rust-src`.
+
+```bash
+nagz [root] --types        # with every other option but --base, --skip and --doc-links
+```
+
+- **It turns no lint on.** Both lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+  the flag. With neither on, it says so and loads nothing.
+- **What changes:** without types nagz reports what the syntax shows, so it leaves out a call on a field or on a function's
+  result, and can take another type's `unwrap` for std's. With `--types` the type of the receiver decides, by clippy's rules.
+- **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
+  `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
+  `cfg(test)`. It infers the types of a body only when a call of one of the names is in it.
+- **What has no answer is an error** (exit code 4, with the file and line): a receiver without a type, a macro that can't be
+  expanded and has one of the names in its arguments, code that only a build without `cfg(test)` has. A workspace that can't
+  be loaded, or a file that nests too deep, gives that error and no findings.
+- **Not seen:** code behind a feature that is off or for another target, as with `cargo clippy --all-targets`.
+
+`tests/types.rs` compares it with clippy. On an M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
+`-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way around, by place, level and message:
+
+| | findings | `nagz --types` | peak memory | clippy, dependencies built | clippy, nothing built |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tinkworks/mek at 619a442, nothing built | 4,110 | 30.0 s | 2.9 GB | | 58.0 s |
+| the same, build scripts and proc macros built | 4,110 | 17.8 s | 2.8 GB | 5.5 s | |
+| nagz itself, build scripts and proc macros built | 223 | 6.3 s | 1.0 GB | 1.6 s | |
+
+So it beats clippy only where nothing is built, and it isn't the check for every edit: each run reads the whole workspace again.
 
 ## Property tests
 

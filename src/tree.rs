@@ -50,6 +50,8 @@ pub struct Report {
     /// target may have and that has no file in the tree is here too: rustc refuses its crate. One that only some targets
     /// lack is in [`Report::warnings`].
     pub refused: Vec<(String, String)>,
+    /// What a lint on types couldn't answer, by file (`--types`, `src/types/`).
+    pub untyped: Vec<(String, String)>,
     /// The others with something that cargo or clippy warns about, and what.
     pub warnings: Vec<(String, String)>,
     /// How many lints were checked, and which weren't though the codebase or the command line asks for them.
@@ -106,7 +108,7 @@ impl Report {
             (&self.cut, CUT),
         ];
         let all = lists.into_iter().flat_map(|(paths, why)| paths.iter().map(move |p| (p.clone(), why.to_string())));
-        all.chain(self.refused.iter().cloned()).collect()
+        all.chain(self.refused.iter().chain(&self.untyped).cloned()).collect()
     }
 }
 
@@ -490,6 +492,31 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
 #[must_use]
 pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Report {
     lint_scoped(&Whole::with_conf_dir(source, base.conf_dir.as_deref()), base, cache, threads, None).0
+}
+
+/// Each Rust file of `source` with the crates that have it, as [`lint_scoped`] lints it, given to `then`.
+#[cfg(feature = "types")]
+pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, then: impl FnOnce(&[InCrates<'_>]) -> R) -> R {
+    let Walked { packages, files, read, tree, .. } = walk_crates(source, base, &Cache::default(), threads, &|_| true);
+    let in_tree: Vec<Config> = packages.configs.iter().map(Config::without_crate_root).collect();
+    let guessed = Guessed::default();
+    let all = files.iter().zip(&read).filter_map(|((path, at), read)| {
+        let text = std::str::from_utf8(&read.as_ref()?.bytes).ok()?;
+        let mut crates = crates_of(tree.views(path), &packages, &in_tree);
+        if crates.is_empty() {
+            crates.extend(alone_as(path, source.root(), &guessed, (&packages.configs[*at], &in_tree[*at])));
+        }
+        Some(InCrates { path: path.strip_prefix(source.root()).unwrap_or(path), text, crates })
+    });
+    then(&all.collect::<Vec<_>>())
+}
+
+/// A file, by its path from the root, and the crates that have it.
+#[cfg(feature = "types")]
+pub(crate) struct InCrates<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) text: &'a str,
+    pub(crate) crates: Vec<Crates<'a>>,
 }
 
 /// Which files a scoped run reads and which of them it lints.

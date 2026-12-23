@@ -6,6 +6,8 @@ use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::walk;
 use crate::targets::Builds;
+#[cfg(feature = "types")]
+use crate::types::bodies::{Site, Verdict};
 use crate::work::metered;
 use crate::{Config, Level, Lint, cfg, nesting, tokens, work};
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
@@ -102,6 +104,56 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
         }
     }
     once
+}
+
+/// What the types say of the calls at `sites` in one file, at the levels that the crates which have it give there.
+#[cfg(feature = "types")]
+pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], sites: &[Site]) -> Typed {
+    let lines = LineIndex::new(text);
+    let attrs = AttrsAbove::default();
+    let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
+    let mut out = Typed::default();
+    for site in sites {
+        let node = match file.syntax().covering_element(site.range) {
+            NodeOrToken::Node(node) => Some(node),
+            NodeOrToken::Token(token) => token.parent(),
+        };
+        let Some(node) = node else { continue };
+        // What is in a macro's arguments has no node of its own: it is where the call is.
+        let call = node.ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last().and_then(|tree| tree.parent());
+        let start = if call.is_some() { site.range.start() } else { tokens::expr_start(&node) };
+        let (line, column) = lines.position(text, start);
+        out.seen.insert((site.lint, line, column));
+        let node = call.unwrap_or(node);
+        let scope = tokens::Scope { attrs: Rc::new(site.attrs.clone()), constant: site.constant, ..tokens::Scope::default() };
+        let mut found: BTreeSet<Level> = BTreeSet::new();
+        for (at, of) in crates.iter().enumerate() {
+            if !(site.constant && is_allowed_in_consts(site.lint, of.config)) {
+                found.extend(levels(site.lint, &node, &attrs.of(&node), &scope, (crates, at), &macros));
+            }
+        }
+        match site.verdict {
+            Verdict::Quiet => {}
+            Verdict::Unknown if found.is_empty() => {}
+            Verdict::Unknown => out.unknown.push((site.lint, line)),
+            Verdict::Fires(message) => {
+                let finding = |level| Finding { lint: site.lint, level, line, column, message: message.into() };
+                out.findings.extend(found.into_iter().map(finding));
+            }
+        }
+    }
+    out
+}
+
+/// What [`lint_typed`] gives.
+#[cfg(feature = "types")]
+#[derive(Default)]
+pub(crate) struct Typed {
+    pub(crate) findings: Vec<Finding>,
+    /// The calls whose receiver has no type and that aren't allowed, by lint and line.
+    pub(crate) unknown: Vec<(Lint, u32)>,
+    /// Every call that was looked at, with its line and column.
+    pub(crate) seen: BTreeSet<(Lint, u32, u32)>,
 }
 
 /// The kinds of node that the lints called in [`lint_for`] itself are for: the walk gives it no other.
