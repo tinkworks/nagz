@@ -22,7 +22,8 @@ name: Release
 # version is published by hand; until then the crates-io job only warns.
 #
 # The Homebrew formula in tinkworks/homebrew-tap follows each stable release (`formula`, `homebrew`). The secret
-# HOMEBREW_TAP_TOKEN can write there and nowhere else, and only `homebrew` has it. A failure there fails nothing else.
+# HOMEBREW_TAP_TOKEN can write there and nowhere else. Its place is the environment `release`, which only main
+# can use, and only `homebrew` names that environment. A failure there fails nothing else.
 on:
   pull_request:
     paths: [.github/workflows/release.yml]
@@ -623,13 +624,14 @@ jobs:
   # Pushes that formula. The only job with the tap's token, never in a pull request's run, and it runs nothing of the
   # tap's: only git, on a clone of its own. Files in the tap can still steer git-lfs, which GitHub's runners set up for
   # git: .gitattributes makes it add a pre-push hook, .lfsconfig names the host that hook logs in to. So no hooks, and
-  # only github.com gets the token.
+  # only github.com gets the token. A pull request's run skips this job, so it never asks for the environment.
   homebrew:
     needs: [pick, formula]
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.formula.outputs.ready == 'true' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: release
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -643,7 +645,7 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -euo pipefail
-          [[ -n "$GH_TOKEN" ]] || { echo "::error::the secret HOMEBREW_TAP_TOKEN is not set for this repository (RELEASING.md, Setting up a new tool)"; exit 1; }
+          [[ -n "$GH_TOKEN" ]] || { echo "::error::HOMEBREW_TAP_TOKEN is not set in the environment release (RELEASING.md, Setting up a new tool)"; exit 1; }
           new="$PWD/formula/$NAME.rb"
           file="Formula/$NAME.rb"
           tap="$RUNNER_TEMP/homebrew-tap"
