@@ -129,6 +129,12 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: two loads of a file, one of them under a `cfg` that a target or a feature decides: nagz can't know which are there",
     },
     Known { tag: "cfg-off", lints: &[], way: Way::NagzExtra, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
+    Known {
+        tag: "cfg-off-after",
+        lints: &["clippy::items_after_test_module"],
+        way: Way::NagzExtra,
+        note: "#124, the same limit: the finding is at the test module, and the item under a `cfg` that is off is after it",
+    },
 ];
 
 /// Writes `files` as a crate, and what clippy and nagz report for it.
@@ -306,6 +312,7 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         ("cfg-off", lib("#[cfg(windows)]\npub fn f() -> u8 {\n    return 1;\n}\n")),
+        ("cfg-off-after", lib("#[cfg(test)]\nmod tests {}\n#[cfg(windows)]\npub fn f() {}\n")),
         (
             "twice-cfg",
             vec![
@@ -370,6 +377,14 @@ fn a_file_inside_one_loaded_twice_is_a_known_difference_too() {
     }
 }
 
+/// #124: seed 81118 of the weekly run. The item that is off in clippy's build isn't on the line of the finding.
+#[test]
+fn an_item_that_is_off_after_a_test_module_is_a_known_difference() {
+    if let Err(e) = check(&model::off_after_a_test_module()) {
+        panic!("{e}");
+    }
+}
+
 /// What clippy and nagz report on each pinned crate, as `(file, line, lint)`.
 type Expected = &'static [(&'static str, u32, &'static str)];
 
@@ -387,6 +402,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("cfg-off", &[], &[("src/lib.rs", 3, "clippy::needless_return")]),
+    ("cfg-off-after", &[], &[("src/lib.rs", 2, "clippy::items_after_test_module")]),
     ("twice-cfg", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[]),
 ];
 

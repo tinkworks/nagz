@@ -765,7 +765,7 @@ pub(crate) fn lint_scoped(
 fn is_kept(f: &Finding, path: &Path, private: bool, by_macro: &HashSet<crate_lints::Place>) -> bool {
     match f.lint {
         Lint::SingleComponentPathImports => private,
-        Lint::UnusedAsync => by_macro.is_empty() || !by_macro.contains(&(path.to_path_buf(), f.line, f.column)),
+        Lint::UnusedAsync | Lint::SingleElementLoop => by_macro.is_empty() || !by_macro.contains(&(path.to_path_buf(), f.line, f.column)),
         _ => true,
     }
 }
