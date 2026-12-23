@@ -8,6 +8,7 @@
 use crate::files::{Files, skipped};
 use crate::item_names::{Built, built_in};
 use crate::krate::Crate;
+use crate::macros::{Dependency, dependencies_of, package_of};
 use crate::outline::{Item, may_give_a_path};
 use crate::texts::Texts;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -47,20 +48,33 @@ impl Hidden {
     }
 }
 
+/// The macros of std's that are called in the place of an item and load no file.
+const LOAD_NONE: &[&str] = &["compile_error", "thread_local"];
+
 /// The files of a tree, by directory.
 pub(crate) struct Tree<'a> {
     files: &'a dyn Files,
     texts: &'a Texts<'a>,
     dirs: Mutex<HashMap<PathBuf, Arc<OnceLock<Arc<Beside>>>>>,
+    /// What [`Tree::outside`] found, by the package.
+    outside: Mutex<HashMap<PathBuf, Arc<OnceLock<Vec<Dependency>>>>>,
 }
 
 impl<'a> Tree<'a> {
     pub(crate) fn new(files: &'a dyn Files, texts: &'a Texts<'a>) -> Tree<'a> {
-        Tree { files, texts, dirs: Mutex::default() }
+        Tree { files, texts, dirs: Mutex::default(), outside: Mutex::default() }
     }
 
     pub(crate) fn root(&self) -> &Path {
         self.files.root()
+    }
+
+    /// The packages of the tree that the one of `krate` depends on, found once for all its crates.
+    pub(crate) fn outside(&self, krate: &Crate<'_>) -> Arc<OnceLock<Vec<Dependency>>> {
+        let package = package_of(krate, self.files).unwrap_or(Path::new(""));
+        let of_package = self.outside.lock().unwrap_or_else(PoisonError::into_inner).entry(package.to_path_buf()).or_default().clone();
+        of_package.get_or_init(|| dependencies_of(package, self.files));
+        of_package
     }
 
     pub(crate) fn beside(&self, dir: &Path) -> Arc<Beside> {
@@ -87,17 +101,20 @@ impl<'a> Tree<'a> {
 
     /// The files that the macros of `krate` may load, or `None` when they may be anywhere: a macro has an `include!`, a
     /// `path = ..` or the `mod` of a file that isn't there, or the tree has directories that it doesn't list. `tests` says whether
-    /// code that only tests have counts.
-    pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool) -> Option<Hidden> {
+    /// code that only tests have counts, and `called` that a macro which writes a `mod` is called, whatever the crate's text says.
+    pub(crate) fn hidden(&self, krate: &Crate<'_>, tests: bool, mut called: bool) -> Option<Hidden> {
         let files = self.files;
-        let (mut called, mut writes) = (false, false);
+        let mut writes = false;
         let modules = || krate.modules.iter().filter(|m| tests || !m.attrs.test);
+        // A `macro_rules!` that has the name of one of std's and writes something.
+        let defined = |item: &Item| if let Item::MacroDef { name, .. } = item { Some(name.clone()) } else { None };
+        let own: HashSet<String> = krate.modules.iter().flat_map(|m| m.items).filter_map(defined).collect();
         for m in modules() {
             for item in m.items {
                 // With a `path`, one that is called in a body may load a file too.
                 let anywhere = match item {
-                    Item::Macro { words, mods, paths, .. } => {
-                        called = true;
+                    Item::Macro { name, words, mods, paths, .. } => {
+                        called |= !LOAD_NONE.contains(&name.as_str()) || !mods.is_empty() || own.contains(name.as_str());
                         let there =
                             |name: &String| files.has(&m.dir.join(format!("{name}.rs"))) || files.has(&m.dir.join(name).join("mod.rs"));
                         *paths || words.iter().any(|w| w == "include") || !mods.iter().all(there)
@@ -224,6 +241,7 @@ mod tests {
             "pub struct S;\nimpl S { pub fn b() { #[path = \"rt.rs\"] mod a; } }",
             "pub fn b() { other::cfg_rt! { #[path = \"rt.rs\"] mod a; } }",
             "macro_rules! m { ($a:meta, $n:ident) => { #[$a] mod $n; } }\npub fn b() { m!(path = \"rt.rs\", a); }",
+            "pub fn b() { macro_rules! m { ($k:ident $p:literal) => { #[$k = $p] mod a; } } m!(path \"rt.rs\"); }",
         ];
         for body in bodies {
             assert_eq!(unused(body, &[("src/rt.rs", USES), ("src/d/c.rs", USES)], &[]), [""; 0], "{body}");
@@ -232,12 +250,25 @@ mod tests {
             "pub fn b() { info!(a, path = \"x\"); let path = \"x.rs\"; }",
             "#[serde(path = \"x.rs\")]\npub fn b() {}",
             "pub fn b() { #[a(path = \"x.rs\")] fn c() {} }",
+            "pub fn b() { macro_rules! m { ($k:ident $p:literal) => { #[$k = $p] fn a() {} } } m!(doc \"rt.rs\"); }",
         ] {
             assert_eq!(unused(body, &[], &[]).len(), 1, "{body}");
         }
         // With an `unsafe` in the file, the walk follows the `mod`s in bodies.
-        let walked = "/// # Safety\n/// a\npub unsafe fn b() { #[path = \"rt.rs\"] mod a; }";
-        assert_eq!((unused(walked, &[("src/rt.rs", USES)], &[]).len(), unused(walked, &[("src/rt.rs", "")], &[]).len()), (0, 1));
+        let block = "{ #[path = \"rt.rs\"] mod a; 1 }";
+        let of =
+            |item: &str, rt: &str| unused(&format!("/// # Safety\n/// a\npub unsafe fn u() {{}}\n{item}"), &[("src/rt.rs", rt)], &[]).len();
+        for item in [
+            format!("pub fn b() -> u8 {block}"),
+            format!("#[repr(u8)] pub enum D {{ A = {block} }}"),
+            format!("pub struct G<const N: usize = {block}>;"),
+            format!("pub struct G([u8; {block}]);"),
+            format!("pub struct G<const N: usize>;\nimpl G<{block}> {{ pub fn z() {{}} }}"),
+        ] {
+            assert_eq!((of(&item, USES), of(&item, "")), (0, 1), "{item}");
+        }
+        // Not in a foreign item's type.
+        assert_eq!(of(&format!("unsafe extern \"C\" {{ pub static Q: [u8; {block}]; }}"), USES), 0);
     }
 
     /// To look each one up by its place takes the square of their number: minutes, where nextest gives a test 30 seconds.
@@ -253,6 +284,9 @@ mod tests {
         let of = |a: &str| unused(&head, &[("src/a.rs", a), ("o/rt.rs", USES)], &[]).len();
         assert_eq!(of("#[path = \"../o/rt.rs\"]\nmod rt;\n"), 0);
         assert_eq!(of("other::m!(path = \"../o/rt.rs\", rt);\n"), 0);
+        assert_eq!(of("#[path // c\n= \"../o/rt.rs\"]\nmod rt;\n"), 0);
+        assert_eq!(of("pub fn q() { include // c\n!(\"x.in\"); }\n"), 0);
+        assert_eq!(of("// what to include // or\n// the path // or\npub fn q() {}\n"), 1);
         assert_eq!(of("pub fn a() {}\n"), 1);
     }
 
@@ -323,8 +357,12 @@ mod tests {
         // Clippy reports this one, as no macro loads the program's module: nagz doesn't guess that from the words of the macros.
         let head = format!("{MODS}macro_rules! all {{ () => {{ mods!(a); println!(\"rt\"); }} }}\nall!();");
         assert_eq!(unused(&head, &[main, ("src/rt.rs", USES), ("src/a.rs", "")], &[]), [""; 0]);
-        // With no macro in the place of an item, the program's files aren't asked.
-        assert_eq!(unused("", &[main, ("src/rt.rs", USES)], &[]).len(), 1);
+        // With no macro in the place of an item, the program's files aren't asked, and std's own load none.
+        for head in ["", "thread_local! { static X: u8 = 1; }", "std::thread_local! { static X: u8 = 1; }"] {
+            assert_eq!(unused(head, &[main, ("src/rt.rs", USES)], &[]).len(), 1, "{head}");
+        }
+        let own = "macro_rules! thread_local { ($($t:tt)*) => { mod rt; } }\nthread_local! { a }";
+        assert_eq!(unused(own, &[main, ("src/rt.rs", USES)], &[]), [""; 0]);
     }
 
     #[test]

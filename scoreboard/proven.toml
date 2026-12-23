@@ -1,0 +1,21 @@
+# The evidence for each lint that nagz checks by default (`PROVEN` in src/proven.rs; README, "Proven and preview"). A test
+# (src/proven.rs) fails when a lint is in one of the two and not in the other, or when a part of this is missing or no
+# longer true. A table for each lint:
+#
+# ["clippy::example"]
+# toolchain = "1.100.1"          # whose clippy; the one in rust-toolchain.toml
+# date = "2026-12-23"            # the comparison on crates.io
+# command = "scripts/registry.py compare DIR example"
+# crates = 200                   # at least
+# both = 12                      # findings that both gave: at least one
+# differences = []               # `CRATE: nagz_only FILE:LINE`, `CRATE: clippy_only FILE:LINE`
+#
+# Each difference, there, in scoreboard/*.json (`mek: nagz_only src/a.rs:3`), in the property tests' KNOWN (`known: TAG`, also one
+# of every lint) or in the lint's own `gap` (`gap`) needs an explanation, which is only for where clippy is wrong:
+#
+# [["clippy::example".explained]]
+# at = ["known: cfg-off"]
+# repro = "fixtures/seeded/example.rs.txt"
+# why = "from the language's rules"
+# test = "the_name_of_the_test"
+# upstream = "https://github.com/rust-lang/rust-clippy/issues/1"   # or "none: why not"

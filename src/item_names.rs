@@ -366,7 +366,8 @@ fn is_doc_hidden(attr: &str) -> bool {
 /// `hidden` are the files that the crate's macros may load ([`crate::hidden`]); when they can't be told, one may build it, and so may one that an
 /// `include!` loads.
 pub(crate) fn is_built(krate: &Crate<'_>, enumeration: &str, variant: &str, hidden: Option<&Hidden>, texts: &Texts<'_>) -> bool {
-    let Some(hidden) = hidden else { return true };
+    // A file that isn't there may build it: one that git ignores, and that a build writes.
+    let Some(hidden) = hidden.filter(|_| !krate.lacks_a_file(false)) else { return true };
     // The build without `cfg(test)` is one of those clippy looks at, so code that only tests have builds nothing.
     let own: BTreeSet<&Path> = krate.modules.iter().filter(|m| !m.attrs.test).map(|m| m.file).collect();
     built_in(own, variant, texts).has(enumeration) || hidden.beside.iter().any(|b| b.built(variant, texts).has(enumeration))
@@ -389,7 +390,11 @@ impl Built {
 /// The enums of which a file of `files` builds a variant `variant`.
 pub(crate) fn built_in<'p>(files: impl IntoIterator<Item = &'p Path>, variant: &str, texts: &Texts<'_>) -> Built {
     let mut built = Built::default();
-    for text in files.into_iter().filter_map(|f| texts.read(f)).filter(|text| text.contains(variant) || includes(text)) {
+    for text in files.into_iter().map(|f| texts.read(f)) {
+        let Some(text) = text else { return Built { any: true, ..built } };
+        if !text.contains(variant) && !includes(&text) {
+            continue;
+        }
         let file = SourceFile::parse(&text, Edition::Edition2024).tree();
         for token in file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == SyntaxKind::IDENT) {
             match (bare(token.text()) == variant).then(|| builds(&token)).flatten() {

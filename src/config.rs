@@ -1,21 +1,13 @@
 //! Lint levels, read from the `[workspace.lints]` and `[lints]` tables of a `Cargo.toml`.
 
 use crate::builds::Features;
+pub use crate::levels::Level;
+pub(crate) use crate::levels::Set;
+use crate::levels::{after_attribute, after_flag, reported, warnings_level};
+use crate::preview::{self, LintSet};
 use crate::{Lint, manifest};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-
-/// What a lint does when it fires.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    Allow,
-    Warn,
-    Deny,
-    /// Like deny, and a nearer `#[allow]` can't lower it.
-    Forbid,
-}
 
 impl Level {
     pub(crate) fn parse(word: &str) -> Option<Level> {
@@ -41,22 +33,6 @@ impl Level {
 
 /// rustc's `warnings`: no group of lints but whatever is at warn, so it is kept apart from every lint's own level.
 const WARNINGS: &str = "warnings";
-
-/// A level that a manifest or an attribute sets, and whether it names a group rather than the lint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Set {
-    pub(crate) level: Level,
-    pub(crate) by_group: bool,
-}
-
-impl Set {
-    /// The setting after the attribute setting `next`: nothing lowers a `forbid` of the lint by its name, and rustc
-    /// only warns (`forbidden_lint_groups`) about what lowers a group's. The last of two `forbid`s is the one that says
-    /// which it is.
-    fn then(self, next: Set) -> Set {
-        if self.level == Level::Forbid && !self.by_group && next.level != Level::Forbid { self } else { next }
-    }
-}
 
 /// An entry of clippy.toml's `disallowed-methods` and the other lists of paths: a path, and what clippy says about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,10 +178,18 @@ pub struct Config {
     /// The directory in which the search for a `clippy.toml` starts for every package, whichever has one nearer: what
     /// `CLIPPY_CONF_DIR` names, as [`conf_dir`](crate::conf_dir) gives it.
     pub conf_dir: Option<PathBuf>,
+    /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
+    /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
+    pub skip: Vec<PathBuf>,
     /// The options of the lints that read names.
     pub(crate) items: crate::item_options::ItemOptions,
     /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
     pub(crate) flow: crate::syntax::flow::Flow,
+    /// The lints that are checked: every one here, and in a run on a tree those that [`crate::preview`] says. A lint that isn't
+    /// among them is at allow everywhere, whatever names it.
+    pub(crate) on: LintSet,
+    /// What `--preview` names.
+    pub(crate) by_caller: BTreeSet<Lint>,
 }
 
 impl Default for Config {
@@ -255,8 +239,11 @@ impl Default for Config {
             force_warn: Vec::new(),
             deny_warnings: false,
             conf_dir: None,
+            skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
             flow: crate::syntax::flow::Flow::default(),
+            on: LintSet::EVERY,
+            by_caller: BTreeSet::new(),
         }
     }
 }
@@ -313,6 +300,33 @@ impl Config {
     #[must_use]
     pub fn level(&self, lint: Lint) -> Level {
         self.levels.get(&lint).map_or(Level::Allow, |s| s.level)
+    }
+
+    /// Check the lint `name` in a run on a tree though it is in preview, or every one with `all`: `--preview`. Its level is
+    /// what it would be for clippy. A text by itself ([`lint_source`](crate::lint_source)) is of no codebase, and is
+    /// checked with every lint in any case.
+    ///
+    /// # Errors
+    /// nagz ports no lint of that name.
+    pub fn preview(&mut self, name: &str) -> Result<(), String> {
+        self.by_caller.extend(preview::asked(name)?);
+        Ok(())
+    }
+
+    /// The default with every lint in preview checked: for a comparison with clippy, and for tests.
+    #[must_use]
+    pub fn with_every_preview() -> Config {
+        Config { by_caller: Lint::ALL.iter().copied().collect(), ..Config::default() }
+    }
+
+    /// What `-W` and the like name on the command line.
+    pub(crate) fn command_line_names(&self) -> impl Iterator<Item = &str> {
+        self.command_line.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// The level of a lint that nagz doesn't port and a manifest has at `level`: `warnings` counts for it too.
+    pub(crate) fn with_warnings(&self, level: Level) -> Level {
+        reported(level, warnings_level(self.warnings, self.deny_warnings))
     }
 
     /// The crate root's level attributes, in order.
@@ -381,43 +395,46 @@ impl Config {
     /// lowers `forbid`. A lint that this leaves at warn then gets the level of `warnings` there, which the attributes
     /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny.
     pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
+        if self.on.has(lint) { self.level_if_on(lint, test, attrs) } else { Level::Allow }
+    }
+
+    /// [`Config::level_at`] of a lint that may not be checked: what it would be if it were.
+    pub(crate) fn level_if_on<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
         if self.force_warn.contains(&lint) {
             return Level::Warn;
         }
         let mut own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
         for (name, level) in &self.command_line {
-            // Nothing on the command line lowers a `forbid`, one of a group's too (which an attribute may lower by
-            // the lint's name): `by_group` stays what the attributes after it need.
-            if own.level == Level::Forbid && *level != Level::Forbid {
-                continue;
-            }
             if let Some(by_group) = names(lint, name) {
-                own = own.then(Set { level: *level, by_group });
+                own = after_flag(own, Set { level: *level, by_group });
             }
         }
-        let warnings = if self.deny_warnings { self.warnings.max(Level::Deny) } else { self.warnings };
-        let mut warnings = Set { level: warnings, by_group: true };
+        let mut warnings = Set { level: warnings_level(self.warnings, self.deny_warnings), by_group: true };
         let mut apply = |text: &str| {
             if let Some(next) = crate::source::text_level(text, test, &|name| names(lint, name)) {
-                own = own.then(next);
+                own = after_attribute(own, next);
             }
             if let Some(next) = crate::source::text_level(text, test, &|name| (name == WARNINGS).then_some(true)) {
-                warnings = warnings.then(next);
+                warnings = after_attribute(warnings, next);
             }
         };
         self.crate_levels.iter().for_each(|text| apply(text));
         attrs.for_each(apply);
-        if own.level == Level::Warn { warnings.level } else { own.level }
+        reported(own.level, warnings.level)
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
-    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none.
+    /// whether they have `cfg(test)`. clippy prints a finding for each, and `allow` is none. One that is off has
+    /// levels only where it hides another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own.
     pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], attrs: &[&str]) -> BTreeSet<Level> {
+        if !self.on.has(lint) && !crate::syntax::shadows::hides_one_of(lint, &self.on) {
+            return BTreeSet::new();
+        }
         let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
         // Nothing else depends on the build.
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
         let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
-        let levels = builds.iter().map(|&test| self.level_at(lint, test, attrs.iter().copied()));
+        let levels = builds.iter().map(|&test| self.level_if_on(lint, test, attrs.iter().copied()));
         levels.filter(|&l| l != Level::Allow).collect()
     }
 
@@ -554,10 +571,9 @@ impl Config {
                 self.restriction_on_command_line = true;
             }
             for &lint in Lint::ALL {
-                if let Some(by_group) = names(lint, name)
-                    && self.level(lint) != Level::Forbid
-                {
-                    self.levels.insert(lint, Set { level, by_group });
+                if let Some(by_group) = names(lint, name) {
+                    let next = Set { level, by_group };
+                    self.levels.entry(lint).and_modify(|held| *held = after_flag(*held, next)).or_insert(next);
                 }
             }
         }
@@ -608,6 +624,25 @@ mod tests {
             .expect("valid");
         assert_eq!(levels(&config, "").0, Level::Forbid);
         assert_eq!(levels(&config, "#![allow(clippy::needless_bool)]").0, Level::Allow);
+    }
+
+    /// Clippy 1.100.1's answers for `-F` twice and for a manifest's two (2026-12-23): the first holds, where of two attributes the
+    /// last does.
+    #[test]
+    fn the_first_forbid_of_the_flags_says_whether_a_group_s_can_be_lowered() {
+        let (all, lint) = ("clippy::all", "clippy::needless_bool");
+        let allow = "#![allow(clippy::needless_bool)]";
+        for (flags, want) in [([all, lint], Level::Allow), ([lint, all], Level::Forbid)] {
+            let mut config = Config::default();
+            for name in flags {
+                config.set_on_command_line(name, Level::Forbid);
+            }
+            assert_eq!(levels(&config, allow).0, want, "{flags:?}");
+        }
+        let mut config = Config::default();
+        let both = "[lints.clippy]\nall = { level = \"forbid\", priority = -1 }\nneedless_bool = \"forbid\"\n";
+        config.apply_manifest(both, false).expect("valid");
+        assert_eq!(levels(&config, allow).0, Level::Allow);
     }
 
     #[test]

@@ -13,6 +13,11 @@ use ra_ap_syntax::ast::{self, AstNode, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
 use std::cmp::Ordering;
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::FN)
+}
+
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if node.kind() != SyntaxKind::FN {
