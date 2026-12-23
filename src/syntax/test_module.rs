@@ -29,7 +29,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     };
     let Some(at) = items.iter().position(is_test_module) else { return };
     let on = &config.features;
-    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on) && !a_module_a_target_decides(i, config)).collect();
+    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on) && !a_module_left_out_here(i, config)).collect();
     if after.is_empty() || after.iter().any(|i| says_nothing(i, on)) || after.iter().any(|i| allowed(i, config)) {
         return;
     }
@@ -64,14 +64,14 @@ fn may_write(text: &str, on: &Features) -> bool {
     }
 }
 
-/// Is `item` a module under a `cfg` that the target decides? nagz doesn't know the target, and takes it for one that
-/// clippy's build leaves out: a module there that the build has is a miss, one that it hasn't would be an extra
-/// finding for an item beyond it, as for an item under that `cfg` (#166).
-fn a_module_a_target_decides(item: &ast::Item, config: &Config) -> bool {
+/// Is `item` a module that the target clippy builds for here leaves out? clippy doesn't see it then. One that isn't known to
+/// be left out is a module like any other, and says nothing (#166).
+fn a_module_left_out_here(item: &ast::Item, config: &Config) -> bool {
+    let (on, target) = (&config.features, config.build_target.as_deref());
     matches!(item, ast::Item::Module(_))
         && own_attrs(item.syntax())
             .filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string))
-            .any(|cfg| crate::cfg::a_target_decides(&cfg, &config.features))
+            .any(|cfg| crate::cfg::a_target_decides(&cfg, on) && crate::cfg::holds_here(&cfg, true, on, target) == Some(false))
 }
 
 /// Is `item` not in a build that has `cfg(test)` and the features `on`?
@@ -121,17 +121,21 @@ mod tests {
         assert_eq!(at("#[cfg(test)]\nmod tests {}\nextern \"C\" { fn g(); }\n"), [(2, 1)]);
     }
 
-    /// #166: clippy 1.100.1 on Unix reports `pub fn f` when a module under `cfg(windows)` stands between, as that module is left out;
-    /// nagz doesn't know the target and takes the module for one that is left out, as it takes an item under it for one that isn't.
+    /// #166: clippy 1.100.1 reports `pub fn f` past a module that this target's build leaves out, and says nothing past one that it has.
     #[test]
-    fn a_module_under_a_cfg_that_a_target_decides_does_not_say_nothing() {
+    fn a_module_that_the_target_here_leaves_out_does_not_say_nothing() {
         let after = |attr: &str| at(&format!("#[cfg(test)]\nmod tests {{}}\n{attr}\nmod c {{}}\npub fn f() {{}}\n"));
-        assert_eq!(after("#[cfg(windows)]"), [(2, 1)]);
-        assert_eq!(after("#[cfg(not(unix))]"), [(2, 1)]);
-        assert_eq!(after("#[cfg(target_os = \"macos\")]"), [(2, 1)]);
-        assert_eq!(after(""), []);
-        assert_eq!(after("#[cfg(feature = \"a\")]"), []);
-        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[cfg(windows)]\nmod c {}\n"), []);
+        let (off, here) = if cfg!(windows) { ("unix", "windows") } else { ("windows", "unix") };
+        for cfg in [off.to_string(), format!("not({here})"), "target_os = \"none\"".to_string()] {
+            assert_eq!(after(&format!("#[cfg({cfg})]")), [(2, 1)], "{cfg}");
+        }
+        for cfg in [here.to_string(), format!("not({off})"), format!("target_os = \"{}\"", std::env::consts::OS)] {
+            assert_eq!(after(&format!("#[cfg({cfg})]")), [], "{cfg}");
+        }
+        for attr in ["", "#[cfg(feature = \"a\")]", "#[cfg(debug_assertions)]"] {
+            assert_eq!(after(attr), [], "{attr}");
+        }
+        assert_eq!(at(&format!("#[cfg(test)]\nmod tests {{}}\n#[cfg({off})]\nmod c {{}}\n")), []);
     }
 
     #[test]
