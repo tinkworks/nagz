@@ -3,6 +3,7 @@
 use crate::builds::{Features, enabled};
 use crate::conf::Place;
 use crate::files::{Dir, Files};
+use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
 use crate::manifest::{self, Lints};
 use crate::modtree::{Inherited, ModTree, Summary, View, files_below, inside, summarize};
@@ -50,6 +51,12 @@ pub struct Report {
     pub refused: Vec<(String, String)>,
     /// The others with something that cargo or clippy warns about, and what.
     pub warnings: Vec<(String, String)>,
+    /// Each directory, or file, whose files a build script's modules are guessed to load, relative to the root, and how: they
+    /// were linted at the levels above that `include!`.
+    pub guessed: Vec<(String, String)>,
+    /// The files with a finding that no crate is seen to load and of which nothing is guessed, relative to the root: they were
+    /// linted by themselves, without what a module above them would hand down.
+    pub alone: Vec<String>,
     /// What came of each path of [`Config::skip`], in its order.
     pub skips: Vec<Skip>,
     /// Path (relative to the root) and finding, in path then source order.
@@ -343,6 +350,45 @@ fn unreached(path: &Path) -> Inherited {
     Inherited { attrs: Vec::new(), test: test_file(path), test_code: path.starts_with("tests") }
 }
 
+/// What files other than its own decide of a file's findings, which a change may alter where the file stays the same.
+pub(crate) struct Elsewhere {
+    guessed: Guessed,
+    /// The findings of a file by itself that a macro takes back.
+    by_macro: HashSet<crate_lints::Place>,
+}
+
+impl Elsewhere {
+    /// The files that it differs for.
+    pub(crate) fn differ(&self, other: &Elsewhere) -> HashSet<PathBuf> {
+        let by_macro = self.by_macro.symmetric_difference(&other.by_macro).map(|(path, ..)| path.clone());
+        self.guessed.differ(&other.guessed).into_iter().chain(by_macro).collect()
+    }
+}
+
+/// How a file is had that no crate is seen to have: as the modules that [`Guessed`] takes it for, by itself, or both, unless it is
+/// idle. `package` is its package's configuration, with the attributes of the crate's root and without: a guess has those.
+fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Config, &'a Config)) -> Vec<Crates<'a>> {
+    let above = unreached(path.strip_prefix(root).unwrap_or(path));
+    let views = guessed.views(path);
+    let by_itself = (views.is_empty() || guessed.is_open(path)).then(|| {
+        let above = above.clone();
+        let view = View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true };
+        Crates { config: package.0, views: vec![view], seen: false }
+    });
+    let mut out: Vec<View> = Vec::new();
+    for (_, view) in views {
+        let mut view = view.clone();
+        // Where the file is says so still.
+        view.above.test |= above.test;
+        view.above.test_code |= above.test_code;
+        if !out.contains(&view) {
+            out.push(view);
+        }
+    }
+    let guess = (!out.is_empty()).then_some(Crates { config: package.1, views: out, seen: false });
+    guess.into_iter().chain(by_itself).collect()
+}
+
 /// `work` on every item of `items`, on `threads` workers; answers in the items' order.
 pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
@@ -488,7 +534,8 @@ fn walk_crates<'a>(source: &'a Whole<'a>, base: &Config, known: &Cache, threads:
 fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
     for r in read.iter().flatten() {
         // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
-        if r.new && (!r.summary.mods.is_empty() || !r.summary.in_macros.is_empty() || !r.summary.macros.is_empty()) {
+        let Summary { mods, in_macros, made, macros, .. } = &r.summary;
+        if r.new && !(mods.is_empty() && in_macros.is_empty() && made.is_empty() && macros.is_empty()) {
             cache.insert_summary(r.key.clone(), r.summary.clone());
         }
     }
@@ -568,21 +615,21 @@ fn without_findings(
 
 /// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
 /// and holds only the linted files. With it come the files that no crate has ([`crate::idle`], and those skipped), as far as
-/// the packages read say.
+/// the packages read say, and what is guessed of those that none is seen to have.
 pub(crate) fn lint_scoped(
     source: &Whole<'_>,
     base: &Config,
     cache: &mut Cache,
     threads: usize,
     scope: Option<&Scope>,
-) -> (Report, HashSet<PathBuf>, HashSet<crate_lints::Place>) {
+) -> (Report, HashSet<PathBuf>, Elsewhere) {
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
     let known = &*cache;
     let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, known, threads, &in_scope);
     let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
-    let idle = idle(&packages.idle, &tree, &summaries, source, &texts(&files, &read), threads);
+    let (idle, guessed) = unseen_in(&packages, (&tree, &summaries), &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
     let set_aside = set_aside(&base.skip, &files, &packages, &summaries);
     let counts = |p: &PathBuf| asked(p) && !forgotten(p) && !idle.contains(p);
@@ -599,16 +646,13 @@ pub(crate) fn lint_scoped(
             let mut crates = crates_of(tree.views(path), &packages, &in_tree);
             let in_crates = !crates.is_empty();
             if !in_crates {
-                // One that no target reaches is linted by itself, unless it is idle.
-                let above = unreached(path.strip_prefix(root).unwrap_or(path));
-                let view = View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true };
-                crates.push(Crates { config: &configs[*at], views: vec![view], seen: false });
+                crates.extend(alone_as(path, root, &guessed, (&configs[*at], &in_tree[*at])));
             }
             Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }
         })
         .collect();
-    let mut done: Vec<Option<Result<Answer, Unchecked>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, known)));
     let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
+    let mut done: Vec<Option<Result<Answer, Unchecked>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, known)));
     let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(&read) {
         let outline = answer.as_mut().and_then(|a| a.as_mut().ok()).and_then(|a| a.outline.take());
@@ -676,9 +720,11 @@ pub(crate) fn lint_scoped(
         if used { &mut report.too_deep } else { &mut report.skipped }.push(shown(path));
     }
     add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
+    let unseen = files.iter().zip(&in_crates).filter(|((path, _), known)| !**known && !tree.is_empty() && linted(path));
+    note_unseen(&mut report, &guessed, unseen.map(|((path, _), _)| path).collect(), root);
     let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !base.skip.is_empty() && counts(p)).collect();
     report.skips = skips(&base.skip, source, &counted, &set_aside);
-    (report, idle.into_iter().chain(set_aside).collect(), by_macro)
+    (report, idle.into_iter().chain(set_aside).collect(), Elsewhere { guessed, by_macro })
 }
 
 /// Whether the finding `f` of the file `path` by itself is one of its crates' too. `private` says that no `pub mod` has the file, and
@@ -689,6 +735,37 @@ fn is_kept(f: &Finding, path: &Path, private: bool, by_macro: &HashSet<crate_lin
         Lint::UnusedAsync => by_macro.is_empty() || !by_macro.contains(&(path.to_path_buf(), f.line, f.column)),
         _ => true,
     }
+}
+
+/// Fill [`Report::guessed`] and [`Report::alone`], where `unseen` are the files that no crate is seen to have: none
+/// in a tree without any crate, of which nothing is said.
+fn note_unseen(report: &mut Report, guessed: &Guessed, unseen: Vec<&PathBuf>, root: &Path) {
+    let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
+    for (dir, (by, count)) in guessed.dirs(&unseen) {
+        // Each file below one directory is open, or none is: but for one that a file elsewhere loads too.
+        let is_open = unseen.iter().any(|path| path.starts_with(dir) && guessed.is_open(path));
+        let open = if is_open { ", and by themselves too: something that nagz can't follow may load them" } else { "" };
+        let more = if by.len() > 3 { format!(" or another of {} files", by.len()) } else { String::new() };
+        let by = by.iter().take(3).map(|file| format!("`{}`", shown(file))).collect::<Vec<_>>().join(" or ") + &more;
+        let files = if count == 1 { "1 file".to_string() } else { format!("{count} files") };
+        let why = format!("a guess: {files} here linted as what the `include!` of a build script's output in {by} loads{open}");
+        report.guessed.push((shown(dir), why));
+    }
+    let found: HashSet<&str> = report.findings.iter().map(|(path, _)| path.as_str()).collect();
+    let alone = unseen.into_iter().filter(|path| guessed.views(path).is_empty()).map(|path| shown(path));
+    report.alone = alone.filter(|path| found.contains(path.as_str())).collect::<BTreeSet<_>>().into_iter().collect();
+}
+
+/// The files that no crate has ([`crate::idle`]), and what is guessed of the others that none is seen to have.
+fn unseen_in(
+    packages: &Packages<'_>,
+    (tree, summaries): (&ModTree, &HashMap<PathBuf, Summary>),
+    texts: &[Text<'_>],
+    threads: usize,
+) -> (HashSet<PathBuf>, Guessed) {
+    let idle = idle(&packages.idle, tree, summaries, packages.files, texts, threads);
+    let guessed = guess(&packages.dirs, texts, &idle, (tree, summaries), packages.files, threads);
+    (idle, guessed)
 }
 
 /// What [`crate::idle`] asks of the files read.
