@@ -306,7 +306,7 @@ fn a_file_that_nests_too_deep_is_not_checked_and_the_run_says_so() {
     assert_eq!(out.status.code(), Some(0));
     assert!(
         String::from_utf8_lossy(&out.stderr)
-            .contains("note: tests/data/x.rs wasn't checked: it can't be read or nests too deep, and no crate uses it")
+            .contains("note: tests/data/x.rs wasn't checked: it can't be read or nests too deep, and no crate is seen to use it")
     );
     std::fs::write(d.0.join("src/deep.rs"), b"// \xff\npub fn f() {}\n").expect("a file");
     d.write("src/lib.rs", "#![deny(clippy::unwrap_used)]\nmod deep;\npub fn f(o: Option<u8>) -> u8 { o.unwrap() }\n");

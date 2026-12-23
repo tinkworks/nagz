@@ -32,7 +32,8 @@ pub struct Report {
     /// The directories that couldn't be listed and may hold a crate's files, relative to the root.
     pub unlisted: Vec<String>,
     /// The files that couldn't be read as UTF-8 text or nest too deep and the directories that couldn't be listed that no
-    /// crate uses, such as a test's data: clippy doesn't read them either.
+    /// crate is seen to use, such as a test's data. Clippy reads one only where a crate has it in a way that nagz doesn't
+    /// follow, such as an `include!`.
     pub skipped: Vec<String>,
     /// The files that a crate has in more ways than nagz follows, or below more modules, relative to the root: they and the
     /// files that they load may lack findings.

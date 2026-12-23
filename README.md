@@ -397,11 +397,16 @@ once for each level that differs, as `cargo clippy --all-targets` does, and fail
 `cfg(test)`, `cfg(miri)` and the like leave the code out of gives it no level when another crate has it. One that a feature
 or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
 that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
-outside tests only when a manifest of the workspace turns `x` on, and a target with `required-features` only when they all
-are: with `--all-features`, clippy can find more there. A crate of another package of the workspace judges by its
-own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file that one package has in more than 64
-ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8. One that no crate loads, such
-as a test's data, is only named on stderr.
+outside tests only when a member of the workspace, or a package that one depends on by a `path`, turns `x` on: with
+`--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
+`has_x`: a `rustflags` in cargo's configuration at the root or above it (neither the environment's nor one that only `CARGO_HOME` leads to), or the
+package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
+only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
+dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry. A crate of another
+package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
+that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
+One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
+loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
