@@ -189,8 +189,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              crate itself (`crate::Instant::now`, where the root has `pub use std::time::Instant`); a path that starts in another crate, whose \
              `pub use` of std's may be what it names: only a library that a package of edition 2018 or later depends on by a `path` in the tree is \
              read for its own, and of that not a name by a glob of the package's (`use clock::*`), one whose `cfg` the \
-             common hosts don't agree on, one that may be another crate's or a macro's, or any where the package has a module or an `as` of the library's name; the type of a receiver by such a path; a path in the arguments of a macro that this doesn't read; a `std::` entry in a package whose lib is `#![no_std]`, silent everywhere in it (clippy finds std only where it is linked: its build script, tests and examples do, the lib may); entries that name nothing are ignored where \
-             clippy reports an error (allow-invalid or not)"
+             common hosts don't agree on, one that may be another crate's or a macro's, or any where the package has a module, an import or an `as` of the library's name; the type of a receiver, or of `<Type>::method`, by such a path; a path in the arguments of a macro that this doesn't read; a `std::` entry in a package whose lib is `#![no_std]`, silent everywhere in it (clippy finds std only where it is linked: its build script, tests and examples do, the lib may); entries that name nothing are ignored where \
+             clippy reports an error (allow-invalid or not). Where a glob of another crate gives a module of such a library's name, \
+             it is taken for the library: a false finding"
         }
         Lint::DisallowedTypes => {
             "a type in code that a macro writes, or in the arguments of a macro that this doesn't read; a type of the crate itself, one that a \

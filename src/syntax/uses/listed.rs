@@ -225,8 +225,8 @@ pub(super) fn may_find(tree: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, 
     if lists.iter().all(|l| l.is_empty()) {
         return false;
     }
-    let listed = own.listed(|| lists.into_iter().flatten().map(last));
-    let is_listed = |name: &str| listed.iter().any(|l| l == name);
+    let listed = own.listed(|| lists.into_iter().flatten().map(last).chain(config.reexports.renamed.iter().map(String::as_str)));
+    let is_listed = |name: &str| listed.contains(name);
     // Its text says no for most, for less than its tokens cost.
     let text = if of_file { own.text_of(tree) } else { None };
     if text.is_some_and(|text| !text.split(|c: char| c != '_' && !c.is_alphanumeric()).any(is_listed)) {

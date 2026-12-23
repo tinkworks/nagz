@@ -205,7 +205,7 @@ fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
 
 /// What `changed` (paths as both sides name them) reaches: the files to lint on both sides and the
 /// packages to read for their module trees.
-pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> Scope {
+pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], threads: usize) -> Scope {
     let sides = [base, head];
     let mut lint = HashSet::new();
     let mut under: Vec<PathBuf> = Vec::new();
@@ -261,7 +261,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
             libraries.insert(dir.clone());
         }
     }
-    under.extend(by_reexports(sides, &libraries, &of_package));
+    under.extend(by_reexports(sides, &libraries, &of_package, threads));
     // Which files are targets depends on which are there, and whether an idle file counts on what the others of its package name.
     let dirs: BTreeSet<&Path> = changed.iter().filter(|p| lint.contains(*p)).filter_map(|p| p.parent()).collect();
     // A name is given, as a package is looked for above it.
@@ -410,7 +410,7 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 #[must_use]
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
     let [base, head] = &[base, head].map(|side| Whole::with_conf_dir(side, config.conf_dir.as_deref()));
-    let mut scope = reach(base, head, changed);
+    let mut scope = reach(base, head, changed, threads);
     let (mut before, mut was) = lint_scoped(base, config, cache, threads, Some(&scope));
     let (mut after, mut now) = lint_scoped(head, config, cache, threads, Some(&scope));
     if was.is_unsure(&now) && !scope.read.iter().any(|dir| dir == head.root()) {
@@ -493,13 +493,14 @@ mod tests {
         };
         let (base, head) = (files("mod a;\nmod c;\n"), files("mod a;\nmod c;\n"));
         let one = |changed: &str| {
-            let mut got: Vec<PathBuf> = reach(&Whole::new(&base), &Whole::new(&head), &[PathBuf::from(changed)]).lint.into_iter().collect();
+            let mut got: Vec<PathBuf> =
+                reach(&Whole::new(&base), &Whole::new(&head), &[PathBuf::from(changed)], 1).lint.into_iter().collect();
             got.sort();
             got
         };
         assert_eq!(one("src/c/d.rs"), [PathBuf::from("src/c/d.rs")]);
         let head = files("#![allow(clippy::todo)]\nmod a;\nmod c;\n");
-        let all = reach(&Whole::new(&base), &Whole::new(&head), &[PathBuf::from("src/lib.rs")]).lint;
+        let all = reach(&Whole::new(&base), &Whole::new(&head), &[PathBuf::from("src/lib.rs")], 1).lint;
         assert_eq!(all.len(), 5, "a crate root reaches its package");
     }
 }

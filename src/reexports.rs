@@ -23,6 +23,34 @@ use toml::{Table, Value};
 /// A path as other crates write it, from the crate's name, and the path in std of the item that it leads to.
 pub(crate) type Reexport = (Vec<String>, Vec<String>);
 
+/// The [`Reexport`]s of all the libraries that a package names, for the lint.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reexports {
+    paths: BTreeMap<Vec<String>, Vec<String>>,
+    /// The names of the libraries.
+    pub(crate) crates: BTreeSet<String>,
+    /// The last names of the paths that end in another one in std.
+    pub(crate) renamed: BTreeSet<String>,
+}
+
+impl Reexports {
+    pub(crate) fn of(paths: BTreeSet<Reexport>) -> Reexports {
+        let crates = paths.iter().filter_map(|(path, _)| path.first().cloned()).collect();
+        let renamed = paths.iter().filter(|(path, item)| path.last() != item.last()).filter_map(|(path, _)| path.last().cloned()).collect();
+        Reexports { paths: paths.into_iter().collect(), crates, renamed }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    /// The path in std that `path` is, by the longest start of it that a library hands on: what is below that is std's.
+    pub(crate) fn of_std(&self, path: &[String]) -> Option<Vec<String>> {
+        let (item, rest) = (1..=path.len()).rev().find_map(|n| Some((self.paths.get(&path[..n])?, &path[n..])))?;
+        Some(item.iter().chain(rest).cloned().collect())
+    }
+}
+
 /// What a library hands on, by paths from its root.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Exports {
@@ -67,13 +95,33 @@ fn is_std(name: &str) -> bool {
     matches!(name, "std" | "core" | "alloc")
 }
 
+/// How far a text is looked through for what is around a `pub`: each has its own look, and there may be as many as the text is long.
+const NEAR: usize = 256;
+
+/// Where what follows the `pub` or `pub(..)` at `at` starts, after the spaces.
+fn after_vis(text: &str, at: usize) -> Option<usize> {
+    let skip = |at: usize| text.len() - text[at..].trim_start().len();
+    let from = skip(at + 3);
+    if !text[from..].starts_with('(') {
+        return Some(from);
+    }
+    let end = text.as_bytes()[from..].iter().take(NEAR).position(|b| *b == b')')?;
+    Some(skip(from + end + 1))
+}
+
 /// What follows each `pub` or `pub(..)` of `text`, without the spaces before it.
 fn after_pub(text: &str) -> impl Iterator<Item = &str> {
-    places(text, *b"pub").filter_map(|at| {
-        let rest = text[at + 3..].trim_start();
-        let rest = if rest.starts_with('(') { &rest[rest.find(')')? + 1..] } else { rest };
-        Some(rest.trim_start())
-    })
+    places(text, *b"pub").filter_map(|at| Some(&text[after_vis(text, at)?..]))
+}
+
+/// May an item start at `at`, by what is before it on its line? What a string or a sentence quotes has something else there.
+fn may_start_an_item(text: &str, at: usize) -> bool {
+    let (mut quotes, mut last) = (0, None);
+    for b in text.as_bytes()[..at].iter().rev().take(NEAR).take_while(|b| **b != b'\n') {
+        quotes += usize::from(*b == b'"');
+        last = last.or(Some(*b).filter(|b| !b.is_ascii_whitespace()));
+    }
+    quotes % 2 == 0 && last.is_none_or(|b| b"{};])/".contains(&b))
 }
 
 /// Which of some modules of std's a text may hand something of on.
@@ -85,28 +133,47 @@ pub(crate) struct MayHandOn {
 }
 
 impl MayHandOn {
-    /// Of `modules`. A scan, not a parse: a `use` of std's under another name first, and one with a comment after its `pub`,
-    /// are missed.
+    /// Of `modules`. A scan, not a parse: a `use` of std's under another name first, one with a comment after its `pub`, and one
+    /// after an odd number of quotes on its line are missed. An import is stepped over to its end, so that no byte is in two.
     pub(crate) fn of(text: &str, modules: &BTreeSet<String>) -> MayHandOn {
         let mut out = MayHandOn::default();
-        for rest in after_pub(text) {
-            if !["use", "extern"].iter().any(|word| rest.strip_prefix(word).is_some_and(|r| !r.starts_with(in_word))) {
+        let mut done = 0;
+        for at in places(text, *b"pub") {
+            if at < done {
+                continue;
+            }
+            let Some(from) = after_vis(text, at) else { continue };
+            let rest = &text[from..];
+            let is_import = ["use", "extern"].iter().any(|word| rest.strip_prefix(word).is_some_and(|r| !r.starts_with(in_word)));
+            // Asked before the end is looked for: a text may have many of these and no end.
+            if !is_import || !may_start_an_item(text, at) {
                 continue;
             }
             let import = &rest[..rest.find(';').unwrap_or(rest.len())];
-            for root in ["std", "core", "alloc"] {
-                for (at, _) in import.match_indices(root).filter(|(at, _)| !import[..*at].ends_with(in_word)) {
-                    let after = &import[at + root.len()..];
-                    let below = after.trim_start().strip_prefix("::").map(str::trim_start);
-                    out.all |= !after.starts_with(in_word)
-                        && below.is_none_or(|b| b.starts_with('*') || (b.starts_with('{') && (has_word(b, "self") || b.contains('*'))));
-                    if below.is_some() {
-                        out.modules.extend(modules.iter().filter(|module| has_word(import, module)).cloned());
-                    }
-                }
-            }
+            done = from + import.len();
+            out.add(import, modules);
         }
         out
+    }
+
+    fn add(&mut self, import: &str, modules: &BTreeSet<String>) {
+        let (mut below_std, mut in_braces) = (false, false);
+        for root in ["std", "core", "alloc"] {
+            for (at, _) in import.match_indices(root).filter(|(at, _)| !import[..*at].ends_with(in_word)) {
+                let after = &import[at + root.len()..];
+                if after.starts_with(in_word) {
+                    continue;
+                }
+                let below = after.trim_start().strip_prefix("::").map(str::trim_start);
+                self.all |= below.is_none_or(|b| b.starts_with('*'));
+                in_braces |= below.is_some_and(|b| b.starts_with('{'));
+                below_std |= below.is_some();
+            }
+        }
+        self.all |= in_braces && (has_word(import, "self") || import.contains('*'));
+        if below_std {
+            self.modules.extend(import.split(|c| !in_word(c)).filter(|word| modules.contains(*word)).map(String::from));
+        }
     }
 
     pub(crate) fn and(mut self, other: MayHandOn) -> MayHandOn {
@@ -166,13 +233,40 @@ pub(crate) fn has_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(at, _)| !text[..at].ends_with(in_word) && !text[at + word.len()..].starts_with(in_word))
 }
 
-/// May the crate with a file of this text have a module of its own named `name`, which hides the crate of that name?
-pub(crate) fn may_name_a_module(text: &str, name: &str) -> bool {
-    text.match_indices(name).any(|(at, _)| {
-        let before = text[..at].trim_end();
-        !text[at + name.len()..].starts_with(in_word)
-            && ["mod", "as"].iter().any(|word| before.len() < at && before.strip_suffix(word).is_some_and(|b| !b.ends_with(in_word)))
+/// The text of each `use` of `text` up to its `;`, and what a comment or a string may have after such a word.
+pub(crate) fn imports(text: &str) -> impl Iterator<Item = &str> {
+    let mut done = 0;
+    places(text, *b"use").filter_map(move |at| {
+        let rest = &text[at + 3..];
+        if at < done || text[..at].ends_with(in_word) || rest.starts_with(in_word) {
+            return None;
+        }
+        let import = &rest[..rest.find(';').unwrap_or(rest.len())];
+        done = at + 3 + import.len();
+        Some(import)
     })
+}
+
+/// May the crate with a file of this text have a module of its own named `name`, which hides the crate of that name? A `mod`, an
+/// `as`, or a `use` of something of another module that is named so.
+pub(crate) fn may_name_a_module(text: &str, name: &str) -> bool {
+    let places = |text: &str| -> Vec<usize> {
+        let all = text.match_indices(name).map(|(at, _)| at);
+        all.filter(|at| !text[..*at].ends_with(in_word) && !text[at + name.len()..].starts_with(in_word)).collect()
+    };
+    let declared = |at: usize| {
+        let before = text[..at].trim_end();
+        ["mod", "as"].iter().any(|word| before.len() < at && before.strip_suffix(word).is_some_and(|b| !b.ends_with(in_word)))
+    };
+    let imported = |import: &str| {
+        places(import).into_iter().any(|at| {
+            let (before, after) = (import[..at].trim_end(), import[at + name.len()..].trim_start());
+            let of_another = before.ends_with(['{', ',']) || before.strip_suffix("::").is_some_and(|b| b.trim_end().ends_with(in_word));
+            of_another && !after.starts_with("::") && after.strip_prefix("as").is_none_or(|rest| rest.starts_with(in_word))
+        })
+    };
+    let all = places(text);
+    !all.is_empty() && (all.into_iter().any(declared) || imports(text).any(imported))
 }
 
 /// The manifests of a tree, each read once.
@@ -264,7 +358,7 @@ pub(crate) fn exports<T: AsRef<str>>(
     if names.fuel.get() == 0 { Exports::default() } else { out }
 }
 
-/// How many names are looked at in one library, at most.
+/// How much is looked at in one library, at most: names, the items and the globs that may give them, and the text of their `cfg`s.
 const FUEL: usize = 100_000;
 
 /// How many modules the globs of one may lead to.
@@ -330,19 +424,24 @@ struct Names<'c, 'a> {
 }
 
 impl Names<'_, '_> {
-    /// Takes one step from what is left of the work, unless none is.
-    fn step(&self) -> bool {
-        self.fuel.set(self.fuel.get().saturating_sub(1));
+    /// Takes `steps` from what is left of the work, unless none is.
+    fn spend(&self, steps: usize) -> bool {
+        self.fuel.set(self.fuel.get().saturating_sub(steps));
         self.fuel.get() > 0
     }
 
+    /// `None` too when no work is left.
     fn holds(&self, cfgs: &[String]) -> Option<bool> {
+        // A predicate is read for each host.
+        if !self.spend(1 + cfgs.iter().map(String::len).sum::<usize>() / 16) {
+            return None;
+        }
         cfg::on_hosts(cfgs.iter().map(String::as_str), self.on)
     }
 
     /// What `name` is in the module `m`, `None` when nothing there gives it. `public` asks for what other crates see.
     fn lookup(&self, m: usize, name: &str, public: bool, depth: usize) -> Option<Meaning> {
-        if depth > DEEPEST || !self.step() || self.own.contains(self.krate.modules[m].file) {
+        if depth > DEEPEST || !self.spend(1) || self.own.contains(self.krate.modules[m].file) {
             return Some(Meaning::Other);
         }
         let mut found: Vec<Meaning> = Vec::new();
@@ -462,7 +561,7 @@ impl Names<'_, '_> {
         names.extend(table.items.keys().map(|name| (*name).to_string()));
         let mut all = !table.has_macro && !self.own.contains(self.krate.modules[m].file);
         for glob in &table.globs {
-            all &= match (self.holds(&glob.cfg), glob.vis == Vis::Public && self.step()) {
+            all &= match (self.holds(&glob.cfg), glob.vis == Vis::Public) {
                 (Some(false), _) => true,
                 (Some(true), public) => match self.resolve(m, &glob.path, 1) {
                     Meaning::Module(t) if public => self.given(t, seen, names, globs),
@@ -503,7 +602,7 @@ impl Names<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Exports, MayHandOn, after_pub, exports, may_name_a_module, modules_of};
+    use super::{Exports, MayHandOn, after_pub, exports, imports, may_name_a_module, modules_of};
     use crate::outline::outline;
     use crate::{Cache, Config, Files, Lint, Memory, lint_change, lint_files, lint_located, subtract};
     use std::collections::{BTreeMap, BTreeSet};
@@ -631,6 +730,10 @@ mod tests {
             "pub use std::*;",
             "pub use std::{self as s, fmt};",
             "pub use b::c; pub use std :: time::Instant;",
+            "#[cfg(unix)] pub use std::time;",
+            "mod a { pub use std::time; }",
+            "/// What `pub use` is.\npub use std::time;",
+            "let a = \"b\"; pub use std::time;",
         ] {
             assert!(one_of(text), "{text}");
         }
@@ -642,13 +745,102 @@ mod tests {
             "pub use std::fmt;",
             "pub use stdx;",
             "pub",
+            "/// As `pub use std::time;` has it.",
+            "let a = \"pub use std::time;\";",
+            "let a = \"mod a { pub use std::time; }\";",
         ] {
             assert!(!one_of(text), "{text}");
         }
         // Not what another list of the run asks for.
         assert!(!MayHandOn::of("pub use std::time;", &modules).one_of(&modules_of("std::mem::take")));
         assert!(may_name_a_module("pub mod  shim {", "shim") && may_name_a_module("use a::b as shim;", "shim"));
-        assert!(!may_name_a_module("use shim::a; mod shims; amod shim", "shim"));
+        assert_eq!(imports("use a; reuse b; use c::{d, use e}; user; use").collect::<Vec<_>>(), [" a", " c::{d, use e}", ""]);
+        for text in ["use a::shim;", "pub use a :: {b, shim};", "use a::{shim, b};", "use a::{b::c, d::{shim}};", "// use it\nuse a::shim;"]
+        {
+            assert!(may_name_a_module(text, "shim"), "{text}");
+        }
+        for text in [
+            "use shim::a; mod shims; amod shim",
+            "use shim;",
+            "use ::shim;",
+            "use shim as a;",
+            "use a::shim as b;",
+            "use a::{shim::b};",
+            "use a::shims;",
+            "f(a, shim, b)",
+        ] {
+            assert!(!may_name_a_module(text, "shim"), "{text}");
+        }
+    }
+
+    /// `work` takes a moment where it grows with the text, and minutes where it grows with its square.
+    fn is_quick<T>(what: &str, work: impl FnOnce() -> T) -> T {
+        let started = std::time::Instant::now();
+        let out = work();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{what} took {:?}", started.elapsed());
+        out
+    }
+
+    #[test]
+    fn a_text_of_many_starts_and_no_end_is_read_once() {
+        let modules = modules_of("std::time::Instant::now std::mem::take");
+        for part in [
+            "pub use std::x ",
+            "pub use ",
+            "pub(",
+            "pub (a) use std::{",
+            "use shim ",
+            "use a::shim, ",
+            "pub  ",
+            "\"pub use std::time ",
+            ";pub use std::",
+            "mod ",
+        ] {
+            for start in ["// ", "", "\""] {
+                let text = format!("{start}{}", part.repeat(1_000_000 / part.len()));
+                is_quick(part, || {
+                    (MayHandOn::of(&text, &modules), after_pub(&text).count(), imports(&text).count(), may_name_a_module(&text, "shim"))
+                });
+            }
+        }
+        // The run, and the file's own scan for the names that an `as` gives.
+        let text =
+            format!("pub fn f() {{ println!(\"{{:?}}\", clock_shim::Instant::now()); }}\n{}", "// use pub use std::x,\n".repeat(20_000));
+        assert_eq!(is_quick("a run", || found(&[("gallery/src/lib.rs", &text)])), ["gallery/src/lib.rs:1:31"]);
+    }
+
+    #[test]
+    fn a_library_of_many_items_of_a_name_ends() {
+        let n = 3_000;
+        let items = |one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<String>();
+        let same = items(&|_| "#[cfg(feature = \"x\")] pub fn X() {} ".into());
+        let users = items(&|i| format!("pub use self::X as Y{i}; "));
+        let cfg = format!("#[cfg(any({}))]", items(&|i| format!("feature = \"a{i}\", ")));
+        for text in [
+            format!("{same}{users}pub use std::time::Instant;"),
+            format!("{cfg} pub fn X() {{}} {users}pub use std::time::Instant;"),
+            format!(
+                "pub mod a {{ {} }} {} pub use std::time::Instant;",
+                items(&|i| format!("pub fn x{i}() {{}} ")),
+                items(&|i| format!("pub mod m{i} {{ pub use super::a::*; }} "))
+            ),
+        ] {
+            assert_eq!(is_quick(&text[..40], || of(&text)), [""; 0]);
+        }
+        // Many names for one item, and as many calls.
+        let lib = items(&|i| format!("pub use std::time::Instant as Y{i};\n"));
+        let calls = format!("pub fn f() {{ {} }}\n", items(&|i| format!("clock_shim::Y{i}::now(); ")));
+        let all = is_quick("many names", || found(&[("clock-shim/src/lib.rs", &lib), ("gallery/src/lib.rs", &calls)]));
+        assert_eq!(all.len(), n);
+    }
+
+    /// As clippy 1.100.1 has it (2026-12-23).
+    #[test]
+    fn a_function_that_the_library_renames_is_found() {
+        let lib = ("clock-shim/src/lib.rs", "pub use std::thread::sleep as nap;\npub mod imp { pub use std::thread::sleep as rest; }\n");
+        let text = "use clock_shim::nap;\nuse clock_shim::nap as n;\nfn f(d: std::time::Duration) {\n    clock_shim::nap(d);\n    clock_shim::imp::rest(d);\n    nap(d);\n    n(d);\n    println!(\"{:?}\", clock_shim::nap(d));\n    println!(\"{:?}\", n(d));\n    other::nap(d);\n}\n";
+        let want: Vec<String> = ["4:5", "5:5", "6:5", "7:5", "8:22", "9:22"].iter().map(|at| format!("gallery/src/lib.rs:{at}")).collect();
+        assert_eq!(found(&[lib, ("gallery/src/lib.rs", text)]), want);
     }
 
     const CLIPPY: &str = "disallowed-methods = [\"std::time::Instant::now\", \"std::thread::sleep\"]\n";
@@ -714,6 +906,8 @@ mod tests {
         for text in [
             format!("{own}pub fn f() {{ clock_shim::Instant::now(); }}\n"),
             format!("{own}mod m {{ use super::*; pub fn f() {{ clock_shim::Instant::now(); }} }}\n"),
+            "use other::clock_shim;\nmod m { use super::*; pub fn f() { clock_shim::Instant::now(); } }\n".to_string(),
+            "use other::{a, clock_shim};\nmod m { use super::*; pub fn f() { clock_shim::Instant::now(); } }\n".to_string(),
             "use other::clock_shim;\nuse clock_shim::Instant;\npub fn f() { Instant::now(); }\n".to_string(),
             "use clock_shim::Instant; mod m { pub struct Instant; impl Instant { fn now() { Instant::now(); } } }".to_string(),
             "mod up;\nmod clock_shim { pub struct Instant; impl Instant { pub fn now() {} } }\n".to_string(),

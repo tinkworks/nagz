@@ -69,13 +69,12 @@ fn path<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) 
     let path = ast::PathExpr::cast(node.clone())?.path()?;
     let name = bare(path.segment()?.name_ref()?.text()).to_string();
     // A path of several names is read before it is resolved. A single name may be one that `use .. as` gives.
-    if path.qualifier().is_some() && !config.disallowed_methods.iter().any(|d| last(d) == name) {
+    if path.qualifier().is_some() && !config.disallowed_methods.iter().any(|d| last(d) == name) && !config.reexports.renamed.contains(&name)
+    {
         return None;
     }
     let mut crates = crates(&config.disallowed_methods);
-    for (path, _) in &config.reexports {
-        crates.extend(path.first().filter(|root| !crates.contains(root)).cloned());
-    }
+    crates.extend(config.reexports.crates.iter().cloned());
     let wanted = |p: &[String]| entry(config, p).is_some();
     let mode = Mode { prelude: true, crates: &crates };
     let found = resolve(&path, Ns::Value, node, outside, &wanted, &mode)?;
@@ -86,10 +85,7 @@ fn path<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) 
 
 /// The entry that `path` is by a `pub use` of the crate that it starts in ([`crate::reexports`]).
 fn handed_on<'a>(path: &[String], node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) -> Option<&'a DisallowedPath> {
-    let through = |(by, item): &(Vec<String>, Vec<String>)| Some(item.iter().chain(path.strip_prefix(by.as_slice())?).cloned().collect());
-    // The longest: no name of the library's is another in std.
-    let of_std: Vec<String> = config.reexports.iter().rev().find_map(through)?;
-    entry(config, &of_std).filter(|_| !hides_a_crate(node, outside, &path[0]))
+    entry(config, &config.reexports.of_std(path)?).filter(|_| !hides_a_crate(node, outside, &path[0]))
 }
 
 /// Does a generic parameter of the item around `node` have the name `name`? It hides what the name would be.

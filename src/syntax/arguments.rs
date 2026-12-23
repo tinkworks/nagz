@@ -202,7 +202,7 @@ pub(crate) struct OwnMacros<'a> {
     /// A `use` of another crate's than std's has a `*`.
     globs: OnceCell<bool>,
     /// See [`OwnMacros::listed`].
-    listed: OnceCell<Vec<String>>,
+    listed: OnceCell<HashSet<String>>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -267,22 +267,19 @@ impl<'a> OwnMacros<'a> {
     }
 
     /// The last names that `names` gives, and each name that a `use .. as` of the file, in any scope, gives to one of those.
-    pub(crate) fn listed<'n, I: Iterator<Item = &'n str>>(&self, names: impl FnOnce() -> I) -> &[String] {
+    pub(crate) fn listed<'n, I: Iterator<Item = &'n str>>(&self, names: impl FnOnce() -> I) -> &HashSet<String> {
         self.listed.get_or_init(|| {
-            let mut out: Vec<String> = names().map(String::from).collect();
-            let import = |at: usize| &self.text[at..at + self.text[at..].find(';').unwrap_or(0)];
-            if super::scan::places(self.text, *b"use").any(|at| import(at).contains("as")) {
+            let mut out: HashSet<String> = names().map(String::from).collect();
+            if crate::reexports::imports(self.text).any(|import| import.contains("as")) {
                 let trees = tokens_of(self.text, &self.file, "as").filter_map(|t| ast::UseTree::cast(t.parent()?.parent()?));
                 let renamed = |tree: ast::UseTree| {
                     let old = tree.path()?.segment()?.name_ref()?;
-                    let listed = out.iter().any(|name| name == bare(old.text()));
+                    let listed = out.contains(bare(old.text()));
                     if listed { Some(bare(tree.rename()?.name()?.text()).to_string()) } else { None }
                 };
                 let renamed: Vec<String> = trees.filter_map(renamed).collect();
                 out.extend(renamed);
             }
-            out.sort_unstable();
-            out.dedup();
             out
         })
     }

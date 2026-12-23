@@ -664,19 +664,22 @@ fn take_reexports(packages: &mut Packages<'_>, files: &mut [(PathBuf, usize)], r
         return;
     }
     let source = packages.files;
+    let modules: BTreeSet<String> = packages.configs.iter().filter(|c| asks(c)).flat_map(modules_of).collect();
+    let text = |r: &Option<Read>| MayHandOn::of(std::str::from_utf8(&r.as_ref()?.bytes).ok()?, &modules).into();
+    let hands_on: Vec<Option<MayHandOn>> = on_threads(read, threads, text);
+    let hands_on: HashMap<&Path, MayHandOn> = files
+        .iter()
+        .zip(hands_on)
+        .filter_map(|((path, _), hands_on)| Some((path.as_path(), hands_on.filter(|h| !h.is_empty())?)))
+        .collect();
+    if hands_on.is_empty() && libraries_are_read(packages, files, asks) {
+        return;
+    }
     let texts: HashMap<&Path, (&str, &str)> = files
         .iter()
         .zip(read)
         .filter_map(|((path, _), r)| Some((path.as_path(), (std::str::from_utf8(&r.as_ref()?.bytes).ok()?, r.as_ref()?.key.as_str()))))
         .collect();
-    let modules: BTreeSet<String> = packages.configs.iter().filter(|c| asks(c)).flat_map(modules_of).collect();
-    let paths: Vec<&Path> = texts.keys().copied().collect();
-    let hands_on = on_threads(&paths, threads, |path| MayHandOn::of(texts[path].0, &modules));
-    let hands_on: HashMap<&Path, MayHandOn> = paths.into_iter().zip(hands_on).filter(|(_, hands_on)| !hands_on.is_empty()).collect();
-    let is_read = |path: &PathBuf| texts.contains_key(path.as_path()) || path.extension().is_none_or(|e| e != "rs");
-    if hands_on.is_empty() && source.paths().iter().all(is_read) {
-        return;
-    }
     let mut libraries = Libraries::new(source, &packages.features, known, modules);
     (libraries.texts, libraries.hands_on) = (texts.clone(), hands_on);
     let dirs: HashSet<&Path> = packages.dirs.iter().map(PathBuf::as_path).collect();
@@ -717,6 +720,24 @@ fn take_reexports(packages: &mut Packages<'_>, files: &mut [(PathBuf, usize)], r
     }
 }
 
+/// Are the files of the libraries that the packages which `asks` picks name all in `files`, those that the run read?
+fn libraries_are_read(packages: &Packages<'_>, files: &[(PathBuf, usize)], asks: impl Fn(&Config) -> bool) -> bool {
+    let there: HashSet<&Path> = files.iter().map(|(path, _)| path.as_path()).collect();
+    let is_read = |path: &PathBuf| there.contains(path.as_path()) || path.extension().is_none_or(|e| e != "rs");
+    if packages.files.paths().iter().all(is_read) {
+        return true;
+    }
+    let mut manifests = reexports::Manifests::new(packages.files);
+    let named: BTreeSet<PathBuf> = packages
+        .dirs
+        .iter()
+        .filter(|dir| packages.by_dir.get(*dir).copied().flatten().is_some_and(|at| asks(&packages.configs[at])))
+        .flat_map(|dir| manifests.libraries(dir).into_values().flatten().collect::<Vec<_>>())
+        .collect();
+    let mut dirs = named.iter().filter_map(|dir| library(dir, packages.files));
+    dirs.all(|dir| rust_files_in(&dir, packages.files).iter().all(is_read))
+}
+
 /// The modules of std's with something that `disallowed-methods` lists.
 fn modules_of(config: &Config) -> BTreeSet<String> {
     config.disallowed_methods.iter().flat_map(|d| reexports::modules_of(&d.path)).collect()
@@ -753,7 +774,7 @@ impl<'a> Libraries<'a> {
     }
 
     /// [`Config::reexports`] of the package in `dir`, whose files have the texts `of_package`.
-    fn named_by(&mut self, dir: &Path, config: &Config, of_package: &[&str]) -> Vec<reexports::Reexport> {
+    fn named_by(&mut self, dir: &Path, config: &Config, of_package: &[&str]) -> reexports::Reexports {
         let modules = modules_of(config);
         let mut out = BTreeSet::new();
         for (name, dirs) in self.manifests.libraries(dir) {
@@ -770,7 +791,7 @@ impl<'a> Libraries<'a> {
             // Where the targets name different packages, only what all of them hand on.
             out.extend(each.fold(first, |all, one| &all & &one));
         }
-        out.into_iter().collect()
+        reexports::Reexports::of(out)
     }
 
     fn of(&mut self, dir: &Path) -> &Exports {
@@ -811,7 +832,7 @@ impl<'a> Libraries<'a> {
 
     /// Whether a file of the library of the package in `dir` does hand on something of std's: the text of a macro, a string or a
     /// comment may only look like it.
-    fn hands_on(&self, dir: &Path) -> bool {
+    fn hands_on(&self, dir: &Path, threads: usize) -> bool {
         let one = |path: &PathBuf| {
             let read = self.texts.get(path.as_path());
             let may = read.is_none() || self.hands_on.contains_key(path.as_path());
@@ -821,11 +842,11 @@ impl<'a> Libraries<'a> {
             })
         };
         let of_library = library(dir, self.files).map_or_default(|dir| rust_files_in(&dir, self.files));
-        on_threads(&of_library, 1, one).contains(&true)
+        on_threads(&of_library, threads, one).contains(&true)
     }
 
     fn read(&self, dir: &Path) -> Exports {
-        if !self.hands_on(dir) {
+        if !self.hands_on(dir, 1) {
             return Exports::default();
         }
         let none = Features::new();
@@ -840,7 +861,12 @@ impl<'a> Libraries<'a> {
 /// a library of one of `changed`. The manifests are all read, but only when one of those hands on something else. And those
 /// whose module of a library's name comes or goes with one of `files`, each a changed file and its package: it hides the
 /// library in all of their files. `changed` has the packages whose manifest or features changed.
-pub(crate) fn by_reexports(sides: [&Whole<'_>; 2], changed: &BTreeSet<PathBuf>, files: &[(&PathBuf, PathBuf)]) -> BTreeSet<PathBuf> {
+pub(crate) fn by_reexports(
+    sides: [&Whole<'_>; 2],
+    changed: &BTreeSet<PathBuf>,
+    files: &[(&PathBuf, PathBuf)],
+    threads: usize,
+) -> BTreeSet<PathBuf> {
     let mut modules = BTreeSet::new();
     for side in sides {
         let of_tree = side.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "clippy.toml" || n == ".clippy.toml")).cloned();
@@ -866,7 +892,7 @@ pub(crate) fn by_reexports(sides: [&Whole<'_>; 2], changed: &BTreeSet<PathBuf>, 
     let [base, head] = sides.map(|side| Libraries::new(side, &none, &known, modules.clone()));
     let mut hands_on = |dir: &PathBuf| {
         // Of a package whose manifest changed the library may be in another place.
-        let ask = || had.contains(dir) || head.hands_on(dir) || (changed.contains(dir) && base.hands_on(dir));
+        let ask = || had.contains(dir) || head.hands_on(dir, threads) || (changed.contains(dir) && base.hands_on(dir, threads));
         *asked.entry(dir.clone()).or_insert_with(ask)
     };
     let mut other = changed.clone();
