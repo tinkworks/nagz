@@ -1,6 +1,6 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
-use crate::builds::{Features, enabled};
+use crate::builds::{Features, enabled, names_a_target};
 use crate::conf::Place;
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
@@ -11,7 +11,7 @@ use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline_of};
 use crate::preview::{Asked, Checked, Switches};
 use crate::source::{Crates, lint_syntax};
-use crate::syntax::arguments::StdNames;
+use crate::syntax::arguments::{StdNames, may_rename_a_lint_s_macro};
 use crate::targets::{Builds, Found, look, places, targets};
 use crate::work::metered;
 use crate::{Cache, Config, Finding, Lint, crate_lints, nesting};
@@ -149,9 +149,14 @@ struct Packages<'f> {
 impl<'f> Packages<'f> {
     fn new(files: &'f Whole<'f>, base: &Config) -> Packages<'f> {
         let root = files.root().to_path_buf();
+        let mut flagged = base.with_rustflags();
+        // Cargo gives `RUSTFLAGS` to no build script and no proc macro when it is told a target, though that is this machine's.
+        if !base.rustflags.is_empty() && (base.build_target.is_some() || names_a_target(files)) {
+            flagged.host = Some(Box::new(base.without_rustflags()));
+        }
         let mut packages = Packages {
             files,
-            workspace: base.clone(),
+            workspace: flagged,
             shared: None,
             workspace_manifest: toml::Table::new(),
             configs: Vec::new(),
@@ -169,16 +174,20 @@ impl<'f> Packages<'f> {
             root,
         };
         // Where a `clippy.toml` comes from is no level, and neither is what is skipped: they have no place in the cache's keys.
-        packages.workspace.conf_dir = None;
-        packages.workspace.skip.clear();
+        packages.workspace.change_both(|workspace| {
+            workspace.conf_dir = None;
+            workspace.skip.clear();
+        });
         let manifest = packages.root.join("Cargo.toml");
         if files.lists(&manifest) {
             let doc = packages.manifest(&manifest, true).0;
             packages.shared = packages.lints(&manifest, &doc, true);
             if let Some(shared) = &packages.shared {
-                packages.workspace.take_lints(shared);
-                // The flags come after it, also for what is said of the lints that they name.
-                packages.workspace.command_line_from(base);
+                packages.workspace.change_both(|workspace| {
+                    workspace.take_lints(shared);
+                    // The flags come after it, also for what is said of the lints that they name.
+                    workspace.command_line_again();
+                });
             }
             packages.workspace.take_workspace_package(&doc);
             match Switches::read(&doc) {
@@ -187,10 +196,13 @@ impl<'f> Packages<'f> {
             }
             packages.workspace_manifest = doc;
         }
-        packages.workspace.on = packages.switches.on(&base.by_caller);
-        // As with `conf_dir`: `on` says it.
-        packages.workspace.by_caller.clear();
-        packages.asked.command_line(&packages.workspace);
+        let on = packages.switches.on(&base.by_caller);
+        packages.workspace.change_both(|workspace| {
+            workspace.on = on;
+            // As with `conf_dir`: `on` says it.
+            workspace.by_caller.clear();
+        });
+        packages.asked.command_line(&packages.workspace, &base.rustflags);
         packages
     }
 
@@ -304,13 +316,17 @@ impl<'f> Packages<'f> {
         // package that doesn't has its own `[lints]`. A virtual manifest's directory holds no package: what is
         // under it alone gets the workspace's.
         let takes_shared = lints.inherits || (dir == self.root && !doc.contains_key("package"));
-        let mut config = if takes_shared { self.workspace.clone() } else { Config::default() };
-        config.force_warn.clone_from(&self.workspace.force_warn);
-        config.build_target.clone_from(&self.workspace.build_target);
-        config.on = self.workspace.on;
-        config.take_lints(&lints);
-        // After the manifest's levels, `warnings` among them.
-        config.command_line_from(&self.workspace);
+        let levels_in = |workspace: &Config| {
+            let mut config = if takes_shared { workspace.without_host() } else { Config::default() };
+            config.build_target.clone_from(&workspace.build_target);
+            config.on = workspace.on;
+            config.take_lints(&lints);
+            // After the manifest's levels, `warnings` among them.
+            config.command_line_from(workspace);
+            config
+        };
+        let mut config = levels_in(&self.workspace);
+        let host = self.workspace.host.as_deref().map(levels_in);
         config.flow.apply_package(&doc, Some(&self.workspace_manifest));
         if doc.contains_key("package") {
             config.apply_package(&doc, &self.workspace);
@@ -324,7 +340,7 @@ impl<'f> Packages<'f> {
         if let Some(why) = why {
             self.refuse(&manifest, why, used);
         }
-        let Found { lost, wrong, idle, .. } = look(dir, &doc, self.files);
+        let Found { lost, wrong, idle, targets } = look(dir, &doc, self.files);
         for why in wrong {
             self.refuse(&manifest, why, used);
         }
@@ -348,13 +364,16 @@ impl<'f> Packages<'f> {
             self.idle.extend(idle.into_iter().map(|path| (dir.to_path_buf(), path)));
         }
         config.features = self.features.get(dir).cloned().unwrap_or_default();
+        config.host = host.filter(|_| targets.iter().any(|t| t.host)).map(|host| Box::new(config.with_levels_of(&host)));
         if used && doc.contains_key("package") {
             if dir != self.root && doc.get("package").and_then(|p| p.get("metadata")).is_some_and(|m| m.get("nagz").is_some()) {
                 self.warnings.insert((manifest.clone(), "nagz reads `metadata.nagz` in the root's `Cargo.toml` alone, not here".into()));
             }
             let (from, taken) =
                 if lints.inherits { (self.root.join("Cargo.toml"), self.shared.as_ref()) } else { (manifest, Some(&lints)) };
-            self.asked.package(&from, taken.unwrap_or(&Lints::default()), &config, &self.switches);
+            for config in [Some(&config), config.host.as_deref()].into_iter().flatten() {
+                self.asked.package(&from, taken.unwrap_or(&Lints::default()), config, &self.switches);
+            }
         }
         self.dirs.push(dir.to_path_buf());
         self.places.extend(places(dir, &doc));
@@ -395,8 +414,13 @@ pub(crate) struct Elsewhere {
     /// [`std_names`], of the files that have any.
     names: HashMap<PathBuf, StdNames>,
     unnamed: HashMap<PathBuf, Unnamed>,
-    /// An idle file has a macro that would be in `names`: those of the other files depend on whether one names it.
-    idle_macro: bool,
+    /// The files that may have other findings when something names an idle file, by its macros or those that its `#[macro_use]` hands
+    /// on: they call one by a name of std's, or give another name to one of std's.
+    by_idle: HashSet<PathBuf>,
+    /// Whether one that isn't linted would be among them. Its findings are the same on both sides while `handed` is.
+    idle_by_idle: bool,
+    /// The files that aren't idle with a `#[macro_use]`, or with macros that only such a one hands on.
+    handed: BTreeMap<PathBuf, (bool, BTreeSet<String>)>,
 }
 
 /// A file that is idle, skipped or guessed for: only as long as no other file names it, and one of a package that wasn't read may.
@@ -424,16 +448,39 @@ impl Elsewhere {
     ) -> Elsewhere {
         let configs: Vec<Arc<Config>> = configs.iter().cloned().map(Arc::new).collect();
         let mut out = Elsewhere::default();
-        let all_have_others = names.iter().all(|n| n.others);
+        let summaries = |of_idle: bool| {
+            let read = files.iter().zip(read).filter(move |((path, _), _)| idle.contains(path) == of_idle);
+            read.filter_map(|(_, r)| Some(&r.as_ref()?.summary))
+        };
+        let idle_rules = summaries(true).any(|s| s.has_rules);
+        let mut idle_names: BTreeSet<&String> = summaries(true).flat_map(|s| s.macros.open.iter().chain(&s.macros.by_attribute)).collect();
+        // One in an idle file hands on the macros of the files that no crate has too ([`std_names`]).
+        if summaries(true).any(|s| s.mods.iter().any(|m| m.macro_use)) {
+            idle_names.extend(summaries(false).flat_map(|s| &s.macros.by_attribute));
+        }
         for (((path, at), read), names) in files.iter().zip(read).zip(names) {
             if !names.is_empty() {
                 out.names.insert(path.clone(), names.clone());
             }
-            let (is_idle, views) = (idle.contains(path), guessed.views(path));
-            if is_idle && let Some(Read { summary, .. }) = read {
-                out.idle_macro |= !summary.macros.is_empty() || (summary.has_rules && !all_have_others);
+            let views = guessed.views(path);
+            let left_out = idle.contains(path) || set_aside.contains(path);
+            let text = || read.as_ref().and_then(|r| std::str::from_utf8(&r.bytes).ok()).unwrap_or_default();
+            if idle_rules || !idle_names.is_empty() {
+                let calls = idle_names.iter().any(|name| !names.open.contains(*name) && text().contains(name.as_str()));
+                if calls || (idle_rules && !names.others && may_rename_a_lint_s_macro(text())) {
+                    if left_out {
+                        out.idle_by_idle = true;
+                    } else {
+                        out.by_idle.insert(path.clone());
+                    }
+                }
             }
-            let left_out = is_idle || set_aside.contains(path);
+            if let Some(Read { summary, .. }) = read.as_ref().filter(|_| !idle.contains(path)) {
+                let hands_on = summary.mods.iter().any(|m| m.macro_use);
+                if hands_on || !summary.macros.by_attribute.is_empty() {
+                    out.handed.insert(path.clone(), (hands_on, summary.macros.by_attribute.clone()));
+                }
+            }
             if left_out || !views.is_empty() {
                 let unnamed = Unnamed {
                     text: read.as_ref().map_or_default(|r| r.key.clone()),
@@ -441,7 +488,7 @@ impl Elsewhere {
                     guessed: views.iter().map(|(_, view)| view.clone()).collect(),
                     is_open: guessed.is_open(path),
                     config: configs[*at].clone(),
-                    names: names.clone(),
+                    names: StdNames { others: names.others && may_rename_a_lint_s_macro(text()), ..names.clone() },
                 };
                 out.unnamed.insert(path.clone(), unnamed);
             }
@@ -449,14 +496,21 @@ impl Elsewhere {
         out
     }
 
-    /// Whether a package that wasn't read may decide what the change from this to `other` adds, by a file that it names.
-    pub(crate) fn is_unsure(&self, other: &Elsewhere) -> bool {
-        self.idle_macro || other.idle_macro || self.unnamed != other.unnamed
+    /// Whether a package that wasn't read may decide what the change from this to `other` adds, by a file that it names. `counts` says
+    /// of which files the findings do.
+    pub(crate) fn is_unsure(&self, other: &Elsewhere, counts: impl Fn(&PathBuf) -> bool) -> bool {
+        self.unnamed != other.unnamed
+            || self.by_idle.iter().chain(&other.by_idle).any(counts)
+            || ((self.idle_by_idle || other.idle_by_idle) && self.handed != other.handed)
     }
 
-    /// The files of which this and `other` don't say the same.
-    pub(crate) fn differ(&self, other: &Elsewhere) -> HashSet<PathBuf> {
-        let named = self.names.keys().chain(other.names.keys()).filter(|path| self.names.get(*path) != other.names.get(*path));
+    /// The files of which this and `other` don't say the same, where that may be another finding. `text` has those that didn't change.
+    pub(crate) fn differ(&self, other: &Elsewhere, text: impl Fn(&Path) -> Option<String>) -> HashSet<PathBuf> {
+        let none = StdNames::default();
+        let named = self.names.keys().chain(other.names.keys()).filter(|path| {
+            let [was, now] = [self, other].map(|side| side.names.get(*path).unwrap_or(&none));
+            was.open != now.open || (was.others != now.others && text(path).is_some_and(|text| may_rename_a_lint_s_macro(&text)))
+        });
         let by_macro = self.by_macro.symmetric_difference(&other.by_macro).map(|(path, ..)| path);
         self.guessed.differ(&other.guessed).into_iter().chain(named.chain(by_macro).cloned()).collect()
     }
@@ -469,7 +523,8 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
     let views = guessed.views(path);
     let by_itself = (views.is_empty() || guessed.is_open(path)).then(|| {
         let above = above.clone();
-        let view = View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true };
+        let view =
+            View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true, host: false };
         Crates { config: package.0, views: vec![view], seen: false }
     });
     let mut out: Vec<View> = Vec::new();
@@ -482,7 +537,8 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
             out.push(view);
         }
     }
-    let guess = (!out.is_empty()).then_some(Crates { config: package.1, views: out, seen: false });
+    let config = package.1.for_crate(out.iter().all(|view| view.host));
+    let guess = (!out.is_empty()).then_some(Crates { config, views: out, seen: false });
     guess.into_iter().chain(by_itself).collect()
 }
 
@@ -930,9 +986,9 @@ fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Ve
             let roots: Vec<Config> = targets(dir, source)
                 .iter()
                 .filter(|t| t.is_built(&config.features))
-                .filter_map(|t| source.text(&t.root))
-                .map(|text| {
-                    let mut own = config.without_crate_root();
+                .filter_map(|t| Some((t.host, source.text(&t.root)?)))
+                .map(|(host, text)| {
+                    let mut own = config.for_crate(host).without_crate_root();
                     own.allow_from_crate_root(&text);
                     own
                 })
@@ -947,7 +1003,7 @@ fn crates_of<'a>(views: &[(usize, View)], packages: &Packages<'_>, configs: &'a 
     let mut crates: Vec<Crates<'_>> = Vec::new();
     for (package, view) in views {
         let Some(of) = packages.by_dir.get(&packages.dirs[*package]).copied().flatten() else { continue };
-        let config = &configs[of];
+        let config = configs[of].for_crate(view.host);
         match crates.iter_mut().find(|c| std::ptr::eq(c.config, config)) {
             Some(same) if same.views.contains(view) => {}
             Some(same) => same.views.push(view.clone()),

@@ -16,6 +16,7 @@ mod conf;
 mod config;
 mod crate_lints;
 mod dependents;
+pub mod diagnostic;
 #[cfg(feature = "types")]
 pub mod doclinks;
 mod duplicate_mod;
@@ -67,7 +68,7 @@ pub use files::{Dir, Files, Listing, Memory};
 pub use lints::Lint;
 pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use preview::{Checked, NotChecked, State};
-pub use rustflags::{Read as Rustflags, from_env as rustflags_from_env, read as read_rustflags};
+pub use rustflags::{Rustflags, from_env as rustflags_from_env, read as read_rustflags};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
 pub use syntax::arguments::StdNames;
 pub use tree::{Report, Skip, lint_files, lint_tree};

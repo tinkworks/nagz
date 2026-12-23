@@ -99,7 +99,10 @@ pub(crate) fn lint_packages(
         .into_iter()
         .flat_map(|package| {
             let (dir, config) = packages[package];
-            targets(dir, files).into_iter().map(move |target| Root { target, config: config.without_crate_root(), package })
+            targets(dir, files).into_iter().map(move |target| {
+                let config = config.for_crate(target.host).without_crate_root();
+                Root { target, config, package }
+            })
         })
         .collect();
     // Each round reads the files that the one before found to be loaded, until every crate is whole.

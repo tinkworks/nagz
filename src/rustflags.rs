@@ -1,20 +1,31 @@
 //! The levels that `RUSTFLAGS` gives clippy: cargo hands them to `clippy-driver` before the arguments after `--`, so they stack
-//! after the manifest's `[lints]` and before the command line's own `-W`, `-A`, `-D` and `-F`.
+//! after the manifest's `[lints]` and before the command line's own `-W`, `-A`, `-D` and `-F`. [`Config::rustflags`] has them.
 //!
 //! The flags come from `CARGO_ENCODED_RUSTFLAGS` (split at U+001F) when it is set, else `RUSTFLAGS` (split at white space), as
 //! cargo takes them. `.cargo/config.toml`'s `rustflags` aren't read yet.
 
-use crate::{Config, Level, Lint};
+use crate::{Config, Level};
 
-/// What `flags` say that nagz can act on, and the flags it can't act on.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Read {
+/// What `flags` say that nagz can act on, and what of clippy's it can't.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rustflags {
     /// `-D`, `-W`, `-A` and `-F` of a lint or group nagz ports, in order.
     pub levels: Vec<(String, Level)>,
-    /// `--force-warn` of a lint nagz ports.
-    pub force_warn: Vec<Lint>,
-    /// `--cap-lints` is given: it caps what clippy reports, and nagz doesn't.
-    pub cap_lints: bool,
+    /// `--force-warn` of a lint nagz ports, or of a group with one.
+    pub force_warn: Vec<String>,
+    /// `--cap-lints`: no level counts above it, a manifest's or an attribute's neither.
+    pub cap: Option<Level>,
+    /// The lints and groups of clippy's that are named above allow and that nagz doesn't have.
+    pub unported: Vec<String>,
+    /// Why rustc refuses the flags.
+    pub refused: Option<String>,
+}
+
+impl Rustflags {
+    /// Whether they change no level.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.levels.is_empty() && self.force_warn.is_empty() && self.cap.is_none()
+    }
 }
 
 /// The flags in the environment, as cargo picks them: `None` when neither variable is set.
@@ -37,11 +48,12 @@ fn level(flag: &str) -> Option<Level> {
     }
 }
 
-/// Reads the level flags among `flags`. A name that is no ported lint or group is left out, as in a manifest: rustc's own
+/// Reads the level flags among `flags`. A name that is no ported lint or group gives no level, as in a manifest: rustc's own
 /// lints are in `RUSTFLAGS` too.
 #[must_use]
-pub fn read(flags: &[String]) -> Read {
-    let mut out = Read::default();
+pub fn read(flags: &[String]) -> Rustflags {
+    let mut out = Rustflags::default();
+    let mut caps = Vec::new();
     let mut flags = flags.iter().map(String::as_str);
     while let Some(flag) = flags.next() {
         let (name, value) = match flag.split_once('=') {
@@ -54,36 +66,40 @@ pub fn read(flags: &[String]) -> Read {
             _ => (name, value),
         };
         match name {
-            "--cap-lints" => {
-                out.cap_lints = true;
-                value.or_else(|| flags.next());
-            }
-            "--force-warn" => {
-                if let Some(lint) = value.or_else(|| flags.next()).and_then(Lint::from_name) {
-                    out.force_warn.push(lint);
-                }
-            }
+            "--cap-lints" => match value.or_else(|| flags.next()) {
+                Some(word) => match Level::parse(word) {
+                    Some(cap) => caps.push(cap),
+                    None => out.refused = Some(format!("--cap-lints {word}: rustc knows no such level")),
+                },
+                None => out.refused = Some("--cap-lints needs a level".into()),
+            },
+            "--force-warn" => match value.or_else(|| flags.next()) {
+                Some("warnings") => out.refused = Some("--force-warn warnings: rustc takes it for no group".into()),
+                Some(name) if Config::knows(name) => out.force_warn.push(name.to_owned()),
+                Some(name) => out.unported.extend(of_clippy(name)),
+                None => {}
+            },
             _ => {
                 if let Some(level) = level(name)
                     && let Some(lint) = value.or_else(|| flags.next())
-                    && Config::knows(lint)
                 {
-                    out.levels.push((lint.to_owned(), level));
+                    if Config::knows(lint) {
+                        out.levels.push((lint.to_owned(), level));
+                    } else if level > Level::Allow {
+                        out.unported.extend(of_clippy(lint));
+                    }
                 }
             }
         }
     }
+    // rustc takes the first; clippy runs none of its lints when any is `allow`.
+    out.cap = if caps.contains(&Level::Allow) { Some(Level::Allow) } else { caps.first().copied() };
     out
 }
 
-impl Config {
-    /// Takes the levels of `read` as `RUSTFLAGS` gives them: call it before the command line's own.
-    pub fn apply_rustflags(&mut self, read: &Read) {
-        for (name, level) in &read.levels {
-            self.set_on_command_line(name, *level);
-        }
-        self.force_warn.extend(&read.force_warn);
-    }
+/// `name` when it is a lint or a group of clippy's.
+fn of_clippy(name: &str) -> Option<String> {
+    name.starts_with("clippy::").then(|| name.to_owned())
 }
 
 #[cfg(test)]
@@ -112,13 +128,34 @@ mod tests {
     }
 
     #[test]
-    fn what_nagz_doesnt_port_or_need_is_left_out() {
+    fn what_nagz_doesnt_port_is_left_out_and_said_of_clippys() {
         let got = read(&flags(
-            "-C opt-level=3 --cfg foo -D unused_variables -D clippy::no_such --cap-lints warn --force-warn clippy::unwrap_used",
+            "-C opt-level=3 --cfg foo -D unused_variables -D clippy::no_such -A clippy::nor_this --force-warn clippy::unwrap_used",
         ));
         assert_eq!(got.levels.len(), 0);
-        assert!(got.cap_lints);
-        assert_eq!(got.force_warn.len(), 1);
+        assert_eq!(got.unported, ["clippy::no_such"]);
+        assert_eq!(got.force_warn, ["clippy::unwrap_used"]);
+        assert_eq!((got.cap, got.refused), (None, None));
+    }
+
+    /// clippy 1.100.1's answers (2026-12-23): of two caps the first holds, but any `allow` turns clippy off.
+    #[test]
+    fn a_cap_is_the_first_or_allow() {
+        for (text, want) in [
+            ("--cap-lints warn", Level::Warn),
+            ("--cap-lints=warn --cap-lints=deny", Level::Warn),
+            ("--cap-lints=deny --cap-lints=warn", Level::Deny),
+            ("--cap-lints=warn --cap-lints=allow", Level::Allow),
+        ] {
+            assert_eq!(read(&flags(text)).cap, Some(want), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_rustc_refuses_is_refused() {
+        for text in ["--cap-lints=nope", "--cap-lints", "--force-warn warnings"] {
+            assert!(read(&flags(text)).refused.is_some(), "{text}");
+        }
     }
 
     #[test]

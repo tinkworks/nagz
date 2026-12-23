@@ -268,6 +268,24 @@ mod tests {
         }
     }
 
+    /// `main_recursion` on one function with many calls of `main`: twice the calls are about twice the work.
+    #[test]
+    fn main_recursion_grows_linearly_with_the_calls_in_a_function() {
+        let work = |calls: usize| {
+            let body = "    main();\n".repeat(calls);
+            let text = format!("fn main() {{\n    f();\n}}\nfn f() {{\n    let _x = 1;\n{body}}}\n");
+            let files = Memory::new([
+                (PathBuf::from("Cargo.toml"), b"[package]\nname = \"x\"\nedition = \"2024\"\n".to_vec()),
+                (PathBuf::from("src/main.rs"), text.into_bytes()),
+            ]);
+            let counted = cost(&files);
+            counted.values().map(|w| w.allocations).sum::<u64>()
+        };
+        let (small, big) = (work(200), work(800));
+        // Linear is 4 times; quadratic is 16.
+        assert!(big < small * 6, "200 calls: {small} allocations, 800 calls: {big}");
+    }
+
     /// A family none of whose lints is on is not run: what a lint in preview costs is nothing. A family with no list in
     /// `FAMILIES` is run all the same, and so are the lints outside of that table.
     #[test]
