@@ -108,6 +108,17 @@ impl<'a> Crate<'a> {
         !name.is_empty() && name == top(b, a)
     }
 
+    /// Whether it lacks a file that one of its `mod name;`s loads: what that says isn't known. `tests` says whether code that only
+    /// tests have counts.
+    pub(crate) fn lacks_a_file(&self, tests: bool) -> bool {
+        let unloaded = |m: &Module<'_>| {
+            let mods = m.items.iter().enumerate().filter_map(|(i, item)| if let Item::Mod(found) = item { Some((i, found)) } else { None });
+            let mut out_of_line = mods.filter(|(_, found)| found.items.is_none() && (tests || !found.attrs.test));
+            out_of_line.any(|(i, _)| m.children.get(&i).is_none_or(Vec::is_empty))
+        };
+        !self.missing.is_empty() || !self.cut.is_empty() || self.modules.iter().filter(|m| tests || !m.attrs.test).any(unloaded)
+    }
+
     /// Whether the module `inner` is `outer` or in it.
     pub(crate) fn holds(&self, outer: usize, inner: usize) -> bool {
         outer <= inner && inner < self.modules[outer].end

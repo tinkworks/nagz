@@ -25,6 +25,10 @@ impl Wanted {
         let key = Cache::names_key(&names);
         Wanted { names, key }
     }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
 }
 
 /// Which names some of a directory's files may use as a value; `None` when that can't be told.
@@ -80,12 +84,17 @@ impl<'a> Texts<'a> {
         Some(found)
     }
 
+    /// [`Texts::scan`] for a question that is asked once: the cache isn't told, which keeps the answers to a few.
+    pub(crate) fn scan_once(&self, path: &Path, wanted: &Wanted) -> Option<Scan> {
+        Some(scan(&self.read(path)?, &wanted.names))
+    }
+
     /// The names that `files` may use as a value, or `None` when one can't be read or has an `include!`, whose file may name
     /// anything.
     pub(crate) fn scan_each<'p>(&self, files: impl IntoIterator<Item = &'p Path>, wanted: &Wanted) -> Option<HashSet<String>> {
         let mut named = HashSet::new();
         for file in files {
-            let Scan { named: more, includes } = self.scan(file, wanted)?;
+            let Scan { named: more, includes, .. } = self.scan(file, wanted)?;
             if includes {
                 return None;
             }
