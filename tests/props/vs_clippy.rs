@@ -72,12 +72,6 @@ const KNOWN: &[Known] = &[
         note: "#42 (4): a `cfg_attr` that turns a lint on under a condition about a feature or the platform is not read",
     },
     Known {
-        tag: "cfg-attr-test",
-        lints: &["clippy::duplicated_attributes", "clippy::blanket_clippy_restriction_lints"],
-        way: Way::NagzSilent,
-        note: "Lint::gap: an attribute that a `cfg_attr(test, ..)` gives, which clippy sees in the test build: one that repeats another, or `restriction` as a group",
-    },
-    Known {
         tag: "mod-attr-and-inner",
         lints: &[
             "clippy::duplicated_attributes",
@@ -87,12 +81,6 @@ const KNOWN: &[Known] = &[
         ],
         way: Way::Either,
         note: "Lint::gap: an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file, and the levels that it sets there",
-    },
-    Known {
-        tag: "cfg-attr-test-raises",
-        lints: &["clippy::blanket_clippy_restriction_lints"],
-        way: Way::NagzSilent,
-        note: "Lint::gap: a `cfg_attr(test, warn(clippy::restriction))`, which clippy reads in the test build",
     },
     Known {
         tag: "glob-in-module",
@@ -128,7 +116,13 @@ const KNOWN: &[Known] = &[
         way: Way::NagzSilent,
         note: "Lint::gap: a glob of a module in another file, or what it gives, isn't known",
     },
-    Known { tag: "cfg-off", lints: &[], way: Way::Either, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
+    Known {
+        tag: "twice-cfg",
+        lints: &["clippy::duplicate_mod"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: two loads of a file, one of them under a `cfg` that a target or a feature decides: nagz can't know which are there",
+    },
+    Known { tag: "cfg-off", lints: &[], way: Way::NagzExtra, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
 ];
 
 /// Writes `files` as a crate, and what clippy and nagz report for it.
@@ -268,28 +262,11 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
-            "cfg-attr-test",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                (
-                    "src/lib.rs",
-                    "#[cfg_attr(test, allow(clippy::byte_char_slices))]\n#[allow(clippy::byte_char_slices)]\npub fn f() {}\n".into(),
-                ),
-            ],
-        ),
-        (
             "mod-attr-and-inner",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
                 ("src/lib.rs", "#[allow(clippy::byte_char_slices)]\nmod a;\n".into()),
                 ("src/a.rs", "#![allow(clippy::byte_char_slices)]\n".into()),
-            ],
-        ),
-        (
-            "cfg-attr-test-raises",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                ("src/lib.rs", "#[cfg_attr(test, warn(clippy::restriction))]\nmod a {}\n".into()),
             ],
         ),
         (
@@ -315,8 +292,9 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
             ],
         ),
+        ("cfg-off", lib("#[cfg(windows)]\npub fn f() -> u8 {\n    return 1;\n}\n")),
         (
-            "cfg-off",
+            "twice-cfg",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
                 ("src/lib.rs", "#[cfg(windows)]\nmod x;\n#[path = \"x.rs\"]\nmod a;\n#[path = \"x.rs\"]\nmod b;\n".into()),
@@ -382,13 +360,12 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
     ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
     ("cfg-attr-other", &[("src/lib.rs", 3, "clippy::unwrap_used")], &[]),
-    ("cfg-attr-test", &[("src/lib.rs", 2, "clippy::duplicated_attributes")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
-    ("cfg-attr-test-raises", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
-    ("cfg-off", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[("src/lib.rs", 1, "clippy::duplicate_mod")]),
+    ("cfg-off", &[], &[("src/lib.rs", 3, "clippy::needless_return")]),
+    ("twice-cfg", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[]),
 ];
 
 fn found(of: Expected) -> BTreeSet<Found> {

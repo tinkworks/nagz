@@ -4,7 +4,8 @@
 //! A `cfg` that holds stays as a trace of itself, and so does a `cfg_attr`, which gives what it holds in its place when
 //! its predicate does. What a predicate says is [`crate::cfg::known`]: what a clippy run settles on every target, and
 //! nothing for a feature or a target. An attribute under a predicate that isn't settled gives nothing here, so what is
-//! found from this list is a subset of what clippy finds.
+//! found from this list is a subset of what clippy finds. Where a `cfg_attr` asks for `test`, each build has a list of its own
+//! ([`in_build`]).
 
 use super::meta::{Args, Attr, Inner, Meta};
 use crate::source;
@@ -64,6 +65,8 @@ pub(in crate::syntax) struct List {
     pub(in crate::syntax) removed: bool,
     /// Docs that this can't read: a `doc` that is no string, or one in a `cfg_attr` that is on in some builds.
     pub(in crate::syntax) docs_unknown: bool,
+    /// A `cfg_attr` gives something in the build with `cfg(test)` or in the one without it, and not in both.
+    pub(super) by_build: bool,
 }
 
 impl List {
@@ -75,6 +78,20 @@ impl List {
 
 /// The attributes written on `node` and, in the body of an item or block, inside it.
 pub(in crate::syntax) fn of(node: &SyntaxNode) -> List {
+    list(node, None)
+}
+
+/// [`of`], in the build that has `cfg(test)` or not, as `test` says.
+pub(super) fn in_build(node: &SyntaxNode, test: bool) -> List {
+    list(node, Some(test))
+}
+
+/// Whether the predicate holds: in the build with `cfg(test)` or without it, or when nothing says which, in both.
+fn holds(predicate: &str, test: Option<bool>) -> Option<bool> {
+    test.map_or_else(|| crate::cfg::known(predicate), |test| crate::cfg::holds(predicate, test))
+}
+
+fn list(node: &SyntaxNode, test: Option<bool>) -> List {
     let mut list = List::default();
     for child in written(node) {
         let at = child.text_range().start();
@@ -82,7 +99,7 @@ pub(in crate::syntax) fn of(node: &SyntaxNode) -> List {
             let parsed = Attr::of(&attr);
             // A `doc` that is no string, such as `include_str!`, says something this can't read.
             list.docs_unknown |= parsed.meta.is_none() && crate::modtree::attr_text(&attr).starts_with("doc");
-            expand(&parsed, &mut list);
+            expand(&parsed, test, &mut list);
         } else if let Some(token) = child.first_token() {
             let inner = token.kind() == SyntaxKind::INNER_DOC_COMMENT;
             let text = token.text().trim_end_matches('\r').to_string();
@@ -140,32 +157,36 @@ pub(in crate::syntax) fn render(meta: &Meta) -> String {
     out
 }
 
-fn expand(attr: &Attr, list: &mut List) {
+fn expand(attr: &Attr, test: Option<bool>, list: &mut List) {
     if let Some(meta) = &attr.meta {
-        add(meta, attr.inner, attr.range.start(), list);
+        add(meta, attr.inner, attr.range.start(), test, list);
     }
 }
 
-fn add(meta: &Meta, inner: bool, start: TextSize, list: &mut List) {
+fn add(meta: &Meta, inner: bool, start: TextSize, test: Option<bool>, list: &mut List) {
     if meta.has_name("cfg_attr") {
         list.entries.push(Entry::CfgAttrTrace { inner, start });
         let Some([predicate, attrs @ ..]) = meta.list() else { return };
         let Inner::Meta(predicate) = predicate else { return };
-        match crate::cfg::known(&render(predicate)) {
+        let predicate = render(predicate);
+        match holds(&predicate, test) {
             Some(true) => {
                 for item in attrs.iter().filter_map(Inner::meta) {
-                    add(item, inner, item.range.start(), list);
+                    add(item, inner, item.range.start(), test, list);
                 }
             }
             Some(false) => {}
-            None => list.docs_unknown |= attrs.iter().filter_map(Inner::meta).any(mentions_doc),
+            None => {
+                list.docs_unknown |= attrs.iter().filter_map(Inner::meta).any(mentions_doc);
+                list.by_build |= [false, true].iter().any(|&test| crate::cfg::holds(&predicate, test) == Some(true));
+            }
         }
     } else if meta.has_name("cfg") {
         let predicate = meta.list().and_then(|items| match items {
             [Inner::Meta(predicate)] => Some(render(predicate)),
             _ => None,
         });
-        if predicate.is_some_and(|p| crate::cfg::known(&p) == Some(false)) {
+        if predicate.is_some_and(|p| holds(&p, test) == Some(false)) {
             list.removed = true;
         } else {
             list.entries.push(Entry::CfgTrace { inner, start });

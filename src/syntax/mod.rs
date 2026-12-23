@@ -72,6 +72,12 @@ struct Place<'a> {
     depth: usize,
 }
 
+/// The scope of a finding on an attribute that a `cfg_attr` gives in the builds with `cfg` alone, if it says one.
+fn under(cfg: Option<&str>) -> Scope {
+    // A `cfg(test)` here says that it is test code, as one above an item does.
+    cfg.map_or_default(|cfg| Scope { attrs: Rc::new(vec![cfg.to_string()]), given: true, ..Scope::default() })
+}
+
 /// Run every lint of this module on `node` itself, and on what is in it when it is a call of one of std's macros.
 pub(crate) fn lint(
     node: &SyntaxNode,
@@ -82,18 +88,17 @@ pub(crate) fn lint(
     if matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::FN) {
         metered("pedantic_attributes", || {
             pedantic_attrs::conditional(node, config, &mut |lint, start, message, cfg| {
-                let mut scope = Scope::default();
-                if let Some(cfg) = cfg {
-                    // A `cfg(test)` here says that it is test code, as one above an item does.
-                    scope.attrs = Rc::new(vec![cfg.to_string()]);
-                }
-                report(lint, node, start, message, &scope);
+                report(lint, node, start, message, &under(cfg));
             });
         });
     }
+    metered("attributes", || {
+        attributes::check(node, config, &mut |owner, (lint, start, message), cfg| {
+            report(lint, owner, start, message.into_owned(), &under(cfg));
+        });
+    });
     let mut sink =
         |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
-    metered("attributes", || attributes::check(node, config, &mut sink));
     if node.kind() != SyntaxKind::MACRO_CALL {
         check(node, config, own, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
@@ -103,8 +108,7 @@ pub(crate) fn lint(
         }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
-            let mut scope = Scope::default();
-            scope.attrs = Rc::new(attrs);
+            let scope = Scope { attrs: Rc::new(attrs), ..Scope::default() };
             report(lint, node, start, message.into_owned(), &scope);
         });
     }

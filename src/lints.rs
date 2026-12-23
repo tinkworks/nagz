@@ -998,8 +998,8 @@ impl Lint {
                 in_arguments!()
             ),
             Lint::DuplicateMod => {
-                "a module that a macro writes or a symlink loads, or in another package; two loads under `cfg`s that can both be on, in a build that \
-                 has one off; two whose `cfg`s have more than 12 names, which aren't compared"
+                "a module that a macro writes or a symlink loads, or in another package; two loads of which a feature or a target may leave one out and not the other, \
+                 which are left alone (`mod a;` and `#[cfg(unix)] mod b;`); two in a module under a `cfg` that is off, which are reported; two whose `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
                 "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
@@ -1108,7 +1108,7 @@ impl Lint {
             }
             Lint::DecimalBitwiseOperands => "an operator in the arguments of a macro that isn't std's",
             Lint::DocCommentDoubleSpaceLinebreaks => {
-                "docs written as `/** */` or `#[doc = ..]`, or in a macro's arguments; a module's `//!` in its own file, which joins the docs of its `mod`; docs under an attribute that may be a macro; docs with a `cfg_attr` that a feature decides and gives `doc = ..` or `doc(hidden)`, such as `#[cfg_attr(test, doc = \"x\")]`"
+                "docs written as `/** */` or `#[doc = ..]`, or in a macro's arguments; a module's `//!` in its own file, which joins the docs of its `mod`; docs under an attribute that may be a macro; docs with a `cfg_attr` that a feature decides and gives `doc = ..` or `doc(hidden)`, such as `#[cfg_attr(feature = \"a\", doc = \"x\")]`"
             }
             Lint::InlineAlways => {
                 "a function that a macro writes or that is in another macro's arguments, or an `inline` in a `cfg_attr` that a feature or a target decides; a function whose body starts with a call of a macro that isn't std's, which may expand to nothing that clippy takes for work"
@@ -1129,8 +1129,8 @@ impl Lint {
                 "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; an `#[expect]` of `non_ascii_literal` in another file's crate root; the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
             }
             Lint::BlanketClippyRestrictionLints => {
-                "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature, \
-                 a target or `test`; an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file"
+                "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature \
+                 or a target; an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file"
             }
             Lint::DeprecatedCfgAttr => {
                 "an `msrv` before 1.30 that isn't the manifest's or clippy.toml's or an attribute's; an attribute in a module file that a `cfg` leaves \
@@ -1150,7 +1150,7 @@ impl Lint {
             }
             Lint::DuplicatedAttributes => {
                 "an item under a `cfg` that depends on a feature or a target and is off for the build, which is reported; an attribute with a name this doesn't know, which may be a macro or the helper of a derive, and a `cfg_attr` that depends \
-                 on a feature, a target or `test`, are left out of the comparison; an `#![..]` of a module's file against an attribute on its \
+                 on a feature or a target, are left out of the comparison; an `#![..]` of a module's file against an attribute on its \
                  `mod` declaration, in another file"
             }
             Lint::FourForwardSlashes => {

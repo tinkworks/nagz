@@ -502,7 +502,7 @@ pub(crate) fn lint_scoped(
                 // One that no target reaches is linted by itself, unless it is idle.
                 let above = unreached(path.strip_prefix(root).unwrap_or(path));
                 let view = View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true };
-                crates.push(Crates { config: &configs[*at], views: vec![view] });
+                crates.push(Crates { config: &configs[*at], views: vec![view], seen: false });
             }
             Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }
         })
@@ -643,7 +643,7 @@ fn crates_of<'a>(views: &[(usize, View)], packages: &Packages<'_>, configs: &'a 
         match crates.iter_mut().find(|c| std::ptr::eq(c.config, config)) {
             Some(same) if same.views.contains(view) => {}
             Some(same) => same.views.push(view.clone()),
-            None => crates.push(Crates { config, views: vec![view.clone()] }),
+            None => crates.push(Crates { config, views: vec![view.clone()], seen: true }),
         }
     }
     crates
@@ -761,8 +761,8 @@ fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
     // What a file inherits (its test-ness, the allows above it) in each crate that has it is part of the answer, so
     // of the key, and so is each crate's configuration.
     let mut key = String::new();
-    for Crates { config, views } in &work.crates {
-        let _ = write!(key, "{}{views:?}", Cache::key_from(config, bytes_key));
+    for Crates { config, views, seen } in &work.crates {
+        let _ = write!(key, "{}{views:?}{seen}", Cache::key_from(config, bytes_key));
     }
     if !work.macros.is_empty() {
         let _ = write!(key, "{:?}", work.macros);

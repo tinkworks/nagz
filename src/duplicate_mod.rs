@@ -4,11 +4,16 @@
 //! Clippy gives one finding for the file, at the first `mod` item (its attributes included) that doesn't allow the
 //! lint, at the crate root's level. An `allow` on a `mod`, around it or in the file takes that load out, and one load
 //! left is no finding. Targets are crates of their own: a file that two of them load is no duplicate.
+//!
+//! Loads under different `cfg`s, one of which a feature or a target decides, are a finding only where every build that has the
+//! first has a second one with it, and the other way round: `#[cfg(windows)] mod a;` beside `mod b;` is a duplicate on Windows
+//! alone. Two loads under one such `cfg` are reported, as any code under a `cfg` is.
 
 use crate::builds::may_have;
 use crate::krate::{Crate, Load};
 use crate::outline::At;
 use crate::{Config, Finding, Level, Lint, cfg};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -54,14 +59,30 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
             if again.is_empty() {
                 continue;
             }
+            // Where one may be on without the other, whether there is a duplicate, or which load is the first, isn't known.
+            let sure = again.iter().any(|&j| same_builds(first, loads[j], test));
             for j in again {
                 counted[j] = true;
+            }
+            if !sure {
+                continue;
             }
             let At { line, column } = first.at;
             let message = format!("file is loaded as a module multiple times: `{shown}`");
             out.push((first.from.clone(), Finding { lint: Lint::DuplicateMod, level, line, column, message }));
         }
     }
+}
+
+/// Whether each build with `cfg(test)`, or without it, as `test` says, has both loads or neither.
+fn same_builds(a: &Load, b: &Load, test: bool) -> bool {
+    let (a, b) = (&a.attrs.cfg, &b.attrs.cfg);
+    let build = if test { "test" } else { "not(test)" };
+    let implies = |one: &[String], other: &[String]| {
+        let premise: Vec<&str> = one.iter().map(String::as_str).chain([build]).collect();
+        cfg::implies(&premise, &other.iter().map(String::as_str).collect::<Vec<_>>(), &Cell::new(usize::MAX))
+    };
+    a == b || (implies(a, b) && implies(b, a))
 }
 
 #[cfg(test)]
@@ -114,8 +135,48 @@ mod tests {
         assert_eq!(two("unix", "windows"), 0);
         assert_eq!(two("feature = \"a\"", "not(feature = \"a\")"), 0);
         assert_eq!(two("docsrs", "unix"), 0);
-        assert_eq!(two("test", "unix"), 1);
+        // On some targets: which, nagz can't know.
+        assert_eq!(two("test", "unix"), 0);
         assert_eq!(two("unix", "target_os = \"wasi\""), 0);
+    }
+
+    /// #42 (7): with `windows`, clippy 1.100.1 on a Mac reports nothing for the first pair below, and the second of the three
+    /// (2026-12-23). nagz can't know that it is a Mac, and leaves both.
+    #[test]
+    fn a_load_that_a_target_or_a_feature_decides_makes_no_duplicate_with_one_that_it_does_not() {
+        let of = |cfgs: &[&str]| {
+            let load = |(i, cfg): (usize, &&str)| format!("#[cfg({cfg})]\n#[path = \"x.rs\"]\nmod m{i};\n");
+            let root: String = cfgs.iter().enumerate().map(load).collect();
+            duplicates(&[("src/lib.rs", &root), ("src/x.rs", "")])
+        };
+        for undecided in ["windows", "unix", "feature = \"a\"", "not(feature = \"a\")", "any(windows, feature = \"a\")"] {
+            assert_eq!(of(&[undecided, "all()"]), [""; 0], "{undecided}");
+            assert_eq!(of(&["all()", undecided]), [""; 0], "{undecided}");
+            // On its target the first is the one that clippy names, elsewhere the second.
+            assert_eq!(of(&[undecided, "all()", "all()"]), [""; 0], "{undecided}");
+            // These are a duplicate everywhere, and the first is always there.
+            assert_eq!(of(&["all()", undecided, "all()"]), ["src/lib.rs:1"], "{undecided}");
+            // Code under a `cfg` is reported whatever it says.
+            assert_eq!(of(&[undecided, undecided]), ["src/lib.rs:1"], "{undecided}");
+        }
+        // A test build has both, and the other neither or one.
+        assert_eq!(of(&["any(test, windows)", "all()"]), ["src/lib.rs:1"]);
+        assert_eq!(of(&["any(test, windows)", "test"]), ["src/lib.rs:1"]);
+        assert_eq!(of(&["any(not(test), windows)", "test"]), [""; 0]);
+    }
+
+    /// An example has no build with `cfg(test)`, and an integration test no other.
+    #[test]
+    fn a_load_that_the_target_s_builds_may_lack_makes_no_duplicate() {
+        let loads = |cfg: &str| format!("pub mod x;\n#[cfg({cfg})]\n#[path = \"x.rs\"]\npub mod c;\n");
+        for (root, x, cfg, found) in [
+            ("examples/ex/main.rs", "examples/ex/x.rs", "any(test, windows)", &[][..]),
+            ("examples/ex/main.rs", "examples/ex/x.rs", "any(not(test), windows)", &["examples/ex/main.rs:1"]),
+            ("tests/it/main.rs", "tests/it/x.rs", "any(test, windows)", &["tests/it/main.rs:1"]),
+            ("tests/it/main.rs", "tests/it/x.rs", "any(not(test), windows)", &[]),
+        ] {
+            assert_eq!(duplicates(&[(root, &loads(cfg)), (x, "")]), found, "{root} {cfg}");
+        }
     }
 
     #[test]
@@ -144,8 +205,11 @@ mod tests {
     fn a_cfg_attr_picks_the_file() {
         let root = "#[cfg_attr(unix, path = \"x.rs\")]\n#[cfg_attr(not(unix), path = \"y.rs\")]\nmod a;\n#[cfg(unix)]\n#[path = \"y.rs\"]\nmod b;\n";
         assert_eq!(duplicates(&[("src/lib.rs", root), ("src/x.rs", ""), ("src/y.rs", "")]), [""; 0]);
-        let root = root.replace("#[cfg(unix)]\n", "");
-        assert_eq!(duplicates(&[("src/lib.rs", &root), ("src/x.rs", ""), ("src/y.rs", "")]), ["src/lib.rs:1"]);
+        // `y.rs` twice where there is no Unix, and once elsewhere.
+        let everywhere = root.replace("#[cfg(unix)]\n", "");
+        assert_eq!(duplicates(&[("src/lib.rs", &everywhere), ("src/x.rs", ""), ("src/y.rs", "")]), [""; 0]);
+        let together = root.replace("#[cfg(unix)]\n", "#[cfg(not(unix))]\n");
+        assert_eq!(duplicates(&[("src/lib.rs", &together), ("src/x.rs", ""), ("src/y.rs", "")]), ["src/lib.rs:1"]);
     }
 
     #[test]
