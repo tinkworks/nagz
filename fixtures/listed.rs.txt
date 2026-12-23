@@ -1,0 +1,417 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unconditional_recursion, clippy::all, clippy::pedantic, clippy::restriction)]
+#![warn(
+    clippy::await_holding_invalid_type,
+    clippy::disallowed_fields,
+    clippy::disallowed_macros,
+    clippy::disallowed_types,
+    clippy::missing_enforced_import_renames
+)]
+
+// disallowed_types: every place that a type is written at, as written, imported or renamed.
+mod types {
+    use std::collections::HashMap; //~ clippy::disallowed_types
+    use std::{
+        // clippy is silent on a type in a list.
+        collections::{HashMap as Listed, HashSet},
+        io,
+    };
+    pub(crate) use std::time::SystemTime as I; //~ clippy::disallowed_types
+    use std::net::IpAddr::{self, V4};
+    struct S {
+        a: HashMap<u8, u8>, //~ clippy::disallowed_types
+        b: Listed<u8, u8>, //~ clippy::disallowed_types
+    }
+}
+mod types2 {
+    use std::collections::HashMap; //~ clippy::disallowed_types
+    use std::io;
+    use std::time::SystemTime as I; //~ clippy::disallowed_types
+    type A = HashMap<u8, u8>; //~ clippy::disallowed_types
+    fn a(
+        x: A,
+        y: &HashMap<u8, u8>, //~ clippy::disallowed_types
+        z: u128, //~ clippy::disallowed_types
+    ) -> io::Result<()> { //~ clippy::disallowed_types
+        let q = HashMap::<u8, u8>::new(); //~ clippy::disallowed_types
+        let q: A = Default::default();
+        let q = u128::MAX; //~ clippy::disallowed_types
+        let q = <HashMap<u8, u8> as Default>::default(); //~ clippy::disallowed_types
+        let q = 1 as u128; //~ clippy::disallowed_types
+        let q = HashMap::<u8, u8>::with_capacity; //~ clippy::disallowed_types
+        println!("{}", HashMap::<u8, u8>::new().len()); //~ clippy::disallowed_macros
+        //~^ clippy::disallowed_types
+        let q = I::now; //~ clippy::disallowed_types
+        let q = |x: I| 1; //~ clippy::disallowed_types
+        Ok(())
+    }
+}
+mod types3 {
+    use std::collections::{HashMap, HashMap as Listed};
+    use std::net::IpAddr::{self, V4};
+    struct S {
+        a: HashMap<u8, u8>, //~ clippy::disallowed_types
+        b: Listed<u8, u8>, //~ clippy::disallowed_types
+    }
+    // The trait of an `impl`, a variant's path and a trait's function aren't types to clippy.
+    impl Default for S {
+        fn default() -> S {
+            let q = V4(std::net::Ipv4Addr::LOCALHOST);
+            let q = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+            let q: u8 = <u8 as Default>::default();
+            S {
+                a: HashMap::new(), //~ clippy::disallowed_types
+                b: Listed::new(), //~ clippy::disallowed_types
+            }
+        }
+    }
+}
+mod types4 {
+    trait T: Copy { //~ clippy::disallowed_types
+        type X: Default; //~ clippy::disallowed_types
+    }
+    fn b<
+        X: Copy + ?Sized, //~ clippy::disallowed_types
+        Y,
+    >(y: Y) -> impl Default //~ clippy::disallowed_types
+    where
+        Y: for<'a> Fn(&'a u8) -> u128, //~ clippy::disallowed_types
+        Y:
+            Default, //~ clippy::disallowed_types
+    {
+    }
+    fn d(
+        x: impl serde::Serialize, //~ clippy::disallowed_types
+        y: serde::de::IgnoredAny, //~ clippy::disallowed_types
+        z: Box<dyn serde::de::Expected>, //~ clippy::disallowed_types
+    ) {
+        let s: Vec<
+            u128, //~ clippy::disallowed_types
+        > = Vec::new();
+    }
+}
+mod types5 {
+    enum E {
+        A(u128), //~ clippy::disallowed_types
+        B { a: [u128; 2] }, //~ clippy::disallowed_types
+    }
+    const K: u128 = 1; //~ clippy::disallowed_types
+    #[allow(clippy::disallowed_types)]
+    const ALLOWED: u128 = 1;
+    mod own {
+        struct HashMap;
+        fn f(x: HashMap, y: std::collections::hash_map::HashMap<u8, u8>) {} //~ clippy::disallowed_types
+        fn h(x: HashMap) {}
+        fn g<HashMap>(x: HashMap) {}
+    }
+}
+
+// disallowed_macros: a call of a macro of std's, in another's arguments too.
+mod macros {
+    use std::println as say;
+    fn a(x: u8, s: &mut String) {
+        use std::fmt::Write;
+        println!(); //~ clippy::disallowed_macros
+        say!("a"); //~ clippy::disallowed_macros
+        let v = vec![1]; //~ clippy::disallowed_macros
+        let v: Vec<u8> = vec![]; //~ clippy::disallowed_macros
+        let b = cfg!(test); //~ clippy::disallowed_macros
+        let b = concat!("a", "b"); //~ clippy::disallowed_macros
+        let b = stringify!(a); //~ clippy::disallowed_macros
+        let b = env!("CARGO_PKG_NAME"); //~ clippy::disallowed_macros
+        let b = matches!(x, 1); //~ clippy::disallowed_macros
+    }
+}
+mod macros2 {
+    fn a(x: u8, s: &mut String) {
+        use std::fmt::Write;
+        assert!(x == 1); //~ clippy::disallowed_macros
+        assert_eq!(x, 1); //~ clippy::disallowed_macros
+        assert_ne!(x, 2); //~ clippy::disallowed_macros
+        debug_assert!(x == 1); //~ clippy::disallowed_macros
+        debug_assert_eq!(x, 1); //~ clippy::disallowed_macros
+        debug_assert_ne!(x, 2); //~ clippy::disallowed_macros
+        let b = format!("a{x}"); //~ clippy::disallowed_macros
+        write!(s, "a"); //~ clippy::disallowed_macros
+        writeln!(s); //~ clippy::disallowed_macros
+        dbg!(x); //~ clippy::disallowed_macros
+        eprintln!("a"); //~ clippy::disallowed_macros
+        eprint!("a"); //~ clippy::disallowed_macros
+        print!("a"); //~ clippy::disallowed_macros
+    }
+}
+mod macros3 {
+    fn a(x: u8) {
+        let b = module_path!(); //~ clippy::disallowed_macros
+        let b = option_env!("A"); //~ clippy::disallowed_macros
+        let b = include_str!("../Cargo.toml"); //~ clippy::disallowed_macros
+        let b = include_bytes!("../Cargo.toml"); //~ clippy::disallowed_macros
+        let b = format_args!("a").to_string(); //~ clippy::disallowed_macros
+        // What these give is a literal like any other.
+        let b = (file!(), line!(), column!());
+        println!( //~ clippy::disallowed_macros
+            "{}",
+            format!("a") //~ clippy::disallowed_macros
+        );
+        println!( //~ clippy::disallowed_macros
+            concat!("a", "{}"),
+            stringify!(x) //~ clippy::disallowed_macros
+        );
+        println!( //~ clippy::disallowed_macros
+            "{} {}",
+            concat!("a", "b"), //~ clippy::disallowed_macros
+            vec![1].len() //~ clippy::disallowed_macros
+        );
+    }
+}
+mod macros4 {
+    fn a(x: u8) {
+        match x {
+            1 => todo!(), //~ clippy::disallowed_macros
+            2 => panic!("a"), //~ clippy::disallowed_macros
+            3 => unreachable!(), //~ clippy::disallowed_macros
+            4 => unimplemented!(), //~ clippy::disallowed_macros
+            5 => std::panic!(), //~ clippy::disallowed_macros
+            6 => core::panic!("a"),
+            _ => {}
+        }
+        #[allow(clippy::disallowed_macros)]
+        let b = format!("a");
+    }
+}
+mod macros5 {
+    thread_local! { //~ clippy::disallowed_macros
+        static X: u8 = const { 1 };
+    }
+    thread_local! {}
+    #[doc = concat!("a", "b")]
+    const C: &str = concat!("a", "b"); //~ clippy::disallowed_macros
+    fn b() {
+        std::vec![1]; //~ clippy::disallowed_macros
+        [vec![0u8]]; //~ clippy::disallowed_macros
+        let _: [u8; { let v = 1; assert!(v == 1); 1 }]; //~ clippy::disallowed_macros
+    }
+}
+
+// disallowed_fields: a value whose type is on the page, and patterns.
+mod fields {
+    use std::ops::{Range, RangeFrom};
+    fn a(r: Range<u8>, q: &Range<u8>, m: &mut Range<u8>, f: RangeFrom<u8>) {
+        let x = r.start; //~ clippy::disallowed_fields
+        let x = q
+            .end; //~ clippy::disallowed_fields
+        m.start = 1; //~ clippy::disallowed_fields
+        f.start; //~ clippy::disallowed_fields
+        (1..2).start; //~ clippy::disallowed_fields
+        let z = 1..2;
+        z.end; //~ clippy::disallowed_fields
+        (1..).start; //~ clippy::disallowed_fields
+        (..2).end; //~ clippy::disallowed_fields
+        (..2).contains(&1);
+    }
+}
+mod fields2 {
+    use std::ops::Range;
+    fn a(r: Range<u8>) {
+        let z = 1..2;
+        let Range {
+            start, //~ clippy::disallowed_fields
+            end: e, //~ clippy::disallowed_fields
+        } = r;
+        let std::ops::Range { start: 0, .. } = z else { return }; //~ clippy::disallowed_fields
+        // A struct that is made isn't looked at.
+        let y = Range { start: 1, end: 2 };
+        y.start; //~ clippy::disallowed_fields
+        let t = y.clone().start; //~ clippy::disallowed_fields
+        println!("{}", y.end); //~ clippy::disallowed_fields
+        //~^ clippy::disallowed_macros
+        println!("{}", (0..1).start); //~ clippy::disallowed_fields
+        //~^ clippy::disallowed_macros
+    }
+}
+mod fields3 {
+    use std::ops::Range;
+    struct S {
+        start: u8,
+    }
+    fn b(s: S) {
+        s.start;
+        let S { start } = s;
+    }
+    fn c(v: Vec<Range<u8>>) {
+        match v.iter().next().unwrap() {
+            Range {
+                start, //~ clippy::disallowed_fields
+                ..
+            } => {}
+        }
+    }
+}
+
+// await_holding_invalid_type: what is dropped after the wait, or used after it.
+mod awaits {
+    use std::time::Instant;
+    async fn g() {}
+    async fn a() {
+        let i = Instant::now(); //~ clippy::await_holding_invalid_type
+        g().await;
+        i.elapsed();
+    }
+    async fn c() {
+        let i = Instant::now();
+        g().await;
+    }
+    async fn d() {
+        let i = String::new(); //~ clippy::await_holding_invalid_type
+        g().await;
+    }
+    async fn e() {
+        let i = String::new();
+        drop(i);
+        g().await;
+    }
+}
+mod awaits2 {
+    use std::time::Instant;
+    async fn g() {}
+    async fn f(i: Instant) { //~ clippy::await_holding_invalid_type
+        g().await;
+        i.elapsed();
+    }
+    async fn f2(i: String) { //~ clippy::await_holding_invalid_type
+        g().await;
+    }
+    async fn f3(i: &String) {
+        g().await;
+        i.len();
+    }
+    async fn h() {
+        let mut //~ clippy::await_holding_invalid_type
+            i: Instant = Instant::now();
+        let x = {
+            g().await;
+            1
+        };
+        let k = i;
+    }
+}
+mod awaits3 {
+    use std::time::Instant;
+    async fn g() {}
+    fn h2() {
+        let c = async {
+            let v: Vec<u8> = Vec::new(); //~ clippy::await_holding_invalid_type
+            g().await;
+        };
+        let c = async move |i: Vec<u8>| { //~ clippy::await_holding_invalid_type
+            g().await;
+            i.len();
+        };
+    }
+}
+mod awaits4 {
+    use std::time::Instant;
+    async fn g() {}
+    async fn h3() {
+        // The function's attributes set the level, not the statement's.
+        #[allow(clippy::await_holding_invalid_type)]
+        let i = Instant::now(); //~ clippy::await_holding_invalid_type
+        g().await;
+        i.elapsed();
+    }
+    #[allow(clippy::await_holding_invalid_type)]
+    async fn h3_allowed() {
+        let i = Instant::now();
+        g().await;
+        i.elapsed();
+    }
+    async fn h4(s: &tracing::Span) {
+        let _e: tracing::span::Entered<'_> = s.enter(); //~ clippy::await_holding_invalid_type
+        g().await;
+    }
+}
+mod awaits5 {
+    use std::time::Instant;
+    async fn g() {}
+    async fn h5(i: String) { //~ clippy::await_holding_invalid_type
+        g().await;
+        return;
+    }
+    async fn h6(i: Instant) { //~ clippy::await_holding_invalid_type
+        g().await;
+        let f = move || i.elapsed();
+    }
+    async fn h7(m: &std::sync::Mutex<u8>) {
+        let i: std::sync::MutexGuard<'_, u8> = m.lock().unwrap();
+        g().await;
+        drop(i);
+    }
+}
+
+// missing_enforced_import_renames: the text after the path decides.
+mod renames_a0 {
+    use std::fmt; //~ clippy::missing_enforced_import_renames
+}
+mod renames_a {
+    use std::fmt as f;
+}
+mod renames_b {
+    use std::fmt as g; //~ clippy::missing_enforced_import_renames
+}
+mod renames_c {
+    use std::fmt as _;
+}
+mod renames_d {
+    use std::fmt::{self, Debug}; //~ clippy::missing_enforced_import_renames
+}
+mod renames_e {
+    pub(crate) use std::{
+        collections::{
+            BTreeMap, BTreeSet}, //~ clippy::missing_enforced_import_renames
+        fmt::{
+            self as g}, //~ clippy::missing_enforced_import_renames
+        process::exit, //~ clippy::missing_enforced_import_renames
+    };
+}
+mod renames_e2 {
+    #[allow(unused)]
+    pub
+    use std::process::exit; //~ clippy::missing_enforced_import_renames
+}
+mod renames_f2 {
+    use std::collections::btree_map::BTreeMap; //~ clippy::missing_enforced_import_renames
+    use std::process::exit as quit;
+}
+mod renames_g {
+    use core::fmt;
+}
+// Another module than `std::fmt`, which is `alloc`'s.
+mod renames_g2 {
+    extern crate alloc;
+    use alloc::fmt; //~ clippy::missing_enforced_import_renames
+    use core::fmt as fmt2;
+}
+mod renames_h {
+    use ::serde::de as x; //~ clippy::missing_enforced_import_renames
+    use serde::de; //~ clippy::missing_enforced_import_renames
+}
+mod renames_i {
+    use std::fmt //~ clippy::missing_enforced_import_renames
+        as
+        f;
+}
+mod renames_j {
+    use std::fmt::Debug;
+    use std::fmt::*;
+}
+mod renames_n {
+    use std::collections::BTreeMap as r#Map; //~ clippy::missing_enforced_import_renames
+    use std::fmt  as   f;
+}
+#[allow(clippy::missing_enforced_import_renames)]
+mod renames_o {
+    use std::fmt;
+}
+fn x() {
+    use std::fmt; //~ clippy::missing_enforced_import_renames
+}

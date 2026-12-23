@@ -6,6 +6,7 @@ budget = 1000
 almost_complete_range = { allocations = 54, calls = 5, lints = 1 }
 approx_constant = { allocations = 418, calls = 418, lints = 1, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 attributes = { allocations = 16640, calls = 24150, lints = 11, why = "over the budget when it was set (2026-12-20): 11 lints of #52 read the attributes of each node through one list (about 1,500 each): each attribute is read as rustc's parser reads it, and the list is compared with itself" }
+await_holding_invalid_type = { allocations = 0, calls = 566, lints = 1 }
 bindings = { allocations = 6107, calls = 24620, lints = 3, why = "over the budget when it was set (2026-12-21): 3 lints of #56 read the parameters of each function and closure (a map of their names) and each binding against the disallowed names" }
 bit_masks = { allocations = 780, calls = 279, lints = 1 }
 branches = { allocations = 5112, calls = 24620, lints = 2, why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
@@ -14,7 +15,10 @@ casts_and_ranges = { allocations = 50, calls = 24620, lints = 2 }
 collapsible_else_if = { allocations = 606, calls = 92, lints = 1 }
 comparisons = { allocations = 1326, calls = 187, lints = 4 }
 crate_lints = { allocations = 26174, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate; also 0.7% more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21)" }
+disallowed_fields = { allocations = 0, calls = 233, lints = 1 }
+disallowed_macros = { allocations = 0, calls = 93, lints = 1 }
 disallowed_methods = { allocations = 0, calls = 2739, lints = 1 }
+disallowed_types = { allocations = 0, calls = 3330, lints = 1 }
 doc_breaks = { allocations = 366, calls = 166, lints = 1 }
 doc_markdown = { allocations = 16951, calls = 24620, lints = 7, why = "over the budget when it was set (2026-12-21): joins the doc comments of each documented item and reads them as Markdown" }
 docs = { allocations = 51066, calls = 331, lints = 5, why = "over the budget when it was set (2026-12-20): 5 lints of #52 read the docs of an item, which are parsed as markdown once for all of them (the parser allocates each event), and the corpus is made of documented code" }
@@ -41,6 +45,7 @@ literals = { allocations = 419, calls = 418, lints = 8, why = "the lints of batc
 macro_arguments = { allocations = 2127, calls = 90, lints = 0 }
 macro_definitions = { allocations = 38, calls = 1, lints = 1 }
 manual_assert = { allocations = 1241, calls = 92, lints = 1, why = "over the budget when it was set (2026-12-20): reads the condition, the branches and the macro call of each `if` that has a `panic!` alone" }
+missing_enforced_import_renames = { allocations = 0, calls = 113, lints = 1 }
 multiple_bound_locations = { allocations = 1250, calls = 133, lints = 1, why = "over the budget when it was set (2026-12-20): reads the generics and the where clause of each function; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 mut_from_ref = { allocations = 2651, calls = 24620, lints = 1, why = "over the budget when it was set (2026-12-21): walks the return type of each function for `&mut`, then its parameters and its body for `unsafe`" }
 names_scan = { allocations = 32, calls = 7, lints = 0 }
@@ -52,11 +57,13 @@ needless_return = { allocations = 1703, calls = 120, lints = 1, why = "over the 
 non_expressive_names = { allocations = 29074, calls = 24620, lints = 2, why = "over the budget when it was set (2026-12-21): collects the bindings of each function body and compares their names" }
 nonstandard_macro_braces = { allocations = 92, calls = 90, lints = 1 }
 numbers = { allocations = 9963, calls = 24620, lints = 4, why = "over the budget when it was set (2026-12-21): compares the two sides of each binary expression, and looks at the paths of calls and constants for the legacy ones" }
+only_used_in_recursion = { allocations = 8101, calls = 120, lints = 2, why = "over the budget when it was set (2026-12-23): follows each use of a parameter in the bodies of the functions that name themselves; the others cost nothing" }
 option_types = { allocations = 13899, calls = 374, lints = 2, why = "over the budget when it was set (2026-12-20): `option_option` and `ref_option_ref` look at the types of each signature, field, `const` and `static`, for an `Option` in an `Option` and a `&Option<&T>`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 options = { allocations = 60, calls = 6, lints = 5 }
 own_macros = { allocations = 2179, calls = 5, lints = 0 }
 patterns = { allocations = 2366, calls = 1026, lints = 3, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 pedantic_attributes = { allocations = 1856, calls = 214, lints = 5 }
+pointers_in_nomem_asm_block = { allocations = 0, calls = 90, lints = 1 }
 print = { allocations = 34, calls = 2, lints = 6 }
 raw_strings = { allocations = 418, calls = 418, lints = 2, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 redundant_field_names = { allocations = 365, calls = 105, lints = 1 }

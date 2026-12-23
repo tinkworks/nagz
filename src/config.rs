@@ -57,7 +57,7 @@ impl Set {
     }
 }
 
-/// An entry of clippy.toml's `disallowed-methods`: a path, and what clippy says about it.
+/// An entry of clippy.toml's `disallowed-methods` and the other lists of paths: a path, and what clippy says about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisallowedPath {
     /// The fully qualified path, as written.
@@ -92,6 +92,26 @@ impl DisallowedPath {
                 _ => Err(bad()),
             })
             .collect()
+    }
+}
+
+/// An entry of clippy.toml's `enforced-import-renames`: a path, and the name that a `use` of it must give it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRename {
+    /// The fully qualified path, as written.
+    pub path: String,
+    pub rename: String,
+}
+
+impl ImportRename {
+    /// The entries of a list of tables (`{ path, rename }`).
+    pub(crate) fn list(value: &toml::Value) -> Result<Vec<ImportRename>, String> {
+        let entry = |entry: &toml::Value| {
+            let text = |name: &str| entry.get(name).and_then(toml::Value::as_str).map(str::to_string);
+            Some(ImportRename { path: text("path")?, rename: text("rename")? })
+        };
+        let list = value.as_array().and_then(|all| all.iter().map(entry).collect());
+        list.ok_or_else(|| "`enforced-import-renames` is a list of tables with a `path` and a `rename`".to_string())
     }
 }
 
@@ -143,8 +163,18 @@ pub struct Config {
     pub accept_comment_above_attributes: bool,
     /// `accept-comment-above-statement` in clippy.toml: `undocumented_unsafe_blocks` takes a comment above the statement.
     pub accept_comment_above_statement: bool,
+    /// `await-holding-invalid-types` in clippy.toml.
+    pub await_holding_invalid_types: Vec<DisallowedPath>,
+    /// `disallowed-fields` in clippy.toml.
+    pub disallowed_fields: Vec<DisallowedPath>,
+    /// `disallowed-macros` in clippy.toml.
+    pub disallowed_macros: Vec<DisallowedPath>,
     /// `disallowed-methods` in clippy.toml.
     pub disallowed_methods: Vec<DisallowedPath>,
+    /// `disallowed-types` in clippy.toml.
+    pub disallowed_types: Vec<DisallowedPath>,
+    /// `enforced-import-renames` in clippy.toml.
+    pub enforced_import_renames: Vec<ImportRename>,
     /// `allow-one-hash-in-raw-strings` in clippy.toml: `r#""#` is no more hashes than `needless_raw_string_hashes` needs.
     pub allow_one_hash_in_raw_strings: bool,
     /// What `-W`, `-A`, `-D` and `-F` name on the command line, in order: they come after the manifest's levels.
@@ -202,7 +232,12 @@ impl Default for Config {
             struct_field_name_threshold: 3,
             accept_comment_above_attributes: true,
             accept_comment_above_statement: true,
+            await_holding_invalid_types: Vec::new(),
+            disallowed_fields: Vec::new(),
+            disallowed_macros: Vec::new(),
             disallowed_methods: Vec::new(),
+            disallowed_types: Vec::new(),
+            enforced_import_renames: Vec::new(),
             allow_one_hash_in_raw_strings: false,
             command_line: Vec::new(),
             restriction_on_command_line: false,
@@ -430,8 +465,19 @@ impl Config {
             *flag = doc.get(key).and_then(toml::Value::as_bool).unwrap_or(*flag);
         }
         // [`manifest::clippy_toml`] has refused a list that isn't one of paths.
-        if let Some(list) = doc.get("disallowed-methods").and_then(|v| DisallowedPath::list("disallowed-methods", v).ok()) {
-            self.disallowed_methods = list;
+        for (key, field) in [
+            ("await-holding-invalid-types", &mut self.await_holding_invalid_types),
+            ("disallowed-fields", &mut self.disallowed_fields),
+            ("disallowed-macros", &mut self.disallowed_macros),
+            ("disallowed-methods", &mut self.disallowed_methods),
+            ("disallowed-types", &mut self.disallowed_types),
+        ] {
+            if let Some(list) = doc.get(key).and_then(|v| DisallowedPath::list(key, v).ok()) {
+                *field = list;
+            }
+        }
+        if let Some(list) = doc.get("enforced-import-renames").and_then(|v| ImportRename::list(v).ok()) {
+            self.enforced_import_renames = list;
         }
         for entry in doc.get("standard-macro-braces").and_then(toml::Value::as_array).into_iter().flatten() {
             let text = |key: &str| entry.get(key).and_then(toml::Value::as_str);

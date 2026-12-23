@@ -334,8 +334,17 @@ pub(crate) fn clippy_toml(text: &str) -> Result<(Table, Vec<String>), String> {
             return Err(format!("`{key}` is not a list of texts"));
         }
     }
-    if let Some(list) = doc.get("disallowed-methods") {
-        crate::config::DisallowedPath::list("disallowed-methods", list)?;
+    for key in ["await-holding-invalid-types", "disallowed-fields", "disallowed-macros", "disallowed-methods", "disallowed-types"] {
+        if let Some(list) = doc.get(key) {
+            let list = crate::config::DisallowedPath::list(key, list)?;
+            // The one list whose tables have no such key.
+            if key == "await-holding-invalid-types" && list.iter().any(|p| p.replacement.is_some()) {
+                return Err(format!("unknown key `replacement` in `{key}`"));
+            }
+        }
+    }
+    if let Some(list) = doc.get("enforced-import-renames") {
+        crate::config::ImportRename::list(list)?;
     }
     for entry in doc.get("standard-macro-braces").and_then(Value::as_array).into_iter().flatten() {
         let right = entry.as_table().is_some_and(|t| {
@@ -474,6 +483,13 @@ mod tests {
             "disallowed-methods = [1]",
             "disallowed-methods = [{ reason = \"x\" }]",
             "disallowed-methods = \"a::b\"",
+            "disallowed-types = [1]",
+            "disallowed-macros = [{ reason = \"x\" }]",
+            "disallowed-fields = [{ path = 1 }]",
+            "await-holding-invalid-types = [[]]",
+            "await-holding-invalid-types = [{ path = \"a::B\", replacement = \"a::C\" }]",
+            "enforced-import-renames = [\"a::b\"]",
+            "enforced-import-renames = [{ path = \"a::b\" }]",
         ] {
             assert!(clippy_toml(bad).is_err(), "{bad}");
         }
@@ -481,6 +497,7 @@ mod tests {
             ("", 0),
             ("too-many-arguments-threshold = 3\nallow-unwrap-in-tests = true\nmsrv = \"1.85.0\"\ndisallowed-methods = [\"a::b\"]", 0),
             ("standard-macro-braces = [{ name = \"vec\", brace = \"(\" }]\nmatches-for-let-else = \"Never\"", 0),
+            ("disallowed-types = [\"a::B\"]\nenforced-import-renames = [{ path = \"a::b\", rename = \"c\" }]", 0),
             ("cyclomatic-complexity-threshold = 3", 1),
         ] {
             assert_eq!(clippy_toml(good).map(|(_, w)| w.len()), Ok(warnings), "{good}");
