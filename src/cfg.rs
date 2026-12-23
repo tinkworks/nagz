@@ -129,6 +129,91 @@ fn with(text: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn(&str)
     eval(&parse(&read(text)), &value)
 }
 
+/// In a package's features, says that it isn't known whether the feature `name` is on, or with `*` whether any is.
+pub(crate) fn unsure_of(name: &str) -> String {
+    format!("cfg:feature={name}")
+}
+
+/// In a package's features, says that cargo's configuration has clippy build for the target `name`.
+pub(crate) fn built_for(name: &str) -> String {
+    format!("{TARGET}{name}")
+}
+
+const TARGET: &str = "cfg:target=";
+
+/// The keys of [`TARGETS`] that nothing but the target decides: a flag may change `target_feature`, and a profile `panic`.
+const OF_THE_TARGET: &[&str] = &[
+    "target_abi",
+    "target_arch",
+    "target_endian",
+    "target_env",
+    "target_family",
+    "target_has_atomic",
+    "target_os",
+    "target_pointer_width",
+    "target_vendor",
+    "unix",
+    "windows",
+];
+
+/// Whether the predicate holds in the build, with `cfg(test)` or not, that `cargo clippy` makes here of a package with the
+/// features `on`. `None` when that isn't known: a feature that is on in some builds of the package, a name that something may set,
+/// `debug_assertions`, or a target that isn't known well enough.
+///
+/// The target is this machine's. Where a configuration (in `on`) or `target`, the caller's, names one, a build script and a proc
+/// macro are still built for this machine, so a predicate is known only when both say the same.
+pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> Option<bool> {
+    let any = on.contains(ANY_NAME);
+    let value = |atom: &str| match atom.split_once('=') {
+        Some(("feature", name)) => {
+            let name = name.trim_matches('"');
+            let unsure = on.contains(&unsure_of(name)) || on.contains(&unsure_of("*"));
+            (!unsure).then(|| on.contains(name))
+        }
+        _ if atom == "test" => Some(test),
+        _ if OF_THE_TARGET.contains(&key(atom)) => {
+            // The caller's goes before the configuration's, as `CARGO_BUILD_TARGET` does.
+            let configured = on.range(TARGET.to_string()..).map_while(|name| name.strip_prefix(TARGET));
+            let named: Vec<&str> = target.map_or_else(|| configured.collect(), |target| vec![target]);
+            here(atom, &named)
+        }
+        // `version(..)` and the like, which only a nightly compiler has.
+        _ if atom.contains(['=', '(']) || matches!(atom, "debug_assertions" | "overflow_checks" | "ub_checks") => None,
+        _ if on.contains(&of_cfg(atom)) => None,
+        _ if OF_TOOLS.contains(&atom) => Some(false),
+        _ => settled(atom).or(if any { None } else { Some(false) }),
+    };
+    eval(&parse(&read(text)), &value)
+}
+
+/// What the targets `named` and each that this machine may be say of `atom`, when they agree.
+fn here(atom: &str, named: &[&str]) -> Option<bool> {
+    static HERE: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let has = |line: &str| line.split(' ').skip(1).any(|name| name == atom);
+    let machine = HERE.get_or_init(|| lines().filter(|line| is_here(line)).collect());
+    let mut said = machine.iter().map(|line| Some(has(line))).chain(named.iter().map(|name| line_of(name).map(has)));
+    let first = said.next()??;
+    said.all(|one| one == Some(first)).then_some(first)
+}
+
+/// The line of the target `name` in [`TARGETS`].
+fn line_of(name: &str) -> Option<&'static str> {
+    static BY_NAME: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    BY_NAME.get_or_init(|| lines().filter_map(|line| Some((line.split_once(' ')?.0, line))).collect()).get(name).copied()
+}
+
+/// Whether rustc on this machine may build for the target of `line`. nagz was built for this system and processor, though maybe with
+/// another C library than the rustc here: a release for Linux has musl.
+fn is_here(line: &str) -> bool {
+    use std::env::consts::{ARCH, OS};
+    let has = |name: &str| line.split(' ').any(|n| n == name);
+    let endian = if cfg!(target_endian = "big") { "big" } else { "little" };
+    has(&format!("target_os=\"{OS}\""))
+        && has(&format!("target_arch=\"{ARCH}\""))
+        && has(&format!("target_pointer_width=\"{}\"", usize::BITS))
+        && has(&format!("target_endian=\"{endian}\""))
+}
+
 /// Whether a build with the features `on`, for tests or not, has what is under all of `predicates`, whatever its target is.
 pub(crate) fn surely_built<'a>(predicates: impl Iterator<Item = &'a String> + Clone, on: &BTreeSet<String>) -> bool {
     [false, true].iter().any(|&test| predicates.clone().all(|p| holds_with(p, test, on) == Some(true)))
@@ -266,6 +351,11 @@ pub(crate) fn implies(premise: &[&str], conclusion: &[&str], fuel: &Cell<usize>)
 /// What `rustc --print cfg --target <t>` 1.100.1 says of every target it knows, made by `scripts/target-cfgs.sh`.
 const TARGETS: &str = include_str!("cfg-of-targets.txt");
 
+/// The line of each target in [`TARGETS`].
+fn lines() -> impl Iterator<Item = &'static str> {
+    TARGETS.lines().filter(|l| !l.starts_with('#') && !l.is_empty())
+}
+
 /// [`TARGETS`] read: each target with its names, and every key that one of them has (`target_os` of `target_os="linux"`,
 /// `unix` of `unix`).
 struct Table {
@@ -280,8 +370,7 @@ fn key(atom: &str) -> &str {
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let lines = TARGETS.lines().filter(|l| !l.starts_with('#') && !l.is_empty());
-        let targets: Vec<(&str, HashSet<&str>)> = lines
+        let targets: Vec<(&str, HashSet<&str>)> = lines()
             .filter_map(|line| {
                 let mut words = line.split(' ');
                 Some((words.next()?, words.collect()))
@@ -475,6 +564,50 @@ mod tests {
         for tool in OF_TOOLS {
             assert_eq!(holds_with(tool, false, &any), Some(false), "{tool}");
         }
+    }
+
+    #[test]
+    fn a_run_here_settles_what_this_machine_and_the_features_do() {
+        let on = |more: &[&str]| more.iter().chain(&["a"]).map(ToString::to_string).collect::<BTreeSet<_>>();
+        let none = on(&[]);
+        let os = format!("target_os=\"{}\"", std::env::consts::OS);
+        for (cfg, want) in [
+            ("unix", Some(cfg!(unix))),
+            ("windows", Some(cfg!(windows))),
+            (os.as_str(), Some(true)),
+            ("target_os=\"none\"", Some(false)),
+            ("target_pointer_width=\"16\"", Some(false)),
+            ("feature=\"a\"", Some(true)),
+            ("not(feature=\"b\")", Some(true)),
+            ("test", Some(false)),
+            ("has_x", Some(false)),
+            // A profile, a flag or the compiler decides.
+            ("debug_assertions", None),
+            ("panic=\"unwind\"", None),
+            ("target_feature=\"neon\"", None),
+            ("version(\"1.80\")", None),
+            ("x=\"1\"", None),
+        ] {
+            assert_eq!(holds_here(cfg, false, &none, None), want, "{cfg}");
+        }
+        for (mark, cfg) in [(unsure_of("a"), "feature=\"a\""), (unsure_of("*"), "feature=\"b\""), (ANY_NAME.into(), "has_x")] {
+            assert_eq!(holds_here(cfg, false, &on(&[&mark]), None), None, "{cfg}");
+        }
+        // A build script is still for this machine, so only what both targets say is known.
+        let (wasm, unknown) = ("wasm32-unknown-unknown", "my-target.json");
+        for target in [wasm, unknown] {
+            for (on, named) in [(&none, Some(target)), (&on(&[&built_for(target)]), None)] {
+                assert_eq!(holds_here(&os, false, on, named), None, "{target}");
+            }
+        }
+        assert_eq!(holds_here("target_os=\"none\"", false, &none, Some(wasm)), Some(false));
+        assert_eq!(holds_here("target_os=\"none\"", false, &none, Some(unknown)), None);
+        assert_eq!(holds_here(&os, false, &on(&[&built_for(unknown)]), Some(line_here())), Some(true), "the caller's goes first");
+    }
+
+    /// The name of a target that this machine may be.
+    fn line_here() -> &'static str {
+        lines().find(|line| is_here(line)).and_then(|line| line.split_once(' ')).expect("a target of this machine").0
     }
 
     #[test]

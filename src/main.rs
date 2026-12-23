@@ -30,6 +30,8 @@
 //! The `clippy.toml` of a package is the one that clippy reads: the nearest from the package up to the top of the file system,
 //! above `root` too, or from `CLIPPY_CONF_DIR` when that is set.
 //!
+//! `CARGO_BUILD_TARGET` counts for a `cfg_attr` that sets a level on some targets, as cargo reads it.
+//!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file and a `CLIPPY_CONF_DIR` that names nothing are two), 3 git couldn't
 //! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
 //! nests too deep or is outside of the tree, a `mod` with no file, a `Cargo.toml` or `clippy.toml` that cargo or clippy
@@ -174,6 +176,7 @@ fn main() {
             std::process::exit(2);
         }));
     }
+    config.build_target = std::env::var("CARGO_BUILD_TARGET").ok().filter(|target| !target.is_empty());
     let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let started = Instant::now();
     let (cache_file, cache) = cache_file.map(|path| CacheFile::load(&path)).unzip();

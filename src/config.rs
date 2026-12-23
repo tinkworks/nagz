@@ -5,7 +5,8 @@ pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
 use crate::preview::{self, LintSet};
-use crate::{Lint, manifest};
+use crate::{Lint, cfg, manifest};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -177,6 +178,9 @@ pub struct Config {
     crate_levels: Vec<String>,
     /// The features of the package that are on.
     pub(crate) features: Features,
+    /// The target that clippy builds for, when the caller names one: `CARGO_BUILD_TARGET`. It goes before what cargo's
+    /// configuration says; without either it is this machine's.
+    pub build_target: Option<String>,
     /// The options of the doc lints, of `wildcard_imports`, of the name lints and of `pub_underscore_fields`.
     pub(crate) docs: crate::syntax::doc_markdown::Options,
     pub(crate) imports: crate::syntax::imports::Options,
@@ -251,6 +255,7 @@ impl Default for Config {
             restriction_on_command_line: false,
             crate_levels: Vec::new(),
             features: Features::new(),
+            build_target: None,
             docs: crate::syntax::doc_markdown::Options::default(),
             imports: crate::syntax::imports::Options::default(),
             names: crate::syntax::non_expressive_names::Options::default(),
@@ -309,10 +314,10 @@ fn names(lint: Lint, name: &str) -> Option<bool> {
     if name == lint.name() { Some(false) } else { lint.groups().contains(&name).then_some(true) }
 }
 
-/// Whether the attribute `text`, as [`crate::modtree::attr_text`] gives it, sets the level of a ported lint.
+/// Whether the attribute `text`, as [`crate::modtree::attr_text`] gives it, sets the level of a ported lint in some build.
 pub(crate) fn sets_a_level(text: &str) -> bool {
     let known = |name: &str| (name == WARNINGS || Lint::ALL.iter().any(|&l| names(l, name).is_some())).then_some(false);
-    [false, true].iter().any(|&test| crate::source::text_level(text, test, &known).is_some())
+    crate::source::text_level(text, &|when| [false, true].iter().any(|&test| cfg::holds(when, test) != Some(false)), &known).is_some()
 }
 
 impl Config {
@@ -442,12 +447,15 @@ impl Config {
     /// lowers `forbid`. A lint that this leaves at warn then gets the level of `warnings` there, which the attributes
     /// that name it decide by themselves: `#[warn(x)]` in a crate with `#![deny(warnings)]` is at deny. What is at warn may
     /// not be printed all the same: [`Config::is_silent`].
-    pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
-        if self.on.has(lint) { self.level_if_on(lint, test, attrs) } else { Level::Allow }
+    ///
+    /// A `cfg_attr` for a feature or a target counts when it is known to hold where clippy runs ([`cfg::holds_here`]). It doesn't
+    /// for a place that such a run leaves out, as `cfgs`, the predicates it is under, say: that isn't there with this `cfg_attr`.
+    pub(crate) fn level_at<'a>(&self, lint: Lint, test: bool, cfgs: &[&str], attrs: impl Iterator<Item = &'a str>) -> Level {
+        if self.on.has(lint) { self.level_if_on(lint, test, cfgs, attrs) } else { Level::Allow }
     }
 
     /// [`Config::level_at`] of a lint that may not be checked: what it would be if it were.
-    pub(crate) fn level_if_on<'a>(&self, lint: Lint, test: bool, attrs: impl Iterator<Item = &'a str>) -> Level {
+    pub(crate) fn level_if_on<'a>(&self, lint: Lint, test: bool, cfgs: &[&str], attrs: impl Iterator<Item = &'a str>) -> Level {
         if self.force_warn.contains(&lint) {
             return Level::Warn;
         }
@@ -458,11 +466,14 @@ impl Config {
             }
         }
         let mut warnings = Set { level: warnings_level(self.warnings, self.deny_warnings), by_group: true };
+        let here = |when: &str| cfg::holds_here(when, test, &self.features, self.build_target.as_deref());
+        let is_built = LazyCell::new(|| cfgs.iter().all(|when| here(when) != Some(false)));
+        let holds = |when: &str| cfg::holds(when, test).unwrap_or_else(|| here(when) == Some(true) && *is_built);
         let mut apply = |text: &str| {
-            if let Some(next) = crate::source::text_level(text, test, &|name| names(lint, name)) {
+            if let Some(next) = crate::source::text_level(text, &holds, &|name| names(lint, name)) {
                 own = after_attribute(own, next);
             }
-            if let Some(next) = crate::source::text_level(text, test, &|name| (name == WARNINGS).then_some(true)) {
+            if let Some(next) = crate::source::text_level(text, &holds, &|name| (name == WARNINGS).then_some(true)) {
                 warnings = after_attribute(warnings, next);
             }
         };
@@ -475,7 +486,7 @@ impl Config {
     /// whether they have `cfg(test)`. clippy prints a finding for each. One that is off has levels only where it hides
     /// another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own. So has one that isn't
     /// printed ([`Config::is_silent`]), and its level is then `allow`, which is there for nothing else.
-    pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], attrs: &[&str]) -> BTreeSet<Level> {
+    pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], cfgs: &[&str], attrs: &[&str]) -> BTreeSet<Level> {
         let hides = crate::syntax::shadows::hides_one_of(lint, &self.on);
         if !self.on.has(lint) && !hides {
             return BTreeSet::new();
@@ -484,7 +495,7 @@ impl Config {
         // Nothing else depends on the build.
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
         let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
-        let levels = builds.iter().map(|&test| self.level_if_on(lint, test, attrs.iter().copied()));
+        let levels = builds.iter().map(|&test| self.level_if_on(lint, test, cfgs, attrs.iter().copied()));
         let levels = levels.filter(|&l| l != Level::Allow);
         levels.map(|l| if self.is_silent(lint, l) { Level::Allow } else { l }).filter(|&l| l != Level::Allow || hides).collect()
     }
@@ -744,12 +755,15 @@ mod tests {
             ("#![cfg_attr(test, allow(warnings))]", &[Warn]),
             ("#![cfg_attr(not(docsrs), allow(warnings), deny(clippy::needless_bool))]", &[Deny]),
             ("#![cfg_attr(docsrs, allow(warnings))]", &[Warn]),
-            // A feature may be on or off: the level without it is taken.
+            // A text by itself is of no package, so the feature is off.
             ("#![cfg_attr(feature = \"a\", allow(warnings))]", &[Warn]),
             ("#![cfg_attr(not(docsrs), cfg_attr(not(miri), deny(warnings)))]", &[Deny]),
         ] {
             assert_eq!(all(attrs), want, "{attrs}");
         }
+        // Code that isn't there with the `cfg_attr` hasn't its level.
+        let lacks = "#![cfg_attr(not(feature = \"a\"), deny(warnings))]\n";
+        assert_eq!((all(lacks), all(&format!("{lacks}#[cfg(feature = \"a\")]"))), (vec![Deny], vec![Warn]));
         let within = |cfg: &str| all(&format!("#![cfg_attr(not(test), deny(warnings))]\n#[cfg({cfg})]"));
         assert_eq!(within("all(test, not(miri))"), [Warn]);
         assert_eq!(within("not(test)"), [Deny]);

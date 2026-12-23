@@ -217,7 +217,7 @@ impl Asked {
             let lint = Lint::from_name(name);
             let level = match lint {
                 Some(lint) if config.on.has(lint) => continue,
-                Some(lint) => config.level_if_on(lint, false, std::iter::empty()),
+                Some(lint) => config.level_if_on(lint, false, &[], std::iter::empty()),
                 // rustc says what its own lints find wherever the code is compiled.
                 None if !name.starts_with("clippy::") => continue,
                 None => config.with_warnings(*level),
@@ -225,7 +225,7 @@ impl Asked {
             self.name(path, name, lint.is_some(), level);
         }
         for &lint in Lint::ALL.iter().filter(|l| !config.on.has(**l) && !switches.off.contains(l.name())) {
-            if config.level_if_on(lint, false, std::iter::empty()) > Level::Allow {
+            if config.level_if_on(lint, false, &[], std::iter::empty()) > Level::Allow {
                 self.by_group.insert(lint);
             }
         }
@@ -236,7 +236,7 @@ impl Asked {
         let forced = config.force_warn.iter().map(|lint| lint.name());
         for name in config.command_line_names().chain(forced) {
             if let Some(lint) = Lint::from_name(name).filter(|l| !config.on.has(*l)) {
-                self.name(Path::new(""), name, true, config.level_if_on(lint, false, std::iter::empty()));
+                self.name(Path::new(""), name, true, config.level_if_on(lint, false, &[], std::iter::empty()));
             }
         }
     }

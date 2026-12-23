@@ -1081,6 +1081,13 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     tags
 }
 
+impl Kind {
+    /// [`Kind::tag`], and what else it is: the `unwrap` of a type of the crate's own is a `pub` method of a `pub` type too.
+    fn tags(self) -> impl Iterator<Item = &'static str> {
+        [self.tag()].into_iter().chain((self == Kind::UnwrapUserType).then_some("self:pub-method"))
+    }
+}
+
 fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
     // The modules this one holds, once, by name: what an import can name.
     let mut seen = Vec::new();
@@ -1118,7 +1125,7 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
             Item::Piece(p) => {
                 let mut blocks = p.kind.items(p.id, place.edition);
                 let mut tags = place.tags.clone();
-                tags.push(p.kind.tag());
+                tags.extend(p.kind.tags());
                 if globbed {
                     tags.push("glob-in-module");
                 }
