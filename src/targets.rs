@@ -161,12 +161,7 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> Found
         own.into_iter().chain(["src/main.rs", "src/bin/main.rs"].map(String::from)).collect()
     };
     add(reader.of_kind("bin", bins, auto("autobins"), &old_bin, &mut bad), false, Builds::Both, true);
-    let scripts = match about("build") {
-        Some(Value::Boolean(false)) => Vec::new(),
-        Some(Value::String(path)) => vec![path.as_str()],
-        Some(Value::Array(paths)) => paths.iter().filter_map(Value::as_str).collect(),
-        _ => vec!["build.rs"],
-    };
+    let scripts = scripts(manifest);
     if about("build").is_some() {
         let gone = scripts.iter().map(|p| reader.at(p)).filter(|p| !files.has(p));
         bad.lost.extend(gone.map(|path| Lost { target: "build script".into(), path: Some(path) }));
@@ -187,6 +182,16 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> Found
     let sound = lost.is_empty() && wrong.is_empty();
     usual.retain(|path| sound && !out.iter().any(|t| t.root == *path));
     Found { targets: out, lost, wrong, idle: usual }
+}
+
+/// Where the build scripts of the package with this manifest are, from its directory; there may be no file.
+pub(crate) fn scripts(manifest: &Table) -> Vec<&str> {
+    match manifest.get("package").and_then(|p| p.get("build")) {
+        Some(Value::Boolean(false)) => Vec::new(),
+        Some(Value::String(path)) => vec![path.as_str()],
+        Some(Value::Array(paths)) => paths.iter().filter_map(Value::as_str).collect(),
+        _ => vec!["build.rs"],
+    }
 }
 
 /// The edition that the workspace of `package` hands down: its own manifest's, that of the `workspace` it names, or

@@ -30,6 +30,7 @@
 //! another package loads by an `include!` or a macro, is missed.
 
 use crate::builds::enabled;
+use crate::conf::CARGO;
 use crate::files::Files;
 use crate::manifest;
 use crate::modtree::{Summary, may_load, summarize};
@@ -71,7 +72,7 @@ pub struct Change {
     pub hits: usize,
     /// The files of a crate that couldn't be read as UTF-8 text, as they are at the head: what is added may lack theirs.
     pub unreadable: Vec<String>,
-    /// The others that couldn't be read at the head, which no crate uses: see [`Report::skipped`](crate::Report::skipped).
+    /// The others that couldn't be read at the head, which no crate is seen to use: see [`Report::skipped`](crate::Report::skipped).
     pub skipped: Vec<String>,
     /// The files that a crate has in more ways than nagz follows, at the head: see [`Report::cut`](crate::Report::cut).
     pub cut: Vec<String>,
@@ -119,6 +120,11 @@ pub fn subtract(base: &[Located], head: &[Located]) -> Vec<Added> {
 /// The `Cargo.toml` and `clippy.toml` names that change a package's levels.
 fn is_config(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "Cargo.toml" || n == "clippy.toml" || n == ".clippy.toml")
+}
+
+/// Whether nagz may take names in a `cfg` for on or off by the file `path`: a build script, or cargo's configuration.
+fn sets_names(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "build.rs") || CARGO.iter().any(|name| path == Path::new(name))
 }
 
 /// `src/lib.rs` or `src/main.rs`: its inner attributes are part of its package's levels.
@@ -214,8 +220,8 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf]) -> 
         under.push(head.root().to_path_buf());
         all_from.push(head.root().to_path_buf());
     }
-    if changed.iter().any(|p| is_config(p)) {
-        // A manifest may turn on a feature of another package.
+    if changed.iter().any(|p| is_config(p) || sets_names(p)) {
+        // A manifest may turn on a feature of another package, and a new build script or cargo's configuration names in a `cfg`.
         let [was, now] = sides.map(|side| enabled(side));
         for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir)) {
             under.push(dir.clone());

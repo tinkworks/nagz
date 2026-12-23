@@ -18,7 +18,7 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 ## Use
 
 ```bash
-nagz [root] [--cache FILE] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
+nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
 nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
 nagz [root] --force-warn clippy::todo      # every place the lint fires, allowed or not (repeatable)
 nagz [root] -D warnings                    # what is at warn is at deny, as `cargo clippy -- -D warnings` has it
@@ -28,6 +28,25 @@ nagz --version                             # prints `nagz <version>` and checks 
 ```
 
 `root` is a directory, the current one when left out; it and the options go in any order.
+
+`--cache FILE` keeps what nagz found by the hash of a file's bytes and its levels, so runs, checkouts and branches can share
+one file. What one run used last, of one version of nagz and one choice of levels, is a set. The file stays small by itself:
+
+- A set that no run has used for 14 days goes (`--cache-max-age DAYS`), at the end of a run that writes the file. The last use is
+  recorded to the day, so it may go a day later. The newest set of each version of nagz and each choice of levels
+  stays, however old.
+- While the file that such a run writes is over 32 MiB (`--cache-max-size MIB`), the least recently used set goes, the newest ones too. What the run at hand
+  used stays whatever it takes, and a line on stderr says so when that is more than the limit. Raise the limit when large trees share a file:
+  a run on one may drop another's set.
+- A run that adds nothing, drops nothing and used nothing recorded over a day ago (with the default age) doesn't write the
+  file.
+- Runs may share the file at the same time: each locks it to write, adds to what the others wrote, and puts a new file in its
+  place. So its directory has to be writable. A run that can't get the lock in 2 seconds, or can't write, says `cache not
+  written` on stderr; its findings and its exit code are the same. Where files can't be locked, two runs that end at once may
+  lose what one of them added.
+- A symbolic link is followed, and stays. A hard link isn't: the other name keeps the old content. A file that isn't a cache of nagz is never overwritten, unless it is empty.
+- nagz deletes no file but its own unfinished one. A run that is killed while it writes leaves that behind, as
+  `.nagz-cache-<process>-<n>.tmp`; delete it by hand.
 
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` and
 `--doc-links` too.
@@ -324,7 +343,7 @@ and a `PBT_REPLAY=tpbt2_...` line.
 - **The files that clippy reads** (`targets`): packages with random `auto*` keys, editions, `[[..]]` tables, build scripts and files in
   the usual places, each file with one finding: nagz and clippy must report the same files. Then files that are no target and that
   `mod`s and macros load in 8 ways, one from another: nagz must report each that clippy does, and none that nothing names.
-- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, warm after an edit and
+- **Without clippy** (`no_clippy`): the same findings with the cache cold, warm, read back from its bytes, pruned, warm after an edit and
   off (the library, then the binary with `--cache`); with 1, 2, 5 and 16 threads; from disk and from `Memory`; no panic, and every
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
   shapes (nested and chained globs, nested modules, long method and operator chains, nested blocks, parens and types, many
@@ -408,11 +427,16 @@ once for each level that differs, as `cargo clippy --all-targets` does, and fail
 `cfg(test)`, `cfg(miri)` and the like leave the code out of gives it no level when another crate has it. One that a feature
 or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
 that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
-outside tests only when a manifest of the workspace turns `x` on, and a target with `required-features` only when they all
-are: with `--all-features`, clippy can find more there. A crate of another package of the workspace judges by its
-own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file that one package has in more than 64
-ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8. One that no crate loads, such
-as a test's data, is only named on stderr.
+outside tests only when a member of the workspace, or a package that one depends on by a `path`, turns `x` on: with
+`--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
+`has_x`: a `rustflags` in cargo's configuration at the root or above it (neither the environment's nor one that only `CARGO_HOME` leads to), or the
+package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
+only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
+dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry. A crate of another
+package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
+that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
+One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
+loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
 there, which stacks the same way by itself, after `-D warnings` if that is given. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
@@ -938,6 +962,13 @@ pull request CI compares the lines with the base's (`scripts/speed.py record --b
 `why`, or by the budget of the lints it got. CI prints the table in the run's summary. `NAGZ_SPEED_ON=DIR cargo t
 no_meter_counts --no-capture` prints it for a workspace of yours, and judges nothing.
 
+One walk feeds the lints of `src/syntax/`. `FAMILIES` (`src/syntax/mod.rs`) has a line for each family with the kinds of node
+that it is for: those that `wants` beside its `check` says, or for a small one those said there. A family is called on nodes of
+those kinds alone. The walk (`src/syntax/walk.rs`) looks for them in the parser's green tree and makes a `SyntaxNode`, which is
+an allocation, only of a node that some lint wants and of those around it. A kind that a `check` looks at and its `wants` leaves
+out would be a lint that never fires, so a test runs every such family on all nodes of the fixtures and wants the same findings.
+What a lint needs of a whole file it reads once, with `walk::nodes` and the kinds it needs, or adds to the names in `scan.rs`.
+
 Times are for people to read. A pull request that ports lints or changes the engine shows this table:
 
 ```bash
@@ -968,6 +999,15 @@ The findings of the two builds are the same at the default levels. The work is 2
 after: the lints that look at every node first read the green tree for the word or the sign they need (`any_token`, which
 allocates nothing), and those of the doc lints and the lifetime lints that read a whole item do so only for items that have docs or
 declare a lifetime.
+
+The kinds of node (#68), measured on 2026-12-23, Apple M3 Max, 16 cores, load 21, 184 lints, release builds, `scripts/speed.py table
+--reps 7`, main at d0594f4 before and this change after, on simee at its pin and on lock-rules. The machine was busy, so read the
+instructions, which without a cache vary by under 1%, and not the times:
+
+| workspace | no cache, 4 threads | cached | one file changed (`--base HEAD`) | peak memory, no cache |
+|---|--:|--:|--:|--:|
+| large (1,833 files) | 125.4 to 90.4 G instructions (-28%) | 4.2 to 4.1 G | 1.49 to 1.46 G | 147 to 154 MB |
+| small (11 files) | 1,123 to 844 M instructions (-25%) | 52 to 52 M | 1,297 to 995 M (-23%) | 11 to 11 MB |
 
 ## License
 

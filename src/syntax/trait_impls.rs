@@ -40,6 +40,11 @@ const TRAITS: &[&str] = &[
     "ShrAssign",
 ];
 
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::IMPL)
+}
+
 pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     if outside.is_some() || node.kind() != SyntaxKind::IMPL {
         return;
