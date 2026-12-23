@@ -109,6 +109,8 @@ impl Dir {
         let name = format!("nagz-test-pedantic-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         std::fs::create_dir_all(path.join("src")).expect("a directory");
+        // Nearer than nagz's own, which is above the tests' directory.
+        std::fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join("clippy.toml"), "").expect("a file");
         Dir(path)
     }
 }
