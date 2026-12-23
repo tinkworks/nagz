@@ -6,7 +6,7 @@
 //! `mod x;` to `x.rs`, `x/mod.rs` or a `#[path]`, and each file reached gets the attributes above
 //! it. Only attributes that change an answer are kept: the lint levels, `cfg_attr` and `cfg(test)`.
 
-use crate::builds::{Features, NEVER, may_have, may_lack};
+use crate::builds::{Features, NEVER, may_have};
 use crate::cfg::Targets;
 use crate::config::sets_a_level;
 use crate::files::{Files, normalize};
@@ -111,13 +111,18 @@ fn kept_texts(texts: &[String], out: &mut Inherited) {
         if text == "cfg(test)" {
             // Said by `test`.
         } else if let Some(predicate) = text.strip_prefix("cfg(").and_then(|t| t.strip_suffix(')')) {
-            if may_lack(predicate) && !out.attrs.contains(&text) {
+            if may_leave_out(predicate) && !out.attrs.contains(&text) {
                 out.attrs.push(text);
             }
         } else if sets_a_level(&text) {
             out.attrs.push(text);
         }
     }
+}
+
+/// Whether some build may lack what is under the predicate `cfg`: one that every build has says nothing.
+fn may_leave_out(cfg: &str) -> bool {
+    crate::cfg::known(cfg) != Some(true)
 }
 
 /// Does `text` hold `mod name;`, a module in another file? A scan, not a parse: it may say yes
@@ -803,7 +808,7 @@ impl ModTree {
                     let mut inherited = here.clone();
                     inherited.attrs.extend(decl.above.attrs.iter().cloned());
                     let kept = format!("cfg({cfg})");
-                    if may_lack(cfg) && !inherited.attrs.contains(&kept) {
+                    if may_leave_out(cfg) && !inherited.attrs.contains(&kept) {
                         inherited.attrs.push(kept);
                     }
                     inherited.test |= decl.above.test;
@@ -937,9 +942,9 @@ mod tests {
         let got =
             attrs_of("#![allow(dead_code)]\n#![cfg_attr(docsrs, feature(a))]\n#![cfg_attr(test, warn(unused))]\n#![cfg(not(miri))]\n");
         assert!(got.is_empty(), "{got:?}");
-        // What a feature or a target decides leaves no build out.
+        // A `cfg` that some build lacks does: a level under a `cfg_attr` may not be there with it.
         let got = attrs_of("#![cfg(unix)]\n#![cfg(feature = \"a\")]\n#![cfg(miri)]\n#![cfg(all(test, unix))]\n#![deny(warnings)]\n");
-        assert_eq!(got.attrs, ["cfg(miri)", "cfg(all(test,unix))", "deny(warnings)"]);
+        assert_eq!(got.attrs, ["cfg(unix)", "cfg(feature=\"a\")", "cfg(miri)", "cfg(all(test,unix))", "deny(warnings)"]);
     }
 
     #[test]

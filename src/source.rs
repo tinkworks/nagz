@@ -682,7 +682,8 @@ fn levels(
         let of_crate = view.of_root.unwrap_or(above.len() + of_file);
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
-        levels.extend(config.levels_at(lint, &builds, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
+        let cfgs: Vec<&str> = above.iter().filter_map(|a| predicate(a)).chain(cfgs.iter().copied()).collect();
+        levels.extend(config.levels_at(lint, &builds, &cfgs, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
     }
     levels
 }
@@ -883,12 +884,13 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The level an attribute's text, as [`attr_text`] gives it, sets for what `names` knows, which says whether a name
-/// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when its
-/// predicate holds in every build that has `cfg(test)` or not, as `test` says; the last of several levels in it wins.
-pub(crate) fn text_level(text: &str, test: bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
+/// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when `holds` says so
+/// of its predicate; the last of several levels in it wins.
+pub(crate) fn text_level(text: &str, holds: &dyn Fn(&str) -> bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
     if let Some((when, attrs)) = cfg_attr(text) {
-        let holds = crate::cfg::holds(when, test) == Some(true);
-        return attrs.into_iter().filter(|_| holds).filter_map(|a| text_level(a, test, names)).last();
+        // Few of them name the lint, and those that don't needn't be judged.
+        let level = attrs.into_iter().filter_map(|a| text_level(a, holds, names)).last();
+        return level.filter(|_| holds(when));
     }
     let levels =
         [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];

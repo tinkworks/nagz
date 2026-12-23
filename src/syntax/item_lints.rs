@@ -216,6 +216,16 @@ fn closure(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink
     }
 }
 
+/// Whether the attribute is `no_mangle`, as [`attr_text`] gives it.
+fn is_no_mangle(text: &str) -> bool {
+    text == "no_mangle" || text == "unsafe(no_mangle)"
+}
+
+/// Whether the attribute is a `cfg_attr` with a `no_mangle` in it, and not only this lint's name.
+fn may_give_no_mangle(text: &str) -> bool {
+    crate::source::cfg_attr(text).is_some_and(|(_, given)| given.into_iter().any(|a| is_no_mangle(a) || may_give_no_mangle(a)))
+}
+
 /// `#[no_mangle]` on a function of the Rust ABI, which is at the function's start (after the attributes).
 fn no_mangle(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(f) = ast::Fn::cast(node.clone()) else { return };
@@ -226,14 +236,14 @@ fn no_mangle(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let leading = counted(node.children()).take_while(|n| matches!(n.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT));
     for attr in leading.filter_map(ast::Attr::cast) {
         let text = attr_text(&attr);
-        if text == "no_mangle" || text == "unsafe(no_mangle)" {
+        if is_no_mangle(&text) {
             let message = format!("`{}` set on a function with the default (`Rust`) ABI", attr.syntax().text());
             sink(Lint::NoMangleWithRustAbi, node, head_start(node), message.into());
             // Another is a repeat, which the compiler takes no note of.
             return;
         }
         // Whether it is on is for the build to say: the first that may be one that is on isn't told.
-        if text.starts_with("cfg_attr(") && text.contains("no_mangle") {
+        if may_give_no_mangle(&text) {
             return;
         }
     }

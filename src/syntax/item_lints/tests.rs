@@ -86,6 +86,9 @@ fn no_mangle_on_a_function_of_the_rust_abi_is_reported_where_the_function_starts
     assert_eq!(no_mangle("mod m { #[no_mangle] fn f() { #[no_mangle] fn g() {} } }"), [(1, 22), (1, 44)]);
     let message = found(Lint::NoMangleWithRustAbi, "#[ unsafe( no_mangle ) ]\nfn f() {}");
     assert_eq!(message, [(2, 1, "`#[ unsafe( no_mangle ) ]` set on a function with the default (`Rust`) ABI".to_string())]);
+    // The lint's name in a `cfg_attr` is no `no_mangle` that may be on.
+    assert_eq!(no_mangle("#[cfg_attr(not(test), warn(clippy::no_mangle_with_rust_abi))]\n#[no_mangle]\nfn f() {}"), [(3, 1)]);
+    assert_eq!(no_mangle("#[cfg_attr(unix, cfg_attr(test, unsafe(no_mangle)))]\n#[no_mangle]\nfn f() {}"), []);
     // One is a repeat.
     assert_eq!(no_mangle("#[no_mangle]\n#[unsafe(no_mangle)]\nfn f() {}"), [(3, 1)]);
 }

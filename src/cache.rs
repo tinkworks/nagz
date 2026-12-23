@@ -302,7 +302,9 @@ impl Cache {
     /// [`Cache::key`] from the file's [`Cache::bytes_key`], so a file is hashed once.
     #[must_use]
     pub fn key_from(config: &Config, bytes_key: &str) -> String {
-        let mut key = hex(format!("{config:?}").as_bytes(), &[]);
+        // A `cfg_attr` for a target sets a level where clippy runs.
+        let here = [std::env::consts::OS, std::env::consts::ARCH];
+        let mut key = hex(format!("{here:?}{config:?}").as_bytes(), &[]);
         let of_file = hex(format!("nagz {ALGORITHM} {}\n{key}\n{bytes_key}", env!("CARGO_PKG_VERSION")).as_bytes(), &[]);
         key.truncate(LEVELS);
         key + &of_file
@@ -778,7 +780,7 @@ mod tests {
     }
 
     const PINNED: &str = concat!(
-        r#"{"inner":{"attrs":[],"test":false,"test_code":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false,"hidden":false},"#,
+        r#"{"inner":{"attrs":["cfg(unix)"],"test":false,"test_code":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false,"hidden":false},"#,
         r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false,"hidden":false},"#,
         r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false},"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"made":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"has_rules":false}"#,
     );

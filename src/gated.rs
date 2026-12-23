@@ -480,8 +480,8 @@ pub(crate) fn unnamed(krate: &Crate<'_>, config: &Config) -> BTreeSet<String> {
 /// that have it.
 pub(crate) fn levels_of(krate: &Crate<'_>, config: &Config, lint: Lint, module: &Attrs, own: &Attrs) -> BTreeSet<crate::Level> {
     let only_tests = module.test || own.test;
-    let cfgs = module.cfg.iter().chain(&own.cfg).map(String::as_str);
-    let having = crate::builds::Having::of(krate.builds, only_tests, cfgs, &config.features);
+    let cfgs: Vec<&str> = module.cfg.iter().chain(&own.cfg).map(String::as_str).collect();
+    let having = crate::builds::Having::of(krate.builds, only_tests, cfgs.iter().copied(), &config.features);
     let levels: Vec<&str> = module.levels.iter().chain(&own.levels).map(String::as_str).collect();
-    config.levels_at(lint, having.count(having.any()), &levels)
+    config.levels_at(lint, having.count(having.any()), &cfgs, &levels)
 }
