@@ -79,7 +79,7 @@ impl Report {
 
 /// Which lint levels apply to each directory: those of the nearest `Cargo.toml` above it, as
 /// cargo resolves them (`[lints] workspace = true` takes the root's table; no `[lints]` takes
-/// clippy's defaults). A directory in another workspace, or one the root excludes, has none.
+/// clippy's defaults). A directory in another workspace, with the packages below its root, or one the root excludes, has none.
 struct Packages<'f> {
     files: &'f Whole<'f>,
     root: PathBuf,
@@ -234,6 +234,10 @@ impl<'f> Packages<'f> {
             return if dir == self.root { Some(0) } else { self.of(dir.parent()?) };
         }
         let used = self.files.members.has(dir);
+        // Below another workspace's root, a package is a member of that one or excluded there: neither is a member here.
+        if !used && dir != self.root && self.of(dir.parent()?).is_none() {
+            return None;
+        }
         let (doc, sound) = self.manifest(&manifest, used);
         if dir != self.root && doc.contains_key("workspace") {
             return None;

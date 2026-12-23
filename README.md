@@ -142,8 +142,9 @@ And what to know of nagz itself before it gates anything:
   `cfg` it doesn't know, two `cfg`s that aren't known to be on together, another crate's name, or a name that a `cfg`
   leaves out of some builds, and a crate that asks for more proofs than a bound of work per crate allows (`FUEL_BASE`) is
   read without them.
-- Like cargo, it leaves a nested workspace alone: run it once for each (`nagz desktop`). A `clippy.toml` above that root counts,
-  as it does for clippy.
+- Like cargo, it leaves a nested workspace alone, with every package below its root that isn't a member of the workspace it is
+  run on: run it once for each (`nagz desktop`). Run on a directory with no `Cargo.toml` of its own, it does lint those packages.
+  A `clippy.toml` above that root counts, as it does for clippy.
 
 From git, at a pinned commit. This builds nagz, which needs Rust 1.100 or newer:
 
