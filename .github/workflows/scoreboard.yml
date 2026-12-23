@@ -80,7 +80,7 @@ jobs:
       - name: Property tests
         env:
           NAGZ_PROPS: weekly
-        run: cargo nextest run --locked --cargo-profile ci --profile ci --test props
+        run: cargo nextest run --locked --cargo-profile ci --profile ci --lib --test props -E 'binary(props) + test(files::props::)'
       # A pull request cuts the fixtures within a budget (tests/cuts.rs); this cuts them at every place, past nextest's limit.
       - name: Every cut of the fixtures
         env:
