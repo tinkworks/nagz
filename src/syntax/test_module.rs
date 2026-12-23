@@ -29,7 +29,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     };
     let Some(at) = items.iter().position(is_test_module) else { return };
     let on = &config.features;
-    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on)).collect();
+    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on) && !a_module_a_target_decides(i, config)).collect();
     if after.is_empty() || after.iter().any(|i| says_nothing(i, on)) || after.iter().any(|i| allowed(i, config)) {
         return;
     }
@@ -62,6 +62,16 @@ fn may_write(text: &str, on: &Features) -> bool {
         Some((when, given)) => may_have(when, true, on) && given.into_iter().any(|a| may_write(a, on)),
         None => kind(text) != Kind::Kept,
     }
+}
+
+/// Is `item` a module under a `cfg` that the target decides? nagz doesn't know the target, and takes it for one that
+/// clippy's build leaves out: a module there that the build has is a miss, one that it hasn't would be an extra
+/// finding for an item beyond it, as for an item under that `cfg` (#166).
+fn a_module_a_target_decides(item: &ast::Item, config: &Config) -> bool {
+    matches!(item, ast::Item::Module(_))
+        && own_attrs(item.syntax())
+            .filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string))
+            .any(|cfg| crate::cfg::a_target_decides(&cfg, &config.features))
 }
 
 /// Is `item` not in a build that has `cfg(test)` and the features `on`?
@@ -109,6 +119,19 @@ mod tests {
         assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[tokio::main]\nfn t() {}\n"), []);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\nunsafe extern \"C\" { fn g(); }\n"), []);
         assert_eq!(at("#[cfg(test)]\nmod tests {}\nextern \"C\" { fn g(); }\n"), [(2, 1)]);
+    }
+
+    /// #166: clippy 1.100.1 on Unix reports `pub fn f` when a module under `cfg(windows)` stands between, as that module is left out;
+    /// nagz doesn't know the target and takes the module for one that is left out, as it takes an item under it for one that isn't.
+    #[test]
+    fn a_module_under_a_cfg_that_a_target_decides_does_not_say_nothing() {
+        let after = |attr: &str| at(&format!("#[cfg(test)]\nmod tests {{}}\n{attr}\nmod c {{}}\npub fn f() {{}}\n"));
+        assert_eq!(after("#[cfg(windows)]"), [(2, 1)]);
+        assert_eq!(after("#[cfg(not(unix))]"), [(2, 1)]);
+        assert_eq!(after("#[cfg(target_os = \"macos\")]"), [(2, 1)]);
+        assert_eq!(after(""), []);
+        assert_eq!(after("#[cfg(feature = \"a\")]"), []);
+        assert_eq!(at("#[cfg(test)]\nmod tests {}\n#[cfg(windows)]\nmod c {}\n"), []);
     }
 
     #[test]
