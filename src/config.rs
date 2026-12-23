@@ -4,6 +4,7 @@ use crate::builds::Features;
 use crate::{Lint, manifest};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// What a lint does when it fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -168,6 +169,9 @@ pub struct Config {
     pub force_warn: Vec<Lint>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`.
     pub deny_warnings: bool,
+    /// The directory in which the search for a `clippy.toml` starts for every package, whichever has one nearer: what
+    /// `CLIPPY_CONF_DIR` names, as [`conf_dir`](crate::conf_dir) gives it.
+    pub conf_dir: Option<PathBuf>,
     /// The options of the lints that read names.
     pub(crate) items: crate::item_options::ItemOptions,
     /// The edition, the MSRV and the options of the lints of control flow and matches (`src/syntax/flow/`).
@@ -215,6 +219,7 @@ impl Default for Config {
             numbers: crate::syntax::numbers::Options::default(),
             force_warn: Vec::new(),
             deny_warnings: false,
+            conf_dir: None,
             items: crate::item_options::ItemOptions::default(),
             flow: crate::syntax::flow::Flow::default(),
         }
