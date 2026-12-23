@@ -294,10 +294,14 @@ and a `PBT_REPLAY=tpbt2_...` line.
   file answered, on a crate with a fragment put in or cut short, on any text and on bytes that aren't text; and the time of 14
   shapes (nested and chained globs, nested modules, long method and operator chains, nested blocks, parens and types, many
   functions, modules and attributes) at four times the size within 40 times, which a factorial lookup fails.
+- **Paths against the kernel** (`src/files/props.rs`): random trees of directories, files and symbolic links (relative, absolute, to
+  one another and out of the tree), on disk and in memory, and paths that climb through them: what nagz makes of a path must be
+  the file that the kernel opens, by the name that a listing of the tree has for it.
 
 ```bash
 cargo nextest run --test props                                   # a pull request: fixed seed, few cases
 NAGZ_PROPS=weekly cargo nextest run --test props --profile ci    # the weekly run: many cases, a random seed
+NAGZ_PROPS=weekly cargo test --profile ci --lib files::props     # 10,000 trees at a random seed, where a pull request makes 200
 NAGZ_PROPS=weekly cargo test --profile ci --test change          # 4,000 changes at a random seed, which PBT_SEED= replays
 NAGZ_PROPS=weekly cargo test --profile ci --test cuts            # every cut of the fixtures, where a pull request cuts within a budget
 PBT_REPLAY=tpbt2_... cargo test --test props <name>              # replay a failure
