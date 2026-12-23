@@ -85,6 +85,29 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: an attribute in a `cfg_attr` that a feature or a target decides, which is not looked at itself",
     },
     Known {
+        tag: "cfg-attr-on-item",
+        lints: &[
+            "clippy::non_minimal_cfg",
+            "clippy::duplicated_attributes",
+            "clippy::allow_attributes",
+            "clippy::allow_attributes_without_reason",
+        ],
+        way: Way::NagzExtra,
+        note: "found by #143 (seeds 1 to 5 and 20261220 at 300 cases): clippy reads these lints before it expands a `cfg_attr`, so a level or an attribute that a `cfg_attr` on an item sets (not one on the crate) doesn't reach them; nagz counts it",
+    },
+    Known {
+        tag: "cfg-test-or-target",
+        lints: &["clippy::enum_glob_use"],
+        way: Way::NagzExtra,
+        note: "found by #143 (seeds 7, 11 and 12 at 300 cases): clippy says nothing of this lint in a function under `cfg(any(test, windows))`, as it says nothing under `cfg(test)`; nagz reports it. Why clippy is silent was not traced",
+    },
+    Known {
+        tag: "expect:user-type",
+        lints: &["clippy::unused_self"],
+        way: Way::NagzSilent,
+        note: "found by #143 (seeds 13, 14 and 15 at 300 cases): a `pub` method of a `pub` type in a private `mod` is reported by clippy, and by nagz only when the crate has no other file; the same gap as `self:pub-method`, whose cause in nagz was not traced further",
+    },
+    Known {
         tag: "mod-attr-and-inner",
         lints: &[
             "clippy::duplicated_attributes",
@@ -105,6 +128,7 @@ const KNOWN: &[Known] = &[
             "clippy::extra_unused_lifetimes",
             "clippy::init_numbered_fields",
             "clippy::legacy_numeric_constants",
+            "clippy::option_option",
         ],
         way: Way::NagzSilent,
         note: "Lint::gap: a name that a glob of another file may give is not taken for std's or the file's own",
@@ -256,6 +280,7 @@ const MANIFEST_2021: &str = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nediti
 /// The smallest crate of each difference that #42 holds, by its tag: clippy and nagz must still differ on it, so an entry
 /// whose bug is fixed fails the test and goes. The generated crates seldom have a difference alone on a line, so the
 /// property can't tell which entry is still needed.
+#[expect(clippy::too_many_lines, reason = "one crate for each entry of `KNOWN`")]
 fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let unwrap = format!("{MANIFEST_2021}[lints.clippy]\nunwrap_used = \"warn\"\n[workspace]\n");
     let lib = |text: &str| vec![("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", text.to_string())];
@@ -292,6 +317,34 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         ("cfg-attr-other", lib("#![cfg_attr(unix, warn(clippy::restriction))]\n")),
+        (
+            "cfg-attr-on-item",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nnon_minimal_cfg = \"allow\"\n[workspace]\n")),
+                ("src/lib.rs", "#[cfg(all())]\n#[cfg_attr(unix, warn(clippy::non_minimal_cfg))]\npub fn f() {}\n".into()),
+            ],
+        ),
+        (
+            "cfg-test-or-target",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                (
+                    "src/lib.rs",
+                    "pub enum E {\n    A,\n    B,\n}\n#[cfg(any(test, windows))]\n#[warn(clippy::enum_glob_use)]\npub fn f() -> E {\n    use self::E::*;\n    A\n}\n".into(),
+                ),
+            ],
+        ),
+        (
+            "expect:user-type",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
+                (
+                    "src/lib.rs",
+                    "mod a {\n    mod c {\n        pub struct S;\n        impl S {\n            pub fn expect(&self, what: &str) -> usize {\n                what.len()\n            }\n        }\n        pub fn f(s: &S) -> usize {\n            s.expect(\"x\")\n        }\n    }\n}\nmod b;\n".into(),
+                ),
+                ("src/b.rs", "pub fn g() {}\n".into()),
+            ],
+        ),
         (
             "mod-attr-and-inner",
             vec![
@@ -438,6 +491,9 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("index:inferred", &[("src/lib.rs", 3, "clippy::indexing_slicing")], &[]),
     ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
     ("cfg-attr-other", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
+    ("cfg-attr-on-item", &[], &[("src/lib.rs", 1, "clippy::non_minimal_cfg")]),
+    ("cfg-test-or-target", &[], &[("src/lib.rs", 8, "clippy::enum_glob_use")]),
+    ("expect:user-type", &[("src/lib.rs", 5, "clippy::unused_self")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
