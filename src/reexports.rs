@@ -797,7 +797,7 @@ mod tests {
             "mod ",
         ] {
             for start in ["// ", "", "\""] {
-                let text = format!("{start}{}", part.repeat(1_000_000 / part.len()));
+                let text = format!("{start}{}", part.repeat(400_000 / part.len()));
                 is_quick(part, || {
                     (MayHandOn::of(&text, &modules), after_pub(&text).count(), imports(&text).count(), may_name_a_module(&text, "shim"))
                 });

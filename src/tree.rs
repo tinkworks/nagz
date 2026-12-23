@@ -915,7 +915,7 @@ pub(crate) fn by_reexports(
             let of_file = nesting::watch(|| outline(text, 2024)).0;
             (reexports::given(&of_file.items), of_file.attrs)
         };
-        let given = on_threads(&[&was, &now], 1, gives);
+        let given = on_threads(&[&was, &now], threads, gives);
         if given[0] != given[1] || MayHandOn::of(&was, &modules) != MayHandOn::of(&now, &modules) || was.is_empty() || now.is_empty() {
             other.insert(dir.clone());
         }
