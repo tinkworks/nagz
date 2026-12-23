@@ -150,7 +150,7 @@ From a release, once there is one (#18), in a repository that has `scripts/pinne
 A repository's pull requests move from clippy to nagz once nagz covers every clippy lint that has failed there
 (tinkworks/mek#363; #44 tracks it). Read on 2026-12-23 for the 28 Rust repositories of tinkworks: the logs of the
 failed jobs in CI runs whose last attempt failed. Left out are workflows and jobs whose name says that they run no
-clippy, and spectra's runs up to 2026-08-06, whose logs GitHub no longer had. 24 runs failed on a clippy lint, on 8
+clippy, spectra's runs up to 2026-08-06 and two of pgmem's in May, whose logs GitHub no longer had. 24 runs failed on a clippy lint, on 8
 lints between them, and nagz ports all 8. A ported lint can still miss the site, so nagz (43eecec) ran on the head
 commit of each of the 24 and on each repository's main, as `nagz . -D warnings` (in `desktop/` too for spectra):
 
