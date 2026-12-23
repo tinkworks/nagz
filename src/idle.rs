@@ -85,15 +85,24 @@ pub(crate) fn idle(
             };
             scan(text, *kind, &mut asker);
             asker.found.unsure |= too_deep;
+            asker.found.asked = asker.asked;
             asker.found
         });
         let (mut loaded, mut others, mut unsure) = (BTreeSet::new(), BTreeSet::new(), HashSet::new());
+        // What is asked for, once for all the files of a package: a thousand of them may each name a directory of a thousand.
+        let mut wanted: HashSet<(By, String, Option<&Path>)> = HashSet::new();
         for (one, (path, ..)) in found.into_iter().zip(&asking) {
             loaded.extend(one.loaded);
             others.extend(one.others);
+            let package = package_of(path, files);
             if one.unsure {
-                unsure.insert(package_of(path, files).unwrap_or(files.root()));
+                unsure.insert(package.unwrap_or(files.root()));
             }
+            wanted.extend(one.asked.into_iter().map(|(by, name, anywhere)| (by, name, package.filter(|_| !anywhere))));
+        }
+        for (by, name, package) in &wanted {
+            let named = names.get(*by, name).iter().filter(|path| package.is_none_or(|package| path.starts_with(package)));
+            loaded.extend(named.map(|path| path.to_path_buf()));
         }
         if !unsure.is_empty() {
             loaded.extend(idle.iter().filter(|path| path.ancestors().any(|dir| unsure.contains(dir))).cloned());
@@ -166,7 +175,7 @@ impl<'a> Names<'a> {
         let all = idle.iter().map(PathBuf::as_path).collect();
         let mut names = Names { all, modules: HashMap::new(), dirs: HashMap::new(), ends: HashMap::new(), reals: HashMap::new() };
         for file in idle {
-            names.add(file, file);
+            names.add(file, file, files.root());
             names.reals.entry(files.real(file)).or_default().push(file);
         }
         if !files.links().is_empty() {
@@ -180,20 +189,32 @@ impl<'a> Names<'a> {
             }
             for link in files.links() {
                 for (rest, file) in reals.get(&files.real(link)).into_iter().flatten() {
-                    names.add(&if rest.as_os_str().is_empty() { link.clone() } else { link.join(rest) }, file);
+                    names.add(&if rest.as_os_str().is_empty() { link.clone() } else { link.join(rest) }, file, files.root());
                 }
             }
         }
         names
     }
 
-    /// `file` is at `path` too.
-    fn add(&mut self, path: &Path, file: &'a Path) {
+    /// The files that `name` leads to.
+    fn get(&self, by: By, name: &str) -> &[&'a Path] {
+        let named = match by {
+            By::Any => Some(&self.all),
+            By::Module => self.modules.get(name),
+            By::Dir => self.dirs.get(name),
+            By::End => self.ends.get(Path::new(name)),
+        };
+        named.map_or(&[], Vec::as_slice)
+    }
+
+    /// `file` is at `path` too, in the tree at `root`.
+    fn add(&mut self, path: &Path, file: &'a Path, root: &Path) {
         let dir = name(path.parent());
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let module = if stem == "mod" { dir.clone() } else { stem };
         self.modules.entry(module).or_default().push(file);
-        for above in path.ancestors().skip(1).filter(|above| above.file_name().is_some()) {
+        // Not those above the tree, nor its own: a name that says where the tree is names no file in it.
+        for above in path.ancestors().skip(1).take_while(|above| *above != root && above.file_name().is_some()) {
             self.dirs.entry(name(Some(above))).or_default().push(file);
         }
         let mut end = PathBuf::new();
@@ -220,6 +241,8 @@ enum By {
 #[derive(Default)]
 struct Found {
     loaded: Vec<PathBuf>,
+    /// [`Asker::asked`].
+    asked: HashSet<(By, String, bool)>,
     /// The files that it names and that weren't read: they may name one too.
     others: Vec<PathBuf>,
     /// It may load any file of its package.
@@ -242,30 +265,11 @@ struct Asker<'a> {
 }
 
 impl Asker<'_> {
-    /// Whether a path from the asker's package leads to `path` without a `..`: it is in the package, or in one below.
-    fn in_reach(&self, path: &Path) -> bool {
-        self.package.is_none_or(|package| path.starts_with(package))
-    }
-
-    /// Take those of `named` in reach, or `anywhere`: a macro's definition may be used in another package.
-    fn take<'p>(&mut self, named: impl Iterator<Item = &'p Path>, anywhere: bool) {
-        let more: Vec<PathBuf> = named.filter(|p| anywhere || self.in_reach(p)).map(Path::to_path_buf).collect();
-        self.found.loaded.extend(more);
-    }
-
-    /// Take the files that `name` leads to.
+    /// Take the files that `name` leads to: `anywhere`, as a macro's definition may be used in another package, or those that a path
+    /// from the asker's package leads to without a `..`, in it or in one below.
     fn named(&mut self, by: By, name: &str, anywhere: bool) {
-        let names = self.names;
-        let named = match by {
-            By::Any => Some(&names.all),
-            By::Module => names.modules.get(name),
-            By::Dir => names.dirs.get(name),
-            By::End => names.ends.get(Path::new(name)),
-        };
-        if let Some(named) = named
-            && self.asked.insert((by, name.to_string(), anywhere))
-        {
-            self.take(named.iter().copied(), anywhere);
+        if !self.names.get(by, name).is_empty() {
+            self.asked.insert((by, name.to_string(), anywhere));
         }
     }
 
@@ -299,7 +303,8 @@ impl Asker<'_> {
         };
         self.found.others.extend(from_here.iter().filter(|p| !self.known.contains_key(p.as_path())).cloned());
         for path in &from_here {
-            self.take(names.reals.get(&self.files.real(path)).into_iter().flatten().copied(), true);
+            let named = names.reals.get(&self.files.real(path)).into_iter().flatten();
+            self.found.loaded.extend(named.map(|path| path.to_path_buf()));
         }
         if names.ends.contains_key(Path::new(last)) {
             let written = parts[up..].join("/");
@@ -723,7 +728,8 @@ mod tests {
             let (path, asked, found) = (Path::new("src/lib.rs"), HashSet::new(), Found::default());
             let mut asker = Asker { path, package: None, names: &names, files: &files, known: &known, asked, leaves: false, found };
             scan(&text, Kind::Load, &mut asker);
-            let taken = asker.found.loaded.len();
+            let asked = asker.asked.iter().map(|(by, name, _)| names.get(*by, name).len());
+            let taken = asker.found.loaded.len() + asked.sum::<usize>();
             assert!((idle.len()..=idle.len() * 4).contains(&taken), "{taken} of {}", idle.len());
         }
     }

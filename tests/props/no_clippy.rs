@@ -369,11 +369,13 @@ fn files_that_are_no_target_take_time_in_proportion() {
     let mods: String = (0..5_000).map(|i| format!("mod m{i};\n")).collect();
     let no_target = |i: usize| (format!("tests/t{i}.rs"), String::new());
     let one = || vec![no_target(0)];
+    let names_all = |i: usize| (format!("src/m{i}.rs"), "m!(\"tests/*.rs\");\n".to_string());
     for (what, lib, others) in [
         ("a long path", path, one()),
         ("many includes in a long file", includes, one()),
         ("many long paths", strings, one()),
         ("a chain", "include!(\"../tests/t0.rs\");\n".to_string(), (0..4_000).map(chain).collect()),
+        ("many files that name a directory", mods.clone(), (0..5_000).flat_map(|i| [names_all(i), no_target(i)]).collect()),
         ("many files that may load any", mods, (0..5_000).flat_map(|i| [unsure(i), no_target(i)]).collect()),
     ] {
         let manifest = "[package]\nname = \"p\"\nedition = \"2024\"\nautotests = false\n";
