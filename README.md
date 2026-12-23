@@ -90,7 +90,8 @@ not as clippy would have: stderr names it and says why. That is one of:
 
 What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, is a warning on stderr. nagz can't tell a lint of clippy's
 that it doesn't port from a typing error: it says of both that they weren't checked ("Proven and preview"), and of a name of rustc's
-that it doesn't know, nothing.
+that it doesn't know, nothing. A lint's old name (`clippy::blacklisted_name`, 42 of clippy 1.100.1's renamed names) sets the level of the lint it
+was renamed to, as it does for rustc; what clippy says of the old name itself (`renamed_and_removed_lints`, `unknown_lints`) is not yet reported (#104).
 
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
 root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is

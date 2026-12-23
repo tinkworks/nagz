@@ -309,8 +309,9 @@ fn year_of(edition: &toml::Value) -> Option<u16> {
     edition.as_str()?.parse().ok()
 }
 
-/// Whether `name` names `lint`: by itself (false) or by one of its groups (true).
+/// Whether `name` names `lint`: by itself (false) or by one of its groups (true). A lint's old name is its own.
 fn names(lint: Lint, name: &str) -> Option<bool> {
+    let name = crate::renamed::current(name);
     if name == lint.name() { Some(false) } else { lint.groups().contains(&name).then_some(true) }
 }
 
@@ -331,7 +332,9 @@ impl Config {
     /// [`crate::modtree::attr_text`] gives them? It may say yes for nothing.
     pub(crate) fn may_report<'a>(&'a self, lint: Lint, attrs: impl Iterator<Item = &'a String>) -> bool {
         let named = |text: &str| {
-            text.contains(lint.name().trim_start_matches("clippy::"))
+            let bare = lint.name().trim_start_matches("clippy::");
+            text.contains(bare)
+                || crate::renamed::old_names(lint.name()).any(|old| text.contains(old))
                 || lint.groups().iter().any(|g| text.contains(g.trim_start_matches("clippy::")))
         };
         self.on.has(lint)
@@ -660,6 +663,24 @@ mod tests {
         let found = lint_source(&text, config);
         let level = |lint| found.iter().find(|f| f.lint == lint).map_or(Level::Allow, |f| f.level);
         (level(Lint::NeedlessBool), level(Lint::UnwrapUsed))
+    }
+
+    #[test]
+    fn a_lints_old_name_sets_its_level() {
+        use Level::{Allow, Deny};
+        // `option_unwrap_used` is `unwrap_used`, which is off by default.
+        assert_eq!(levels(&Config::default(), "#![deny(clippy::option_unwrap_used)]").1, Deny);
+        assert_eq!(levels(&Config::default(), "#![deny(clippy::unwrap_used)] #![allow(clippy::result_unwrap_used)]").1, Allow);
+        // A name nobody has is none.
+        assert_eq!(levels(&Config::default(), "#![deny(clippy::unwarp_used)]").1, Allow);
+        // On the command line and in a manifest too.
+        let mut config = Config::default();
+        config.set_on_command_line("clippy::option_unwrap_used", Deny);
+        assert!(Config::knows("clippy::option_unwrap_used"));
+        assert_eq!(levels(&config, "").1, Deny);
+        let mut config = Config::default();
+        config.apply_manifest("[lints.clippy]\noption_unwrap_used = \"deny\"\n", false).unwrap();
+        assert_eq!(levels(&config, "").1, Deny);
     }
 
     // Each is clippy 1.100.1's answer (2026-12-20).

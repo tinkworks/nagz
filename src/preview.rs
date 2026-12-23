@@ -235,7 +235,7 @@ impl Asked {
     pub(crate) fn command_line(&mut self, config: &Config) {
         let forced = config.force_warn.iter().map(|lint| lint.name());
         for name in config.command_line_names().chain(forced) {
-            if let Some(lint) = Lint::from_name(name).filter(|l| !config.on.has(*l)) {
+            if let Some(lint) = Lint::from_name(crate::renamed::current(name)).filter(|l| !config.on.has(*l)) {
                 self.name(Path::new(""), name, true, config.level_if_on(lint, false, &[], std::iter::empty()));
             }
         }
