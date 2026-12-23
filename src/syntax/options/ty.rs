@@ -2,8 +2,9 @@
 //!
 //! clippy asks the compiler. This reads a literal `Some(..)`, a binding or a parameter with a written type, a `let` of
 //! something whose type is settled, a function or a method of the same file with a written return type, a field of a
-//! struct of the same file with a written type, and the methods of `Option`, `Result` and a few types of `std::fs` that
-//! keep or change a type. Where two things of one name could be meant, or anything else could be, the type is `Unknown`.
+//! struct of the same file with a written type, an index into one of those, and the methods of `Option`, `Result`, slices,
+//! strings and a few types of `std::fs` that keep or change a type. Where two things of one name could be meant, or anything
+//! else could be, the type is `Unknown`.
 
 use super::super::idioms::around;
 use super::super::idioms::resolve::{Ns, std_path};
@@ -15,12 +16,27 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) enum Ty {
+pub(in crate::syntax) enum Ty {
     Unknown,
+    /// A written type that is none of the others here, and by its name no alias of an `Option` or a `Result`.
+    Named,
+    /// `!` or `Infallible`, which have no values.
+    Never,
     /// A number, a `bool` or a `char`: a `Copy` type with no methods that matter here.
     Prim,
     Option(Box<Ty>),
     Result(Box<Ty>),
+    /// A `Result` whose error is [`Ty::Never`].
+    Sure(Box<Ty>),
+    Str,
+    String,
+    Slice(Box<Ty>),
+    Array(Box<Ty>, Length),
+    Vec(Box<Ty>),
+    /// A `VecDeque`, a `HashMap` or a `BTreeMap`, by what an index into it gives.
+    Keyed(Box<Ty>),
+    /// A `Box`, an `Rc`, an `Arc` or a `Cow`.
+    Owner(Box<Ty>),
     /// A reference, and whether it is `&mut`.
     Ref(Box<Ty>, bool),
     /// The one struct, enum or union of this name in the file.
@@ -31,9 +47,19 @@ pub(super) enum Ty {
     Permissions,
 }
 
+/// The length of an array, as written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::syntax) enum Length {
+    Is(u128),
+    /// Some number: that of a constant of the file.
+    Some,
+    /// One that may depend on a parameter.
+    Unknown,
+}
+
 impl Ty {
     /// The type under its references.
-    pub(super) fn peeled(self) -> Ty {
+    pub(in crate::syntax) fn peeled(self) -> Ty {
         let mut at = self;
         while let Ty::Ref(inner, _) = at {
             at = *inner;
@@ -55,9 +81,9 @@ impl Ty {
 const FUEL: u32 = 64;
 
 /// The place where types are asked about, and what it can see of the file.
-pub(super) struct Cx<'a> {
-    pub(super) facts: Rc<Facts>,
-    pub(super) outside: Option<&'a Place<'a>>,
+pub(in crate::syntax) struct Cx<'a> {
+    pub(in crate::syntax) facts: Rc<Facts>,
+    pub(in crate::syntax) outside: Option<&'a Place<'a>>,
     /// The node the question is about, which names are looked up from.
     at: SyntaxNode,
     fuel: Rc<Cell<u32>>,
@@ -71,7 +97,7 @@ enum Local {
 }
 
 impl<'a> Cx<'a> {
-    pub(super) fn new(at: &SyntaxNode, outside: Option<&'a Place<'a>>) -> Cx<'a> {
+    pub(in crate::syntax) fn new(at: &SyntaxNode, outside: Option<&'a Place<'a>>) -> Cx<'a> {
         Cx { facts: facts(at, outside), outside, at: at.clone(), fuel: Rc::new(Cell::new(FUEL)) }
     }
 
@@ -95,7 +121,7 @@ impl<'a> Cx<'a> {
 
     // ---- expressions
 
-    pub(super) fn expr(&self, e: &ast::Expr) -> Ty {
+    pub(in crate::syntax) fn expr(&self, e: &ast::Expr) -> Ty {
         if !self.spend() {
             return Ty::Unknown;
         }
@@ -107,14 +133,14 @@ impl<'a> Cx<'a> {
             },
             ast::Expr::PrefixExpr(p) => match (p.op_kind(), p.expr()) {
                 (Some(ast::UnaryOp::Deref), Some(inner)) => match self.expr(&inner) {
-                    Ty::Ref(inner, _) => *inner,
+                    Ty::Ref(inner, _) | Ty::Owner(inner) => *inner,
                     _ => Ty::Unknown,
                 },
                 (Some(ast::UnaryOp::Neg | ast::UnaryOp::Not), Some(inner)) if self.expr(&inner) == Ty::Prim => Ty::Prim,
                 _ => Ty::Unknown,
             },
             ast::Expr::TryExpr(t) => match t.expr().map(|i| self.expr(&i).peeled()) {
-                Some(Ty::Option(inner) | Ty::Result(inner)) => *inner,
+                Some(Ty::Option(inner) | Ty::Result(inner) | Ty::Sure(inner)) => *inner,
                 _ => Ty::Unknown,
             },
             ast::Expr::Literal(l) => match l.kind() {
@@ -123,9 +149,8 @@ impl<'a> Cx<'a> {
                 | ast::LiteralKind::Bool(_)
                 | ast::LiteralKind::Char(_)
                 | ast::LiteralKind::Byte(_) => Ty::Prim,
-                ast::LiteralKind::String(_) | ast::LiteralKind::ByteString(_) | ast::LiteralKind::CString(_) => {
-                    Ty::Ref(Box::new(Ty::Unknown), false)
-                }
+                ast::LiteralKind::String(_) => Ty::Ref(Box::new(Ty::Str), false),
+                ast::LiteralKind::ByteString(_) | ast::LiteralKind::CString(_) => Ty::Ref(Box::new(Ty::Unknown), false),
             },
             ast::Expr::BinExpr(b) => self.binary(b),
             ast::Expr::CastExpr(c) => match c.ty() {
@@ -136,10 +161,29 @@ impl<'a> Cx<'a> {
             ast::Expr::CallExpr(c) => self.call(c),
             ast::Expr::MethodCallExpr(m) => self.method(m),
             ast::Expr::FieldExpr(f) => self.field(f),
+            ast::Expr::IndexExpr(i) => self.index(i),
             ast::Expr::RecordExpr(r) => match r.path().and_then(|p| self.type_of_path(&p, r.syntax())) {
                 Some(t @ Ty::Adt(_)) => t,
                 _ => Ty::Unknown,
             },
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// What an index into a value of a known type gives: an element, or a part for a range that is written as one.
+    fn index(&self, i: &ast::IndexExpr) -> Ty {
+        let (Some(base), Some(index)) = (i.base(), i.index().and_then(super::super::idioms::peel_parens)) else { return Ty::Unknown };
+        let mut on = self.expr(&base).peeled();
+        while let Ty::Owner(inner) = on {
+            on = inner.peeled();
+        }
+        // A range that is only named gives a part too.
+        let by_number = || self.expr(&index) == Ty::Prim;
+        match (on, matches!(index, ast::Expr::RangeExpr(_))) {
+            (Ty::Slice(of) | Ty::Array(of, _) | Ty::Vec(of), true) => Ty::Slice(of),
+            (Ty::Str | Ty::String, true) => Ty::Str,
+            (Ty::Slice(of) | Ty::Array(of, _) | Ty::Vec(of), false) if by_number() => *of,
+            (Ty::Keyed(of), false) => *of,
             _ => Ty::Unknown,
         }
     }
@@ -167,6 +211,12 @@ impl<'a> Cx<'a> {
     /// Does `Some`, `None`, `Ok` or `Err` mean the variant of the prelude: nothing of the file or its imports is named so?
     fn is_prelude(&self, name: &str) -> bool {
         !self.facts.declares(name) && !self.facts.foreign_glob
+    }
+
+    /// Is `p` a local: a binding or a parameter, and no constant?
+    pub(in crate::syntax) fn is_local(&self, p: &ast::PathExpr) -> bool {
+        let name = p.path().filter(|p| p.qualifier().is_none()).and_then(|p| p.segment()).and_then(|s| s.name_ref());
+        name.is_some_and(|n| matches!(self.local(bare(n.text()), p.syntax()), Local::Is(_)))
     }
 
     fn path_value(&self, p: &ast::PathExpr) -> Ty {
@@ -260,7 +310,7 @@ impl<'a> Cx<'a> {
     }
 
     /// The methods of the file named `name` of the type `adt`.
-    pub(super) fn methods_of(&self, adt: &str, name: &str) -> Vec<ast::Fn> {
+    pub(in crate::syntax) fn methods_of(&self, adt: &str, name: &str) -> Vec<ast::Fn> {
         let impls = self.facts.impls.get(adt).map_or(&[][..], Vec::as_slice);
         impls
             .iter()
@@ -300,6 +350,14 @@ impl<'a> Cx<'a> {
         match on {
             Ty::Option(inner) => option_method(&name, &inner),
             Ty::Result(inner) => result_method(&name, &inner),
+            Ty::Sure(inner) => match result_method(&name, &inner) {
+                Ty::Result(inner) if matches!(name.as_str(), "cloned" | "copied" | "clone") => Ty::Sure(inner),
+                // The error of `as_ref` is a reference, which clippy takes for one that can be.
+                on @ Ty::Result(_) if matches!(name.as_str(), "as_ref" | "as_mut") => on,
+                Ty::Result(_) => Ty::Unknown,
+                other => other,
+            },
+            on @ (Ty::Str | Ty::String | Ty::Slice(_) | Ty::Array(..) | Ty::Vec(_) | Ty::Keyed(_)) => part_method(&name, on),
             Ty::OpenOptions => match name.as_str() {
                 "open" => Ty::Result(Box::new(Ty::File)),
                 "clone" => Ty::OpenOptions,
@@ -341,16 +399,69 @@ impl<'a> Cx<'a> {
     // ---- written types
 
     /// The type that `ty` writes.
-    pub(super) fn ty(&self, ty: &ast::Type) -> Ty {
+    pub(in crate::syntax) fn ty(&self, ty: &ast::Type) -> Ty {
         if !self.spend() {
             return Ty::Unknown;
         }
         match ty {
             ast::Type::ParenType(p) => p.ty().map_or(Ty::Unknown, |t| self.ty(&t)),
             ast::Type::RefType(r) => r.ty().map_or(Ty::Unknown, |t| Ty::Ref(Box::new(self.ty(&t)), r.mut_token().is_some())),
-            ast::Type::PathType(p) => p.path().and_then(|path| self.type_of_path(&path, p.syntax())).unwrap_or(Ty::Unknown),
+            ast::Type::PathType(p) => {
+                let Some(path) = p.path() else { return Ty::Unknown };
+                self.type_of_path(&path, p.syntax()).unwrap_or_else(|| self.unsettled(&path))
+            }
+            ast::Type::SliceType(s) => Ty::Slice(Box::new(s.ty().map_or(Ty::Unknown, |t| self.ty(&t)))),
+            ast::Type::ArrayType(a) => {
+                Ty::Array(Box::new(a.ty().map_or(Ty::Unknown, |t| self.ty(&t))), self.length(a.const_arg().and_then(|c| c.expr())))
+            }
+            ast::Type::NeverType(_) => Ty::Never,
+            ast::Type::DynTraitType(_) | ast::Type::FnPtrType(_) | ast::Type::ImplTraitType(_) | ast::Type::TupleType(_) => Ty::Named,
             _ => Ty::Unknown,
         }
+    }
+
+    fn length(&self, written: Option<ast::Expr>) -> Length {
+        let Some(written) = written else { return Length::Unknown };
+        match (self.number(&written), &written) {
+            (Some(n), _) => Length::Is(n),
+            (None, ast::Expr::PathExpr(p)) if self.file_constant(p).is_some() => Length::Some,
+            _ => Length::Unknown,
+        }
+    }
+
+    /// The value of `e` when it is a literal integer, or a constant of the file that is set to one.
+    pub(in crate::syntax) fn number(&self, e: &ast::Expr) -> Option<u128> {
+        let value = match e {
+            ast::Expr::PathExpr(p) if !self.is_local(p) => self.file_constant(p)?.body()?,
+            e => e.clone(),
+        };
+        let ast::Expr::Literal(literal) = value else { return None };
+        match literal.kind() {
+            ast::LiteralKind::IntNumber(n) => n.value().ok(),
+            _ => None,
+        }
+    }
+
+    /// The constant that the bare name `p` is of, when it is the one thing of that name in the file.
+    fn file_constant(&self, p: &ast::PathExpr) -> Option<ast::Const> {
+        let names = p.path().and_then(|p| path_names(&p))?;
+        // `Self::N` may be a trait's.
+        let [name] = names.as_slice() else { return None };
+        let facts = &self.facts;
+        let Some([one]) = facts.defs.get(name).map(Vec::as_slice) else { return None };
+        ast::Const::cast(one.clone()).filter(|_| !facts.generics.contains(name) && !facts.foreign.contains(name))
+    }
+
+    /// What is known of a type by a name that isn't settled: only that an alias of an `Option` or a `Result` is called so.
+    fn unsettled(&self, path: &ast::Path) -> Ty {
+        let last = path.segment().and_then(|s| s.name_ref()).map_or_default(|n| bare(n.text()).to_string());
+        // `Self::Item` and `T::Output` may be anything.
+        let projected =
+            path.qualifier().is_some() && path_names(path).is_none_or(|n| n[0] == "Self" || self.facts.generics.contains(&n[0]));
+        let may_wrap = last.is_empty() || last == "Self" || projected || last.ends_with("Option") || last.ends_with("Result");
+        // An alias of the file with parameters, or two under `cfg`s.
+        let alias = self.facts.defs.get(&last).is_some_and(|d| d.iter().any(|d| d.kind() == SyntaxKind::TYPE_ALIAS));
+        if may_wrap || alias || path.segment().is_none_or(|s| s.type_anchor().is_some()) { Ty::Unknown } else { Ty::Named }
     }
 
     /// The type that the path `path`, written in a type's place at `at`, names.
@@ -358,10 +469,13 @@ impl<'a> Cx<'a> {
         let names = path_names(path)?;
         let last = names.last()?.clone();
         let segment = path.segment()?;
-        let first_argument = || -> Ty {
+        let argument = |i: usize| -> Ty {
             let list = segment.generic_arg_list();
-            let first = list.and_then(|l| l.generic_args().find_map(|a| if let ast::GenericArg::TypeArg(t) = a { t.ty() } else { None }));
-            first.map_or(Ty::Unknown, |t| self.about(at).ty(&t))
+            let types = list.into_iter().flat_map(|l| l.generic_args()).filter_map(|a| match a {
+                ast::GenericArg::TypeArg(t) => t.ty(),
+                _ => None,
+            });
+            types.into_iter().nth(i).map_or(Ty::Unknown, |t| self.about(at).ty(&t))
         };
         let has_arguments = segment.generic_arg_list().is_some();
         if self.facts.generics.contains(&names[0]) {
@@ -372,17 +486,24 @@ impl<'a> Cx<'a> {
             if is_prim_name(name) && !self.facts.declares(name) {
                 return Some(Ty::Prim);
             }
+            if name == "str" && !self.facts.declares(name) {
+                return Some(Ty::Str);
+            }
             match name {
                 "Self" => return self.self_type(at),
-                "Option" | "Result" => return self.wrapper(name, has_arguments, &first_argument, at),
+                "Option" | "Result" => return self.wrapper(name, has_arguments, &argument),
                 "File" | "OpenOptions" | "Metadata" | "Permissions" => {
                     let wanted = |p: &[String]| std_type(p).is_some();
                     return std_path(path, Ns::Type, at, self.outside, &wanted).and_then(|p| std_type(&p));
                 }
+                "Box" | "String" | "Vec" if !self.facts.declares(name) => return Some(container(name, &argument)),
                 _ => {}
             }
             if self.facts.adt(name).is_some() {
                 return Some(Ty::Adt(name.to_string()));
+            }
+            if let Some(found) = self.std_container(path, &argument, at) {
+                return Some(found);
             }
             // A type alias of the file with no parameters, which is the type that it names.
             if let Some([one]) = self.facts.defs.get(name).map(Vec::as_slice)
@@ -394,6 +515,9 @@ impl<'a> Cx<'a> {
             }
             return None;
         }
+        if let Some(found) = self.std_container(path, &argument, at) {
+            return Some(found);
+        }
         // A path through modules: the `Option` or the `Result` of one, or a type of `std::fs`.
         if names[0] == "Self" || self.facts.adt(&names[0]).is_some() {
             return None;
@@ -404,7 +528,7 @@ impl<'a> Cx<'a> {
                 if last == "Result" && !has_arguments && !matches!(names[names.len() - 2].as_str(), "io" | "fmt") {
                     return None;
                 }
-                Some(if last == "Option" { Ty::Option(Box::new(first_argument())) } else { Ty::Result(Box::new(first_argument())) })
+                Some(wrapped(&last, &argument))
             }
             "File" | "OpenOptions" | "Metadata" | "Permissions" => {
                 let wanted = |p: &[String]| std_type(p).is_some();
@@ -414,27 +538,33 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// A type of std's that isn't in its prelude, by its path or an import, or one that is, by its path.
+    fn std_container(&self, path: &ast::Path, argument: &dyn Fn(usize) -> Ty, at: &SyntaxNode) -> Option<Ty> {
+        let last = path.segment()?.name_ref()?;
+        // Most types are no container, and need no look at the imports; a new name for one isn't followed.
+        CONTAINERS.iter().find(|(_, _, name)| *name == last.text())?;
+        let is_one = |p: &[String]| matches!(p, [a, b, .., c] if a == "std" && CONTAINERS.contains(&(a, b, c)));
+        let found = std_path(path, Ns::Type, at, self.outside, &is_one)?;
+        is_one(&found).then(|| container(last.text(), argument))
+    }
+
     /// `Option<..>` or `Result<..>`, written bare: those of the prelude unless the file means something else by the name.
-    fn wrapper(&self, name: &str, has_arguments: bool, first: &dyn Fn() -> Ty, at: &SyntaxNode) -> Option<Ty> {
-        let make = |inner: Ty| if name == "Option" { Ty::Option(Box::new(inner)) } else { Ty::Result(Box::new(inner)) };
+    fn wrapper(&self, name: &str, has_arguments: bool, argument: &dyn Fn(usize) -> Ty) -> Option<Ty> {
         match self.facts.defs.get(name).map(Vec::as_slice) {
             // The file's own `type Result<T> = ..`: what it names is what is written there.
             Some([one]) if one.kind() == SyntaxKind::TYPE_ALIAS => {
                 let alias = ast::TypeAlias::cast(one.clone())?;
                 match self.about(one).ty(&alias.ty()?) {
-                    t @ (Ty::Option(_) | Ty::Result(_)) => Some(t),
+                    t @ (Ty::Option(_) | Ty::Result(_) | Ty::Sure(_)) => Some(t),
                     _ => None,
                 }
             }
             Some(_) => None,
             None if self.facts.foreign.contains(name) => {
                 // `use anyhow::Result;`, `use crate::Result;`: an alias of std's with a parameter, as it is written.
-                (name == "Result" && has_arguments).then(|| make(first()))
+                (name == "Result" && has_arguments).then(|| wrapped(name, argument))
             }
-            None => {
-                let _ = at;
-                Some(make(first()))
-            }
+            None => Some(wrapped(name, argument)),
         }
     }
 
@@ -576,13 +706,49 @@ impl<'a> Cx<'a> {
     }
 }
 
+/// Std's `Option` or `Result` of the types that `argument` gives.
+fn wrapped(name: &str, argument: &dyn Fn(usize) -> Ty) -> Ty {
+    let inner = Box::new(argument(0));
+    match name {
+        "Option" => Ty::Option(inner),
+        _ if argument(1) == Ty::Never => Ty::Sure(inner),
+        _ => Ty::Result(inner),
+    }
+}
+
+/// The types of std's that [`container`] knows: the crate, the module and the name.
+const CONTAINERS: &[(&str, &str, &str)] = &[
+    ("std", "borrow", "Cow"),
+    ("std", "boxed", "Box"),
+    ("std", "collections", "BTreeMap"),
+    ("std", "collections", "HashMap"),
+    ("std", "collections", "VecDeque"),
+    ("std", "convert", "Infallible"),
+    ("std", "rc", "Rc"),
+    ("std", "string", "String"),
+    ("std", "sync", "Arc"),
+    ("std", "vec", "Vec"),
+];
+
+/// The type of std's called `name`, one of [`CONTAINERS`], of the types that `argument` gives.
+fn container(name: &str, argument: &dyn Fn(usize) -> Ty) -> Ty {
+    match name {
+        "Arc" | "Box" | "Cow" | "Rc" => Ty::Owner(Box::new(argument(0))),
+        "BTreeMap" | "HashMap" => Ty::Keyed(Box::new(argument(1))),
+        "Infallible" => Ty::Never,
+        "String" => Ty::String,
+        "Vec" => Ty::Vec(Box::new(argument(0))),
+        _ => Ty::Keyed(Box::new(argument(0))),
+    }
+}
+
 /// Does `pattern` bind the name `name`?
 fn binds(pattern: &SyntaxNode, name: &str) -> bool {
     crate::work::counted(pattern.descendants()).filter_map(ast::IdentPat::cast).any(|i| i.name().is_some_and(|n| bare(n.text()) == name))
 }
 
 /// The names of the segments of `path`, or none for a path with a type in it (`<T as Trait>::f`).
-pub(super) fn path_names(path: &ast::Path) -> Option<Vec<String>> {
+pub(in crate::syntax) fn path_names(path: &ast::Path) -> Option<Vec<String>> {
     let mut names = Vec::new();
     for part in std::iter::successors(Some(path.clone()), ast::Path::qualifier).collect::<Vec<_>>().into_iter().rev() {
         let segment = part.segment()?;
@@ -662,6 +828,21 @@ fn option_method(name: &str, inner: &Ty) -> Ty {
         }
         "ok_or" | "ok_or_else" => Ty::Result(Box::new(inner.clone())),
         "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" => inner.clone(),
+        _ => Ty::Unknown,
+    }
+}
+
+/// The type of `on.name(..)` for a string or a container of std's, for the methods of its own that give a type known here.
+fn part_method(name: &str, on: Ty) -> Ty {
+    let part = |t: Ty| Ty::Ref(Box::new(t), false);
+    match (name, on) {
+        ("len" | "is_empty", _) => Ty::Prim,
+        ("clone", on @ (Ty::String | Ty::Vec(_) | Ty::Array(..) | Ty::Keyed(_))) => on,
+        ("as_str" | "trim" | "trim_start" | "trim_end", Ty::Str | Ty::String) => part(Ty::Str),
+        ("to_owned" | "to_string", Ty::Str | Ty::String) => Ty::String,
+        ("as_bytes", Ty::Str | Ty::String) => part(Ty::Slice(Box::new(Ty::Prim))),
+        ("as_slice", Ty::Vec(of) | Ty::Array(of, _)) => part(Ty::Slice(of)),
+        ("to_vec", Ty::Slice(of) | Ty::Vec(of) | Ty::Array(of, _)) => Ty::Vec(of),
         _ => Ty::Unknown,
     }
 }

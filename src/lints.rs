@@ -55,6 +55,7 @@ pub enum Lint {
     EnumVariantNames,
     ExcessiveNesting,
     Exit,
+    ExpectUsed,
     ExplicitWrite,
     ExtraUnusedLifetimes,
     ExtraUnusedTypeParameters,
@@ -64,6 +65,7 @@ pub enum Lint {
     IfSameThenElse,
     IgnoreWithoutReason,
     InconsistentDigitGrouping,
+    IndexingSlicing,
     IneffectiveOpenOptions,
     InfallibleDestructuringMatch,
     InitNumberedFields,
@@ -122,6 +124,8 @@ pub enum Lint {
     OctalEscapes,
     OptionEnvUnwrap,
     OptionOption,
+    Panic,
+    PanicInResultFn,
     PartialeqNeImpl,
     PermissionsSetReadonlyFalse,
     PossibleMissingComma,
@@ -148,6 +152,7 @@ pub enum Lint {
     SingleComponentPathImports,
     SingleElementLoop,
     SomeFilter,
+    StringSlice,
     StructExcessiveBools,
     StructFieldNames,
     SuspiciousArithmeticImpl,
@@ -167,10 +172,12 @@ pub enum Lint {
     TypeComplexity,
     UndocumentedUnsafeBlocks,
     UnicodeNotNfc,
+    Unimplemented,
     UnnecessaryClippyCfg,
     UnnecessaryLiteralBound,
     UnneededWildcardPattern,
     UnnestedOrPatterns,
+    Unreachable,
     UnreadableLiteral,
     UnsafeCode,
     UnsafeRemovedFromName,
@@ -252,6 +259,7 @@ impl Lint {
         Lint::EnumVariantNames,
         Lint::ExcessiveNesting,
         Lint::Exit,
+        Lint::ExpectUsed,
         Lint::ExplicitWrite,
         Lint::ExtraUnusedLifetimes,
         Lint::ExtraUnusedTypeParameters,
@@ -261,6 +269,7 @@ impl Lint {
         Lint::IfSameThenElse,
         Lint::IgnoreWithoutReason,
         Lint::InconsistentDigitGrouping,
+        Lint::IndexingSlicing,
         Lint::IneffectiveOpenOptions,
         Lint::InfallibleDestructuringMatch,
         Lint::InitNumberedFields,
@@ -319,6 +328,8 @@ impl Lint {
         Lint::OctalEscapes,
         Lint::OptionEnvUnwrap,
         Lint::OptionOption,
+        Lint::Panic,
+        Lint::PanicInResultFn,
         Lint::PartialeqNeImpl,
         Lint::PermissionsSetReadonlyFalse,
         Lint::PossibleMissingComma,
@@ -345,6 +356,7 @@ impl Lint {
         Lint::SingleComponentPathImports,
         Lint::SingleElementLoop,
         Lint::SomeFilter,
+        Lint::StringSlice,
         Lint::StructExcessiveBools,
         Lint::StructFieldNames,
         Lint::SuspiciousArithmeticImpl,
@@ -364,10 +376,12 @@ impl Lint {
         Lint::TypeComplexity,
         Lint::UndocumentedUnsafeBlocks,
         Lint::UnicodeNotNfc,
+        Lint::Unimplemented,
         Lint::UnnecessaryClippyCfg,
         Lint::UnnecessaryLiteralBound,
         Lint::UnneededWildcardPattern,
         Lint::UnnestedOrPatterns,
+        Lint::Unreachable,
         Lint::UnreadableLiteral,
         Lint::UnsafeCode,
         Lint::UnsafeRemovedFromName,
@@ -443,6 +457,7 @@ impl Lint {
             Lint::EnumVariantNames => "clippy::enum_variant_names",
             Lint::ExcessiveNesting => "clippy::excessive_nesting",
             Lint::Exit => "clippy::exit",
+            Lint::ExpectUsed => "clippy::expect_used",
             Lint::ExplicitWrite => "clippy::explicit_write",
             Lint::ExtraUnusedLifetimes => "clippy::extra_unused_lifetimes",
             Lint::ExtraUnusedTypeParameters => "clippy::extra_unused_type_parameters",
@@ -452,6 +467,7 @@ impl Lint {
             Lint::IfSameThenElse => "clippy::if_same_then_else",
             Lint::IgnoreWithoutReason => "clippy::ignore_without_reason",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
+            Lint::IndexingSlicing => "clippy::indexing_slicing",
             Lint::IneffectiveOpenOptions => "clippy::ineffective_open_options",
             Lint::InfallibleDestructuringMatch => "clippy::infallible_destructuring_match",
             Lint::InitNumberedFields => "clippy::init_numbered_fields",
@@ -510,6 +526,8 @@ impl Lint {
             Lint::OctalEscapes => "clippy::octal_escapes",
             Lint::OptionEnvUnwrap => "clippy::option_env_unwrap",
             Lint::OptionOption => "clippy::option_option",
+            Lint::Panic => "clippy::panic",
+            Lint::PanicInResultFn => "clippy::panic_in_result_fn",
             Lint::PartialeqNeImpl => "clippy::partialeq_ne_impl",
             Lint::PermissionsSetReadonlyFalse => "clippy::permissions_set_readonly_false",
             Lint::PossibleMissingComma => "clippy::possible_missing_comma",
@@ -536,6 +554,7 @@ impl Lint {
             Lint::SingleComponentPathImports => "clippy::single_component_path_imports",
             Lint::SingleElementLoop => "clippy::single_element_loop",
             Lint::SomeFilter => "clippy::some_filter",
+            Lint::StringSlice => "clippy::string_slice",
             Lint::StructExcessiveBools => "clippy::struct_excessive_bools",
             Lint::StructFieldNames => "clippy::struct_field_names",
             Lint::SuspiciousArithmeticImpl => "clippy::suspicious_arithmetic_impl",
@@ -555,11 +574,13 @@ impl Lint {
             Lint::TypeComplexity => "clippy::type_complexity",
             Lint::UndocumentedUnsafeBlocks => "clippy::undocumented_unsafe_blocks",
             Lint::UnicodeNotNfc => "clippy::unicode_not_nfc",
+            Lint::Unimplemented => "clippy::unimplemented",
             Lint::UnnecessaryClippyCfg => "clippy::unnecessary_clippy_cfg",
             Lint::UnnecessaryLiteralBound => "clippy::unnecessary_literal_bound",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
             Lint::UnnestedOrPatterns => "clippy::unnested_or_patterns",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
+            Lint::Unreachable => "clippy::unreachable",
             Lint::UnreadableLiteral => "clippy::unreadable_literal",
             Lint::UnsafeCode => concat!("unsafe", "_code"),
             Lint::UnsafeRemovedFromName => "clippy::unsafe_removed_from_name",
@@ -608,9 +629,11 @@ impl Lint {
             | Lint::ElidableLifetimeNames
             | Lint::EnumGlobUse
             | Lint::Exit
+            | Lint::ExpectUsed
             | Lint::FnParamsExcessiveBools
             | Lint::IfNotElse
             | Lint::IgnoreWithoutReason
+            | Lint::IndexingSlicing
             | Lint::InlineAlways
             | Lint::ItemsAfterStatements
             | Lint::LargeDigitGroups
@@ -624,6 +647,8 @@ impl Lint {
             | Lint::NoMangleWithRustAbi
             | Lint::NonAsciiLiteral
             | Lint::OptionOption
+            | Lint::Panic
+            | Lint::PanicInResultFn
             | Lint::PrintStderr
             | Lint::PrintStdout
             | Lint::PubUnderscoreFields
@@ -631,14 +656,17 @@ impl Lint {
             | Lint::SameFunctionsInIfCondition
             | Lint::ShouldPanicWithoutExpect
             | Lint::SimilarNames
+            | Lint::StringSlice
             | Lint::StructExcessiveBools
             | Lint::StructFieldNames
             | Lint::Todo
             | Lint::TooManyLines
             | Lint::UndocumentedUnsafeBlocks
             | Lint::UnicodeNotNfc
+            | Lint::Unimplemented
             | Lint::UnnecessaryLiteralBound
             | Lint::UnnestedOrPatterns
+            | Lint::Unreachable
             | Lint::UnreadableLiteral
             | Lint::UnsafeCode
             | Lint::UnusedAsync
@@ -921,12 +949,19 @@ impl Lint {
             | Lint::CognitiveComplexity
             | Lint::DbgMacro
             | Lint::Exit
+            | Lint::ExpectUsed
+            | Lint::IndexingSlicing
             | Lint::NeedlessRawStrings
             | Lint::NonAsciiLiteral
+            | Lint::Panic
+            | Lint::PanicInResultFn
             | Lint::PrintStderr
             | Lint::PrintStdout
+            | Lint::StringSlice
             | Lint::Todo
             | Lint::UndocumentedUnsafeBlocks
+            | Lint::Unimplemented
+            | Lint::Unreachable
             | Lint::UnwrapUsed => &["clippy::restriction"],
             Lint::CheckedConversions
             | Lint::CollapsibleElseIf
@@ -973,7 +1008,8 @@ impl Lint {
     }
 
     /// What this port gets wrong because it has no types or expansion: the doc's fidelity table. In a macro's arguments
-    /// only `byte_char_slices`, `dbg_macro`, `todo`, `unwrap_used` and the lints of `src/syntax/` look (the last in std's macros
+    /// only `byte_char_slices`, `dbg_macro`, `todo`, `unwrap_used`, `expect_used`, `panic`, `unimplemented`, `unreachable`,
+    /// `panic_in_result_fn` and the lints of `src/syntax/` look (the last in std's macros
     /// alone), and clippy reports every lint there. That holds for the `try!(..)` of edition 2015 too, whose argument is code
     /// like any other: the lints that don't look in arguments miss what is in it.
     ///
@@ -1265,6 +1301,13 @@ impl Lint {
             | Lint::ItemsAfterStatements
             | Lint::ManualAssert
             | Lint::UndocumentedUnsafeBlocks => crate::syntax::blocks::gap(self),
+            Lint::ExpectUsed
+            | Lint::IndexingSlicing
+            | Lint::Panic
+            | Lint::PanicInResultFn
+            | Lint::StringSlice
+            | Lint::Unimplemented
+            | Lint::Unreachable => crate::syntax::panics::gap(self),
             Lint::BorrowedBox | Lint::InitNumberedFields | Lint::Linkedlist | Lint::NoMangleWithRustAbi | Lint::PubUnderscoreFields => {
                 crate::syntax::item_lints::gap(self)
             }

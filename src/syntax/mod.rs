@@ -31,6 +31,7 @@ mod macro_calls;
 pub(crate) mod non_expressive_names;
 pub(crate) mod numbers;
 pub(crate) mod options;
+pub(crate) mod panics;
 mod patterns;
 mod pedantic_attrs;
 pub(crate) mod raw_strings;
@@ -131,6 +132,7 @@ fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, out
     uses::check(node, config, outside, sink);
     declarations::check(node, config, outside, sink);
     blocks::check(node, config, own, outside, sink);
+    panics::check(node, config, own, outside, sink);
     metered("bindings", || bindings::check(node, config, outside, sink));
     metered("mut_from_ref", || borrows::check(node, outside, sink));
     metered("items_after_test_module", || test_module::check(node, config, outside, sink));

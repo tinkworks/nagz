@@ -10,19 +10,19 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Default)]
-pub(super) struct Facts {
+pub(in crate::syntax) struct Facts {
     /// The items of the file of each name, at any depth.
-    pub(super) defs: HashMap<String, Vec<SyntaxNode>>,
+    pub(in crate::syntax) defs: HashMap<String, Vec<SyntaxNode>>,
     /// The names that a `use` outside std brings in, as written after `as`.
-    pub(super) foreign: HashSet<String>,
+    pub(in crate::syntax) foreign: HashSet<String>,
     /// The names of the generic parameters, which hide any type of the same name.
-    pub(super) generics: HashSet<String>,
+    pub(in crate::syntax) generics: HashSet<String>,
     /// The `impl`s of each type, by the last name of the type that they are for.
     pub(super) impls: HashMap<String, Vec<ast::Impl>>,
     /// The names of the methods that take `&mut self`, which a method of std's of the same name may not.
     pub(super) mut_methods: HashSet<String>,
     /// There is a glob import from outside std: any name may come from it.
-    pub(super) foreign_glob: bool,
+    pub(in crate::syntax) foreign_glob: bool,
 }
 
 impl Facts {
@@ -104,7 +104,7 @@ impl Facts {
     }
 
     /// Is `name` something this file, or an import of it from outside std, gives a meaning of its own?
-    pub(super) fn declares(&self, name: &str) -> bool {
+    pub(in crate::syntax) fn declares(&self, name: &str) -> bool {
         self.defs.contains_key(name) || self.foreign.contains(name)
     }
 
@@ -150,7 +150,7 @@ pub(super) fn file_root(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Synta
 }
 
 /// What the file around `node` says of its names.
-pub(super) fn facts(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Rc<Facts> {
+pub(in crate::syntax) fn facts(node: &SyntaxNode, outside: Option<&Place<'_>>) -> Rc<Facts> {
     let root = file_root(node, outside);
     CACHE.with_borrow_mut(|cache| {
         if cache.root.as_ref() != Some(&root) || cache.facts.is_none() {

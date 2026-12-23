@@ -3,11 +3,11 @@
 //! clippy asks the compiler for the type of a receiver. The default build has no type engine, so [`ty`] reads it from what is
 //! written, and where that doesn't settle it a lint is silent.
 
-mod facts;
+pub(super) mod facts;
 mod map_unwrap_or;
 mod open_options;
 mod permissions;
-mod ty;
+pub(super) mod ty;
 mod uses;
 
 use super::{Place, Sink};

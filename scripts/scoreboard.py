@@ -295,7 +295,8 @@ def fixtures(args):
             (d / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "{edition}"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.rust]\n{rustc}[workspace.lints.clippy]\n{levels}[dependencies]\n{(REPO / "fixtures/dependencies.toml").read_text()}')
             if config:
                 (d / "clippy.toml").write_text(config)
-            clip |= clippy(d, [])
+            # A fixture may deny its lints, and an error would end the build.
+            clip |= clippy(d, ["--", "--cap-lints=warn"])
             ngz |= nagz(d, nagz_binary())
         want |= {(f"src/bin/{n}.rs" if n in programs else f"src/{n}.rs", line, lint) for f, n in zip(members, names) for line, lint in marks.get(f.name.removesuffix(".rs.txt"), ())}
     if want - clip:

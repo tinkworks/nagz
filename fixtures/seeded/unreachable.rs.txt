@@ -1,0 +1,38 @@
+//! `unreachable`: a call of std's macro, in a constant too.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+
+pub fn plain(n: u8) -> u8 {
+    match n {
+        0 => unreachable!(), //~ clippy::unreachable
+        1 => std::unreachable!("one {n}"), //~ clippy::unreachable
+        _ => n,
+    }
+}
+
+pub fn in_arguments(o: Option<u8>) -> String {
+    format!("{}", o.unwrap_or_else(|| unreachable!())) //~ clippy::unreachable
+}
+
+pub const SIZE: usize = if size_of::<usize>() == 1 { unreachable!() } else { 8 }; //~ clippy::unreachable
+
+pub const fn checked(n: u8) -> u8 {
+    if n == 0 { unreachable!() } else { n } //~ clippy::unreachable
+}
+
+macro_rules! later {
+    () => {
+        unreachable!()
+    };
+}
+
+pub fn from_a_macro() {
+    later!()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn in_a_test() {
+        unreachable!("in a test"); //~ clippy::unreachable
+    }
+}

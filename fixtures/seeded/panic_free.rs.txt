@@ -1,0 +1,68 @@
+//! The lints that keep a crate from panicking, turned on as a set, with the options that let its tests assert.
+#![allow(dead_code, unused, clippy::all, reason = "the fixture's")]
+#![deny(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic_in_result_fn
+)]
+
+pub fn first(v: &[u8]) -> u8 {
+    v[0] //~ clippy::indexing_slicing
+}
+
+pub fn head(s: &str) -> &str {
+    &s[..1] //~ clippy::string_slice
+}
+
+pub fn get(o: Option<u8>) -> u8 {
+    o.expect("set") //~ clippy::expect_used
+}
+
+pub fn take(o: Option<u8>) -> u8 {
+    o.unwrap() //~ clippy::unwrap_used
+}
+
+pub fn parse(b: u8) -> Result<u8, ()> { //~ clippy::panic_in_result_fn
+    if b == 0 {
+        panic!("zero"); //~ clippy::panic
+    }
+    match b {
+        1 => Ok(1),
+        _ => unreachable!(), //~ clippy::unreachable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn helper(v: &[u8]) -> u8 {
+        v[0]
+    }
+
+    #[test]
+    fn asserts() {
+        let v: Vec<u8> = Vec::from([1]);
+        assert_eq!(first(&v), v[0]);
+        assert_eq!(helper(&v), Some(1).expect("one"));
+        assert_eq!(take(Some(1)), Some(1).unwrap());
+        if v.is_empty() {
+            panic!("empty");
+        }
+    }
+
+    // The options say nothing of these.
+    #[test]
+    fn still_found() -> Result<(), ()> { //~ clippy::panic_in_result_fn
+        let s: &str = "text";
+        assert_eq!(head(s), &s[..1]); //~ clippy::string_slice
+        if s.is_empty() {
+            unreachable!(); //~ clippy::unreachable
+        }
+        parse(1).map(|_| ())
+    }
+}

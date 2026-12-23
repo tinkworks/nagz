@@ -824,7 +824,7 @@ fn deny_warnings_fails_on_a_finding_at_warn() {
     assert_eq!(d.nagz(&["-D", "warnings", "--base", "main"]).status.code(), Some(0));
     // A lint or a group by name, as rustc takes it, and no name at all.
     // A name that is no ported lint and no group is refused, as `--force-warn` does: a typo, a lint nagz doesn't port.
-    for name in ["clippy::unread_literal", "clippy::expect_used", "clippy::nursery", "clippy::cargo"] {
+    for name in ["clippy::unread_literal", "clippy::get_unwrap", "clippy::nursery", "clippy::cargo"] {
         for args in [&["-D", name][..], &["-W", name], &["-A", name], &["-F", name]] {
             assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
         }
