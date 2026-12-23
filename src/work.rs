@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 20] = [
+        let inputs: [(&str, Input); 21] = [
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -89,6 +89,9 @@ mod tests {
             ("findings in one documented item", |n| format!("{}fn f() {{ {} }}\n", "/// a\n".repeat(n), "g((a)); ".repeat(n))),
             ("loops beside macros in one function", |n| {
                 format!("fn f() {{ {} }}\n", "macro_rules! q { () => {} } for i in 0..3 { q!(); println!(\"{}\", a[i]); } ".repeat(n))
+            }),
+            ("loops over one element that call a macro in one function", |n| {
+                format!("fn f() {{ {} }}\n", "macro_rules! q { () => {} } for i in [0] { q!(); } ".repeat(n))
             }),
             ("loops over calls in functions that return unit", |n| {
                 (0..n).map(|i| format!("pub fn f{i}() -> () {{ for x in g({i}) {{}} }}\n")).collect()
