@@ -54,6 +54,7 @@ mod signatures;
 mod source;
 #[cfg(test)]
 mod speed;
+mod std_names;
 mod syntax;
 mod targets;
 mod texts;

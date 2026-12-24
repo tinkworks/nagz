@@ -62,7 +62,7 @@ nonstandard_macro_braces = { allocations = 92, calls = 90, lints = 1 }
 numbers = { allocations = 9963, calls = 2438, lints = 4, why = "over the budget when it was set (2026-12-21): compares the two sides of each binary expression, and looks at the paths of calls and constants for the legacy ones" }
 only_used_in_recursion = { allocations = 7557, calls = 120, lints = 2, why = "over the budget when it was set (2026-12-23): follows each use of a parameter in the bodies of the functions that name themselves; the others cost nothing" }
 option_types = { allocations = 11373, calls = 374, lints = 2, why = "over the budget when it was set (2026-12-20): `option_option` and `ref_option_ref` look at the types of each signature, field, `const` and `static`, for an `Option` in an `Option` and a `&Option<&T>`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-options = { allocations = 60, calls = 6, lints = 5 }
+options = { allocations = 148, calls = 14, lints = 5, why = "`map_unwrap_or` looks at `unwrap_or_default` too, which this corpus calls more than `unwrap_or` (#44, 2026-12-24)" }
 own_macros = { allocations = 2179, calls = 5, lints = 0 }
 panic_any = { allocations = 2011, calls = 377, lints = 0 }
 panic_in_result_fn = { allocations = 3192, calls = 134, lints = 1, why = "over the budget when it was set (2026-12-23): walks the body of each function that returns a `Result` and has a word such as `assert`, and parses the macro arguments that have one" }
