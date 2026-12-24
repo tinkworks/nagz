@@ -59,7 +59,16 @@ pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Fi
 #[must_use]
 pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<Finding> {
     // A library's file, as far as anything says.
-    let view = View { above: above.clone(), builds: Builds::Both, of_root: None, private: true, open: true, hidden: false, mod_rs: true };
+    let view = View {
+        above: above.clone(),
+        builds: Builds::Both,
+        of_root: None,
+        private: true,
+        open: true,
+        hidden: false,
+        mod_rs: true,
+        host: false,
+    };
     let crates = [Crates { config, views: vec![view], seen: true }];
     let (found, too_deep) = nesting::watch(|| {
         let file = nesting::tree_in(text, config.edition)?;

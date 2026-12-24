@@ -1,7 +1,7 @@
 //! A package's targets, as cargo finds them: what `Cargo.toml` names, and the files in the usual places unless
 //! `autobins = false` and the like turn those off.
 
-use crate::builds::Features;
+use crate::builds::{Features, is_proc_macro};
 use crate::files::{Files, lexical, normalize};
 use crate::manifest;
 use std::path::{Component, Path, PathBuf};
@@ -48,6 +48,8 @@ pub(crate) struct Target {
     pub(crate) lib: bool,
     /// A program: its `main` in the root is where it starts.
     pub(crate) entry: bool,
+    /// A build script or a proc macro, which cargo builds for this machine whatever the target.
+    pub(crate) host: bool,
     /// Its `required-features`.
     pub(crate) needs: Vec<String>,
 }
@@ -125,7 +127,7 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> Found
             // An example or a binary that is built as a library has no entry point.
             let types = table.and_then(|t| t.get("crate-type").or_else(|| t.get("crate_type"))).and_then(Value::as_array);
             let entry = entry && types.is_none_or(|types| types.iter().any(|t| t.as_str() == Some("bin")));
-            let target = Target { root, builds, test, edition_2015, lib: false, needs, entry };
+            let target = Target { root, builds, test, edition_2015, lib: false, needs, entry, host: builds == Builds::Script };
             if files.has(&target.root) && !out.contains(&target) {
                 out.push(target);
             }
@@ -174,6 +176,7 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> Found
     add(reader.of_kind("example", examples, auto("autoexamples"), &nowhere, &mut bad), false, Builds::Plain, true);
     if let Some(first) = out.first_mut() {
         first.lib = has_lib;
+        first.host |= has_lib && is_proc_macro(manifest);
     }
     let Bad { lost, mut wrong } = bad;
     if lost.is_empty() && out.iter().all(|t| t.builds == Builds::Script) && about("name").is_some() {
