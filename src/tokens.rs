@@ -258,6 +258,8 @@ pub(crate) struct Scope {
     pub(crate) written: bool,
     /// The finding is on an attribute that a `cfg_attr` gives: a build that its last predicate leaves out has no such attribute.
     pub(crate) given: bool,
+    /// The finding is only one where the build with `cfg(test)` that clippy makes here is known to have the place.
+    pub(crate) sure: bool,
 }
 
 impl Scope {

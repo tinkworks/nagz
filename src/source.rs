@@ -1,6 +1,6 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
-use crate::builds::Having;
+use crate::builds::{Having, surely_has};
 use crate::config::{Set, sets_a_level};
 use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
@@ -68,6 +68,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         hidden: false,
         mod_rs: true,
         host: false,
+        unsure: false,
     };
     let crates = [Crates { config, views: vec![view], seen: true }];
     let (found, too_deep) = nesting::watch(|| {
@@ -661,6 +662,13 @@ fn levels(
     }
     let mut levels = BTreeSet::new();
     for view in &crates[at].views {
+        if inner.sure {
+            let attrs = view.above.attrs.iter().chain(own).map(String::as_str);
+            let built = view.builds.all().contains(&true) && !view.unsure;
+            if !built || !surely_has(attrs, &config.features, config.build_target.as_deref()) {
+                continue;
+            }
+        }
         // clippy leaves a build script's prints to it: that is how it talks to cargo.
         if (lint == Lint::SingleComponentPathImports && !view.private)
             || (lint == Lint::PrintStdout && view.builds == Builds::Script)

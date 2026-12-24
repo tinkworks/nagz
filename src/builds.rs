@@ -36,6 +36,7 @@ use crate::conf::CARGO;
 use crate::files::{Files, lexical};
 use crate::manifest;
 use crate::needed::{Members, Whole};
+use crate::source::{cfg_attr, predicate};
 use crate::targets::{Builds, scripts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -56,6 +57,18 @@ pub(crate) fn may_have(cfg: &str, test: bool, on: &Features) -> bool {
         None if cfg::holds(cfg, !test) == Some(true) => cfg::holds_with(cfg, test, on) != Some(false),
         None => true,
     }
+}
+
+/// Whether the build with `cfg(test)` that `cargo clippy --all-targets` makes here is known to have what is under all of `attrs`, as
+/// [`attr_text`](crate::modtree::attr_text) writes them: a `cfg` that isn't known to hold may leave it out, and so may one that a
+/// `cfg_attr` gives. `target` is the caller's.
+pub(crate) fn surely_has<'a>(mut attrs: impl Iterator<Item = &'a str>, on: &Features, target: Option<&str>) -> bool {
+    let holds = |cfg: &str| cfg::holds_here(cfg, true, on, target);
+    attrs.all(|attr| match (predicate(attr), cfg_attr(attr)) {
+        (Some(cfg), _) => holds(cfg) == Some(true),
+        (_, Some((when, given))) => surely_has(given.into_iter(), on, target) || holds(when) == Some(false),
+        _ => true,
+    })
 }
 
 /// What one crate's builds say of a place.

@@ -954,6 +954,36 @@ fn a_reason_or_a_comment_names_no_lint_for_the_crate_wide_lints() {
     same_as_clippy(&files, &["-D", "warnings"], &["error duplicate_mod src/lib.rs:1"], true);
 }
 
+/// #166. The `cfg`s that a file inherits from its `mod`s count too, when a module after its tests is left out here.
+#[test]
+fn an_item_after_the_tests_past_a_module_that_is_left_out_is_a_finding_where_the_file_is_built() {
+    let (off, here) = if cfg!(windows) { ("unix", "windows") } else { ("windows", "unix") };
+    let part = format!("#[cfg(test)]\nmod tests {{}}\n#[cfg({off})]\nmod c {{}}\npub fn f() {{}}\n");
+    let check = |lib: String, path: &str, reported: bool| {
+        let want = format!("warning items_after_test_module {path}:2");
+        let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", lib.as_str()), (path, part.as_str()), ("src/other.rs", "")];
+        same_as_clippy(&files, &[], &[want.as_str()][..usize::from(reported)], false);
+    };
+    check("pub mod part;\n".into(), "src/part.rs", true);
+    check(format!("#[cfg({here})]\npub mod part;\n"), "src/part.rs", true);
+    check(format!("#[cfg({off})]\npub mod part;\n"), "src/part.rs", false);
+    check(format!("#[cfg({off})]\npub mod a {{\n    pub mod part;\n}}\n"), "src/a/part.rs", false);
+    check(format!("#[cfg_attr({here}, cfg({off}))]\npub mod part;\n"), "src/part.rs", false);
+    // Only a build for another target looks for it there.
+    check(format!("#[cfg_attr({off}, path = \"part.rs\")]\npub mod other;\n"), "src/part.rs", false);
+    check(format!("#[cfg_attr({here}, path = \"other.rs\")]\npub mod part;\n"), "src/part.rs", false);
+    // One of two `mod`s is enough.
+    check(format!("#[cfg({off})]\npub mod part;\n#[cfg({here})]\n#[path = \"part.rs\"]\npub mod b;\n"), "src/part.rs", true);
+    // The file that loads it is left out, not its `mod`.
+    let files = [
+        ("Cargo.toml", PACKAGE),
+        ("src/lib.rs", &format!("#[cfg({off})]\npub mod a;\n")),
+        ("src/a.rs", "pub mod part;\n"),
+        ("src/a/part.rs", &part),
+    ];
+    same_as_clippy(&files, &[], &[], false);
+}
+
 #[test]
 fn a_crate_that_leaves_code_out_gives_it_no_level() {
     let tests = "pub fn k() {}\n#[cfg(test)]\nmod tests {\n#[test]\nfn t() { Some(1).unwrap(); }\n}\n";
