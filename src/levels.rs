@@ -105,16 +105,30 @@ mod tests {
         }
     }
 
+    fn sha256(text: &str) -> String {
+        let mut hash = String::new();
+        for byte in ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref() {
+            let _ = write!(hash, "{byte:02x}");
+        }
+        hash
+    }
+
     /// `proofs/levels/Levels.lean` is Aeneas's translation of the code above. Without a new one, what is said of it is said of
     /// other code.
     #[test]
     fn the_translation_is_of_this_code() {
         let code = include_str!("levels.rs").split("\n#[cfg(test)]\n").next().unwrap_or_default();
-        let mut hash = String::new();
-        for byte in ring::digest::digest(&ring::digest::SHA256, code.as_bytes()).as_ref() {
-            let _ = write!(hash, "{byte:02x}");
-        }
         let pinned = include_str!("../proofs/levels/levels.rs.sha256").trim();
-        assert_eq!(pinned, hash, "src/levels.rs changed: run `scripts/proofs.sh update`");
+        assert_eq!(pinned, sha256(code), "src/levels.rs changed: run `scripts/proofs.sh update`");
+    }
+
+    /// Lean isn't run here: `scripts/proofs.sh` writes these hashes once Lean has checked the proofs against the translation.
+    #[test]
+    fn the_proofs_are_the_ones_that_lean_checked() {
+        let translation = sha256(include_str!("../proofs/levels/Levels.lean"));
+        let proofs = sha256(include_str!("../proofs/levels/Proofs.lean"));
+        let pinned = include_str!("../proofs/levels/lean.sha256");
+        let found = format!("{translation}  Levels.lean\n{proofs}  Proofs.lean\n");
+        assert_eq!(pinned, found, "a file of proofs/levels/ changed: run `scripts/proofs.sh update`");
     }
 }

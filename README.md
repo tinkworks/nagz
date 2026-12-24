@@ -370,9 +370,13 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 | mek | `map_unwrap_or` (2) | finds 1 | `map_unwrap_or` |
 | ci-setup, reseetz | `map_unwrap_or` (1 each) | finds neither | `map_unwrap_or` |
 
-- `map_unwrap_or` is found in 1 of its 8 runs. Six of the seven misses are one line, copied from repository to repository:
-  `lock(&self.inner).rows.get(&id).map(..).unwrap_or_default()`. That `get` gives an `Option` there takes types to know. In ci-setup
-  the receiver is a local that a block gave its value.
+- `map_unwrap_or` was found in 1 of its 8 runs. Six of the seven misses are one line, copied from repository to repository:
+  `lock(&self.inner).rows.get(&id).map(..).unwrap_or_default()`. nagz didn't look at `unwrap_or_default`, nor through the lock.
+  Now it does both: run on 2026-12-24 on one commit of each of the five repositories whose history on main has the line (the parents of
+  2da752bc in mek, f47942cc in reseetz, 1ef8d6e7 in rust-build, d1da422 in erk and 7da43a2 in tot, `nagz . --preview
+  clippy::map_unwrap_or`), it finds the line in all five, and the version before found it in none. In ci-setup the receiver is a local
+  that a `match` gave its value, with an `Err(..)` in one arm: a fixture has that shape, as the commit that failed isn't on its
+  main. The failed runs themselves weren't read again, so the table above still has what 43eecec found.
 - That nagz checked every lint by default. Now a repository that switches needs `preview` in its `Cargo.toml`, with `["all"]` or the
   lints it wants ("Proven and preview").
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
@@ -597,6 +601,32 @@ Run on 2026-12-20 on a 4 vCPU, 3 GB VM (Intel Xeon @ 2.20GHz), `cargo test --pro
 properties and the pinned crates) take 5.6 s (8 crates against clippy, 6 to 40 cases of each of the others) and the tear crates
 and the test build 7 s more (the build as of the first commit). With `NAGZ_PROPS=weekly` (1,000 crates against clippy, 400 to
 4,000 cases of each of the others, one test at a time) the six properties took 684 s, at the first commit.
+
+## Proofs
+
+How the levels that name a lint combine (`src/levels.rs`) is proved, for any number of flags and attributes, where the
+tests try all sequences of up to five. [Aeneas](https://github.com/AeneasVerif/aeneas) translates the Rust to Lean
+(`proofs/levels/Levels.lean`), and Lean checks `proofs/levels/Proofs.lean` against that:
+
+- of attributes the last holds, unless the last `forbid` names the lint itself: then that one does (`attributes`);
+- of flags the first `forbid` holds, and else the last (`flags`);
+- `-D warnings` raises the level of `warnings` to deny when it is lower, and changes nothing else (`warnings_level_eq`);
+- a lint at warn is reported at the level of `warnings`, and any other at its own (`reported_eq`).
+
+Each also says that the code returns, without a panic. That these are clippy's rules is not proved: the fixtures and the
+property tests compare that. Nor is `src/config.rs`, which finds what each flag and attribute says and calls these functions.
+
+```bash
+scripts/proofs.sh check     # translates again, checks the proofs and compares with what is committed; needs elan
+scripts/proofs.sh update    # the same, then writes the translation and the hashes, after a change to src/levels.rs or a proof
+```
+
+Neither runs in CI. A test there fails when the code, the translation or the proofs aren't those that went through the script.
+
+Two other parts were tried with the same Aeneas (nightly-2026.12.17, on 2026-12-24) and don't fit what it translates. It stops
+with an internal error on `normalize` (`src/files.rs`), which is made of `std::path` and iterators: the property test of paths against
+the kernel holds that one. The key of the cache is the `Debug` text of the whole configuration, hashed: Aeneas takes the
+formatting for an unknown function, so there is nothing to prove of it. The property tests of the cache after an edit hold that one.
 
 ## The parity scoreboard
 

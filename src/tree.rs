@@ -7,12 +7,13 @@ use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
 use crate::macros::{library, rust_files_in};
 use crate::manifest::{self, Lints};
-use crate::modtree::{Inherited, ModTree, Summary, View, files_below, inside, summarize};
+use crate::modtree::{Inherited, ModTree, Summary, View, inside, summarize};
 use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, LintSet, Switches};
 use crate::reexports::{Exports, MayHandOn};
 use crate::source::{Crates, lint_syntax};
+use crate::std_names::std_names;
 use crate::syntax::arguments::{StdNames, may_rename_a_lint_s_macro};
 use crate::targets::{Builds, Found, look, places, targets};
 use crate::work::metered;
@@ -1137,7 +1138,7 @@ pub(crate) fn lint_scoped(
     let configs = &packages.configs;
     // A file that the module tree knows has its own root's attributes, and not those of the package's other crates.
     let in_tree: Vec<Config> = configs.iter().map(Config::without_crate_root).collect();
-    let names = std_names(&files, &summaries, &packages, &tree);
+    let names = std_names(&files, &summaries, (&packages.dirs, source), &tree);
     let mut elsewhere = Elsewhere::default();
     if scope.is_some_and(|s| !s.all) {
         elsewhere = Elsewhere::new(&files, &read, &names, configs, &guessed, (&idle, &set_aside));
@@ -1333,80 +1334,6 @@ fn crates_of<'a>(views: &[(usize, View)], packages: &Packages<'_>, configs: &'a 
         }
     }
     crates
-}
-
-/// The names of std's macros that `files` give to their own and that a call in another of them may mean. `uses` says
-/// whether a `#[macro_use]` may hand one on.
-fn names_in<'a>(files: impl Iterator<Item = &'a Summary>, uses: bool) -> BTreeSet<String> {
-    let mut names = StdNames::default();
-    files.for_each(|s| names.extend(&s.macros));
-    if uses {
-        names.open.extend(names.by_attribute);
-    }
-    names.open
-}
-
-/// For each of `files`, the names of std's macros that a call in it may not mean, in any crate that has it: those of a
-/// macro of the crate, or of one that its package's library exports. Where no crate is seen to
-/// have the file, or the macro's file, those are the package's.
-fn std_names(files: &[(PathBuf, usize)], summaries: &HashMap<PathBuf, Summary>, packages: &Packages<'_>, tree: &ModTree) -> Vec<StdNames> {
-    let named: Vec<&PathBuf> = summaries.iter().filter(|(_, s)| !s.macros.is_empty()).map(|(path, _)| path).collect();
-    let owns: HashMap<&Path, usize> = packages.dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
-    let own = |path: &Path| path.ancestors().skip(1).find_map(|d| owns.get(d).copied());
-    let having = |path: &Path| tree.views(path).iter().map(|(package, _)| *package).chain(own(path)).collect::<BTreeSet<usize>>();
-    // How many files of each package have a `macro_rules!`.
-    let mut rules: HashMap<usize, usize> = HashMap::new();
-    for (path, _) in summaries.iter().filter(|(_, s)| s.has_rules) {
-        for package in having(path) {
-            *rules.entry(package).or_default() += 1;
-        }
-    }
-    let others = |path: &Path| {
-        let own_rules = usize::from(summaries.get(path).is_some_and(|s| s.has_rules));
-        having(path).iter().any(|package| rules.get(package).is_some_and(|&n| n > own_rules))
-    };
-    if named.is_empty() {
-        return files.iter().map(|(path, _)| StdNames { others: !rules.is_empty() && others(path), ..StdNames::default() }).collect();
-    }
-    let hands_on = |s: &Summary| s.mods.iter().any(|m| m.macro_use);
-    // The packages with such a macro: the names that all of each package has, and its crates with theirs.
-    let mut known: HashMap<usize, (BTreeSet<String>, Vec<CrateNames>)> = HashMap::new();
-    for package in named.iter().flat_map(|path| having(path)).collect::<BTreeSet<usize>>() {
-        let ours = || summaries.iter().filter(|(path, _)| own(path) == Some(package));
-        let unseen = ours().filter(|(path, _)| tree.views(path).is_empty()).map(|(_, s)| s);
-        let mut shared = names_in(unseen, ours().any(|(_, s)| hands_on(s)));
-        let mut crates = Vec::new();
-        for target in targets(&packages.dirs[package], packages.files) {
-            let files = files_below(&target.root, summaries, packages.files);
-            let of = || files.iter().filter_map(|f| summaries.get(f));
-            let names = names_in(of(), of().any(hands_on));
-            if target.lib {
-                shared.extend(names_in(of().filter(|s| s.macros.exported), false));
-            }
-            crates.push(CrateNames { files, names });
-        }
-        known.insert(package, (shared, crates));
-    }
-    let of = |path: &Path| -> BTreeSet<String> {
-        if tree.views(path).is_empty() {
-            let Some((shared, crates)) = own(path).and_then(|p| known.get(&p)) else { return BTreeSet::new() };
-            return crates.iter().flat_map(|c| &c.names).chain(shared).cloned().collect();
-        }
-        let packages: BTreeSet<usize> = tree.views(path).iter().map(|(package, _)| *package).collect();
-        let mut each = Vec::new();
-        for package in packages {
-            let Some((shared, crates)) = known.get(&package) else { return BTreeSet::new() };
-            each.extend(crates.iter().filter(|c| c.files.contains(path)).map(|c| &c.names | shared));
-        }
-        each.into_iter().reduce(|a, b| &a & &b).unwrap_or_default()
-    };
-    files.iter().map(|(path, _)| StdNames { open: of(path), others: !rules.is_empty() && others(path), ..StdNames::default() }).collect()
-}
-
-/// The files of a crate and the names of std's macros that it gives to its own.
-struct CrateNames {
-    files: HashSet<PathBuf>,
-    names: BTreeSet<String>,
 }
 
 /// Whether `dir`, a directory that couldn't be listed, may hold a file of a crate: one that a `mod` looks for there, a
