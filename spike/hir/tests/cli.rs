@@ -272,7 +272,9 @@ mod mac {
         crate::takes(1, 2);
         crate::takes("a");
         not_there();
-        "a".not_there();
+    }
+    mod methods {
+        fn f() { "a".not_there(); }
     }
 }
 "#;
@@ -289,7 +291,7 @@ fn errors_of_another_target_are_only_found_with_it() {
     let dir = krate("errors", MAC_ERRORS);
     let (code, stdout, stderr) = run(&dir, &["--errors", "--target", MAC]);
     assert_eq!(code, 1, "{stderr}");
-    let expected = [(5, "E0432"), (7, "E0061"), (8, "E0308"), (9, "E0425"), (10, "E0599")];
+    let expected = [(5, "E0432"), (7, "E0061"), (8, "E0308"), (9, "E0425"), (12, "E0599")];
     assert_eq!(codes(&stdout), expected.map(|(l, c)| (l, c.to_owned())), "{stdout}");
     // Named, so that the answer doesn't change with the host the test runs on.
     let (code, stdout, stderr) = run(&dir, &["--errors", "--target", "x86_64-unknown-linux-gnu"]);
@@ -324,6 +326,38 @@ fn errors_leaves_out_an_example_whose_feature_is_off() {
         run(&dir, &["--errors"]).0
     };
     assert_eq!((with(""), with("\"x\"")), (0, 1));
+}
+
+/// What rust-analyzer's diagnostics leave out: a type, a trait, a path's front, and syntax.
+#[test]
+fn errors_names_types_and_paths_that_name_nothing() {
+    let lib = r#"
+mod m {}
+fn a(_: NoType) {}
+fn b() { NoType::new(); }
+fn c() { m::no::f(); }
+impl NoTrait for u8 {}
+fn d<T: Iterator>(_: T::Item, _: m::NoType) -> u32 { u32::MAX }
+#[cfg(any())]
+fn e(_: NoType) {}
+"#;
+    let (code, stdout, stderr) = run(&krate("errors-paths", lib), &["--errors"]);
+    let expected = [(3, "E0425"), (4, "E0433"), (5, "E0433"), (6, "E0405"), (7, "E0425")];
+    assert_eq!((code, codes(&stdout)), (1, expected.map(|(l, c)| (l, c.to_owned())).to_vec()), "{stdout}{stderr}");
+    let (code, stdout, _) = run(&krate("errors-syntax", "fn f() { let = 1; }\n"), &["--errors"]);
+    assert!(code == 1 && stdout.contains("ra::syntax"), "{stdout}");
+}
+
+/// A trait whose import fails leaves its methods missing: only the import is printed, and the rest counted.
+#[test]
+fn errors_that_follow_from_a_missing_name_are_counted() {
+    let fine = "mod t { pub trait T { fn m(&self) {} } impl T for u8 {} }\n";
+    let lib = format!("{fine}use t::Missing;\nfn f() {{ 1u8.m(); }}\n");
+    let (code, stdout, stderr) = run(&krate("errors-follow", &lib), &["--errors"]);
+    assert_eq!((code, codes(&stdout)), (1, vec![(2, "E0432".to_owned())]), "{stdout}");
+    assert!(stderr.contains("1 more that may only follow"), "{stderr}");
+    let (_, stdout, _) = run(&krate("errors-follow-not", &format!("{fine}fn f() {{ 1u8.m(); }}\n")), &["--errors"]);
+    assert_eq!(codes(&stdout), [(2, "E0599".to_owned())], "{stdout}");
 }
 
 /// Each overlay is checked on its own: the files of the one before are the workspace's again.

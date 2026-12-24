@@ -303,6 +303,9 @@ fn compile_errors(
         let secs = t.elapsed().as_secs_f64();
         eprintln!("nagz-hir: {what}: {secs:.2} s, {} modules, {} threads, peak RSS {}", errors.modules, args.threads, peak());
         errors.failed.iter().for_each(|f| eprintln!("nagz-hir: not checked: {f}"));
+        if errors.follow > 0 {
+            eprintln!("nagz-hir: {} more that may only follow from a name that names nothing", errors.follow);
+        }
         any |= !errors.found.is_empty();
         whole &= errors.failed.is_empty() && errors.modules > 0;
         print(&errors.found);

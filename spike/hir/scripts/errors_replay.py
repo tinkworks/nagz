@@ -5,9 +5,10 @@
     python3 -I errors_replay.py compare <out.jsonl> <spike's stdout> <round> <checkout> <dir> [--host <spike's stdout>] [--show N]
 
 `seed` writes <dir>/<round>/<path> for the files that hold macOS code, each round with one family of errors, since rustc
-stops at the first family: `names` (a call of a function that isn't there, an import of a name that isn't there, a path
-through a type that isn't there) and `types` (an argument too many, a value of another type). `seeds.json` there says
-where. `rustc` checks one crate after the other, dependents first, with the round's files in place, and puts the
+stops at the first family: `names` (a call of a function that isn't there, a path through a type that isn't there, a type
+that isn't there), `imports` (of a name that isn't there) and `types` (an argument too many, a value of another type).
+Only a crate's own library is seeded, or its binary where it has none: rustc doesn't check the rest of a package whose
+library fails. `seeds.json` there says where. `rustc` checks one crate after the other, dependents first, with the round's files in place, and puts the
 checkout's own back. `compare` counts (file, line, code). An empty or failed side is an error, never zeros. With
 `--host`, the spike's output for the same overlay without `--target`, it also says which seeds only the target shows."""
 import collections, json, pathlib, re, subprocess, sys
@@ -17,15 +18,19 @@ MOD = re.compile(r'#\[cfg\((?:target_os = "macos"|target_vendor = "apple"|all\(t
 CALL = re.compile(r"(?<![\w.:!])(?<!fn )([a-z][a-z0-9_]{3,})(?=\()")
 USE = re.compile(r"^\s*use [\w:]+::(\w+);$")
 PATH = re.compile(r"(?<![\w:<&])([A-Z]\w+)(?=::[a-z]\w*\()")
+TYPE = re.compile(r"(?<=: )&?([A-Z]\w+)(?=[,)])")
 ARG = re.compile(r"(?<!fn )\b[a-z][a-z0-9_]{3,}\((?:[^()\"|']*[^()\"|',\s])()\)")
 VALUE = re.compile(r"(?<=[ (])(true|false|\d+)(?=[;,)]|$)")
 SEEDS = {
-    "names": (("E0425", CALL, "nagz_missing"), ("E0432", USE, "NagzMissing"), ("E0433", PATH, "NagzMissing")),
+    "names": (("E0425", CALL, "nagz_missing"), ("E0433", PATH, "NagzMissing"), ("E0425", TYPE, "NagzMissing")),
+    "imports": (("E0432", USE, "NagzMissing"),),
     "types": (("E0061", ARG, ", ()"), ("E0308", VALUE, '"nagz"')),
 }
 SKIP = re.compile(r"^\s*(//|#|\*|macro_rules|\"|fn |pub |const |static |impl |struct |mod )")
 KEYWORDS = {"match", "while", "return", "unsafe", "assert", "matches"}
-EVERY, PER_FILE = 6, 24
+EVERY, PER_FILE = 12, 12
+# A comment, a string, a raw string or a character: a seed there would be no error, or one of syntax.
+TEXT = re.compile(r'//[^\n]*|/\*.*?\*/|b?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"|\'(?:\\.[^\']*|[^\\\'])\'', re.S)
 
 
 def mac_files(root):
@@ -33,6 +38,11 @@ def mac_files(root):
     out = set()
     for f in sorted(root.glob("*/*/**/*.rs")):
         if f.relative_to(root).parts[0] not in ("apps", "crates"):
+            continue
+        parts = f.relative_to(root).parts
+        package = root / parts[0] / parts[1]
+        in_binary = parts[3:] == ("main.rs",) or parts[3:4] == ("bin",)
+        if parts[2] != "src" or (in_binary and (package / "src/lib.rs").exists()):
             continue
         text = f.read_text()
         if MAC.search(text):
@@ -49,16 +59,18 @@ def seed(root, out):
     seeds = []
     for rnd, kinds in SEEDS.items():
         for f in mac_files(root):
-            lines = f.read_text().split("\n")
+            text = f.read_text()
+            lines = text.split("\n")
+            code_only = TEXT.sub(lambda m: re.sub(r"[^\n]", "\0", m.group(0)), text).split("\n")
             rel, last, count = str(f.relative_to(root)), -EVERY, 0
-            for i, line in enumerate(lines):
+            for i, line in enumerate(code_only):
                 if i - last < EVERY or count == PER_FILE or SKIP.match(line):
                     continue
                 for k in range(len(kinds)):
                     code, pattern, new = kinds[(count + k) % len(kinds)]
                     m = pattern.search(line)
                     if m and m.group(1) not in KEYWORDS:
-                        lines[i] = line[: m.start(1)] + new + line[m.end(1) :]
+                        lines[i] = lines[i][: m.start(1)] + new + lines[i][m.end(1) :]
                         seeds.append({"round": rnd, "file": rel, "line": i + 1, "code": code})
                         last, count = i, count + 1
                         break
@@ -105,6 +117,7 @@ def rustc(root, out, rnd, to, args):
 
 def rustc_found(path, root):
     out, silent = set(), []
+    code = lambda e: (e["code"] or {}).get("code") or ("ra::UnresolvedMacroCall" if "cannot find" in e["message"] else "ra::syntax")
     for crate in map(json.loads, open(path)):
         before = len(out)
         for e in crate["errors"]:
@@ -112,7 +125,7 @@ def rustc_found(path, root):
                 while s.get("expansion") and s["file_name"].startswith("/"):
                     s = s["expansion"]["span"]
                 if s["is_primary"] or s.get("expansion"):
-                    out.add((s["file_name"], s["line_start"], (e["code"] or {}).get("code") or "none"))
+                    out.add((s["file_name"], s["line_start"], code(e)))
                     break
         if len(out) == before:
             silent.append(crate["crate"])
@@ -133,8 +146,8 @@ def spike_found(path, rnd):
 def compare(rustc_out, spike_out, rnd, root, out, host, show):
     real, silent = rustc_found(rustc_out, root)
     ours = spike_found(spike_out, rnd)
-    seeds = [(s["file"], s["line"]) for s in json.loads((out / "seeds.json").read_text()) if s["round"] == rnd]
-    print(f"{rnd}: {len(seeds)} seeds; crates where rustc has no error: {silent or 'none'}")
+    seeded = json.loads((out / "seeds.json").read_text())
+    print(f"{rnd}: {sum(s['round'] == rnd for s in seeded)} seeds; crates where rustc has no error: {silent or 'none'}")
     codes = sorted({c for _, _, c in real | ours})
     print("| code | both | spike only | rustc only |\n|---|--:|--:|--:|")
     for c in codes:
@@ -142,6 +155,11 @@ def compare(rustc_out, spike_out, rnd, root, out, host, show):
         print(f"| {c} | {len(a & b)} | {len(b - a)} | {len(a - b)} |")
     at = lambda s: {(f, l) for f, l, _ in s}
     r, o = at(real), at(ours)
+    hit = {(s["file"], s["line"]) for s in seeded if s["round"] == rnd}
+    for c in sorted({s["code"] for s in seeded if s["round"] == rnd}):
+        mine = {(s["file"], s["line"]) for s in seeded if s["round"] == rnd and s["code"] == c} & r
+        print(f"seeds for {c} that rustc reports: {len(mine)}, of them the spike: {len(mine & o)}")
+    print(f"lines with no seed: rustc {len(r - hit)}, spike {len(o - hit)}, both {len(r & o - hit)}")
     print(f"lines, any code: both {len(r & o)}, spike only {len(o - r)}, rustc only {len(r - o)}")
     if host:
         h = at(spike_found(host, rnd))
