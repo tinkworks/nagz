@@ -5,7 +5,7 @@ pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
 use crate::preview::{self, LintSet};
-use crate::{Lint, cfg, manifest};
+use crate::{Lint, Rustflags, cfg, manifest};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -190,6 +190,13 @@ pub struct Config {
     pub(crate) numbers: crate::syntax::numbers::Options,
     /// Lints that warn wherever they fire, whatever a manifest or an attribute says: rustc's `--force-warn`.
     pub force_warn: Vec<Lint>,
+    /// The levels in the environment's `RUSTFLAGS`, which a run on a tree puts before those of the command line. A text by itself
+    /// ([`lint_source`](crate::lint_source)) has none of them, and neither has a file's own configuration, which has their levels.
+    pub rustflags: Rustflags,
+    /// `--cap-lints` in `RUSTFLAGS`: no lint is reported above it but by [`Config::force_warn`].
+    pub(crate) cap: Option<Level>,
+    /// This for the crates that cargo gives no `RUSTFLAGS` to, a package's build script and proc macro, where that differs.
+    pub(crate) host: Option<Box<Config>>,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
     /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
@@ -262,6 +269,9 @@ impl Default for Config {
             item_lints: crate::syntax::item_lints::Options::default(),
             numbers: crate::syntax::numbers::Options::default(),
             force_warn: Vec::new(),
+            rustflags: Rustflags::default(),
+            cap: None,
+            host: None,
             deny_warnings: false,
             conf_dir: None,
             skip: Vec::new(),
@@ -313,6 +323,18 @@ fn year_of(edition: &toml::Value) -> Option<u16> {
 fn names(lint: Lint, name: &str) -> Option<bool> {
     let name = crate::old_names::current(name);
     if name == lint.name() { Some(false) } else { lint.groups().contains(&name).then_some(true) }
+}
+
+impl Rustflags {
+    /// Whether a `--force-warn` names `lint` or a group of its.
+    pub(crate) fn forces(&self, lint: Lint) -> bool {
+        self.force_warn.iter().any(|name| names(lint, name).is_some())
+    }
+
+    /// Whether each `--force-warn` for `lint` names a group, and there is one.
+    pub(crate) fn forces_by_group(&self, lint: Lint) -> bool {
+        self.forces(lint) && !self.force_warn.iter().any(|name| names(lint, name) == Some(false))
+    }
 }
 
 /// Whether the attribute `text`, as [`crate::modtree::attr_text`] gives it, sets the level of a ported lint in some build.
@@ -368,7 +390,12 @@ impl Config {
 
     /// The level of a lint that nagz doesn't port and a manifest has at `level`: `warnings` counts for it too.
     pub(crate) fn with_warnings(&self, level: Level) -> Level {
-        reported(level, warnings_level(self.warnings, self.deny_warnings))
+        self.capped(reported(level, warnings_level(self.warnings, self.deny_warnings)))
+    }
+
+    /// `level` under `--cap-lints`, which is the last to count: for an attribute and `warnings` too.
+    fn capped(&self, level: Level) -> Level {
+        self.cap.map_or(level, |cap| level.min(cap))
     }
 
     /// Whether what `lint` finds at `level` isn't printed: at warn, after a last `-A warnings` or a manifest's, which a
@@ -410,12 +437,84 @@ impl Config {
 
     /// Take the command line's levels from `other`, which has them.
     pub(crate) fn command_line_from(&mut self, other: &Config) {
-        self.command_line.clear();
-        for (name, level) in &other.command_line {
-            self.set_on_command_line(name, *level);
-        }
+        self.command_line.clone_from(&other.command_line);
+        self.force_warn.clone_from(&other.force_warn);
+        self.cap = other.cap;
         // A caller may have set it without a flag.
         self.deny_warnings = other.deny_warnings;
+        self.command_line_again();
+    }
+
+    /// Set the levels of the command line once more, after a manifest's.
+    pub(crate) fn command_line_again(&mut self) {
+        let deny_warnings = self.deny_warnings;
+        for (name, level) in std::mem::take(&mut self.command_line) {
+            self.set_on_command_line(&name, level);
+        }
+        self.deny_warnings = deny_warnings;
+    }
+
+    /// This without what `RUSTFLAGS` gave.
+    pub(crate) fn without_rustflags(&self) -> Config {
+        Config { rustflags: Rustflags::default(), ..self.clone() }
+    }
+
+    /// This without what it is for a build script.
+    pub(crate) fn without_host(&self) -> Config {
+        Config { host: None, ..self.clone() }
+    }
+
+    /// This with the levels of its [`Config::rustflags`], which come before those of the command line.
+    pub(crate) fn with_rustflags(&self) -> Config {
+        let mut out = self.without_rustflags();
+        let flags = &self.rustflags;
+        if flags.is_empty() {
+            return out;
+        }
+        let own = std::mem::take(&mut out.command_line);
+        for (name, level) in flags.levels.iter().chain(&own) {
+            out.set_on_command_line(name, *level);
+        }
+        // A caller may have set it without a flag.
+        out.deny_warnings |= self.deny_warnings;
+        out.cap = flags.cap;
+        // clippy-driver runs no lint of clippy's under `--cap-lints allow`, unless a `--force-warn` beside it names one: it doesn't
+        // look for one among the arguments after `--`.
+        if flags.cap == Some(Level::Allow) && !flags.force_warn.iter().any(|name| name.starts_with("clippy::")) {
+            out.force_warn.retain(|lint| !lint.name().starts_with("clippy::"));
+        }
+        out.force_warn.extend(Lint::ALL.iter().filter(|&&lint| flags.forces(lint)));
+        out.restriction_on_command_line |= flags.force_warn.iter().any(|name| name == "clippy::restriction");
+        out
+    }
+
+    /// The configuration of a crate of the package that has this one: `host` says that it is a build script or a proc macro.
+    pub(crate) fn for_crate(&self, host: bool) -> &Config {
+        self.host.as_deref().filter(|_| host).unwrap_or(self)
+    }
+
+    /// Change this, and what it is for a build script where that differs.
+    pub(crate) fn change_both(&mut self, change: impl Fn(&mut Config)) {
+        if let Some(host) = &mut self.host {
+            change(host);
+        }
+        change(self);
+    }
+
+    /// This with the levels of `other`.
+    pub(crate) fn with_levels_of(&self, other: &Config) -> Config {
+        Config {
+            levels: other.levels.clone(),
+            warnings: other.warnings,
+            no_warnings: other.no_warnings,
+            deny_warnings: other.deny_warnings,
+            command_line: other.command_line.clone(),
+            restriction_on_command_line: other.restriction_on_command_line,
+            force_warn: other.force_warn.clone(),
+            cap: other.cap,
+            host: None,
+            ..self.clone()
+        }
     }
 
     /// The Rust version the crate must build with: `msrv` in clippy.toml, else `rust-version` in Cargo.toml (its own or
@@ -440,7 +539,8 @@ impl Config {
     /// This without the levels [`Config::allow_from_crate_root`] added: what a walk from a crate's root, which reads
     /// that root's attributes itself, starts from.
     pub(crate) fn without_crate_root(&self) -> Config {
-        Config { crate_levels: Vec::new(), ..self.clone() }
+        let host = self.host.as_ref().map(|host| Box::new(host.without_crate_root()));
+        Config { crate_levels: Vec::new(), host, ..self.clone() }
     }
 
     /// The level of `lint` at a place, from the manifest's level through the crate root's attributes and then
@@ -482,7 +582,7 @@ impl Config {
         };
         self.crate_levels.iter().for_each(|text| apply(text));
         attrs.for_each(apply);
-        reported(own.level, warnings.level)
+        self.capped(reported(own.level, warnings.level))
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say

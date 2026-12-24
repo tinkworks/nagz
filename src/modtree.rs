@@ -543,6 +543,8 @@ pub(crate) struct View {
     pub(crate) hidden: bool,
     /// The modules of the file live beside it, as those of a crate root do, and not in the directory of its name.
     pub(crate) mod_rs: bool,
+    /// Its crate is a build script or a proc macro ([`Target::host`](crate::targets::Target::host)).
+    pub(crate) host: bool,
 }
 
 impl View {
@@ -556,13 +558,13 @@ impl View {
             above.test_code |= more.test_code;
         }
         let of_root = self.of_root.or(Some(self.above.attrs.len() + summary.inner.attrs.len()));
-        View { above, builds: self.builds, of_root, private: true, open: false, hidden: false, mod_rs: true }
+        View { above, builds: self.builds, of_root, private: true, open: false, hidden: false, mod_rs: true, host: self.host }
     }
 }
 
 /// More ways for a package to have a file than this are too many to lint it for. No package written by hand comes near it,
 /// and without an end, modules that load each other twice by `#[path]` would double them at each step.
-pub(crate) const MOST_VIEWS: usize = 64;
+pub(crate) const MOST_VIEWS: usize = 256;
 
 /// How many files a file may be in: real module trees are far shallower.
 const DEEPEST: usize = 64;
@@ -618,6 +620,7 @@ impl ModTree {
                     open: true,
                     hidden: false,
                     mod_rs: true,
+                    host: target.host,
                 };
                 // A target with `required-features` is built with them: `--all-features` does. Its files are judged so.
                 let mut conds: Vec<String> = target.needs.iter().map(|f| format!("feature={f:?}")).collect();
@@ -782,7 +785,7 @@ impl ModTree {
             let tests: &[bool] = if test { &[true] } else { &[false, true] };
             tests.iter().any(|&test| summary.cfgs.iter().chain(cfgs).all(|cfg| may_have(cfg, test, on)))
         };
-        let View { above: mut here, builds, of_root, private, open, mod_rs, .. } = view;
+        let View { above: mut here, builds, of_root, private, open, mod_rs, host, .. } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
         let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
@@ -821,6 +824,7 @@ impl ModTree {
                         open: open && decl.open,
                         hidden: decl.hidden,
                         mod_rs: true,
+                        host,
                     };
                     let built = built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test);
                     self.file(child, (package, view), (built, on, &with), (summaries, files), around);
@@ -853,6 +857,7 @@ impl ModTree {
                 open: open && decl.open,
                 hidden: decl.hidden,
                 mod_rs,
+                host,
             };
             self.file(&child, (package, view), (built, on, &has), (summaries, files), around);
         }

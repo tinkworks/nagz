@@ -61,14 +61,21 @@ fn pruning_never_changes_findings() {
     .check();
 }
 
+/// The fewest crates of the 1000 that a lint in `GENERATED` has a finding in: below it the lint does not count.
+const RARELY: usize = 10;
+
 /// A lint is in `GENERATED` only when the crates that are compared with clippy have findings of it, at the levels they have there:
 /// in as many of them as the weekly run compares.
 #[test]
 fn the_crates_have_findings_of_every_lint_that_is_said_to_be_generated() {
-    let found = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let found = std::sync::Mutex::new(BTreeMap::<&'static str, usize>::new());
     property(model::case(2), |_cx, case: model::Case| {
         let findings = lint(&memory(&case.write().contents()), &mut Cache::default(), 1).0;
-        found.lock().expect("no panic").extend(findings.iter().map(|(_, f)| f.lint.name()));
+        let names: std::collections::BTreeSet<_> = findings.iter().map(|(_, f)| f.lint.name()).collect();
+        let mut found = found.lock().expect("no panic");
+        for name in names {
+            *found.entry(name).or_default() += 1;
+        }
     })
     .runs(1000)
     .seed(20_261_223)
@@ -76,8 +83,10 @@ fn the_crates_have_findings_of_every_lint_that_is_said_to_be_generated() {
     .total_generation_timeout_ms(None)
     .check();
     let found = found.into_inner().expect("no panic");
-    let missing: Vec<_> = model::GENERATED.iter().filter(|name| !found.contains(**name)).collect();
-    assert!(missing.is_empty(), "no generated crate has a finding of {missing:?}: {found:?}");
+    let rare: Vec<_> =
+        model::GENERATED.iter().map(|name| (*name, found.get(name).copied().unwrap_or(0))).filter(|(_, n)| *n < RARELY).collect();
+    eprintln!("crates with a finding of each lint: {found:?}");
+    assert!(rare.is_empty(), "fewer than {RARELY} of the generated crates have a finding of {rare:?}: {found:?}");
 }
 
 #[test]

@@ -141,6 +141,10 @@ pub(crate) const GENERATED: &[&str] = &[
     "unsafe_code",
 ];
 
+/// The tags that a module's file has from the `mod`s that reach it.
+const INHERITED: [&str; 7] =
+    ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "cfg-test-or-target", "glob-in-module"];
+
 /// The tags of a group tied at one priority with another entry, in the order of the groups in [`LINTS`].
 const TIES: [&str; 5] =
     ["same-priority:all", "same-priority:style", "same-priority:complexity", "same-priority:suspicious", "same-priority:restriction"];
@@ -389,6 +393,9 @@ pub(crate) enum Kind {
     IndexInConstFn,
     SliceStr,
     SliceInMacros,
+    PrintStdout,
+    MixedAttributes,
+    UselessAttribute,
 }
 
 impl Kind {
@@ -542,6 +549,9 @@ impl Kind {
             Kind::IndexInConstFn => "index:in-const-fn",
             Kind::SliceStr => "slice:str",
             Kind::SliceInMacros => "slice:in-macros",
+            Kind::PrintStdout => "print:stdout",
+            Kind::MixedAttributes => "attribute:mixed",
+            Kind::UselessAttribute => "attribute:useless",
         }
     }
 
@@ -822,6 +832,9 @@ impl Kind {
             Kind::IndexInMacros => func("v: &[u8]", "    println!(\"{}\", v[0]);\n    assert!(v[1] > 0);"),
             Kind::IndexInConstFn => one(format!("pub const fn {f}(v: &[u8]) -> u8 {{\n    v[0]\n}}")),
             Kind::SliceStr => ret("x: &str, y: String", "usize", "    x[1..].len() + y[..1].len() + x[..].len()"),
+            Kind::PrintStdout => func("", "    println!(\"{}\", 1);"),
+            Kind::MixedAttributes => one(format!("#[allow(unused)]\npub fn {f}() {{\n    #![allow(unused)]\n}}")),
+            Kind::UselessAttribute => one(format!("#[allow(dead_code)]\nuse std::fmt as u{n};")),
             Kind::SliceInMacros => func("x: &str", "    assert!(x[1..].is_empty());\n    println!(\"{}\", &x[..1]);"),
         }
     }
@@ -1066,8 +1079,14 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
         tags.push("cfg-attr-other");
     }
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(..))) {
+        tags.push("cfg-attr-on-item");
+    }
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
+    }
+    if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::TestOrWindows))) {
+        tags.push("cfg-test-or-target");
     }
     if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
         tags.push("cfg-target");
@@ -1269,7 +1288,7 @@ fn write_mod(
             t.push("cfg-attr-test");
         }
         t.extend(both);
-        for inherited in ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "glob-in-module"] {
+        for inherited in INHERITED {
             if tags.contains(&inherited) && !t.contains(&inherited) {
                 t.push(inherited);
             }
@@ -1526,8 +1545,46 @@ fn pred() -> Gen<Pred> {
     )
 }
 
+/// The lints of [`GENERATED`] that the crates had too few findings of (`the_crates_have_findings_of_every_lint_that_is_said_to_be_generated`
+/// counts): an attribute or a manifest names them as often as all the others together.
+const SELDOM_LINTS: &[&str] = &[
+    "clippy::checked_conversions",
+    "clippy::collapsible_else_if",
+    "clippy::duplicate_mod",
+    "clippy::duplicated_attributes",
+    "clippy::enum_glob_use",
+    "clippy::expect_used",
+    "clippy::fn_params_excessive_bools",
+    "clippy::ineffective_open_options",
+    "clippy::items_after_test_module",
+    "clippy::manual_assert",
+    "clippy::many_single_char_names",
+    "clippy::mixed_attributes_style",
+    "clippy::no_mangle_with_rust_abi",
+    "clippy::option_option",
+    "clippy::print_stdout",
+    "clippy::same_functions_in_if_condition",
+    "clippy::similar_names",
+    "clippy::string_slice",
+    "clippy::todo",
+    "clippy::unimplemented",
+    "clippy::useless_attribute",
+    "unsafe_code",
+];
+
+/// The index in [`LINTS`] of a lint of [`SELDOM_LINTS`], or of a group.
+fn seldom_ix() -> Gen<u8> {
+    let ix: Vec<Gen<u8>> = SELDOM_LINTS
+        .iter()
+        .filter_map(|name| LINTS.iter().position(|l| l == name))
+        .filter_map(|ix| u8::try_from(ix).ok())
+        .map(gens::constant::<u8>)
+        .collect();
+    gens::one_of(ix)
+}
+
 fn lint_ix() -> Gen<u8> {
-    gens::u8_range(0..=u8::try_from(LINTS.len() - 1).unwrap_or(0))
+    gens::frequency([(1, gens::u8_range(0..=u8::try_from(LINTS.len() - 1).unwrap_or(0))), (1, seldom_ix())])
 }
 
 fn attr() -> Gen<Attr> {
@@ -1549,8 +1606,38 @@ fn lint_attrs(max: usize, weight_none: u32) -> Gen<Vec<Attr>> {
     ])
 }
 
+/// The kinds of code that fire a lint of [`GENERATED`] too seldom among all of them (`the_crates_have_findings_of_every_lint_that_is_said_to_be_generated`
+/// counts): each is drawn a second time, so that its lint counts.
+const SELDOM: &[Kind] = &[
+    Kind::CheckedConversion,
+    Kind::CollapsibleElse,
+    Kind::EnumGlob,
+    Kind::FnBools,
+    Kind::ManualAssertPanic,
+    Kind::SingleCharNames,
+    Kind::NoMangleRust,
+    Kind::OptionOptionPrivate,
+    Kind::PanicCall,
+    Kind::ResultFnPanics,
+    Kind::SameFunctionsInIf,
+    Kind::SimilarNames,
+    Kind::SliceStr,
+    Kind::TodoBare,
+    Kind::UnimplementedNear,
+    Kind::UnsafeUndocumented,
+    Kind::UnsafeBlock,
+    Kind::UnreachableCall,
+    Kind::PrintStdout,
+    Kind::MixedAttributes,
+    Kind::UselessAttribute,
+];
+
+fn kind() -> Gen<Kind> {
+    gens::frequency([(1, Kind::arbitrary()), (2, gens::one_of(SELDOM.iter().copied().map(gens::constant::<Kind>).collect::<Vec<_>>()))])
+}
+
 fn piece() -> Gen<Item> {
-    gens::tuple((Kind::arbitrary(), attrs(2, 5))).map(|(kind, attrs)| Item::Piece(Piece { kind, attrs, id: 0 }))
+    gens::tuple((kind(), attrs(3, 3))).map(|(kind, attrs)| Item::Piece(Piece { kind, attrs, id: 0 }))
 }
 
 fn module(depth: u8) -> Gen<Vec<Item>> {
@@ -1568,17 +1655,21 @@ fn module(depth: u8) -> Gen<Vec<Item>> {
             }),
         ));
     }
-    gens::vec(gens::frequency(item), 0..=4)
+    gens::vec(gens::frequency(item), 1..=6)
 }
 
 fn root(depth: u8) -> Gen<Root> {
-    gens::tuple((lint_attrs(2, 3), module(depth))).map(|(inner, items)| Root { inner, items })
+    gens::tuple((lint_attrs(3, 1), module(depth))).map(|(inner, items)| Root { inner, items })
 }
 
 fn manifest_lint() -> Gen<ManifestLint> {
     gens::tuple((
-        // Mostly lints, which are what the code under test makes fire.
-        gens::frequency([(5, gens::u8_range(0..=12)), (1, gens::u8_range(13..=17))]),
+        // Mostly lints, which are what the code under test makes fire; the groups come with priorities.
+        gens::frequency([
+            (3, gens::u8_range(0..=u8::try_from(PORTED - 1).unwrap_or(0))),
+            (2, seldom_ix()),
+            (2, gens::u8_range(u8::try_from(PORTED).unwrap_or(0)..=u8::try_from(LINTS.len() - 1).unwrap_or(0))),
+        ]),
         gens::frequency([(3, gens::constant(Level::Warn)), (2, gens::constant(Level::Allow)), (1, gens::constant(Level::Deny))]),
         gens::i64_range(-1..=1).map(|p| i8::try_from(p).unwrap_or(0)),
     ))

@@ -17,7 +17,7 @@ use crate::cargo_lints::CLIPPY_GROUPS;
 use crate::manifest::Lints;
 use crate::old_names::current;
 use crate::proven::PROVEN;
-use crate::{Config, Level, Lint};
+use crate::{Config, Level, Lint, Rustflags};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
@@ -233,9 +233,10 @@ impl Asked {
         }
     }
 
-    /// Note what the command line that `config` has names and isn't checked.
-    pub(crate) fn command_line(&mut self, config: &Config) {
-        let forced = config.force_warn.iter().map(|lint| lint.name());
+    /// Note what the command line that `config` has names and isn't checked. `rustflags` are the flags it has from the environment.
+    pub(crate) fn command_line(&mut self, config: &Config, rustflags: &Rustflags) {
+        // One that only a group forces is no lint that the run names.
+        let forced = config.force_warn.iter().filter(|lint| !rustflags.forces_by_group(**lint)).map(|lint| lint.name());
         for name in config.command_line_names().chain(forced) {
             if let Some(lint) = Lint::from_name(name).filter(|l| !config.on.has(*l)) {
                 self.name(Path::new(""), lint.name(), true, config.level_if_on(lint, false, &[], std::iter::empty()));
