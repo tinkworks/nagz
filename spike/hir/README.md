@@ -383,3 +383,51 @@ So for these two lints a table alone answers too little. The table can still sta
 dependencies and unchanged crates, with inference run only on the bodies a change touches. That is close to what the
 warm engine does when it lints just the edited file (0.06 to 0.19 s above), so the next measurement is that hybrid,
 not a table alone.
+
+## Sizes from rustc: `large_enum_variant` on the index (#32)
+
+`--index` also checks `clippy::large_enum_variant`. A variant's size is the sum of its fields', as clippy counts it, so the
+lint needs the layout of each field's type and no function body.
+
+- **std's types: rustc is asked** (`src/layouts.rs`). A generated program has one static table with the size and alignment of
+  every std type (and primitive, and pointer) that the workspace's enums reach, and one loop that prints it. It is compiled and
+  run with the workspace's toolchain and target (`CARGO_BUILD_TARGET`, or cargo's `build.target`). A type is written with
+  the fewest type arguments first. One that rustc rejects leaves the table, and is tried again without the others and with
+  one argument more; when no spelling compiles it is kept as unknown.
+- **Types of the workspace in them** (`Vec<Mine>`, `Option<Mine>`) can't be named in the probe. Five types of other sizes,
+  alignments and niches stand for them: `Vec<_>` is the same with each, so that is its size; `Option<_>` isn't, so it is
+  worked out from its fields.
+- **Once per toolchain.** The answers are in `layouts-<release>-<commit>-<target>.json`, in `nagz-hir/` in cargo's target
+  directory or in `--layouts <directory>`, which several workspaces can share. A later run asks only about types that aren't
+  in the file, so an edit that brings in no new std type runs no rustc but for `rustc -vV`. A file of another toolchain, or a
+  damaged one, isn't used. The table of signatures isn't stored yet (#9, step 3), so the layouts are a file of their own.
+- **The other types** follow from their fields and `#[repr]`. A struct's size is exact. An enum's depends on which values its
+  fields never have, which their sizes don't tell, so it is a range: from no tag to a tag of its own.
+- **Unknown is silent.** The lint reports an enum only when every size in the ranges says so. An enum with a field of unknown size,
+  or whose range has the threshold in it, is on stderr as `large_enum_variant: unknown: <place>: <why>`, and isn't reported.
+
+`tests/large_enum.rs.txt` is run through real clippy and `--index` (`tests/cli.rs`): both report exactly its marked lines, with
+`Option<Box<_>>`, `Option<String>` and other niches next to the threshold. A second run there, after an edit, probes nothing.
+`src/layouts/tests.rs` checks the arithmetic against rustc's sizes of 600 generated types (`NAGZ_HIR_SEED=<n>` makes others; 80
+more seeds were run once, no difference).
+
+On real code no enum of nagz or waaagh is over the threshold. So both were compared at a threshold of 8 bytes instead of 200, with `THRESHOLD` in
+`src/large_enum.rs` changed for a build and `enum-variant-size-threshold = 8` for clippy (`--all-targets`):
+
+| | enums | both | index only (false positives) | clippy only (false negatives) | unknown |
+|---|--:|--:|--:|--:|--:|
+| nagz (8c3596f) | 106 | 30 | 0 | 3, each named as unknown | 4 |
+| waaagh (ccc909a) | 56 | 17 | 0 | 0 | 3 |
+
+At 200 bytes neither has an unknown one. nagz's enums reach 33 std types, probed by one run of rustc; the whole lint took 0.22 s with the
+probe and 0.13 s with the file there, after loading and the table of signatures. Linux container, 4 vCPU, 15 GB, 2026-12-24, rust 1.100.1, one run
+each: `cargo build --release` here, then `target/release/nagz-hir-spike <checkout> --index --layouts <directory>`, twice.
+
+Not covered:
+
+- A std type with private fields around a workspace type (`Mutex<Mine>`): unknown.
+- A generic enum with an associated type of a parameter (`I::Item`) or a pointer to a `?Sized` parameter: unknown.
+- An enum that a macro's own definition writes: clippy reports it in the macro, `--index` names it as unknown at the call.
+- `enum-variant-size-threshold` in `clippy.toml` isn't read.
+- A target whose programs don't run on this machine is an error, not a guess, and exit code 2.
+- The simee corpus wasn't run.
