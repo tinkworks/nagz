@@ -10,7 +10,7 @@ use ra_ap_hir_def::{AdtId, ConstId, DefWithBodyId, HasModule, ItemContainerId, L
 use ra_ap_hir_ty::db::HirDatabase;
 use ra_ap_hir_ty::method_resolution::{CandidateId, lookup_impl_const};
 use ra_ap_hir_ty::next_solver::infer::DbInternerInferExt;
-use ra_ap_hir_ty::next_solver::{DbInterner, GenericArgs, Ty, TyKind, TypingMode};
+use ra_ap_hir_ty::next_solver::{Const, ConstKind, DbInterner, GenericArgs, Ty, TyKind, TypingMode};
 use ra_ap_hir_ty::{InferenceResult, ParamEnvAndCrate};
 use ra_ap_ide_db::RootDatabase;
 
@@ -191,7 +191,7 @@ impl<'db> Consts<'db> {
         }
         match self.db.const_eval(id, args, Some(env)) {
             Ok(made) => value(&made.memory, made.ty),
-            Err(_) if args.types().any(is_generic) => Err(No::Constant),
+            Err(_) if has_generic(args) => Err(No::Constant),
             Err(_) => Err(No::Answer),
         }
     }
@@ -332,11 +332,24 @@ fn unless_known(ty: Ty<'_>) -> No {
 fn is_generic(ty: Ty<'_>) -> bool {
     match ty.inner().internee {
         TyKind::Param(_) | TyKind::Alias(..) => true,
-        TyKind::Ref(_, of, _) | TyKind::Slice(of) | TyKind::Array(of, _) => is_generic(of),
+        TyKind::Ref(_, of, _) | TyKind::Slice(of) => is_generic(of),
+        TyKind::Array(of, length) => is_generic(of) || is_generic_const(length),
         TyKind::Tuple(of) => of.iter().any(is_generic),
-        TyKind::Adt(_, args) => args.types().any(is_generic),
+        TyKind::Adt(_, args) => has_generic(args),
         _ => false,
     }
+}
+
+fn is_generic_const(of: Const<'_>) -> bool {
+    match of.inner().internee {
+        ConstKind::Param(_) => true,
+        ConstKind::Unevaluated(of) => has_generic(of.args),
+        _ => false,
+    }
+}
+
+fn has_generic(args: GenericArgs<'_>) -> bool {
+    args.types().any(is_generic) || args.consts().any(is_generic_const)
 }
 
 /// An integer type.

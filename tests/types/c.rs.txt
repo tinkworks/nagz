@@ -85,6 +85,20 @@ impl<T> Of<T> {
     }
 }
 
+pub struct Ring<const N: usize>;
+
+impl<const N: usize> Ring<N> {
+    const CAP: usize = N;
+    const PLAIN: usize = 1;
+    fn at(i: usize) {
+        i % Self::CAP;
+        i % Self::PLAIN;
+        i % Ring::<1>::CAP;
+        i % Of::<[u8; N]>::SIZE;
+        i % Of::<Ring<N>>::SIZE;
+    }
+}
+
 pub fn generic<T: Numbers, const N: u32>(x: u32) {
     x % T::GIVEN;
     x % T::DEFAULT;
@@ -234,6 +248,8 @@ pub fn comparisons_in_macros(s: &str) {
     same!(s.chars().last().unwrap() == 'a');
     s.chars().next() == Some(same!('a'));
     s.chars().last() == same!(Some('a'));
+    s.chars().next() == same!(None);
+    s.chars().next().unwrap() == same!(b'a' as char);
     assert!(s.chars().next_back() == Some('a'), "{}", s.chars().next() == Some('b'));
     #[allow(clippy::chars_next_cmp)]
     let allowed = s.chars().next() == Some('a');

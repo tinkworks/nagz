@@ -942,13 +942,12 @@ one find what the fixtures of the others hold.
 | `unsafe_code` | 22 | 0 | 0 | parity |
 | **all** | **7114** | **0** | **62** | |
 
-The 61 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
+The 62 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
 `cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), three
 `println!`s in other macros' arguments, which this leaves to std's macros, and a `use std::println as say` in a crate where
-another file has a `macro_rules!`, which may give the name. The 2 that only nagz gives are the `allow_attributes` lints on an
-item under `cfg(feature = "cargo-clippy")`, a feature that the fixtures' crate doesn't have: `Lint::gap` names both. The other
-19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
+another file has a `macro_rules!`, which may give the name. One is a
+`let_and_return` in `levels.rs`, a lint that nagz doesn't port. The other 19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
 batch 12 (`enum_glob_use` 4 and `wildcard_imports` 11: a glob of another file, or one a file can't tell is of its own module,
 which `Lint::gap` says), and one is an `indexing_slicing` in the arguments of a macro that isn't std's. The last 7 are of the batch of #112:
 4 `unseparated_literal_suffix` and one `pub_use` in the arguments of such macros, a `pub_use` that a `macro_rules!` writes and one under `cfg(unix)`.

@@ -303,13 +303,14 @@ fn may_have_value(expr: &ast::Expr) -> bool {
     }
 }
 
-/// Whether `path` is `self`, or one name that a pattern in the function around it binds.
+/// Whether `path` is `self`, or one name that a pattern in the function around it binds. A pattern that is a constant's name looks
+/// the same, so a name without a small letter counts as none that is bound.
 #[cfg(feature = "types")]
 fn is_bound(path: &ast::Path) -> bool {
-    if path.qualifier().is_some() {
+    let text = path.syntax().text().to_string();
+    if path.qualifier().is_some() || !text.contains(char::is_lowercase) {
         return false;
     }
-    let text = path.syntax().text().to_string();
     let Some(function) = path.syntax().ancestors().filter_map(ast::Fn::cast).last() else { return false };
     let mut names = function.syntax().descendants().filter_map(ast::IdentPat::cast).filter_map(|p| p.name());
     text == "self" || names.any(|name| name.text() == text)

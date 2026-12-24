@@ -153,14 +153,15 @@ fn a_remainder_or_comparison_without_an_answer_is_said() {
                #[cfg(not(test))]\npub fn in_macro(x: u32, s: &str) {\n    println!(\"{}%\", x % 2);\n    println!(\"{}\", x % crate::ONE);\n    \
                println!(\"{}\", s.chars().next() == Some('a'));\n}\n\
                pub const ONE: u32 = 1;\npub struct A {\n    pub a: [u8; 1 % ONE as usize],\n    pub b: [u8; 1 % LENGTH],\n}\n\
-               pub const LENGTH: usize = 1;\n";
+               pub const LENGTH: usize = 1;\n\
+               #[cfg(not(test))]\npub fn matched(x: u32) -> u32 {\n    match x {\n        ONE => 0,\n        x => x % ONE,\n    }\n}\n";
     let dir = Dir::new("compared-gaps");
     dir.write("Cargo.toml", &format!("{PACKAGE}\n{COMPARED}")).write("src/lib.rs", lib);
     let out = dir.nagz(&["--types"]);
     let err = stderr(&out);
     assert_eq!(out.status.code(), Some(4), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")).filter_map(|(_, l)| l.split(':').next()).collect();
-    assert_eq!(lines, ["3", "6", "12", "14", "19", "20", "25"], "{err}");
+    assert_eq!(lines, ["3", "6", "12", "14", "19", "20", "25", "32"], "{err}");
     assert!(out.stdout.is_empty(), "{:?}", nagz(&out));
 }
 

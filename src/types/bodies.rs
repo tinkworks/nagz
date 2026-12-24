@@ -346,12 +346,15 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
                 }
                 _ => verdict(db, def, infer.expr_ty(receiver), lint, err),
             }),
-            Ask::Chars { chain, some } => {
+            Ask::Chars { chain, other } => {
                 // Clippy leaves a chain alone that is on what a macro makes.
-                if chain.receivers.iter().any(|r| written_at(db, map, *r).is_none()) {
-                    Verdict::Quiet
-                } else {
-                    infer.map_or(Verdict::Unknown, |infer| chars(db, def, infer, &chain, some, lint))
+                let is_made = chain.receivers.iter().any(|r| written_at(db, map, *r).is_none());
+                match (other, infer) {
+                    (Other::Else, _) => Verdict::Quiet,
+                    _ if is_made => Verdict::Quiet,
+                    (Other::Char, _) => Verdict::Fires(chars_message(lint)),
+                    (Other::Call(callee), Some(infer)) => chars(db, def, infer, &chain, callee),
+                    (Other::Call(_), None) => Verdict::Unknown,
                 }
             }
         };
@@ -366,8 +369,19 @@ enum Ask {
     Call { err: bool, receiver: ExprId, callee: Option<ExprId> },
     /// Is the divisor 1 or -1?
     Remainder { right: ExprId },
-    /// Is this the first or the last `char` of a `str`? `some` is what is called on the other side, when that isn't a `char`.
-    Chars { chain: Chain, some: Option<ExprId> },
+    /// Is this the first or the last `char` of a `str`?
+    Chars { chain: Chain, other: Other },
+}
+
+/// The other side of a comparison.
+#[derive(Clone, Copy)]
+enum Other {
+    /// A `char`, and the chain ends in an `unwrap`.
+    Char,
+    /// A call with one argument, of this, and the chain has no `unwrap`: `Some(..)` maybe.
+    Call(ExprId),
+    /// What the lints have nothing to say of, as a macro may make it.
+    Else,
 }
 
 impl Ask {
@@ -375,7 +389,7 @@ impl Ask {
         match self {
             Ask::Call { .. } => true,
             Ask::Remainder { right } => consts::literal(body, *right).is_none() && consts::may_fold(body, *right),
-            Ask::Chars { some, .. } => some.is_some(),
+            Ask::Chars { other, .. } => matches!(other, Other::Call(_)),
         }
     }
 }
@@ -418,15 +432,17 @@ fn ask(body: &Body, expr: &Expr) -> Option<(Lint, Ask)> {
         }
         Expr::BinaryOp { rhs, op: Some(BinaryOp::ArithOp(ArithOp::Rem)), .. } => Some((Lint::ModuloOne, Ask::Remainder { right: *rhs })),
         Expr::BinaryOp { lhs, rhs, op: Some(BinaryOp::CmpOp(CmpOp::Eq { .. })) } => {
-            [(*lhs, *rhs), (*rhs, *lhs)].into_iter().find_map(|(chain, other)| {
+            let sides = [(*lhs, *rhs), (*rhs, *lhs)];
+            let mut asks = sides.into_iter().filter_map(|(chain, other)| {
                 let chain = chars_chain(body, chain)?;
-                let some = match &body[other] {
-                    Expr::Literal(Literal::Char(_)) if chain.unwrapped => None,
-                    Expr::Call { callee, args } if !chain.unwrapped && args.len() == 1 => Some(*callee),
-                    _ => return None,
+                let other = match &body[other] {
+                    Expr::Literal(Literal::Char(_)) if chain.unwrapped => Other::Char,
+                    Expr::Call { callee, args } if !chain.unwrapped && args.len() == 1 => Other::Call(*callee),
+                    _ => Other::Else,
                 };
-                Some((chain.lint, Ask::Chars { chain, some }))
-            })
+                Some((chain.lint, Ask::Chars { chain, other }))
+            });
+            asks.next()
         }
         _ => None,
     }
@@ -499,10 +515,13 @@ fn remainder(body: &Body, right: ExprId, consts: Option<Consts<'_>>) -> Verdict 
     }
 }
 
+fn chars_message(lint: Lint) -> &'static str {
+    if lint == Lint::CharsNextCmp { STARTS_WITH } else { ENDS_WITH }
+}
+
 /// Clippy's `chars_cmp`: a comparison with `Some(..)` is of a `str`'s `chars`. One with a `char`, after an `unwrap`, is of any.
-fn chars(db: &RootDatabase, def: DefWithBodyId, infer: &InferenceResult, chain: &Chain, some: Option<ExprId>, lint: Lint) -> Verdict {
-    let fires = Verdict::Fires(if lint == Lint::CharsNextCmp { STARTS_WITH } else { ENDS_WITH });
-    let (Some(callee), Some(string)) = (some, chain.receivers.last()) else { return fires };
+fn chars(db: &RootDatabase, def: DefWithBodyId, infer: &InferenceResult, chain: &Chain, callee: ExprId) -> Verdict {
+    let Some(string) = chain.receivers.last() else { return Verdict::Quiet };
     let callee = infer.expr_ty(callee);
     let known = ra_ap_hir_def::lang_item::lang_items(db, def.krate(db));
     match callee.inner().internee {
@@ -512,7 +531,7 @@ fn chars(db: &RootDatabase, def: DefWithBodyId, infer: &InferenceResult, chain: 
     }
     let ty = infer.type_of_expr_with_adjust(*string).unwrap_or_else(|| infer.expr_ty(*string)).strip_references();
     match ty.is_str() {
-        true => fires,
+        true => Verdict::Fires(chars_message(chain.lint)),
         false if is_unknown(ty) => Verdict::Unknown,
         false => Verdict::Quiet,
     }
