@@ -45,6 +45,7 @@ mod outline;
 mod preview;
 mod printing;
 mod proven;
+mod reexports;
 mod rustflags;
 mod safety_doc;
 mod signatures;

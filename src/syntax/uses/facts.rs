@@ -40,19 +40,36 @@ impl Facts {
     }
 }
 
+/// The facts of one file, by its root, and those of the macros' arguments in it, by theirs: they are parsed apart.
+struct Last {
+    root: SyntaxNode,
+    facts: Rc<Facts>,
+    arguments: HashMap<SyntaxNode, Rc<Facts>>,
+}
+
 thread_local! {
-    static LAST: RefCell<Option<(SyntaxNode, Rc<Facts>)>> = const { RefCell::new(None) };
+    static LAST: RefCell<Option<Last>> = const { RefCell::new(None) };
 }
 
 /// The facts of the file that `node` is in.
 pub(super) fn of(node: &SyntaxNode) -> Rc<Facts> {
     let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    if let Some(found) = LAST.with(|l| l.borrow().as_ref().filter(|(r, _)| *r == root).map(|(_, f)| f.clone())) {
+    if let Some(found) = LAST.with(|l| l.borrow().as_ref().filter(|l| l.root == root).map(|l| l.facts.clone())) {
         return found;
     }
     let facts = Rc::new(read(&root));
-    LAST.with(|l| *l.borrow_mut() = Some((root, facts.clone())));
+    LAST.with(|l| *l.borrow_mut() = Some(Last { root, facts: facts.clone(), arguments: HashMap::new() }));
     facts
+}
+
+/// The facts of the tree of a macro's arguments that `node` is in. `file` is a node of the file's own tree.
+pub(super) fn of_arguments(node: &SyntaxNode, file: &SyntaxNode) -> Rc<Facts> {
+    of(file);
+    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    LAST.with(|l| match &mut *l.borrow_mut() {
+        Some(last) => last.arguments.entry(root).or_insert_with_key(|root| Rc::new(read(root))).clone(),
+        None => Rc::new(read(&root)),
+    })
 }
 
 /// The tokens of `node` that aren't space or comments.

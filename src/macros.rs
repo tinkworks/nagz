@@ -41,7 +41,7 @@ pub(crate) fn library(dir: &Path, files: &dyn Files) -> Option<PathBuf> {
     Some(lib.root.parent().unwrap_or(Path::new("")).to_path_buf())
 }
 
-fn rust_files_in(dir: &Path, files: &dyn Files) -> Vec<PathBuf> {
+pub(crate) fn rust_files_in(dir: &Path, files: &dyn Files) -> Vec<PathBuf> {
     // The paths are sorted, so those in a directory are together.
     let from = files.paths().partition_point(|p| p.as_path() < dir);
     let below = files.paths()[from..].iter().take_while(|p| p.starts_with(dir));

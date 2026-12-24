@@ -73,6 +73,62 @@ fn methods(v: Vec<u8>, o: &mut Option<u8>, s: &str, mut path: std::path::PathBuf
     let _ = Vec::<u8>::new().len();
 }
 
+// disallowed_methods: in the arguments of std's macros, which stay expressions (#137).
+fn arguments(t: Instant, limit: std::time::Duration, v: Vec<u8>) -> String {
+    use std::env::var_os as os;
+    use std::fmt::Write as _;
+    let mut s = format!("{:?}", std::time::Instant::now()); //~ clippy::disallowed_methods
+    s = format!("{:?}", Instant::now()); //~ clippy::disallowed_methods
+    s = format!("{x:?}", x = t.elapsed()); //~ clippy::disallowed_methods
+    assert!(t.elapsed() < limit); //~ clippy::disallowed_methods
+    assert!(limit.is_zero(), "waited {:?}", t.elapsed()); //~ clippy::disallowed_methods
+    assert_eq!(limit, t.elapsed()); //~ clippy::disallowed_methods
+    assert_ne!(t.elapsed(), limit); //~ clippy::disallowed_methods
+    debug_assert!(t.elapsed() < limit); //~ clippy::disallowed_methods
+    debug_assert_eq!(t.elapsed(), limit); //~ clippy::disallowed_methods
+    debug_assert_ne!(t.elapsed(), limit); //~ clippy::disallowed_methods
+    let _ = write!(s, "{:?}", t.elapsed()); //~ clippy::disallowed_methods
+    let _ = writeln!(s, "{:?}", t.elapsed()); //~ clippy::disallowed_methods
+    print!("{:?}", t.elapsed()); //~ clippy::disallowed_methods
+    println!("{:?}", t.elapsed()); //~ clippy::disallowed_methods
+    eprint!("{:?}", t.elapsed()); //~ clippy::disallowed_methods
+    eprintln!("{:?}", t.elapsed()); //~ clippy::disallowed_methods
+    dbg!(t.elapsed()); //~ clippy::disallowed_methods
+    let _ = matches!(t.elapsed(), std::time::Duration::ZERO); //~ clippy::disallowed_methods
+    let _ = vec![Instant::now()]; //~ clippy::disallowed_methods
+    let _ = vec![t.elapsed(); 2]; //~ clippy::disallowed_methods
+    println!("{}", format!("{:?}", vec![t.elapsed()])); //~ clippy::disallowed_methods
+    // A name of its own, by a `use .. as` alone.
+    println!("{:?}", os("A")); //~ clippy::disallowed_methods
+    println!("{:?}", v.leak()); //~ clippy::disallowed_methods
+    match limit.as_secs() {
+        0 => panic!("{:?}", t.elapsed()), //~ clippy::disallowed_methods
+        1 => unreachable!("{:?}", t.elapsed()), //~ clippy::disallowed_methods
+        2 => todo!("{:?}", t.elapsed()), //~ clippy::disallowed_methods
+        3 => unimplemented!("{:?}", t.elapsed()), //~ clippy::disallowed_methods
+        _ => s,
+    }
+}
+
+// disallowed_methods: a name that the arguments bind themselves hides the one outside.
+struct Watch(u8);
+impl Watch {
+    fn elapsed(&self) -> u8 {
+        self.0
+    }
+}
+fn bound_in_arguments(t: Instant) {
+    println!("{}", { let t = Watch(1); t.elapsed() });
+    println!("{}", { let t = Watch(1); format!("{:?}", vec![t.elapsed()]) });
+    println!("{}", { let sleep = |_: u8| 1; sleep(1) });
+    println!("{:?}", [std::convert::identity::<u8>].map(|sleep| sleep(1)));
+    println!("{:?}", { fn sleep(_: u8) {} sleep(1) });
+    #[allow(clippy::disallowed_methods)]
+    {
+        println!("{:?}", t.elapsed());
+    }
+}
+
 // disallowed_methods: a level applies.
 #[allow(clippy::disallowed_methods)]
 fn allowed() {

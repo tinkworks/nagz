@@ -53,6 +53,11 @@ const BODIES: &[&str] = &[
     "modules!(c);\n",
     "id! { mod z { include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\")); } }\n",
     "include!(env!(\"LIST\"));\n",
+    // What hands a function of std's on, what hides or takes that, and what calls it.
+    "pub use std::time::Instant;\n",
+    "pub struct Instant;\nimpl Instant {\n    pub fn now() {}\n}\n",
+    "pub mod p { pub struct Instant; }\n",
+    "pub fn t() { p::Instant::now(); println!(\"{:?}\", p::x::Instant::now()); }\n",
 ];
 
 const HEADS: &[&str] = &[
@@ -104,6 +109,7 @@ const ROOTS: &[&str] = &[
 ];
 
 const PACKAGES: &[&str] = &[
+    "[package]\nname = \"p\"\nedition = \"2021\"\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\n[lints.clippy]\nunwrap_used = \"allow\"\ntodo = \"warn\"\n",
     "[package]\nname = \"p\"\n",
@@ -117,10 +123,14 @@ const PACKAGES: &[&str] = &[
 /// The second package's manifests that name the first.
 const NAMES_A: &[&str] = &[
     "[package]\nname = \"q\"\n[dependencies]\np = { path = \"../a\" }\n[lints.clippy]\nunused_async = \"warn\"\n",
+    "[package]\nname = \"q\"\nedition = \"2021\"\n[dependencies]\np = { path = \"../a\" }\n",
     "[package]\nname = \"q\"\n[lints.clippy]\nunused_async = \"warn\"\n",
 ];
 
 const CLIPPY: &[&str] = &["allow-unwrap-in-tests = true\n", "too-many-arguments-threshold = 10\n"];
+
+/// The list at the root, which both packages take when they have no file of their own.
+const LIST: &str = "disallowed-methods = [\"std::time::Instant::now\"]\n";
 
 /// Every place a file can be, and what goes in it.
 const RS: &[&str] = &[
@@ -165,6 +175,9 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
     if rng.chance(30) {
         files.insert(PathBuf::from("a/clippy.toml"), rng.pick(CLIPPY).to_string());
     }
+    if rng.chance(50) {
+        files.insert(PathBuf::from("clippy.toml"), LIST.to_string());
+    }
     for path in RS {
         if rng.chance(70) {
             files.insert(PathBuf::from(path), rust(rng));
@@ -193,6 +206,9 @@ fn edit(rng: &mut Rng, base: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, St
                 head.insert(PathBuf::from(format!("{}/Cargo.toml", rng.pick(&["a", "b"]))), rng.pick(PACKAGES).to_string());
             }
             2 => {
+                if rng.chance(20) && head.remove(&PathBuf::from("clippy.toml")).is_none() {
+                    head.insert(PathBuf::from("clippy.toml"), LIST.to_string());
+                }
                 if head.remove(&PathBuf::from("a/clippy.toml")).is_none() {
                     head.insert(PathBuf::from("a/clippy.toml"), rng.pick(CLIPPY).to_string());
                 }

@@ -37,12 +37,13 @@ fn type_entry<'a>(path: &ast::Path, node: &SyntaxNode, config: &'a Config, outsi
     let list = &config.disallowed_types;
     let name = bare(path.segment()?.name_ref()?.text()).to_string();
     // A path of several names is read before it is resolved. A single name may be one that `use .. as` gives.
-    if (path.qualifier().is_some() && !list.iter().any(|d| last(d) == name)) || starts_with_generic(path, node, outside) {
+    if path.qualifier().is_some() && !list.iter().any(|d| last(d) == name) {
         return None;
     }
     let crates = crates(list);
     let wanted = |p: &[String]| find(list, config, p).is_some();
-    find(list, config, &resolve(path, Ns::Type, node, outside, &wanted, &Mode { prelude: true, crates: &crates })?)
+    let entry = find(list, config, &resolve(path, Ns::Type, node, outside, &wanted, &Mode { prelude: true, crates: &crates })?)?;
+    (!starts_with_generic(path, node, outside)).then_some(entry)
 }
 
 /// A path that is written as a type, or as a bound.
@@ -217,14 +218,22 @@ pub(super) fn fields(node: &SyntaxNode, config: &Config, outside: Option<&Place<
     }
 }
 
-/// Is a name in the arguments `tree` of a macro that ends one of the lists' paths? Most arguments aren't parsed.
-pub(super) fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
-    let lists = [&config.disallowed_types, &config.disallowed_macros, &config.disallowed_fields];
+/// Is a name in the arguments `tree` of a macro that ends one of the lists' paths, or that a `use .. as` of the file gives to
+/// such a one? Most arguments aren't parsed. `of_file` says that `tree` is in the file's own tree.
+pub(super) fn may_find(tree: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, of_file: bool) -> bool {
+    let lists = [&config.disallowed_types, &config.disallowed_macros, &config.disallowed_fields, &config.disallowed_methods];
     if lists.iter().all(|l| l.is_empty()) {
         return false;
     }
+    let listed = own.listed(|| lists.into_iter().flatten().map(last).chain(config.reexports.renamed.iter().map(String::as_str)));
+    let is_listed = |name: &str| listed.contains(name);
+    // Its text says no for most, for less than its tokens cost.
+    let text = if of_file { own.text_of(tree) } else { None };
+    if text.is_some_and(|text| !text.split(|c: char| c != '_' && !c.is_alphanumeric()).any(is_listed)) {
+        return false;
+    }
     let mut names = tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == SyntaxKind::IDENT);
-    names.any(|t| lists.iter().any(|l| l.iter().any(|d| last(d) == bare(t.text()))))
+    names.any(|t| is_listed(bare(t.text())))
 }
 
 #[cfg(test)]
@@ -254,6 +263,11 @@ mod tests {
         assert_eq!(types(&["u128"], "const A: u128 = u128::MAX as u128;\n"), [(1, 10), (1, 17), (1, 30)]);
         assert_eq!(types(&["std::marker::Copy"], "fn f<T: Copy + ?Sized>(t: impl Copy) {}\n"), [(1, 9), (1, 32)]);
         assert_eq!(types(&map, "fn f() { println!(\"{:?}\", std::collections::HashMap::<u8, u8>::new()); }\n"), [(1, 27)]);
+        // By a name that the file gives it, which isn't the one of the list.
+        assert_eq!(
+            types(&map, "use std::collections::HashMap as M;\nfn f() { println!(\"{:?}\", M::<u8, u8>::new()); }\n"),
+            [(1, 1), (2, 27)]
+        );
     }
 
     #[test]

@@ -2435,6 +2435,31 @@ fn rustflags_are_not_for_host_crates_when_a_target_is_named() {
     assert_eq!(run(&d, &[deny, host], &[]), ["src/main.rs:3: error", "tests/t.rs:4: error"]);
 }
 
+/// Review of #165: a build script and a proc macro have levels of their own then, and what a library hands on as any crate has it.
+#[test]
+fn a_build_script_and_a_proc_macro_see_what_a_library_hands_on_under_a_named_target() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"shim\", \"app\", \"pm\"]\n");
+    d.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::now\"]\n");
+    let package = |name: &str, rest: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{rest}");
+    let shim = "clock_shim = { path = \"../shim\" }\n";
+    let now = "    let _ = clock_shim::Instant::now();\n";
+    d.write("shim/Cargo.toml", &package("clock_shim", ""));
+    d.write("shim/src/lib.rs", "pub use std::time::Instant;\n");
+    d.write("app/Cargo.toml", &package("app", &format!("[build-dependencies]\n{shim}")));
+    d.write("app/build.rs", &format!("fn main() {{\n{now}}}\n"));
+    d.write("app/src/lib.rs", "");
+    d.write("pm/Cargo.toml", &package("pm", &format!("[lib]\nproc-macro = true\n[dependencies]\n{shim}")));
+    let pm = "#[proc_macro]\npub fn p(input: proc_macro::TokenStream) -> proc_macro::TokenStream {\n";
+    d.write("pm/src/lib.rs", &format!("{pm}{now}    input\n}}\n"));
+    let flags = ("RUSTFLAGS", "-Wclippy::todo");
+    let warned = ["app/build.rs:2: warning: clippy::disallowed_methods", "pm/src/lib.rs:3: warning: clippy::disallowed_methods"];
+    for vars in [&[][..], &[flags], &[flags, ("CARGO_BUILD_TARGET", "aarch64-apple-darwin")]] {
+        let (_, found, err) = under(&d, vars, &["--preview", "clippy::disallowed_methods", "--message-format", "json"]);
+        assert_eq!(found, warned, "{vars:?}: {err}");
+    }
+}
+
 #[test]
 fn message_format_json_is_rustcs_diagnostic_and_the_default_text_is_unchanged() {
     let d = Dir::new();
