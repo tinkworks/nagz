@@ -1,0 +1,462 @@
+//! The value of a constant expression as clippy computes it: a port of `ConstEvalCtxt` in its `clippy_utils/src/consts.rs`
+//! (1.100.0), which folds a few kinds of expression and asks the compiler for the named constants. What clippy doesn't fold
+//! has no value here either (a cast, a call, an element of an array), however constant it is.
+
+use ra_ap_hir_def::expr_store::Body;
+use ra_ap_hir_def::expr_store::path::Path as HirPath;
+use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, LogicOp, Ordering, UnaryOp};
+use ra_ap_hir_def::resolver::{HasResolver, ValueNs};
+use ra_ap_hir_def::{AdtId, ConstId, DefWithBodyId, HasModule, ItemContainerId, Lookup, VariantId};
+use ra_ap_hir_ty::db::HirDatabase;
+use ra_ap_hir_ty::method_resolution::{CandidateId, lookup_impl_const};
+use ra_ap_hir_ty::next_solver::infer::DbInternerInferExt;
+use ra_ap_hir_ty::next_solver::{DbInterner, GenericArgs, Ty, TyKind, TypingMode};
+use ra_ap_hir_ty::{InferenceResult, ParamEnvAndCrate};
+use ra_ap_ide_db::RootDatabase;
+
+/// An integer, by the kind of its type: clippy's patterns tell an unsigned 1 from a signed one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Int {
+    Signed(i128),
+    Unsigned(u128),
+}
+
+/// Why there is no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum No {
+    /// It is no constant for clippy.
+    Constant,
+    /// It may be one, and rust-analyzer can't say which.
+    Answer,
+}
+
+/// Clippy's `Constant`.
+#[derive(Clone, Debug)]
+enum Value<'db> {
+    /// The bits of the type's width; the others are 0.
+    Int(u128),
+    Bool(bool),
+    Ref(Box<Value<'db>>),
+    /// The bytes of a struct.
+    Struct(Box<[u8]>, Ty<'db>),
+    /// An `f32` or an `f64`, which an `if` may compare; clippy folds no other float.
+    F32(f32),
+    F64(f64),
+}
+
+type Result<T> = std::result::Result<T, No>;
+
+/// What a body's constants are read with.
+pub(crate) struct Consts<'db> {
+    pub(crate) db: &'db RootDatabase,
+    pub(crate) def: DefWithBodyId,
+    pub(crate) body: &'db Body,
+    pub(crate) infer: &'db InferenceResult<'db>,
+}
+
+/// Clippy's `eval_int` for what needs no type: an integer literal, and one with a `-` before it.
+pub(crate) fn literal(body: &Body, expr: ExprId) -> Option<Int> {
+    let digits = |expr: ExprId| match body[expr] {
+        Expr::Literal(Literal::Int(n, _)) => Some(n.cast_unsigned()),
+        Expr::Literal(Literal::Uint(n, _)) => Some(n),
+        _ => None,
+    };
+    match body[expr] {
+        Expr::UnaryOp { expr, op: UnaryOp::Neg } => digits(expr).map(|n| Int::Signed(n.cast_signed().wrapping_neg())),
+        _ => digits(expr).map(Int::Unsigned),
+    }
+}
+
+/// Whether `expr` is of a kind that clippy folds, so that its value needs types.
+pub(crate) fn may_fold(body: &Body, expr: ExprId) -> bool {
+    match &body[expr] {
+        Expr::Missing | Expr::Path(_) | Expr::If { .. } | Expr::Const(_) | Expr::Field { .. } | Expr::Literal(_) => true,
+        Expr::UnaryOp { expr, .. } | Expr::Ref { expr, .. } => may_fold(body, *expr),
+        Expr::BinaryOp { lhs, rhs, op: Some(op) } => {
+            !matches!(op, BinaryOp::Assignment { .. }) && may_fold(body, *lhs) && may_fold(body, *rhs)
+        }
+        Expr::Block { statements, tail: Some(tail), .. } => statements.is_empty() && may_fold(body, *tail),
+        Expr::Call { args, .. } => args.is_empty(),
+        _ => false,
+    }
+}
+
+impl<'db> Consts<'db> {
+    /// Clippy's `eval_int`.
+    pub(crate) fn int(&self, expr: ExprId) -> Result<Int> {
+        if let Some(literal) = literal(self.body, expr) {
+            return Ok(literal);
+        }
+        // What is no constant is none whatever its type is.
+        let value = self.expr(expr)?;
+        let ty = self.infer.expr_ty(expr);
+        let Some(int) = self.width(ty) else { return Err(unless_known(ty)) };
+        match value {
+            Value::Int(n) if int.signed => Ok(Int::Signed(int.extended(n))),
+            Value::Int(n) => Ok(Int::Unsigned(n)),
+            _ => Err(No::Constant),
+        }
+    }
+
+    fn width(&self, ty: Ty<'_>) -> Option<Width> {
+        let pointer = || self.db.target_data_layout_or_default(self.def.krate(self.db)).pointer_size().bits();
+        let (signed, bits) = match ty.inner().internee {
+            TyKind::Int(int) => (true, int.bit_width().unwrap_or_else(pointer)),
+            TyKind::Uint(int) => (false, int.bit_width().unwrap_or_else(pointer)),
+            _ => return None,
+        };
+        Some(Width { signed, bits: u32::try_from(bits).ok()? })
+    }
+
+    fn expr(&self, expr: ExprId) -> Result<Value<'db>> {
+        match &self.body[expr] {
+            Expr::Missing => Err(No::Answer),
+            Expr::Const(inner) => self.expr(*inner),
+            Expr::Block { statements, tail: Some(tail), .. } if statements.is_empty() => self.expr(*tail),
+            Expr::Literal(literal) => match literal {
+                Literal::Int(n, _) => Ok(Value::Int(n.cast_unsigned())),
+                Literal::Uint(n, _) => Ok(Value::Int(*n)),
+                Literal::Bool(b) => Ok(Value::Bool(*b)),
+                Literal::Float(f, _) => match self.infer.expr_ty(expr).inner().internee {
+                    TyKind::Float(of) if of.bit_width() == 32 => f.to_string().parse().map(Value::F32).map_err(|_| No::Answer),
+                    TyKind::Float(of) if of.bit_width() == 64 => f.to_string().parse().map(Value::F64).map_err(|_| No::Answer),
+                    TyKind::Float(_) => Err(No::Constant),
+                    _ => Err(No::Answer),
+                },
+                _ => Err(No::Constant),
+            },
+            Expr::Path(path) => self.path(expr, path),
+            Expr::Ref { expr, .. } => Ok(Value::Ref(Box::new(self.expr(*expr)?))),
+            Expr::UnaryOp { expr: of, op } => {
+                let value = self.expr(*of)?;
+                self.unary(*op, value, self.infer.expr_ty(expr))
+            }
+            Expr::If { condition, then_branch, else_branch } => match (self.expr(*condition)?, else_branch) {
+                (Value::Bool(true), _) => self.expr(*then_branch),
+                (Value::Bool(false), Some(other)) => self.expr(*other),
+                _ => Err(No::Constant),
+            },
+            Expr::BinaryOp { lhs, rhs, op: Some(op) } => self.binary(*op, *lhs, *rhs),
+            Expr::Call { callee, args } if args.is_empty() => self.max_value(expr, *callee),
+            Expr::Field { expr: base, name } => {
+                let ty = self.infer.expr_ty(*base);
+                if self.infer.expr_adjustment(*base).and_then(<[_]>::last).is_some_and(|a| a.target.as_ref() != ty) {
+                    return Err(No::Constant);
+                }
+                let Value::Struct(bytes, of) = self.expr(*base)? else { return Err(No::Constant) };
+                let Some((AdtId::StructId(id), _)) = of.as_adt() else { return Err(No::Constant) };
+                let field = VariantId::StructId(id).fields(self.db).field(name).ok_or(No::Answer)?;
+                let at = usize::try_from(field.into_raw().into_u32()).map_err(|_| No::Answer)?;
+                let layout = |ty: Ty<'db>| self.db.layout_of_ty(ty.store(), self.env().store()).map_err(|_| No::Answer);
+                let ty = self.infer.expr_ty(expr);
+                let start = layout(of)?.fields.offset(at).bytes_usize();
+                let end = start.checked_add(layout(ty)?.size.bytes_usize()).ok_or(No::Answer)?;
+                value(bytes.get(start..end).ok_or(No::Answer)?, ty)
+            }
+            _ => Err(No::Constant),
+        }
+    }
+
+    fn env(&self) -> ParamEnvAndCrate<'db> {
+        let param_env = self.db.trait_environment(self.def.generic_def(self.db));
+        ParamEnvAndCrate { param_env, krate: self.def.krate(self.db) }
+    }
+
+    /// The value of a named constant.
+    fn path(&self, expr: ExprId, path: &HirPath) -> Result<Value<'db>> {
+        let (id, args) = match self.infer.assoc_resolutions_for_expr(expr) {
+            Some((CandidateId::ConstId(id), args)) => (id, args),
+            Some(_) => return Err(No::Constant),
+            None if self.infer.variant_resolution_for_expr(expr).is_some() => return Err(No::Constant),
+            None => {
+                let mut resolver = self.def.resolver(self.db);
+                let _ = resolver.update_to_inner_scope(self.db, self.def, expr);
+                match resolver.resolve_path_in_value_ns_fully(self.db, path, self.body.expr_path_hygiene(expr)) {
+                    Some(ValueNs::ConstId(id)) => (id, GenericArgs::empty()),
+                    Some(_) => return Err(No::Constant),
+                    None => return Err(No::Answer),
+                }
+            }
+        };
+        self.named(id, args)
+    }
+
+    fn named(&self, id: ConstId, args: GenericArgs<'db>) -> Result<Value<'db>> {
+        let env = self.env();
+        let infcx = DbInterner::new_with(self.db, env.krate).infer_ctxt().build(TypingMode::PostAnalysis);
+        let (id, args) = lookup_impl_const(&infcx, env.param_env, id, args);
+        // A trait's own, for a type that isn't known yet: rustc has no value for it, whatever its default is.
+        if matches!(id.lookup(self.db).container, ItemContainerId::TraitId(_)) && args.types().next().is_none_or(|of| is_generic(of)) {
+            return Err(No::Constant);
+        }
+        match self.db.const_eval(id, args, Some(env)) {
+            Ok(made) => value(&made.memory, made.ty),
+            Err(_) if args.types().any(is_generic) => Err(No::Constant),
+            Err(_) => Err(No::Answer),
+        }
+    }
+
+    /// `i32::max_value()` and those of the other signed integers, the only calls that clippy has a value for.
+    fn max_value(&self, call: ExprId, callee: ExprId) -> Result<Value<'db>> {
+        let Some((CandidateId::FunctionId(f), _)) = self.infer.assoc_resolutions_for_expr(callee) else { return Err(No::Constant) };
+        let is_std = f.krate(self.db).data(self.db).origin.is_lang();
+        let name = ra_ap_hir_def::signatures::FunctionSignature::of(self.db, f).name.as_str().to_owned();
+        match self.width(self.infer.expr_ty(call)) {
+            // Clippy leaves out `isize`.
+            Some(int) if is_std && name == "max_value" && int.signed && !self.is_isize(call) => Ok(Value::Int(int.max().cast_unsigned())),
+            _ => Err(No::Constant),
+        }
+    }
+
+    fn is_isize(&self, expr: ExprId) -> bool {
+        matches!(self.infer.expr_ty(expr).inner().internee, TyKind::Int(int) if int.bit_width().is_none())
+    }
+
+    fn unary(&self, op: UnaryOp, value: Value<'db>, ty: Ty<'_>) -> Result<Value<'db>> {
+        match (op, value) {
+            (UnaryOp::Deref, Value::Ref(inner)) => Ok(*inner),
+            (UnaryOp::Deref, value) => Ok(value),
+            (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+            (UnaryOp::Neg, Value::F32(f)) => Ok(Value::F32(-f)),
+            (UnaryOp::Neg, Value::F64(f)) => Ok(Value::F64(-f)),
+            (op, Value::Int(n)) => {
+                let int = self.width(ty).ok_or_else(|| unless_known(ty))?;
+                match op {
+                    UnaryOp::Not => Ok(Value::Int(int.clipped(!n))),
+                    _ if int.signed => {
+                        let negated = int.extended(n).checked_neg().filter(|n| int.fits(*n)).ok_or(No::Constant)?;
+                        Ok(Value::Int(int.clipped(negated.cast_unsigned())))
+                    }
+                    _ => Err(No::Constant),
+                }
+            }
+            _ => Err(No::Constant),
+        }
+    }
+
+    fn binary(&self, op: BinaryOp, left: ExprId, right: ExprId) -> Result<Value<'db>> {
+        let l = self.expr(left)?;
+        // `true || x` has a value whatever `x` is.
+        match (op, &l) {
+            (BinaryOp::LogicOp(LogicOp::And), Value::Bool(false)) => return Ok(Value::Bool(false)),
+            (BinaryOp::LogicOp(LogicOp::Or), Value::Bool(true)) => return Ok(Value::Bool(true)),
+            _ => {}
+        }
+        match (l, self.expr(right)?) {
+            (Value::Int(l), Value::Int(r)) => {
+                let ty = self.infer.expr_ty(left);
+                let int = self.width(ty).ok_or_else(|| unless_known(ty))?;
+                int.binary(op, l, r).map(|made| match made {
+                    Made::Int(n) => Value::Int(n),
+                    Made::Bool(b) => Value::Bool(b),
+                })
+            }
+            (Value::Bool(l), Value::Bool(r)) => match op {
+                BinaryOp::LogicOp(_) => Ok(Value::Bool(r)),
+                BinaryOp::ArithOp(ArithOp::BitXor) => Ok(Value::Bool(l ^ r)),
+                BinaryOp::ArithOp(ArithOp::BitAnd) => Ok(Value::Bool(l & r)),
+                BinaryOp::ArithOp(ArithOp::BitOr) => Ok(Value::Bool(l | r)),
+                _ => Err(No::Constant),
+            },
+            (Value::F32(l), Value::F32(r)) => match op {
+                BinaryOp::ArithOp(op) => folded(op, l, r).map(Value::F32),
+                op => compared(op, l.partial_cmp(&r)).map(Value::Bool),
+            },
+            (Value::F64(l), Value::F64(r)) => match op {
+                BinaryOp::ArithOp(op) => folded(op, l, r).map(Value::F64),
+                op => compared(op, l.partial_cmp(&r)).map(Value::Bool),
+            },
+            _ => Err(No::Constant),
+        }
+    }
+}
+
+/// Clippy's `mir_to_const`, as far as it leads to an integer.
+fn value<'db>(bytes: &[u8], ty: Ty<'db>) -> Result<Value<'db>> {
+    let bits = || {
+        let mut wide = [0; 16];
+        wide.get_mut(..bytes.len()).ok_or(No::Answer)?.copy_from_slice(bytes);
+        Ok(u128::from_le_bytes(wide))
+    };
+    match ty.inner().internee {
+        TyKind::Int(_) | TyKind::Uint(_) => Ok(Value::Int(bits()?)),
+        TyKind::Bool => Ok(Value::Bool(bits()? != 0)),
+        TyKind::Float(_) => float(bytes, ty),
+        _ if matches!(ty.as_adt(), Some((AdtId::StructId(_), _))) => Ok(Value::Struct(bytes.into(), ty)),
+        _ => Err(unless_known(ty)),
+    }
+}
+
+/// The value of the bytes of a float of the type `ty`.
+fn float<'db>(bytes: &[u8], ty: Ty<'_>) -> Result<Value<'db>> {
+    let wide = |bytes: &[u8]| bytes.try_into().map(f64::from_le_bytes);
+    match (ty.inner().internee, bytes.len()) {
+        (TyKind::Float(of), _) if !matches!(of.bit_width(), 32 | 64) => Err(No::Constant),
+        (TyKind::Float(_), 4) => bytes.try_into().map(|b| Value::F32(f32::from_le_bytes(b))).map_err(|_| No::Answer),
+        (TyKind::Float(_), _) => wide(bytes).map(Value::F64).map_err(|_| No::Answer),
+        _ => Err(No::Answer),
+    }
+}
+
+fn folded<T>(op: ArithOp, l: T, r: T) -> Result<T>
+where
+    T: std::ops::Add<Output = T> + std::ops::Sub<Output = T> + std::ops::Mul<Output = T>,
+    T: std::ops::Div<Output = T> + std::ops::Rem<Output = T>,
+{
+    match op {
+        ArithOp::Add => Ok(l + r),
+        ArithOp::Sub => Ok(l - r),
+        ArithOp::Mul => Ok(l * r),
+        ArithOp::Div => Ok(l / r),
+        ArithOp::Rem => Ok(l % r),
+        _ => Err(No::Constant),
+    }
+}
+
+/// What the comparison `op` says of two numbers in `order`, which those have none in when one is a NaN.
+fn compared(op: BinaryOp, order: Option<std::cmp::Ordering>) -> Result<bool> {
+    let BinaryOp::CmpOp(op) = op else { return Err(No::Constant) };
+    Ok(match op {
+        CmpOp::Eq { negated } => order.is_some_and(std::cmp::Ordering::is_eq) != negated,
+        CmpOp::Ord { ordering: Ordering::Less, strict } => order.is_some_and(|o| o.is_lt() || (!strict && o.is_eq())),
+        CmpOp::Ord { ordering: Ordering::Greater, strict } => order.is_some_and(|o| o.is_gt() || (!strict && o.is_eq())),
+    })
+}
+
+/// Why there is no value of the type `ty`, which isn't one that clippy folds.
+fn unless_known(ty: Ty<'_>) -> No {
+    if super::bodies::is_unknown(ty) { No::Answer } else { No::Constant }
+}
+
+/// Whether a type names a parameter of what it is in. One that hides it deeper is taken for a type that is known.
+fn is_generic(ty: Ty<'_>) -> bool {
+    match ty.inner().internee {
+        TyKind::Param(_) | TyKind::Alias(..) => true,
+        TyKind::Ref(_, of, _) | TyKind::Slice(of) | TyKind::Array(of, _) => is_generic(of),
+        TyKind::Tuple(of) => of.iter().any(is_generic),
+        TyKind::Adt(_, args) => args.types().any(is_generic),
+        _ => false,
+    }
+}
+
+/// An integer type.
+#[derive(Clone, Copy, Debug)]
+struct Width {
+    signed: bool,
+    bits: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Made {
+    Int(u128),
+    Bool(bool),
+}
+
+impl Width {
+    /// `n` without the bits that the type hasn't.
+    fn clipped(self, n: u128) -> u128 {
+        n & (u128::MAX >> (128 - self.bits))
+    }
+
+    /// The signed number that the bits `n` are.
+    fn extended(self, n: u128) -> i128 {
+        (n << (128 - self.bits)).cast_signed() >> (128 - self.bits)
+    }
+
+    /// The greatest of a signed type.
+    fn max(self) -> i128 {
+        i128::MAX >> (128 - self.bits)
+    }
+
+    fn fits(self, n: i128) -> bool {
+        (!self.max()..=self.max()).contains(&n)
+    }
+
+    /// Clippy's `binop` for two integers: nothing for what overflows.
+    fn binary(self, op: BinaryOp, l: u128, r: u128) -> Result<Made> {
+        let shift = || u32::try_from(r).ok().filter(|r| *r < self.bits);
+        let BinaryOp::ArithOp(op) = op else {
+            let order = if self.signed { self.extended(l).cmp(&self.extended(r)) } else { l.cmp(&r) };
+            return compared(op, Some(order)).map(Made::Bool);
+        };
+        let made = match (op, self.signed) {
+            (ArithOp::BitXor, _) => Some(l ^ r),
+            (ArithOp::BitOr, _) => Some(l | r),
+            (ArithOp::BitAnd, _) => Some(l & r),
+            (ArithOp::Shl, _) => shift().map(|by| self.clipped(l << by)),
+            (ArithOp::Shr, false) => shift().map(|by| l >> by),
+            (ArithOp::Shr, true) => shift().map(|by| self.clipped((self.extended(l) >> by).cast_unsigned())),
+            (op, true) => {
+                let (l, r) = (self.extended(l), self.extended(r));
+                let made = match op {
+                    ArithOp::Add => l.checked_add(r),
+                    ArithOp::Sub => l.checked_sub(r),
+                    ArithOp::Mul => l.checked_mul(r),
+                    ArithOp::Div => l.checked_div(r),
+                    // The least number modulo -1 panics too.
+                    _ if l == !self.max() && r == -1 => None,
+                    _ => l.checked_rem(r),
+                };
+                made.filter(|n| self.fits(*n)).map(|n| self.clipped(n.cast_unsigned()))
+            }
+            (op, false) => {
+                let made = match op {
+                    ArithOp::Add => l.checked_add(r),
+                    ArithOp::Sub => l.checked_sub(r),
+                    ArithOp::Mul => l.checked_mul(r),
+                    ArithOp::Div => l.checked_div(r),
+                    _ => l.checked_rem(r),
+                };
+                made.filter(|n| self.clipped(*n) == *n)
+            }
+        };
+        made.map(Made::Int).ok_or(No::Constant)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn made(signed: bool, bits: u32, op: ArithOp, l: i128, r: i128) -> Result<Made> {
+        let int = Width { signed, bits };
+        int.binary(BinaryOp::ArithOp(op), int.clipped(l.cast_unsigned()), int.clipped(r.cast_unsigned()))
+    }
+
+    /// The bits of `n` in `bits` bits.
+    fn int(bits: u32, n: i128) -> Made {
+        Made::Int(Width { signed: true, bits }.clipped(n.cast_unsigned()))
+    }
+
+    #[test]
+    fn what_overflows_has_no_value() {
+        let none = Err(No::Constant);
+        assert_eq!(made(true, 8, ArithOp::Add, 127, 1), none);
+        assert_eq!(made(true, 8, ArithOp::Sub, -128, 1), none);
+        assert_eq!(made(false, 8, ArithOp::Sub, 0, 1), none);
+        assert_eq!(made(false, 8, ArithOp::Mul, 16, 16), none);
+        assert_eq!(made(true, 128, ArithOp::Add, i128::MAX, 1), none);
+        for op in [ArithOp::Div, ArithOp::Rem] {
+            assert_eq!(made(true, 32, op, i128::from(i32::MIN), -1), none);
+            assert_eq!(made(true, 32, op, 1, 0), none);
+            assert_eq!(made(false, 32, op, 1, 0), none);
+        }
+        for op in [ArithOp::Shl, ArithOp::Shr] {
+            assert_eq!(made(true, 32, op, 1, 32), none);
+            assert_eq!(made(true, 32, op, 1, -1), none);
+            assert_eq!(made(false, 32, op, 1, 32), none);
+        }
+    }
+
+    #[test]
+    fn integers_wrap_to_their_width() {
+        assert_eq!(made(true, 32, ArithOp::Sub, 1, 2), Ok(int(32, -1)));
+        assert_eq!(made(true, 8, ArithOp::Shr, -2, 1), Ok(int(8, -1)));
+        assert_eq!(made(false, 8, ArithOp::Shl, 0xff, 4), Ok(int(8, 0xf0)));
+        assert_eq!(made(false, 128, ArithOp::Add, -2, 1), Ok(Made::Int(u128::MAX)));
+        assert_eq!(made(true, 64, ArithOp::Rem, -7, 2), Ok(int(64, -1)));
+        let less = BinaryOp::CmpOp(CmpOp::Ord { ordering: Ordering::Less, strict: true });
+        let minus = |signed| Width { signed, bits: 8 }.binary(less, 0xff, 1);
+        assert_eq!((minus(true), minus(false)), (Ok(Made::Bool(true)), Ok(Made::Bool(false))));
+    }
+}
