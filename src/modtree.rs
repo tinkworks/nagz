@@ -175,16 +175,17 @@ fn file_modules(text: &str) -> impl Iterator<Item = usize> {
     })
 }
 
-/// `text` without the blanks and comments that it starts with, or `None` for so long a comment that its end isn't looked for.
+/// `text` without the blanks and comments that it starts with, or `None` where they are so long that their end isn't looked for.
 fn after_blanks(text: &str) -> Option<&str> {
-    let mut rest = text.trim_start();
+    // Each of many places in a file may have the same ones after it.
+    let near = &text[..text.floor_char_boundary(500)];
+    let mut rest = near.trim_start();
     while rest.starts_with("//") || rest.starts_with("/*") {
         let end = if rest.starts_with("//") { "\n" } else { "*/" };
-        // Each of many places in a file may have one.
-        let near = &rest[..rest.floor_char_boundary(500)];
-        rest = rest[near.find(end)? + end.len()..].trim_start();
+        rest = rest[rest.find(end)? + end.len()..].trim_start();
     }
-    Some(rest)
+    // A lone `/` may start one more.
+    (rest.len() > 1 || near.len() == text.len()).then(|| &text[near.len() - rest.len()..])
 }
 
 /// Whether a `use` in `text` gives `include` another name. In a sentence, no `;` is so near.
@@ -489,10 +490,12 @@ pub struct Summary {
 pub fn summarize(text: &str) -> Summary {
     let (modules, macros) = (declares_file_module(text), arguments::may_rename_std(text));
     let has_rules = text.contains("macro_rules");
-    let made = text.contains("OUT_DIR") && text.contains("include");
-    let includes = includes(text).next().is_some();
+    // Most files have no such word, and each look at a whole text counts: one without a summary to keep is read in every run.
+    let include = text.contains("include");
+    let made = include && text.contains("OUT_DIR");
+    let includes = include && includes(text).next().is_some();
     // `use std::include as inc;` has any `inc!` load a file.
-    let any = (has_rules && names_a_module(text)) || renames_include(text);
+    let any = (has_rules && names_a_module(text)) || (include && renames_include(text));
     let mut summary = Summary { has_rules, loaders: Loaders { any, ..Loaders::default() }, ..Summary::default() };
     if !modules && !macros && !made && !includes {
         return summary;

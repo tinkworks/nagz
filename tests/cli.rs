@@ -1328,6 +1328,31 @@ fn a_member_outside_of_the_directory_may_turn_a_feature_on() {
         ("b/src/lib.rs", ""),
     ];
     assert_eq!(lines_with(&files, "crates", "a/src/lib.rs", &[]), [2]);
+    // A package that says which workspace it is in, one in its own directory.
+    let inside = format!("{}[features]\nx = []\n", DENY_UNWRAP.replace("[lints", "workspace = \"ws\"\n[lints"));
+    let b = "[package]\nname = \"b\"\nworkspace = \"../r/ws\"\n[dependencies]\na = { path = \"../r\", features = [\"x\"] }\n";
+    let in_it = b.replace("../r/ws", "../ws").replace("../r\"", "..\"");
+    for (members, at, b) in [("\"..\", \"../../b\"", "b", b), ("\"..\", \"../b\"", "r/b", &in_it)] {
+        let (manifest, of_b) = (format!("[workspace]\nresolver = \"3\"\nmembers = [{members}]\n"), format!("{at}/Cargo.toml"));
+        let files = [
+            ("r/Cargo.toml", inside.as_str()),
+            ("r/src/lib.rs", &lib),
+            ("r/ws/Cargo.toml", &manifest),
+            (&of_b, b),
+            (&format!("{at}/src/lib.rs"), ""),
+        ];
+        assert_eq!(lines_with(&files, "r", "src/lib.rs", &[]), [2], "{members}");
+    }
+    // A workspace that excludes the package, below one that has it.
+    let files = [
+        ("Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"in/a\", \"b\"]\n"),
+        ("in/Cargo.toml", "[workspace]\nexclude = [\"a\"]\n"),
+        ("in/a/Cargo.toml", &a),
+        ("in/a/src/lib.rs", &lib),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\n[dependencies]\na = { path = \"../in/a\", features = [\"x\"] }\n"),
+        ("b/src/lib.rs", ""),
+    ];
+    assert_eq!(lines_with(&files, "in/a", "src/lib.rs", &[]), [2]);
     // A package that says which workspace it is in, one that isn't above it.
     let says = a.replace("[lints", "workspace = \"../w\"\n[lints");
     let files = [("a/Cargo.toml", says.as_str()), ("a/src/lib.rs", &lib), ("w/Cargo.toml", "[workspace]\nmembers = [\"../a\", \"b\"]\n")];

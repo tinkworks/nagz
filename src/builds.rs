@@ -334,17 +334,18 @@ fn roots<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>) -> impl Iterat
 }
 
 /// The packages of `docs` in which a feature may be on that no manifest here asks for, as something that isn't read may: another
-/// workspace that has this one's root for a member, a member outside of the tree, a package outside of the tree that a `path` leads to and that may lead back, and,
+/// workspace that has this one's root for a member or that it says it is in, a member outside of the tree, a package outside of the
+/// tree that a `path` leads to and that may lead back, and,
 /// of a package that a `[patch]` puts in the place of a registry's and of those that it depends on, any crate of the registry.
 fn asked_from_outside<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>, in_run: &BTreeSet<PathBuf>) -> BTreeSet<&'a Path> {
     let root = docs.get(files.root());
     // Cargo looks above a directory without a manifest too.
     let a_member = root.is_none_or(|doc| !doc.contains_key("workspace")) && files.in_a_workspace_above();
     let outside = |path: &Path| !inside(files.root(), path);
-    // Or one has members outside of the tree: its own, or those of the workspace that a package says it is in.
+    // Or one has members outside of the tree, or says that it is in another workspace: whose members those are isn't followed,
+    // wherever that is.
     let members_outside = roots(files, docs).any(|(dir, doc)| {
-        let says = doc.get("package").and_then(|p| p.get("workspace")).and_then(Value::as_str);
-        listed(doc, "members", dir).iter().any(|m| outside(m)) || says.is_some_and(|to| outside(&lexical(&dir.join(to))))
+        doc.get("package").is_some_and(|p| p.get("workspace").is_some()) || listed(doc, "members", dir).iter().any(|m| outside(m))
     });
     let empty = Table::new();
     let by_path = |dir: &Path| -> Vec<PathBuf> {

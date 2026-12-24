@@ -77,16 +77,16 @@ pub(crate) fn cargo_above(root: &Path) -> Vec<Option<String>> {
     places.filter(|path| on_disk(path)).map(|path| disk_text(&path)).collect()
 }
 
-/// Whether the nearest manifest on the disk above the directory `root` that has a `[workspace]` may have a package there for a member.
-/// One that can't be read may.
+/// Whether a manifest on the disk above the directory `root` that has a `[workspace]` may have a package there for a member: cargo looks
+/// on above one that excludes it. One that can't be read may.
 pub(crate) fn workspace_above(root: &Path) -> bool {
     let Ok(root) = std::fs::canonicalize(root) else { return false };
     let above = root.ancestors().skip(1).filter(|dir| on_disk(&dir.join("Cargo.toml")));
-    let mut said = above.filter_map(|dir| match disk_text(&dir.join("Cargo.toml")).and_then(|text| text.parse::<toml::Table>().ok()) {
-        Some(doc) => doc.contains_key("workspace").then(|| may_have_member(&doc, dir, &root)),
-        None => Some(true),
+    let mut said = above.map(|dir| match disk_text(&dir.join("Cargo.toml")).and_then(|text| text.parse::<toml::Table>().ok()) {
+        Some(doc) => may_have_member(&doc, dir, &root),
+        None => true,
     });
-    said.next().unwrap_or(false)
+    said.any(|may| may)
 }
 
 /// Where clippy starts to look when `CLIPPY_CONF_DIR` is `value`, for [`Config::conf_dir`](crate::Config::conf_dir): from
