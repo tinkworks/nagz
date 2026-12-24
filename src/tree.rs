@@ -766,7 +766,7 @@ fn take_reexports(packages: &mut Packages<'_>, files: &mut [(PathBuf, usize)], r
         if !found.is_empty() {
             own.insert(dir.clone(), packages.configs.len() + configs.len());
             let mut config = config.clone();
-            config.reexports = found;
+            config.change_both(|config| config.reexports = found.clone());
             configs.push(config);
         }
     }
