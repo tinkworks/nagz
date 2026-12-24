@@ -74,8 +74,9 @@ template, so a bump is made there and copied out, never here.
 - `tests/props/` — property tests (tear): generated crates against real clippy (`KNOWN` lists the differences filed as #42) and
   properties that need no clippy (README, "Property tests"). `snippets.rs` has a small text for a lint: a new lint gets one, and a line in `GENERATED`. `NAGZ_PROPS=weekly` runs many cases at a random seed.
   `src/files/props.rs` holds the paths of `files.rs` against the kernel, on trees with symbolic links.
-- `src/levels.rs`, `proofs/levels/` — how levels combine, in the Rust that Aeneas translates to Lean, and its translation. A test
-  fails when the code changes without a new one: `scripts/proofs.sh update`. Nothing is proved about it yet (#36).
+- `src/levels.rs`, `proofs/levels/` — how levels combine, in the Rust that Aeneas translates to Lean, its translation
+  (`Levels.lean`, generated) and what is proved of it (`Proofs.lean`, by hand; README, "Proofs"). A test fails when one of them
+  changes without a run of `scripts/proofs.sh update`, which needs elan.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee or nagz ports since; a directory beside one holds the files it loads.
 - `src/speed.rs`, `tests/speed/` — the speed guard: the work of each lint on a fixed corpus, and its record.
@@ -83,7 +84,7 @@ template, so a bump is made there and copied out, never here.
 - `scripts/fidelity.sh` — real clippy against the marks of `fixtures/*.rs.txt` (not `levels.rs.txt`, one with a `clippy.toml` of its own, or the
   seeded ones, which `scoreboard.py fixtures` runs).
 - `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
-  and the recommendation in its README.
+  and the recommendation in its README. `--index` there is #9's table, with `large_enum_variant` on layouts that rustc gives (#32).
 - `scripts/offline_registry.py` — the lints of batch 12 against clippy on the crates of a local cargo registry (README, batch 12).
 - `scripts/registry.py` — nagz against clippy on the most downloaded crates of crates.io, for some lints (README, batch 1); `classify` says which
   of nagz's extra findings are code under a `cfg` that clippy's run didn't build.

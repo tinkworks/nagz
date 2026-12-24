@@ -7,7 +7,9 @@
 //! (`--body`) or by a new function. After an edit `--with` a text the findings are printed again, after a line `== `
 //! and the file. What rust-analyzer panics on is named on stderr, and the exit code is then 3.
 //!
-//! `--doc-links [--private-items]` and `--index` are two other experiments, in `doclinks.rs` and `index.rs`.
+//! `--doc-links [--private-items]` and `--index [--layouts <directory>]` are two other experiments, in `doclinks.rs` and
+//! `index.rs`. `--index` checks `clippy::large_enum_variant` too (`large_enum.rs`), with the sizes of std's types that rustc
+//! gave once for the toolchain (`layouts.rs`): they are kept in the directory, `nagz-hir` in cargo's target directory by default.
 //!
 //! `--errors [--target TRIPLE] [--no-default-features] [--cargo-config FILE] [--cfg NAME]..` prints the compile errors that
 //! the workspace has on that target instead (`errors.rs`), and again for each `--overlay DIR`: the workspace with the files
@@ -32,6 +34,8 @@ use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
 use ra_ap_project_model::{
     CargoConfig, CargoFeatures, CfgOverrides, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource,
 };
+use ra_ap_syntax::ast::HasName;
+use ra_ap_syntax::{AstNode, ast};
 use ra_ap_vfs::{FileId, Vfs, VfsPath};
 
 /// The bytes the process holds now, counted by the allocator: what `--random` reports, and `engine/props.rs` tests.
@@ -48,6 +52,8 @@ mod doclinks;
 mod engine;
 mod errors;
 mod index;
+mod large_enum;
+mod layouts;
 
 struct Args {
     root: PathBuf,
@@ -62,6 +68,8 @@ struct Args {
     cargo_config: Option<PathBuf>,
     cfgs: Vec<String>,
     overlays: Vec<PathBuf>,
+    /// Where the layouts of std's types are kept.
+    layouts: Option<PathBuf>,
     edits: Vec<Edit>,
     /// `--random N [--seed S]`: N edits to random files of the workspace, one process.
     random: usize,
@@ -102,6 +110,7 @@ fn args() -> Result<Args, String> {
         cargo_config: None,
         cfgs: Vec::new(),
         overlays: Vec::new(),
+        layouts: None,
         edits: Vec::new(),
         random: 0,
         types: 1,
@@ -136,6 +145,7 @@ fn args() -> Result<Args, String> {
             }
             "--cfg" => out.cfgs.push(value()?),
             "--overlay" => out.overlays.push(value()?.into()),
+            "--layouts" => out.layouts = Some(value()?.into()),
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
@@ -197,6 +207,7 @@ fn main() {
     not_linted.extend(failed);
     // A crate root rust-analyzer can't read isn't a crate for it: no file of the vfs, so the loop below never sees it.
     let roots = crate_roots(&workspace);
+    let layouts = args.layouts.clone().unwrap_or_else(|| target_directory(&workspace, &root).join("nagz-hir"));
     workspace.set_build_scripts(scripts);
     let not_built = not_built(&workspace);
     let known_cfgs = !workspace.rustc_cfg.is_empty();
@@ -263,6 +274,7 @@ fn main() {
                 counts.unknown_must_use,
                 counts.unknown_unwrap
             );
+            large_enums(&sema, &vfs, &root, &files, &layouts, &mut found);
             eprintln!("nagz-hir: peak RSS {}", peak());
             print(&found);
         });
@@ -341,6 +353,40 @@ fn compile_errors(
 fn shown(vfs: &Vfs, root: &Path, file: FileId) -> String {
     let path = vfs.file_path(file).to_string();
     Path::new(&path).strip_prefix(root).expect("under the root").display().to_string()
+}
+
+/// `clippy::large_enum_variant`, with the layouts kept in `dir`.
+fn large_enums(sema: &Semantics<'_, RootDatabase>, vfs: &Vfs, root: &Path, files: &[FileId], dir: &Path, found: &mut BTreeSet<Finding>) {
+    let t = Instant::now();
+    let mut facts = layouts::Facts::open(root, dir).unwrap_or_else(|e| fail(&e));
+    let checked = large_enum::check(sema, files, &mut facts).unwrap_or_else(|e| fail(&e));
+    for node in &checked.large {
+        let message = "large size difference between variants".to_owned();
+        index::report(sema, node, "clippy::large_enum_variant", message, found, vfs, root);
+    }
+    // clippy reports these in the macro; `report` has no place for them.
+    let in_macros = checked.large.iter().filter(|node| sema.original_range_opt(node).is_none());
+    let in_macros = in_macros.map(|node| (node.clone(), "it is too large, and a macro's own definition writes it".to_owned()));
+    let unknown: Vec<_> = checked.unknown.iter().cloned().chain(in_macros).collect();
+    for (node, why) in &unknown {
+        let name = ast::Enum::cast(node.clone()).and_then(|e| e.name());
+        let range = sema.original_range(name.as_ref().map_or(node, |name| name.syntax()));
+        let file = range.file_id.file_id(sema.db);
+        let text = sema.parse_guess_edition(file).syntax().text().to_string();
+        let line = text[..usize::from(range.range.start())].matches('\n').count() + 1;
+        let path = vfs.file_path(file).to_string();
+        let path = Path::new(&path).strip_prefix(root).unwrap_or(Path::new(&path)).display().to_string();
+        eprintln!("nagz-hir: large_enum_variant: unknown: {path}:{line}: {why}");
+    }
+    eprintln!(
+        "nagz-hir: large_enum_variant {} enums {:.2} s, {} unknown; layouts: {} kept, {} probed in {} runs of rustc",
+        checked.enums,
+        t.elapsed().as_secs_f64(),
+        unknown.len(),
+        facts.len(),
+        facts.probed,
+        facts.runs
+    );
 }
 
 /// Returns whether everything could be linted, each time.
@@ -521,6 +567,14 @@ fn workspace_files(vfs: &Vfs, root: &Path) -> Vec<FileId> {
         .collect();
     files.sort();
     files.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Where cargo builds the workspace.
+fn target_directory(workspace: &ProjectWorkspace, root: &Path) -> PathBuf {
+    match &workspace.kind {
+        ProjectWorkspaceKind::Cargo { cargo, .. } => AsRef::<Path>::as_ref(cargo.target_directory()).to_owned(),
+        _ => root.join("target"),
+    }
 }
 
 /// The root file of each target of the workspace's own packages.

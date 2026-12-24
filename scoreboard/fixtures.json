@@ -485,7 +485,7 @@
     "clippy_only": 0
   },
   "clippy::map_unwrap_or": {
-    "both": 50,
+    "both": 58,
     "nagz_only": 0,
     "clippy_only": 0
   },
