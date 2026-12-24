@@ -238,7 +238,7 @@ pub fn build_timed(db: &RootDatabase) -> Index {
     index
 }
 
-fn report(
+pub fn report(
     sema: &Semantics<'_, RootDatabase>,
     node: &SyntaxNode,
     lint: &'static str,
@@ -254,7 +254,13 @@ fn report(
     // An expression's outer attributes (`#[cfg(unix)] call();`) are part of its node; rustc's span starts after them.
     if range.range == node.text_range()
         && let Some(first) = node.children_with_tokens().find(|e| {
-            !matches!(e.kind(), ra_ap_syntax::SyntaxKind::ATTR | ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT)
+            !matches!(
+                e.kind(),
+                ra_ap_syntax::SyntaxKind::ATTR
+                    | ra_ap_syntax::SyntaxKind::WHITESPACE
+                    | ra_ap_syntax::SyntaxKind::COMMENT
+                    | ra_ap_syntax::SyntaxKind::DOC_COMMENT
+            )
         })
     {
         range.range = ra_ap_syntax::TextRange::new(first.text_range().start(), range.range.end());

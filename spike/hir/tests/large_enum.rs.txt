@@ -1,0 +1,86 @@
+// Each `//~` marks a line where real clippy reports `large_enum_variant`: tests/cli.rs runs both on this file.
+#![allow(dead_code)]
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::time::{Duration, Instant, SystemTime};
+
+// The threshold: more than 200 bytes apart.
+pub enum At { A([u8; 200]), B }
+pub enum Over { A([u8; 201]), B } //~
+pub enum Second { A([u8; 300]), B([u8; 101]), C }
+pub enum One { A([u8; 900]) }
+pub enum Padding { A(u8, u64, [u8; 192]), B } //~
+
+// A niche keeps the tag: 25 pointers are 200 bytes, and a tag beside each would make 400.
+pub struct Payload { bytes: [u64; 9], name: String }
+pub enum BoxNiche { A([Option<Box<Payload>>; 25]), B }
+pub enum BoxNicheOver { A([Option<Box<Payload>>; 25], bool), B } //~
+pub enum StdNiche { A([Option<Box<u8>>; 25]), B }
+pub enum StringNiche { A([Option<String>; 8], u64), B }
+pub enum StringNicheOver { A([Option<String>; 8], u64, u8), B } //~
+pub enum DynNiche { A([Option<Box<dyn Fn(&str) -> Payload>>; 12], u64), B }
+pub enum NoNiche { A([Option<u64>; 12]), B }
+pub enum NoNicheOver { A([Option<u64>; 13]), B } //~
+
+// Types of std.
+pub enum Maps { A(HashMap<String, Payload>, BTreeMap<u8, u8>, VecDeque<Payload>, PathBuf, [u8; 72]), B }
+pub enum MapsOver { A(HashMap<String, Payload>, BTreeMap<u8, u8>, VecDeque<Payload>, PathBuf, [u8; 73]), B } //~
+pub enum Times { A(Duration, Instant, SystemTime, Option<Instant>, [u8; 136]), B }
+pub enum TimesOver { A(Duration, Instant, SystemTime, Option<Instant>, [u8; 137]), B } //~
+pub enum Shared { A(Arc<Payload>, Rc<RefCell<Payload>>, Arc<str>, Arc<dyn std::any::Any + Send>, [u8; 152]), B(Cell<u8>) }
+pub enum Borrowed<'a> { A(Cow<'a, str>, &'a [Payload], &'a Payload, [u8; 161]), B } //~
+pub enum Cells { A(RefCell<Payload>, RefCell<[u8; 120]>), B } //~
+pub enum Functions { A(fn(Payload) -> u8, *const Payload, [u8; 184]), B }
+
+pub enum Atomics { A(Arc<AtomicBool>, AtomicU64, AtomicBool, [u8; 183]), B }
+pub enum AtomicsOver { A(Arc<AtomicBool>, AtomicU64, AtomicBool, [u8; 184]), B } //~
+
+// Types of this crate, in other types.
+#[repr(C)] pub struct InOrder(u8, u64, u8, u64);
+#[repr(C, packed)] pub struct Packed(u8, u64, u8, u64);
+#[repr(align(128))] pub struct Aligned(u8);
+pub union Either { a: [u8; 9], b: u64 }
+pub enum Plain { A, B }
+#[repr(u32)] pub enum Numbered { A = 1, B = 70_000 }
+pub enum InOrders { A([InOrder; 6], [u8; 8]), B }
+pub enum InOrdersOver { A([InOrder; 6], [u8; 9]), B } //~
+pub enum Packs { A([Packed; 11]), B }
+pub enum Aligns { A(Aligned, [u8; 72]), B }
+pub enum AlignsOver { A(Aligned, [u8; 73]), B } //~
+pub enum Unions { A([Either; 13]), B } //~
+pub enum Plains { A([Plain; 196], Numbered), B }
+pub enum PlainsOver { A([Plain; 197], Numbered), B } //~
+pub enum Nested { A(Option<Payload>, Result<Payload, [u64; 20]>, [u8; 40]), B } //~
+type Alias = Option<Vec<Payload>>;
+pub enum Aliased { A([Alias; 9]), B } //~
+
+// Parameters count for nothing.
+pub enum Generic<T> { A(T, Option<T>, [T; 9], [u8; 200]), B(Vec<T>) }
+pub enum GenericOver<T> { A(T, Vec<T>, Option<Box<T>>, [u8; 193]), B(Vec<T>) } //~
+pub enum Length<const N: usize> { A([u8; N], [u8; 200]), B }
+pub enum LengthOver<const N: usize> { A([u8; N], [u8; 201]), B } //~
+pub struct Holder<T> { of: T, more: [u8; 150] }
+pub enum Held<T> { A(Holder<T>, Holder<u8>), B } //~
+
+// Where the enum is.
+/// Its docs and attributes are above the line that is reported.
+#[derive(Clone)]
+/// More of them.
+pub enum Documented { A([u8; 300]), B } //~
+#[allow(clippy::large_enum_variant)]
+pub enum Allowed { A([u8; 300]), B }
+pub fn body() -> usize {
+    enum Local { A([u8; 300]), B } //~
+    size_of::<Local>()
+}
+macro_rules! as_is { ($($t:tt)*) => { $($t)* } }
+as_is! {
+    pub enum FromACall { A([u8; 300]), B } //~
+}
+#[cfg(any())]
+pub enum Off { A([u8; 300]), B }

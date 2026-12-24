@@ -1,6 +1,7 @@
 //! The built binary on small crates: what it can't check is named and the exit code says so, never "0 findings".
 //! Crates are written under `CARGO_TARGET_TMPDIR`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -258,4 +259,68 @@ fn live_bytes_grow_over_edits_that_differ_in_their_types_without_pruning() {
     let live = live_after("live-no-prune", 300, 300, &["--no-prune"]);
     assert!(at(&live, 300).0 > at(&live, 100).0 + 6, "{live:?}");
     assert_eq!(at(&live, 300).1, 0, "{live:?}");
+}
+
+/// The lines of `src/lib.rs` where `text` reports `large_enum_variant`, in nagz-hir's format and rustc's.
+fn large_enums(text: &str) -> BTreeSet<usize> {
+    let mut lines = text.lines();
+    let mut found = BTreeSet::new();
+    while let Some(line) = lines.next() {
+        if line == "warning: large size difference between variants" {
+            let at = lines.next().and_then(|l| l.trim_start().strip_prefix("--> src/lib.rs:")).expect("a place");
+            found.insert(at.split(':').next().and_then(|n| n.parse().ok()).expect("a line"));
+        }
+    }
+    found
+}
+
+/// nagz#32: the lint on the index and real clippy report the same enums of a file with std's types, niches among them, and
+/// rustc is asked about those once: not by a second run, nor after an edit, nor for another crate with the same types.
+#[test]
+fn large_enum_variant_agrees_with_clippy_and_asks_rustc_once() {
+    let text = include_str!("large_enum.rs.txt");
+    let marked: BTreeSet<usize> = text.lines().enumerate().filter(|(_, l)| l.ends_with("//~")).map(|(n, _)| n + 1).collect();
+    let dir = krate("large-enum", text);
+    let layouts = dir.join("layouts");
+    let args = ["--index", "--layouts", layouts.to_str().expect("UTF-8")];
+
+    let clippy = Command::new(env!("CARGO"))
+        .args(["clippy", "--quiet", "--color=never", "--target-dir", "clippy"])
+        .current_dir(&dir)
+        .output()
+        .expect("clippy runs");
+    let clippy_said = String::from_utf8_lossy(&clippy.stderr).into_owned();
+    assert!(clippy.status.success(), "{clippy_said}");
+    assert_eq!(large_enums(&clippy_said), marked, "clippy against the marks");
+
+    let (code, stdout, stderr) = run(&dir, &args);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(large_enums(&stdout), marked, "nagz-hir against the marks: {stderr}");
+    assert!(stderr.contains(" 0 unknown; ") && !stderr.contains(" 0 probed "), "{stderr}");
+
+    std::fs::write(dir.join("src/lib.rs"), text.replace("[u8; 200]", "[u8; 210]")).expect("a file");
+    let (code, stdout, stderr) = run(&dir, &args);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(large_enums(&stdout).len() > marked.len(), "{stdout}");
+    assert!(stderr.contains(" 0 probed in 0 runs of rustc"), "{stderr}");
+}
+
+/// clippy reports an enum that a macro's own definition writes in the macro. The index has no such place, and says so.
+#[test]
+fn a_large_enum_that_a_macro_writes_is_named() {
+    let lib = "macro_rules! m { () => { pub enum E { A([u8; 300]), B } } }\nm!();\n";
+    let (code, stdout, stderr) = run(&krate("large-enum-macro", lib), &["--index"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(large_enums(&stdout).is_empty(), "{stdout}");
+    assert!(stderr.contains("large_enum_variant: unknown: src/lib.rs:2: it is too large"), "{stderr}");
+}
+
+/// A size that isn't known is said, and nothing is reported.
+#[test]
+fn an_enum_with_a_field_of_unknown_size_is_named_and_not_reported() {
+    let lib = "pub struct Mine([u8; 300]);\npub enum E { A(std::sync::Mutex<Mine>), B }\n";
+    let (code, stdout, stderr) = run(&krate("large-enum-unknown", lib), &["--index"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(large_enums(&stdout).is_empty(), "{stdout}");
+    assert!(stderr.contains("large_enum_variant: unknown: src/lib.rs:2: "), "{stderr}");
 }
