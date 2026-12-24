@@ -1,0 +1,433 @@
+//! An index that saw random edits says what a new one says, and what an engine without one finds. The workspace and its edits
+//! are those of `engine/props.rs`, and small ones for what they don't have.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use tear_pbt::prelude::*;
+use tear_pbt::property;
+
+use super::super::props::{Choices, FILES, HOT, SLOTS, engine, lines, load, render, slot_at};
+use super::change::{Red, red};
+use super::{Index, Now, Texts, build, check, store, update};
+
+fn texts_of(choices: &Choices) -> Texts {
+    FILES.iter().map(|(path, ..)| (*path).to_owned()).zip(render(choices)).collect()
+}
+
+fn now(texts: &Texts, old: Option<&Index>) -> Now {
+    let mut now = Now::new(BTreeMap::new(), texts.clone(), old, |_| None);
+    // Each crate is a package, so that what a path begins with counts. `/shared/` is none's: others load what is there.
+    let dirs = texts.keys().filter(|p| p.ends_with("/lib.rs") || p.ends_with("/main.rs"));
+    now.packages = dirs.map(|p| super::outline::dir_of(p).to_owned() + "/").collect();
+    now
+}
+
+/// Brings `old` up to `now` in every way there is and compares each with a new index. Returns the new index and how many
+/// facts were kept.
+fn agrees(old: &Index, now: &Now, engine: &mut super::Engine) -> Result<(Index, usize), String> {
+    let new = build(engine, now);
+    let findings = engine.check();
+    let whole = check(&new, now, &Red::default());
+    if whole != findings {
+        let (missed, stale) = (findings.difference(&whole).cloned().collect(), whole.difference(&findings).cloned().collect());
+        return Err(format!("a new index misses {:#?} and adds {:#?}", lines(&missed), lines(&stale)));
+    }
+    let red = red(old, &now.files, &now.includes);
+    let items: usize = now.files.values().map(|o| o.units.len()).sum();
+    if red.all.is_some() {
+        return Ok((new, 0));
+    }
+    let updated = update(engine, old, now, &red);
+    for (path, facts) in &new.facts {
+        for ((unit, new), had) in now.files[path].units.iter().zip(facts).zip(&updated.facts[path]) {
+            if new != had {
+                return Err(format!("{path} {}: kept {had:#?}\nand not {new:#?}", unit.key));
+            }
+        }
+    }
+    if store::write(&updated) != store::write(&new) {
+        return Err("the bytes of two equal indexes differ".into());
+    }
+    let some = check(old, now, &red);
+    let stale: BTreeSet<_> = some.difference(&findings).cloned().collect();
+    if !stale.is_empty() {
+        return Err(format!("a check with no engine adds {:#?}", lines(&stale)));
+    }
+    Ok((new, items - red.count()))
+}
+
+#[derive(Default)]
+struct Seen {
+    edits: usize,
+    kept: usize,
+    everything: usize,
+}
+
+/// Each edit against the index of the one before it, and against the first index: a branch that is far behind.
+fn edits_agree(start: &Choices, edits: &[(usize, usize)]) -> Result<Seen, String> {
+    let mut choices = start.clone();
+    let texts = texts_of(&choices);
+    let first = build(&engine(&render(&choices), 1), &now(&texts, None));
+    let read = store::read(&store::write(&first)).map_err(|e| format!("an index doesn't read back: {e}"))?;
+    if read != first {
+        return Err("an index reads back as another".into());
+    }
+    let mut last = read;
+    let mut seen = Seen::default();
+    for (n, &(slot, to)) in edits.iter().enumerate() {
+        choices[slot] = to;
+        let said = |e: String| format!("edit {n}, {} = {:?}: {e}", SLOTS[slot].0, SLOTS[slot].1[to % SLOTS[slot].1.len()]);
+        let texts = texts_of(&choices);
+        let mut engine = engine(&render(&choices), 1);
+        let (new, kept) = agrees(&last, &now(&texts, Some(&last)), &mut engine).map_err(said)?;
+        agrees(&first, &now(&texts, Some(&first)), &mut engine).map_err(|e| format!("from the first index, {}", said(e)))?;
+        seen.edits += 1;
+        seen.kept += kept;
+        seen.everything += usize::from(kept == 0);
+        last = new;
+    }
+    Ok(seen)
+}
+
+#[test]
+fn an_updated_index_is_a_new_one() {
+    let (edits_run, kept, everything) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let start = gens::vec(gens::usize_range(0..=5), SLOTS.len()..=SLOTS.len());
+    let edits = gens::vec(gens::tuple((gens::usize_range(0..=SLOTS.len() + 4 * HOT.len() - 1), gens::usize_range(0..=5))), 1..=6);
+    property((start, edits), |_cx, (start, edits): (Choices, Vec<(usize, usize)>)| {
+        let edits: Vec<_> = edits.iter().map(|&(n, to)| (slot_at(n), to)).collect();
+        match edits_agree(&start, &edits) {
+            Ok(seen) => {
+                edits_run.set(edits_run.get() + seen.edits);
+                kept.set(kept.get() + seen.kept);
+                everything.set(everything.get() + seen.everything);
+            }
+            Err(e) => prop_assert!(false, "{e}"),
+        }
+    })
+    .runs(std::env::var("NAGZ_HIR_RUNS").map_or(60, |n| n.parse().expect("a number of runs")))
+    .check();
+    eprintln!("{} edits, {} facts kept in all, {} edits kept none", edits_run.get(), kept.get(), everything.get());
+    assert!(everything.get() * 2 < edits_run.get(), "most edits must keep something, or this shows nothing");
+}
+
+/// Every slot, from its first text to each other: what the random test only meets with luck.
+#[test]
+fn every_single_edit_agrees() {
+    let mut wrong = Vec::new();
+    for (slot, (_, texts)) in SLOTS.iter().enumerate() {
+        let edits: Vec<(usize, usize)> = (1..texts.len()).map(|to| (slot, to)).collect();
+        wrong.extend(edits_agree(&vec![0; SLOTS.len()], &edits).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// What the workspace of `engine/props.rs` has no edits for: files and modules that come and go, items that move, imports of
+/// each scope, derives, sizes, and names that two items have. Each slot is a file's part, or a file that isn't always there.
+const SHAPES: [(&str, &str, &str); 9] = [
+    (
+        "/low/lib.rs",
+        "crate:low cfg:test",
+        "pub mod kinds;
+@low_mods@
+pub mod deep;
+@low_use@
+@low_items@
+pub fn pick() -> @pick@ { loop {} }
+pub fn hidden() -> impl Sized { kinds::Small::new().@hidden@ }
+pub struct Stuck;
+impl !Send for Stuck {}
+pub struct Given(@gives@);
+pub struct Gives;
+impl Gives { pub fn give(&self) -> Given { loop {} } }
+pub enum Choice { One, @variant@ }
+pub fn giver() -> Gives { Gives }
+pub trait Leak { fn leak(&self) -> Option<u8> { None } }
+impl<T: Send> Leak for T {}
+fn through_a_method() -> impl Sized { giver().give() }
+pub fn seen() { through_a_method().leak().unwrap(); }
+",
+    ),
+    (
+        "/low/kinds.rs",
+        "",
+        "@small_derive@
+pub struct Small { @small_fields@ }
+impl Small { pub const fn new() -> Small { loop {} } @small_items@ }
+@small_impls@
+pub enum Sized3 { A(Small), B(Inner), C }
+@inner_derive@
+pub struct Inner { pub at: @inner@ }
+pub type Alias = @alias@;
+pub const LEN: usize = @len@;
+pub struct Holds<T>(pub T, pub [u8; LEN]);
+impl<T: Clone> Clone for Holds<T> { fn clone(&self) -> Self { loop {} } }
+@holds_copy@
+",
+    ),
+    ("/low/extra.rs", "", "@extra@"),
+    (
+        "/low/deep/mod.rs",
+        "",
+        "pub mod inner;
+@deep_use@
+pub trait Reach { @reach@ }
+impl Reach for crate::kinds::Small {}
+impl Reach for crate::kinds::Inner { @reach_inner@ }
+pub fn free() -> Option<u8> { None }
+",
+    ),
+    (
+        "/low/deep/inner.rs",
+        "",
+        "use super::*;
+@inner_use@
+pub enum Wide { A([u8; 300]), B(@wide@) }
+pub enum Two { A(crate::kinds::Alias), B }
+pub fn body(s: &crate::kinds::Small, i: &crate::kinds::Inner) {
+    s.clone(); i.clone(); i.at.clone(); s.reach(); i.reach(); free(); free().unwrap(); named(); crate::pick(); crate::pick().clone();
+    let h = crate::kinds::Holds(1u8, [0; crate::kinds::LEN]); h.clone(); @inner_body@
+}
+fn named() -> @named@ { loop {} }
+",
+    ),
+    (
+        "/top/main.rs",
+        "crate:top deps:low cfg:test",
+        "@top_mods@
+use low::kinds::{self, Alias, Inner, Small};
+use low::deep::Reach;
+@top_use@
+fn main() { let s = Small::new(); let t = s.clone(); t.reach(); t.own(); low::pick(); help(); }
+fn uses(a: &Alias, i: &Inner) { a.clone(); i.reach().clone(); i.at.clone(); }
+@top_items@
+mod nested { @nested_use@ pub fn go(s: &low::kinds::Small) { s.reach(); s.own(); help(); } }
+",
+    ),
+    ("/top/more.rs", "", "@more@"),
+    (
+        "/top/tests.rs",
+        "",
+        "use super::*;
+#[test] fn t() { let s = Small::new(); s.clone(); help(); s.reach(); }
+",
+    ),
+    (
+        "/side/lib.rs",
+        "crate:side deps:low cfg:test",
+        "#![allow(unused_must_use)]
+pub fn side(s: &low::kinds::Small) { s.clone(); #[warn(unused_must_use)] { s.reach(); } low::pick().clone(); }
+pub struct Small; pub fn help() -> Option<u8> { None }
+mod picks { use low::Choice::*; pub fn two() { let Two = 1u8; Two.clone(); } }
+",
+    ),
+];
+
+const PARTS: [(&str, &[&str]); 33] = [
+    (
+        "low_mods",
+        &[
+            "",
+            "pub mod extra;",
+            "mod extra; pub use extra::*;",
+            "#[cfg(nothing)] pub mod extra;",
+            "#[allow(clippy::clone_on_copy)] pub mod extra;",
+        ],
+    ),
+    ("low_use", &["", "pub use kinds::Small as Other;", "use core::fmt::Debug;", "pub use deep::*;", "pub use deep::free as pick2;"]),
+    (
+        "low_items",
+        &[
+            "",
+            "pub struct Inner;",
+            "pub fn free() -> u8 { 1 }",
+            "pub trait Own { fn own(&self) -> Option<u8> { None } } impl Own for kinds::Small {}",
+        ],
+    ),
+    ("pick", &["Option<u8>", "u8", "kinds::Small", "Result<u8, kinds::Inner>", "impl Clone + use<>", "kinds::Alias"]),
+    ("hidden", &["at()", "clone()"]),
+    ("small_derive", &["", "#[derive(Clone)]", "#[derive(Clone, Copy)]", "#[must_use] #[derive(Clone, Copy)]", "/// A doc.\n"]),
+    ("small_fields", &["", "a: u8", "a: [u8; 400]", "pub inner: Option<u8>"]),
+    (
+        "small_items",
+        &[
+            "",
+            "pub fn at(&self) -> u8 { 1 }",
+            "pub fn own(&self) -> Result<u8, u8> { Ok(1) }",
+            "#[must_use] pub fn reach(&self) -> u8 { 1 }",
+        ],
+    ),
+    (
+        "small_impls",
+        &[
+            "",
+            "impl Clone for Small { fn clone(&self) -> Small { loop {} } }",
+            "impl core::ops::Deref for Small { type Target = Inner; fn deref(&self) -> &Inner { loop {} } }",
+        ],
+    ),
+    ("inner_derive", &["#[derive(Clone)]", "#[derive(Clone, Copy)]", ""]),
+    ("inner", &["u8", "[u8; 500]", "Option<u8>", "[u8; LEN]"]),
+    ("alias", &["Small", "Inner", "u64", "[u16; LEN]", "Option<Inner>"]),
+    ("len", &["1", "300", "{ const fn two() -> usize { 2 } two() }"]),
+    ("holds_copy", &["", "impl<T: Copy> Copy for Holds<T> {}"]),
+    (
+        "extra",
+        &[
+            "",
+            "pub fn free() -> Result<u8, u8> { Ok(1) }",
+            "pub struct Extra; impl crate::deep::Reach for Extra {}",
+            "impl Clone for crate::kinds::Small { fn clone(&self) -> Self { loop {} } }",
+        ],
+    ),
+    ("deep_use", &["", "use crate::kinds::Inner;", "pub use crate::kinds::*;", "use crate::kinds::Small as Alias;"]),
+    (
+        "reach",
+        &[
+            "fn reach(&self) -> Option<u8> { None }",
+            "#[must_use] fn reach(&self) -> u8 { 1 }",
+            "fn reach(&self) -> u8 { 1 } fn own(&self) -> Option<u8> { None }",
+            "fn reach(&self) -> crate::kinds::Alias { loop {} }",
+        ],
+    ),
+    ("reach_inner", &["", "fn reach(&self) -> Option<u8> { Some(1) }"]),
+    ("inner_use", &["", "use crate::pick as free;", "fn free() -> u8 { 1 }", "use super::Reach as _;", "use core::fmt::Debug;"]),
+    ("wide", &["u8", "[u8; 299]", "crate::kinds::Small", "crate::kinds::Inner"]),
+    (
+        "inner_body",
+        &["", "let free = || 1u8; free();", "fn named() -> Option<u8> { None } named().unwrap();", "\n // moved\n 1u8.clone();"],
+    ),
+    ("named", &["Option<u8>", "u8", "crate::kinds::Inner"]),
+    ("top_mods", &["", "mod more;", "#[cfg(test)] mod tests;", "mod more; mod tests;", "#[path = \"more.rs\"] mod other;"]),
+    ("top_use", &["fn help() -> u8 { 1 }", "use low::deep::free as help;", "use low::pick as help;", "use low::deep::*; fn help() {}"]),
+    (
+        "top_items",
+        &[
+            "",
+            "trait Own { fn own(&self) -> Option<u8> { None } } impl Own for Small {}",
+            "enum Big { A(Alias), B }",
+            "macro_rules! help { () => { Some(1u8).unwrap() } } fn m() { help!(); }",
+        ],
+    ),
+    (
+        "nested_use",
+        &[
+            "use super::*;",
+            "use super::help; use low::deep::Reach;",
+            "use super::help; use core::fmt::Debug;",
+            "use super::{help, Reach}; use low::*;",
+            "fn help() -> Option<u8> { None }",
+        ],
+    ),
+    ("more", &["", "pub fn help() -> Option<u8> { None }", "impl super::Holder for u8 {}", "pub struct Small;"]),
+    // A file that isn't there is empty here, and its declaration goes with it: `files_at`.
+    // What `through_a_method` hides, which its own text doesn't say.
+    // Brought in by a glob, it is what a pattern of its name means.
+    ("variant", &["", "Two", "Three"]),
+    ("gives", &["u8", "Stuck", "Option<Stuck>"]),
+    ("no_extra", &["", "gone"]),
+    ("no_more", &["", "gone"]),
+    ("no_tests", &["", "gone"]),
+    ("moved", &["", "gone"]),
+];
+
+/// The files of a state. A file can be missing, and two can have changed places.
+fn files_at(choices: &Choices) -> Vec<(&'static str, &'static str, String)> {
+    let chosen = |name: &str| {
+        let at = PARTS.iter().position(|(n, _)| *n == name).expect("a part");
+        PARTS[at].1[choices[at] % PARTS[at].1.len()]
+    };
+    let fill = |text: &str| PARTS.iter().fold(text.to_owned(), |text, (name, _)| text.replace(&format!("@{name}@"), chosen(name)));
+    let gone = [("no_extra", "/low/extra.rs"), ("no_more", "/top/more.rs"), ("no_tests", "/top/tests.rs")];
+    let there = |path: &str| !gone.iter().any(|(slot, file)| *file == path && chosen(slot) == "gone");
+    let mut files: Vec<_> = SHAPES.iter().filter(|(p, ..)| there(p)).map(|(p, meta, text)| (*p, *meta, fill(text))).collect();
+    if chosen("moved") == "gone" {
+        // A module's file where the other form of its path has it.
+        for file in &mut files {
+            if file.0 == "/low/deep/mod.rs" {
+                file.0 = "/low/deep.rs";
+            }
+        }
+    }
+    files
+}
+
+fn loaded(files: &[(&'static str, &'static str, String)]) -> (Texts, impl std::ops::DerefMut<Target = super::Engine> + use<>) {
+    let texts = files.iter().map(|(path, _, text)| ((*path).to_owned(), text.clone())).collect();
+    let files: Vec<_> = files.iter().map(|(path, meta, text)| (*path, *meta, text.as_str())).collect();
+    (texts, load(&files, 1))
+}
+
+fn shapes_agree(start: &Choices, edits: &[(usize, usize)]) -> Result<Seen, String> {
+    let mut choices = start.clone();
+    let (texts, engine) = loaded(&files_at(&choices));
+    let first = build(&engine, &now(&texts, None));
+    drop(engine);
+    let (mut last, mut seen) = (first.clone(), Seen::default());
+    for (n, &(slot, to)) in edits.iter().enumerate() {
+        choices[slot] = to;
+        let said = |e: String| format!("edit {n}, {} = {:?}: {e}", PARTS[slot].0, PARTS[slot].1[to % PARTS[slot].1.len()]);
+        let (texts, mut engine) = loaded(&files_at(&choices));
+        let (new, kept) = agrees(&last, &now(&texts, Some(&last)), &mut engine).map_err(said)?;
+        agrees(&first, &now(&texts, Some(&first)), &mut engine).map_err(|e| format!("from the first index, {}", said(e)))?;
+        seen.edits += 1;
+        seen.kept += kept;
+        seen.everything += usize::from(kept == 0);
+        last = new;
+    }
+    Ok(seen)
+}
+
+#[test]
+fn every_single_change_of_shape_agrees() {
+    let mut wrong = Vec::new();
+    for (slot, (_, texts)) in PARTS.iter().enumerate() {
+        // From the first text to each other and back, so that what each brings also goes.
+        let edits: Vec<(usize, usize)> = (1..texts.len()).flat_map(|to| [(slot, to), (slot, 0)]).collect();
+        wrong.extend(shapes_agree(&vec![0; PARTS.len()], &edits).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+#[test]
+fn an_updated_index_is_a_new_one_after_changes_of_shape() {
+    let (edits_run, kept, everything) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let start = gens::vec(gens::usize_range(0..=5), PARTS.len()..=PARTS.len());
+    let edits = gens::vec(gens::tuple((gens::usize_range(0..=PARTS.len() - 1), gens::usize_range(0..=5))), 1..=6);
+    property((start, edits), |_cx, (start, edits): (Choices, Vec<(usize, usize)>)| match shapes_agree(&start, &edits) {
+        Ok(seen) => {
+            edits_run.set(edits_run.get() + seen.edits);
+            kept.set(kept.get() + seen.kept);
+            everything.set(everything.get() + seen.everything);
+        }
+        Err(e) => prop_assert!(false, "{e}"),
+    })
+    .runs(std::env::var("NAGZ_HIR_RUNS").map_or(60, |n| n.parse().expect("a number of runs")))
+    .check();
+    eprintln!("{} edits, {} facts kept in all, {} edits kept none", edits_run.get(), kept.get(), everything.get());
+    assert!(everything.get() * 2 < edits_run.get(), "most edits must keep something, or this shows nothing");
+}
+
+/// The shapes show something only if the lints have what to say about them, and if edits elsewhere change it.
+#[test]
+fn the_shapes_have_findings_that_edits_elsewhere_change() {
+    let part = |name: &str| PARTS.iter().position(|(n, _)| *n == name).expect("a part");
+    let found = |edits: &[(&str, usize)]| {
+        let mut choices = vec![0; PARTS.len()];
+        edits.iter().for_each(|(name, to)| choices[part(name)] = *to);
+        lines(&loaded(&files_at(&choices)).1.check())
+    };
+    let in_inner = |edits: &[(&str, usize)], lint: &str| {
+        found(edits).iter().filter(|f| f.starts_with("/low/deep/inner.rs") && f.contains(lint)).count()
+    };
+    // `Small` is `Copy` by its derive, in another file; `Wide` and `Two` have its size.
+    let copies = (in_inner(&[], "clone_on_copy"), in_inner(&[("small_derive", 2)], "clone_on_copy"));
+    assert!(copies.0 < copies.1, "{copies:?} {:#?}", found(&[("small_derive", 2)]));
+    assert_eq!((in_inner(&[], "large_enum"), in_inner(&[("small_fields", 2)], "large_enum")), (1, 2));
+    assert_ne!(in_inner(&[("reach", 1)], "unused_must_use"), in_inner(&[("reach", 2)], "unused_must_use"));
+    assert!(in_inner(&[], "unwrap_used") > 0);
+    let seen = |edits: &[(&str, usize)]| found(edits).iter().any(|f| f.starts_with("/low/lib.rs") && f.contains("unwrap_used"));
+    assert!(seen(&[]) && !seen(&[("gives", 1)]));
+    let picked = |edits: &[(&str, usize)]| found(edits).iter().any(|f| f.starts_with("/side/lib.rs:4") && f.contains("clone_on_copy"));
+    assert!(picked(&[]) && !picked(&[("variant", 1)]));
+}

@@ -383,3 +383,47 @@ So for these two lints a table alone answers too little. The table can still sta
 dependencies and unchanged crates, with inference run only on the bodies a change touches. That is close to what the
 warm engine does when it lints just the edited file (0.06 to 0.19 s above), so the next measurement is that hybrid,
 not a table alone.
+
+## An index of answers, kept up to date (#9)
+
+`--facts <index> build|check|update|verify` keeps what the engine said in a file, so that a change is checked without an engine
+(`src/engine/facts.rs`). It has four lints: the two above, and `clippy::clone_on_copy` and `clippy::large_enum_variant`, which
+the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't ported.
+
+- **A fact** is what the engine said of one item: the places where a lint fires, as tokens of the item, before any lint level;
+  and the types, traits and functions that its inference met (`reads`). Levels are read when it is checked, so an `allow` that
+  comes or goes needs no engine.
+- **Beside the facts** the index has the outline of every file, from its syntax alone (`facts/outline.rs`): each item with a
+  fingerprint of its signature and one of its body, the names that it defines and those that it mentions.
+- **`check`** reads the files, parses those whose text changed, and follows the change from the items that differ
+  (`facts/change.rs`). Names aren't resolved there: one leads to every item that it may mean, those of its file, of its imports
+  and globs, and of the packages that what comes before it in a path can lead to. Another field in a type leads to who holds one, not to every signature that names it. What it reaches is unknown: it is
+  named on stderr, nothing is said of it and the exit code is 3. The rest is reported at its place now.
+- **`update`** loads the workspace, infers only the unknown items and keeps the rest. **`verify`** does that, builds a new index
+  too and compares them, reads and bytes included.
+- **Fail closed.** The key has the toolchain, the flags, every `Cargo.toml`, `Cargo.lock`, `.cargo/`, `clippy.toml` and what
+  is beside a build script. With another key, a missing or damaged file, or a change that no edge records (inner attributes, a
+  build script's or a procedural macro's source, a module that another file now loads, a `pub use ..::*`, a call among the items
+  of a macro from outside the workspace), `check` says why, reports nothing and exits with 3.
+
+The measurements on simee's and nagz's history, and against clippy, are being run and go here.
+
+**What guards it** (`src/engine/facts/props.rs`, `tests/facts.rs`):
+
+- `an_updated_index_is_a_new_one` makes random edits in the workspace of `engine/props.rs`, and `.._after_changes_of_shape` in
+  one whose files and modules come and go, with moved items, imports of each scope, derives and sizes. After every edit the index
+  of the edit before and the first one of all are brought up to date, and each must be what a new one is: facts, reads and bytes.
+  What `check` says must be among what the engine finds.
+- `every_single_edit_agrees` and `every_single_change_of_shape_agrees` make each edit of the two alone, there and back.
+- Each of the rules in `change.rs` was taken out by hand, 11 in all (reads, leaks, names, variants, methods, traits' methods,
+  imports, `impl`s, globs, paths, crates' names): one of these tests failed for each (2026-12-24, 60 runs of each random one). Two
+  of them, leaks and variants, passed at first, and got a case of their own; so did globs.
+- `the_lints_of_items_are_clippys` compares the marks of `tests/item_lints.rs.txt`, the index and real clippy.
+
+**Known gaps:**
+
+- What a build script reads outside of its package or from the environment, and what a procedural macro reads, isn't in the key.
+- A `macro_rules!` that moves above or below its use, where two have its name, isn't seen as a change.
+- `large_enum_variant` misses an enum with a type whose layout rust-analyzer can't compute, as the warm engine does.
+- A body that an edit reaches is never answered from its syntax: it needs `update`. #9's step 4 asks for that where possible.
+- The index is read whole (#35), and a load of the workspace is most of an `update` (#33).

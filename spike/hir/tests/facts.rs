@@ -1,0 +1,168 @@
+//! `--facts`: an index that can't be used says so and nothing is called clean, and the lints that it has are clippy's.
+//! Crates are written under `CARGO_TARGET_TMPDIR`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const LIB: &str = "pub mod a;\npub fn f() { Some(1u8).unwrap(); }\npub fn g() { a::make().unwrap(); }\n";
+const A: &str = "pub fn make() -> Option<u8> { None }\npub fn other() { make().unwrap(); }\n";
+
+fn krate(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("facts-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).expect("a directory");
+    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n");
+    std::fs::write(dir.join("Cargo.toml"), manifest).expect("a manifest");
+    files.iter().for_each(|(path, text)| std::fs::write(dir.join(path), text).expect("a file"));
+    dir
+}
+
+/// The exit code, the places of the findings, and stderr.
+fn facts(dir: &Path, what: &str) -> (i32, BTreeSet<(String, String)>, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nagz-hir-spike"));
+    let index = dir.with_extension("index");
+    let out = command.arg(dir).arg("--facts").arg(index).arg(what).output().expect("the binary runs");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    (out.status.code().expect("an exit code"), places(&text), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn places(text: &str) -> BTreeSet<(String, String)> {
+    let mut lines = text.lines();
+    let mut out = BTreeSet::new();
+    while let Some(line) = lines.next() {
+        if let Some(at) = line.trim_start().strip_prefix("--> ") {
+            let lint = lines.next().and_then(|l| l.split('`').nth(1)).unwrap_or_default();
+            out.insert((at.rsplit_once(':').expect("a column").0.to_owned(), lint.to_owned()));
+        }
+    }
+    out
+}
+
+fn at(places: &[&str]) -> BTreeSet<(String, String)> {
+    places.iter().map(|p| ((*p).to_owned(), "clippy::unwrap_used".to_owned())).collect()
+}
+
+fn built(name: &str) -> PathBuf {
+    let dir = krate(name, &[("src/lib.rs", LIB), ("src/a.rs", A)]);
+    let _ = std::fs::remove_file(dir.with_extension("index"));
+    let (code, _, said) = facts(&dir, "build");
+    assert_eq!(code, 0, "{said}");
+    dir
+}
+
+#[test]
+fn an_edit_leaves_the_facts_that_it_does_not_reach() {
+    let dir = built("edit");
+    let all = at(&["src/lib.rs:2", "src/lib.rs:3", "src/a.rs:2"]);
+    assert_eq!(facts(&dir, "check").1, all);
+    // Another type for `make`: what calls it isn't known, and `f` moved a line down.
+    let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).expect("a file");
+    write("src/a.rs", &A.replace("Option<u8> { None }", "std::sync::MutexGuard<'static, u8> { loop {} }"));
+    write("src/lib.rs", &LIB.replace("pub fn f", "// A comment.\npub fn f"));
+    let (code, found, said) = facts(&dir, "check");
+    assert_eq!((code, found), (3, at(&["src/lib.rs:3"])), "{said}");
+    assert!(said.contains("not known: src/lib.rs:4 Fn g") && said.contains("not known: src/a.rs:2 Fn other"), "{said}");
+    // Brought up to date, all of it is known again.
+    write("src/a.rs", &A.replace("Option<u8> { None }", "Result<u8, u8> { Ok(1) }"));
+    let (code, _, said) = facts(&dir, "verify");
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains(": 0 differences"), "{said}");
+    let (code, found, said) = facts(&dir, "check");
+    assert_eq!((code, found), (0, at(&["src/lib.rs:3", "src/lib.rs:4", "src/a.rs:2"])), "{said}");
+}
+
+fn is_refused(dir: &Path, why: &str) {
+    let (code, found, said) = facts(dir, "check");
+    assert_eq!((code, found.len()), (3, 0), "{said}");
+    assert!(said.contains("not used: ") && said.contains(why) && said.contains("No type lint was checked"), "{said}");
+}
+
+#[test]
+fn an_index_that_is_missing_is_not_used() {
+    let dir = krate("missing", &[("src/lib.rs", LIB), ("src/a.rs", A)]);
+    let _ = std::fs::remove_file(dir.with_extension("index"));
+    is_refused(&dir, "No such file");
+}
+
+#[test]
+fn a_damaged_index_is_not_used() {
+    let dir = built("damaged");
+    let index = dir.with_extension("index");
+    let whole = std::fs::read(&index).expect("an index");
+    let mut other = whole.clone();
+    let middle = other.len() / 2;
+    other[middle] ^= 1;
+    for (bytes, why) in
+        [(&other[..], "damaged"), (&whole[..whole.len() - 1], "damaged"), (&whole[..9], "isn't an index"), (&[][..], "isn't an index")]
+    {
+        std::fs::write(&index, bytes).expect("a file");
+        is_refused(&dir, why);
+    }
+    // An update makes a new one, and says that it did.
+    let (code, _, said) = facts(&dir, "update");
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("built anew"), "{said}");
+    assert_eq!(facts(&dir, "check").0, 0);
+}
+
+#[test]
+fn an_index_of_another_key_is_not_used() {
+    let dir = built("key");
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("a manifest");
+    std::fs::write(dir.join("Cargo.toml"), format!("{manifest}\n[features]\nx = []\n")).expect("a manifest");
+    is_refused(&dir, "built with another Cargo.toml");
+    std::fs::write(dir.join("Cargo.toml"), manifest).expect("a manifest");
+    assert_eq!(facts(&dir, "check").0, 0);
+    std::fs::write(dir.join("clippy.toml"), "enum-variant-size-threshold = 10\n").expect("a file");
+    is_refused(&dir, "built with another clippy.toml");
+}
+
+#[test]
+fn a_change_that_no_edge_records_leaves_nothing_known() {
+    let dir = built("untraceable");
+    std::fs::write(dir.join("src/lib.rs"), format!("#![recursion_limit = \"64\"]\n{LIB}")).expect("a file");
+    is_refused(&dir, "other inner attributes");
+}
+
+/// The marks of `item_lints.rs.txt`, the index and clippy, on the same file.
+#[test]
+fn the_lints_of_items_are_clippys() {
+    let text = include_str!("item_lints.rs.txt");
+    let dir = krate("items", &[("src/main.rs", text)]);
+    let mut marks = BTreeSet::new();
+    for (n, line) in (1..).zip(text.lines()) {
+        if let Some((before, lint)) = line.split_once("//~") {
+            // `//~^` is about the line above, or the first above that isn't a mark.
+            let up = usize::from(lint.starts_with('^'));
+            assert!(up == 0 || before.trim().is_empty(), "line {n}");
+            marks.insert((n - up, lint.trim_start_matches('^').trim().to_owned()));
+        }
+    }
+    let ours: BTreeSet<_> = {
+        let (code, found, said) = facts(&dir, "build");
+        assert_eq!((code, found.len()), (0, 0), "{said}");
+        let found = facts(&dir, "check").1.into_iter();
+        let lint = |l: String| l.trim_start_matches("clippy::").to_owned();
+        found.map(|(at, l)| (at.rsplit_once(':').expect("a line").1.parse::<usize>().expect("a line"), lint(l))).collect()
+    };
+    assert_eq!(ours, marks);
+    let mut clippy = Command::new("cargo");
+    clippy.args(["clippy", "--message-format=json", "--", "-Aclippy::all", "-Wclippy::clone_on_copy", "-Wclippy::large_enum_variant"]);
+    let out = clippy.current_dir(&dir).env("CARGO_TARGET_DIR", dir.join("target")).output().expect("cargo runs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut theirs = BTreeSet::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let message: serde_json::Value = serde_json::from_str(line).expect("JSON");
+        let Some(code) = message["message"]["code"]["code"].as_str() else { continue };
+        // rustc's own lints are on too.
+        if !code.starts_with("clippy::") {
+            continue;
+        }
+        let spans = message["message"]["spans"].as_array().expect("spans");
+        let primary = spans.iter().find(|s| s["is_primary"] == true).expect("a primary span");
+        let line = usize::try_from(primary["line_start"].as_u64().expect("a line")).expect("small");
+        theirs.insert((line, code.trim_start_matches("clippy::").to_owned()));
+    }
+    assert_eq!(theirs, marks);
+}
