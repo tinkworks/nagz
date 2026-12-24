@@ -112,7 +112,8 @@ pub fn write(index: &Index) -> Vec<u8> {
         w.count(package.names.len());
         for (name, to) in &package.names {
             w.string(name);
-            w.number(to.map_or(0, |n| u64::from(n) + 1));
+            w.count(to.len());
+            to.iter().for_each(|&n| w.number(n.into()));
         }
         w.count(package.sees.len());
         package.sees.iter().for_each(|&n| w.number(n.into()));
@@ -268,7 +269,7 @@ pub fn read(bytes: &[u8]) -> Result<Index, String> {
         always: r.strings()?,
         external_traits: r.strings()?.into_iter().collect(),
         packages: r.list(|r| {
-            let name = |r: &mut Reader<'_>| Ok((r.string()?, r.small()?.checked_sub(1)));
+            let name = |r: &mut Reader<'_>| Ok((r.string()?, r.list(Reader::small)?.into_iter().collect()));
             Ok(Package { dir: r.string()?, names: r.list(|r| name(r))?.into_iter().collect(), sees: r.list(Reader::small)? })
         })?,
         includes: r.list(|r| Ok((r.string()?, r.print()?)))?.into_iter().collect(),

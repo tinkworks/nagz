@@ -205,11 +205,11 @@ impl<'a> Graph<'a> {
                 _ if matches!(first, "crate" | "self" | "super" | "Self") => _ = out.insert(from),
                 // A crate's name, and not that of a module or an import here as well.
                 Some(to) if !self.modules[from].contains(first) && !self.imports[from].contains_key(first) => {
-                    out.extend(to.map(|n| n as usize));
+                    out.extend(to.iter().map(|&n| n as usize));
                 }
                 to => {
                     out.insert(from);
-                    out.extend(to.copied().flatten().map(|n| n as usize));
+                    out.extend(to.into_iter().flatten().map(|&n| n as usize));
                     self.imported(from, first, &mut out);
                 }
             }

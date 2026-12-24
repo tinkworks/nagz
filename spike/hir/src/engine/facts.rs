@@ -83,8 +83,9 @@ pub struct Index {
 pub struct Package {
     /// Its directory, with a `/` at the end unless it is the root.
     pub dir: String,
-    /// The crates that its code can name, as it names them, and the package of each: none for one outside of the workspace.
-    pub names: BTreeMap<String, Option<u32>>,
+    /// The crates that its code can name, as it names them, and the packages of each: none for one outside of the workspace,
+    /// more than one where two crates of the package call different ones so.
+    pub names: BTreeMap<String, BTreeSet<u32>>,
     /// The packages whose items its code can name, by number: what it depends on, and what those do.
     pub sees: Vec<u32>,
 }
@@ -364,13 +365,13 @@ impl Engine {
         let all: Vec<Package> = dirs.iter().map(|dir| Package { dir: dir.clone(), ..Package::default() }).collect();
         let found = self.on_a_thread(|db| {
             let of = |k: Crate| Some(package_of(&all, names.get(&k.data(db).root_file_id)?)?);
-            let mut sees = vec![(BTreeMap::new(), BTreeSet::new()); all.len()];
+            let mut sees = vec![(BTreeMap::<String, BTreeSet<u32>>::new(), BTreeSet::new()); all.len()];
             for &krate in &ours {
                 let Some(from) = of(krate) else { continue };
                 let deps = krate.transitive_deps(db);
                 for dep in &krate.data(db).dependencies {
                     let to = Some(dep.crate_id).filter(|k| ours.contains(k)).and_then(of).and_then(|n| u32::try_from(n).ok());
-                    sees[from].0.insert(dep.name.to_string(), to);
+                    sees[from].0.entry(dep.name.to_string()).or_default().extend(to);
                 }
                 sees[from].1.extend(deps.into_iter().filter(|k| ours.contains(k)).filter_map(of).filter_map(|n| u32::try_from(n).ok()));
                 sees[from].1.insert(u32::try_from(from).expect("fewer packages"));
