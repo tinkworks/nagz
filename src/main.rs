@@ -184,7 +184,7 @@ fn main() {
     if let [only] = std::env::args().skip(1).collect::<Vec<_>>().as_slice()
         && matches!(only.as_str(), "--version" | "-V")
     {
-        println!("nagz {}", env!("CARGO_PKG_VERSION"));
+        println!("nagz {} (matches clippy {})", env!("CARGO_PKG_VERSION"), nagz::toolchain::CLIPPY);
         return;
     }
     let Args { root, cache_file, limits, threads, mut config, base, format, doc_links, types, private_items, packages, .. } =
@@ -207,6 +207,9 @@ fn main() {
         }));
     }
     config.build_target = std::env::var("CARGO_BUILD_TARGET").ok().filter(|target| !target.is_empty());
+    if let Some(warning) = nagz::toolchain::older_pin(&root) {
+        eprintln!("{warning}");
+    }
     let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
     let started = Instant::now();
     let (cache_file, cache) = cache_file.map(|path| CacheFile::load(&path)).unzip();

@@ -120,11 +120,30 @@ fn base_with_no_change_adds_nothing() {
 }
 
 #[test]
+fn a_workspace_pinned_to_an_older_clippy_is_warned() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n");
+    d.write("src/lib.rs", "pub fn f() {}\n");
+    let said = |d: &Dir| String::from_utf8_lossy(&d.nagz(&[]).stderr).into_owned();
+    assert!(!said(&d).contains("toolchain"));
+    d.write("rust-toolchain", "stable\n");
+    assert!(!said(&d).contains("toolchain"));
+    d.write("rust-toolchain", "1.99.1\n");
+    let err = said(&d);
+    assert!(err.contains("is 1.99.1, and nagz matches clippy 1.100.1"), "{err}");
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+}
+
+#[test]
 fn version_alone_prints_the_version() {
     for flag in ["--version", "-V"] {
         let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(flag).output().expect("nagz runs");
         assert_eq!(out.status.code(), Some(0), "{flag}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("nagz {}\n", env!("CARGO_PKG_VERSION")), "{flag}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("nagz {} (matches clippy 1.100.1)\n", env!("CARGO_PKG_VERSION")),
+            "{flag}"
+        );
     }
     // With anything else it is still an unknown argument: nagz never checks something it wasn't asked to.
     let d = repo();

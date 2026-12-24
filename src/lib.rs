@@ -54,6 +54,7 @@ mod syntax;
 mod targets;
 mod texts;
 mod tokens;
+pub mod toolchain;
 mod tree;
 #[cfg(feature = "types")]
 pub mod types;
