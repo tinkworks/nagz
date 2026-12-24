@@ -246,6 +246,7 @@ mod tests {
                         open: false,
                         hidden: false,
                         mod_rs: true,
+                        host: false,
                     };
                     // Some lints are for an older edition, and one is off without a threshold.
                     for edition in [2024, 2021] {

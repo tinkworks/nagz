@@ -105,9 +105,10 @@ fn wanted(files: &[InCrates<'_>]) -> Vec<Lint> {
     TYPED.iter().copied().filter(|&lint| files.iter().any(|file| may(lint, file))).collect()
 }
 
-/// Whether `text` has the name of `lint` or of a group of it.
+/// Whether `text` has the name of `lint`, one that it had before, or that of a group of it.
 fn names(text: &str, lint: Lint) -> bool {
-    std::iter::once(lint.name()).chain(lint.groups().iter().copied()).any(|name| text.contains(name))
+    let now = std::iter::once(lint.name()).chain(lint.groups().iter().copied());
+    now.chain(crate::old_names::old_names(lint.name())).any(|name| text.contains(name))
 }
 
 /// A workspace, and what its types say.
