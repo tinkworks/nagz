@@ -176,9 +176,11 @@ impl<'f> Packages<'f> {
             asked: Asked::default(),
             root,
         };
-        // Where a `clippy.toml` comes from is no level, and neither is what is skipped: they have no place in the cache's keys.
+        // Where a `clippy.toml` comes from is no level, and neither is what is skipped: they have no place in the cache's keys. What the environment sets
+        // is among a package's features.
         packages.workspace.change_both(|workspace| {
             workspace.conf_dir = None;
+            workspace.environment.clear();
             workspace.skip.clear();
         });
         let manifest = packages.root.join("Cargo.toml");
@@ -428,6 +430,8 @@ pub(crate) struct Elsewhere {
     idle_by_idle: bool,
     /// The files that aren't idle with a `#[macro_use]`, or with macros that only such a one hands on.
     handed: BTreeMap<PathBuf, (bool, BTreeSet<String>)>,
+    /// A file that is linted is left out of a build by what is above it, and not every package was read: one may load it too.
+    off: bool,
 }
 
 /// A file that is idle, skipped or guessed for: only as long as no other file names it, and one of a package that wasn't read may.
@@ -506,7 +510,9 @@ impl Elsewhere {
     /// Whether a package that wasn't read may decide what the change from this to `other` adds, by a file that it names. `counts` says
     /// of which files the findings do.
     pub(crate) fn is_unsure(&self, other: &Elsewhere, counts: impl Fn(&PathBuf) -> bool) -> bool {
-        self.unnamed != other.unnamed
+        self.off
+            || other.off
+            || self.unnamed != other.unnamed
             || self.by_idle.iter().chain(&other.by_idle).any(counts)
             || ((self.idle_by_idle || other.idle_by_idle) && self.handed != other.handed)
     }
@@ -540,6 +546,7 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
             mod_rs: true,
             host: false,
             unsure: true,
+            elsewhere: false,
         };
         Crates { config: package.0, views: vec![view], seen: false }
     });
@@ -627,7 +634,7 @@ pub fn lint_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) 
 /// [`lint_tree`] on any [`Files`]: a directory, or files held in memory ([`crate::Memory`]).
 #[must_use]
 pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads: usize) -> Report {
-    lint_scoped(&Whole::with_conf_dir(source, base.conf_dir.as_deref()), base, cache, threads, None).0
+    lint_scoped(&Whole::of_run(source, base), base, cache, threads, None).0
 }
 
 /// Each Rust file of `source` with the crates that have it, as [`lint_scoped`] lints it, given to `then`.
@@ -721,6 +728,7 @@ fn walk_crates<'a>(source: &'a Whole<'a>, base: &Config, known: &Cache, threads:
         }));
         read.extend(read_files(&files[from..], source, known, threads));
     }
+    tree.mark_elsewhere(&summaries, source);
     metered("disallowed_methods", || take_reexports(&mut packages, &mut files, &read, known, threads));
     Walked { packages, files, read, summaries, tree }
 }
@@ -1015,8 +1023,8 @@ pub(crate) fn by_reexports(
 fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
     for r in read.iter().flatten() {
         // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
-        let Summary { mods, in_macros, made, macros, .. } = &r.summary;
-        if r.new && !(mods.is_empty() && in_macros.is_empty() && made.is_empty() && macros.is_empty()) {
+        let Summary { mods, in_macros, made, macros, loaders, .. } = &r.summary;
+        if r.new && !(mods.is_empty() && in_macros.is_empty() && made.is_empty() && macros.is_empty() && loaders.is_empty()) {
             cache.insert_summary(r.key.clone(), r.summary.clone());
         }
     }
@@ -1095,6 +1103,15 @@ fn without_findings(
     }
 }
 
+/// Whether a build of one of `crates` lacks the file by what is above it.
+fn is_off_above(crates: &[Crates<'_>]) -> bool {
+    let off = |config: &Config, view: &View| {
+        let above = || view.above.attrs.iter().map(String::as_str);
+        !view.elsewhere && view.builds.all().iter().any(|&test| config.leaves_out(test, above()))
+    };
+    crates.iter().any(|of| of.views.iter().any(|view| off(of.config, view)))
+}
+
 /// [`lint_files`], reading and linting only what `scope` names (all of it when `None`). The report counts
 /// and holds only the linted files. With it comes what the packages read say of each other's files, unless every file is linted.
 pub(crate) fn lint_scoped(
@@ -1107,8 +1124,7 @@ pub(crate) fn lint_scoped(
     let root = source.root();
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
-    let known = &*cache;
-    let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, known, threads, &in_scope);
+    let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, cache, threads, &in_scope);
     let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
     let (idle, guessed) = unseen_in(&packages, (&tree, &summaries), &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
@@ -1122,6 +1138,7 @@ pub(crate) fn lint_scoped(
     let mut elsewhere = Elsewhere::default();
     if scope.is_some_and(|s| !s.all) {
         elsewhere = Elsewhere::new(&files, &read, &names, configs, &guessed, (&idle, &set_aside));
+        elsewhere.off = files.iter().filter(|(p, _)| linted(p)).any(|(p, _)| is_off_above(&crates_of(tree.views(p), &packages, &in_tree)));
     }
     let work: Vec<Work<'_>> = files
         .iter()
@@ -1137,7 +1154,7 @@ pub(crate) fn lint_scoped(
         })
         .collect();
     let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
-    let mut done: Vec<Option<Result<Answer, Unchecked>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, known)));
+    let mut done: Vec<Option<Result<Answer, Unchecked>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, &*cache)));
     let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(&read) {
         let outline = answer.as_mut().and_then(|a| a.as_mut().ok()).and_then(|a| a.outline.take());
@@ -1152,7 +1169,7 @@ pub(crate) fn lint_scoped(
         .zip(&read)
         .filter_map(|((path, _), r)| {
             let Read { bytes, key, summary, .. } = r.as_ref()?;
-            Some(crate_lints::Source { path, bytes, key, mods: &summary.mods })
+            Some(crate_lints::Source { path, bytes, key, mods: &summary.mods, elsewhere: tree.elsewhere.contains(path) })
         })
         .collect();
     // The module tree says which of its files are in a `pub` module; one it doesn't have may still be loaded, such as by a

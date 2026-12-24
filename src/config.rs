@@ -212,6 +212,8 @@ pub struct Config {
     /// The directory in which the search for a `clippy.toml` starts for every package, whichever has one nearer: what
     /// `CLIPPY_CONF_DIR` names, as [`conf_dir`](crate::conf_dir) gives it.
     pub conf_dir: Option<PathBuf>,
+    /// The names in a `cfg` that the environment may set, for a run on a tree: see [`Config::read_environment`].
+    pub(crate) environment: Features,
     /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
     /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
     pub skip: Vec<PathBuf>,
@@ -286,6 +288,7 @@ impl Default for Config {
             only_built: false,
             deny_warnings: false,
             conf_dir: None,
+            environment: Features::new(),
             skip: Vec::new(),
             items: crate::item_options::ItemOptions::default(),
             flow: crate::syntax::flow::Flow::default(),
@@ -393,6 +396,13 @@ impl Config {
     #[must_use]
     pub fn with_every_preview() -> Config {
         Config { by_caller: Lint::ALL.iter().copied().collect(), ..Config::default() }
+    }
+
+    /// Take what the variables `vars` of the environment say of the names in a `cfg`, by `RUSTFLAGS` and the like, and what the
+    /// configuration in cargo's own directory `home` does: code under such a name isn't known to be off. Without this call nagz takes
+    /// neither to set any, and leaves out findings in code that clippy builds only with them.
+    pub fn read_environment(&mut self, vars: impl Iterator<Item = (String, String)>, home: Option<&std::path::Path>) {
+        self.environment = crate::setters::by_environment(vars, home);
     }
 
     /// What `-W` and the like name on the command line.
@@ -587,10 +597,10 @@ impl Config {
     /// Whether clippy's build here, with `cfg(test)` or without it, as `test` says, is known to lack what is under all of `attrs`,
     /// as [`crate::modtree::attr_text`] gives them, and such code isn't checked. Where a predicate isn't known, it is.
     pub(crate) fn leaves_out<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
-        let known =
-            |when: &str| cfg::holds(when, test).or_else(|| cfg::holds_here(when, test, &self.features, self.build_target.as_deref()));
-        // Of a package that is in no run here, nobody knows which targets a run has.
-        let of_a_target = |text: &str| crate::source::predicate(text) == Some(NEVER) && self.features.contains(&cfg::unsure_of("*"));
+        let known = |when: &str| cfg::surely_here(when, test, &self.features, self.build_target.as_deref());
+        // Of a package that is in no run here, nobody knows which targets a run has, nor of one that something else may ask for a feature.
+        let unsure = || self.features.contains(&cfg::unsure_of("*")) || self.features.contains(&cfg::asked_for("*"));
+        let of_a_target = |text: &str| crate::source::predicate(text) == Some(NEVER) && unsure();
         self.only_built && attrs.any(|text| crate::source::keeps(text, &known) == Some(false) && !of_a_target(text))
     }
 

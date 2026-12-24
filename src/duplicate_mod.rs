@@ -41,8 +41,13 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
         return;
     }
     let mut files: BTreeMap<&Path, Vec<&Load>> = BTreeMap::new();
-    let has = |cfg: &String| may_have(cfg, test, &config.features) && !config.not_left_out(krate.builds, &[test], &[cfg]).is_empty();
-    for load in krate.loads.iter().filter(|l| (test || !l.attrs.test) && l.attrs.cfg.iter().all(has)) {
+    let has = |load: &Load| {
+        // The file with the `mod` may be had in another way.
+        let (builds, above) = krate.modules[load.module].parent.map_or((krate.builds, 0), |parent| krate.may_have(&krate.modules[parent]));
+        let cfgs: Vec<&str> = load.attrs.cfg.iter().skip(above).map(String::as_str).collect();
+        load.attrs.cfg.iter().all(|cfg| may_have(cfg, test, &config.features)) && !config.not_left_out(builds, &[test], &cfgs).is_empty()
+    };
+    for load in krate.loads.iter().filter(|l| (test || !l.attrs.test) && has(l)) {
         if level_of(&load.attrs) != Level::Allow {
             files.entry(&load.file).or_default().push(load);
         }

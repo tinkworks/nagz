@@ -73,7 +73,7 @@ pub struct Work {
 pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -> Result<(Report, Option<Work>), Error> {
     let source = Dir::new(root);
     let mut report = lint_files(&source, base, cache, threads);
-    let whole = Whole::with_conf_dir(&source, base.conf_dir.as_deref());
+    let whole = Whole::of_run(&source, base);
     let work = with_crates(&whole, base, threads, |files| {
         let lints = wanted(files);
         if lints.is_empty() {

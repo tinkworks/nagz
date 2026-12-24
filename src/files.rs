@@ -124,6 +124,10 @@ pub trait Files: Sync {
     fn cargo_configs_outside(&self) -> Vec<Option<String>> {
         Vec::new()
     }
+    /// Whether a workspace above the root may have the root's package for a member. A tree that isn't on a disk is in none.
+    fn in_a_workspace_above(&self) -> bool {
+        false
+    }
 }
 
 /// Whether a module's file may be in `dir`, which is a link or one of [`SKIPPED`]. Beside a package's manifest, one of those is
@@ -379,6 +383,9 @@ impl Files for Dir {
     }
     fn cargo_configs_outside(&self) -> Vec<Option<String>> {
         conf::cargo_above(&self.root)
+    }
+    fn in_a_workspace_above(&self) -> bool {
+        conf::workspace_above(&self.root)
     }
 }
 

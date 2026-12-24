@@ -567,7 +567,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         |found: &BTreeSet<Found>| found.iter().filter(|(path, ..)| path != "(the crate's root)").cloned().collect::<BTreeSet<_>>();
     let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new()), ("src/lib.rs", every_snippet("\n").0)];
     let all = in_code(&ours(&files.map(|(path, text)| (path.to_string(), text)).into_iter().collect(), false));
-    for cfg in ["any()", off, "feature = \"extra\"", "all(test, not(test))"] {
+    for cfg in ["any()", off, &format!("{off},"), "feature = \"extra\"", "all(test, not(test),)"] {
         let (lib, _) = every_snippet(&format!("#[cfg({cfg})]\n"));
         let files = [
             ("Cargo.toml", manifest.clone()),
@@ -586,6 +586,26 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         // Some lints need code to be in a build, whatever the setting: they aren't asked where no build has it.
         let missing: Vec<_> = all.iter().filter(|f| f.0 == "src/lib.rs" && !with.contains(f)).collect();
         assert!(missing.len() * 3 < all.len(), "{cfg}: {} of {} missing: {missing:?}", missing.len(), all.len());
+    }
+    // What a build script turns on has every finding.
+    // With `docsrs` or another tool's name for `has_x`, a few lints more say nothing, as they take such a name for one that is never on:
+    // the setting changes nothing there either.
+    let script = "fn main() {\n    println!(\"cargo::rustc-cfg=feature=\\\"extra\\\"\");\n    println!(\"cargo::rustc-cfg=has_x\");\n}\n";
+    for cfg in ["feature = \"extra\"", "has_x,"] {
+        let lib = every_snippet(&format!("#[cfg({cfg})]\n")).0;
+        let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new()), ("build.rs", script.into()), ("src/lib.rs", lib)];
+        let files = files.map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+        let (theirs, found) = compare(&files).unwrap_or_else(|e| panic!("{cfg} with a build script doesn't compile:\n{e}"));
+        let of_lib = |found: &BTreeSet<Found>| found.iter().filter(|(path, ..)| path == "src/lib.rs").cloned().collect::<BTreeSet<_>>();
+        assert_eq!(of_lib(&found), of_lib(&ours(&files, true)), "{cfg} with a build script");
+        let (more, less) = (of_lib(&found), of_lib(&theirs));
+        let only = |a: &BTreeSet<Found>, b: &BTreeSet<Found>| a.difference(b).map(|f| f.2.clone()).collect::<BTreeSet<_>>();
+        assert_eq!(only(&more, &less), BTreeSet::new(), "{cfg} with a build script");
+        // What nagz can't tell of a target's `cfg` it can't tell of this one, whatever the setting.
+        let gap = KNOWN.iter().find(|k| k.tag == "cfg-target").expect("an entry");
+        let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !gap.lints.contains(&lint.as_str())).collect();
+        assert!(new.is_empty(), "{cfg} with a build script: {new:?}");
+        assert!(of_lib(&found).len() * 2 > all.len(), "{cfg}: {}", of_lib(&found).len());
     }
     // Clippy's build has `debug_assertions` or hasn't, by a profile that nagz doesn't read.
     let lib = "#[cfg(not(debug_assertions))]\npub fn f() -> u8 {\n    return 1;\n}\n";

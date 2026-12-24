@@ -50,6 +50,12 @@ impl Dir {
 
     /// `nagz` on the directory `root` of this one, with `CLIPPY_CONF_DIR` when `conf_dir` is given.
     fn nagz_in(&self, root: &str, conf_dir: Option<&str>, args: &[&str]) -> Output {
+        self.nagz_with(root, args, conf_dir.map(|dir| ("CLIPPY_CONF_DIR", dir)))
+    }
+
+    /// `nagz` on the directory `root` of this one, with `vars` in an environment that sets no flags, and with a `CARGO_HOME` that has
+    /// nothing unless `vars` name one.
+    fn nagz_with<'a>(&self, root: &str, args: &[&str], vars: impl IntoIterator<Item = (&'a str, &'a str)>) -> Output {
         let mut nagz = Command::new(env!("CARGO_BIN_EXE_nagz"));
         nagz.arg(self.0.join(root))
             .args(every(args))
@@ -57,9 +63,10 @@ impl Dir {
             .env_remove("CLIPPY_CONF_DIR")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .envs(conf_dir.map(|dir| ("CLIPPY_CONF_DIR", dir)));
+            .env_remove("CARGO_BUILD_RUSTFLAGS")
+            .env_remove("RUSTC_WRAPPER")
+            .env("CARGO_HOME", self.0.join("no-home"))
+            .envs(vars);
         nagz.output().expect("nagz runs")
     }
 }
@@ -919,7 +926,11 @@ fn run(files: &[(&str, &str)], args: &[&str]) -> (Vec<String>, Option<i32>, Vec<
     for (path, text) in files {
         d.write(path, text);
     }
-    let out = d.nagz(args);
+    read(&d.nagz(args))
+}
+
+/// What [`run`] gives of `out`.
+fn read(out: &Output) -> (Vec<String>, Option<i32>, Vec<String>) {
     let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let lines: Vec<&str> = stdout.lines().collect();
     let found = lines.windows(3).filter_map(|w| {
@@ -1094,6 +1105,219 @@ fn code_that_is_off_is_checked_where_it_is_asked_for() {
     let bad = format!("{base}[package.metadata.nagz]\ncheck-cfg-off = 1\n");
     let (_, code, _) = run(&[("Cargo.toml", &bad), ("src/lib.rs", "")], &[]);
     assert_eq!(code, Some(4));
+}
+
+/// `f` with an `unwrap` under each of `cfgs`, on every second line from line 2.
+fn unwraps_under(cfgs: &[&str]) -> String {
+    let code = |(n, cfg): (usize, &&str)| format!("#[cfg({cfg})]\npub fn f{n}(o: Option<u8>) -> u8 {{ o.unwrap() }}\n");
+    cfgs.iter().enumerate().map(code).collect()
+}
+
+/// The lines of `src/lib.rs`, or of the file `of`, that [`unwraps_under`]'s findings are on, in a run with `vars` on the directory `root`.
+fn lines_with(files: &[(&str, &str)], root: &str, of: &str, vars: &[(&str, &str)]) -> Vec<u32> {
+    let d = Dir::new();
+    for (path, text) in files {
+        d.write(path, text);
+    }
+    // A directory is given from this one.
+    let home = d.0.join("home").display().to_string();
+    let vars = vars.iter().map(|&(key, value)| (key, if key == "CARGO_HOME" { home.as_str() } else { value }));
+    let (found, _, errors) = read(&d.nagz_with(root, &[], vars));
+    assert_eq!(errors, [""; 0], "{files:#?}");
+    let mut lines: Vec<u32> = found.iter().filter_map(|f| f.strip_prefix(&format!("error unwrap_used {of}:"))?.parse().ok()).collect();
+    lines.sort_unstable();
+    lines
+}
+
+/// A build script may set any name and any feature of its package, and what it prints may come from another crate. The target's
+/// names aren't its to set. As real clippy 1.100.1 has it for a script that prints what is asked for (2026-12-24).
+#[test]
+fn a_build_script_may_turn_on_any_name_and_any_feature_of_its_package() {
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let manifest = format!("{DENY_UNWRAP}[features]\nfast = []\n[workspace]\nmembers = [\"m\"]\n");
+    let lib = unwraps_under(&["feature = \"fast\"", "docsrs", "loom", "coverage", off, "any()"]);
+    let member = manifest.replace("\"a\"", "\"m\"").replace("[workspace]\nmembers = [\"m\"]\n", "");
+    let script = "fn main() {\n    helper::print();\n}\n";
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib), ("m/Cargo.toml", &member), ("m/src/lib.rs", &lib)];
+    let with = [&files[..], &[("build.rs", script)]].concat();
+    assert_eq!(lines_with(&files, "", "src/lib.rs", &[]), [0; 0]);
+    assert_eq!(lines_with(&with, "", "src/lib.rs", &[]), [2, 4, 6, 8]);
+    assert_eq!(lines_with(&with, "", "m/src/lib.rs", &[]), [0; 0]);
+}
+
+/// The flags for rustc set the names that they say and no others, wherever they come from: cargo's configuration, the one in
+/// `CARGO_HOME` too, and each variable. As real clippy 1.100.1 has it (2026-12-24).
+#[test]
+fn a_flag_turns_on_the_name_that_it_sets() {
+    let manifest = format!("{DENY_UNWRAP}[features]\nfast = []\nslow = []\n[workspace]\n");
+    let lib = unwraps_under(&["has_x", "loom", "feature = \"fast\"", "feature = \"slow\""]);
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib)];
+    let lines = |more: &[(&str, &str)], vars: &[(&str, &str)]| lines_with(&[&files[..], more].concat(), "", "src/lib.rs", vars);
+    assert_eq!(lines(&[], &[]), [0; 0]);
+    let config = |text: &str| lines(&[(".cargo/config.toml", text)], &[]);
+    assert_eq!(config("[build]\nrustflags = [\"--cfg\", \"loom\"]\n"), [4]);
+    assert_eq!(config("[build]\nrustflags = [\"--cfg\", 'feature=\"fast\"']\n"), [6]);
+    assert_eq!(config("[target.'cfg(all())']\nrustflags = \"--cfg has_x -Dwarnings\"\n"), [2]);
+    assert_eq!(config("[build]\njobs = 2\n"), [0; 0]);
+    let home = [("home/config.toml", "[build]\nrustflags = [\"--cfg=has_x\"]\n")];
+    assert_eq!(lines(&home, &[("CARGO_HOME", "home")]), [2]);
+    assert_eq!(lines(&home, &[]), [0; 0]);
+    for (key, value) in [
+        ("RUSTFLAGS", "--cfg has_x"),
+        ("CARGO_ENCODED_RUSTFLAGS", "--cfg\u{1f}has_x"),
+        ("CARGO_BUILD_RUSTFLAGS", "--cfg=has_x"),
+        ("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS", "--cfg has_x"),
+    ] {
+        assert_eq!(lines(&[], &[(key, value)]), [2], "{key}");
+    }
+    assert_eq!(lines(&[], &[("RUSTFLAGS", "--cfg feature=\"slow\"")]), [8]);
+    assert_eq!(lines(&[], &[("RUSTC_WRAPPER", "sccache")]), [0; 0]);
+    assert_eq!(lines(&[], &[("RUSTC_WRAPPER", "./wrap.sh")]), [2, 4, 6, 8]);
+}
+
+/// A file that something else than its `mod` loads is in the builds of that too, and so are those that it loads. As real clippy
+/// 1.100.1 has it (2026-12-24).
+#[test]
+fn a_file_that_is_loaded_in_another_way_too_is_not_off_with_its_mod() {
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let manifest = format!("{DENY_UNWRAP}[workspace]\n");
+    let gated = format!("#[cfg({off})]\nmod m;\n");
+    let renamed = format!("#[cfg({off})]\n#[path = \"m.rs\"]\nmod w;\n");
+    let found = |lib: &str, more: &[(&str, &str)], of: &str| {
+        let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", lib), ("src/m.rs", UNWRAP), ("src/other.rs", UNWRAP)];
+        lines_with(&[&files[..], more].concat(), "", of, &[])
+    };
+    assert_eq!(found(&gated, &[], "src/m.rs"), [0; 0]);
+    let load = "macro_rules! load { () => { pub mod m; } }\nload!();\n";
+    let name = "macro_rules! load { ($n:ident) => { pub mod $n; } }\nload!(m);\n";
+    for (lib, more) in [
+        (format!("{gated}pub mod n {{ include!(\"m.rs\"); }}\n"), &[][..]),
+        (format!("{gated}pub mod n {{ include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/m.rs\")); }}\n"), &[]),
+        (gated.clone(), &[("tests/t.rs", "include!(\"../src/m.rs\");\n")]),
+        (format!("{load}{renamed}"), &[]),
+        (format!("{name}{renamed}"), &[]),
+        (format!("{gated}pub fn g() {{ #[path = \"m.rs\"] mod q; q::f(None); }}\n"), &[]),
+    ] {
+        assert_eq!(found(&lib, more, "src/m.rs"), [1], "{lib}");
+    }
+    // One that includes another file, or a text, says nothing of this one.
+    let others = format!("{gated}pub mod n {{ include!(\"other.rs\"); }}\npub const T: &str = include_str!(\"m.rs\");\n");
+    assert_eq!(found(&others, &[], "src/m.rs"), [0; 0]);
+    // What the file loads comes with it.
+    let below = [("src/m.rs", "pub mod k;\n"), ("src/m/k.rs", ""), ("src/k.rs", UNWRAP)];
+    let lib = format!("{gated}#[cfg({off})]\nmod k;\npub mod n {{ include!(\"m.rs\"); }}\n");
+    assert_eq!(found(&lib, &below, "src/k.rs"), [1]);
+}
+
+/// The lints that look at a whole crate leave out what is off by default too, and what another way to load a file may turn on they
+/// don't. As real clippy 1.100.1 has it (2026-12-24).
+#[test]
+fn the_crate_wide_lints_leave_out_what_is_off() {
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let manifest = format!("{PACKAGE}[lints.clippy]\nmodule_inception = \"warn\"\nunused_async = \"warn\"\n[workspace]\n");
+    let m = "pub unsafe fn f() {}\npub mod x {\n    pub mod x {}\n}\nasync fn g() {}\npub fn h() { drop(g()); }\n";
+    let twice = "#[path = \"t.rs\"]\npub mod a;\n#[path = \"t.rs\"]\npub mod b;\n";
+    let run_with = |lib: &str, args: &[&str]| {
+        let twice_m = format!("{m}{twice}");
+        run(&[("Cargo.toml", &manifest), ("src/lib.rs", lib), ("src/m/mod.rs", &twice_m), ("src/m/t.rs", "")], args).0
+    };
+    let gated = format!("#[cfg({off})]\npub mod m;\n");
+    let want = [
+        "warning duplicate_mod src/m/mod.rs:7",
+        "warning missing_safety_doc src/m/mod.rs:1",
+        "warning module_inception src/m/mod.rs:3",
+        "warning unused_async src/m/mod.rs:5",
+    ];
+    assert_eq!(run_with("pub mod m;\n", &[]), want);
+    assert_eq!(run_with(&gated, &[]), [""; 0]);
+    assert_eq!(run_with(&gated, &["--check-cfg-off"]), want);
+    // Clippy has the fourth here too: nagz doesn't say who uses a function of a file that is included.
+    assert_eq!(run_with(&format!("{gated}pub mod n {{ include!(\"m/mod.rs\"); }}\n"), &[]), want[..3]);
+}
+
+/// A predicate with a comma after its last part is the one without it. As real clippy 1.100.1 has it (2026-12-24).
+#[test]
+fn a_comma_at_the_end_of_a_cfg_changes_nothing() {
+    let (on, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
+    let manifest = format!("{DENY_UNWRAP}[features]\ndefault = [\"fast\"]\nfast = []\nslow = []\n[workspace]\n");
+    let cfgs = [
+        &format!("{on},"),
+        "test,",
+        "feature = \"fast\",",
+        &format!("all({on},),"),
+        &format!("not({off},)"),
+        &format!("r#{on}"),
+        &format!("{off},"),
+        "feature = \"slow\",",
+        "any(),",
+    ];
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &unwraps_under(&cfgs))];
+    assert_eq!(lines_with(&files, "", "src/lib.rs", &[]), [2, 4, 6, 8, 10, 12]);
+    // The same for a file's own `cfg`s, and those that a `cfg_attr` gives.
+    let lib = format!("#[cfg({on},)]\nmod m;\n#[cfg_attr({on}, cfg(test,),)]\n{UNWRAP}#[cfg_attr({on}, cfg({off},),)]\n{UNWRAP}");
+    let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib), ("src/m.rs", UNWRAP)];
+    assert_eq!(lines_with(&files, "", "src/m.rs", &[]), [1]);
+    assert_eq!(lines_with(&files, "", "src/lib.rs", &[]), [4]);
+}
+
+/// A feature that a package not read here may turn on isn't known to be off. As real clippy 1.100.1 has it (2026-12-24).
+#[test]
+fn a_feature_that_an_unseen_package_may_turn_on_is_not_off() {
+    let x = "[features]\nx = []\n";
+    let named = |name: &str, more: &str| format!("{}{more}", DENY_UNWRAP.replace("\"a\"", &format!("\"{name}\"")));
+    let (lib, a) = (unwraps_under(&["feature = \"x\""]), named("a", x));
+    // Run in a member's directory, where the workspace has another member that asks for it.
+    let b = named("b", "[dependencies]\na = { path = \"../a\", features = [\"x\"] }\n");
+    let members = [
+        ("Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"a\", \"b\"]\n"),
+        ("a/Cargo.toml", &a),
+        ("a/src/lib.rs", &lib),
+        ("b/Cargo.toml", &b),
+        ("b/src/lib.rs", ""),
+    ];
+    assert_eq!(lines_with(&members, "a", "src/lib.rs", &[]), [2]);
+    // All of the workspace says who asks for what.
+    let alone = [&members[..3], &[("b/Cargo.toml", "[package]\nname = \"b\"\n"), ("b/src/lib.rs", "")]].concat();
+    assert_eq!(lines_with(&alone, "", "a/src/lib.rs", &[]), [0; 0]);
+    assert_eq!(lines_with(&members, "", "a/src/lib.rs", &[]), [2]);
+    // A package outside of the root that comes back into it.
+    let root = named("r", "[workspace]\nmembers = [\"a\"]\n[dependencies]\no = { path = \"../o\" }\n");
+    let outside = [
+        ("w/Cargo.toml", root.as_str()),
+        ("w/src/lib.rs", ""),
+        ("w/a/Cargo.toml", &a),
+        ("w/a/src/lib.rs", &lib),
+        ("o/Cargo.toml", "[package]\nname = \"o\"\n[dependencies]\na = { path = \"../w/a\", features = [\"x\"] }\n"),
+        ("o/src/lib.rs", ""),
+    ];
+    assert_eq!(lines_with(&outside, "w", "a/src/lib.rs", &[]), [2]);
+    // One that takes the place of a registry's, which any crate of the registry may ask for more of.
+    let patched = named("r", "[workspace]\nmembers = [\"a\"]\n[dependencies]\nz = \"1\"\n[patch.crates-io]\na = { path = \"a\" }\n");
+    let patch = [("Cargo.toml", patched.as_str()), ("src/lib.rs", ""), ("a/Cargo.toml", &a), ("a/src/lib.rs", &lib)];
+    assert_eq!(lines_with(&patch, "", "a/src/lib.rs", &[]), [2]);
+}
+
+/// The other side of a change is judged by what loads its files there, whichever packages were read.
+#[test]
+fn a_change_that_loads_a_file_in_another_way_has_its_findings() {
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let d = Dir::new();
+    d.write("Cargo.toml", &format!("{DENY_UNWRAP}[workspace]\nmembers = [\"b\"]\n"));
+    d.write("src/lib.rs", &format!("#[cfg({off})]\nmod m;\n"));
+    d.write("src/m.rs", UNWRAP);
+    d.write("b/Cargo.toml", &DENY_UNWRAP.replace("\"a\"", "\"b\""));
+    d.write("b/src/lib.rs", "");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    d.write("b/src/lib.rs", "include!(\"../../src/m.rs\");\n");
+    let (found, ..) = read(&d.nagz(&["--base", "main"]));
+    assert_eq!(found, ["error unwrap_used src/m.rs:1"]);
+    // And a change of the file alone, which its own package leaves out.
+    d.git(&["commit", "-q", "-a", "-m", "include"]);
+    d.write("src/m.rs", &format!("{UNWRAP}pub fn g(o: Option<u8>) -> u8 {{ o.unwrap() }}\n"));
+    let (found, ..) = read(&d.nagz(&["--base", "HEAD"]));
+    assert_eq!(found, ["error unwrap_used src/m.rs:2"]);
 }
 
 /// #179: the build that a target leaves the code out of is the only one with the level.

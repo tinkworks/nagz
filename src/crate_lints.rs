@@ -36,6 +36,8 @@ pub(crate) struct Source<'a> {
     pub(crate) key: &'a str,
     /// Its `mod name;`s.
     pub(crate) mods: &'a [ModDecl],
+    /// [`crate::modtree::View::elsewhere`].
+    pub(crate) elsewhere: bool,
 }
 
 /// A crate of a package.
@@ -107,7 +109,10 @@ pub(crate) fn lint_packages(
         .collect();
     // Each round reads the files that the one before found to be loaded, until every crate is whole.
     let crates = loop {
-        let crates: Vec<Crate<'_>> = roots.iter().map(|root| root.walk(&outlines, files)).collect();
+        let mut crates: Vec<Crate<'_>> = roots.iter().map(|root| root.walk(&outlines, files)).collect();
+        for krate in &mut crates {
+            krate.elsewhere = krate.modules.iter().map(|m| m.file).filter(|f| by_path.get(f).is_some_and(|s| s.elsewhere)).collect();
+        }
         let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
         if missing.is_empty() {
             break crates;

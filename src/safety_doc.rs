@@ -305,9 +305,10 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
             let cfgs: Vec<&str> = module.attrs.cfg.iter().chain(&attrs.cfg).map(String::as_str).collect();
             let having = Having::of(krate.builds, only_tests, cfgs.iter().copied(), &config.features);
             let levels: Vec<&str> = module.attrs.levels.iter().chain(&attrs.levels).map(String::as_str).collect();
+            let (builds, above) = krate.may_have(module);
             let levels = config.levels_at(
                 Lint::MissingSafetyDoc,
-                &config.not_left_out(krate.builds, having.count(having.any()), &cfgs),
+                &config.not_left_out(builds, having.count(having.any()), &cfgs[above..]),
                 &cfgs,
                 &levels,
             );

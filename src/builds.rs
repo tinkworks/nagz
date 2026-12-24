@@ -30,15 +30,16 @@
 //! - `any(test, feature = "x")` in the build without `cfg(test)` is No when nothing turns `x` on. The crate's test build
 //!   has the code, so a level for the other would only add what clippy doesn't say. With `cfg(any(test, windows))` it is
 //!   Perhaps, and so it is with a name such as `has_x` where something may set it: the package's build script, a
-//!   `rustflags` in cargo's configuration at the root or above it, or rustc (`proc_macro`). Elsewhere it is off.
+//!   `rustflags` in cargo's configuration or the environment ([`crate::setters`]), or rustc (`proc_macro`). Elsewhere it is off.
 //! - A target whose `required-features` aren't all on isn't built: every build of it says No. One that needs a feature of a
 //!   dependency from outside of the tree, `tokio/net`, is taken for built when the package has that dependency.
 
-use crate::cfg::{self, ANY_NAME, built_for, of_cfg, unsure_of};
+use crate::cfg::{self, ANY_NAME, asked_for, built_for, of_cfg, unsure_of};
 use crate::conf::CARGO;
 use crate::files::{Files, lexical};
 use crate::manifest;
 use crate::needed::{Members, Whole};
+use crate::setters::{build_targets, by_configuration, by_table};
 use crate::source::{cfg_attr, predicate};
 use crate::targets::{Builds, scripts};
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,9 +165,10 @@ struct Package<'a> {
 }
 
 impl Package<'_> {
-    /// The package with only the dependencies that it has on every target and in its own builds.
+    /// The package with only the dependencies that it has on every target and in its own builds, and that are packages of the tree:
+    /// a registry's may have the name of one.
     fn everywhere(mut self) -> Self {
-        self.dependencies.retain(|d| !d.some_targets && !d.apart);
+        self.dependencies.retain(|d| d.local && !d.some_targets && !d.apart);
         self
     }
 
@@ -227,7 +229,17 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
             out.insert(dir.to_path_buf(), features);
         }
     }
-    let configured = configured(files);
+    let from_outside = asked_from_outside(files, &docs, &in_run);
+    let mut configured = configured(files);
+    for profiles in roots(files, &docs).filter_map(|(_, doc)| doc.get("profile")?.as_table()) {
+        by_table(profiles, &mut configured);
+    }
+    let mut names = BTreeSet::new();
+    let named = docs
+        .iter()
+        .filter(|(dir, _)| in_run.contains(**dir))
+        .filter_map(|(dir, doc)| Some((*dir, doc.get("package")?.get("name")?.as_str()?)));
+    let twice: BTreeSet<&str> = named.filter(|(_, name)| !names.insert(*name)).map(|(_, name)| name).collect();
     for (dir, doc) in docs.iter().filter(|(_, doc)| doc.contains_key("package")) {
         let mut names = configured.clone();
         if scripts(doc).iter().any(|path| files.has(&dir.join(path))) {
@@ -236,6 +248,16 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
         if is_proc_macro(doc) {
             names.insert(of_cfg("proc_macro"));
         }
+        if from_outside.contains(dir) {
+            names.insert(asked_for("*"));
+        }
+        let own = |key: &str| doc.get("package").and_then(|p| p.get(key)).and_then(Value::as_str);
+        // Which of the two another package asks isn't followed.
+        if own("name").is_some_and(|name| twice.contains(name)) {
+            names.insert(unsure_of("*"));
+        }
+        // On a nightly compiler, a package may name its target.
+        names.extend(["default-target", "forced-target"].into_iter().filter_map(own).map(built_for));
         if !names.is_empty() {
             out.entry(dir.to_path_buf()).or_default().extend(names);
         }
@@ -260,7 +282,12 @@ fn unsure(docs: &BTreeMap<&Path, Table>, in_run: &BTreeSet<PathBuf>, members: &M
     }
     let dirs: Vec<(&Path, &str)> = packages.iter().map(|p| (p.dir, p.name)).collect();
     let everywhere: Vec<Package<'_>> = packages.into_iter().filter(|p| members.has(p.dir)).map(Package::everywhere).collect();
-    let sure = turned_on_in(&everywhere, &|dir| members.has(dir));
+    let sure = if members.any {
+        // Without a workspace over them, each is run by itself.
+        everywhere.iter().flat_map(|p| turned_on_in(std::slice::from_ref(p), &|_| true)).collect()
+    } else {
+        turned_on_in(&everywhere, &|dir| members.has(dir))
+    };
     for (dir, name) in dirs {
         let Some(features) = on.get_mut(dir) else { continue };
         let sure = sure.get(dir).filter(|_| !built_apart.contains(name));
@@ -283,66 +310,72 @@ fn configurations(files: &Whole<'_>) -> Vec<Option<String>> {
     here.map(|path| files.text(&path)).chain(files.cargo_configs_outside()).collect()
 }
 
-/// What `build.target` in the configuration `doc` names: one target, or a list.
-fn build_targets(doc: &Table) -> &[Value] {
-    let target = doc.get("build").and_then(|build| build.get("target"));
-    target.map_or(&[], |t| t.as_array().map_or(std::slice::from_ref(t), Vec::as_slice))
-}
-
 /// Whether cargo's configuration names a target to build for, this machine's own too: `RUSTFLAGS` isn't for build scripts and
 /// proc macros then. One that an `include` of the configuration names isn't seen.
 pub(crate) fn names_a_target(files: &Whole<'_>) -> bool {
     configurations(files).into_iter().flatten().filter_map(|text| text.parse::<Table>().ok()).any(|doc| !build_targets(&doc).is_empty())
 }
 
-/// The names that cargo's configuration sets for every package: the files that cargo reads when it runs in the root, but for
-/// one that only `CARGO_HOME` leads to.
+/// What cargo's configuration sets for every package: the files that cargo reads when it runs in the root, and the environment
+/// ([`Whole::environment`]).
 fn configured(files: &Whole<'_>) -> Features {
-    let mut out = Features::new();
+    let mut out = files.environment.clone();
     for text in configurations(files) {
-        match text.and_then(|text| text.parse::<Table>().ok()) {
-            Some(doc) if !doc.contains_key("include") => {
-                names_set(&doc, &mut out);
-                // `host-tuple` is this machine's.
-                out.extend(build_targets(&doc).iter().map(|t| t.as_str().unwrap_or("?")).filter(|t| *t != "host-tuple").map(built_for));
-            }
-            // It says what can't be seen here.
-            _ => out.extend([ANY_NAME.to_string(), built_for("?")]),
-        }
+        by_configuration(text.as_deref(), &mut out);
     }
     out
 }
 
-/// The names that the `rustflags` in `table` set, for any target, and the `rustc-cfg` that stands in for a build script.
-fn names_set(table: &Table, out: &mut Features) {
-    for (key, value) in table {
-        let texts: Vec<&str> = match value {
-            Value::Table(inner) => {
-                names_set(inner, out);
-                continue;
-            }
-            Value::String(text) => vec![text],
-            Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
-            _ => continue,
-        };
-        // Of `has_x` and `x="1"`, the name.
-        let name = |cfg: &str| of_cfg(cfg.split('=').next().unwrap_or(cfg).trim());
-        if key == "rustc-cfg" {
-            out.extend(texts.into_iter().map(name));
-        } else if key == "rustflags" {
-            let mut flags = texts.into_iter().flat_map(str::split_whitespace);
-            while let Some(flag) = flags.next() {
-                if flag == "--cfg" {
-                    out.extend(flags.next().map(name));
-                } else if let Some(cfg) = flag.strip_prefix("--cfg=") {
-                    out.insert(name(cfg));
-                } else if flag.starts_with('@') {
-                    // A file of flags.
-                    out.insert(ANY_NAME.to_string());
-                }
-            }
+/// The manifests whose `[patch]` and `[profile]` cargo reads: the root's, or any where that has none.
+fn roots<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>) -> impl Iterator<Item = (&'a Path, &'a Table)> {
+    let (any, root) = (files.members.any, files.root().to_path_buf());
+    docs.iter().map(|(&dir, doc)| (dir, doc)).filter(move |(dir, _)| any || *dir == root)
+}
+
+/// The packages of `docs` in which a feature may be on that no manifest here asks for, as something that isn't read may: another
+/// workspace that has this one's root for a member, a package outside of the tree that a `path` leads to and that may lead back, and,
+/// of a package that a `[patch]` puts in the place of a registry's and of those that it depends on, any crate of the registry.
+fn asked_from_outside<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>, in_run: &BTreeSet<PathBuf>) -> BTreeSet<&'a Path> {
+    let root = docs.get(files.root());
+    let a_member = root.is_some_and(|doc| {
+        let elsewhere = doc.get("package").is_some_and(|p| p.get("workspace").is_some());
+        !doc.contains_key("workspace") && (elsewhere || files.in_a_workspace_above())
+    });
+    let empty = Table::new();
+    let by_path = |dir: &Path| -> Vec<PathBuf> {
+        let Some(doc) = docs.get(dir) else { return Vec::new() };
+        let (root, of_root) = workspace(docs, dir).unwrap_or((dir, &empty));
+        let paths = manifest::path_dependencies(doc, of_root).into_iter();
+        paths.map(|(path, from_root)| lexical(&if from_root { root } else { dir }.join(path))).collect()
+    };
+    let patches = roots(files, docs).flat_map(|(dir, doc)| {
+        // `[patch.crates-io]` has a table for each registry, and `[replace]` is one.
+        let of_registries = doc.get("patch").and_then(Value::as_table).into_iter().flat_map(Table::values);
+        let all = of_registries.chain(doc.get("replace")).filter_map(Value::as_table).flat_map(Table::values);
+        all.filter_map(|with| with.get("path")?.as_str()).map(|path| lexical(&dir.join(path)))
+    });
+    let mut todo: Vec<PathBuf> = patches.collect();
+    let mut leads = todo.iter().cloned().chain(in_run.iter().flat_map(|dir| by_path(dir)));
+    if a_member || leads.any(|dir| !docs.contains_key(dir.as_path())) {
+        return docs.keys().copied().collect();
+    }
+    let mut out = BTreeSet::new();
+    while let Some(dir) = todo.pop() {
+        if let Some((&dir, _)) = docs.get_key_value(dir.as_path())
+            && out.insert(dir)
+        {
+            todo.extend(by_path(dir));
         }
     }
+    // A target that needs a feature of such a package may be built.
+    let needs_one = |dir: &Path, doc: &Table| {
+        let tables = ["bin", "test", "bench", "example"].into_iter().filter_map(|kind| doc.get(kind)?.as_array()).flatten();
+        let mut needed = tables.filter_map(|t| t.get("required-features")?.as_array()).flatten().filter_map(Value::as_str);
+        needed.any(|f| f.contains('/')) && by_path(dir).iter().any(|to| out.contains(to.as_path()))
+    };
+    let more: Vec<&Path> = docs.iter().filter(|(dir, doc)| needs_one(dir, doc)).map(|(&dir, _)| dir).collect();
+    out.extend(more);
+    out
 }
 
 /// The directories of the members among `docs`, and of the packages that they depend on by a `path`: one that the workspace
@@ -716,8 +749,8 @@ mod tests {
             ("", ".cargo/config", "[target.'cfg(unix)']\nrustflags = [\"--cfg\", \"x=\\\"1\\\"\"]\n", &["cfg:x"]),
             ("", ".cargo/config.toml", "[target.t.z]\nrustc-cfg = [\"x\"]\n", &["cfg:x"]),
             ("", ".cargo/config.toml", "[build]\nrustflags = [\"@flags\"]\n", &[ANY_NAME]),
-            ("", ".cargo/config.toml", "include = [\"b.toml\"]\n", &[ANY_NAME, "cfg:target=?"]),
-            ("", ".cargo/config.toml", "[build", &[ANY_NAME, "cfg:target=?"]),
+            ("", ".cargo/config.toml", "include = [\"b.toml\"]\n", &[ANY_NAME, "cfg:asked=*", "cfg:target=?"]),
+            ("", ".cargo/config.toml", "[build", &[ANY_NAME, "cfg:asked=*", "cfg:target=?"]),
             // The targets that it builds for, but for this machine's.
             ("", ".cargo/config.toml", "[build]\ntarget = \"a-b\"\n", &["cfg:target=a-b"]),
             ("", ".cargo/config.toml", "[build]\ntarget = [\"a-b\", \"host-tuple\"]\n", &["cfg:target=a-b"]),

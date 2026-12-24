@@ -46,7 +46,7 @@ use crate::conf::CARGO;
 use crate::dependents::dependents;
 use crate::files::Files;
 use crate::manifest;
-use crate::modtree::{Summary, may_load, summarize};
+use crate::modtree::{Loaders, Summary, may_load, summarize};
 use crate::needed::Whole;
 use crate::targets::{Found, look};
 use crate::tree::{Elsewhere, Scope, Skip, by_reexports, lint_files, lint_scoped};
@@ -226,6 +226,31 @@ fn through_links(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> Vec<PathBuf> {
     all
 }
 
+/// Add what each file of `loads` includes, or loads by a macro, on one side alone: it may be in builds that its `mod` isn't in. The
+/// files go to `named`, and the directories in which any may be one to `within`.
+fn loaded_in_another_way(
+    sides: [&Whole<'_>; 2],
+    loads: &[(&PathBuf, Loaders)],
+    named: (&mut HashSet<PathBuf>, &mut BTreeSet<PathBuf>),
+    within: (&mut Vec<PathBuf>, &mut Vec<PathBuf>),
+) {
+    let mut all = Loaders::default();
+    for (path, loaders) in loads {
+        if loaders.any || loaders.made {
+            let of = if loaders.any { sides[1].root().to_path_buf() } else { package_of(path, &sides) };
+            within.0.push(of.clone());
+            within.1.push(of);
+        }
+        all.extend(loaders);
+    }
+    if !all.is_empty() {
+        for path in sides.iter().flat_map(|side| side.paths()).filter(|p| all.name(p)) {
+            named.0.insert(path.clone());
+            named.1.insert(path.clone());
+        }
+    }
+}
+
 /// What `changed` (paths as both sides name them) reaches: the files to lint on both sides and the
 /// packages to read for their module trees.
 pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], threads: usize) -> Scope {
@@ -240,6 +265,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
     let mut from: BTreeSet<PathBuf> = BTreeSet::new();
     let mut all_from: Vec<PathBuf> = Vec::new();
     let (mut before, mut after) = (Summaries::default(), Summaries::default());
+    let mut loads: Vec<(&PathBuf, Loaders)> = Vec::new();
     for path in changed {
         if is_config(path) {
             let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -261,6 +287,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
             let moved = [was, now].iter().any(|s| s.mods.iter().chain(&s.in_macros).any(|m| m.path.is_some()));
             under.push(if moved { package_of(path, &sides) } else { children(path) });
             from.insert(path.clone());
+            loads.push((path, was.loaders.differ(&now.loaders)));
             let macros = |s: &Summary| (s.macros.clone(), s.mods.iter().any(|m| m.macro_use));
             if macros(was) != macros(now) {
                 under.push(package_of(path, &sides));
@@ -268,6 +295,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
             }
         }
     }
+    loaded_in_another_way(sides, &loads, (&mut lint, &mut from), (&mut under, &mut all_from));
     // The root's `clippy.toml` may be outside of the tree or where `CLIPPY_CONF_DIR` says, and then no path in `changed` tells
     // which packages it is for. When the root has one of its own, no package reads one from above.
     let [was, now] = sides.map(|side| side.clippy_toml(side.root()).map(|found| (side.clippy_text(&found.path), found.path)));
@@ -432,7 +460,7 @@ pub fn lint_located(source: &dyn Files, base: &Config, cache: &mut Cache, thread
 /// between the two, as both name it (a deleted or added file included); the two sides share a root.
 #[must_use]
 pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], config: &Config, cache: &mut Cache, threads: usize) -> Change {
-    let [base, head] = &[base, head].map(|side| Whole::with_conf_dir(side, config.conf_dir.as_deref()));
+    let [base, head] = &[base, head].map(|side| Whole::of_run(side, config));
     let mut scope = reach(base, head, changed, threads);
     let (mut before, mut was) = lint_scoped(base, config, cache, threads, Some(&scope));
     let (mut after, mut now) = lint_scoped(head, config, cache, threads, Some(&scope));

@@ -478,7 +478,7 @@ pub(crate) fn module_inception(krate: &Crate<'_>, config: &Config, out: &mut Vec
             }
             for &child in module.children.get(&i).into_iter().flatten() {
                 let child = &krate.modules[child];
-                let levels = crate::gated::levels_of(krate, config, Lint::ModuleInception, &child.attrs, &Attrs::default());
+                let levels = crate::gated::levels_of(krate, config, Lint::ModuleInception, child, &Attrs::default());
                 let At { line, column } = m.head;
                 let message = "module has the same name as its containing module";
                 out.extend(levels.into_iter().map(|level| {

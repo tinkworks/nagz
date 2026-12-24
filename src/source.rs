@@ -69,6 +69,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         mod_rs: true,
         host: false,
         unsure: false,
+        elsewhere: false,
     };
     let crates = [Crates { config, views: vec![view], seen: true }];
     let (found, too_deep) = nesting::watch(|| {
@@ -663,10 +664,10 @@ fn levels(
         let above = view.above.attrs.iter().filter_map(|a| predicate(a));
         Having::of(view.builds, only_tests(view), above.chain(cfgs.iter().copied()), &of.config.features)
     };
-    // What is above the file counts where it is known how a crate has it. A lint that clippy runs before it takes away what a `cfg` leaves
+    // What is above the file counts where it is known how a crate has it, and that nothing else loads it. A lint that clippy runs before it takes away what a `cfg` leaves
     // out sees all of a file that some build of the crate loads.
     let left_out = |of: &Crates<'_>, view: &View, test: bool| {
-        let known = of.config.only_built && of.seen && !view.unsure;
+        let known = of.config.only_built && of.seen && !view.unsure && !view.elsewhere;
         let above = || view.above.attrs.iter().filter(|_| known).map(String::as_str);
         let here = || own.iter().chain(inner.attrs.iter()).map(String::as_str);
         if BEFORE_CFG.contains(&lint) {

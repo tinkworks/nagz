@@ -212,6 +212,10 @@ fn main() {
             std::process::exit(2);
         }));
     }
+    let vars = std::env::vars_os().map(|(key, value)| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()));
+    // Where cargo keeps what is its own.
+    let home = std::env::var_os("CARGO_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    config.read_environment(vars, home.or_else(|| Some(std::env::home_dir()?.join(".cargo"))).as_deref());
     config.build_target = std::env::var("CARGO_BUILD_TARGET").ok().filter(|target| !target.is_empty());
     if let Some(warning) = nagz::toolchain::older_pin(&root) {
         eprintln!("{warning}");
