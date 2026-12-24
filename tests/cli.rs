@@ -1212,7 +1212,7 @@ fn a_file_that_is_not_utf_8_is_not_said_to_be_in_no_crate() {
 #[test]
 fn only_attributes_that_set_a_level_make_a_way_of_their_own() {
     let mut files = vec![("Cargo.toml".to_string(), PACKAGE.to_string()), ("tests/common/mod.rs".to_string(), UNWRAP.to_string())];
-    files.extend((0..70).map(|i| (format!("tests/t{i:02}.rs"), format!("#![allow(unused_{i})]\nmod common;\n"))));
+    files.extend((0..70).map(|i| (format!("tests/t{i:03}.rs"), format!("#![allow(unused_{i})]\nmod common;\n"))));
     files.push(("tests/zz.rs".to_string(), "#![deny(clippy::unwrap_used)]\nmod common;\n".to_string()));
     let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     same_as_clippy(&files, &[], &["error unwrap_used tests/common/mod.rs:1"], true);
@@ -1222,8 +1222,8 @@ fn only_attributes_that_set_a_level_make_a_way_of_their_own() {
 fn a_file_with_more_ways_than_are_followed_is_an_error() {
     let mut files = vec![("Cargo.toml".to_string(), PACKAGE.to_string()), ("tests/common/mod.rs".to_string(), UNWRAP.to_string())];
     let lints = nagz::Lint::ALL;
-    let two = lints.iter().flat_map(|a| lints.iter().map(move |b| (a.name(), b.name()))).take(70).enumerate();
-    files.extend(two.map(|(i, (a, b))| (format!("tests/t{i:02}.rs"), format!("#![allow({a})]\n#![warn({b})]\nmod common;\n"))));
+    let two = lints.iter().flat_map(|a| lints.iter().map(move |b| (a.name(), b.name()))).take(260).enumerate();
+    files.extend(two.map(|(i, (a, b))| (format!("tests/t{i:03}.rs"), format!("#![allow({a})]\n#![warn({b})]\nmod common;\n"))));
     files.push(("tests/zz.rs".to_string(), "#![deny(clippy::unwrap_used)]\nmod common;\n".to_string()));
     let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     let (_, code, errors) = run(&files, &[]);
@@ -2196,6 +2196,22 @@ fn a_cfg_attr_for_a_target_counts_the_target_that_cargo_builds_for() {
     assert_eq!([None, Some(""), Some("wasm32-unknown-unknown")].map(finds), [true, true, false]);
     d.write(".cargo/config.toml", "[build]\ntarget = \"wasm32-unknown-unknown\"\n");
     assert!(!finds(None));
+}
+
+/// #155: a file that a crate loads under more `cfg`s than 64, one for each feature, is linted in each: it is no error.
+#[test]
+fn a_file_under_more_than_64_feature_cfgs_is_linted() {
+    let d = Dir::new();
+    let names: Vec<String> = (0..70).map(|i| format!("f{i}")).collect();
+    let features: String = names.iter().map(|f| format!("{f} = []\n")).collect();
+    d.write("Cargo.toml", &format!("[package]\nname = \"a\"\n[features]\n{features}"));
+    let mods: String = names.iter().map(|f| format!("#[cfg(feature = \"{f}\")]\n#[path = \"shared.rs\"]\nmod m_{f};\n")).collect();
+    d.write("src/lib.rs", &format!("#![warn(clippy::unwrap_used)]\n{mods}"));
+    d.write("src/shared.rs", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    let out = d.nagz(&["--preview", "all"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("wasn't checked") && out.status.code() != Some(4), "{stderr}");
+    assert_eq!(places(&out), ["src/shared.rs:2:5"], "{out:?}");
 }
 
 /// The default build has no types, and doesn't answer as if it had.

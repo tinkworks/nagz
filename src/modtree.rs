@@ -562,7 +562,7 @@ impl View {
 
 /// More ways for a package to have a file than this are too many to lint it for. No package written by hand comes near it,
 /// and without an end, modules that load each other twice by `#[path]` would double them at each step.
-pub(crate) const MOST_VIEWS: usize = 64;
+pub(crate) const MOST_VIEWS: usize = 256;
 
 /// How many files a file may be in: real module trees are far shallower.
 const DEEPEST: usize = 64;

@@ -77,7 +77,7 @@ not as clippy would have: stderr names it and says why. That is one of:
   such as `b"64"`, may be anything. When every target lacks it, it is this error. When only
   some do, such as `#[cfg(windows)] mod w;`, it is a warning that names how many and one of them: a crate may refuse those
   targets with `compile_error!`. When none does, such as `cfg(any())` or `cfg(not(debug_assertions))`, it is nothing;
-- a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
+- a file that a crate has in more ways than nagz follows (256), or below more than 64 files or 128 modules;
 - a file that nests too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax tree in each
   other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, more than 32
   levels of `mod`s and of blocks with an item in them (what the cache keeps of a file for `missing_safety_doc` and
@@ -612,7 +612,7 @@ known, as build scripts and proc macros are still built for this machine. Not kn
 `panic`, `target_feature`, what differs between the C libraries of Linux (`target_env`), and a name that something may set.
 A crate of another
 package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
-that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
+that one package has in more than 256 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
 One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
 loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
