@@ -46,6 +46,7 @@ lint_groups_priority = { allocations = 5, calls = 1, lints = 1 }
 literals = { allocations = 419, calls = 418, lints = 8, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
 macro_arguments = { allocations = 2127, calls = 90, lints = 0 }
 macro_definitions = { allocations = 38, calls = 1, lints = 1 }
+macro_metavars = { allocations = 0, calls = 1, lints = 1 }
 manual_assert = { allocations = 1241, calls = 92, lints = 1, why = "over the budget when it was set (2026-12-20): reads the condition, the branches and the macro call of each `if` that has a `panic!` alone" }
 missing_enforced_import_renames = { allocations = 0, calls = 113, lints = 1 }
 multiple_bound_locations = { allocations = 1250, calls = 133, lints = 1, why = "over the budget when it was set (2026-12-20): reads the generics and the where clause of each function; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }

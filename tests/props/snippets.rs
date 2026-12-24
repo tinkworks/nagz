@@ -82,6 +82,10 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::large_digit_groups", "pub fn f_N() -> u64 {\n    1_23456_78901\n}"),
     ("clippy::let_with_type_underscore", "pub fn f_N() -> u8 {\n    let x: _ = 1;\n    x\n}"),
     ("clippy::linkedlist", "pub struct S_N {\n    a: ::std::collections::LinkedList<u8>,\n}"),
+    (
+        "clippy::macro_metavars_in_unsafe",
+        "#[macro_export]\nmacro_rules! m_N {\n    ($x:expr) => {\n        // SAFETY: a sum.\n        unsafe { $x + 1 }\n    };\n}\n---\npub fn f_N() -> u8 {\n    m_N!(1)\n}",
+    ),
     ("clippy::manual_assert", "pub fn f_N(a: u8) {\n    if a == 3 {\n        panic!(\"three\");\n    }\n}"),
     (
         "clippy::manual_range_patterns",

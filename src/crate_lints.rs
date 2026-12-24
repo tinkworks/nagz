@@ -15,7 +15,7 @@ use crate::source::predicate;
 use crate::targets::{Target, targets};
 use crate::texts::{Texts, Wanted};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, nesting, safety_doc};
+use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, metavars, nesting, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -255,6 +255,7 @@ fn lint_crate<'w>(
         gated::check(krate, config, texts, tree, wanted, &mut duplicates, &mut by_macro);
         item_names::module_inception(krate, config, &mut duplicates);
     });
+    crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));
     (sites, duplicates, by_macro)
 }
 

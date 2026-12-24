@@ -156,6 +156,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::let_with_type_underscore",
     "clippy::linkedlist",
     "clippy::lint_groups_priority",
+    "clippy::macro_metavars_in_unsafe",
     "clippy::manual_assert",
     "clippy::manual_range_patterns",
     "clippy::manual_take",
