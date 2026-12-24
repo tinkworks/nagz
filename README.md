@@ -369,9 +369,13 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 | mek | `map_unwrap_or` (2) | finds 1 | `map_unwrap_or` |
 | ci-setup, reseetz | `map_unwrap_or` (1 each) | finds neither | `map_unwrap_or` |
 
-- `map_unwrap_or` is found in 1 of its 8 runs. Six of the seven misses are one line, copied from repository to repository:
-  `lock(&self.inner).rows.get(&id).map(..).unwrap_or_default()`. That `get` gives an `Option` there takes types to know. In ci-setup
-  the receiver is a local that a block gave its value.
+- `map_unwrap_or` was found in 1 of its 8 runs. Six of the seven misses are one line, copied from repository to repository:
+  `lock(&self.inner).rows.get(&id).map(..).unwrap_or_default()`. nagz didn't look at `unwrap_or_default`, nor through the lock.
+  Now it does both: run on 2026-12-24 on one commit of each of the five repositories whose history on main has the line (the parents of
+  2da752bc in mek, f47942cc in reseetz, 1ef8d6e7 in rust-build, d1da422 in erk and 7da43a2 in tot, `nagz . --preview
+  clippy::map_unwrap_or`), it finds the line in all five, and the version before found it in none. In ci-setup the receiver is a local
+  that a `match` gave its value, with an `Err(..)` in one arm: a fixture has that shape, as the commit that failed isn't on its
+  main. The failed runs themselves weren't read again, so the table above still has what 43eecec found.
 - That nagz checked every lint by default. Now a repository that switches needs `preview` in its `Cargo.toml`, with `["all"]` or the
   lints it wants ("Proven and preview").
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
