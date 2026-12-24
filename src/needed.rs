@@ -40,7 +40,7 @@ pub(crate) struct Members {
 }
 
 /// The texts in the list `key` of the `[workspace]` in `doc`, as paths from `root`.
-fn listed(doc: &Table, key: &str, root: &Path) -> Vec<PathBuf> {
+pub(crate) fn listed(doc: &Table, key: &str, root: &Path) -> Vec<PathBuf> {
     let list = doc.get("workspace").and_then(|w| w.get(key)).and_then(Value::as_array);
     list.into_iter().flatten().filter_map(Value::as_str).map(|p| lexical(&root.join(p))).collect()
 }

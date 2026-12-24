@@ -20,6 +20,7 @@ use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNo
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 /// What a file inherits from the modules above it.
@@ -163,13 +164,43 @@ fn declares_file_module(text: &str) -> bool {
 /// Each place in `text` that [`declares_file_module`] is about.
 fn file_modules(text: &str) -> impl Iterator<Item = usize> {
     let bytes = text.as_bytes();
-    text.match_indices("mod ").map(|(at, _)| at).filter(move |&start| {
+    text.match_indices("mod").map(|(at, _)| at).filter(move |&start| {
         if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
             return false;
         }
-        let rest = text[start + 4..].trim_start();
-        let name_len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'#').count();
-        name_len > 0 && rest[name_len..].trim_start().starts_with(';')
+        let after = &text[start + 3..];
+        let Some(rest) = after_blanks(after) else { return true };
+        let name_len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || !b.is_ascii() || matches!(b, b'_' | b'#')).count();
+        rest.len() < after.len() && name_len > 0 && after_blanks(&rest[name_len..]).is_none_or(|rest| rest.starts_with(';'))
+    })
+}
+
+/// `text` without the blanks and comments that it starts with, or `None` for so long a comment that its end isn't looked for.
+fn after_blanks(text: &str) -> Option<&str> {
+    let mut rest = text.trim_start();
+    while rest.starts_with("//") || rest.starts_with("/*") {
+        let end = if rest.starts_with("//") { "\n" } else { "*/" };
+        // Each of many places in a file may have one.
+        let near = &rest[..rest.floor_char_boundary(500)];
+        rest = rest[near.find(end)? + end.len()..].trim_start();
+    }
+    Some(rest)
+}
+
+/// Whether a `use` in `text` gives `include` another name. In a sentence, no `;` is so near.
+fn renames_include(text: &str) -> bool {
+    text.match_indices("include as ").any(|(at, found)| {
+        let rest = text[at + found.len()..].trim_start();
+        let rest = rest.trim_start_matches(|c: char| c == '_' || c.is_alphanumeric()).trim_start();
+        text[..at].trim_end().ends_with([':', '{', ',']) && rest.starts_with([';', ',', '}'])
+    })
+}
+
+/// Whether a macro in `text` has `mod $name` or `path = $path`, whatever the blanks in it.
+fn names_a_module(text: &str) -> bool {
+    text.match_indices('$').any(|(at, _)| {
+        let before = text[..at].trim_end();
+        before.ends_with("mod") || before.strip_suffix('=').is_some_and(|b| b.trim_end().ends_with("path"))
     })
 }
 
@@ -238,7 +269,7 @@ pub struct Loaders {
     pub paths: BTreeSet<String>,
     /// The names of the modules.
     pub names: BTreeSet<String>,
-    /// It includes what a build script wrote, where items are: that may load a file of the package.
+    /// It includes what a build script wrote, or a file that isn't named as Rust is: that may load a file of the package.
     pub made: bool,
     /// It may load any file: an `include!` of a path that isn't written out, or a macro's `mod $name;`.
     pub any: bool,
@@ -261,15 +292,7 @@ impl Loaders {
 
     /// Whether one of the paths is the end of `file`'s: as many looks as the file is deep, whatever the number of paths.
     fn ends(&self, file: &Path) -> bool {
-        let mut parts = file.components();
-        loop {
-            if parts.as_path().to_str().is_none_or(|end| self.paths.contains(end)) {
-                return true;
-            }
-            if parts.next().is_none() {
-                return false;
-            }
-        }
+        ends_of(file).any(|end| end.to_str().is_none_or(|end| self.paths.contains(end)))
     }
 
     /// Add those of `more`.
@@ -278,6 +301,22 @@ impl Loaders {
         self.names.extend(more.names.iter().cloned());
         self.made |= more.made;
         self.any |= more.any;
+    }
+
+    /// Add the names of the files that the paths may lead to through a link. One through a link to a directory is the end of no file of
+    /// `files`, and any file with its last name may be it.
+    pub(crate) fn follow_links(&mut self, files: &dyn Files) {
+        if self.paths.is_empty() {
+            return;
+        }
+        let linked = files.links().iter().filter(|link| self.ends(link)).filter_map(|link| Some(files.real(link).file_name()?.to_owned()));
+        let mut more: Vec<OsString> = linked.collect();
+        let mut nowhere: BTreeSet<&str> = self.paths.iter().map(String::as_str).collect();
+        for end in files.paths().iter().flat_map(|file| ends_of(file)).filter_map(Path::to_str) {
+            nowhere.remove(end);
+        }
+        more.extend(nowhere.into_iter().filter_map(|path| Some(Path::new(path).file_name()?.to_owned())));
+        self.paths.extend(more.into_iter().filter_map(|name| name.into_string().ok()));
     }
 
     /// Those that only one of the two has.
@@ -324,7 +363,11 @@ impl Loaders {
             strings(0)
         };
         match path {
-            Some(path) => self.path(&path),
+            Some(path) => {
+                // What isn't Rust by its name isn't read, and may load any file of the package.
+                self.made |= Path::new(&path).extension().is_none_or(|e| e != "rs");
+                self.path(&path);
+            }
             None if all.contains("\"OUT_DIR\"") => self.made = true,
             None => self.any = true,
         }
@@ -384,6 +427,15 @@ impl Loaders {
     }
 }
 
+/// `a/b/c`, `b/c` and `c` of `a/b/c`.
+fn ends_of(file: &Path) -> impl Iterator<Item = &Path> {
+    let mut parts = file.components();
+    std::iter::from_fn(move || {
+        let end = parts.as_path();
+        parts.next().map(|_| end)
+    })
+}
+
 /// The token of `root` at `place`, by a search in the children of each node: a file may have many of them.
 fn token_at(root: &SyntaxNode, place: TextSize) -> Option<SyntaxToken> {
     let range = TextRange::empty(place).cover_offset(place.checked_add(TextSize::from(1))?);
@@ -401,7 +453,9 @@ fn token_at(root: &SyntaxNode, place: TextSize) -> Option<SyntaxToken> {
 
 /// Each place in `text` that may have an `include!`. A scan, as [`declares_file_module`] is.
 fn includes(text: &str) -> impl Iterator<Item = usize> {
-    text.match_indices("include").map(|(at, _)| at).filter(|at| text[at + "include".len()..].trim_start().starts_with('!'))
+    text.match_indices("include")
+        .map(|(at, _)| at)
+        .filter(|at| after_blanks(&text[at + "include".len()..]).is_none_or(|rest| rest.starts_with('!')))
 }
 
 /// What other files need of one file: its kept inner attributes, its `mod name;`s and the names of std's macros that it
@@ -437,7 +491,8 @@ pub fn summarize(text: &str) -> Summary {
     let has_rules = text.contains("macro_rules");
     let made = text.contains("OUT_DIR") && text.contains("include");
     let includes = includes(text).next().is_some();
-    let any = has_rules && ["mod $", "path = $", "path=$"].iter().any(|t| text.contains(t));
+    // `use std::include as inc;` has any `inc!` load a file.
+    let any = (has_rules && names_a_module(text)) || renames_include(text);
     let mut summary = Summary { has_rules, loaders: Loaders { any, ..Loaders::default() }, ..Summary::default() };
     if !modules && !macros && !made && !includes {
         return summary;
@@ -880,6 +935,7 @@ impl ModTree {
         if all.is_empty() {
             return;
         }
+        all.follow_links(files);
         let may_be = |file: &Path, views: &[(usize, View)]| all.any || all.name(file) || views.iter().any(|(p, _)| made.contains(p));
         let mut todo: Vec<PathBuf> = self.files.iter().filter(|(file, views)| may_be(file, views)).map(|(file, _)| file.clone()).collect();
         self.elsewhere.extend(todo.iter().cloned());

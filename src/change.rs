@@ -244,6 +244,9 @@ fn loaded_in_another_way(
         all.extend(loaders);
     }
     if !all.is_empty() {
+        for side in sides {
+            all.follow_links(side);
+        }
         for path in sides.iter().flat_map(|side| side.paths()).filter(|p| all.name(p)) {
             named.0.insert(path.clone());
             named.1.insert(path.clone());

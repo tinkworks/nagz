@@ -5,7 +5,7 @@
 //! name that may be set is one that isn't known to be off, and saying so for nothing only has nagz check more.
 
 use crate::builds::Features;
-use crate::cfg::{ANY_NAME, asked_for, built_for, of_cfg};
+use crate::cfg::{ANY_NAME, asked_for, built_for, is_read, of_cfg};
 use crate::conf;
 use std::path::Path;
 use toml::{Table, Value};
@@ -13,8 +13,11 @@ use toml::{Table, Value};
 /// The programs that cargo may run rustc through and that hand on its arguments as they are.
 const CACHES: &[&str] = &["cachepot", "ccache", "sccache"];
 
-/// The name that `--cfg` sets with `cfg`: `has_x`, `x="1"` or `feature="x"`.
+/// The name that `--cfg` sets with `cfg`: `has_x`, `x="1"` or `feature="x"`. One that can't be read may be any.
 fn name(cfg: &str) -> String {
+    if !is_read(cfg.split('=').next().unwrap_or(cfg).trim()) {
+        return ANY_NAME.to_string();
+    }
     let (name, value) = cfg.split_once('=').map_or((cfg, None), |(name, value)| (name, Some(value.trim())));
     let name = name.trim();
     let name = name.strip_prefix("r#").unwrap_or(name);
@@ -34,8 +37,8 @@ fn by_flags<'a>(mut flags: impl Iterator<Item = &'a str>, out: &mut Features) {
             out.extend(flags.next().map(name));
         } else if let Some(cfg) = flag.strip_prefix("--cfg=") {
             out.insert(name(cfg));
-        } else if flag.starts_with('@') {
-            // A file of flags.
+        } else if flag.starts_with('@') || flag.trim_start().starts_with("--cfg") {
+            // A file of flags, or a form of the flag that isn't known here.
             out.insert(ANY_NAME.to_string());
         }
     }
@@ -100,7 +103,12 @@ pub(crate) fn by_table(table: &Table, out: &mut Features) {
         if key == "rustc-cfg" {
             out.extend(texts.into_iter().map(name));
         } else if key == "rustflags" {
-            by_flags(texts.into_iter().flat_map(str::split_whitespace), out);
+            // Cargo splits a text, and hands on each item of a list as it is.
+            if value.is_array() {
+                by_flags(texts.into_iter(), out);
+            } else {
+                by_flags(texts.into_iter().flat_map(str::split_whitespace), out);
+            }
         }
     }
 }
@@ -144,6 +152,10 @@ mod tests {
             ("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1ffeature = \"x\"", "cfg:asked=x"),
             ("CARGO_BUILD_RUSTFLAGS", "--cfg loom", "cfg:loom"),
             ("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS", "--cfg loom", "cfg:loom"),
+            ("CARGO_ENCODED_RUSTFLAGS", "--cfg= has_y \x1f--cfg=feature = \"x\"", "cfg:asked=x cfg:has_y"),
+            ("CARGO_ENCODED_RUSTFLAGS", "--cfg has_x", "cfg:*"),
+            ("RUSTFLAGS", "--cfg /**/has_x", "cfg:*"),
+            ("RUSTFLAGS", "--check-cfg cfg(has_x)", ""),
             ("RUSTC_WRAPPER", "/usr/bin/sccache", ""),
             ("RUSTC_WRAPPER", "./wrap.sh", "cfg:*"),
             ("CARGO_RESOLVER_FEATURE_UNIFICATION", "package", "cfg:asked=*"),
@@ -165,6 +177,10 @@ mod tests {
             ("[build]\nrustflags = [\"--cfg\", \"loom\"]\n", "cfg:loom"),
             ("[target.'cfg(unix)']\nrustflags = \"--cfg feature=\\\"x\\\"\"\n", "cfg:asked=x"),
             ("[target.x.native]\nrustc-cfg = [\"docsrs\", \"feature=\\\"x\\\"\"]\n", "cfg:asked=x cfg:docsrs"),
+            // The items of a list are whole arguments.
+            ("[build]\nrustflags = [\"--cfg\", 'feature = \"x\"']\n", "cfg:asked=x"),
+            ("[build]\nrustflags = ['--cfg=feature = \"x\"', \"--cfg= has_y\"]\n", "cfg:asked=x cfg:has_y"),
+            ("[build]\nrustflags = \"--cfg=has_x --cfg has_y\"\n", "cfg:has_x cfg:has_y"),
             ("[build]\nrustc-wrapper = \"wrap\"\n", "cfg:*"),
             ("[build]\nrustc-wrapper = \"sccache\"\njobs = 2\n", ""),
             ("[patch.crates-io]\na = { path = \"a\" }\n", "cfg:asked=*"),

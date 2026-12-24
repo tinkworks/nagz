@@ -1297,6 +1297,97 @@ fn a_feature_that_an_unseen_package_may_turn_on_is_not_off() {
     assert_eq!(lines_with(&patch, "", "a/src/lib.rs", &[]), [2]);
 }
 
+/// A member of the workspace that is outside of the directory isn't read, and may turn a feature on. As real clippy 1.100.1 has it
+/// (2026-12-24).
+#[test]
+fn a_member_outside_of_the_directory_may_turn_a_feature_on() {
+    let a = format!("{DENY_UNWRAP}[features]\nx = []\n");
+    let lib = unwraps_under(&["feature = \"x\"", "has_x"]);
+    let b = "[package]\nname = \"b\"\nworkspace = \"../../w\"\n[dependencies]\na = { path = \"../../w/a\", features = [\"x\"] }\n";
+    let lines = |members: &str, root: &str, of: &str| {
+        let workspace = format!("[workspace]\nresolver = \"3\"\nmembers = [{members}]\n");
+        let files = [
+            ("w/Cargo.toml", workspace.as_str()),
+            ("w/a/Cargo.toml", &a),
+            ("w/a/src/lib.rs", &lib),
+            ("ext/b/Cargo.toml", b),
+            ("ext/b/src/lib.rs", ""),
+        ];
+        lines_with(&files, root, of, &[])
+    };
+    assert_eq!(lines("\"a\"", "w", "a/src/lib.rs"), [0; 0]);
+    for members in ["\"a\", \"../ext/b\"", "\"a\", \"../ext/*\"", "\"a\", \"a/../../ext/b\""] {
+        assert_eq!(lines(members, "w", "a/src/lib.rs"), [2], "{members}");
+    }
+    // A directory of the workspace that has no manifest of its own.
+    let files = [
+        ("Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"crates/a\", \"b\"]\n"),
+        ("crates/a/Cargo.toml", &a),
+        ("crates/a/src/lib.rs", &lib),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\n[dependencies]\na = { path = \"../crates/a\", features = [\"x\"] }\n"),
+        ("b/src/lib.rs", ""),
+    ];
+    assert_eq!(lines_with(&files, "crates", "a/src/lib.rs", &[]), [2]);
+    // A package that says which workspace it is in, one that isn't above it.
+    let says = a.replace("[lints", "workspace = \"../w\"\n[lints");
+    let files = [("a/Cargo.toml", says.as_str()), ("a/src/lib.rs", &lib), ("w/Cargo.toml", "[workspace]\nmembers = [\"../a\", \"b\"]\n")];
+    assert_eq!(lines_with(&files, "a", "src/lib.rs", &[]), [2]);
+}
+
+/// The items of a list of flags are whole arguments, with the blanks in them. As real clippy 1.100.1 has it (2026-12-24).
+#[test]
+fn a_flag_in_a_list_may_have_blanks() {
+    let manifest = format!("{DENY_UNWRAP}[features]\nx = []\ny = []\n[workspace]\n");
+    let lib = unwraps_under(&["feature = \"x\"", "feature = \"y\"", "has_x"]);
+    let lines = |flags: &str| {
+        let config = format!("[build]\nrustflags = {flags}\n");
+        lines_with(&[("Cargo.toml", &manifest), ("src/lib.rs", &lib), (".cargo/config.toml", &config)], "", "src/lib.rs", &[])
+    };
+    assert_eq!(lines("['--cfg', 'feature = \"x\"']"), [2]);
+    assert_eq!(lines("['--cfg=feature = \"x\"']"), [2]);
+    assert_eq!(lines("['--cfg= has_x']"), [6]);
+    assert_eq!(lines("'--cfg has_x'"), [6]);
+    // One that nagz can't read may be any.
+    assert_eq!(lines("['--cfg', '/* a */ has_x']"), [2, 4, 6]);
+}
+
+/// Rarer ways to load a file whose `mod` is off. As real clippy 1.100.1 has it (2026-12-24).
+#[test]
+fn a_file_that_is_loaded_in_a_rare_way_too_is_not_off_with_its_mod() {
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let manifest = format!("{DENY_UNWRAP}[workspace]\n");
+    let gated = format!("#[cfg({off})]\nmod m;\n");
+    let renamed = format!("#[cfg({off})]\n#[path = \"m.rs\"]\nmod w;\n");
+    let rules = |body: &str, call: &str| format!("macro_rules! load {{ {body} }}\n{call}\n{renamed}");
+    for (lib, more) in [
+        (format!("{gated}pub mod n {{ use std::include as inc; inc!(\"m.rs\"); }}\n"), None),
+        (format!("{gated}pub mod n {{ include /* a */ !(\"m.rs\"); }}\n"), None),
+        (format!("{gated}pub mod n {{ include!(\"all.inc\"); }}\n"), Some(("src/all.inc", "include!(\"m.rs\");\n"))),
+        (rules("() => { pub mod\tm; }", "load!();"), None),
+        (rules("() => { pub mod /* a */\n m; }", "load!();"), None),
+        (rules("($n:ident) => { pub mod\n$n; }", "load!(m);"), None),
+        (rules("($p:literal) => { #[path  =  $p] pub mod q; }", "load!(\"m.rs\");"), None),
+    ] {
+        let mut files = vec![("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib), ("src/m.rs", UNWRAP)];
+        files.extend(more);
+        assert_eq!(lines_with(&files, "", "src/m.rs", &[]), [1], "{lib}");
+    }
+}
+
+/// The path that loads a file may lead through a symbolic link, to the file or to its directory.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_included_through_a_link_is_not_off_with_its_mod() {
+    for (link, to, path) in [("src/l.rs", "m.rs", "l.rs"), ("src/d", "../src", "d/m.rs")] {
+        let d = Dir::new();
+        d.write("Cargo.toml", &format!("{DENY_UNWRAP}[workspace]\n"));
+        d.write("src/lib.rs", &format!("#[cfg(windows)]\nmod m;\npub mod n {{ include!(\"{path}\"); }}\n"));
+        d.write("src/m.rs", UNWRAP);
+        std::os::unix::fs::symlink(to, d.0.join(link)).expect("a link");
+        assert_eq!(read(&d.nagz(&[])).0, ["error unwrap_used src/m.rs:1"], "{link}");
+    }
+}
+
 /// The other side of a change is judged by what loads its files there, whichever packages were read.
 #[test]
 fn a_change_that_loads_a_file_in_another_way_has_its_findings() {

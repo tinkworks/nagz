@@ -71,7 +71,7 @@ fn settled(atom: &str) -> Option<bool> {
 }
 
 /// Whether `atom` is a name, or a name and its value, as rustc has them. What this can't read isn't known to be on or off.
-fn is_read(atom: &str) -> bool {
+pub(crate) fn is_read(atom: &str) -> bool {
     let name = atom.split_once('=').map_or(atom, |(name, _)| name);
     let name = name.strip_prefix("r#").unwrap_or(name);
     !name.is_empty() && name.chars().all(|c| c == '_' || c.is_alphanumeric())

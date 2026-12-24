@@ -38,7 +38,8 @@ use crate::cfg::{self, ANY_NAME, asked_for, built_for, of_cfg, unsure_of};
 use crate::conf::CARGO;
 use crate::files::{Files, lexical};
 use crate::manifest;
-use crate::needed::{Members, Whole};
+use crate::modtree::inside;
+use crate::needed::{Members, Whole, listed};
 use crate::setters::{build_targets, by_configuration, by_table};
 use crate::source::{cfg_attr, predicate};
 use crate::targets::{Builds, scripts};
@@ -333,13 +334,17 @@ fn roots<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>) -> impl Iterat
 }
 
 /// The packages of `docs` in which a feature may be on that no manifest here asks for, as something that isn't read may: another
-/// workspace that has this one's root for a member, a package outside of the tree that a `path` leads to and that may lead back, and,
+/// workspace that has this one's root for a member, a member outside of the tree, a package outside of the tree that a `path` leads to and that may lead back, and,
 /// of a package that a `[patch]` puts in the place of a registry's and of those that it depends on, any crate of the registry.
 fn asked_from_outside<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>, in_run: &BTreeSet<PathBuf>) -> BTreeSet<&'a Path> {
     let root = docs.get(files.root());
-    let a_member = root.is_some_and(|doc| {
-        let elsewhere = doc.get("package").is_some_and(|p| p.get("workspace").is_some());
-        !doc.contains_key("workspace") && (elsewhere || files.in_a_workspace_above())
+    // Cargo looks above a directory without a manifest too.
+    let a_member = root.is_none_or(|doc| !doc.contains_key("workspace")) && files.in_a_workspace_above();
+    let outside = |path: &Path| !inside(files.root(), path);
+    // Or one has members outside of the tree: its own, or those of the workspace that a package says it is in.
+    let members_outside = roots(files, docs).any(|(dir, doc)| {
+        let says = doc.get("package").and_then(|p| p.get("workspace")).and_then(Value::as_str);
+        listed(doc, "members", dir).iter().any(|m| outside(m)) || says.is_some_and(|to| outside(&lexical(&dir.join(to))))
     });
     let empty = Table::new();
     let by_path = |dir: &Path| -> Vec<PathBuf> {
@@ -356,7 +361,7 @@ fn asked_from_outside<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>, i
     });
     let mut todo: Vec<PathBuf> = patches.collect();
     let mut leads = todo.iter().cloned().chain(in_run.iter().flat_map(|dir| by_path(dir)));
-    if a_member || leads.any(|dir| !docs.contains_key(dir.as_path())) {
+    if a_member || members_outside || leads.any(|dir| !docs.contains_key(dir.as_path())) {
         return docs.keys().copied().collect();
     }
     let mut out = BTreeSet::new();

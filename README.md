@@ -251,7 +251,7 @@ turn it on. Where one of these is there, nagz doesn't know, and it reports:
 | A build script in the package | Every feature and every name but the target's, in that package: what the script prints isn't read, as it may come from any crate |
 | `--cfg x` in `rustflags` of cargo's configuration (`CARGO_HOME`'s too), `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` or `CARGO_TARGET_<triple>_RUSTFLAGS` | That name or feature, in every package |
 | A `rustc-wrapper` other than `sccache`, `ccache` and `cachepot`, or a configuration with an `include` | Every name but the target's |
-| A run on a member of a workspace above, a `path` dependency outside of the directory, or a `[patch]` in cargo's configuration | Every feature, in every package |
+| A run in a workspace above, a member or a `path` dependency outside of the directory, or a `[patch]` in cargo's configuration | Every feature, in every package |
 | A `[patch]` or `[replace]` in the manifest with a package of the tree | Every feature of that package and of those that it depends on by a `path` |
 | An `include!` of the file, or a `mod` for it that a macro writes or that is in a function | What the `cfg` on its other `mod` leaves out, in the file and in those that it loads |
 
@@ -269,8 +269,10 @@ other features or for another target: by default nagz says nothing of what only 
 - Five lints report in such code by default too, as clippy runs them before it applies a `cfg`: `deprecated_cfg_attr`,
   `deprecated_clippy_cfg_attr`, `non_minimal_cfg`, `nonstandard_macro_braces` and `unnecessary_clippy_cfg`. In a file whose `mod` is switched off
   they don't: rustc never loads it.
-- Not seen: `--config` on cargo's own command line, a `mod` that a macro of another crate writes, and a toolchain whose own target isn't
-  the one nagz was built for.
+- Not seen, so that nagz may say nothing of code that clippy checks:
+  - `--config` on cargo's own command line, and a toolchain whose own target isn't the one nagz was built for;
+  - for a file whose `mod` is switched off, that it is loaded by a `mod` that a macro of another crate writes, or by a macro that is
+    given the word `mod` (`$k $name;`) or the name `include` (`$m!("m.rs")`).
 - Findings then depend on the machine, as clippy's do: one in `cfg(target_os = "linux")` code isn't there on a Mac. `CARGO_BUILD_TARGET` and
   `build.target` in cargo's configuration count.
 - With the setting, a lint that needs to know what a build has still says nothing of code that no build here has, as before.
