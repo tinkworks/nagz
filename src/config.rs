@@ -663,20 +663,24 @@ impl Config {
             return Level::Warn;
         }
         let own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
-        self.level_from(own, &|name| names(lint, name), test, cfgs, attrs)
+        self.level_from(own, Level::Allow, &|name| names(lint, name), test, cfgs, attrs)
     }
 
-    /// Whether clippy has `aside` at allow, where [`Config::level_if_on`] says the level of a ported lint.
+    /// Whether clippy has `aside` at allow, where [`Config::level_if_on`] says the level of a ported lint. An `expect` keeps
+    /// quiet what it names, but it is no `allow`: clippy's `is_lint_allowed` says no of it. Any other level says that here, and
+    /// one that `warnings` doesn't change.
     #[cfg(feature = "types")]
     pub(crate) fn allows<'a>(&self, aside: Aside, test: bool, cfgs: &[&str], attrs: impl Iterator<Item = &'a str>) -> bool {
         let own = self.asides.get(&aside).copied().unwrap_or(Aside::DEFAULT);
-        self.level_from(own, &|name| aside.named(name), test, cfgs, attrs) == Level::Allow
+        self.level_from(own, Level::Deny, &|name| aside.named(name), test, cfgs, attrs) == Level::Allow
     }
 
-    /// The level that `own`, a manifest's, comes to by the command line and by `attrs`; `named` says how a name names the lint.
+    /// The level that `own`, a manifest's, comes to by the command line and by `attrs`; `expect`
+    /// is the level that an `expect` sets, and `named` says how a name names the lint.
     fn level_from<'a>(
         &self,
         mut own: Set,
+        expect: Level,
         named: &dyn Fn(&str) -> Option<bool>,
         test: bool,
         cfgs: &[&str],
@@ -692,10 +696,10 @@ impl Config {
         let is_built = LazyCell::new(|| cfgs.iter().all(|when| here(when) != Some(false)));
         let holds = |when: &str| cfg::holds(when, test).unwrap_or_else(|| here(when) == Some(true) && *is_built);
         let mut apply = |text: &str| {
-            if let Some(next) = crate::source::text_level(text, &holds, named) {
+            if let Some(next) = crate::source::text_level_with(expect, text, &holds, named) {
                 own = after_attribute(own, next);
             }
-            if let Some(next) = crate::source::text_level(text, &holds, &|name| (name == WARNINGS).then_some(true)) {
+            if let Some(next) = crate::source::text_level_with(expect, text, &holds, &|name| (name == WARNINGS).then_some(true)) {
                 warnings = after_attribute(warnings, next);
             }
         };

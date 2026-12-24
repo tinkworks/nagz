@@ -935,13 +935,22 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
 /// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when `holds` says so
 /// of its predicate; the last of several levels in it wins.
 pub(crate) fn text_level(text: &str, holds: &dyn Fn(&str) -> bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
+    text_level_with(Level::Allow, text, holds, names)
+}
+
+/// [`text_level`], with the level that an `expect` sets.
+pub(crate) fn text_level_with(
+    expect: Level,
+    text: &str,
+    holds: &dyn Fn(&str) -> bool,
+    names: &dyn Fn(&str) -> Option<bool>,
+) -> Option<Set> {
     if let Some((when, attrs)) = cfg_attr(text) {
         // Few of them name the lint, and those that don't needn't be judged.
-        let level = attrs.into_iter().filter_map(|a| text_level(a, holds, names)).last();
+        let level = attrs.into_iter().filter_map(|a| text_level_with(expect, a, holds, names)).last();
         return level.filter(|_| holds(when));
     }
-    let levels =
-        [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];
+    let levels = [("allow", Level::Allow), ("expect", expect), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];
     levels.into_iter().find_map(|(word, level)| {
         let args = text.strip_prefix(word).filter(|args| args.starts_with('('))?;
         named_lints(args).filter_map(names).last().map(|by_group| Set { level, by_group })

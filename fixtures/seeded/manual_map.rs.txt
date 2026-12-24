@@ -494,6 +494,36 @@ fn as_ref(o: Option<String>, p: &Option<u8>) {
     };
 }
 
+// An `expect` is no `allow`: clippy leaves these to the other lint too.
+#[expect(clippy::option_map_unit_fn)]
+fn unit_expected(mut o: Option<String>) {
+    match &mut o {
+        Some(x) => Some(x.clear()),
+        None => None,
+    };
+    #[allow(clippy::option_map_unit_fn)]
+    match &mut o { //~ clippy::manual_map
+        Some(x) => Some(x.clear()),
+        None => None,
+    };
+}
+
+#[expect(clippy::match_as_ref)]
+fn as_ref_expected(o: &Option<String>) -> Option<&String> {
+    match *o {
+        Some(ref x) => Some(x),
+        None => None,
+    }
+}
+
+#[cfg_attr(all(), expect(clippy::complexity))]
+fn as_ref_expected_by_group(o: &Option<String>) -> Option<&String> {
+    match *o {
+        Some(ref x) => Some(x),
+        None => None,
+    }
+}
+
 #[allow(clippy::style)]
 fn by_group(o: Option<u8>) -> Option<u8> {
     match o {
