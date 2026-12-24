@@ -592,6 +592,32 @@ properties and the pinned crates) take 5.6 s (8 crates against clippy, 6 to 40 c
 and the test build 7 s more (the build as of the first commit). With `NAGZ_PROPS=weekly` (1,000 crates against clippy, 400 to
 4,000 cases of each of the others, one test at a time) the six properties took 684 s, at the first commit.
 
+## Proofs
+
+How the levels that name a lint combine (`src/levels.rs`) is proved, for any number of flags and attributes, where the
+tests try all sequences of up to five. [Aeneas](https://github.com/AeneasVerif/aeneas) translates the Rust to Lean
+(`proofs/levels/Levels.lean`), and Lean checks `proofs/levels/Proofs.lean` against that:
+
+- of attributes the last holds, unless the last `forbid` names the lint itself: then that one does (`attributes`);
+- of flags the first `forbid` holds, and else the last (`flags`);
+- `-D warnings` raises the level of `warnings` to deny when it is lower, and changes nothing else (`warnings_level_eq`);
+- a lint at warn is reported at the level of `warnings`, and any other at its own (`reported_eq`).
+
+Each also says that the code returns, without a panic. That these are clippy's rules is not proved: the fixtures and the
+property tests compare that. Nor is `src/config.rs`, which finds what each flag and attribute says and calls these functions.
+
+```bash
+scripts/proofs.sh check     # translates again, checks the proofs and compares with what is committed; needs elan
+scripts/proofs.sh update    # the same, then writes the translation and the hashes, after a change to src/levels.rs or a proof
+```
+
+Neither runs in CI. A test there fails when the code, the translation or the proofs aren't those that went through the script.
+
+Two other parts were tried with the same Aeneas (nightly-2026.12.17, on 2026-12-24) and don't fit what it translates. It stops
+with an internal error on `normalize` (`src/files.rs`), which is made of `std::path` and iterators: the property test of paths against
+the kernel holds that one. The key of the cache is the `Debug` text of the whole configuration, hashed: Aeneas takes the
+formatting for an unknown function, so there is nothing to prove of it. The property tests of the cache after an edit hold that one.
+
 ## The parity scoreboard
 
 ```bash
