@@ -1648,6 +1648,33 @@ fn doc_links_need_the_feature() {
     }
 }
 
+/// Clippy 1.100.1 takes a lint's old name in `--force-warn` and in the levels (2026-12-23).
+#[test]
+fn a_flag_takes_a_lint_s_old_name() {
+    let d = Dir::new();
+    d.write("Cargo.toml", MANIFEST);
+    d.write("src/lib.rs", "#[allow(clippy::unwrap_used)]\npub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    for (args, code, found) in [
+        (&["--force-warn", "clippy::option_unwrap_used"][..], 0, 1),
+        (&["-D", "clippy::option_unwrap_used"], 0, 0),
+        (&["-F", "clippy::result_unwrap_used"], 1, 1),
+    ] {
+        let out = d.nagz(args);
+        let text = String::from_utf8_lossy(&out.stdout).matches("= note: `clippy::unwrap_used`").count();
+        assert_eq!((out.status.code(), text), (Some(code), found), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert_eq!(d.nagz(&["--force-warn", "clippy::option_unwrap_usedd"]).status.code(), Some(2));
+    // In `RUSTFLAGS` too, also where a cap leaves nothing else.
+    for (flags, code, level) in [
+        ("--force-warn clippy::option_unwrap_used", 0, "warning"),
+        ("--force-warn clippy::option_unwrap_used --cap-lints allow", 0, "warning"),
+        ("-F clippy::option_unwrap_used", 1, "error"),
+    ] {
+        let (got, found, err) = under(&d, &[("RUSTFLAGS", flags)], &JSON);
+        assert_eq!((got, found), (Some(code), vec![format!("src/lib.rs:3: {level}: clippy::unwrap_used")]), "{flags}: {err}");
+    }
+}
+
 #[test]
 fn doc_link_options_need_doc_links() {
     let dir = Dir::new();

@@ -110,6 +110,7 @@ fn named_on_demand(word: &str) -> u32 {
     if word == "restriction" {
         return ALL_ON_DEMAND;
     }
+    let word = crate::old_names::bare(word);
     ON_DEMAND.iter().position(|l| l.name().strip_prefix("clippy::") == Some(word)).map_or(0, |i| 1 << i)
 }
 

@@ -121,6 +121,23 @@ fn findings_are_clippys() {
     assert_ne!(nagz(&dir.nagz(&[])), clippys);
 }
 
+/// An attribute that turns a lint on by the name that it had before asks for the types too: the syntax alone takes the `unwrap` of
+/// another type for std's.
+#[test]
+fn a_lint_s_old_name_asks_for_types() {
+    let dir = Dir::new("old-name");
+    let on = LEVELS.split_once("\n\n").expect("two tables").1;
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{on}")).write(
+        "src/lib.rs",
+        "#[warn(clippy::option_unwrap_used)]\npub fn f(o: Option<u8>) -> u8 {\n    own().unwrap();\n    o.unwrap()\n}\n\n\
+         pub struct Own;\n\nimpl Own {\n    pub fn unwrap(&self) {}\n}\n\npub fn own() -> Own {\n    Own\n}\n",
+    );
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(nagz(&out), clippy(&dir), "{}", stderr(&out));
+    assert_eq!(nagz(&out).len(), 1, "{}", stderr(&out));
+    assert_ne!(nagz(&dir.nagz(&[])), nagz(&out));
+}
+
 /// Each is a call that has no answer, so the run is no pass, and the rest is still checked.
 #[test]
 fn what_has_no_answer_is_said() {
