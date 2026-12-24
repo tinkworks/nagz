@@ -361,6 +361,70 @@ fn errors_that_follow_from_a_missing_name_are_counted() {
     assert_eq!(codes(&stdout), [(2, "E0599".to_owned())], "{stdout}");
 }
 
+/// rust-analyzer says nothing of `v`, whose type it doesn't know: the name has to be found in the macro call.
+#[test]
+fn errors_in_a_macro_calls_arguments_are_found() {
+    let lib = r#"
+mod m { pub struct Here; impl Here { pub fn new() -> Self { Here } } }
+macro_rules! drops { ($($t:tt)*) => {}; }
+macro_rules! makes { ($n:ident) => { struct $n; impl $n { fn new() {} } }; }
+fn f() {
+    let v = vec![NoType::new()];
+    v.nope();
+    let _ = vec![m::Here::new()];
+    assert!(m::no::f());
+    println!("{:?}", vec![NoType::new()]);
+    drops!(NoType::new());
+    drops! { NoType }
+}
+makes!(Made);
+fn g() { assert_eq!(Made::new(), ()); }
+"#;
+    let (code, stdout, stderr) = run(&krate("errors-arguments", lib), &["--errors"]);
+    let expected = [(6, "E0433"), (9, "E0433"), (10, "E0433")];
+    assert_eq!((code, codes(&stdout)), (1, expected.map(|(l, c)| (l, c.to_owned())).to_vec()), "{stdout}{stderr}");
+}
+
+/// The name that is missing is in the macro's own body, where the spike doesn't look: what follows from it is held back, so
+/// nothing is printed, and that isn't "none".
+#[test]
+fn errors_held_back_with_nothing_printed_are_not_none() {
+    let lib = "macro_rules! m { () => { NoType::new() } }\nfn f() -> u8 {\n    vec![m!()]\n}\n";
+    let (code, stdout, stderr) = run(&krate("errors-held-back", lib), &["--errors"]);
+    assert_eq!((code, codes(&stdout)), (3, Vec::new()), "{stdout}{stderr}");
+    assert!(stderr.contains("1 more that may only follow"), "{stderr}");
+}
+
+#[test]
+fn errors_in_a_file_that_a_build_script_wrote_are_named() {
+    let dir = krate("errors-generated", "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n");
+    let build = |text: &str| {
+        let main = format!("fn main() {{ std::fs::write(std::env::var(\"OUT_DIR\").unwrap() + \"/made.rs\", {text:?}).unwrap(); }}\n");
+        std::fs::write(dir.join("build.rs"), main).expect("a file");
+        run(&dir, &["--errors"])
+    };
+    let (code, _, stderr) = build("fn f() {}");
+    assert_eq!(code, 0, "{stderr}");
+    let (code, stdout, stderr) = build("fn f() { not_there(); }");
+    assert_eq!((code, codes(&stdout)), (3, Vec::new()), "{stdout}{stderr}");
+    assert!(stderr.contains("errors not printed: in ") && stderr.contains("made.rs"), "{stderr}");
+}
+
+#[test]
+fn errors_of_a_field_have_rustcs_codes() {
+    let lib = r#"
+mod m { #[derive(Default)] pub struct S { pub a: u8, b: u8 } }
+struct T { a: u8 }
+fn a() -> T { T { a: 1, no: 2 } }
+fn b(t: T) { let T { a: _, no: _ } = t; }
+fn c(s: m::S) { let m::S { a: _, b: _ } = s; }
+fn d() { Missing { a: 1 }; }
+"#;
+    let (_, stdout, _) = run(&krate("errors-fields", lib), &["--errors"]);
+    let expected = [(4, "E0560"), (5, "E0026"), (6, "E0451"), (7, "E0422")];
+    assert_eq!(codes(&stdout), expected.map(|(l, c)| (l, c.to_owned())), "{stdout}");
+}
+
 /// Each overlay is checked on its own: the files of the one before are the workspace's again.
 #[test]
 fn errors_of_an_overlay_go_with_it() {
@@ -389,7 +453,7 @@ fn errors_of_an_overlay_go_with_it() {
 #[test]
 fn the_options_of_errors_go_with_it() {
     let dir = krate("errors-options", "");
-    for args in [&["--target", MAC][..], &["--errors", "--index"], &["--errors", "--edit", "src/lib.rs"]] {
+    for args in [&["--target", MAC][..], &["--errors", "--index"], &["--errors", "--layouts", "x"], &["--errors", "--edit", "src/lib.rs"]] {
         assert_eq!(run(&dir, args).0, 2, "{args:?}");
     }
 }

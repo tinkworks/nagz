@@ -3,11 +3,12 @@
 //! a crate: only build scripts and proc macros are compiled, and those for the host.
 //!
 //! Each error is printed with rustc's code for it, at the line rustc gives (the name of the method, not the start of its
-//! chain), so `scripts/errors_compare.py` can put the two side by side. Diagnostics that are no error of rustc's (code that a
+//! chain), so `scripts/errors_replay.py` can put the two side by side. Diagnostics that are no error of rustc's (code that a
 //! `cfg` leaves out, style) are dropped; one that has no single code of rustc's is printed as `ra::<kind>`.
 //!
 //! Two things rust-analyzer's diagnostics don't do and rustc does. They say nothing of a type, a trait or the front of a
-//! path that names nothing (E0433, E0425, E0405): [`paths`] looks for those, in code that no macro writes. And they go on
+//! path that names nothing (E0433, E0425, E0405): [`paths`] looks for those, but not for a name that a macro's own body
+//! writes. And they go on
 //! after a name that names nothing, to methods missing on the type it would have had: [`follows`] says which those are, and
 //! they are counted, not printed, until the names in their module are right.
 
@@ -20,7 +21,7 @@ use hir::{AnyDiagnostic, HirDisplay, InFile, Module, Semantics};
 use ide_db::RootDatabase;
 use ra_ap_hir as hir;
 use ra_ap_ide_db as ide_db;
-use ra_ap_syntax::{AstNode, SyntaxNode, SyntaxNodePtr, TextRange, WalkEvent, ast};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxNodePtr, SyntaxToken, TextRange, WalkEvent, ast};
 use ra_ap_vfs::FileId;
 
 use crate::Finding;
@@ -40,6 +41,15 @@ pub(crate) struct Errors {
     pub(crate) modules: usize,
     /// How many errors weren't printed since they may only follow from a name that names nothing.
     pub(crate) follow: usize,
+    /// The files with an error that aren't the workspace's own (`include!` of what a build script wrote): not printed.
+    pub(crate) elsewhere: BTreeSet<FileId>,
+}
+
+/// What one module has.
+struct Found {
+    errors: Vec<Finding>,
+    follow: usize,
+    elsewhere: Vec<FileId>,
 }
 
 /// The errors in every module of the crates whose root file `ours` names and cargo builds, on `threads` threads.
@@ -52,16 +62,17 @@ pub(crate) fn check(
     let krates = hir::Crate::all(db).into_iter().filter(|k| ours(k.root_file(db)).is_some() && !not_built(k.root_file(db)));
     let modules: Vec<Module> = krates.flat_map(|k| k.modules(db)).collect();
     let next = AtomicUsize::new(0);
-    let out = Mutex::new((BTreeSet::new(), Vec::new(), 0));
+    let out = Mutex::new((BTreeSet::new(), Vec::new(), 0, BTreeSet::new()));
     let work = |db: &RootDatabase| {
         hir::attach_db(db, || {
             while let Some(&module) = modules.get(next.fetch_add(1, Ordering::Relaxed)) {
                 let one = catch_unwind(AssertUnwindSafe(|| of_module(db, module, ours)));
                 let mut out = out.lock().expect("no thread panics with the lock");
                 match one {
-                    Ok((found, follow)) => {
-                        out.0.extend(found);
-                        out.2 += follow;
+                    Ok(found) => {
+                        out.0.extend(found.errors);
+                        out.2 += found.follow;
+                        out.3.extend(found.elsewhere);
                     }
                     Err(_) => {
                         let file = module.definition_source_file_id(db).original_file(db).file_id(db);
@@ -78,11 +89,11 @@ pub(crate) fn check(
             thread.spawn_scoped(s, move || work(&{ db })).expect("a thread");
         }
     });
-    let (found, failed, follow) = out.into_inner().expect("no thread panics with the lock");
-    Errors { found, failed, modules: modules.len(), follow }
+    let (found, failed, follow, elsewhere) = out.into_inner().expect("no thread panics with the lock");
+    Errors { found, failed, modules: modules.len(), follow, elsewhere }
 }
 
-fn of_module(db: &RootDatabase, module: Module, ours: &(dyn Fn(FileId) -> Option<String> + Sync)) -> (Vec<Finding>, usize) {
+fn of_module(db: &RootDatabase, module: Module, ours: &(dyn Fn(FileId) -> Option<String> + Sync)) -> Found {
     let sema = Semantics::new(db);
     let mut all = Vec::new();
     module.diagnostics(db, &mut all, false);
@@ -97,7 +108,8 @@ fn of_module(db: &RootDatabase, module: Module, ours: &(dyn Fn(FileId) -> Option
         Follows::Always => false,
     });
     let follow = before - errors.len();
-    let placed = errors.into_iter().filter_map(|((code, place, message), _)| {
+    let mut found = Found { errors: Vec::new(), follow, elsewhere: Vec::new() };
+    for ((code, place, message), _) in errors {
         let at = match place {
             Place::Node(node) => {
                 let root = sema.parse_or_expand(node.file_id);
@@ -110,15 +122,18 @@ fn of_module(db: &RootDatabase, module: Module, ours: &(dyn Fn(FileId) -> Option
                 sema.diagnostics_display_range_for_range(InFile::new(source, TextRange::empty(0.into())))
             }
         };
-        let path = ours(at.file_id)?;
+        let Some(path) = ours(at.file_id) else {
+            found.elsewhere.push(at.file_id);
+            continue;
+        };
         let pos = ide_db::line_index(db, at.file_id).line_col(at.range.start());
-        Some((path, pos.line + 1, pos.col + 1, code, message))
-    });
-    (placed.collect(), follow)
+        found.errors.push((path, pos.line + 1, pos.col + 1, code, message));
+    }
+    found
 }
 
 /// The codes of a name that names nothing.
-const NAMES: [&str; 6] = ["E0405", "E0425", "E0432", "E0433", "E0463", "ra::UnresolvedMacroCall"];
+const NAMES: [&str; 7] = ["E0405", "E0422", "E0425", "E0432", "E0433", "E0463", "ra::UnresolvedMacroCall"];
 
 /// Whether an error can be there only because a name elsewhere names nothing.
 enum Follows {
@@ -167,9 +182,16 @@ fn paths(sema: &Semantics<'_, RootDatabase>, module: Module, all: &[AnyDiagnosti
         let WalkEvent::Enter(node) = event else { continue };
         let range = node.text_range();
         let kind = node.kind();
+        if off.iter().any(|o| o.contains_range(range)) {
+            walk.skip_subtree();
+            continue;
+        }
+        if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            out.extend(arguments(sema, here, &call));
+        }
         let elsewhere =
             ast::Use::can_cast(kind) || ast::Attr::can_cast(kind) || ast::Visibility::can_cast(kind) || ast::MacroCall::can_cast(kind);
-        if elsewhere || off.iter().any(|o| o.contains_range(range)) {
+        if elsewhere {
             walk.skip_subtree();
             continue;
         }
@@ -177,21 +199,58 @@ fn paths(sema: &Semantics<'_, RootDatabase>, module: Module, all: &[AnyDiagnosti
         if path.parent_path().is_some() {
             continue;
         }
-        if let Some((part, last)) = nothing(sema, &path) {
-            let one = part.qualifier().is_none();
-            let code = match node.parent() {
-                _ if !last => "E0433",
-                // Inference says this one.
-                Some(p) if one && (ast::PathExpr::can_cast(p.kind()) || ast::PathPat::can_cast(p.kind())) => continue,
-                Some(p) if ast::RecordExpr::can_cast(p.kind()) || ast::RecordPat::can_cast(p.kind()) => "E0422",
-                Some(p) if is_trait(&p) => "E0405",
-                _ => "E0425",
-            };
+        if let Some((part, code)) = missing(sema, &path) {
             let segment = part.segment().map_or_else(|| part.syntax().text_range(), |s| s.syntax().text_range());
             out.push((code, Place::Range(InFile::new(here, segment)), format!("cannot find `{}`", part.syntax().text())));
         }
     }
     out
+}
+
+/// The names in a macro call's arguments that name nothing where the macro puts them: each is followed into the expansion,
+/// so a name that the macro drops or declares isn't one.
+fn arguments(sema: &Semantics<'_, RootDatabase>, here: hir::HirFileId, call: &ast::MacroCall) -> Vec<(&'static str, Place, String)> {
+    let tokens = call.token_tree().into_iter().flat_map(|t| t.syntax().descendants_with_tokens()).filter_map(|t| t.into_token());
+    let mut out = Vec::new();
+    for token in tokens.filter(|t| t.kind() == SyntaxKind::IDENT) {
+        // Only the front of a path and a type: inference says the others.
+        let mut after = std::iter::successors(token.next_token(), SyntaxToken::next_token).filter(|t| !t.kind().is_trivia());
+        let front = after.next().is_some_and(|t| matches!(t.kind(), SyntaxKind::COLON | SyntaxKind::COLON2));
+        if !front && !token.text().starts_with(char::is_uppercase) {
+            continue;
+        }
+        let (mut code, mut fine) = (None, false);
+        for copy in sema.descend_into_macros_exact(token.clone()) {
+            let Some(segment) = copy.parent().and_then(ast::NameRef::cast).and_then(|n| ast::PathSegment::cast(n.syntax().parent()?))
+            else {
+                continue;
+            };
+            let Some(path) = std::iter::successors(Some(segment.parent_path()), ast::Path::parent_path).last() else { continue };
+            match missing(sema, &path).filter(|(part, _)| part.segment().as_ref() == Some(&segment)) {
+                Some((_, found)) => code = Some(found),
+                None => fine = true,
+            }
+        }
+        if let Some(code) = code.filter(|_| !fine) {
+            out.push((code, Place::Range(InFile::new(here, token.text_range())), format!("cannot find `{}`", token.text())));
+        }
+    }
+    out
+}
+
+/// The part of a whole path that names nothing, and rustc's code for it.
+fn missing(sema: &Semantics<'_, RootDatabase>, path: &ast::Path) -> Option<(ast::Path, &'static str)> {
+    let (part, last) = nothing(sema, path)?;
+    let one = part.qualifier().is_none();
+    let code = match path.syntax().parent() {
+        _ if !last => "E0433",
+        // Inference says this one.
+        Some(p) if one && (ast::PathExpr::can_cast(p.kind()) || ast::PathPat::can_cast(p.kind())) => return None,
+        Some(p) if ast::RecordExpr::can_cast(p.kind()) || ast::RecordPat::can_cast(p.kind()) => "E0422",
+        Some(p) if is_trait(&p) => "E0405",
+        _ => "E0425",
+    };
+    Some((part, code))
 }
 
 /// The first part of a path that names nothing, and whether it is the whole path.
@@ -291,7 +350,15 @@ fn error(db: &RootDatabase, target: hir::DisplayTarget, d: &AnyDiagnostic<'_>) -
             let node: SyntaxNodePtr = d.field_list_parent.into();
             ("E0063", Place::Node(InFile::new(d.file, node)), "missing fields".into())
         }
-        D::NoSuchField(d) => ("E0560", at!(d.field), "no such field".into()),
+        D::NoSuchField(d) => {
+            let node: InFile<SyntaxNodePtr> = d.field.map(Into::into);
+            let code = match d.private {
+                Some(_) => "E0451",
+                None if ast::RecordPatField::can_cast(node.value.kind()) => "E0026",
+                None => "E0560",
+            };
+            (code, Place::Node(node), if d.private.is_some() { "private field" } else { "no such field" }.into())
+        }
         D::MissingMatchArms(d) => ("E0004", at!(d.scrutinee_expr), format!("not covered: {}", d.uncovered_patterns)),
         D::MissingUnsafe(d) => ("E0133", at!(d.node), "needs an unsafe block".into()),
         D::PrivateField(d) => ("E0616", at!(d.expr), "private field".into()),

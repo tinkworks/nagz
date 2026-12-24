@@ -15,7 +15,7 @@
 //! the workspace has on that target instead (`errors.rs`), and again for each `--overlay DIR`: the workspace with the files
 //! of DIR in place of its own, in the same process. `--cargo-config` and `--cfg` say what `cargo --config FILE` would:
 //! rust-analyzer asks for rustc's `cfg`s without the file, so a `--cfg` of its flags is given here too. The exit code is 1
-//! when there are errors.
+//! when there are errors, and 3 when some couldn't be printed or a module couldn't be checked.
 
 #![deny(unsafe_code)]
 
@@ -153,8 +153,8 @@ fn args() -> Result<Args, String> {
     if !out.errors && (build || !out.overlays.is_empty()) {
         return Err("--target, --no-default-features, --cargo-config, --cfg and --overlay go with --errors".into());
     }
-    if out.errors && (out.doc_links || out.index || out.random > 0 || !out.edits.is_empty()) {
-        return Err("--errors takes no --doc-links, --index, --random or --edit".into());
+    if out.errors && (out.doc_links || out.index || out.random > 0 || !out.edits.is_empty() || out.layouts.is_some()) {
+        return Err("--errors takes no --doc-links, --index, --layouts, --random or --edit".into());
     }
     Ok(out)
 }
@@ -318,6 +318,11 @@ fn compile_errors(
         if errors.follow > 0 {
             eprintln!("nagz-hir: {} more that may only follow from a name that names nothing", errors.follow);
         }
+        for &file in &errors.elsewhere {
+            eprintln!("nagz-hir: errors not printed: in {}, which isn't a file of the workspace's own", vfs.file_path(file));
+        }
+        // Held back with no name to blame: what is wrong first is somewhere this doesn't look.
+        whole &= errors.elsewhere.is_empty() && (errors.follow == 0 || !errors.found.is_empty());
         any |= !errors.found.is_empty();
         whole &= errors.failed.is_empty() && errors.modules > 0;
         print(&errors.found);
