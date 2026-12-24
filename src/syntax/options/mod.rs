@@ -29,7 +29,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     // The name of the method decides which of them has to look at the call: most calls are of none.
     let Some(name) = node.children().find_map(ast::NameRef::cast) else { return };
     match name.text() {
-        "unwrap_or" | "unwrap_or_else" => metered("options", || map_unwrap_or::check(node, config, outside, sink)),
+        "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" => metered("options", || map_unwrap_or::check(node, config, outside, sink)),
         "open" => metered("options", || open_options::check(node, outside, sink)),
         "set_readonly" => metered("options", || permissions::check(node, outside, sink)),
         _ => {}
@@ -38,7 +38,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 
 /// Can the identifier `name`, in a macro's arguments, be the method that a lint of this module looks for?
 pub(super) fn may_matter(name: &str) -> bool {
-    matches!(name, "unwrap_or" | "unwrap_or_else" | "open" | "set_readonly")
+    matches!(name, "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" | "open" | "set_readonly")
 }
 
 /// What the lints of this module get wrong, which [`Lint::gap`] says.
@@ -47,9 +47,13 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::MapUnwrapOr => {
             "reports only where what is written settles that the receiver of `map` is an `Option` or a `Result`: a literal `Some(..)`, `Ok(..)` or \
              `Err(..)`, a binding or a parameter with a written type or a `let` of such a value, a function or a method of the same file with a \
-             written return type, a field of a struct of the same file with a written type, and the chains of `Option`'s and `Result`'s own methods \
-             from those. A receiver of any other type (an iterator's `next()`, a `get` on a collection, a function of another file) is missed, \
-             and so is a `Copy` argument that is not a literal; where it can't tell that the suggestion compiles (a local the receiver used and \
+             written return type, a field of a struct of the same file with a written type, a `get`, `first` or `last` on a slice, a `Vec` or a map \
+             of a written type, a `match` or an `if` with such a value in one branch, and the chains of `Option`'s and `Result`'s own methods \
+             from those. A receiver of any other type (an iterator's `next()`, a function of another file) is missed, \
+             and so is a `Copy` argument that is not a literal, and an `unwrap_or_default` where nothing written says that its value is no `bool`, \
+             which clippy leaves to another lint. A function of another file that gets a `&Mutex<T>`, and whose result has a field that the \
+             struct `T` has, is taken for one that gives the lock's guard: a finding too many where it gives another type with a field of \
+             that name; where it can't tell that the suggestion compiles (a local the receiver used and \
              `unwrap_or` moves, a local that `unwrap_or_else`'s closure and the receiver both use and one may mutate), it is silent"
         }
         Lint::NonsensicalOpenOptions | Lint::SuspiciousOpenOptions => {
@@ -89,12 +93,12 @@ mod tests {
     fn map_unwrap_or_is_silent_where_the_receiver_is_not_settled() {
         for src in [
             "fn f(v: Vec<u32>) { v.iter().map(|x| x + 1).unwrap_or(0); }",
-            "fn f(v: Vec<u32>) { v.last().map(|x| x + 1).unwrap_or(0); }",
+            "fn f(v: Vec<u32>) { v.iter().next().map(|x| x + 1).unwrap_or(0); }",
             "fn f() { g().map(|x| x + 1).unwrap_or(0); }",
             "fn f(x: u32) { x.map(|x| x + 1).unwrap_or(0); }",
             "fn f(x: Foo) { x.map(|x| x + 1).unwrap_or(0); }",
             "fn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or(0, 1); }",
-            "fn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or_default(); }",
+            "fn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or_default(1); }",
             "fn f(x: Option<u32>) { x.map(|x| x + 1, 2).unwrap_or(0); }",
             "fn f(x: Option<u32>) { x.and_then(|x| Some(x + 1)).unwrap_or(0); }",
             "struct Option<T>(T);\nfn f(x: Option<u32>) { x.map(|x| x + 1).unwrap_or(0); }",
@@ -114,6 +118,9 @@ mod tests {
             "fn g() -> Option<u8> { None }\nfn f() { g().map(|x| x + 1).unwrap_or(0); }",
             "fn f() { Ok::<u8, ()>(1).map(|x| x + 1).unwrap_or(0); }",
             "struct S { v: Option<u8> }\nfn f(s: S) { s.v.map(|x| x + 1).unwrap_or(0); }",
+            "fn f(v: Vec<u32>) { v.last().map(|x| x + 1).unwrap_or(0); }",
+            "fn f(v: &[u32]) { v.get(1).map(|x| x + 1).unwrap_or(0); }",
+            "use std::collections::HashMap;\nfn f(m: &HashMap<u8, u8>) { m.get(&1).map(|x| x + 1).unwrap_or(0); }",
         ] {
             assert_eq!(count(Lint::MapUnwrapOr, src), 1, "{src}");
         }
@@ -123,6 +130,82 @@ mod tests {
     fn map_unwrap_or_on_a_result_is_found() {
         let src = "fn f(x: Result<u8, ()>) { x.map(|x| x + 1).unwrap_or(0); }";
         assert_eq!(count(Lint::MapUnwrapOr, src), 1);
+    }
+
+    #[test]
+    fn a_map_with_a_default_is_found_where_its_value_is_no_bool() {
+        for (found, src) in [
+            (1, "fn f(x: Option<u32>) -> Vec<u8> { x.map(g).unwrap_or_default() }"),
+            (1, "fn f(x: Result<u32, ()>) { let _: u32 = x.map(g).unwrap_or_default(); }"),
+            (1, "fn f(x: Option<u32>) { x.map(|x| x as u64).unwrap_or_default(); }"),
+            (1, "fn f(x: Option<u32>) { x.map(|x| -> u64 { g(x) }).unwrap_or_default(); }"),
+            (1, "fn f(x: Option<u32>) { x.as_ref().map(ToString::to_string).unwrap_or_default(); }"),
+            (0, "fn f(x: Option<u32>) -> bool { x.map(g).unwrap_or_default() }"),
+            (0, "fn f(x: Option<u32>) { x.map(|x| x > 1).unwrap_or_default(); }"),
+            // It may be a `bool`, or an alias of it.
+            (0, "fn f(x: Option<u32>) { x.map(g).unwrap_or_default(); }"),
+            (0, "fn f(x: Option<u32>) -> Flag { x.map(g).unwrap_or_default() }"),
+            (0, "type Flag = bool;\nfn f(x: Option<u32>) -> Flag { x.map(g).unwrap_or_default() }"),
+            (0, "fn f(x: Option<u32>) -> impl Copy { x.map(g).unwrap_or_default() }"),
+            // Not the function's value.
+            (0, "fn f(x: Option<u32>) -> u8 { x.map(g).unwrap_or_default(); 1 }"),
+            (0, "fn f(x: Option<u32>) -> u8 { let g = |x: Option<u32>| { x.map(h).unwrap_or_default() }; 1 }"),
+            // Another type's.
+            (0, "fn f(x: Foo) -> Vec<u8> { x.map(g).unwrap_or_default() }"),
+        ] {
+            assert_eq!(count(Lint::MapUnwrapOr, src), found, "{src}");
+        }
+    }
+
+    /// `map_or_default` is of Rust 1.98.
+    #[test]
+    fn a_map_with_a_default_is_silent_before_rust_1_98() {
+        for (found, msrv) in [(1, "1.98.0"), (0, "1.97.0")] {
+            let src = format!("#![clippy::msrv = \"{msrv}\"]\nfn f(x: Option<u32>) -> Vec<u8> {{ x.map(g).unwrap_or_default() }}");
+            assert_eq!(count(Lint::MapUnwrapOr, &src), found, "{msrv}");
+        }
+    }
+
+    /// What failed clippy in six repositories (#44), whose `lock` is another crate's function.
+    #[test]
+    fn what_a_lock_guards_is_seen_through_it() {
+        let with = |lock: &str, method: &str, chain: &str| {
+            format!(
+                "{lock}\nuse std::collections::BTreeMap;\nuse std::sync::Mutex;\nstruct Row {{ errors: Vec<String> }}\n\
+                 struct Inner {{ rows: BTreeMap<u32, Row> }}\nstruct S {{ inner: Mutex<Inner> }}\n{method}\n\
+                 impl S {{ fn f(&self, id: u32) -> Vec<String> {{ {chain}.rows.get(&id).map(|r| r.errors.clone()).unwrap_or_default() }} }}\n"
+            )
+        };
+        let own = "fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap() }";
+        for (found, src) in [
+            (1, with("use a::clock::lock;", "", "lock(&self.inner)")),
+            (1, with("", "", "a::clock::lock(&self.inner)")),
+            (1, with("", own, "lock(&self.inner)")),
+            (1, with("", "", "self.inner.lock().unwrap()")),
+            // A function of the file says what it gives, and nothing says what these do.
+            (0, with("", "fn lock(m: &Mutex<Inner>) -> Other { Other }", "lock(&self.inner)")),
+            (0, with("use a::lock;", "", "lock(&self)")),
+            (0, with("use a::lock;", "", "lock(1, &self.inner)")),
+            (0, with("use a::Mutex as Other;", "", "lock(&self.other)")),
+        ] {
+            assert_eq!(count(Lint::MapUnwrapOr, &src), found, "{src}");
+        }
+        // The result has a field that what is locked doesn't have.
+        let other = with("use a::lock;", "", "lock(&self.inner)").replace(").rows.", ").columns.");
+        assert_eq!(count(Lint::MapUnwrapOr, &other), 0);
+    }
+
+    #[test]
+    fn a_branch_that_is_settled_settles_the_others() {
+        for (found, src) in [
+            (1, "fn f(x: u8) { let r = match x { 0 => g(), _ => Err(1) }; r.map(|x| x + 1).unwrap_or(0); }"),
+            (1, "fn f(x: bool) { let r = if x { g() } else { None }; r.map(|x| x + 1).unwrap_or(0); }"),
+            (1, "fn f(x: u8) { let r = { let y = x; Some(y) }; r.map(|x| x + 1).unwrap_or(0); }"),
+            (0, "fn f(x: u8) { let r = match x { 0 => g(), _ => h() }; r.map(|x| x + 1).unwrap_or(0); }"),
+            (0, "fn f(x: u8) { let r = async { Some(x) }; r.map(|x| x + 1).unwrap_or(0); }"),
+        ] {
+            assert_eq!(count(Lint::MapUnwrapOr, src), found, "{src}");
+        }
     }
 
     #[test]

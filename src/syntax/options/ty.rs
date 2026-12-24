@@ -35,8 +35,10 @@ pub(in crate::syntax) enum Ty {
     Vec(Box<Ty>),
     /// A `VecDeque`, a `HashMap` or a `BTreeMap`, by what an index into it gives.
     Keyed(Box<Ty>),
-    /// A `Box`, an `Rc`, an `Arc` or a `Cow`.
+    /// A `Box`, an `Rc`, an `Arc`, a `Cow` or the guard of a lock.
     Owner(Box<Ty>),
+    /// A `Mutex` or an `RwLock`.
+    Lock(Box<Ty>),
     /// A reference, and whether it is `&mut`.
     Ref(Box<Ty>, bool),
     /// The one struct, enum or union of this name in the file.
@@ -166,7 +168,31 @@ impl<'a> Cx<'a> {
                 Some(t @ Ty::Adt(_)) => t,
                 _ => Ty::Unknown,
             },
+            ast::Expr::BlockExpr(b) if b.modifier().is_none() => {
+                b.stmt_list().and_then(|l| l.tail_expr()).map_or(Ty::Unknown, |e| self.expr(&e))
+            }
+            ast::Expr::IfExpr(i) => {
+                let last = match i.else_branch() {
+                    Some(ast::ElseBranch::Block(b)) => ast::Expr::BlockExpr(b),
+                    Some(ast::ElseBranch::IfExpr(i)) => ast::Expr::IfExpr(i),
+                    None => return Ty::Unknown,
+                };
+                self.branches(i.then_branch().map(ast::Expr::BlockExpr).into_iter().chain([last]))
+            }
+            ast::Expr::MatchExpr(m) => self.branches(m.match_arm_list().into_iter().flat_map(|l| l.arms()).filter_map(|arm| arm.expr())),
             _ => Ty::Unknown,
+        }
+    }
+
+    /// The type of a value that is one of `branches`: they have one type, so the first that is settled to be an `Option` or a
+    /// `Result` says it. Of another type a branch may be coerced to that of the rest.
+    fn branches(&self, mut branches: impl Iterator<Item = ast::Expr>) -> Ty {
+        let settled = |t: &Ty| matches!(t, Ty::Option(_) | Ty::Result(_));
+        // What is inside may be known in another branch only.
+        match branches.find_map(|e| Some(self.expr(&e)).filter(settled)) {
+            Some(Ty::Option(_)) => Ty::Option(Box::new(Ty::Unknown)),
+            Some(_) => Ty::Result(Box::new(Ty::Unknown)),
+            None => Ty::Unknown,
         }
     }
 
@@ -346,8 +372,15 @@ impl<'a> Cx<'a> {
     fn method(&self, m: &ast::MethodCallExpr) -> Ty {
         let (Some(receiver), Some(name)) = (m.receiver(), m.name_ref()) else { return Ty::Unknown };
         let name = bare(name.text()).to_string();
-        let on = self.expr(&receiver).peeled();
+        let mut on = self.expr(&receiver).peeled();
+        // Neither a pointer nor a guard has a `get` or a `lock` of its own.
+        while matches!(name.as_str(), "get" | "get_mut" | "first" | "last" | "lock" | "read" | "write")
+            && let Ty::Owner(inner) = on
+        {
+            on = inner.peeled();
+        }
         match on {
+            Ty::Lock(inner) if matches!(name.as_str(), "lock" | "read" | "write") => Ty::Result(Box::new(Ty::Owner(inner))),
             Ty::Option(inner) => option_method(&name, &inner),
             Ty::Result(inner) => result_method(&name, &inner),
             Ty::Sure(inner) => match result_method(&name, &inner) {
@@ -381,7 +414,16 @@ impl<'a> Cx<'a> {
 
     fn field(&self, f: &ast::FieldExpr) -> Ty {
         let (Some(base), Some(name)) = (f.expr(), f.name_ref()) else { return Ty::Unknown };
-        let Ty::Adt(adt) = self.expr(&base).peeled() else { return Ty::Unknown };
+        let mut on = self.expr(&base).peeled();
+        // The fields of a pointer or a guard are std's own, and private.
+        while let Ty::Owner(inner) = on {
+            // The `T` of a `MutexGuard<'_, T>` that a function of the file gives.
+            on = if *inner == Ty::Named { Ty::Unknown } else { inner.peeled() };
+        }
+        if on == Ty::Unknown {
+            on = self.guarded(&base);
+        }
+        let Ty::Adt(adt) = on else { return Ty::Unknown };
         let Some(def) = self.facts.adt(&adt).and_then(|d| ast::Struct::cast(d.clone())) else { return Ty::Unknown };
         let name = name.text();
         let written = match def.field_list() {
@@ -394,6 +436,23 @@ impl<'a> Cx<'a> {
             None => None,
         };
         written.map_or(Ty::Unknown, |t| self.about(def.syntax()).ty(&t))
+    }
+
+    /// What the lock guards that is the one argument of the call `base`, of a function whose result nothing here settles:
+    /// `lock(&self.inner)`, with a `lock` of another file that gives the guard. Its caller asks for a field that the guarded
+    /// struct has, which a result of another type would only have by chance.
+    fn guarded(&self, base: &ast::Expr) -> Ty {
+        let Some(ast::Expr::CallExpr(call)) = super::super::idioms::peel_parens(base.clone()) else { return Ty::Unknown };
+        let Some(ast::Expr::PathExpr(_)) = call.expr() else { return Ty::Unknown };
+        let mut arguments = call.arg_list().into_iter().flat_map(|l| l.args());
+        let (Some(one), None) = (arguments.next(), arguments.next()) else { return Ty::Unknown };
+        match self.expr(&one) {
+            Ty::Ref(lock, false) => match lock.peeled() {
+                Ty::Lock(inner) => *inner,
+                _ => Ty::Unknown,
+            },
+            _ => Ty::Unknown,
+        }
     }
 
     // ---- written types
@@ -728,15 +787,21 @@ const CONTAINERS: &[(&str, &str)] = &[
     ("rc", "Rc"),
     ("string", "String"),
     ("sync", "Arc"),
+    ("sync", "Mutex"),
+    ("sync", "MutexGuard"),
+    ("sync", "RwLock"),
+    ("sync", "RwLockReadGuard"),
+    ("sync", "RwLockWriteGuard"),
     ("vec", "Vec"),
 ];
 
 /// The type of std's called `name`, one of [`CONTAINERS`], of the types that `argument` gives.
 fn container(name: &str, argument: &dyn Fn(usize) -> Ty) -> Ty {
     match name {
-        "Arc" | "Box" | "Cow" | "Rc" => Ty::Owner(Box::new(argument(0))),
+        "Arc" | "Box" | "Cow" | "Rc" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" => Ty::Owner(Box::new(argument(0))),
         "BTreeMap" | "HashMap" => Ty::Keyed(Box::new(argument(1))),
         "Infallible" => Ty::Never,
+        "Mutex" | "RwLock" => Ty::Lock(Box::new(argument(0))),
         "String" => Ty::String,
         "Vec" => Ty::Vec(Box::new(argument(0))),
         _ => Ty::Keyed(Box::new(argument(0))),
@@ -838,6 +903,9 @@ fn part_method(name: &str, on: Ty) -> Ty {
     let part = |t: Ty| Ty::Ref(Box::new(t), false);
     match (name, on) {
         ("len" | "is_empty", _) => Ty::Prim,
+        // By a key, or by a number or a range, for which what it gives is a part.
+        ("get" | "get_mut", Ty::Keyed(_) | Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..) | Ty::Str | Ty::String)
+        | ("first" | "last", Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..)) => Ty::Option(Box::new(Ty::Unknown)),
         ("clone", on @ (Ty::String | Ty::Vec(_) | Ty::Array(..) | Ty::Keyed(_))) => on,
         ("as_str" | "trim" | "trim_start" | "trim_end", Ty::Str | Ty::String) => part(Ty::Str),
         ("to_owned" | "to_string", Ty::Str | Ty::String) => Ty::String,

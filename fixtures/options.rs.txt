@@ -131,6 +131,58 @@ fn copy_arguments(o: Option<u32>, n: u32) {
     let _ = o.map(|x| x + n).unwrap_or(n); //~ clippy::map_unwrap_or
 }
 
+// ---- map_unwrap_or with a default
+
+mod clock {
+    pub fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+use self::clock::lock;
+
+struct Row {
+    errors: Vec<String>,
+    done: bool,
+}
+struct Inner {
+    rows: std::collections::BTreeMap<u32, Row>,
+}
+struct Rows {
+    inner: std::sync::Mutex<Inner>,
+}
+impl Rows {
+    fn errors(&self, id: u32) -> Vec<String> {
+        lock(&self.inner).rows.get(&id).map(|r| r.errors.clone()).unwrap_or_default() //~ clippy::map_unwrap_or
+    }
+    fn first(&self, id: u32) -> usize {
+        self.inner.lock().unwrap().rows.get(&id).map(|r| r.errors.len()).unwrap_or(0) //~ clippy::map_unwrap_or
+    }
+    fn done(&self, id: u32) -> bool {
+        lock(&self.inner).rows.get(&id).map(|r| r.done).unwrap_or_default()
+    }
+}
+
+fn defaults(o: Option<u32>, r: Result<u32, String>, v: &[u32]) -> (u64, String) {
+    let a: u64 = o.map(u64::from).unwrap_or_default(); //~ clippy::map_unwrap_or
+    let b = r.as_ref().map(ToString::to_string).unwrap_or_default(); //~ clippy::map_unwrap_or
+    let c = v.first().map(|x| x + 1).unwrap_or(0); //~ clippy::map_unwrap_or
+    let d = v.get(1..).map(|x| (x.len(), 1)).unwrap_or_default(); //~ clippy::map_unwrap_or
+    let e = o.map(|x| x as u8).unwrap_or_default(); //~ clippy::map_unwrap_or
+    let f: bool = o.map(|x| x > 1).unwrap_or_default();
+    let g = o.map(|x| x > 1).unwrap_or_default();
+    let restored = match a {
+        0 => r.clone(),
+        _ => Err(String::new()),
+    };
+    let why = restored.as_ref().err().map(ToString::to_string).unwrap_or_default(); //~ clippy::map_unwrap_or
+    (a, why)
+}
+
+#[clippy::msrv = "1.97.0"]
+fn default_before_its_rust(o: Option<u32>) -> u64 {
+    o.map(u64::from).unwrap_or_default()
+}
+
 // ---- map_unwrap_or: where clippy is silent
 
 fn silent_without_types(v: Vec<u32>, w: &std::collections::HashMap<u8, u8>) {
