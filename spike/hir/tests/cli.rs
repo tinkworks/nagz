@@ -274,10 +274,9 @@ mod mac {
         crate::takes("a");
         not_there();
     }
-    mod methods {
-        fn f() { "a".not_there(); }
-    }
 }
+#[cfg(target_os = "macos")]
+mod methods;
 "#;
 
 fn codes(stdout: &str) -> Vec<(u32, String)> {
@@ -290,9 +289,11 @@ fn codes(stdout: &str) -> Vec<(u32, String)> {
 #[test]
 fn errors_of_another_target_are_only_found_with_it() {
     let dir = krate("errors", MAC_ERRORS);
+    // In a file of its own: beside a name that is missing it would be held back.
+    std::fs::write(dir.join("src/methods.rs"), "\nfn f() { \"a\".not_there(); }\n").expect("a file");
     let (code, stdout, stderr) = run(&dir, &["--errors", "--target", MAC]);
     assert_eq!(code, 1, "{stderr}");
-    let expected = [(5, "E0432"), (7, "E0061"), (8, "E0308"), (9, "E0425"), (12, "E0599")];
+    let expected = [(5, "E0432"), (7, "E0061"), (8, "E0308"), (9, "E0425"), (2, "E0599")];
     assert_eq!(codes(&stdout), expected.map(|(l, c)| (l, c.to_owned())), "{stdout}");
     // Named, so that the answer doesn't change with the host the test runs on.
     let (code, stdout, stderr) = run(&dir, &["--errors", "--target", "x86_64-unknown-linux-gnu"]);
@@ -357,6 +358,11 @@ fn errors_that_follow_from_a_missing_name_are_counted() {
     let (code, stdout, stderr) = run(&krate("errors-follow", &lib), &["--errors"]);
     assert_eq!((code, codes(&stdout)), (1, vec![(2, "E0432".to_owned())]), "{stdout}");
     assert!(stderr.contains("1 more that may only follow"), "{stderr}");
+    // In an inline module, whose names are looked for with its parent's.
+    let lib = format!("{fine}mod n {{ fn f(_: NoType) {{ 1u8.m(); }} }}\n");
+    let (code, stdout, stderr) = run(&krate("errors-follow-inline", &lib), &["--errors"]);
+    assert_eq!((code, codes(&stdout)), (1, vec![(2, "E0425".to_owned())]), "{stdout}");
+    assert!(stderr.contains("1 more that may only follow"), "{stderr}");
     let (_, stdout, _) = run(&krate("errors-follow-not", &format!("{fine}fn f() {{ 1u8.m(); }}\n")), &["--errors"]);
     assert_eq!(codes(&stdout), [(2, "E0599".to_owned())], "{stdout}");
 }
@@ -379,9 +385,23 @@ fn f() {
 }
 makes!(Made);
 fn g() { assert_eq!(Made::new(), ()); }
+macro_rules! items { ($($i:item)*) => { $($i)* } }
+macro_rules! nested { ($($t:tt)*) => { items! { $($t)* } } }
+#[cfg(windows)]
+struct WinOnly;
+items! {
+    #[cfg(windows)]
+    fn off(_: WinOnly) { WinOnly::new(); }
+    fn on(_: WinOnly) {}
+}
+nested! { #[cfg(windows)] mod m2 { fn off(_: super::WinOnly, _: WinOnly) {} } }
+fn h() {
+    let _ = vec![#[cfg(windows)] WinOnly::new()];
+    items! { #[cfg(windows)] fn off() { WinOnly::new(); } }
+}
 "#;
-    let (code, stdout, stderr) = run(&krate("errors-arguments", lib), &["--errors"]);
-    let expected = [(6, "E0433"), (9, "E0433"), (10, "E0433")];
+    let (code, stdout, stderr) = run(&krate("errors-arguments", lib), &["--errors", "--target", MAC]);
+    let expected = [(6, "E0433"), (9, "E0433"), (10, "E0433"), (23, "E0425")];
     assert_eq!((code, codes(&stdout)), (1, expected.map(|(l, c)| (l, c.to_owned())).to_vec()), "{stdout}{stderr}");
 }
 

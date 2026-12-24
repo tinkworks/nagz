@@ -10,7 +10,7 @@
 //! path that names nothing (E0433, E0425, E0405): [`paths`] looks for those, but not for a name that a macro's own body
 //! writes. And they go on
 //! after a name that names nothing, to methods missing on the type it would have had: [`follows`] says which those are, and
-//! they are counted, not printed, until the names in their module are right.
+//! they are counted, not printed, until the names in their file are right.
 
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -60,7 +60,8 @@ pub(crate) fn check(
     not_built: &dyn Fn(FileId) -> bool,
 ) -> Errors {
     let krates = hir::Crate::all(db).into_iter().filter(|k| ours(k.root_file(db)).is_some() && !not_built(k.root_file(db)));
-    let modules: Vec<Module> = krates.flat_map(|k| k.modules(db)).collect();
+    // Those with a file: an inline module's diagnostics are among its parent's.
+    let modules: Vec<Module> = krates.flat_map(|k| k.modules(db)).filter(|m| m.as_source_file_id(db).is_some()).collect();
     let next = AtomicUsize::new(0);
     let out = Mutex::new((BTreeSet::new(), Vec::new(), 0, BTreeSet::new()));
     let work = |db: &RootDatabase| {
@@ -138,7 +139,7 @@ const NAMES: [&str; 7] = ["E0405", "E0422", "E0425", "E0432", "E0433", "E0463", 
 /// Whether an error can be there only because a name elsewhere names nothing.
 enum Follows {
     No,
-    /// If there is such a name in its module: a trait that wasn't imported, a type that inference never learns.
+    /// If there is such a name in its file: a trait that wasn't imported, a type that inference never learns.
     ANameHere,
     /// Its type isn't known, so something else is wrong first. rustc says nothing of these.
     Always,
@@ -166,13 +167,15 @@ fn paths(sema: &Semantics<'_, RootDatabase>, module: Module, all: &[AnyDiagnosti
         return Vec::new();
     }
     let here = hir::HirFileId::from(file);
-    let off: Vec<TextRange> = all
+    // In every file: a macro call's arguments are off, or not, in its expansion.
+    let off: Vec<InFile<TextRange>> = all
         .iter()
         .filter_map(|d| match d {
-            AnyDiagnostic::InactiveCode(d) if d.node.file_id == here => Some(d.node.value.text_range()),
+            AnyDiagnostic::InactiveCode(d) => Some(d.node.map(|n| n.text_range())),
             _ => None,
         })
         .collect();
+    let is_off = |at: InFile<TextRange>| off.iter().any(|o| o.file_id == at.file_id && o.value.contains_range(at.value));
     let mut out = Vec::new();
     for e in file.parse_errors(db).into_iter().flatten() {
         out.push(("ra::syntax", Place::Range(InFile::new(here, e.range())), e.to_string()));
@@ -182,12 +185,12 @@ fn paths(sema: &Semantics<'_, RootDatabase>, module: Module, all: &[AnyDiagnosti
         let WalkEvent::Enter(node) = event else { continue };
         let range = node.text_range();
         let kind = node.kind();
-        if off.iter().any(|o| o.contains_range(range)) {
+        if is_off(InFile::new(here, range)) {
             walk.skip_subtree();
             continue;
         }
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
-            out.extend(arguments(sema, here, &call));
+            out.extend(arguments(sema, here, &call, &is_off));
         }
         let elsewhere =
             ast::Use::can_cast(kind) || ast::Attr::can_cast(kind) || ast::Visibility::can_cast(kind) || ast::MacroCall::can_cast(kind);
@@ -209,7 +212,12 @@ fn paths(sema: &Semantics<'_, RootDatabase>, module: Module, all: &[AnyDiagnosti
 
 /// The names in a macro call's arguments that name nothing where the macro puts them: each is followed into the expansion,
 /// so a name that the macro drops or declares isn't one.
-fn arguments(sema: &Semantics<'_, RootDatabase>, here: hir::HirFileId, call: &ast::MacroCall) -> Vec<(&'static str, Place, String)> {
+fn arguments(
+    sema: &Semantics<'_, RootDatabase>,
+    here: hir::HirFileId,
+    call: &ast::MacroCall,
+    is_off: &dyn Fn(InFile<TextRange>) -> bool,
+) -> Vec<(&'static str, Place, String)> {
     let tokens = call.token_tree().into_iter().flat_map(|t| t.syntax().descendants_with_tokens()).filter_map(|t| t.into_token());
     let mut out = Vec::new();
     for token in tokens.filter(|t| t.kind() == SyntaxKind::IDENT) {
@@ -220,7 +228,11 @@ fn arguments(sema: &Semantics<'_, RootDatabase>, here: hir::HirFileId, call: &as
             continue;
         }
         let (mut code, mut fine) = (None, false);
-        for copy in sema.descend_into_macros_exact(token.clone()) {
+        for copy in sema.descend_into_macros_exact_with_file(token.clone()) {
+            if is_off(copy.as_ref().map(|t| t.text_range())) {
+                continue;
+            }
+            let copy = copy.value;
             let Some(segment) = copy.parent().and_then(ast::NameRef::cast).and_then(|n| ast::PathSegment::cast(n.syntax().parent()?))
             else {
                 continue;
