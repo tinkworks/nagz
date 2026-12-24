@@ -704,6 +704,10 @@ has none, and a `#[clippy::msrv = ".."]` is nearer than both). The package's `ed
 groups are off until a manifest, an attribute or the command line (`-W clippy::pedantic`, after the manifest's levels and
 before attributes) turns them on.
 
+The five lints that clippy runs before it applies a `cfg` (`deprecated_cfg_attr`, `deprecated_clippy_cfg_attr`, `non_minimal_cfg`,
+`nonstandard_macro_braces` and `unnecessary_clippy_cfg`) run before a file's `cfg_attr`s are expanded too. For them a level in a `cfg_attr`
+counts on the crate's root and on the `mod` that loads the file, and nowhere in the file.
+
 ### Last fixtures run
 
 Run on 2026-12-23 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
