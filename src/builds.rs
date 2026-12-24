@@ -9,7 +9,7 @@
 //!
 //! A build that says Yes or Perhaps gives the place its level. One that says No gives none, unless no build of any crate
 //! says more: such code is reported at the levels of every crate that loads it, since nagz doesn't hide code under a
-//! `cfg` that is off. For two crates that load one file, the levels that count are:
+//! `cfg` that it can't tell to be off. For two crates that load one file, the levels that count are:
 //!
 //! | A \ B       | Yes  | Perhaps | No   |
 //! | ----------- | ---- | ------- | ---- |
@@ -19,6 +19,9 @@
 //!
 //! Clippy agrees wherever each Perhaps is on. Where one is off, it lacks that crate's level and nagz has it, as it has
 //! any code under a `cfg` that is off. In the last cell clippy has nothing.
+//!
+//! Then, unless `check-cfg-off` is set, a build of the machine at hand that is known not to have the place gives no level either
+//! ([`Config::leaves_out`](crate::Config)): a Perhaps that is off here, and what the last cell has.
 //!
 //! A `cfg_attr` that sets a level is judged more closely, by what is known of a run here: [`cfg::holds_here`].
 //!

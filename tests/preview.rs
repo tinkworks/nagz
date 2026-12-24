@@ -118,6 +118,7 @@ fn a_name_that_nagz_does_not_know_is_refused() {
         ("off = [\"clippy::pedantic\"]", "no lint of clippy's"),
         ("off = [\"warnings\"]", "no lint of clippy's"),
         ("on = []", "no key `on`"),
+        ("check-cfg-off = \"yes\"", "neither `true` nor `false`"),
     ] {
         let report = run(&format!("[package.metadata.nagz]\n{table}\n"), LIB, &with(&["clippy::todo"]));
         assert!(reasons(&report).contains(said), "{table}: {}", reasons(&report));
@@ -225,6 +226,20 @@ fn the_cache_knows_which_lints_were_on() {
     assert_eq!(lint("preview = [\"all\"]", &mut cache), (0, 2));
     assert_eq!(lint("preview = [\"all\"]", &mut cache), (1, 2));
     assert_eq!(lint("preview = [\"clippy::todo\"]", &mut cache), (1, 1));
+}
+
+/// So is whether code that is off is checked.
+#[test]
+fn the_cache_knows_whether_code_that_is_off_was_checked() {
+    let mut cache = Cache::default();
+    let lint = |table: &str, cache: &mut Cache| {
+        let manifest = format!("{LINTS}[package.metadata.nagz]\n{table}\n");
+        let report = lint_files(&tree(&manifest, &format!("#[cfg(any())]\n{LIB}")), &with(&["clippy::todo"]), cache, 1);
+        (report.hits, found(&report).len())
+    };
+    assert_eq!(lint("", &mut cache), (0, 0));
+    assert_eq!(lint("check-cfg-off = true", &mut cache), (0, 1));
+    assert_eq!(lint("", &mut cache), (1, 0));
 }
 
 /// A change that turns a lint on adds every finding of it, as one that raises a level does.

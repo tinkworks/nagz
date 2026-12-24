@@ -1040,11 +1040,12 @@ fn a_file_has_the_level_of_each_crate_that_has_it_or_may() {
             let lib = format!("#![deny(clippy::unwrap_used, clippy::missing_safety_doc)]\n#[cfg({of_lib})]\npub mod m;\n");
             let test = format!("#![allow(clippy::unwrap_used, clippy::all)]\n#[cfg({of_test})]\n{LOAD}");
             let files = [("Cargo.toml", manifest.as_str()), ("src/lib.rs", &lib), ("tests/t.rs", &test), ("src/m.rs", &unsafe_fn)];
-            // No build has the file: clippy has nothing, and nagz what it has of any code under a `cfg` that is off.
+            // No build has the file: clippy has nothing, and nagz has findings only where it is asked for them.
             let nobody = no.contains(of_lib) && (no.contains(of_test) || *of_test == "not(test)");
             let unwrap = "error unwrap_used src/m.rs:1";
             if nobody {
-                assert!(run(&files, &[]).0.contains(&unwrap.to_string()), "{files:#?}");
+                same_as_clippy(&files, &[], &[], false);
+                assert!(run(&files, &["--check-cfg-off"]).0.contains(&unwrap.to_string()), "{files:#?}");
             } else if no.contains(of_lib) {
                 same_as_clippy(&files, &[], &[], false);
             } else {
@@ -1052,6 +1053,66 @@ fn a_file_has_the_level_of_each_crate_that_has_it_or_may() {
             }
         }
     }
+}
+
+/// Code that is known to be off here is left to clippy, and all of it is checked where the table or the command line asks for it.
+#[test]
+fn code_that_is_off_is_checked_where_it_is_asked_for() {
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let asks = "[workspace.metadata.nagz]\ncheck-cfg-off = true\n";
+    let refuses = "[package.metadata.nagz]\ncheck-cfg-off = false\n";
+    let script = "fn main() {}\n";
+    let unwrap = "error unwrap_used src/lib.rs:2";
+    let base = format!("{DENY_UNWRAP}[features]\non = []\ndefault = [\"on\"]\noff = []\n");
+    let all = |cfg: &str| format!("#[cfg({cfg})]\n{UNWRAP}");
+    // Known to be off, by a target, a feature, a name that nothing sets, or no name.
+    for cfg in [off, "feature = \"off\"", "not(feature = \"on\")", "miri", "any()", "has_x", "all(debug_assertions, any())"] {
+        let lib = all(cfg);
+        same_as_clippy(&[("Cargo.toml", &base), ("src/lib.rs", &lib)], &[], &[], false);
+        same_as_clippy(&[("Cargo.toml", &base), ("src/lib.rs", &lib)], &["--check-cfg-off"], &[unwrap], true);
+        same_as_clippy(&[("Cargo.toml", &format!("{base}{asks}")), ("src/lib.rs", &lib)], &[], &[unwrap], true);
+        let refused = format!("{base}{refuses}");
+        same_as_clippy(&[("Cargo.toml", &refused), ("src/lib.rs", &lib)], &[], &[], false);
+        // The command line adds to the table, as `--preview` does.
+        same_as_clippy(&[("Cargo.toml", &refused), ("src/lib.rs", &lib)], &["--check-cfg-off"], &[unwrap], true);
+    }
+    // An example has no build with `cfg(test)`, and an integration test no other.
+    let example = [
+        ("Cargo.toml", base.as_str()),
+        ("examples/e.rs", &format!("fn main() {{}}\n#[cfg(test)]\n#[path = \"x/m.rs\"]\nmod m;\n#[test]\n{UNWRAP}")),
+        ("examples/x/m.rs", UNWRAP),
+    ];
+    same_as_clippy(&example, &[], &[], false);
+    assert_eq!(run(&example, &["--check-cfg-off"]).0.len(), 2);
+    let test = [("Cargo.toml", base.as_str()), ("src/lib.rs", ""), ("tests/t.rs", &all("not(test)"))];
+    same_as_clippy(&test, &[], &[], false);
+    // Nagz can't tell: the profile, the panic strategy, and a name that a build script may set.
+    for cfg in ["not(debug_assertions)", "panic = \"abort\"", "feature = \"on\"", "any(debug_assertions, any())"] {
+        same_as_clippy(&[("Cargo.toml", &base), ("src/lib.rs", &all(cfg))], &[], &[unwrap], true);
+    }
+    same_as_clippy(&[("Cargo.toml", &base), ("build.rs", script), ("src/lib.rs", &all("has_x"))], &[], &[unwrap], true);
+    let bad = format!("{base}[package.metadata.nagz]\ncheck-cfg-off = 1\n");
+    let (_, code, _) = run(&[("Cargo.toml", &bad), ("src/lib.rs", "")], &[]);
+    assert_eq!(code, Some(4));
+}
+
+/// Each side of a change has its own table: one that asks for the code that is off adds its findings, and what a change writes in such
+/// code is no finding by default.
+#[test]
+fn a_change_has_the_findings_in_code_that_is_off_where_its_table_asks_for_them() {
+    let d = Dir::new();
+    d.write("Cargo.toml", DENY_UNWRAP);
+    d.write("src/lib.rs", "#[cfg(any())]\npub fn g() {}\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.git(&["add", "-A"]);
+    d.git(&["commit", "-q", "-m", "base"]);
+    d.write("src/lib.rs", &format!("#[cfg(any())]\n{UNWRAP}"));
+    assert_eq!(d.nagz(&["--base", "main"]).status.code(), Some(0));
+    assert_eq!(d.nagz(&["--base", "main", "--check-cfg-off"]).status.code(), Some(1));
+    d.git(&["commit", "-q", "-a", "-m", "off"]);
+    assert_eq!(d.nagz(&["--base", "HEAD", "--check-cfg-off"]).status.code(), Some(0));
+    d.write("Cargo.toml", &format!("{DENY_UNWRAP}[package.metadata.nagz]\ncheck-cfg-off = true\n"));
+    assert_eq!(d.nagz(&["--base", "HEAD"]).status.code(), Some(1));
 }
 
 /// What the third review found: a `cfg` on a feature or a target took a crate's level away when another crate had the file
@@ -2288,7 +2349,7 @@ fn a_file_under_more_than_64_feature_cfgs_is_linted() {
     let mods: String = names.iter().map(|f| format!("#[cfg(feature = \"{f}\")]\n#[path = \"shared.rs\"]\nmod m_{f};\n")).collect();
     d.write("src/lib.rs", &format!("#![warn(clippy::unwrap_used)]\n{mods}"));
     d.write("src/shared.rs", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
-    let out = d.nagz(&["--preview", "all"]);
+    let out = d.nagz(&["--preview", "all", "--check-cfg-off"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("wasn't checked") && out.status.code() != Some(4), "{stderr}");
     assert_eq!(places(&out), ["src/shared.rs:2:5"], "{out:?}");

@@ -1,4 +1,4 @@
-//! `nagz [root] [--message-format human|json|short] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
+//! `nagz [root] [--message-format human|json|short] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--check-cfg-off] [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
 //! `nagz [root] --types [the options above, but --base and --skip]`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
@@ -14,6 +14,8 @@
 //!
 //! It checks the lints that are proven as correct as clippy's, and those in preview that `[workspace.metadata.nagz]` in the
 //! root's `Cargo.toml` or `--preview` names. No level turns one in preview on.
+//! Of code that a `cfg` is known to leave out of `cargo clippy --workspace --all-targets` on this machine it says nothing, unless
+//! `check-cfg-off = true` in that table or `--check-cfg-off` asks for it.
 //!
 //! `--skip` leaves out the files at a path from `root` that no crate of the workspace is seen to load.
 //!
@@ -65,7 +67,7 @@ struct Args {
     types: bool,
     private_items: bool,
     packages: Vec<String>,
-    /// A `--preview`, or a `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
+    /// A `--preview`, a `--check-cfg-off`, or a `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
     levels: bool,
 }
 
@@ -104,6 +106,10 @@ impl Args {
                 }
                 "--preview" => {
                     out.config.preview(&value("a lint, or `all`")?).map_err(|why| format!("--preview: {why}"))?;
+                    out.levels = true;
+                }
+                "--check-cfg-off" => {
+                    out.config.check_cfg_off = true;
                     out.levels = true;
                 }
                 "--skip" => out.config.skip.push(skipped_path(&value("a file or a directory")?)?),
@@ -150,7 +156,7 @@ impl Args {
                 || out.levels)
         {
             return Err(
-                "--doc-links reads the whole workspace: it takes no --base, --cache, --preview, --force-warn, --skip, -W, -A, -D or -F of a lint"
+                "--doc-links reads the whole workspace: it takes no --base, --cache, --preview, --check-cfg-off, --force-warn, --skip, -W, -A, -D or -F of a lint"
                     .into(),
             );
         }

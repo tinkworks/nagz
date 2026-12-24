@@ -29,7 +29,9 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     };
     let Some(at) = items.iter().position(is_test_module) else { return };
     let on = &config.features;
-    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on)).collect();
+    let after = items[at + 1..].iter().filter(|i| !left_out(i, on));
+    // A module that is left out is judged below, with more care, as is one that a feature decides.
+    let after = after.filter(|i| matches!(i, ast::Item::Module(_)) || !left_out_here(i, config)).collect::<Vec<_>>();
     let (off, after): (Vec<&ast::Item>, Vec<&ast::Item>) = after.into_iter().partition(|i| a_module_left_out_here(i, config));
     if after.is_empty() || after.iter().any(|i| says_nothing(i, on)) || after.iter().any(|i| allowed(i, config)) {
         return;
@@ -98,6 +100,12 @@ fn left_out(item: &ast::Item, on: &Features) -> bool {
     own_attrs(item.syntax())
         .filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string))
         .any(|cfg| !may_have(&cfg, true, on))
+}
+
+/// Is `item` known to be left out of the build with `cfg(test)` here, in a run that checks only what is built?
+fn left_out_here(item: &ast::Item, config: &Config) -> bool {
+    let attrs: Vec<String> = own_attrs(item.syntax()).collect();
+    config.leaves_out(true, attrs.iter().map(String::as_str))
 }
 
 /// Is the lint allowed (or expected) at `item`, by what is around it in its file? clippy takes the lint to be

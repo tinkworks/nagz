@@ -1191,12 +1191,11 @@ impl Lint {
             ),
             Lint::DuplicateMod => {
                 "a module that a macro writes or a symlink loads, or in another package; two loads of which a feature or a target may leave one out and not the other, \
-                 which are left alone (`mod a;` and `#[cfg(unix)] mod b;`); two in a module under a `cfg` that is off, which are reported; two whose `cfg`s have more than 12 names, which aren't compared"
+                 which are left alone (`mod a;` and `#[cfg(unix)] mod b;`); two in a module under a `cfg` that nagz can't tell to be off here, which are reported; two whose `cfg`s have more than 12 names, which aren't compared"
             }
             Lint::MissingSafetyDoc => {
                 "an item a macro writes, or an `impl` of a type a macro writes; docs under a `cfg_attr` or from another macro than \
-                 `include_str!` and `concat!` count as having the section; an item under a `cfg` that is off for the build, or in a \
-                 target whose features are; an item is reported unless it is proven hidden in every build that has it, so a name that \
+                 `include_str!` and `concat!` count as having the section; an item under a `cfg` that nagz can't tell to be off here; an item is reported unless it is proven hidden in every build that has it, so a name that \
                  two globs of a module give, which clippy takes from the one that rustc resolves first, costs a finding too many \
                  unless the globs name modules and the first one is seen to give the name in each build that has the other; a name \
                  that an import this can't follow may have hides a glob's; with `--base`, a change to an included file alone"
@@ -1213,11 +1212,10 @@ impl Lint {
             Lint::TooManyArguments => "an `extern` function and a trait impl's method are skipped by name, not by resolved ABI",
             Lint::TypeComplexity => {
                 "a generic argument that is a constant's name counts as a type's; a lifetime left out of a path isn't counted; a type in \
-                 a macro's arguments isn't scored; code under a `cfg` that is off for the build is still reported"
+                 a macro's arguments isn't scored; code under a `cfg` that nagz can't tell to be off here is reported"
             }
             Lint::UnsafeCode => {
-                "code in a macro's arguments or that a macro expands to; an unsafe attribute in a `cfg_attr`; code under a `cfg` that \
-                 is off for the build, which is still reported; `global_asm!` under another name, or in a package \
+                "code in a macro's arguments or that a macro expands to; an unsafe attribute in a `cfg_attr`; code under a `cfg` that nagz can't tell to be off here, which is reported; `global_asm!` under another name, or in a package \
                  where a file gives its name to a macro that others may call"
             }
             Lint::UnwrapUsed => concat!(
@@ -1227,7 +1225,7 @@ impl Lint {
                  alias that another file or module has, by a path (`super::O::unwrap`) or through an import, or that is given \
                  `Infallible`; an `x.unwrap()` that can't panic, the error being `Infallible` or `!`, which this flags; with \
                  `allow-unwrap-in-tests`, a function that another file's macro makes a `#[test]` of, or code that the attribute of \
-                 a macro named after tests is on and that isn't one; code under a `cfg` that is off for the build is still reported",
+                 a macro named after tests is on and that isn't one; code under a `cfg` that nagz can't tell to be off here is reported",
                 in_arguments!()
             ),
             Lint::AlmostCompleteRange => "a range that a macro writes",
@@ -1296,7 +1294,7 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::UpperCaseAcronyms => crate::gaps::of(self),
             Lint::AllowAttributes | Lint::AllowAttributesWithoutReason | Lint::IgnoreWithoutReason | Lint::ShouldPanicWithoutExpect => {
-                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item that a `cfg` of a feature or a target takes away, which is reported; an attribute on a `mod` declaration at the level that the `#![..]`s of the module's file set"
+                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute on a `mod` declaration at the level that the `#![..]`s of the module's file set"
             }
             Lint::DecimalBitwiseOperands => "an operator in the arguments of a macro that isn't std's",
             Lint::DocCommentDoubleSpaceLinebreaks => {
@@ -1341,13 +1339,11 @@ impl Lint {
                  whatever it says"
             }
             Lint::DuplicatedAttributes => {
-                "an item under a `cfg` that depends on a feature or a target and is off for the build, which is reported; an attribute with a name this doesn't know, which may be a macro or the helper of a derive, and a `cfg_attr` that depends \
+                "an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute with a name this doesn't know, which may be a macro or the helper of a derive, and a `cfg_attr` that depends \
                  on a feature or a target, are left out of the comparison; an `#![..]` of a module's file against an attribute on its \
                  `mod` declaration, in another file"
             }
-            Lint::FourForwardSlashes => {
-                "an item that a `cfg` that is off for the build takes away, when its predicate depends on a feature or a target"
-            }
+            Lint::FourForwardSlashes => "an item under a `cfg` that nagz can't tell to be off here, which is reported",
             Lint::InlineFnWithoutBody | Lint::ReprPackedWithoutAbi => {
                 "an item that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
                  `cfg_attr` that depends on a feature or a target"
@@ -1362,8 +1358,7 @@ impl Lint {
                  know (`debug_assertions`, `panic = ..`, a name that a build script sets), of which it says nothing"
             }
             Lint::MixedAttributesStyle => {
-                "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that depends on a feature or a \
-                 target and is off for the build, which is reported"
+                "an item with an attribute that may be a macro, which is left alone; an item under a `cfg` that nagz can't tell to be off here, which is reported"
             }
             Lint::SuspiciousDocComments => "a doc comment that a `macro_rules!` body writes",
             Lint::BlockScrutinee => "a scrutinee that a macro writes; an edition that a target sets for itself, which is the package's",

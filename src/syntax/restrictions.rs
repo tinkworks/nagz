@@ -283,29 +283,25 @@ fn self_import(node: &SyntaxNode, tree: &ast::UseTree, is_all: bool, sink: &mut 
 pub(crate) fn gap(lint: Lint) -> &'static str {
     match lint {
         Lint::PrecedenceBits => {
-            "code that a macro writes, and that in the arguments of a macro that isn't std's; code under a `cfg` that is off, which is \
-             reported"
+            "code that a macro writes, and that in the arguments of a macro that isn't std's; code under a `cfg` that nagz can't tell to be off here, which is reported"
         }
         Lint::FieldScopedVisibilityModifiers => {
             "a field or a struct under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, and a \
-             field under one that `test` decides, which are left alone; a struct in a file whose `mod` has a `cfg` that is off, which is \
-             reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute macro \
+             field under one that `test` decides, which are left alone; a struct in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute macro \
              rewrites, which is reported as it is written"
         }
         Lint::PartialPubFields => {
             "a struct that is under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, or that has \
-             a field under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that \
-             is off, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an \
+             a field under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an \
              attribute macro rewrites, which is reported as it is written"
         }
         Lint::UnneededFieldPattern => {
             "a pattern that is under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, or that has \
-             a field under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that \
-             is off, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's"
+             a field under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's"
         }
         _ => {
             "code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code \
-             in a file whose `mod` has a `cfg` that is off, which is reported; code that a macro writes, which clippy reports where it is \
+             in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; code that a macro writes, which clippy reports where it is \
              written, and that in the arguments of a macro that isn't std's; code that an attribute macro rewrites, which is reported as \
              it is written"
         }

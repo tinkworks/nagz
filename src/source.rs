@@ -616,6 +616,15 @@ fn may_be_made_a_test<'a>(node: &SyntaxNode, mut attrs: impl Iterator<Item = &'a
     (test && attrs.any(|a| !is_builtin(a))) || item_macro(node).is_some_and(|name| macros.get(&name).copied().unwrap_or(test))
 }
 
+/// The lints that clippy runs on a file as it is written, before a `cfg` takes anything out of it.
+const BEFORE_CFG: &[Lint] = &[
+    Lint::DeprecatedCfgAttr,
+    Lint::DeprecatedClippyCfgAttr,
+    Lint::NonMinimalCfg,
+    Lint::NonstandardMacroBraces,
+    Lint::UnnecessaryClippyCfg,
+];
+
 /// The levels that a `lint` at `node` is reported at, over the builds of the crates at `at` in `crates` that count
 /// ([`crate::builds`]). `inner` is what is around it within a macro's arguments.
 fn levels(
@@ -653,6 +662,17 @@ fn levels(
     let having = |of: &Crates<'_>, view: &View| {
         let above = view.above.attrs.iter().filter_map(|a| predicate(a));
         Having::of(view.builds, only_tests(view), above.chain(cfgs.iter().copied()), &of.config.features)
+    };
+    // What is above the file counts where it is known how a crate has it. A lint that clippy runs before it takes away what a `cfg` leaves
+    // out sees all of a file that some build of the crate loads.
+    let left_out = |of: &Crates<'_>, view: &View, test: bool| {
+        let known = of.config.only_built && of.seen && !view.unsure;
+        let above = || view.above.attrs.iter().filter(|_| known).map(String::as_str);
+        let here = || own.iter().chain(inner.attrs.iter()).map(String::as_str);
+        if BEFORE_CFG.contains(&lint) {
+            return known && view.builds.all().iter().all(|&build| of.config.leaves_out(build, above()));
+        }
+        (known && !view.builds.all().contains(&test)) || of.config.leaves_out(test, above().chain(here()))
     };
     let some_crate = crates.iter().any(|of| of.views.iter().any(|view| having(of, view).any()));
     // Code that no build has is reported all the same. An attribute that no build is given isn't there to report: one in a
@@ -695,6 +715,7 @@ fn levels(
         // `cfg(all(test, ..))` leaves out of it, nor code that no build has.
         let builds: Vec<bool> =
             if skips_test_builds { vec![false; usize::from(having.has_a_build_without_test())] } else { builds.to_vec() };
+        let builds: Vec<bool> = builds.into_iter().filter(|&test| !left_out(&crates[at], view, test)).collect();
         let above = &view.above.attrs;
         let of_crate = view.of_root.unwrap_or(above.len() + of_file);
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();

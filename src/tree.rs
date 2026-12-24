@@ -197,8 +197,11 @@ impl<'f> Packages<'f> {
             packages.workspace_manifest = doc;
         }
         let on = packages.switches.on(&base.by_caller);
+        let only_built = !base.check_cfg_off && !packages.switches.check_cfg_off;
         packages.workspace.change_both(|workspace| {
             workspace.on = on;
+            workspace.only_built = only_built;
+            workspace.check_cfg_off = false;
             // As with `conf_dir`: `on` says it.
             workspace.by_caller.clear();
         });
@@ -320,6 +323,7 @@ impl<'f> Packages<'f> {
             let mut config = if takes_shared { workspace.without_host() } else { Config::default() };
             config.build_target.clone_from(&workspace.build_target);
             config.on = workspace.on;
+            config.only_built = workspace.only_built;
             config.take_lints(&lints);
             // After the manifest's levels, `warnings` among them.
             config.command_line_from(workspace);

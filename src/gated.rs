@@ -487,5 +487,5 @@ pub(crate) fn levels_of(krate: &Crate<'_>, config: &Config, lint: Lint, module: 
     let cfgs: Vec<&str> = module.cfg.iter().chain(&own.cfg).map(String::as_str).collect();
     let having = crate::builds::Having::of(krate.builds, only_tests, cfgs.iter().copied(), &config.features);
     let levels: Vec<&str> = module.levels.iter().chain(&own.levels).map(String::as_str).collect();
-    config.levels_at(lint, having.count(having.any()), &cfgs, &levels)
+    config.levels_at(lint, &config.not_left_out(krate.builds, having.count(having.any()), &cfgs), &cfgs, &levels)
 }

@@ -80,7 +80,7 @@ def clippy_findings(stdout, lints):
 
 
 def nagz_findings(nagz, crate, lints):
-    cmd = [nagz, crate, "--preview", "all"] + [x for lint in lints for x in ("--force-warn", "clippy::" + lint)]
+    cmd = [nagz, crate, "--preview", "all", "--check-cfg-off"] + [x for lint in lints for x in ("--force-warn", "clippy::" + lint)]
     lines = subprocess.run(cmd, capture_output=True, text=True).stdout.splitlines()
     found = set()
     for i, line in enumerate(lines):

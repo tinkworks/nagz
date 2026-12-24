@@ -202,7 +202,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              argument is missed; so is one of a type whose name is an alias of another file and doesn't end in `Option` or `Result`; an \
              error that can't be is seen only where the `Result` is written with `Infallible` or `!`; in a macro's arguments, a call that \
              the macro drops, rewrites or makes part of a constant; with `allow-expect-in-tests`, a function that another file's macro makes \
-             a `#[test]` of; code under a `cfg` that is off for the build is still reported"
+             a `#[test]` of; code under a `cfg` that nagz can't tell to be off here is reported"
         }
         Lint::IndexingSlicing => {
             "reports only what is indexed by a written type: a binding, a parameter or a constant of one, a field of a struct of the same \
@@ -211,26 +211,24 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              of one. Any other receiver waits for the type tier: one whose type has to be inferred (`vec![..]`, `collect()`), or that is of \
              another file or crate, or has a `get` of its own. An index into an array is reported when it surely isn't constant, and a \
              range of one is missed when an end or the length is neither a number, a constant of the file that is set to one, nor surely not constant; an index in the arguments of a macro that isn't std's is missed; a `Vec` or a `String` that \
-             a glob gives is taken for std's; code under a `cfg` that is off for the build is still reported"
+             a glob gives is taken for std's; code under a `cfg` that nagz can't tell to be off here is reported"
         }
         Lint::StringSlice => {
             "reports only what is sliced by a written type, as `indexing_slicing` does: a `str`, a `String`, a `Box`, an `Rc`, an `Arc` or a `Cow` of \
              one, a string literal, and what `as_str` and `trim` give of those; one whose type has to be inferred waits for the type tier, \
-             and a slice in the arguments of a macro that isn't std's is missed; code under a `cfg` that is off for the build is \
-             still reported"
+             and a slice in the arguments of a macro that isn't std's is missed; code under a `cfg` that nagz can't tell to be off here is reported"
         }
         Lint::PanicInResultFn => {
             "a function whose return type is an alias of another file or crate than std (`anyhow::Result`), or one that a `mod` of the file imports by name from its parent, and an `async` one that a macro's \
              attribute makes into one that isn't (`#[tokio::main]`), are missed; so is a panic that a macro writes, and one in a package where a file gives the name of its macro to one that others may call; in the arguments of a macro \
              that isn't std's, a panic that the macro drops counts; a macro of the name that a glob or `#[macro_use]` brings from another \
-             crate is taken for std's; code under a `cfg` that is off for the build is still reported"
+             crate is taken for std's; code under a `cfg` that nagz can't tell to be off here is reported"
         }
         Lint::Panic | Lint::Unimplemented | Lint::Unreachable => {
             "a macro of that name that comes from another crate by `#[macro_use]` or a glob is taken for std's; a call of std's is missed in a \
              package where a file gives the name to a macro that others may call; in another macro's arguments, a call that the macro drops \
              or rewrites; one that a macro writes is missed, as clippy misses it; a macro that a `use` renames \
-             inside a function, or in the arguments of another macro; a `panic_any` in the arguments of a macro; with `allow-panic-in-tests`, a function that another file's macro makes a `#[test]` of; code under a `cfg` \
-             that is off for the build is still reported"
+             inside a function, or in the arguments of another macro; a `panic_any` in the arguments of a macro; with `allow-panic-in-tests`, a function that another file's macro makes a `#[test]` of; code under a `cfg` that nagz can't tell to be off here is reported"
         }
         _ => "",
     }

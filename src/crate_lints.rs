@@ -403,7 +403,7 @@ pub(crate) mod tests {
     use crate::{Cache, Config, Level, Lint, Memory, lint_files};
     use std::path::PathBuf;
 
-    /// `lint`'s findings in a package of `files`, as `path:line`.
+    /// `lint`'s findings in a package of `files`, as `path:line`, on every machine: also in code that a `cfg` leaves out here.
     pub(crate) fn found(files: &[(&str, &str)], lint: Lint) -> Vec<String> {
         found_with_links(files, &[], lint)
     }
@@ -415,9 +415,11 @@ pub(crate) mod tests {
         let links = links.iter().map(|(p, to)| (PathBuf::from(p), PathBuf::from(to)));
         let memory = Memory::with_links(all.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())), links);
         let mut cache = Cache::default();
-        let first = lint_files(&memory, &Config::with_every_preview(), &mut cache, 2);
+        let mut config = Config::with_every_preview();
+        config.check_cfg_off = true;
+        let first = lint_files(&memory, &config, &mut cache, 2);
         // From the cache, which went through its bytes, the answer is the same.
-        let again = lint_files(&memory, &Config::with_every_preview(), &mut Cache::from_bytes(&cache.to_bytes()), 1);
+        let again = lint_files(&memory, &config, &mut Cache::from_bytes(&cache.to_bytes()), 1);
         assert_eq!(first.findings, again.findings);
         assert_eq!(again.hits, again.files);
         first.findings.into_iter().filter(|(_, f)| f.lint == lint).map(|(path, f)| format!("{path}:{}", f.line)).collect()

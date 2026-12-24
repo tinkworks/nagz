@@ -1,10 +1,12 @@
 //! Lint levels, read from the `[workspace.lints]` and `[lints]` tables of a `Cargo.toml`.
 
 use crate::builds::Features;
+use crate::builds::NEVER;
 pub use crate::levels::Level;
 pub(crate) use crate::levels::Set;
 use crate::levels::{after_attribute, after_flag, reported, warnings_level};
 use crate::preview::{self, LintSet};
+use crate::targets::Builds;
 use crate::{Lint, Rustflags, cfg, manifest};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -197,6 +199,11 @@ pub struct Config {
     pub(crate) cap: Option<Level>,
     /// This for the crates that cargo gives no `RUSTFLAGS` to, a package's build script and proc macro, where that differs.
     pub(crate) host: Option<Box<Config>>,
+    /// Report what is in code that clippy's build here is known to leave out: `--check-cfg-off`, for a run on a tree. A text by itself
+    /// is checked whole in any case.
+    pub check_cfg_off: bool,
+    /// Whether that is left to clippy: neither the caller nor the codebase asked for it.
+    pub(crate) only_built: bool,
     /// What is at warn is at deny, unless an attribute sets `warnings` nearer: `cargo clippy -- -D warnings`. A later `warnings`
     /// of [`Config::set_on_command_line`] sets it anew.
     pub deny_warnings: bool,
@@ -272,6 +279,8 @@ impl Default for Config {
             rustflags: Rustflags::default(),
             cap: None,
             host: None,
+            check_cfg_off: false,
+            only_built: false,
             deny_warnings: false,
             conf_dir: None,
             skip: Vec::new(),
@@ -570,6 +579,24 @@ impl Config {
             (!unsure || self.force_warn.contains(&lint)).then(|| (own.clone(), test))
         };
         builds.iter().filter_map(|&test| in_build(test)).collect()
+    }
+
+    /// Whether clippy's build here, with `cfg(test)` or without it, as `test` says, is known to lack what is under all of `attrs`,
+    /// as [`crate::modtree::attr_text`] gives them, and such code isn't checked. Where a predicate isn't known, it is.
+    pub(crate) fn leaves_out<'a>(&self, test: bool, mut attrs: impl Iterator<Item = &'a str>) -> bool {
+        let known =
+            |when: &str| cfg::holds(when, test).or_else(|| cfg::holds_here(when, test, &self.features, self.build_target.as_deref()));
+        // Of a package that is in no run here, nobody knows which targets a run has.
+        let of_a_target = |text: &str| crate::source::predicate(text) == Some(NEVER) && self.features.contains(&cfg::unsure_of("*"));
+        self.only_built && attrs.any(|text| crate::source::keeps(text, &known) == Some(false) && !of_a_target(text))
+    }
+
+    /// Those of the `builds` that count for what is under the predicates `cfgs` in a crate that has the builds `of_crate`: all of them,
+    /// or those that the crate has and [`Config::leaves_out`] doesn't say.
+    pub(crate) fn not_left_out(&self, of_crate: Builds, builds: &[bool], cfgs: &[&str]) -> Vec<bool> {
+        let attrs: Vec<String> = if self.only_built { cfgs.iter().map(|cfg| format!("cfg({cfg})")).collect() } else { Vec::new() };
+        let has = |test: bool| !self.only_built || of_crate.all().contains(&test);
+        builds.iter().copied().filter(|&test| has(test) && !self.leaves_out(test, attrs.iter().map(String::as_str))).collect()
     }
 
     /// The level of `lint` at a place, from the manifest's level through the crate root's attributes and then

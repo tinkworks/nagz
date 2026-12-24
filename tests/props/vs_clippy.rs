@@ -97,12 +97,6 @@ const KNOWN: &[Known] = &[
         note: "found by #143 (seeds 1 to 5 and 20261220 at 300 cases): clippy reads these lints before it expands a `cfg_attr`, so a level or an attribute that a `cfg_attr` on an item sets (not one on the crate) doesn't reach them; nagz counts it",
     },
     Known {
-        tag: "cfg-test-or-target",
-        lints: &["clippy::blanket_clippy_restriction_lints", "clippy::wildcard_imports", "clippy::enum_glob_use"],
-        way: Way::NagzExtra,
-        note: "#42 (7), found by #143 too: these lints skip the build for tests, so code that a target has there alone (`any(test, windows)`) is off for them; nagz reports it",
-    },
-    Known {
         tag: "expect:user-type",
         lints: &["clippy::unused_self"],
         way: Way::NagzSilent,
@@ -188,14 +182,7 @@ const KNOWN: &[Known] = &[
         tag: "twice-cfg",
         lints: &["clippy::duplicate_mod"],
         way: Way::NagzSilent,
-        note: "Lint::gap: two loads of a file, one of them under a `cfg` that a target or a feature decides: nagz can't know which are there",
-    },
-    Known { tag: "cfg-off", lints: &[], way: Way::NagzExtra, note: "#42 (7), the README's known limit: nagz evaluates no `cfg`" },
-    Known {
-        tag: "cfg-off-after",
-        lints: &["clippy::items_after_test_module"],
-        way: Way::NagzExtra,
-        note: "#124, the same limit: the finding is at the test module, and the item under a `cfg` that is off is after it",
+        note: "Lint::gap: two loads of a file, one of them under a `cfg` that a target or a feature decides: nagz doesn't use that it is on here",
     },
 ];
 
@@ -349,16 +336,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
-            "cfg-test-or-target",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                (
-                    "src/lib.rs",
-                    "pub enum E {\n    A,\n    B,\n}\n#[cfg(any(test, windows))]\n#[warn(clippy::enum_glob_use)]\npub fn f() -> E {\n    use self::E::*;\n    A\n}\n".into(),
-                ),
-            ],
-        ),
-        (
             "expect:user-type",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
@@ -408,13 +385,11 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("src/a.rs", "pub fn g() -> u8 {\n    1\n}\n".into()),
             ],
         ),
-        ("cfg-off", lib("#[cfg(windows)]\npub fn f() -> u8 {\n    return 1;\n}\n")),
-        ("cfg-off-after", lib("#[cfg(test)]\nmod tests {}\n#[cfg(windows)]\npub fn f() {}\n")),
         (
             "twice-cfg",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                ("src/lib.rs", "#[cfg(windows)]\nmod x;\n#[path = \"x.rs\"]\nmod a;\n#[path = \"x.rs\"]\nmod b;\n".into()),
+                ("src/lib.rs", "#[cfg(unix)]\nmod x;\n#[path = \"x.rs\"]\nmod a;\n#[path = \"x.rs\"]\nmod b;\n".into()),
                 ("src/x.rs", "pub fn f() {}\n".into()),
             ],
         ),
@@ -525,16 +500,13 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
     ("cfg-attr-other", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
     ("cfg-attr-on-item", &[], &[("src/lib.rs", 1, "clippy::non_minimal_cfg")]),
-    ("cfg-test-or-target", &[], &[("src/lib.rs", 8, "clippy::enum_glob_use")]),
     ("expect:user-type", &[("src/lib.rs", 5, "clippy::unused_self")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
     ("restriction-raised", &[], &[("src/a.rs", 1, "clippy::toplevel_ref_arg")]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
-    ("cfg-off", &[], &[("src/lib.rs", 3, "clippy::needless_return")]),
-    ("cfg-off-after", &[], &[("src/lib.rs", 2, "clippy::items_after_test_module")]),
-    ("twice-cfg", &[("src/lib.rs", 3, "clippy::duplicate_mod")], &[]),
+    ("twice-cfg", &[("src/lib.rs", 1, "clippy::duplicate_mod")], &[]),
 ];
 
 fn found(of: Expected) -> BTreeSet<Found> {
@@ -560,6 +532,67 @@ fn known_differences_still_happen() {
     }
 }
 
+/// Each snippet in a module of its own under `attr`, so that a name is only its own snippet's; and the line where each one's starts, with
+/// its lint.
+fn every_snippet(attr: &str) -> (String, Vec<(usize, &'static str)>) {
+    let mut lib = String::new();
+    let mut starts = Vec::new();
+    for (ix, (lint, _)) in snippets::SNIPPETS.iter().enumerate() {
+        let n = u32::try_from(ix).expect("a small number");
+        starts.push((lib.lines().count() + 1, *lint));
+        let text = snippets::items(u8::try_from(ix).expect("at most 256 snippets"), n).concat().join("\n");
+        lib += &format!("{attr}mod n{n} {{\n{text}\n}}\n");
+    }
+    (lib, starts)
+}
+
+/// In code that a `cfg` is known to leave out of the build here, nagz finds what clippy finds: what the lints that clippy runs before it
+/// applies a `cfg` say, in a file that is loaded. With the setting it finds what it finds in any code, and so it does where it can't
+/// tell.
+#[test]
+fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them() {
+    let groups = ["all", "pedantic", "nursery", "restriction"].map(|g| format!("{g} = {{ level = \"warn\", priority = -1 }}\n")).concat();
+    let manifest = format!("{MANIFEST_2021}[features]\nextra = []\n[lints.clippy]\n{groups}ref_patterns = \"allow\"\n[workspace]\n");
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let ours = |files: &std::collections::BTreeMap<String, String>, check_cfg_off: bool| {
+        let dir = Scratch::new("cfg-off");
+        dir.write(files);
+        let mut config = Config::with_every_preview();
+        config.check_cfg_off = check_cfg_off;
+        let found = lint_tree(&dir.0, &config, &mut Cache::default(), 2).findings;
+        found.iter().map(|(path, f)| place(path, f.line, f.lint.name())).collect::<BTreeSet<Found>>()
+    };
+    let in_code =
+        |found: &BTreeSet<Found>| found.iter().filter(|(path, ..)| path != "(the crate's root)").cloned().collect::<BTreeSet<_>>();
+    let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new()), ("src/lib.rs", every_snippet("\n").0)];
+    let all = in_code(&ours(&files.map(|(path, text)| (path.to_string(), text)).into_iter().collect(), false));
+    for cfg in ["any()", off, "feature = \"extra\"", "all(test, not(test))"] {
+        let (lib, _) = every_snippet(&format!("#[cfg({cfg})]\n"));
+        let files = [
+            ("Cargo.toml", manifest.clone()),
+            ("clippy.toml", String::new()),
+            ("src/lib.rs", format!("{lib}#[cfg({cfg})]\nmod not_loaded;\nmod off_inside;\n")),
+            ("src/not_loaded.rs", every_snippet("").0),
+            ("src/off_inside.rs", format!("#![cfg({cfg})]\n{}", every_snippet("").0)),
+        ];
+        let files = files.map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+        let (theirs, found) = compare(&files).unwrap_or_else(|e| panic!("{cfg} doesn't compile:\n{e}"));
+        assert_eq!(in_code(&found), in_code(&theirs), "{cfg}");
+        let early = in_code(&theirs);
+        assert!(early.iter().any(|(path, ..)| path == "src/off_inside.rs") && early.iter().all(|(path, ..)| path != "src/not_loaded.rs"));
+        let with = in_code(&ours(&files, true));
+        assert!(with.is_superset(&early) && with.len() > early.len() * 3, "{cfg}: {} with the setting", with.len());
+        // Some lints need code to be in a build, whatever the setting: they aren't asked where no build has it.
+        let missing: Vec<_> = all.iter().filter(|f| f.0 == "src/lib.rs" && !with.contains(f)).collect();
+        assert!(missing.len() * 3 < all.len(), "{cfg}: {} of {} missing: {missing:?}", missing.len(), all.len());
+    }
+    // Clippy's build has `debug_assertions` or hasn't, by a profile that nagz doesn't read.
+    let lib = "#[cfg(not(debug_assertions))]\npub fn f() -> u8 {\n    return 1;\n}\n";
+    let files =
+        [("Cargo.toml", manifest), ("src/lib.rs", lib.to_string())].map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+    assert!(ours(&files, false).contains(&("src/lib.rs".into(), 3, "clippy::needless_return".into())));
+}
+
 /// Each snippet breaks the lint that it is there for, and nagz and clippy find the same in all of them, with every group on.
 #[test]
 fn each_snippet_breaks_its_lint_for_both() {
@@ -569,15 +602,7 @@ fn each_snippet_breaks_its_lint_for_both() {
     // Some lints are for some editions.
     let mut missing: BTreeSet<&str> = snippets::SNIPPETS.iter().map(|(lint, _)| *lint).collect();
     for edition in [2015, 2024] {
-        let mut lib = String::new();
-        let mut starts = Vec::new();
-        for (ix, (lint, _)) in snippets::SNIPPETS.iter().enumerate() {
-            let n = u32::try_from(ix).expect("a small number");
-            starts.push((lib.lines().count() + 1, *lint));
-            // In a module of its own, so that a name is only its own snippet's.
-            let text = snippets::items(u8::try_from(ix).expect("at most 256 snippets"), n).concat().join("\n");
-            lib += &format!("mod n{n} {{\n{text}\n}}\n");
-        }
+        let (lib, starts) = every_snippet("");
         let manifest =
             format!("[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"{edition}\"\n[lints.clippy]\n{groups}[workspace]\n");
         let files = [("Cargo.toml", manifest), ("clippy.toml", String::new()), ("src/lib.rs", lib.clone())];
