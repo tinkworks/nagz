@@ -462,7 +462,7 @@
   "clippy::manual_map": {
     "both": 0,
     "nagz_only": 0,
-    "clippy_only": 47
+    "clippy_only": 48
   },
   "clippy::manual_non_exhaustive": {
     "both": 19,
