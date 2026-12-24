@@ -155,12 +155,6 @@ impl StdNames {
     pub(crate) fn is_empty(&self) -> bool {
         self.open.is_empty() && self.by_attribute.is_empty() && !self.others
     }
-
-    pub(crate) fn extend(&mut self, more: &StdNames) {
-        self.open.extend(more.open.iter().cloned());
-        self.by_attribute.extend(more.by_attribute.iter().cloned());
-        self.exported |= more.exported;
-    }
 }
 
 /// [`StdNames`] of `file`, whose text is `text`.
