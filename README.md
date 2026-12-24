@@ -29,6 +29,7 @@ nagz [root] -D warnings                    # what is at warn is at deny, as `car
 nagz [root] --skip bench                   # not the files in there that no crate is seen to load (repeatable)
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
 nagz [root] --preview clippy::todo         # checks a lint that is in preview ("Proven and preview"; repeatable, or `all`)
+nagz [root] --check-cfg-off                # checks code that a `cfg` switches off here too ("Code that is switched off")
 nagz [root] --message-format json|short    # one line a finding: rustc's JSON diagnostic (what check.overrideCommand reads), or `file:line:col: level: text`
 nagz --version                             # prints `nagz <version> (matches clippy 1.100.1)` and checks nothing (alone, or -V)
 ```
@@ -187,6 +188,7 @@ Today no lint is proven, so all 222 are in preview. A codebase says which it wan
 [workspace.metadata.nagz]                  # [package.metadata.nagz] when the root is one package
 preview = ["clippy::todo"]                 # checked, though in preview; ["all"] for all of them, also those that come later
 off = ["clippy::await_holding_lock"]       # left to clippy: nagz doesn't check it, and doesn't say so
+check-cfg-off = true                       # also what is in code that clippy's build here leaves out ("Code that is switched off")
 ```
 
 This turns a lint on and leaves its level alone: `todo` is reported once `[lints]`, an attribute or an option has it at warn or above.
@@ -195,7 +197,7 @@ before both. A name or a key that nagz doesn't know, or a group, is an error (ex
 root alone, and a member's is a warning. With `--base` each side has its own table, so a change that turns a lint on adds
 every finding of it.
 
-A run says what it left out, so that a pass isn't taken for more than it is:
+A run says which lints it left out, so that a pass isn't taken for more than it is:
 
 - a lint that a manifest or an option names (not its group) and that nagz didn't check, as it is in preview or isn't ported, is an error
   when it is at deny, `-D warnings` counted: exit 4, unless there is a finding at deny (1). At warn it is a note. Turn it on,
@@ -218,7 +220,7 @@ checks it against the rest of the repository:
 - it was compared on 200 crates of crates.io or more, with the clippy that the repository pins, and with no difference. The date, the
   command and the counts are in the table: CI can't run it again, so a reviewer does;
 - the property tests' crates have findings of it (`GENERATED` in `tests/props/model.rs`, which a test holds against 1,000 of them), and no entry of their `KNOWN` is about it. An entry about every
-  lint counts for each one that has its findings in code: `cfg-off` stops all of those today;
+  lint counts for each one that has its findings in code;
 - it has no `Lint::gap`.
 
 What keeps each of the others in preview, and how many lints each reason keeps there, by the same check
@@ -234,6 +236,50 @@ the table doesn't explain, the test fails until the lint is out of `PROVEN`. Its
 
 The scoreboard, the fixtures and the property tests check every lint, in preview or not (`--preview all`).
 
+### Code that is switched off
+
+nagz reads every file whatever its `cfg`s, and `cargo clippy` sees one build. By default nagz matches clippy (#136): it
+drops a finding in code that a `cfg` is known to leave out of `cargo clippy --workspace --all-targets` on the machine that nagz runs on. That is
+code for another target (`cfg(windows)` on a Mac), under a feature that such a run doesn't turn on, under a name that nothing sets
+(`cfg(any())`, `cfg(miri)`), and in a target whose `required-features` are off.
+
+A target's names and `test` are known for each build. A feature or any other name is known to be off only where nagz has read all that may
+turn it on. Where one of these is there, nagz doesn't know, and it reports:
+
+| What is there | What isn't known to be off |
+|---|---|
+| A build script in the package | Every feature and every name but the target's, in that package: what the script prints isn't read, as it may come from any crate |
+| `--cfg x` in `rustflags` of cargo's configuration (`CARGO_HOME`'s too), `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` or `CARGO_TARGET_<triple>_RUSTFLAGS` | That name or feature, in every package |
+| A `rustc-wrapper` other than `sccache`, `ccache` and `cachepot`, or a configuration with an `include` | Every name but the target's |
+| A run in a workspace above, a `package.workspace` in the root's manifest, a member or a `path` dependency outside of the directory, or a `[patch]` in cargo's configuration | Every feature, in every package |
+| A `[patch]` or `[replace]` in the manifest with a package of the tree | Every feature of that package and of those that it depends on by a `path` |
+| An `include!` of the file, or a `mod` for it that a macro writes or that is in a function | What the `cfg` on its other `mod` leaves out, in the file and in those that it loads |
+
+So in a package with a build script, nagz still reports what is in the code of a feature that is off, as it did for all code before.
+
+**nagz has no `--all-features`, `--features` or `--no-default-features`.** It always judges features as a run without those flags has them, so
+code under a feature that is off by default counts as switched off, also in a repository whose own clippy run turns that feature on.
+
+To check such code as well, put `check-cfg-off = true` in nagz's table, or pass `--check-cfg-off`. Do that when your CI runs clippy with
+other features or for another target: by default nagz says nothing of what only those runs have.
+
+- nagz can't tell either, and checks the code, for: `debug_assertions`, `panic = ".."`, `target_feature`, a name with a value that isn't a
+  feature's, a feature that only some builds of the package have, and a package that is in no run over the workspace. A file that nagz only
+  guesses to be loaded by a `mod`, or that a macro may load, is judged by its own `cfg`s alone.
+- Five lints report in such code by default too, as clippy runs them before it applies a `cfg`: `deprecated_cfg_attr`,
+  `deprecated_clippy_cfg_attr`, `non_minimal_cfg`, `nonstandard_macro_braces` and `unnecessary_clippy_cfg`. In a file whose `mod` is switched off
+  they don't: rustc never loads it.
+- Not seen, so that nagz may say nothing of code that clippy checks:
+  - `--config` on cargo's own command line, and a toolchain whose own target isn't the one nagz was built for;
+  - for a file whose `mod` is switched off, that it is loaded by a `mod` that a macro of another crate writes, or by a macro that is
+    given the word `mod` (`$k $name;`) or the name `include` (`$m!("m.rs")`);
+  - for such a file, a load in a spelling that is rare: two blanks, a line break or `r#` in `use std::include as inc`, a comment before a
+    macro's `$name`, a file that isn't `.rs` and includes a file of another package, or a link to a file behind a link to a directory.
+- Findings then depend on the machine, as clippy's do: one in `cfg(target_os = "linux")` code isn't there on a Mac. `CARGO_BUILD_TARGET` and
+  `build.target` in cargo's configuration count.
+- With the setting, a lint that needs to know what a build has still says nothing of code that no build here has, as before.
+- What keeps a file from being read is an error in switched-off code too, as before.
+
 ### Use it in a repository
 
 The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 222 lints,
@@ -244,12 +290,13 @@ nagz doesn't:
   nagz would have missed.
 - rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_*`, `deprecated` and the rest.
 - Compiling: every feature set, the examples, and the code for another target (`clippy --target` for macOS and Windows).
-  nagz reads that code whatever its `cfg`, but doesn't check that it compiles.
+  With `check-cfg-off`, nagz lints that code whatever its `cfg`, but doesn't check that it compiles.
 
 And what to know of nagz itself before it gates anything:
 
 - A finding at `warn` exits 0 without `-D warnings`, which the steps below pass.
-- It reports code under a `cfg` that is off, which clippy skips.
+- It skips code that is switched off here, as clippy does, unless `check-cfg-off` is set ("Code that is switched off"). Where it can't
+  tell, it reports what clippy may skip.
 - `needless_range_loop` doesn't read macro arguments, so it can report a loop that clippy accepts because of what an
   `assert_eq!` or `println!` in it names.
 - In a macro's arguments, an attribute on a `{ .. }` can count for what follows it: when an operator comes next, and the
@@ -483,7 +530,7 @@ nagz [root] --types        # with every other option but --base, --skip and --do
   expanded and has one of the names in its arguments, code that only a build without `cfg(test)` has, a constant in a type
   (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
-- **Not seen**, with nothing said: code behind a feature that is off or for another target, as with `cargo clippy
+- **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
   --all-targets`. And three that clippy reports: a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint
   without the flag either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a
   macro's arguments, under a `cfg` that `cfg(test)` turns off.
@@ -594,7 +641,9 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
 The scripts write under cargo's target directory (`CARGO_TARGET_DIR`, a cargo config's `build.target-dir`, or `target/`),
 where they also look for `debug/nagz`. `python3 -I scripts/test_scoreboard.py` tests the script's own logic; CI runs it.
 
-Known limits of the numbers: clippy sees one `cfg` set, and nagz sees every file and evaluates no `cfg`.
+Known limits of the numbers: clippy sees one `cfg` set, and nagz checks what it can't tell to be off in it. Those below that count findings under
+a `cfg` that is off are from before 2026-12-24, when nagz reported them by default; `--check-cfg-off` gives them still.
+For a corpus with a clippy run that sets features, nagz runs with `--check-cfg-off`.
 
 Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lints]` (group names such as
 `restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
@@ -604,11 +653,11 @@ A file that several crates share (a library and a binary, tests with a `common`,
 and so is a library or a binary without `cfg(test)` and with it, for a `cfg_attr(not(test), ..)`: a finding is printed
 once for each level that differs, as `cargo clippy --all-targets` does, and fails the run if one is deny. A crate that
 `cfg(test)`, `cfg(miri)` and the like leave the code out of gives it no level when another crate has it. One that a feature
-or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs: where it is off,
-that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
+or a target decides for does give its level, as `cfg(unix)` and a default feature are on where clippy runs, unless it is known to be
+off here ("Code that is switched off"): with `check-cfg-off`, or where nagz can't tell, that can be one level too many ([`src/builds.rs`](src/builds.rs) has the whole rule). `any(test, feature = "x")` counts
 outside tests only when a member of the workspace, or a package that one depends on by a `path`, turns `x` on: with
 `--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
-`has_x`: a `rustflags` in cargo's configuration at the root or above it (neither the environment's nor one that only `CARGO_HOME` leads to), or the
+`has_x`: a `rustflags` in cargo's configuration (`CARGO_HOME`'s too) or the environment, or the
 package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
 only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
 dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry.

@@ -305,7 +305,13 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
             let cfgs: Vec<&str> = module.attrs.cfg.iter().chain(&attrs.cfg).map(String::as_str).collect();
             let having = Having::of(krate.builds, only_tests, cfgs.iter().copied(), &config.features);
             let levels: Vec<&str> = module.attrs.levels.iter().chain(&attrs.levels).map(String::as_str).collect();
-            let levels = config.levels_at(Lint::MissingSafetyDoc, having.count(having.any()), &cfgs, &levels);
+            let (builds, above) = krate.may_have(module);
+            let levels = config.levels_at(
+                Lint::MissingSafetyDoc,
+                &config.not_left_out(builds, having.count(having.any()), &cfgs[above..]),
+                &cfgs,
+                &levels,
+            );
             let found = !levels.is_empty() && looked_at() && u.docs.missing(module.file, read);
             let At { line, column } = u.at;
             let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into() };

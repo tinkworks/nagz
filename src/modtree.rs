@@ -16,11 +16,12 @@ use crate::source::{cfg_attr, is_test_attr, needs_test, predicate};
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{Builds, targets};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
-use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 /// What a file inherits from the modules above it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,7 +91,24 @@ pub(crate) fn attr_walk(attr: &ast::Attr, mut each: impl FnMut(&str, TextRange))
         text.push_str(&kept);
     }
     let body = text.trim_start_matches('#').trim_start_matches('!');
-    body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body).to_string()
+    let body = body.strip_prefix('[').and_then(|b| b.strip_suffix(']')).unwrap_or(body);
+    if body.starts_with("cfg") && body.contains(",)") { without_last_commas(body) } else { body.to_string() }
+}
+
+/// The predicate or `cfg_attr` `text` without a comma before a closing parenthesis: rustc takes one, and it says nothing.
+fn without_last_commas(text: &str) -> String {
+    let (mut out, mut quoted, mut escaped) = (String::with_capacity(text.len()), false, false);
+    for c in text.chars() {
+        match c {
+            _ if std::mem::take(&mut escaped) => {}
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ')' if !quoted && out.ends_with(',') => drop(out.pop()),
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The attributes worth handing down, and whether one of them is `cfg(test)`. They are those that set the level of a
@@ -140,21 +158,51 @@ fn may_leave_out(cfg: &str) -> bool {
 /// Does `text` hold `mod name;`, a module in another file? A scan, not a parse: it may say yes
 /// for one in a comment or a string, which only costs the parse it was avoiding.
 fn declares_file_module(text: &str) -> bool {
+    file_modules(text).next().is_some()
+}
+
+/// Each place in `text` that [`declares_file_module`] is about.
+fn file_modules(text: &str) -> impl Iterator<Item = usize> {
     let bytes = text.as_bytes();
-    let mut from = 0;
-    while let Some(found) = text[from..].find("mod ") {
-        let start = from + found;
-        from = start + 4;
+    text.match_indices("mod").map(|(at, _)| at).filter(move |&start| {
         if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
-            continue;
+            return false;
         }
-        let rest = text[from..].trim_start();
-        let name_len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'#').count();
-        if name_len > 0 && rest[name_len..].trim_start().starts_with(';') {
-            return true;
-        }
+        let after = &text[start + 3..];
+        let Some(rest) = after_blanks(after) else { return true };
+        let name_len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || !b.is_ascii() || matches!(b, b'_' | b'#')).count();
+        rest.len() < after.len() && name_len > 0 && after_blanks(&rest[name_len..]).is_none_or(|rest| rest.starts_with(';'))
+    })
+}
+
+/// `text` without the blanks and comments that it starts with, or `None` where they are so long that their end isn't looked for.
+fn after_blanks(text: &str) -> Option<&str> {
+    // Each of many places in a file may have the same ones after it.
+    let near = &text[..text.floor_char_boundary(500)];
+    let mut rest = near.trim_start();
+    while rest.starts_with("//") || rest.starts_with("/*") {
+        let end = if rest.starts_with("//") { "\n" } else { "*/" };
+        rest = rest[rest.find(end)? + end.len()..].trim_start();
     }
-    false
+    // A lone `/` may start one more.
+    (rest.len() > 1 || near.len() == text.len()).then(|| &text[near.len() - rest.len()..])
+}
+
+/// Whether a `use` in `text` gives `include` another name. In a sentence, no `;` is so near.
+fn renames_include(text: &str) -> bool {
+    text.match_indices("include as ").any(|(at, found)| {
+        let rest = text[at + found.len()..].trim_start();
+        let rest = rest.trim_start_matches(|c: char| c == '_' || c.is_alphanumeric()).trim_start();
+        text[..at].trim_end().ends_with([':', '{', ',']) && rest.starts_with([';', ',', '}'])
+    })
+}
+
+/// Whether a macro in `text` has `mod $name` or `path = $path`, whatever the blanks in it.
+fn names_a_module(text: &str) -> bool {
+    text.match_indices('$').any(|(at, _)| {
+        let before = text[..at].trim_end();
+        before.ends_with("mod") || before.strip_suffix('=').is_some_and(|b| b.trim_end().ends_with("path"))
+    })
 }
 
 /// The value of a `#[path = "..."]` among attributes as [`attr_text`] writes them.
@@ -214,6 +262,203 @@ pub struct ModDecl {
     pub hidden: bool,
 }
 
+/// What of a file may load another one in a way that the walk of the module tree doesn't follow: an `include!`, and a `mod` that a
+/// macro writes or that is in a function. The `cfg`s on the `mod` that the walk does find then don't say all of such a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loaders {
+    /// The ends of the paths that are written out, without what is before a `..`: from where they start isn't always known.
+    pub paths: BTreeSet<String>,
+    /// The names of the modules.
+    pub names: BTreeSet<String>,
+    /// It includes what a build script wrote, or a file that isn't named as Rust is: that may load a file of the package.
+    pub made: bool,
+    /// It may load any file: an `include!` of a path that isn't written out, or a macro's `mod $name;`.
+    pub any: bool,
+}
+
+impl Loaders {
+    /// Whether there is nothing of the kind.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Loaders::default()
+    }
+
+    /// Whether one of these names `file`.
+    pub(crate) fn name(&self, file: &Path) -> bool {
+        let is_mod = file.file_name().is_some_and(|n| n == "mod.rs");
+        let module = if is_mod { file.parent().and_then(Path::file_name) } else { file.file_stem() };
+        let named = || module.is_some_and(|m| self.names.contains(&*m.to_string_lossy()));
+        (!self.names.is_empty() && named()) || (!self.paths.is_empty() && self.ends(file))
+    }
+
+    /// Whether one of the paths is the end of `file`'s: as many looks as the file is deep, whatever the number of paths.
+    fn ends(&self, file: &Path) -> bool {
+        ends_of(file).any(|end| end.to_str().is_none_or(|end| self.paths.contains(end)))
+    }
+
+    /// Add those of `more`.
+    pub(crate) fn extend(&mut self, more: &Loaders) {
+        self.paths.extend(more.paths.iter().cloned());
+        self.names.extend(more.names.iter().cloned());
+        self.made |= more.made;
+        self.any |= more.any;
+    }
+
+    /// Add the names of the files that the paths may lead to through a link. One through a link to a directory is the end of no file of
+    /// `files`, and any file with its last name may be it.
+    pub(crate) fn follow_links(&mut self, files: &dyn Files) {
+        if self.paths.is_empty() {
+            return;
+        }
+        let linked = files.links().iter().filter(|link| self.ends(link)).filter_map(|link| Some(files.real(link).file_name()?.to_owned()));
+        let mut more: Vec<OsString> = linked.collect();
+        let mut nowhere: BTreeSet<&str> = self.paths.iter().map(String::as_str).collect();
+        for end in files.paths().iter().flat_map(|file| ends_of(file)).filter_map(Path::to_str) {
+            nowhere.remove(end);
+        }
+        more.extend(nowhere.into_iter().filter_map(|path| Some(Path::new(path).file_name()?.to_owned())));
+        self.paths.extend(more.into_iter().filter_map(|name| name.into_string().ok()));
+    }
+
+    /// Those that only one of the two has.
+    pub(crate) fn differ(&self, other: &Loaders) -> Loaders {
+        Loaders {
+            paths: &self.paths ^ &other.paths,
+            names: &self.names ^ &other.names,
+            made: self.made != other.made,
+            any: self.any != other.any,
+        }
+    }
+
+    fn path(&mut self, path: &str) {
+        let path = Path::new(path);
+        let after = path.components().rev().take_while(|c| matches!(c, Component::Normal(_)));
+        // One from the root of the disk isn't followed: a file of its name may be it.
+        let mut end: Vec<Component<'_>> = after.take(if path.is_absolute() { 1 } else { usize::MAX }).collect();
+        end.reverse();
+        match end.iter().collect::<PathBuf>().to_str() {
+            Some(end) if !end.is_empty() => drop(self.paths.insert(end.to_string())),
+            _ => self.any = true,
+        }
+    }
+
+    /// Take the `mod name;` `decl`.
+    fn module(&mut self, decl: &ModDecl) {
+        decl.path.iter().chain(decl.cfg_paths.iter().map(|(path, _)| path)).for_each(|path| self.path(path));
+        self.names.insert(decl.name.clone());
+    }
+
+    /// Take the file that an `include!` with the arguments `args`, without spaces, loads.
+    fn include(&mut self, args: &[String]) {
+        let all = args.concat();
+        let strings = |from: usize| -> Option<String> {
+            let parts = args[from..].iter().filter(|t| !matches!(t.as_str(), "," | ")"));
+            parts.map(|part| crate::cfg::string(part)).collect()
+        };
+        let path = if all.starts_with("concat!(env!(\"CARGO_MANIFEST_DIR\")") {
+            // `concat`, `!`, `(`, `env`, `!`, `(`, the variable and `)`.
+            strings(8).map(|path| path.trim_start_matches('/').to_string())
+        } else if all.starts_with("concat!(") {
+            strings(3)
+        } else {
+            strings(0)
+        };
+        match path {
+            Some(path) => {
+                // What isn't Rust by its name isn't read, and may load any file of the package.
+                self.made |= Path::new(&path).extension().is_none_or(|e| e != "rs");
+                self.path(&path);
+            }
+            None if all.contains("\"OUT_DIR\"") => self.made = true,
+            None => self.any = true,
+        }
+    }
+
+    /// Those in the whole file `root`, whose text is `text`: only the places that a scan of the text finds are looked at.
+    fn read(&mut self, text: &str, root: &SyntaxNode) {
+        let at = |place: usize| token_at(root, TextSize::try_from(place).ok()?);
+        let mut decls = Vec::new();
+        // Where the last macro's tokens end: they are read once.
+        let mut done = 0;
+        for token in file_modules(text).filter_map(at) {
+            if usize::from(token.text_range().start()) < done {
+                continue;
+            }
+            if let Some(tokens) = token.parent_ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last() {
+                done = usize::from(tokens.text_range().end());
+                in_tokens(ast::TokenTree::cast(tokens), &[], &mut decls);
+            } else if token.kind() == SyntaxKind::MOD_KW
+                && token.parent_ancestors().any(|n| n.kind() == SyntaxKind::STMT_LIST)
+                && let Some(module) = token.parent().and_then(ast::Module::cast).filter(|m| m.item_list().is_none())
+            {
+                let texts: Vec<String> = module.attrs().map(|a| attr_text(&a)).collect();
+                for path in path_attr(&texts).iter().chain(cfg_paths(&texts).iter().map(|(path, _)| path)) {
+                    self.path(path);
+                }
+            }
+        }
+        let next = |t: &SyntaxToken| std::iter::successors(t.next_token(), SyntaxToken::next_token).find(|t| !t.kind().is_trivia());
+        // One in the arguments of another is what makes that one's path unknown.
+        done = 0;
+        for token in includes(text).filter_map(at).filter(|t| t.text() == "include") {
+            if usize::from(token.text_range().start()) < done {
+                continue;
+            }
+            let Some(open) = next(&token).filter(|t| t.text() == "!").and_then(|t| next(&t)) else { continue };
+            let (mut args, mut depth) = (Vec::new(), 1_usize);
+            let mut inside = next(&open);
+            while let Some(token) = inside {
+                match token.text() {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+                args.push(token.text().to_string());
+                done = usize::from(token.text_range().end());
+                inside = next(&token);
+            }
+            self.include(&args);
+        }
+        for decl in &decls {
+            self.module(decl);
+        }
+    }
+}
+
+/// `a/b/c`, `b/c` and `c` of `a/b/c`.
+fn ends_of(file: &Path) -> impl Iterator<Item = &Path> {
+    let mut parts = file.components();
+    std::iter::from_fn(move || {
+        let end = parts.as_path();
+        parts.next().map(|_| end)
+    })
+}
+
+/// The token of `root` at `place`, by a search in the children of each node: a file may have many of them.
+fn token_at(root: &SyntaxNode, place: TextSize) -> Option<SyntaxToken> {
+    let range = TextRange::empty(place).cover_offset(place.checked_add(TextSize::from(1))?);
+    let mut node = root.clone();
+    if !node.text_range().contains_range(range) {
+        return None;
+    }
+    loop {
+        match node.child_or_token_at_range(range)? {
+            NodeOrToken::Node(child) => node = child,
+            NodeOrToken::Token(token) => return Some(token),
+        }
+    }
+}
+
+/// Each place in `text` that may have an `include!`. A scan, as [`declares_file_module`] is.
+fn includes(text: &str) -> impl Iterator<Item = usize> {
+    text.match_indices("include")
+        .map(|(at, _)| at)
+        .filter(|at| after_blanks(&text[at + "include".len()..]).is_none_or(|rest| rest.starts_with('!')))
+}
+
 /// What other files need of one file: its kept inner attributes, its `mod name;`s and the names of std's macros that it
 /// gives to its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +478,8 @@ pub struct Summary {
     /// `mod`s there ([`crate::generated`]). It has no `serde(default)` for the reason above.
     pub made: Vec<ModDecl>,
     pub macros: StdNames,
+    /// It has no `serde(default)` for the reason above.
+    pub loaders: Loaders,
     /// The text has a `macro_rules!`, which a file that renames a macro of std's may not know the names of.
     pub has_rules: bool,
 }
@@ -243,17 +490,27 @@ pub struct Summary {
 pub fn summarize(text: &str) -> Summary {
     let (modules, macros) = (declares_file_module(text), arguments::may_rename_std(text));
     let has_rules = text.contains("macro_rules");
-    let made = text.contains("OUT_DIR") && text.contains("include");
-    if !modules && !macros && !made {
-        return Summary { has_rules, ..Summary::default() };
+    // Most files have no such word, and each look at a whole text counts: one without a summary to keep is read in every run.
+    let include = text.contains("include");
+    let made = include && text.contains("OUT_DIR");
+    let includes = include && includes(text).next().is_some();
+    // `use std::include as inc;` has any `inc!` load a file.
+    let any = (has_rules && names_a_module(text)) || (include && renames_include(text));
+    let mut summary = Summary { has_rules, loaders: Loaders { any, ..Loaders::default() }, ..Summary::default() };
+    if !modules && !macros && !made && !includes {
+        return summary;
     }
-    let Some(source) = nesting::tree(text) else { return Summary { has_rules, ..Summary::default() } };
-    let mut summary = Summary { has_rules, ..Summary::default() };
+    let Some(source) = nesting::tree(text) else { return summary };
     if modules || made {
         let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
         kept_texts(&texts, &mut summary.inner);
         summary.cfgs = cfgs_of(&texts);
         collect(source.items(), &mut Vec::new(), (&Inherited::default(), &[]), [false, false, true], &mut summary);
+    }
+    // Most files have every `mod name;` among their items.
+    let plain = || summary.mods.iter().all(|m| m.inline_paths.is_empty()) && file_modules(text).count() == summary.mods.len();
+    if includes || (modules && !plain()) {
+        summary.loaders.read(text, source.syntax());
     }
     if macros {
         summary.macros = arguments::std_names(text, source.syntax());
@@ -560,6 +817,9 @@ pub(crate) struct View {
     /// Whether a build has it may hang on a `cfg` that `above` doesn't say: a `cfg_attr` that gives a `mod` above it another path
     /// in some builds.
     pub(crate) unsure: bool,
+    /// Something that isn't followed may load the file too, or one that loads it ([`Loaders`]): what `above` leaves out of a build,
+    /// that build may still have.
+    pub(crate) elsewhere: bool,
 }
 
 impl View {
@@ -573,7 +833,18 @@ impl View {
             above.test_code |= more.test_code;
         }
         let of_root = self.of_root.or(Some(self.above.attrs.len() + summary.inner.attrs.len()));
-        View { above, builds: self.builds, of_root, private: true, open: false, hidden: false, mod_rs: true, host: self.host, unsure: true }
+        View {
+            above,
+            builds: self.builds,
+            of_root,
+            private: true,
+            open: false,
+            hidden: false,
+            mod_rs: true,
+            host: self.host,
+            unsure: true,
+            elsewhere: false,
+        }
     }
 }
 
@@ -605,6 +876,8 @@ pub(crate) struct ModTree {
     built: HashSet<(PathBuf, usize)>,
     /// See [`ModTree::by_macros`].
     by_macros: HashSet<PathBuf>,
+    /// The files whose views are [`View::elsewhere`].
+    pub(crate) elsewhere: HashSet<PathBuf>,
     /// See [`ModTree::under`].
     #[cfg(feature = "types")]
     under: HashMap<PathBuf, BTreeSet<Vec<String>>>,
@@ -637,6 +910,7 @@ impl ModTree {
                     mod_rs: true,
                     host: target.host,
                     unsure: false,
+                    elsewhere: false,
                 };
                 // A target with `required-features` is built with them: `--all-features` does. Its files are judged so.
                 let mut conds: Vec<String> = target.needs.iter().map(|f| format!("feature={f:?}")).collect();
@@ -648,6 +922,38 @@ impl ModTree {
         }
         tree.follow_macros(summaries, files);
         tree
+    }
+
+    /// Mark the views of each file that one of the [`Loaders`] in `summaries` may load, and of those that it loads in turn.
+    pub(crate) fn mark_elsewhere(&mut self, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) {
+        let mut all = Loaders::default();
+        // The packages with what a build script wrote.
+        let mut made: HashSet<usize> = HashSet::new();
+        for (file, summary) in summaries.iter().filter(|(_, s)| !s.loaders.is_empty()) {
+            all.extend(&summary.loaders);
+            if summary.loaders.made {
+                made.extend(self.views(file).iter().map(|(package, _)| *package));
+            }
+        }
+        if all.is_empty() {
+            return;
+        }
+        all.follow_links(files);
+        let may_be = |file: &Path, views: &[(usize, View)]| all.any || all.name(file) || views.iter().any(|(p, _)| made.contains(p));
+        let mut todo: Vec<PathBuf> = self.files.iter().filter(|(file, views)| may_be(file, views)).map(|(file, _)| file.clone()).collect();
+        self.elsewhere.extend(todo.iter().cloned());
+        while let Some(file) = todo.pop() {
+            for decl in summaries.get(&file).into_iter().flat_map(|s| &s.mods) {
+                for (child, _) in [true, false].into_iter().flat_map(|beside| may_load(&file, beside, decl, files)) {
+                    if self.elsewhere.insert(child.clone()) {
+                        todo.push(child);
+                    }
+                }
+            }
+        }
+        for file in &self.elsewhere {
+            self.files.get_mut(file).into_iter().flatten().for_each(|(_, view)| view.elsewhere = true);
+        }
     }
 
     /// Find [`ModTree::by_macros`]: what a crate's file declares in a macro, and all that such a file declares.
@@ -815,6 +1121,25 @@ impl ModTree {
             if (here.test || decl.above.test) && !has.iter().any(|c| c == "test") {
                 has.push("test".to_string());
             }
+            let inherit = || {
+                let mut inherited = here.clone();
+                inherited.attrs.extend(decl.above.attrs.iter().cloned());
+                inherited.test |= decl.above.test;
+                inherited.test_code |= decl.above.test_code;
+                inherited
+            };
+            let below = |above: Inherited, mod_rs: bool, unsaid: bool| View {
+                above,
+                builds,
+                of_root,
+                private: private && !decl.public,
+                open: open && decl.open,
+                hidden: decl.hidden,
+                mod_rs,
+                host,
+                unsure: unsure || unsaid || has_an_unsaid_cfg(decl, &here),
+                elsewhere: false,
+            };
             for (path, cfg) in &decl.cfg_paths {
                 let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
                 let (place, found) = (places(file, mod_rs, &one, files), loads(file, mod_rs, &one, files));
@@ -824,25 +1149,12 @@ impl ModTree {
                 }
                 // Walked as the file of its name is, in the builds where the `cfg_attr` holds.
                 if let Some(child) = &found {
-                    let mut inherited = here.clone();
-                    inherited.attrs.extend(decl.above.attrs.iter().cloned());
+                    let mut inherited = inherit();
                     let kept = format!("cfg({cfg})");
                     if may_leave_out(cfg) && !inherited.attrs.contains(&kept) {
                         inherited.attrs.push(kept);
                     }
-                    inherited.test |= decl.above.test;
-                    inherited.test_code |= decl.above.test_code;
-                    let view = View {
-                        above: inherited,
-                        builds,
-                        of_root,
-                        private: private && !decl.public,
-                        open: open && decl.open,
-                        hidden: decl.hidden,
-                        mod_rs: true,
-                        host,
-                        unsure: unsure || has_an_unsaid_cfg(decl, &here),
-                    };
+                    let view = below(inherited, true, false);
                     let built = built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test);
                     self.file(child, (package, view), (built, on, &with), (summaries, files), around);
                 }
@@ -861,21 +1173,7 @@ impl ModTree {
                 self.absent.extend(places);
                 continue;
             };
-            let mut inherited = here.clone();
-            inherited.attrs.extend(decl.above.attrs.iter().cloned());
-            inherited.test |= decl.above.test;
-            inherited.test_code |= decl.above.test_code;
-            let view = View {
-                above: inherited,
-                builds,
-                of_root,
-                private: private && !decl.public,
-                open: open && decl.open,
-                hidden: decl.hidden,
-                mod_rs: modules_beside(decl, &child),
-                host,
-                unsure: unsure || !decl.cfg_paths.is_empty() || has_an_unsaid_cfg(decl, &here),
-            };
+            let view = below(inherit(), modules_beside(decl, &child), !decl.cfg_paths.is_empty());
             self.file(&child, (package, view), (built, on, &has), (summaries, files), around);
         }
         around.pop();

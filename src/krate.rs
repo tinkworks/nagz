@@ -6,7 +6,7 @@
 use crate::files::{Files, normalize};
 use crate::outline::{At, Attrs, Item, Mod, Outline};
 use crate::targets::Builds;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A module, or a block with items in it.
@@ -17,6 +17,8 @@ pub(crate) struct Module<'a> {
     pub(crate) items: &'a [Item],
     /// Its own attributes and those of everything around it, outermost first.
     pub(crate) attrs: Attrs,
+    /// How many of the first of its `cfg`s are above its file.
+    pub(crate) above: usize,
     pub(crate) parent: Option<usize>,
     /// The modules in it, at any depth, are those from the next one up to this.
     pub(crate) end: usize,
@@ -54,6 +56,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) edition_2015: bool,
     /// Those of its target.
     pub(crate) builds: Builds,
+    /// Its files that something else may load too ([`crate::modtree::View::elsewhere`]).
+    pub(crate) elsewhere: HashSet<&'a Path>,
     /// A program, which starts at the `main` of its root.
     pub(crate) entry: bool,
 }
@@ -86,7 +90,7 @@ impl<'a> Crate<'a> {
             return out;
         };
         let dir = Dir { dir: root.parent().unwrap_or(Path::new("")).to_path_buf(), stem: None };
-        let mut walk = Walk { outlines, files, out, active: vec![root], around: 0 };
+        let mut walk = Walk { outlines, files, out, active: vec![root], around: 0, above: above.cfg.len() };
         walk.module(Place { file: root, name: "", parent: None, block: false }, &outline.items, above.then(&outline.attrs), &dir);
         walk.out
     }
@@ -119,6 +123,12 @@ impl<'a> Crate<'a> {
         !self.missing.is_empty() || !self.cut.is_empty() || self.modules.iter().filter(|m| tests || !m.attrs.test).any(unloaded)
     }
 
+    /// The builds that may have the file of `module`, and how many of the first of its `cfg`s don't say that a build lacks it: those
+    /// above a file that something else may load.
+    pub(crate) fn may_have(&self, module: &Module<'_>) -> (Builds, usize) {
+        if self.elsewhere.contains(module.file) { (Builds::Both, module.above) } else { (self.builds, 0) }
+    }
+
     /// Whether the module `inner` is `outer` or in it.
     pub(crate) fn holds(&self, outer: usize, inner: usize) -> bool {
         outer <= inner && inner < self.modules[outer].end
@@ -141,14 +151,26 @@ struct Walk<'a, 'f> {
     active: Vec<&'a Path>,
     /// How many modules and blocks the one being walked is in.
     around: usize,
+    /// How many `cfg`s are above the file being walked.
+    above: usize,
 }
 
 impl<'a> Walk<'a, '_> {
     fn module(&mut self, place: Place<'a>, items: &'a [Item], attrs: Attrs, dir: &Dir) -> usize {
         let Place { file, name, parent, block } = place;
         let me = self.out.modules.len();
-        let module =
-            Module { file, name, items, attrs: attrs.clone(), parent, end: 0, block, children: HashMap::new(), dir: dir.children() };
+        let module = Module {
+            file,
+            name,
+            items,
+            attrs: attrs.clone(),
+            above: self.above,
+            parent,
+            end: 0,
+            block,
+            children: HashMap::new(),
+            dir: dir.children(),
+        };
         self.out.modules.push(module);
         let deeper = items.iter().any(|item| matches!(item, Item::Block { .. } | Item::Mod(_)));
         if deeper && self.around >= DEEPEST_MODULE {
@@ -232,12 +254,14 @@ impl<'a> Walk<'a, '_> {
             self.out.cut.insert(file.clone());
             return None;
         }
+        let above = std::mem::replace(&mut self.above, attrs.cfg.len());
         let attrs = attrs.then(&outline.attrs);
         let module = self.out.modules.len();
         self.out.loads.push(Load { file: file.clone(), module, from: from.to_path_buf(), at: m.start, attrs: attrs.clone() });
         self.active.push(file);
         let child = self.module(Place { file, name: &m.name, parent: Some(parent), block: false }, &outline.items, attrs, dir);
         self.active.pop();
+        self.above = above;
         Some(child)
     }
 }

@@ -7,7 +7,7 @@
 //!
 //! Loads under different `cfg`s, one of which a feature or a target decides, are a finding only where every build that has the
 //! first has a second one with it, and the other way round: `#[cfg(windows)] mod a;` beside `mod b;` is a duplicate on Windows
-//! alone. Two loads under one such `cfg` are reported, as any code under a `cfg` is.
+//! alone. Two loads under one such `cfg` are reported. A load that is known to be off here doesn't count, unless `check-cfg-off` is set.
 
 use crate::builds::may_have;
 use crate::krate::{Crate, Load};
@@ -41,8 +41,13 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
         return;
     }
     let mut files: BTreeMap<&Path, Vec<&Load>> = BTreeMap::new();
-    let has = |cfg: &String| may_have(cfg, test, &config.features);
-    for load in krate.loads.iter().filter(|l| (test || !l.attrs.test) && l.attrs.cfg.iter().all(has)) {
+    let has = |load: &Load| {
+        // The file with the `mod` may be had in another way.
+        let (builds, above) = krate.modules[load.module].parent.map_or((krate.builds, 0), |parent| krate.may_have(&krate.modules[parent]));
+        let cfgs: Vec<&str> = load.attrs.cfg.iter().skip(above).map(String::as_str).collect();
+        load.attrs.cfg.iter().all(|cfg| may_have(cfg, test, &config.features)) && !config.not_left_out(builds, &[test], &cfgs).is_empty()
+    };
+    for load in krate.loads.iter().filter(|l| (test || !l.attrs.test) && has(l)) {
         if level_of(&load.attrs) != Level::Allow {
             files.entry(&load.file).or_default().push(load);
         }

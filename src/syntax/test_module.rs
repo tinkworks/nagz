@@ -29,9 +29,11 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     };
     let Some(at) = items.iter().position(is_test_module) else { return };
     let on = &config.features;
-    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on)).collect();
+    let after = items[at + 1..].iter().filter(|i| !left_out(i, on));
+    // A module that is left out is judged below, with more care, as is one that a feature decides.
+    let after = after.filter(|i| matches!(i, ast::Item::Module(_)) || !left_out_here(i, config)).collect::<Vec<_>>();
     let (off, after): (Vec<&ast::Item>, Vec<&ast::Item>) = after.into_iter().partition(|i| a_module_left_out_here(i, config));
-    if after.is_empty() || after.iter().any(|i| says_nothing(i, on)) || after.iter().any(|i| allowed(i, config)) {
+    if after.is_empty() || after.iter().any(|i| says_nothing(i, config)) || after.iter().any(|i| allowed(i, config)) {
         return;
     }
     // Without the module that is left out here there is a finding, if clippy's build has the rest: one of the items here, and the
@@ -52,20 +54,22 @@ fn is_test_module(item: &ast::Item) -> bool {
 /// items are of the expansion, which clippy leaves alone). A derive and a test make items, a macro's call or an
 /// attribute that may be one writes what isn't known, and an `unsafe extern` block doesn't look as clippy's check of
 /// where an item comes from expects, so it takes it for one a macro wrote.
-fn says_nothing(item: &ast::Item, on: &Features) -> bool {
+fn says_nothing(item: &ast::Item, config: &Config) -> bool {
     match item {
         ast::Item::Module(_) | ast::Item::MacroCall(_) => true,
         ast::Item::ExternBlock(b) if b.unsafe_token().is_some() => true,
-        _ => own_attrs(item.syntax()).any(|a| may_write(&a, on)),
+        _ => own_attrs(item.syntax()).any(|a| may_write(&a, config)),
     }
 }
 
-/// May the attribute `text` write an item in a build that has `cfg(test)` and the features `on`? Every one but those that stay (a level,
+/// May the attribute `text` write an item in clippy's build with `cfg(test)`? Every one but those that stay (a level,
 /// `inline`) may: std's derives and tests write items, and a macro writes what isn't known. A `cfg_attr` may when its
-/// predicate may hold in such a build and it gives one that may; one that holds only on some targets is taken to.
-fn may_write(text: &str, on: &Features) -> bool {
+/// predicate isn't known to be false in that build and it gives one that may.
+fn may_write(text: &str, config: &Config) -> bool {
+    let (on, target) = (&config.features, config.build_target.as_deref());
+    let may_hold = |when: &str| may_have(when, true, on) && crate::cfg::holds_here(when, true, on, target) != Some(false);
     match crate::source::cfg_attr(text) {
-        Some((when, given)) => may_have(when, true, on) && given.into_iter().any(|a| may_write(a, on)),
+        Some((when, given)) => may_hold(when) && given.into_iter().any(|a| may_write(a, config)),
         None => kind(text) != Kind::Kept,
     }
 }
@@ -98,6 +102,12 @@ fn left_out(item: &ast::Item, on: &Features) -> bool {
     own_attrs(item.syntax())
         .filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string))
         .any(|cfg| !may_have(&cfg, true, on))
+}
+
+/// Is `item` known to be left out of the build with `cfg(test)` here, in a run that checks only what is built?
+fn left_out_here(item: &ast::Item, config: &Config) -> bool {
+    let attrs: Vec<String> = own_attrs(item.syntax()).collect();
+    config.leaves_out(true, attrs.iter().map(String::as_str))
 }
 
 /// Is the lint allowed (or expected) at `item`, by what is around it in its file? clippy takes the lint to be
@@ -211,8 +221,10 @@ mod tests {
         assert_eq!(after("#[cfg_attr(unix, cfg_attr(test, derive(Debug)))]", "pub struct S;"), []);
         assert_eq!(after("#[cfg_attr(test, allow(dead_code), derive(Debug))]", "pub struct S;"), []);
         assert_eq!(after("#[cfg_attr(test, test)]", "fn t() {}"), []);
-        // clippy on Unix reports it, and on Windows says nothing.
-        assert_eq!(after("#[cfg_attr(windows, derive(Debug))]", "pub struct S;"), []);
+        // clippy says nothing where the target gives the derive, and reports the module elsewhere.
+        let (here, off) = if cfg!(windows) { ("windows", "unix") } else { ("unix", "windows") };
+        assert_eq!(after(&format!("#[cfg_attr({here}, derive(Debug))]"), "pub struct S;"), []);
+        assert_eq!(after(&format!("#[cfg_attr({off}, derive(Debug))]"), "pub struct S;"), [(2, 1)]);
         assert_eq!(after("#[cfg_attr(not(test), derive(Debug))]", "pub struct S;"), [(2, 1)]);
         assert_eq!(after("#[cfg_attr(not(test), test)]", "fn t() {}"), [(2, 1)]);
     }

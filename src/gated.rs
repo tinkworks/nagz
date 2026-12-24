@@ -9,7 +9,7 @@
 //! reports its candidates at once, like any lint of one file; a `pub` one waits for the crate's pass ([`check`]).
 
 use crate::hidden::{Hidden, Tree};
-use crate::krate::Crate;
+use crate::krate::{Crate, Module};
 use crate::macros::Macros;
 use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item, Use};
@@ -287,7 +287,7 @@ pub(crate) fn check<'w>(
             if !p.when.holds(config) {
                 continue;
             }
-            let levels = levels_of(krate, config, p.lint, &module.attrs, &p.attrs);
+            let levels = levels_of(krate, config, p.lint, module, &p.attrs);
             if levels.is_empty() {
                 continue;
             }
@@ -468,11 +468,9 @@ pub(crate) fn unnamed(krate: &Crate<'_>, config: &Config) -> BTreeSet<String> {
     let items = krate.modules.iter().flat_map(|m| m.items.iter().map(move |item| (m, item)));
     let names = items.filter_map(|(m, item)| match item {
         Item::Gated(p) => match &p.gate {
-            Gate::Unnamed(name) | Gate::ByMacro(name) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => {
-                Some(name.clone())
-            }
+            Gate::Unnamed(name) | Gate::ByMacro(name) if !levels_of(krate, config, p.lint, m, &p.attrs).is_empty() => Some(name.clone()),
             // A macro of another package that names the trait may write the `impl`.
-            Gate::Lacks(what) if !levels_of(krate, config, p.lint, &m.attrs, &p.attrs).is_empty() => Some(what.of.clone()),
+            Gate::Lacks(what) if !levels_of(krate, config, p.lint, m, &p.attrs).is_empty() => Some(what.of.clone()),
             _ => None,
         },
         _ => None,
@@ -480,12 +478,14 @@ pub(crate) fn unnamed(krate: &Crate<'_>, config: &Config) -> BTreeSet<String> {
     names.collect()
 }
 
-/// The levels a lint is reported at for a node with the attributes `own` in a module with `module`'s, in the builds of the crate
+/// The levels a lint is reported at for a node with the attributes `own` in `module`, in the builds of the crate
 /// that have it.
-pub(crate) fn levels_of(krate: &Crate<'_>, config: &Config, lint: Lint, module: &Attrs, own: &Attrs) -> BTreeSet<crate::Level> {
+pub(crate) fn levels_of(krate: &Crate<'_>, config: &Config, lint: Lint, module: &Module<'_>, own: &Attrs) -> BTreeSet<crate::Level> {
+    let (builds, above) = krate.may_have(module);
+    let module = &module.attrs;
     let only_tests = module.test || own.test;
     let cfgs: Vec<&str> = module.cfg.iter().chain(&own.cfg).map(String::as_str).collect();
     let having = crate::builds::Having::of(krate.builds, only_tests, cfgs.iter().copied(), &config.features);
     let levels: Vec<&str> = module.levels.iter().chain(&own.levels).map(String::as_str).collect();
-    config.levels_at(lint, having.count(having.any()), &cfgs, &levels)
+    config.levels_at(lint, &config.not_left_out(builds, having.count(having.any()), &cfgs[above..]), &cfgs, &levels)
 }

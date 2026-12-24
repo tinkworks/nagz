@@ -6,6 +6,7 @@
 //! memory answers with nothing.
 
 use crate::files::Files;
+use crate::needed::may_have_member;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -74,6 +75,18 @@ pub(crate) fn cargo_above(root: &Path) -> Vec<Option<String>> {
     let Ok(root) = std::fs::canonicalize(root) else { return Vec::new() };
     let places = root.ancestors().skip(1).flat_map(|dir| CARGO.map(|name| dir.join(name)));
     places.filter(|path| on_disk(path)).map(|path| disk_text(&path)).collect()
+}
+
+/// Whether a manifest on the disk above the directory `root` that has a `[workspace]` may have a package there for a member: cargo looks
+/// on above one that excludes it. One that can't be read may.
+pub(crate) fn workspace_above(root: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(root) else { return false };
+    let above = root.ancestors().skip(1).filter(|dir| on_disk(&dir.join("Cargo.toml")));
+    let mut said = above.map(|dir| match disk_text(&dir.join("Cargo.toml")).and_then(|text| text.parse::<toml::Table>().ok()) {
+        Some(doc) => may_have_member(&doc, dir, &root),
+        None => true,
+    });
+    said.any(|may| may)
 }
 
 /// Where clippy starts to look when `CLIPPY_CONF_DIR` is `value`, for [`Config::conf_dir`](crate::Config::conf_dir): from

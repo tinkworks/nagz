@@ -16,7 +16,7 @@ writes DIR/registry.json. A crate that doesn't build is listed and counts for no
 (`map_unwrap_or`), with or without `clippy::`.
 
 `classify` reads DIR/registry.json and says, for the sites only nagz gives, which are in code that a `cfg` leaves out of
-clippy's build or in tests that its run couldn't build (README: nagz reports code under a `cfg` that is off): read off the text of
+clippy's build, where nagz couldn't tell that, or in tests that its run couldn't build: read off the text of
 the file, by indentation, so a guess that a person checks for what it can't explain. It exits 1 when some site has no such reason.
 
 The first run needs the network (crates.io, for the crates and their dependencies); all of them share DIR/target.

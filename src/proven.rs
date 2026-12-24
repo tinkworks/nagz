@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(judge("clippy::x", "misses a macro's", &evidence, &world), ["nothing explains the difference `gap`"]);
     }
 
-    /// The lints of a manifest are those that a fixture that is one has marks of: code's would lose `cfg-off` as a blocker there.
+    /// The lints of a manifest are those that a fixture that is one has marks of: code's would lose the differences of every lint as a blocker there.
     #[test]
     fn the_lints_of_a_manifest_are_the_ones_that_its_fixtures_mark() {
         let seeded = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded");
@@ -374,12 +374,8 @@ mod tests {
     fn the_known_differences_are_read() {
         let known = world().known;
         let of = |tag: &str| known.iter().find(|(t, _)| t == tag).map(|(_, lints)| lints.as_slice());
-        assert_eq!(
-            known.len(),
-            read("tests/props/vs_clippy.rs").matches("Known {\n        tag:").count() + 1,
-            "one is on a line of its own"
-        );
+        assert_eq!(known.len(), read("tests/props/vs_clippy.rs").matches("Known {\n        tag:").count(), "each is on lines of its own");
         assert_eq!(of("return:in-closure"), Some(&["clippy::needless_return".to_string()][..]));
-        assert_eq!(of("cfg-off"), Some(&[][..]));
+        assert_eq!(of("cfg-off"), None);
     }
 }

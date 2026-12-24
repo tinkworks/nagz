@@ -48,6 +48,7 @@ mod proven;
 mod reexports;
 mod rustflags;
 mod safety_doc;
+mod setters;
 mod signatures;
 mod source;
 #[cfg(test)]

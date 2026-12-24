@@ -257,6 +257,9 @@ impl Files for Commit {
     fn cargo_configs_outside(&self) -> Vec<Option<String>> {
         conf::cargo_above(&self.dir)
     }
+    fn in_a_workspace_above(&self) -> bool {
+        conf::workspace_above(&self.dir)
+    }
 }
 
 /// The working tree under a directory: the files git tracks and the untracked ones it doesn't ignore.
@@ -352,6 +355,9 @@ impl Files for Worktree {
     }
     fn cargo_configs_outside(&self) -> Vec<Option<String>> {
         conf::cargo_above(&self.dir)
+    }
+    fn in_a_workspace_above(&self) -> bool {
+        conf::workspace_above(&self.dir)
     }
     fn clippy_toml_outside(&self, from: Option<&Path>) -> Option<Outside> {
         let dir = std::fs::canonicalize(&self.dir).ok()?;

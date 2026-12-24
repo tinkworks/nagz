@@ -264,16 +264,8 @@ pub(crate) const GENERATED: &[&str] = &[
 ];
 
 /// The tags that a module's file has from the `mod`s that reach it.
-const INHERITED: &[&str] = &[
-    "cfg-off",
-    "cfg-attr-other",
-    "cfg-attr-test-raises",
-    "cfg-attr-test",
-    "cfg-target",
-    "cfg-test-or-target",
-    "glob-in-module",
-    "restriction-raised",
-];
+const INHERITED: &[&str] =
+    &["cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "glob-in-module", "restriction-raised"];
 
 /// The tags of a group tied at one priority with another entry, in the order of the groups in [`LINTS`].
 const TIES: [&str; 5] =
@@ -331,16 +323,6 @@ impl Pred {
             Pred::Feature => "feature = \"extra\"",
             Pred::NotFeature => "not(feature = \"extra\")",
             Pred::TestOrWindows => "any(test, windows)",
-        }
-    }
-
-    /// Whether the code is compiled in the build without `cfg(test)` and in the one with it.
-    fn builds(self) -> (bool, bool) {
-        match self {
-            Pred::Test | Pred::TestOrWindows => (false, true),
-            Pred::NotTest => (true, false),
-            Pred::On | Pred::Unix | Pred::NotFeature => (true, true),
-            Pred::Off | Pred::Windows | Pred::Feature => (false, false),
         }
     }
 }
@@ -1186,8 +1168,6 @@ impl Tree {
 /// Where a module's files go, while it is written.
 #[derive(Clone)]
 struct Place {
-    /// Whether the target is built without `cfg(test)`, and with it.
-    builds: (bool, bool),
     /// The directory a `mod x;` in this module finds `x.rs` in; `None` where the model doesn't load files.
     dir: Option<String>,
     /// The directory a `#[path = ".."]` here is relative to; `None` where the model doesn't use it.
@@ -1206,19 +1186,14 @@ fn attr_lines(tree: &mut Tree, file: &str, attrs: &[Attr], inner: bool, tags: &[
     }
 }
 
-/// The builds (without `cfg(test)`, with it) that still compile code under `attrs`, in a place that is in `builds`.
-fn narrow(builds: (bool, bool), attrs: &[Attr]) -> (bool, bool) {
-    attrs.iter().filter_map(Attr::cfg).fold(builds, |b, p| (b.0 && p.builds().0, b.1 && p.builds().1))
-}
-
 /// Whether one of `attrs` turns on `clippy::restriction`, and `ref_patterns` with it. An `expect` does too.
 fn raise_restriction(attrs: &[Attr]) -> bool {
     let raises = |level: Level, lint: u8| level != Level::Allow && lint_name(lint) == "clippy::restriction";
     attrs.iter().any(|a| matches!(a, Attr::Lint(l, n) | Attr::Conditional(_, l, n) if raises(*l, *n)))
 }
 
-/// `tags` with `cfg-off` when `attrs` leave the code out of every build of the target, or may do so out of the one that has its level.
-fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<&'static str> {
+/// `tags` with those that the `cfg`s and levels in `attrs` give.
+fn with_cfg(tags: &[&'static str], attrs: &[Attr]) -> Vec<&'static str> {
     let mut tags = tags.to_vec();
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
         tags.push("cfg-attr-other");
@@ -1229,21 +1204,11 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
     }
-    if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::TestOrWindows))) {
-        tags.push("cfg-test-or-target");
-    }
     if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
         tags.push("cfg-target");
     }
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
         tags.push("cfg-attr-test");
-    }
-    if narrow(builds, attrs) == (false, false) {
-        tags.push("cfg-off");
-    }
-    // Only a build that a target leaves the code out of has the level (#179).
-    if tags.contains(&"cfg-test-or-target") && tags.contains(&"cfg-attr-other") {
-        tags.push("cfg-off");
     }
     if raise_restriction(attrs) {
         tags.push("restriction-raised");
@@ -1287,10 +1252,6 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
     let twice_cfg = twice && children.iter().any(undecided);
     let mut again: Vec<&'static str> = Vec::new();
     let mut imported: Vec<String> = Vec::new();
-    // The lines of the first test module, and for each item after it whether a build with tests has it and whether it is for Windows.
-    let mut test_module: Option<std::ops::Range<usize>> = None;
-    let mut after: Vec<(bool, bool)> = Vec::new();
-    let has = |attrs: &[Attr]| (narrow(place.builds, attrs).1, attrs.contains(&Attr::Cfg(Pred::Windows)));
     for item in items {
         match item {
             Item::Piece(p) => {
@@ -1302,7 +1263,6 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 }
                 let last = blocks.pop().unwrap_or_default();
                 // What goes before the piece itself has no attributes.
-                let alone = blocks.is_empty();
                 for block in blocks {
                     tree.text(file, &block.join("\n"), &tags);
                 }
@@ -1310,16 +1270,9 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 if p.kind.test_only() {
                     cfg_attrs.push(Attr::Cfg(Pred::Test));
                 }
-                let tags = with_cfg(&tags, &cfg_attrs, place.builds);
-                let start = tree.files.get(file).map_or(0, Vec::len);
+                let tags = with_cfg(&tags, &cfg_attrs);
                 attr_lines(tree, file, &p.attrs, false, &tags);
                 tree.text(file, &last.join("\n"), &tags);
-                if test_module.is_some() {
-                    let (built, windows) = has(&cfg_attrs);
-                    after.push((built || (!alone && place.builds.1), windows));
-                } else if matches!(p.kind, Kind::UnwrapInTestMod) {
-                    test_module = Some(start..tree.files.get(file).map_or(0, Vec::len));
-                }
             }
             Item::Mod(c) => {
                 let name = NAMES[usize::from(c.name) % NAMES.len()];
@@ -1327,7 +1280,6 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                     continue;
                 }
                 write_mod(tree, file, place, c, name, (&mut again, twice, twice_cfg));
-                after.push(has(&c.attrs));
             }
             Item::Import { child, named, public } => {
                 if children.is_empty() {
@@ -1339,7 +1291,7 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 let mut tags = place.tags.clone();
                 tags.push("import");
                 let cfgs: Vec<Attr> = c.attrs.iter().filter(|a| a.cfg().is_some()).cloned().collect();
-                let tags = with_cfg(&tags, &cfgs, place.builds);
+                let tags = with_cfg(&tags, &cfgs);
                 let target = c.items.iter().find_map(|i| match i {
                     Item::Piece(p) if p.attrs.is_empty() => p.kind.named_fn(p.id),
                     _ => None,
@@ -1355,17 +1307,8 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
                 imported.push(path.clone());
                 attr_lines(tree, file, &cfgs, false, &tags);
                 tree.push(file, format!("{vis}use {path};"), &tags);
-                after.push(has(&cfgs));
             }
         }
-    }
-    // nagz reports the module for an item that only a target decides on, and clippy when its build has one.
-    if let Some(lines) = test_module
-        && after.iter().any(|(_, windows)| *windows)
-        && !after.iter().any(|(built, _)| *built)
-        && let Some(file) = tree.files.get_mut(file)
-    {
-        file[lines].iter_mut().for_each(|line| line.tags.push("cfg-off-after"));
     }
 }
 
@@ -1417,7 +1360,7 @@ fn write_mod(
                 let mut tags = place.tags.clone();
                 tags.push(form.tag());
                 tags.extend(twice_cfg.then_some("twice-cfg"));
-                let tags = with_cfg(&tags, &c.attrs, place.builds);
+                let tags = with_cfg(&tags, &c.attrs);
                 attr_lines(tree, file, &c.attrs, false, &tags);
                 tree.push(file, format!("#[path = \"{path}\"]"), &tags);
                 tree.push(file, format!("{vis}mod {name};"), &tags);
@@ -1439,7 +1382,7 @@ fn write_mod(
     let both = (form != Form::Inline && !c.attrs.is_empty() && !c.inner.is_empty()).then_some("mod-attr-and-inner");
     tags.extend(both);
     tags.extend((twice_cfg && form == Form::File).then_some("twice-cfg"));
-    let tags = with_cfg(&tags, &c.attrs, place.builds);
+    let tags = with_cfg(&tags, &c.attrs);
     attr_lines(tree, file, &c.attrs, false, &tags);
     let mut child_tags = place.tags.clone();
     if shared && form == Form::File {
@@ -1455,13 +1398,7 @@ fn write_mod(
     match form {
         Form::Inline => {
             tree.push(file, format!("{vis}mod {name} {{"), &tags);
-            let inner = Place {
-                dir: place.dir.as_ref().map(|d| join(d, name)),
-                path_dir: None,
-                tags: child_tags,
-                edition: place.edition,
-                builds: narrow(place.builds, &c.attrs),
-            };
+            let inner = Place { dir: place.dir.as_ref().map(|d| join(d, name)), path_dir: None, tags: child_tags, edition: place.edition };
             attr_lines(tree, file, &c.inner, true, &inner.tags);
             write_items(tree, file, &inner, &c.items);
             tree.push(file, "}", &tags);
@@ -1479,13 +1416,7 @@ fn write_mod(
                 }
             };
             tree.push(file, format!("{vis}mod {name};"), &tags);
-            let inner = Place {
-                dir: child_dir,
-                path_dir: Some(child_path_dir),
-                tags: child_tags,
-                edition: place.edition,
-                builds: narrow(place.builds, &c.attrs),
-            };
+            let inner = Place { dir: child_dir, path_dir: Some(child_path_dir), tags: child_tags, edition: place.edition };
             // A file module that two others load can't hold modules of its own: they would sit in two places.
             if form == Form::File && !loads_files(&c.items) {
                 again.push(NAMES[usize::from(c.name) % NAMES.len()]);
@@ -1514,8 +1445,7 @@ impl Package {
     }
 
     fn write(&self, tree: &mut Tree, at: &str, workspace: &[ManifestLint]) {
-        let place = |dir: &str, tags: &[&'static str], builds: (bool, bool)| Place {
-            builds,
+        let place = |dir: &str, tags: &[&'static str]| Place {
             dir: Some(dir.to_string()),
             path_dir: Some(dir.to_string()),
             tags: tags.to_vec(),
@@ -1526,7 +1456,7 @@ impl Package {
         let own: &[ManifestLint] = if self.inherit { workspace } else { &self.lints };
         let tie = same_priority(own);
         let leak: &[&'static str] = if self.lib.inner.is_empty() { &["target:other"] } else { &["target:other", "lib-root-attrs"] };
-        let mut root = |path: String, dir: String, r: &Root, main: bool, tags: &[&'static str], builds: (bool, bool)| {
+        let mut root = |path: String, dir: String, r: &Root, main: bool, tags: &[&'static str]| {
             let mut tags = tags.to_vec();
             tags.extend(&tie);
             if r.inner.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
@@ -1543,20 +1473,20 @@ impl Package {
             }
             attr_lines(tree, &path, &r.inner, true, &tags);
             tree.files.entry(path.clone()).or_default();
-            write_items(tree, &path, &place(&dir, &tags, builds), &r.items);
+            write_items(tree, &path, &place(&dir, &tags), &r.items);
             if main {
                 tree.push(&path, "fn main() {}", &tags);
             }
         };
-        root(prefix("src/lib.rs"), prefix("src"), &self.lib, false, &["target:lib"], (true, true));
+        root(prefix("src/lib.rs"), prefix("src"), &self.lib, false, &["target:lib"]);
         if let Some(r) = &self.bin {
-            root(prefix("src/bin/tool/main.rs"), prefix("src/bin/tool"), r, true, leak, (true, true));
+            root(prefix("src/bin/tool/main.rs"), prefix("src/bin/tool"), r, true, leak);
         }
         if let Some(r) = &self.test {
-            root(prefix("tests/it/main.rs"), prefix("tests/it"), r, false, leak, (false, true));
+            root(prefix("tests/it/main.rs"), prefix("tests/it"), r, false, leak);
         }
         if let Some(r) = &self.example {
-            root(prefix("examples/ex/main.rs"), prefix("examples/ex"), r, true, leak, (true, false));
+            root(prefix("examples/ex/main.rs"), prefix("examples/ex"), r, true, leak);
         }
     }
 

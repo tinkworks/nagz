@@ -9,9 +9,10 @@
 //! [workspace.metadata.nagz]
 //! preview = ["clippy::todo"]      # or ["all"]
 //! off = ["clippy::unwrap_used"]   # not for nagz, whatever its level
+//! check-cfg-off = true            # also what is in code that a `cfg` leaves out of clippy's build here
 //! ```
 //!
-//! So does `--preview`, which comes after the table as `-W` comes after `[lints]`.
+//! So does `--preview`, which comes after the table as `-W` comes after `[lints]`, and `--check-cfg-off` does what `check-cfg-off` does.
 
 use crate::cargo_lints::CLIPPY_GROUPS;
 use crate::manifest::Lints;
@@ -94,6 +95,8 @@ pub(crate) struct Switches {
     preview: BTreeSet<Lint>,
     /// By its current name: a lint of clippy's that nagz doesn't port may be here, to say that nagz needn't check it.
     off: BTreeSet<String>,
+    /// Whether code that clippy's build here leaves out is checked too.
+    pub(crate) check_cfg_off: bool,
 }
 
 impl Switches {
@@ -108,14 +111,18 @@ impl Switches {
             (None, None) => return Ok(Switches::default()),
         };
         let table = found.as_table().ok_or_else(|| format!("`{place}` is no table"))?;
-        if let Some(key) = table.keys().find(|key| !matches!(key.as_str(), "preview" | "off")) {
-            return Err(format!("`{place}` has no key `{key}`: only `preview` and `off`"));
+        if let Some(key) = table.keys().find(|key| !matches!(key.as_str(), "preview" | "off" | "check-cfg-off")) {
+            return Err(format!("`{place}` has no key `{key}`: only `preview`, `off` and `check-cfg-off`"));
         }
         let list = |key: &str| -> Result<Vec<&str>, String> {
             let names = table.get(key).map(|v| v.as_array().and_then(|l| l.iter().map(Value::as_str).collect::<Option<Vec<_>>>()));
             names.unwrap_or_else(|| Some(Vec::new())).ok_or_else(|| format!("`{place}.{key}` is no list of names"))
         };
-        let mut out = Switches::default();
+        let check_cfg_off = match table.get("check-cfg-off") {
+            Some(value) => value.as_bool().ok_or_else(|| format!("`{place}.check-cfg-off` is neither `true` nor `false`"))?,
+            None => false,
+        };
+        let mut out = Switches { check_cfg_off, ..Switches::default() };
         for name in list("preview")? {
             out.preview.extend(asked(name).map_err(|why| format!("`{place}.preview`: {why}"))?);
         }

@@ -24,7 +24,8 @@ repository, and each line after it is one clippy run as `DIR: ARGS`, the workspa
 the repository's own CI gives (`.: --all-targets --profile ci` when there is none). It fetches the commit into
 DIR/NAME (default nagz-checkouts in the system's temporary directory; never below this repository, whose clippy.toml
 clippy would read for a checkout that has none), runs clippy as each line says and nagz in each directory, and joins
-the runs, since nagz reads every file whatever the features. It does that twice:
+the runs. Where one of them sets features, nagz gets `--check-cfg-off`: by itself it says nothing of code that a run with
+the default features leaves out. It does that twice:
 - levels: at the repository's own lint levels.
 - force-warn: every ported lint at every place it fires, one an attribute or Cargo.toml allows too (rustc's
   --force-warn). Only files clippy compiled count here, since nagz also reads the code of the targets and features
@@ -427,11 +428,14 @@ def compare(name, args, binary):
         for where in dict.fromkeys(d for d, _ in runs):
             def at_root(path):
                 return path if where == "." else f"{where}/{path}"
-            for flags in (f for d, f in runs if d == where):
+            here = [f for d, f in runs if d == where]
+            # nagz says nothing of code that a default run leaves out, and a run with other features has some of it.
+            whole = ["--check-cfg-off"] if any("features" in flag for flags in here for flag in flags) else []
+            for flags in here:
                 out, found = run_clippy_in(root / where, [*flags, "-j", str(args.jobs), *(["--", *force] if force else [])])
                 clip |= {(at_root(f), l, lint) for f, l, lint in found if lint in lints}
                 files |= {at_root(f) for f in compiled(root / where, out)} if force else set()
-            ngz |= {(at_root(f), l, lint) for f, l, lint in nagz(root / where, binary, force)}
+            ngz |= {(at_root(f), l, lint) for f, l, lint in nagz(root / where, binary, [*whole, *force])}
         corpus = f"{repository} at {commit[:12]}, {host()}"
         if force:
             clip, ngz = ({x for x in found if x[0] in files} for found in (clip, ngz))

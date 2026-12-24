@@ -14,6 +14,8 @@
 //!
 //! A file that is here only because of its name is linted when a crate has it, and forgotten otherwise.
 
+use crate::Config;
+use crate::builds::Features;
 use crate::conf::{self, Outside, Place};
 use crate::files::{Files, Listing, SKIPPED, lexical, named, skipped};
 use crate::manifest::{self, path_dependencies};
@@ -28,7 +30,7 @@ use toml::{Table, Value};
 #[derive(Debug, Default)]
 pub(crate) struct Members {
     /// The root has no manifest, or a broken one: any package may be one that counts.
-    any: bool,
+    pub(crate) any: bool,
     dirs: BTreeSet<PathBuf>,
     /// The entries of `members`, from the root.
     patterns: Vec<PathBuf>,
@@ -38,7 +40,7 @@ pub(crate) struct Members {
 }
 
 /// The texts in the list `key` of the `[workspace]` in `doc`, as paths from `root`.
-fn listed(doc: &Table, key: &str, root: &Path) -> Vec<PathBuf> {
+pub(crate) fn listed(doc: &Table, key: &str, root: &Path) -> Vec<PathBuf> {
     let list = doc.get("workspace").and_then(|w| w.get(key)).and_then(Value::as_array);
     list.into_iter().flatten().filter_map(Value::as_str).map(|p| lexical(&root.join(p))).collect()
 }
@@ -105,6 +107,12 @@ fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<PathBuf> {
 pub(crate) fn dependencies(doc: &Table, dir: &Path, of_root: &Table, root: &Path) -> Vec<(PathBuf, PathBuf)> {
     let from = |of_root: bool| if of_root { root } else { dir };
     path_dependencies(doc, of_root).into_iter().map(|(p, of_root)| (lexical(&from(of_root).join(p)), dir.to_path_buf())).collect()
+}
+
+/// Whether the manifest `doc` in `root` is a workspace's that may have the package in `dir` for a member.
+pub(crate) fn may_have_member(doc: &Table, root: &Path, dir: &Path) -> bool {
+    let [patterns, excluded] = ["members", "exclude"].map(|key| listed(doc, key, root));
+    doc.contains_key("workspace") && !Members { patterns, excluded, ..Members::default() }.excludes(dir)
 }
 
 impl Members {
@@ -199,6 +207,8 @@ pub(crate) struct Whole<'f> {
     vendored: HashSet<PathBuf>,
     /// [`Config::conf_dir`](crate::Config::conf_dir).
     conf_dir: Option<PathBuf>,
+    /// [`Config::environment`](crate::Config::environment).
+    pub(crate) environment: Features,
     /// The clippy configuration outside of the tree, once a package asked for it.
     conf_outside: OnceLock<Option<Outside>>,
 }
@@ -231,6 +241,7 @@ impl<'f> Whole<'f> {
             members,
             vendored,
             conf_dir: None,
+            environment: Features::new(),
             conf_outside: OnceLock::new(),
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
@@ -274,9 +285,9 @@ impl<'f> Whole<'f> {
         whole
     }
 
-    /// The tree of `source`, whose packages take their `clippy.toml` from `conf_dir` when it is given.
-    pub(crate) fn with_conf_dir(source: &'f dyn Files, conf_dir: Option<&Path>) -> Whole<'f> {
-        Whole { conf_dir: conf_dir.map(Path::to_path_buf), ..Whole::new(source) }
+    /// The tree of `source` in a run with the configuration `base`, which says what of the environment counts.
+    pub(crate) fn of_run(source: &'f dyn Files, base: &Config) -> Whole<'f> {
+        Whole { conf_dir: base.conf_dir.clone(), environment: base.environment.clone(), ..Whole::new(source) }
     }
 
     /// Where the configuration is that clippy reads for the package in `dir`.
@@ -361,6 +372,9 @@ impl Files for Whole<'_> {
     }
     fn cargo_configs_outside(&self) -> Vec<Option<String>> {
         self.source.cargo_configs_outside()
+    }
+    fn in_a_workspace_above(&self) -> bool {
+        self.source.in_a_workspace_above()
     }
     fn left_out(&self, dir: &Path) -> bool {
         // A member in a vendored package is listed.

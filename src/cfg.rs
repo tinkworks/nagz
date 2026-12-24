@@ -46,15 +46,18 @@ pub(crate) fn split(text: &str) -> Vec<&str> {
 }
 
 fn parse(text: &str) -> Cfg<'_> {
+    // rustc takes a comma after the last one.
+    let text = text.strip_suffix(',').unwrap_or(text);
     let inside = |name: &str| text.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
     if let Some(args) = inside("all") {
         Cfg::All(split(args).into_iter().map(parse).collect())
     } else if let Some(args) = inside("any") {
         Cfg::Any(split(args).into_iter().map(parse).collect())
     } else if let Some(arg) = inside("not") {
-        Cfg::Not(Box::new(parse(arg.trim_end_matches(','))))
+        Cfg::Not(Box::new(parse(arg)))
     } else {
-        Cfg::Atom(text)
+        // `r#unix` is `unix`, and `r#true` a name.
+        Cfg::Atom(text.strip_prefix("r#").filter(|name| !matches!(*name, "true" | "false")).unwrap_or(text))
     }
 }
 
@@ -65,6 +68,13 @@ fn settled(atom: &str) -> Option<bool> {
         "false" | "doc" | "docsrs" | "doctest" | "miri" | "kani" | "loom" | "rustfmt" => Some(false),
         _ => None,
     }
+}
+
+/// Whether `atom` is a name, or a name and its value, as rustc has them. What this can't read isn't known to be on or off.
+pub(crate) fn is_read(atom: &str) -> bool {
+    let name = atom.split_once('=').map_or(atom, |(name, _)| name);
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    !name.is_empty() && name.chars().all(|c| c == '_' || c.is_alphanumeric())
 }
 
 /// Three-valued: `None` when a name `value` doesn't know decides it.
@@ -129,6 +139,7 @@ pub(crate) fn on_hosts<'a>(texts: impl IntoIterator<Item = &'a str>, on: &BTreeS
             Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
             _ if table.keys.contains(key(atom)) => Some(names.contains(atom)),
             Some(_) => None,
+            None if !is_read(atom) => None,
             None if atom == "test" || OF_TOOLS.contains(&atom) => Some(false),
             None => settled(atom).or(if on.contains(&of_cfg(atom)) || on.contains(ANY_NAME) { None } else { Some(false) }),
         };
@@ -150,7 +161,7 @@ fn with(text: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn(&str)
         Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
         Some(_) => None,
         None if atom == "test" => Some(test),
-        None if matches!(atom, "unix" | "windows" | "debug_assertions") || may_be_set(atom) => None,
+        None if matches!(atom, "unix" | "windows" | "debug_assertions") || may_be_set(atom) || !is_read(atom) => None,
         None if OF_TOOLS.contains(&atom) => Some(false),
         None => settled(atom).or(if any { None } else { Some(false) }),
     };
@@ -160,6 +171,11 @@ fn with(text: &str, test: bool, on: &BTreeSet<String>, may_be_set: &dyn Fn(&str)
 /// In a package's features, says that it isn't known whether the feature `name` is on, or with `*` whether any is.
 pub(crate) fn unsure_of(name: &str) -> String {
     format!("cfg:feature={name}")
+}
+
+/// In a package's features, says that something that nagz doesn't read may turn the feature `name` on, or with `*` any.
+pub(crate) fn asked_for(name: &str) -> String {
+    format!("cfg:asked={name}")
 }
 
 /// In a package's features, says that cargo's configuration has clippy build for the target `name`.
@@ -205,14 +221,43 @@ pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>, target: 
             let named: Vec<&str> = target.map_or_else(|| configured.collect(), |target| vec![target]);
             here(atom, &named)
         }
-        // `version(..)` and the like, which only a nightly compiler has.
-        _ if atom.contains(['=', '(']) || matches!(atom, "debug_assertions" | "overflow_checks" | "ub_checks") => None,
+        // `version(..)` and the like, which only a nightly compiler has, can't be read.
+        _ if atom.contains('=') || !is_read(atom) || matches!(atom, "debug_assertions" | "overflow_checks" | "ub_checks") => None,
         _ if on.contains(&of_cfg(atom)) => None,
         _ if OF_TOOLS.contains(&atom) => Some(false),
         _ => settled(atom).or(if any { None } else { Some(false) }),
     };
     eval(&parse(&read(text)), &value)
 }
+
+/// Whether the predicate surely holds, or surely doesn't, in that build: what code is known to be off by. `None` is the answer that
+/// has nagz check the code.
+///
+/// Two kinds of name are known. What the target alone decides, and `test`, nothing else can set. Any other name, a feature or a
+/// custom one, is off only as long as every place that may set it was read: a build script's output never is, so `on` says of a
+/// package with one that any may be on ([`ANY_NAME`]). It says so of a name too that a flag sets, and of a feature that something
+/// outside of the tree may ask for ([`crate::builds::enabled`]). What [`holds`] says whatever the build, such as that `loom` is off,
+/// is no more than likely.
+pub(crate) fn surely_here(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> Option<bool> {
+    let any = on.contains(ANY_NAME);
+    let value = |atom: &str| match atom {
+        "true" | "clippy" => Some(true),
+        "false" => Some(false),
+        "test" => Some(test),
+        // Nothing turns off one that is on.
+        _ if key(atom) == "feature" && !on.contains(value_of(atom)) && [value_of(atom), "*"].iter().any(|n| on.contains(&asked_for(n))) => {
+            None
+        }
+        _ if OF_THE_TARGET.contains(&key(atom)) => holds_here(atom, test, on, target),
+        // rustc has more names for the target, some on a nightly compiler alone.
+        _ if any || atom.starts_with("target_") || OF_THE_COMPILER.contains(&atom) => None,
+        _ => holds_here(atom, test, on, target),
+    };
+    eval(&parse(&read(text)), &value)
+}
+
+/// Names that a nightly compiler sets by itself.
+const OF_THE_COMPILER: &[&str] = &["contract_checks", "emscripten_wasm_eh", "sanitize"];
 
 /// What the targets `named` and each that this machine may be say of `atom`, when they agree.
 fn here(atom: &str, named: &[&str]) -> Option<bool> {
@@ -389,6 +434,11 @@ fn lines() -> impl Iterator<Item = &'static str> {
 struct Table {
     targets: Vec<(&'static str, HashSet<&'static str>)>,
     keys: HashSet<&'static str>,
+}
+
+/// `x` of `feature="x"`.
+fn value_of(atom: &str) -> &str {
+    atom.split_once('=').map_or("", |(_, value)| value.trim_matches('"'))
 }
 
 fn key(atom: &str) -> &str {
