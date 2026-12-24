@@ -7,7 +7,13 @@
 //! (`--body`) or by a new function. After an edit `--with` a text the findings are printed again, after a line `== `
 //! and the file. What rust-analyzer panics on is named on stderr, and the exit code is then 3.
 //!
-//! `--doc-links [--private-items]` and `--index` are the other two experiments, in `doclinks.rs` and `index.rs`.
+//! `--doc-links [--private-items]` and `--index` are two other experiments, in `doclinks.rs` and `index.rs`.
+//!
+//! `--errors [--target TRIPLE] [--no-default-features] [--cargo-config FILE] [--cfg NAME]..` prints the compile errors that
+//! the workspace has on that target instead (`errors.rs`), and again for each `--overlay DIR`: the workspace with the files
+//! of DIR in place of its own, in the same process. `--cargo-config` and `--cfg` say what `cargo --config FILE` would:
+//! rust-analyzer asks for rustc's `cfg`s without the file, so a `--cfg` of its flags is given here too. The exit code is 1
+//! when there are errors.
 
 #![deny(unsafe_code)]
 
@@ -17,11 +23,15 @@ use std::time::Instant;
 
 use engine::{Engine, Finding};
 use ide_db::RootDatabase;
+use ide_db::base_db::SourceDatabase;
+use ra_ap_cfg::{CfgAtom, CfgDiff};
 use ra_ap_hir as hir;
 use ra_ap_hir::Semantics;
 use ra_ap_ide_db as ide_db;
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
-use ra_ap_project_model::{CargoConfig, CargoFeatures, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource};
+use ra_ap_project_model::{
+    CargoConfig, CargoFeatures, CfgOverrides, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource,
+};
 use ra_ap_vfs::{FileId, Vfs, VfsPath};
 
 /// The bytes the process holds now, counted by the allocator: what `--random` reports, and `engine/props.rs` tests.
@@ -36,6 +46,7 @@ fn live_bytes() -> usize {
 
 mod doclinks;
 mod engine;
+mod errors;
 mod index;
 
 struct Args {
@@ -45,6 +56,12 @@ struct Args {
     doc_links: bool,
     private_items: bool,
     index: bool,
+    errors: bool,
+    target: Option<String>,
+    no_default_features: bool,
+    cargo_config: Option<PathBuf>,
+    cfgs: Vec<String>,
+    overlays: Vec<PathBuf>,
     edits: Vec<Edit>,
     /// `--random N [--seed S]`: N edits to random files of the workspace, one process.
     random: usize,
@@ -79,6 +96,12 @@ fn args() -> Result<Args, String> {
         doc_links: false,
         private_items: false,
         index: false,
+        errors: false,
+        target: None,
+        no_default_features: false,
+        cargo_config: None,
+        cfgs: Vec::new(),
+        overlays: Vec::new(),
         edits: Vec::new(),
         random: 0,
         types: 1,
@@ -104,8 +127,24 @@ fn args() -> Result<Args, String> {
             "--doc-links" => out.doc_links = true,
             "--private-items" => out.private_items = true,
             "--index" => out.index = true,
+            "--errors" => out.errors = true,
+            "--target" => out.target = Some(value()?),
+            "--no-default-features" => out.no_default_features = true,
+            "--cargo-config" => {
+                let file = value()?;
+                out.cargo_config = Some(std::fs::canonicalize(&file).map_err(|e| format!("{file}: {e}"))?);
+            }
+            "--cfg" => out.cfgs.push(value()?),
+            "--overlay" => out.overlays.push(value()?.into()),
             _ => return Err(format!("unknown argument {arg}")),
         }
+    }
+    let build = out.target.is_some() || out.no_default_features || out.cargo_config.is_some() || !out.cfgs.is_empty();
+    if !out.errors && (build || !out.overlays.is_empty()) {
+        return Err("--target, --no-default-features, --cargo-config, --cfg and --overlay go with --errors".into());
+    }
+    if out.errors && (out.doc_links || out.index || out.random > 0 || !out.edits.is_empty()) {
+        return Err("--errors takes no --doc-links, --index, --random or --edit".into());
     }
     Ok(out)
 }
@@ -129,7 +168,13 @@ fn main() {
     let cargo = CargoConfig {
         all_targets: !doc_links,
         set_test: !doc_links,
-        features: CargoFeatures::Selected { features: vec![], no_default_features: false },
+        features: CargoFeatures::Selected { features: vec![], no_default_features: args.no_default_features },
+        target: args.target.clone(),
+        config_path: args.cargo_config.clone().map(ra_ap_paths::AbsPathBuf::assert_utf8),
+        cfg_overrides: CfgOverrides {
+            global: CfgDiff::new(args.cfgs.iter().map(|c| cfg_atom(c)).collect(), Vec::new()),
+            ..CfgOverrides::default()
+        },
         sysroot: Some(RustLibSource::Discover),
         ..CargoConfig::default()
     };
@@ -153,7 +198,16 @@ fn main() {
     // A crate root rust-analyzer can't read isn't a crate for it: no file of the vfs, so the loop below never sees it.
     let roots = crate_roots(&workspace);
     workspace.set_build_scripts(scripts);
-    let (db, vfs, _proc) = load_workspace(workspace, &cargo.extra_env, &load).unwrap_or_else(|e| found(&root.display(), &e));
+    let not_built = not_built(&workspace);
+    let known_cfgs = !workspace.rustc_cfg.is_empty();
+    if let Some(target) = args.target.as_ref().filter(|_| !known_cfgs) {
+        fail(&format!("rustc gives no cfg for the target {target}"));
+    }
+    let std_missing = workspace.sysroot.is_rust_lib_src_empty();
+    if args.errors && std_missing {
+        fail("no source of the standard library: every use of it would be an error (`rustup component add rust-src`)");
+    }
+    let (mut db, vfs, _proc) = load_workspace(workspace, &cargo.extra_env, &load).unwrap_or_else(|e| found(&root.display(), &e));
     eprintln!("nagz-hir: load {:.2} s, peak RSS {}", start.elapsed().as_secs_f64(), peak());
 
     let files = workspace_files(&vfs, &root);
@@ -166,6 +220,9 @@ fn main() {
     not_linted.extend(paths.filter_map(|path| unread(&path, &root)));
     not_linted.sort();
     not_linted.dedup();
+    if args.errors {
+        std::process::exit(compile_errors(&args, &mut db, &vfs, &files, &not_built, &not_linted));
+    }
     if doc_links {
         hir::attach_db(&db, || {
             let t = Instant::now();
@@ -215,6 +272,72 @@ fn main() {
         eprintln!("nagz-hir: not everything was linted");
         std::process::exit(3);
     }
+}
+
+/// `name` or `key="value"`, as rustc's `--cfg` takes it.
+fn cfg_atom(cfg: &str) -> CfgAtom {
+    match cfg.split_once('=') {
+        Some((key, value)) => CfgAtom::KeyValue { key: hir::Symbol::intern(key), value: hir::Symbol::intern(value.trim_matches('"')) },
+        None => CfgAtom::Flag(hir::Symbol::intern(cfg)),
+    }
+}
+
+/// `--errors`: prints them, and again after each edit. The exit code: 0 none, 1 some, 3 not everything was checked.
+fn compile_errors(
+    args: &Args,
+    db: &mut RootDatabase,
+    vfs: &Vfs,
+    files: &[FileId],
+    not_built: &BTreeSet<PathBuf>,
+    not_checked: &[String],
+) -> i32 {
+    engine::one_source_root(db, |file| files.contains(&file));
+    let names: std::collections::HashMap<FileId, String> = files.iter().map(|&f| (f, shown(vfs, &args.root, f))).collect();
+    let (mut any, mut whole) = (false, not_checked.is_empty());
+    not_checked.iter().for_each(|what| eprintln!("nagz-hir: not checked: {what}"));
+    let mut pass = |db: &RootDatabase, what: &str| {
+        let t = Instant::now();
+        let errors = errors::check(db, args.threads, &|f| names.get(&f).cloned(), &|root| {
+            not_built.contains(Path::new(&vfs.file_path(root).to_string()))
+        });
+        let secs = t.elapsed().as_secs_f64();
+        eprintln!("nagz-hir: {what}: {secs:.2} s, {} modules, {} threads, peak RSS {}", errors.modules, args.threads, peak());
+        errors.failed.iter().for_each(|f| eprintln!("nagz-hir: not checked: {f}"));
+        any |= !errors.found.is_empty();
+        whole &= errors.failed.is_empty() && errors.modules > 0;
+        print(&errors.found);
+    };
+    pass(db, "errors");
+    let mut original: Vec<(FileId, String)> = Vec::new();
+    for dir in &args.overlays {
+        let mut texts: std::collections::BTreeMap<FileId, String> = original.drain(..).collect();
+        let before = texts.clone();
+        for (&file, name) in &names {
+            let new = dir.join(name);
+            if new.is_file() {
+                let text = std::fs::read_to_string(&new).unwrap_or_else(|e| fail(&format!("{}: {e}", new.display())));
+                let own = before.get(&file).cloned().unwrap_or_else(|| db.file_text(file).text(db).to_string());
+                original.push((file, own));
+                texts.insert(file, text);
+            }
+        }
+        let shown = dir.display();
+        if original.is_empty() {
+            fail(&format!("--overlay {shown}: holds no file of the workspace"));
+        }
+        let mut change = ide_db::base_db::FileChange::default();
+        texts.into_iter().for_each(|(file, text)| change.change_file(file, Some(text)));
+        change.apply(db);
+        println!("== {shown}");
+        pass(db, &format!("{} files of {shown}", original.len()));
+    }
+    if whole { i32::from(any) } else { 3 }
+}
+
+/// A file's path under the root.
+fn shown(vfs: &Vfs, root: &Path, file: FileId) -> String {
+    let path = vfs.file_path(file).to_string();
+    Path::new(&path).strip_prefix(root).expect("under the root").display().to_string()
 }
 
 /// Returns whether everything could be linted, each time.
@@ -404,6 +527,16 @@ fn crate_roots(workspace: &ProjectWorkspace) -> Vec<PathBuf> {
     members.flat_map(|p| cargo[p].targets.iter().map(|&t| Path::new(cargo[t].root.as_str()).to_owned())).collect()
 }
 
+/// The root files of targets that cargo leaves out, since a feature in their `required-features` is off.
+fn not_built(workspace: &ProjectWorkspace) -> BTreeSet<PathBuf> {
+    let ProjectWorkspaceKind::Cargo { cargo, .. } = &workspace.kind else { return BTreeSet::new() };
+    let targets = cargo.packages().filter(|&p| cargo[p].is_member).flat_map(|p| cargo[p].targets.iter().map(move |&t| (p, t)));
+    targets
+        .filter(|&(p, t)| cargo[t].required_features.iter().any(|f| !cargo[p].active_features.contains(f)))
+        .map(|(_, t)| Path::new(cargo[t].root.as_str()).to_owned())
+        .collect()
+}
+
 /// Why a file that rust-analyzer lints (or would) can't be read as the source it is, if it can't.
 fn unread(path: &Path, root: &Path) -> Option<String> {
     let problem = match std::fs::read(path) {
@@ -414,9 +547,15 @@ fn unread(path: &Path, root: &Path) -> Option<String> {
     Some(format!("{} {problem}", path.strip_prefix(root).unwrap_or(path).display()))
 }
 
+/// Whether it is a code of rustc's, `E0308`.
+fn is_code(lint: &str) -> bool {
+    lint.strip_prefix('E').is_some_and(|n| n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn print(found: &BTreeSet<Finding>) {
     for (path, line, col, lint, message) in found {
-        let level = if *lint == "unused_must_use" { "error" } else { "warning" };
+        let error = *lint == "unused_must_use" || lint.starts_with("ra::") || is_code(lint);
+        let level = if error { "error" } else { "warning" };
         println!("{level}: {message}\n  --> {path}:{line}:{col}\n   = note: `{lint}`\n");
     }
     eprintln!("nagz-hir: {} findings", found.len());

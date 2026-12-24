@@ -259,3 +259,102 @@ fn live_bytes_grow_over_edits_that_differ_in_their_types_without_pruning() {
     assert!(at(&live, 300).0 > at(&live, 100).0 + 6, "{live:?}");
     assert_eq!(at(&live, 300).1, 0, "{live:?}");
 }
+
+const MAC: &str = "aarch64-apple-darwin";
+
+/// One line for each error that only the macOS code has.
+const MAC_ERRORS: &str = r#"
+fn takes(_: u8) {}
+#[cfg(target_os = "macos")]
+mod mac {
+    use crate::NotThere;
+    pub fn f() {
+        crate::takes(1, 2);
+        crate::takes("a");
+        not_there();
+        "a".not_there();
+    }
+}
+"#;
+
+fn codes(stdout: &str) -> Vec<(u32, String)> {
+    let line = |l: &str| l.split(':').nth(1)?.parse().ok();
+    let places = stdout.lines().filter(|l| l.trim_start().starts_with("--> ")).filter_map(line);
+    let codes = stdout.lines().filter_map(|l| Some(l.trim().strip_prefix("= note: `")?.trim_end_matches('`').to_owned()));
+    places.zip(codes).collect()
+}
+
+#[test]
+fn errors_of_another_target_are_only_found_with_it() {
+    let dir = krate("errors", MAC_ERRORS);
+    let (code, stdout, stderr) = run(&dir, &["--errors", "--target", MAC]);
+    assert_eq!(code, 1, "{stderr}");
+    let expected = [(5, "E0432"), (7, "E0061"), (8, "E0308"), (9, "E0425"), (10, "E0599")];
+    assert_eq!(codes(&stdout), expected.map(|(l, c)| (l, c.to_owned())), "{stdout}");
+    // Named, so that the answer doesn't change with the host the test runs on.
+    let (code, stdout, stderr) = run(&dir, &["--errors", "--target", "x86_64-unknown-linux-gnu"]);
+    assert_eq!((code, codes(&stdout)), (0, Vec::new()), "{stderr}");
+}
+
+#[test]
+fn errors_for_a_target_rustc_does_not_know_is_an_error() {
+    let (code, _, stderr) = run(&krate("errors-target", ""), &["--errors", "--target", "no-such-target"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("no-such-target"), "{stderr}");
+}
+
+#[test]
+fn errors_reads_a_cfg_that_is_given() {
+    let dir = krate("errors-cfg", "#[cfg(given)]\nfn f() { not_there(); }\n");
+    assert_eq!(run(&dir, &["--errors"]).0, 0);
+    let (code, stdout, stderr) = run(&dir, &["--errors", "--cfg", "given"]);
+    assert_eq!((code, codes(&stdout)), (1, vec![(2, "E0425".to_owned())]), "{stderr}");
+}
+
+#[test]
+fn errors_leaves_out_an_example_whose_feature_is_off() {
+    let dir = krate("errors-feature", "");
+    std::fs::create_dir(dir.join("examples")).expect("a directory");
+    std::fs::write(dir.join("examples/e.rs"), "fn main() { not_there(); }\n").expect("a file");
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("a manifest");
+    let with = |default: &str| {
+        let text =
+            format!("{manifest}\n[features]\ndefault = [{default}]\nx = []\n\n[[example]]\nname = \"e\"\nrequired-features = [\"x\"]\n");
+        std::fs::write(dir.join("Cargo.toml"), text).expect("a manifest");
+        run(&dir, &["--errors"]).0
+    };
+    assert_eq!((with(""), with("\"x\"")), (0, 1));
+}
+
+/// Each overlay is checked on its own: the files of the one before are the workspace's again.
+#[test]
+fn errors_of_an_overlay_go_with_it() {
+    let dir = krate("errors-overlay", "mod a;\nmod b;\n");
+    for name in ["src/a.rs", "src/b.rs"] {
+        std::fs::write(dir.join(name), "").expect("a file");
+    }
+    let overlay = |name: &str, file: &str| {
+        let over = dir.join(name);
+        std::fs::create_dir_all(over.join("src")).expect("a directory");
+        std::fs::write(over.join(file), "fn f() { not_there(); }\n").expect("a file");
+        over.display().to_string()
+    };
+    let (a, b, none) = (overlay("one", "src/a.rs"), overlay("two", "src/b.rs"), overlay("three", "src/no.rs"));
+    let (code, stdout, stderr) = run(&dir, &["--errors", "--overlay", &a, "--overlay", &b]);
+    assert_eq!(code, 1, "{stderr}");
+    let parts: Vec<&str> = stdout.split("== ").collect();
+    assert_eq!(parts.len(), 3, "{stdout}");
+    assert!(!parts[0].contains("error"), "{stdout}");
+    assert!(parts[1].contains("src/a.rs:1") && !parts[1].contains("src/b.rs:1"), "{stdout}");
+    assert!(parts[2].contains("src/b.rs:1") && !parts[2].contains("src/a.rs:1"), "{stdout}");
+    let (code, _, stderr) = run(&dir, &["--errors", "--overlay", &none]);
+    assert_eq!(code, 2, "{stderr}");
+}
+
+#[test]
+fn the_options_of_errors_go_with_it() {
+    let dir = krate("errors-options", "");
+    for args in [&["--target", MAC][..], &["--errors", "--index"], &["--errors", "--edit", "src/lib.rs"]] {
+        assert_eq!(run(&dir, args).0, 2, "{args:?}");
+    }
+}
