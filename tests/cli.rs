@@ -1554,6 +1554,21 @@ fn a_target_whose_required_features_are_off_gives_no_level() {
     }
 }
 
+/// #53 (5): a test that isn't built, a library without tests, and one file under a feature and without it, at two levels.
+#[test]
+fn code_that_no_build_of_its_only_crate_has_gives_no_finding() {
+    let base = format!("{DENY_UNWRAP}{FEATURES}");
+    let gated = format!("{base}[[test]]\nname = \"t\"\nrequired-features = [\"off\"]\n");
+    let untested = format!("{base}[lib]\ntest = false\nbench = false\n");
+    let one = |cfg: &str, level: &str| format!("#[cfg({cfg})]\n#[{level}(clippy::unwrap_used)]\n#[path = \"m.rs\"]\npub mod ");
+    let twice = |on: &str, off: &str| format!("{}a;\n{}b;\n", one("feature = \"off\"", on), one("not(feature = \"off\")", off));
+    same_as_clippy(&[("Cargo.toml", &gated), ("src/lib.rs", ""), ("tests/t.rs", UNWRAP)], &[], &[], false);
+    same_as_clippy(&[("Cargo.toml", &untested), ("src/lib.rs", &format!("#[cfg(test)]\n{UNWRAP}"))], &[], &[], false);
+    let files = |lib: &str| run(&[("Cargo.toml", &base), ("src/lib.rs", lib), ("src/m.rs", UNWRAP)], &[]).0;
+    assert_eq!(files(&twice("deny", "allow")), [""; 0]);
+    assert_eq!(files(&twice("allow", "deny")), ["error unwrap_used src/m.rs:1"]);
+}
+
 /// #53 (2): cargo asks whether the dependency has the feature in the run.
 #[test]
 fn a_target_that_needs_a_dependency_s_feature_is_built_when_the_dependency_has_it() {
