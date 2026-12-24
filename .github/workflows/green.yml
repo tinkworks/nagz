@@ -30,6 +30,11 @@ jobs:
     if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The App's key belongs to this environment, which only main can use. GitHub runs a `workflow_run` on the
+    # default branch, so it lets this job in. deployment: false leaves out the deployment record; the branch rule holds.
+    environment:
+      name: app-broker
+      deployment: false
     steps:
       # The App's token: only it may push `green`. `gather` below reads with the workflow's own.
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
