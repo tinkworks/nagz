@@ -7,11 +7,11 @@
 
 use super::empty_lines::{Kind, kind};
 use super::{Place, Sink};
-use crate::builds::{Features, may_have};
+use crate::builds::{Features, may_have, surely_has};
 use crate::source::{head_start, own_attrs};
 use crate::{Config, Level, Lint};
 use ra_ap_syntax::ast::{self, HasModuleItem};
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{AstNode, Direction, SyntaxKind, SyntaxNode};
 
 /// The kinds of node that [`check`] is for.
 pub(super) fn wants(kind: SyntaxKind) -> bool {
@@ -29,8 +29,14 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     };
     let Some(at) = items.iter().position(is_test_module) else { return };
     let on = &config.features;
-    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on) && !a_module_left_out_here(i, config)).collect();
+    let after: Vec<&ast::Item> = items[at + 1..].iter().filter(|i| !left_out(i, on)).collect();
+    let (off, after): (Vec<&ast::Item>, Vec<&ast::Item>) = after.into_iter().partition(|i| a_module_left_out_here(i, config));
     if after.is_empty() || after.iter().any(|i| says_nothing(i, on)) || after.iter().any(|i| allowed(i, config)) {
+        return;
+    }
+    // Without the module that is left out here there is a finding, if clippy's build has the rest: one of the items here, and the
+    // test module as [`passes_over_a_module`] says.
+    if !off.is_empty() && !after.iter().any(|i| is_here(i, config)) {
         return;
     }
     let test_module = items[at].syntax();
@@ -72,6 +78,19 @@ fn a_module_left_out_here(item: &ast::Item, config: &Config) -> bool {
         && own_attrs(item.syntax())
             .filter_map(|a| a.strip_prefix("cfg(")?.strip_suffix(')').map(str::to_string))
             .any(|cfg| crate::cfg::a_target_decides(&cfg, on) && crate::cfg::holds_here(&cfg, true, on, target) == Some(false))
+}
+
+/// Is a module after `test_module` one that [`check`] passed over because the target here leaves it out? The finding is only one then
+/// where the build here is known to have the test module.
+pub(super) fn passes_over_a_module(test_module: &SyntaxNode, config: &Config) -> bool {
+    let mut after = test_module.siblings(Direction::Next).skip(1).filter_map(ast::Item::cast);
+    after.any(|i| !left_out(&i, &config.features) && a_module_left_out_here(&i, config))
+}
+
+/// Is `item` known to be in clippy's build with `cfg(test)` here, as far as its own attributes say?
+fn is_here(item: &ast::Item, config: &Config) -> bool {
+    let attrs: Vec<String> = own_attrs(item.syntax()).collect();
+    surely_has(attrs.iter().map(String::as_str), &config.features, config.build_target.as_deref())
 }
 
 /// Is `item` not in a build that has `cfg(test)` and the features `on`?
@@ -136,6 +155,34 @@ mod tests {
             assert_eq!(after(attr), [], "{attr}");
         }
         assert_eq!(at(&format!("#[cfg(test)]\nmod tests {{}}\n#[cfg({off})]\nmod c {{}}\n")), []);
+    }
+
+    /// Past a module that is left out here there is a finding only where the build is known to have the test module, what holds it and an
+    /// item after it: clippy 1.100.1 says nothing of the first ones, and reports the last ones (`cargo clippy --all-targets`, 2026-12-23).
+    #[test]
+    fn past_a_module_that_is_left_out_the_rest_has_to_be_here() {
+        let (off, here) = if cfg!(windows) { ("unix", "windows") } else { ("windows", "unix") };
+        let (gone, stays) = (format!("#[cfg({off})]"), format!("#[cfg({here})]"));
+        let tests = "#[cfg(test)]\nmod tests {}\n";
+        for (what, text) in [
+            ("the item", format!("{tests}{gone}\nmod c {{}}\n{gone}\npub fn f() {{}}\n")),
+            ("the import", format!("{tests}{gone}\nmod c {{}}\n{gone}\npub use c::*;\n")),
+            ("the item, by a feature", format!("{tests}{gone}\nmod c {{}}\n#[cfg(feature = \"a\")]\npub fn f() {{}}\n")),
+            ("the item, by a cfg_attr", format!("{tests}{gone}\nmod c {{}}\n#[cfg_attr({here}, cfg({off}))]\npub fn f() {{}}\n")),
+            ("the test module", format!("{gone}\n{tests}{gone}\nmod c {{}}\npub fn f() {{}}\n")),
+            ("what holds them", format!("{gone}\npub mod p {{\n{tests}{gone}\nmod c {{}}\npub fn f() {{}}\n}}\n")),
+            ("what holds them, inside", format!("pub mod p {{\n#![cfg({off})]\n{tests}{gone}\nmod c {{}}\npub fn f() {{}}\n}}\n")),
+            ("the file", format!("#![cfg({off})]\n{tests}{gone}\nmod c {{}}\npub fn f() {{}}\n")),
+        ] {
+            assert_eq!(at(&text), [], "{what}");
+        }
+        for (what, text, line) in [
+            ("one item of two", format!("{tests}{gone}\nmod c {{}}\n{gone}\npub fn f() {{}}\npub fn g() {{}}\n"), 2),
+            ("an item for here", format!("{tests}{gone}\nmod c {{}}\n{stays}\npub fn f() {{}}\n"), 2),
+            ("all for here", format!("{stays}\npub mod p {{\n{stays}\n{tests}{gone}\nmod c {{}}\npub fn f() {{}}\n}}\n"), 5),
+        ] {
+            assert_eq!(at(&text), [(line, 1)], "{what}");
+        }
     }
 
     #[test]

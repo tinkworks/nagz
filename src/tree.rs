@@ -523,8 +523,17 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
     let views = guessed.views(path);
     let by_itself = (views.is_empty() || guessed.is_open(path)).then(|| {
         let above = above.clone();
-        let view =
-            View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true, host: false };
+        let view = View {
+            above,
+            builds: Builds::Plain,
+            of_root: None,
+            private: true,
+            open: false,
+            hidden: false,
+            mod_rs: true,
+            host: false,
+            unsure: true,
+        };
         Crates { config: package.0, views: vec![view], seen: false }
     });
     let mut out: Vec<View> = Vec::new();
