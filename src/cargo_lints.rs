@@ -127,7 +127,7 @@ pub(crate) fn groups_priority(text: &str) -> Vec<Found> {
 
 /// Add to `findings`, which are in the order of their paths and places, those of the manifest in the root of `source`, for
 /// crates with these `levels`.
-pub(crate) fn add(source: &dyn Files, findings: &mut Vec<(String, Finding)>, levels: impl FnOnce() -> Vec<Levels>) {
+pub(crate) fn add(source: &dyn Files, findings: &mut Vec<(String, Finding)>, levels: impl FnOnce() -> Vec<(Levels, bool)>) {
     let Some(text) = source.text(&source.root().join("Cargo.toml")) else { return };
     let found = of_manifest(&text, levels);
     if !found.is_empty() {
@@ -138,12 +138,13 @@ pub(crate) fn add(source: &dyn Files, findings: &mut Vec<(String, Finding)>, lev
 
 /// The findings in the root manifest `text` for crates with these `levels`: one for each level that is not allow in one
 /// of them, as clippy prints it once for each crate it compiles.
-fn of_manifest(text: &str, levels: impl FnOnce() -> Vec<Levels>) -> Vec<Finding> {
+fn of_manifest(text: &str, levels: impl FnOnce() -> Vec<(Levels, bool)>) -> Vec<Finding> {
     let found = metered("lint_groups_priority", || groups_priority(text));
     if found.is_empty() {
         return Vec::new();
     }
-    let levels: BTreeSet<_> = levels().iter().flat_map(|config| config.levels_at(Lint::LintGroupsPriority, &[false], &[], &[])).collect();
+    let levels: BTreeSet<_> =
+        levels().iter().flat_map(|(config, test)| config.levels_at(Lint::LintGroupsPriority, &[*test], &[], &[])).collect();
     levels
         .into_iter()
         .flat_map(|level| {

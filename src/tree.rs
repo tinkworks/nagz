@@ -1277,22 +1277,21 @@ fn add_crate_wide(
 
 /// The levels of each crate that clippy compiles, for what is a finding of each: with the attributes of that crate's own
 /// root, which are those of an example's or a test's too. A target that needs a feature that is off isn't built, and clippy
-/// reads nothing of it.
-fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<Config> {
+/// reads nothing of it. Each once for each build that clippy makes of it, with whether that has `cfg(test)`.
+fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Vec<(Config, bool)> {
     packages
         .iter()
         .flat_map(|(dir, config)| {
-            let roots: Vec<Config> = targets(dir, source)
+            let targets = targets(dir, source);
+            let built = targets.iter().filter(|t| t.is_built(&config.features));
+            let roots: Vec<_> = built.filter_map(|t| Some((source.text(&t.root)?, t.builds, t.host))).collect();
+            if roots.is_empty() {
+                return vec![((*config).clone(), false), ((*config).clone(), true)];
+            }
+            roots
                 .iter()
-                .filter(|t| t.is_built(&config.features))
-                .filter_map(|t| Some((t.host, source.text(&t.root)?)))
-                .map(|(host, text)| {
-                    let mut own = config.for_crate(host).without_crate_root();
-                    own.allow_from_crate_root(&text);
-                    own
-                })
-                .collect();
-            if roots.is_empty() { vec![(*config).clone()] } else { roots }
+                .flat_map(|(text, builds, host)| config.for_crate(*host).of_crate(Lint::LintGroupsPriority, text, builds.all()))
+                .collect()
         })
         .collect()
 }

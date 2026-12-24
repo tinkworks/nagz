@@ -546,6 +546,35 @@ impl Config {
         Config { crate_levels: Vec::new(), host, ..self.clone() }
     }
 
+    /// This with what the attributes of a crate's `root` say of `lint`, for each of the `builds` (whether they have `cfg(test)`) in
+    /// which that is known. A build that the root's own `cfg` leaves out has none of its attributes, for clippy too. One where a
+    /// predicate that isn't known may allow the lint is left out, as is one where such a `cfg` decides.
+    pub(crate) fn of_crate(&self, lint: Lint, root: &str, builds: &[bool]) -> Vec<(Config, bool)> {
+        let bare = self.without_crate_root();
+        let mut own = bare.clone();
+        own.allow_from_crate_root(root);
+        let attrs = crate::source::file_attrs(root);
+        let in_build = |test: bool| {
+            let known =
+                |when: &str| cfg::holds(when, test).or_else(|| cfg::holds_here(when, test, &self.features, self.build_target.as_deref()));
+            let kept: Vec<_> = attrs.iter().map(|a| crate::source::keeps(a, &known)).collect();
+            if kept.contains(&Some(false)) {
+                return Some((bare.clone(), test));
+            }
+            let allowed = |config: &Config| config.level_if_on(lint, test, &[], std::iter::empty()) == Level::Allow;
+            let may_allow = |text: &String| {
+                let set = |holds: &dyn Fn(&str) -> bool| {
+                    crate::source::text_level(text, holds, &|name| if name == WARNINGS { Some(true) } else { names(lint, name) })
+                };
+                set(&|when| known(when) != Some(false)).is_some_and(|s| s.level == Level::Allow)
+                    && set(&|when| known(when) == Some(true)).is_none()
+            };
+            let unsure = kept.contains(&None) && allowed(&own) != allowed(&bare) || own.crate_levels.iter().any(may_allow);
+            (!unsure || self.force_warn.contains(&lint)).then(|| (own.clone(), test))
+        };
+        builds.iter().filter_map(|&test| in_build(test)).collect()
+    }
+
     /// The level of `lint` at a place, from the manifest's level through the crate root's attributes and then
     /// `attrs`, the attribute texts above the place, outermost first (as [`crate::modtree::attr_text`] gives them). `test`
     /// says whether the build is one with `cfg(test)`, for a `cfg_attr`.

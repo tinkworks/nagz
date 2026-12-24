@@ -218,10 +218,15 @@ checks it against the rest of the repository:
 - it was compared on 200 crates of crates.io or more, with the clippy that the repository pins, and with no difference. The date, the
   command and the counts are in the table: CI can't run it again, so a reviewer does;
 - the property tests' crates have findings of it (`GENERATED` in `tests/props/model.rs`, which a test holds against 1,000 of them), and no entry of their `KNOWN` is about it. An entry about every
-  lint counts for each one: `cfg-off` stops every lint today;
+  lint counts for each one that has its findings in code: `cfg-off` stops all of those today;
 - it has no `Lint::gap`.
 
-On 2026-12-23 every lint has a gap, the corpora were compared without 174 of the 222, and the property tests' crates have no finding of 169.
+What keeps each of the others in preview, and how many lints each reason keeps there, by the same check
+(a comparison on crates.io isn't asked for, as it is only made for a lint that has the rest):
+
+```bash
+cargo test --lib keeps_each_lint -- --ignored --nocapture
+```
 
 A difference is allowed only where clippy is wrong, and the table then has, for each, the smallest code that shows it, why
 clippy is wrong, the test that holds nagz to it, and the issue at clippy's. When a new record of the scoreboard has a difference that
@@ -503,10 +508,9 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers 73 of the 222 ported lints (the 7 of #103, on panics, too, and the 23 of batch 1 (#61) too, in 33 more kinds of code: `cognitive_complexity`, `map_unwrap_or`, `unused_async` and the rest), `blanket_clippy_restriction_lints`, `byte_char_slices`, `dbg_macro`, `duplicate_mod`,
-`duplicated_attributes`, `lint_groups_priority`, `missing_safety_doc`, `mixed_attributes_style`, `needless_bool`,
-`needless_range_loop`, `needless_return`, `non_minimal_cfg`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
-`unwrap_used` and 25 of batch 12 (the doc, name, import, lifetime and number lints); the others are not generated. 53 have a finding in 1,000 generated crates, at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 131
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 174 of the 222 have a finding in 1,000 generated crates,
+at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules

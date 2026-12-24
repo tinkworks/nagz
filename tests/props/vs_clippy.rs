@@ -3,6 +3,7 @@
 
 use crate::Scratch;
 use crate::model::{self, Tree};
+use crate::snippets;
 use nagz::{Cache, Config, Level, Lint, lint_tree};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -97,9 +98,9 @@ const KNOWN: &[Known] = &[
     },
     Known {
         tag: "cfg-test-or-target",
-        lints: &["clippy::enum_glob_use"],
+        lints: &["clippy::blanket_clippy_restriction_lints", "clippy::wildcard_imports", "clippy::enum_glob_use"],
         way: Way::NagzExtra,
-        note: "found by #143 (seeds 7, 11 and 12 at 300 cases): clippy says nothing of this lint in a function under `cfg(any(test, windows))`, as it says nothing under `cfg(test)`; nagz reports it. Why clippy is silent was not traced",
+        note: "#42 (7), found by #143 too: these lints skip the build for tests, so code that a target has there alone (`any(test, windows)`) is off for them; nagz reports it",
     },
     Known {
         tag: "expect:user-type",
@@ -122,13 +123,19 @@ const KNOWN: &[Known] = &[
         tag: "glob-in-module",
         lints: &[
             "clippy::borrowed_box",
-            "clippy::linkedlist",
-            "clippy::needless_lifetimes",
+            "clippy::box_collection",
             "clippy::elidable_lifetime_names",
             "clippy::extra_unused_lifetimes",
+            "clippy::from_over_into",
+            "clippy::inherent_to_string",
             "clippy::init_numbered_fields",
             "clippy::legacy_numeric_constants",
+            "clippy::linkedlist",
+            "clippy::needless_lifetimes",
             "clippy::option_option",
+            "clippy::partialeq_ne_impl",
+            "clippy::ref_option_ref",
+            "clippy::to_string_trait_impl",
         ],
         way: Way::NagzSilent,
         note: "Lint::gap: a name that a glob of another file may give is not taken for std's or the file's own",
@@ -137,19 +144,27 @@ const KNOWN: &[Known] = &[
         tag: "cfg-target",
         lints: &[
             "clippy::borrowed_box",
-            "clippy::linkedlist",
-            "clippy::init_numbered_fields",
-            "clippy::pub_underscore_fields",
-            "clippy::no_mangle_with_rust_abi",
-            "clippy::similar_names",
-            "clippy::many_single_char_names",
+            "clippy::derive_ord_xor_partial_ord",
+            "clippy::derived_hash_with_manual_eq",
             "clippy::else_if_without_else",
             "clippy::field_scoped_visibility_modifiers",
+            "clippy::from_over_into",
+            "clippy::infallible_try_from",
+            "clippy::inherent_to_string",
+            "clippy::init_numbered_fields",
+            "clippy::linkedlist",
+            "clippy::many_single_char_names",
+            "clippy::must_use_unit",
+            "clippy::new_ret_no_self",
+            "clippy::no_mangle_with_rust_abi",
             "clippy::partial_pub_fields",
+            "clippy::pub_underscore_fields",
             "clippy::pub_use",
             "clippy::pub_with_shorthand",
             "clippy::pub_without_shorthand",
+            "clippy::self_named_constructors",
             "clippy::separated_literal_suffix",
+            "clippy::similar_names",
             "clippy::single_char_lifetime_names",
             "clippy::unnecessary_self_imports",
             "clippy::unneeded_field_pattern",
@@ -157,6 +172,12 @@ const KNOWN: &[Known] = &[
         ],
         way: Way::NagzSilent,
         note: "Lint::gap: code under a `cfg` that the target decides (`unix`, `windows`, `target_*`) isn't reported, as nagz can't know the target",
+    },
+    Known {
+        tag: "restriction-raised",
+        lints: &["clippy::toplevel_ref_arg"],
+        way: Way::NagzExtra,
+        note: "Lint::gap: clippy leaves a pattern to `ref_patterns` where that is on, which the attributes of a file above may do",
     },
     Known {
         tag: "import",
@@ -179,6 +200,9 @@ const KNOWN: &[Known] = &[
     },
 ];
 
+/// The lints whose findings are in `Cargo.toml`, where no code is: an entry for any lint is about code, and excuses none of these.
+const OF_THE_MANIFEST: &[&str] = &["clippy::lint_groups_priority"];
+
 /// Writes `files` as a crate, and what clippy and nagz report for it.
 pub(crate) fn compare(files: &std::collections::BTreeMap<String, String>) -> Result<(BTreeSet<Found>, BTreeSet<Found>), String> {
     let dir = Scratch::new("clippy");
@@ -186,15 +210,16 @@ pub(crate) fn compare(files: &std::collections::BTreeMap<String, String>) -> Res
     let toolchain =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")).expect("rust-toolchain.toml");
     std::fs::write(dir.0.join("rust-toolchain.toml"), toolchain).expect("a file");
-    let theirs = clippy(&dir.0)?;
+    let theirs = clippy(&dir.0, &[])?;
     Ok((theirs, nagz(&dir.0)))
 }
 
 /// What clippy reports in the crate at `root` for the lints nagz ports; an error that isn't a lint's means the
 /// generator wrote a crate that doesn't compile.
-fn clippy(root: &Path) -> Result<BTreeSet<Found>, String> {
+fn clippy(root: &Path, flags: &[&str]) -> Result<BTreeSet<Found>, String> {
     let out = Command::new("cargo")
-        .args(["clippy", "--all-targets", "--message-format=json", "--quiet", "--offline"])
+        .args(["clippy", "--all-targets", "--message-format=json", "--quiet", "--offline", "--"])
+        .args(flags)
         .current_dir(root)
         // A lint at deny stops cargo from building what depends on the crate that has it, and clippy then says nothing about
         // those targets. Warnings keep every target in the answer; the level isn't compared.
@@ -369,6 +394,14 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
+            "restriction-raised",
+            vec![
+                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
+                ("src/lib.rs", "#![warn(clippy::ref_patterns)]\npub mod a;\n".into()),
+                ("src/a.rs", "pub fn f(ref a: u8) -> u8 {\n    *a\n}\n".into()),
+            ],
+        ),
+        (
             "import",
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nwildcard_imports = \"warn\"\n[workspace]\n")),
@@ -392,7 +425,8 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
 /// Whether an entry of `KNOWN` that a line's tags have excuses this difference (`who` is "nagz only" or "clippy only").
 fn excused(tags: &[&str], lint: &str, who: &str) -> bool {
     let way = if who == "nagz only" { Way::NagzExtra } else { Way::NagzSilent };
-    KNOWN.iter().any(|k| tags.contains(&k.tag) && (k.lints.is_empty() || k.lints.contains(&lint)) && (k.way == Way::Either || k.way == way))
+    let about = |k: &Known| if k.lints.is_empty() { !OF_THE_MANIFEST.contains(&lint) } else { k.lints.contains(&lint) };
+    KNOWN.iter().any(|k| tags.contains(&k.tag) && about(k) && (k.way == Way::Either || k.way == way))
 }
 
 fn render(tree: &Tree) -> String {
@@ -497,6 +531,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
+    ("restriction-raised", &[], &[("src/a.rs", 1, "clippy::toplevel_ref_arg")]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("cfg-off", &[], &[("src/lib.rs", 3, "clippy::needless_return")]),
     ("cfg-off-after", &[], &[("src/lib.rs", 2, "clippy::items_after_test_module")]),
@@ -523,5 +558,113 @@ fn known_differences_still_happen() {
             "{tag} ({}): the pinned crate should give clippy {clippy:?} and nagz {nagz:?}, and gives clippy {theirs:?} and nagz {ours:?}. If nagz now agrees with clippy, the bug is fixed: remove the entry from KNOWN, `pinned` and EXPECTED",
             known.note
         );
+    }
+}
+
+/// Each snippet breaks the lint that it is there for, and nagz and clippy find the same in all of them, with every group on.
+#[test]
+fn each_snippet_breaks_its_lint_for_both() {
+    let groups = ["all", "pedantic", "nursery", "restriction"].map(|g| format!("{g} = {{ level = \"warn\", priority = -1 }}\n")).concat();
+    // Where `ref_patterns` is on, clippy doesn't look for `toplevel_ref_arg`.
+    let groups = format!("{groups}ref_patterns = \"allow\"\n");
+    // Some lints are for some editions.
+    let mut missing: BTreeSet<&str> = snippets::SNIPPETS.iter().map(|(lint, _)| *lint).collect();
+    for edition in [2015, 2024] {
+        let mut lib = String::new();
+        let mut starts = Vec::new();
+        for (ix, (lint, _)) in snippets::SNIPPETS.iter().enumerate() {
+            let n = u32::try_from(ix).expect("a small number");
+            starts.push((lib.lines().count() + 1, *lint));
+            // In a module of its own, so that a name is only its own snippet's.
+            let text = snippets::items(u8::try_from(ix).expect("at most 256 snippets"), n).concat().join("\n");
+            lib += &format!("mod n{n} {{\n{text}\n}}\n");
+        }
+        let manifest =
+            format!("[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"{edition}\"\n[lints.clippy]\n{groups}[workspace]\n");
+        let files = [("Cargo.toml", manifest), ("clippy.toml", String::new()), ("src/lib.rs", lib.clone())];
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("edition {edition} doesn't compile:\n{e}"));
+        let lines: Vec<&str> = lib.lines().collect();
+        let shown = |(_, line, lint): &Found| format!("  {lint}: {line}: {}\n", lines.get(*line as usize - 1).unwrap_or(&""));
+        let only = |a: &BTreeSet<Found>, b: &BTreeSet<Found>| a.difference(b).map(shown).collect::<String>();
+        let ends = starts.iter().skip(1).map(|(line, _)| *line).chain([lines.len() + 1]);
+        for ((from, lint), to) in starts.iter().zip(ends) {
+            if theirs.iter().any(|(_, line, l)| l == lint && (*from..to).contains(&(*line as usize))) {
+                missing.remove(lint);
+            }
+        }
+        let (more, less) = (only(&ours, &theirs), only(&theirs, &ours));
+        assert!(more.is_empty() && less.is_empty(), "edition {edition}: nagz only:\n{more}clippy only:\n{less}");
+    }
+    assert!(missing.is_empty(), "snippets without a finding of their lint: {missing:?}");
+}
+
+/// `lint_groups_priority` has the level that the attributes of each crate's root give it, or the command line.
+#[test]
+fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
+    let lints = "[lints.clippy]\npedantic = \"warn\"\ntodo = \"allow\"\n";
+    let manifest =
+        format!("{MANIFEST_2021}{lints}[workspace]\nmembers = [\"m\"]\n[workspace.lints.rust]\nunused = \"deny\"\ndead_code = \"allow\"\n");
+    let member = format!("{MANIFEST_2021}{lints}").replace("\"p\"", "\"m\"");
+    let name = "clippy::lint_groups_priority";
+    for (attr, flag, found) in [
+        ("", None, 2),
+        ("", Some(("-A", Level::Allow, name)), 0),
+        ("", Some(("-A", Level::Allow, "clippy::correctness")), 0),
+        ("", Some(("-A", Level::Allow, "clippy::all")), 0),
+        ("", Some(("-W", Level::Warn, "clippy::all")), 2),
+        ("", Some(("-F", Level::Forbid, name)), 2),
+        ("#![allow(clippy::all)]", None, 0),
+        ("#![cfg_attr(not(test), expect(clippy::lint_groups_priority))]", None, 2),
+        ("#![warn(clippy::lint_groups_priority)]", Some(("-A", Level::Allow, "clippy::all")), 2),
+        ("#![cfg_attr(any(unix, windows), allow(clippy::all))]", None, 0),
+        ("#![cfg_attr(all(unix, windows), allow(clippy::all))]", None, 2),
+        // Predicates that nagz can't know: it says nothing, and so does clippy where they hold.
+        ("#![cfg_attr(debug_assertions, allow(clippy::all))]", None, 0),
+        ("#![cfg_attr(panic = \"unwind\", allow(clippy::all))]", None, 0),
+        ("#![cfg_attr(mycfg, allow(clippy::all))]", None, 0),
+        ("#![cfg(mycfg)]\n#![allow(clippy::all)]", None, 0),
+        ("#![cfg(not(mycfg))]\n#![warn(clippy::lint_groups_priority)]", Some(("-A", Level::Allow, "clippy::all")), 0),
+        // One that sets another level hides nothing.
+        ("#![cfg_attr(not(debug_assertions), deny(warnings))]", None, 2),
+        // A root that its own `cfg` turns off has no attributes.
+        ("#![cfg(all(unix, windows))]\n#![allow(clippy::all)]", None, 2),
+        ("#![cfg_attr(any(unix, windows), cfg(all(unix, windows)))]\n#![allow(clippy::all)]", None, 2),
+        ("#![cfg(test)]\n#![allow(clippy::all)]", None, 2),
+        ("#![cfg(any(unix, windows))]\n#![allow(clippy::all)]", None, 0),
+    ] {
+        let lib = format!("{attr}\npub fn f() {{}}\n");
+        let sets = "#![allow(clippy::all)]\nfn main() {\n    println!(\"cargo::rustc-check-cfg=cfg(mycfg)\");\n    println!(\"cargo::rustc-cfg=mycfg\");\n}\n";
+        let files = [
+            ("Cargo.toml", &manifest),
+            ("clippy.toml", &String::new()),
+            ("src/lib.rs", &lib),
+            ("m/Cargo.toml", &member),
+            ("m/src/lib.rs", &lib),
+        ];
+        let dir = Scratch::new("manifest-lint");
+        let mut files: std::collections::BTreeMap<String, String> =
+            files.into_iter().map(|(path, text)| (path.to_string(), text.clone())).collect();
+        if attr.contains("mycfg") {
+            files.extend(["build.rs", "m/build.rs"].map(|path| (path.to_string(), sets.to_string())));
+        }
+        dir.write(&files);
+        let toolchain = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")).expect("rust-toolchain.toml");
+        std::fs::write(dir.0.join("rust-toolchain.toml"), toolchain).expect("a file");
+        let mut config = Config::with_every_preview();
+        let mut flags = Vec::new();
+        if let Some((flag, level, lint)) = flag {
+            config.set_on_command_line(lint, level);
+            flags.extend([flag, lint]);
+        }
+        let ours: BTreeSet<Found> = lint_tree(&dir.0, &config, &mut Cache::default(), 2)
+            .findings
+            .iter()
+            .map(|(path, f)| place(path, f.line, f.lint.name()))
+            .filter(|(.., lint)| lint == name)
+            .collect();
+        let theirs = clippy(&dir.0, &flags).unwrap_or_else(|e| panic!("{attr} {flags:?}: {e}"));
+        let theirs: BTreeSet<Found> = theirs.into_iter().filter(|(.., lint)| lint == name).collect();
+        assert_eq!((theirs.len(), &ours), (found, &theirs), "{attr} {flags:?}");
     }
 }

@@ -523,8 +523,56 @@ fn looked_up(node: &SyntaxNode) -> HashMap<String, usize> {
     out
 }
 
+/// The scopes inside the one that is read, from the outermost in. A name in an inner module is looked up in the outer one only
+/// through a glob (`use super::*`), and not when the module declares it, or by a path that leads there (`super::S`): what is there is what each module or block with a glob of its
+/// own declares, and `None` for a module without one.
+#[derive(Default)]
+struct Inner(Vec<(SyntaxNode, Option<HashSet<String>>)>);
+
+impl Inner {
+    fn enter(&mut self, node: &SyntaxNode) {
+        let module = node.kind() == SyntaxKind::ITEM_LIST;
+        if module || (node.kind() == SyntaxKind::STMT_LIST && !self.0.is_empty()) {
+            let uses = work::counted(node.children()).filter_map(ast::Use::cast);
+            let glob = uses.filter_map(|u| u.use_tree()).any(|tree| !globs(&tree).is_empty());
+            if module || glob {
+                self.0.push((node.clone(), glob.then(|| declared(node))));
+            }
+        }
+    }
+
+    fn leave(&mut self, node: &SyntaxNode) {
+        if self.0.last().is_some_and(|(n, _)| n == node) {
+            self.0.pop();
+        }
+    }
+
+    /// Whether `name`, looked up here, may be one of the scope that is read.
+    fn lets_out(&self, name: &str) -> bool {
+        self.0.last().is_none_or(|(_, own)| own.as_ref().is_some_and(|own| !own.contains(name)))
+    }
+
+    /// Whether `name`, in the module that is `ups` above this one, may be one of `scope`, the one that is read.
+    fn leads_out(&self, ups: usize, name: &str, scope: &SyntaxNode) -> bool {
+        let is_module = |n: &SyntaxNode| n.kind() == SyntaxKind::ITEM_LIST;
+        // Where the scope is a block, `super` is the module around it.
+        if !is_module(scope) && scope.kind() != SyntaxKind::SOURCE_FILE {
+            return false;
+        }
+        let modules = || self.0.iter().filter(|(n, _)| is_module(n));
+        match modules().rev().nth(ups) {
+            Some((_, own)) => own.as_ref().is_some_and(|own| !own.contains(name)),
+            None => modules().count() == ups,
+        }
+    }
+}
+
 /// Call `found` on each name that `node` looks up, outside `skipped` and code that a `cfg` may leave out, until it says yes: did it?
 fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn FnMut(&str) -> bool) -> bool {
+    let mut inner = Inner::default();
+    // The names of a `use` are looked up in the scope that has it.
+    let scope = if node.kind() == SyntaxKind::USE { node.parent() } else { None };
+    let scope = scope.as_ref().unwrap_or(node);
     let mut walk = node.preorder_with_tokens();
     while let Some(event) = walk.next() {
         work::step(1);
@@ -534,7 +582,11 @@ fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn Fn
             {
                 walk.skip_subtree();
             }
-            WalkEvent::Enter(NodeOrToken::Token(t)) if t.kind() == SyntaxKind::IDENT && is_use_of_a_name(&t) && found(bare(t.text())) => {
+            WalkEvent::Enter(NodeOrToken::Node(n)) if n != *node => inner.enter(&n),
+            WalkEvent::Leave(NodeOrToken::Node(n)) => inner.leave(&n),
+            WalkEvent::Enter(NodeOrToken::Token(t))
+                if t.kind() == SyntaxKind::IDENT && looks_up(&t, &inner, scope) && found(bare(t.text())) =>
+            {
                 return true;
             }
             _ => {}
@@ -543,18 +595,54 @@ fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn Fn
     false
 }
 
-/// Is `token` a name that is looked up: the start of a path, or a pattern, and no declaration?
-fn is_use_of_a_name(token: &ra_ap_syntax::SyntaxToken) -> bool {
+/// Is `token` a name that may be looked up in `scope`, the one that is read: the start of a path, a pattern, or what comes after `super::`
+/// and the like, and no declaration?
+fn looks_up(token: &ra_ap_syntax::SyntaxToken, inner: &Inner, scope: &SyntaxNode) -> bool {
     let Some(parent) = token.parent() else { return false };
+    let name = bare(token.text());
     match parent.kind() {
-        SyntaxKind::NAME_REF => parent
-            .parent()
-            .filter(|p| p.kind() == SyntaxKind::PATH_SEGMENT)
-            .and_then(|p| ast::Path::cast(p.parent()?))
-            .is_some_and(|path| path.qualifier().is_none()),
-        SyntaxKind::NAME => parent.parent().is_some_and(|p| p.kind() == SyntaxKind::IDENT_PAT),
+        SyntaxKind::NAME_REF => {
+            let path = parent.parent().filter(|p| p.kind() == SyntaxKind::PATH_SEGMENT).and_then(|p| ast::Path::cast(p.parent()?));
+            path.is_some_and(|path| match before(&path) {
+                Before::Nothing => inner.lets_out(name),
+                Before::Supers(ups) => inner.leads_out(ups, name, scope),
+                // The file can't tell whether it is the crate's root: it is taken to be.
+                Before::Crate => scope.kind() == SyntaxKind::SOURCE_FILE,
+                Before::AName => false,
+            })
+        }
+        SyntaxKind::NAME => parent.parent().is_some_and(|p| p.kind() == SyntaxKind::IDENT_PAT) && inner.lets_out(name),
         _ => false,
     }
+}
+
+/// What is before the last name of a path, the `use` trees around it included.
+enum Before {
+    Nothing,
+    /// `self` or none, and so many `super`.
+    Supers(usize),
+    Crate,
+    /// The name is looked up in what another one names.
+    AName,
+}
+
+fn before(path: &ast::Path) -> Before {
+    let whole = path.syntax().ancestors().take_while(|n| n.kind() == SyntaxKind::PATH).last();
+    let tree = whole.and_then(|n| ast::UseTree::cast(n.parent()?));
+    let around = tree.into_iter().flat_map(|tree| tree.syntax().ancestors().skip(1).filter_map(ast::UseTree::cast));
+    let mut ups = None;
+    // From the nearest out: most paths have a name there.
+    for path in path.qualifier().into_iter().chain(around.filter_map(|tree| tree.path())) {
+        for path in std::iter::successors(Some(path), ast::Path::qualifier) {
+            match path.segment().and_then(|s| s.kind()) {
+                Some(ast::PathSegmentKind::SuperKw) => ups = Some(ups.unwrap_or(0) + 1),
+                Some(ast::PathSegmentKind::SelfKw) => ups = ups.or(Some(0)),
+                Some(ast::PathSegmentKind::CrateKw) => return Before::Crate,
+                _ => return Before::AName,
+            }
+        }
+    }
+    ups.map_or(Before::Nothing, Before::Supers)
 }
 
 /// The name that each import of a `use` tree gives, with what it is.
@@ -713,11 +801,14 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              used: a glob of std, another crate or another file says nothing, as does a `pub(crate)` use, a name that only a `cfg`, a \
              macro or a glob it can't see gives or that is used only in a macro's tokens, a use in code that only the build with \
              `cfg(test)` has (clippy skips that build), and a glob of a module that has a `use .. as _;` when the scope has a method \
-             call, which clippy counts as a use of `_` and then leaves"
+             call, which clippy counts as a use of `_` and then leaves; it reports the second of two globs that give a name too, of \
+             which rustc uses the first alone, and one that nothing uses when an inner module with a glob looks up a name that it gives and \
+             that a scope between the two declares, when a block has the name of its own, or when `crate::` is before the name in a file that isn't the crate's root"
         }
         Lint::EnumGlobUse => {
             "reports only a glob of an enum of the same file, or of one in a table of std's, when one of its variants is used: a path \
-             into another file or crate says nothing, nor does a variant that only a macro's tokens or a `cfg` may use, which isn't counted as used"
+             into another file or crate says nothing, nor does a variant that only a macro's tokens or a `cfg` may use, which isn't counted as used; it \
+             reports one that nothing uses when an inner module with a glob looks up a name that it gives and that a scope between the two declares, when a block has the name of its own, or when `crate::` is before the name in a file that isn't the crate's root"
         }
         _ => {
             "never reports: it needs the macros of an external crate's module, and that no other macro, `println!` too, is used \
@@ -811,8 +902,8 @@ mod tests {
         let text = "mod b { pub mod x { pub fn f() {} } }\nuse b::{*, x::*};\n";
         assert_eq!(places(WILD, text), NONE);
         assert_eq!(places(WILD, &format!("mod c {{ pub fn h() {{}} }}\nuse c::*;\n{text}")), NONE);
-        // The path in the other `use` does.
-        assert_eq!(places(WILD, &format!("{text}use b::{{*, x::*}};\n")), [(2, 9), (3, 9)]);
+        // Nor does the path in another `use`, which names what is in `b`: clippy 1.100.1 says nothing.
+        assert_eq!(places(WILD, &format!("{text}use b::{{*, x::*}};\n")), NONE);
     }
 
     #[test]
@@ -891,6 +982,61 @@ mod tests {
     fn levels_apply_to_the_use() {
         let text = "mod m { pub fn f() {} }\n#[allow(clippy::wildcard_imports)]\nuse m::*;\n#[allow(clippy::enum_glob_use)]\nuse m::*;\nfn g() { use m::*; f() }\n";
         assert_eq!(places(WILD, text), [(5, 5), (6, 14)]);
+    }
+
+    /// Found by the property tests: clippy says nothing of the first four.
+    #[test]
+    fn a_name_that_an_inner_module_looks_up_is_the_outer_ones_only_through_a_glob() {
+        let own = "pub mod c {\n    pub struct S;\n    pub fn f() -> S { S }\n}\n";
+        assert_eq!(places(WILD, &format!("use self::c::*;\n{own}")), NONE);
+        assert_eq!(places(WILD, &format!("use self::c::*;\n{own}pub use self::c::*;\n")), NONE);
+        assert_eq!(
+            places(WILD, "use self::c::*;\npub mod c {\n    use super::*;\n    pub struct S;\n    pub fn f() -> S { S }\n}\n"),
+            NONE
+        );
+        assert_eq!(places(WILD, &format!("use self::c::*;\n{own}mod d {{ fn g() {{ S; }} }}\n")), NONE);
+        for user in ["use super::*; fn g() { S; }", "fn g() { use super::*; S; }", "mod e { use super::super::*; fn g() { S; } }"] {
+            assert_eq!(places(WILD, &format!("use self::c::*;\n{own}mod d {{ {user} }}\n"))[0], (1, 5), "{user}");
+        }
+        assert_eq!(places(WILD, &format!("use self::c::*;\n{own}pub fn g() -> S {{ f() }}\n")), [(1, 5)]);
+    }
+
+    /// Review of #176, each as clippy 1.100.1 has it: a path through `super`, `self` or `crate` names what is in the outer module, its
+    /// globs' names too, whatever the inner one declares.
+    #[test]
+    fn a_path_that_leads_to_the_outer_module_uses_its_globs() {
+        let with = |user: &str| format!("use self::c::*;\npub mod c {{ pub struct S; }}\npub enum E {{ A, B }}\nuse E::*;\n{user}\n");
+        let both = with("mod d { use super::{A, S}; fn g() { let _ = A; S; } }");
+        assert_eq!((places(WILD, &both), places(ENUM, &both)), (vec![(1, 5)], vec![(4, 5)]));
+        for user in [
+            "mod d { use super::S; fn g() { S; } }",
+            "mod d { use super::{S}; fn g() { S; } }",
+            "mod d { use crate::{S as Q}; fn g() { Q; } }",
+            "mod d { use crate::S; fn g() { S; } }",
+            "mod d { use super::{self as up, S as Q}; fn g() { Q; } }",
+            "mod d { fn g() { super::S; } }",
+            "mod d { mod e { fn g() { super::super::S; } } }",
+            "mod d { mod e { use super::super::{S}; fn g() { S; } } }",
+            "fn g() { self::S; }",
+        ] {
+            assert_eq!(places(WILD, &with(user)), [(1, 5)], "{user}");
+        }
+        let through_a_glob = with("mod d { use super::*; mod e { fn g() { super::S; } } }");
+        assert_eq!(places(WILD, &through_a_glob), [(1, 5), (5, 13)]);
+        for user in [
+            // Another module's.
+            "mod d { pub struct S; mod e { use super::S; fn g() { S; } } }",
+            "mod d { use super::*; pub struct S; mod e { fn g() { super::S; } } }",
+            "mod d { use super::c::S; fn g() { S; } }",
+            "mod d { use super::c::{S}; fn g() { S; } }",
+            "mod d { use crate::c::{S as Q}; fn g() { Q; } }",
+            "use std::fmt::{self as S};",
+        ] {
+            assert_eq!(places(WILD, &with(user)), NONE, "{user}");
+        }
+        // `super` in a function's module is the module around the function, not its block.
+        let block = "pub struct S;\npub mod c { pub struct S; }\nfn f() { use self::c::*; mod d { fn g() { super::S; } } }\n";
+        assert_eq!(places(WILD, block), NONE);
     }
 
     #[test]

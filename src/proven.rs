@@ -13,6 +13,7 @@ pub(crate) const PROVEN: &[Lint] = &[];
 #[cfg(test)]
 mod tests {
     use super::PROVEN;
+    use crate::Lint;
     use serde::Deserialize;
     use serde_json::Value;
     use std::collections::BTreeMap;
@@ -63,6 +64,8 @@ mod tests {
         corpora: BTreeMap<String, Value>,
         /// The entries of `KNOWN` in the property tests: tag, and lints (none for any lint).
         known: Vec<(String, Vec<String>)>,
+        /// The lints whose findings are in a manifest (`OF_THE_MANIFEST` there), which an entry for any lint isn't about.
+        of_the_manifest: Vec<String>,
         /// The lints that the crates of the property tests have findings of (`GENERATED`), and the names of the tests.
         generated: Vec<String>,
         tests: String,
@@ -120,6 +123,7 @@ mod tests {
             fixtures: json("scoreboard/fixtures.json"),
             corpora,
             known: known_in(&read("tests/props/vs_clippy.rs")),
+            of_the_manifest: quoted(within(&read("tests/props/vs_clippy.rs"), "const OF_THE_MANIFEST: &[&str] = &[", "];")),
             generated: quoted(within(&read("tests/props/model.rs"), "const GENERATED: &[&str] = &[", "\n];")),
             tests,
         }
@@ -138,8 +142,9 @@ mod tests {
                 }
             }
         }
-        // An entry that names no lint is of every one.
-        let known = world.known.iter().filter(|(_, lints)| lints.is_empty() || lints.iter().any(|l| l == lint));
+        // An entry that names no lint is of every one that has its findings in code.
+        let in_code = !world.of_the_manifest.iter().any(|l| l == lint);
+        let known = world.known.iter().filter(|(_, lints)| if lints.is_empty() { in_code } else { lints.iter().any(|l| l == lint) });
         out.extend(known.map(|(tag, _)| format!("known: {tag}")));
         out.extend((!gap.is_empty()).then(|| "gap".to_string()));
         out.sort();
@@ -217,6 +222,49 @@ mod tests {
         assert!(PROVEN.is_sorted() && PROVEN.windows(2).all(|two| two[0] != two[1]), "`PROVEN` is sorted, each lint once");
     }
 
+    /// What keeps each lint in preview, by what this repository knows of it: `cargo test --lib keeps_each_lint -- --ignored --nocapture`.
+    /// The comparison on crates.io isn't here, as only a proven lint's is kept.
+    #[test]
+    #[ignore = "prints a table and checks nothing"]
+    fn what_keeps_each_lint_in_preview() {
+        let world = world();
+        // The evidence that a lint would bring.
+        let evidence = Evidence {
+            toolchain: world.toolchain.clone(),
+            date: "-".into(),
+            command: "-".into(),
+            crates: CRATES,
+            both: 1,
+            ..Evidence::default()
+        };
+        let mut by_reason: BTreeMap<String, Vec<(&str, usize)>> = BTreeMap::new();
+        for &lint in Lint::ALL.iter().filter(|lint| !PROVEN.contains(lint)) {
+            let mut reasons: Vec<String> = judge(lint.name(), lint.gap(), &evidence, &world).iter().map(|why| kind(why)).collect();
+            reasons.sort();
+            reasons.dedup();
+            for reason in &reasons {
+                by_reason.entry(reason.clone()).or_default().push((lint.name(), reasons.len()));
+            }
+            println!("{}: {}", lint.name(), reasons.join("; "));
+        }
+        println!("\n| what is missing | lints | of them, with nothing else missing |\n|---|--:|--:|");
+        for (reason, lints) in &by_reason {
+            println!("| {reason} | {} | {} |", lints.len(), lints.iter().filter(|(_, n)| *n == 1).count());
+        }
+    }
+
+    /// The kind of thing that `why`, a line of [`judge`], says is missing.
+    fn kind(why: &str) -> String {
+        match why.split_once("nothing explains the difference `").map(|(_, what)| what.trim_end_matches('`')) {
+            Some(what) if what == "gap" || what.starts_with("known: ") => what.to_string(),
+            Some(_) => "a difference on a corpus".into(),
+            None if why.starts_with("scoreboard/fixtures.json") => "a difference in the fixtures".into(),
+            None if why.starts_with("scoreboard/") => "a corpus compared without it".into(),
+            None if why.contains("GENERATED") => "nothing generated".into(),
+            None => why.to_string(),
+        }
+    }
+
     type Break = fn(&mut Evidence, &mut World);
 
     /// A lint with all of it, and the world it is proven in.
@@ -234,6 +282,7 @@ mod tests {
             toolchain: "1.100.1".into(),
             fixtures: serde_json::json!({"clippy::x": {"both": 3, "nagz_only": 0, "clippy_only": 0}}),
             corpora: BTreeMap::from([("mek".to_string(), corpus)]),
+            of_the_manifest: vec!["clippy::z".into()],
             known: vec![("other".into(), vec!["clippy::y".into()])],
             generated: vec!["clippy::x".into()],
             tests: "fn it_is_right() {}".into(),
@@ -267,6 +316,31 @@ mod tests {
             assert_eq!(judge("clippy::x", "", &evidence, &world).len(), 1, "{what}");
         }
         assert_eq!(judge("clippy::x", "misses a macro's", &evidence, &world), ["nothing explains the difference `gap`"]);
+    }
+
+    /// The lints of a manifest are those that a fixture that is one has marks of: code's would lose `cfg-off` as a blocker there.
+    #[test]
+    fn the_lints_of_a_manifest_are_the_ones_that_its_fixtures_mark() {
+        let seeded = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seeded");
+        let files = std::fs::read_dir(seeded).expect("the fixtures").map(|f| f.expect("a fixture").path());
+        let manifests =
+            files.filter(|f| f.to_string_lossy().ends_with(".toml.txt")).map(|f| std::fs::read_to_string(f).expect("a fixture"));
+        let marked: std::collections::BTreeSet<String> = manifests
+            .flat_map(|text| text.lines().filter_map(|l| Some(l.split_once("#~ ")?.1.trim().to_string())).collect::<Vec<_>>())
+            .collect();
+        assert!(!marked.is_empty());
+        assert_eq!(world().of_the_manifest.into_iter().collect::<std::collections::BTreeSet<_>>(), marked);
+    }
+
+    /// An entry for any lint is about code, so not about one whose findings are in a manifest; an entry that names that one is.
+    #[test]
+    fn a_manifests_lint_has_only_the_known_differences_that_name_it() {
+        let (evidence, mut world) = sound();
+        world.of_the_manifest = vec!["clippy::x".into()];
+        world.known.push(("cfg-off".into(), vec![]));
+        assert_eq!(judge("clippy::x", "", &evidence, &world), [] as [String; 0]);
+        world.known.push(("ties".into(), vec!["clippy::x".into()]));
+        assert_eq!(judge("clippy::x", "", &evidence, &world), ["nothing explains the difference `known: ties`"]);
     }
 
     #[test]
