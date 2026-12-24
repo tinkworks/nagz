@@ -697,6 +697,26 @@ macro_rules! mmu_signature {
     }};
 }
 
+#[macro_export]
+macro_rules! mmu_foreign {
+    ($x:expr) => {{
+        unsafe extern "C" {
+            fn mmu_foreign_function(a: *const [u8; $x + 1]);
+        }
+        unsafe { mmu_id($x) }
+    }};
+}
+
+#[macro_export]
+macro_rules! mmu_foreign_static {
+    ($x:expr) => {{
+        unsafe extern "C" {
+            static MMU_FOREIGN: [u8; $x + 1];
+        }
+        unsafe { mmu_id($x) }
+    }};
+}
+
 // The argument alone isn't.
 #[macro_export]
 macro_rules! mmu_length_alone {
@@ -710,5 +730,7 @@ fn mmu_call_lengths() {
     let _ = mmu_length!(1);
     let _ = mmu_generic!(1);
     let _ = mmu_signature!(1);
+    let _ = mmu_foreign!(1);
+    let _ = mmu_foreign_static!(1);
     let _ = mmu_length_alone!(1);
 }

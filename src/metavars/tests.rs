@@ -135,6 +135,8 @@ fn a_constant_in_a_type_is_outside_of_the_block() {
         "const Q: [u8; N] = [0; 2];",
         "impl T for [u8; N] {}",
         "enum Q { A = N }",
+        "unsafe extern \"C\" { fn q(_: *const [u8; N]); }",
+        "unsafe extern \"C\" { static Q: [u8; N]; }",
     ] {
         for (length, found) in [("$x + 1", 0), ("{ $x }", 0), ("$x", 1)] {
             let writes = of.replace('N', length);

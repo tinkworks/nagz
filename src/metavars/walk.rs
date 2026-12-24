@@ -190,11 +190,9 @@ impl<'e> Walk<'e> {
 
     /// The bodies in an item, each by itself.
     fn item(&mut self, item: &ast::Item, base: usize) -> Result<(), Unsure> {
-        // Its head: what is in it and no body or member.
+        // Its head: what is in it and no body or member. The members of an `extern` block have no body.
         for child in item.syntax().children() {
-            if !matches!(child.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST)
-                && !ast::Expr::can_cast(child.kind())
-            {
+            if !matches!(child.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::ITEM_LIST) && !ast::Expr::can_cast(child.kind()) {
                 self.constants(&child, base)?;
             }
         }
