@@ -85,8 +85,8 @@ pub(super) fn macro_call(
 }
 
 /// Can one of the lists of clippy.toml's name something in the arguments `tree` of a macro?
-pub(super) fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
-    listed::may_find(tree, config)
+pub(super) fn may_find(tree: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, of_file: bool) -> bool {
+    listed::may_find(tree, config, own, of_file)
 }
 
 /// `node` and what is around it, innermost first. A macro's arguments are parsed apart: the nodes around its call go on
@@ -186,8 +186,12 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::DisallowedMethods => {
             "a method call, unless the receiver's type is on the page (a literal, `Type::new()` of std, a binding or parameter of \
              a written type) and the method is the type's own; a path through a type alias or a macro's expansion; paths of the \
-             crate itself; a path in the arguments of a macro that this doesn't read; a `std::` entry in a package whose lib is `#![no_std]`, silent everywhere in it (clippy finds std only where it is linked: its build script, tests and examples do, the lib may); entries that name nothing are ignored where \
-             clippy reports an error (allow-invalid or not)"
+             crate itself (`crate::Instant::now`, where the root has `pub use std::time::Instant`); a path that starts in another crate, whose \
+             `pub use` of std's may be what it names: only a library that a package of edition 2018 or later depends on by a `path` in the tree is \
+             read for its own, and of that not a name by a glob of the package's (`use clock::*`), one whose `cfg` the \
+             common hosts don't agree on, one that may be another crate's or a macro's, or any where the package has a module, an import or an `as` of the library's name; the type of a receiver, or of `<Type>::method`, by such a path; a path in the arguments of a macro that this doesn't read; a `std::` entry in a package whose lib is `#![no_std]`, silent everywhere in it (clippy finds std only where it is linked: its build script, tests and examples do, the lib may); entries that name nothing are ignored where \
+             clippy reports an error (allow-invalid or not). Where a glob of another crate gives a module of such a library's name, \
+             it is taken for the library: a false finding"
         }
         Lint::DisallowedTypes => {
             "a type in code that a macro writes, or in the arguments of a macro that this doesn't read; a type of the crate itself, one that a \
@@ -288,7 +292,7 @@ mod tests {
     fn the_steps_grow_with_the_size() {
         use crate::work::steps;
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 13] = [
+        let inputs: [(&str, Input); 16] = [
             ("methods that don't use self", |n| format!("struct S;\nimpl S {{\n{}}}\n", "fn m(&self) {}\n".repeat(n))),
             ("async functions", |n| "async fn f() {}\n".repeat(n)),
             ("async functions that are named", |n| format!("{}fn main() {{ f(); }}\n", "async fn f() {}\n".repeat(n))),
@@ -310,6 +314,11 @@ mod tests {
             ("imports", |n| format!("use std::{{{}}};\n", "fmt, ".repeat(n))),
             ("own calls", |n| format!("fn f(x: u8, y: u8) {{ {} }}\n", "f(x + 1, y); ".repeat(n))),
             ("macros", |n| format!("fn f() {{ {} }}\n", "println!(\"{}\", (1..2).start); ".repeat(n))),
+            ("method calls in macros", |n| format!("fn f(v: Option<u8>) {{ {} }}\n", "assert!(v.take() == v); ".repeat(n))),
+            ("method calls in one macro", |n| format!("fn f(v: Option<u8>) {{ vec![{}]; }}\n", "v.take(), ".repeat(n))),
+            ("method calls in macros in a macro", |n| {
+                format!("fn f(v: Option<u8>) {{ vec![{{ {} }}]; }}\n", "assert!(v.take() == v); ".repeat(n))
+            }),
             ("method calls", |n| format!("fn f(v: Option<u8>) {{ {} }}\n", "v.take(); ".repeat(n))),
         ];
         let mut config = Config::default();

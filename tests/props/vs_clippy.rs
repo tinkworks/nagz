@@ -156,6 +156,7 @@ const KNOWN: &[Known] = &[
             "clippy::pub_use",
             "clippy::pub_with_shorthand",
             "clippy::pub_without_shorthand",
+            "clippy::self_named_constructors",
             "clippy::separated_literal_suffix",
             "clippy::similar_names",
             "clippy::single_char_lifetime_names",

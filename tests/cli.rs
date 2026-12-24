@@ -1096,6 +1096,18 @@ fn code_that_is_off_is_checked_where_it_is_asked_for() {
     assert_eq!(code, Some(4));
 }
 
+/// #179: the build that a target leaves the code out of is the only one with the level.
+#[test]
+fn a_level_of_a_build_that_lacks_the_code_here_gives_no_finding() {
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let lib = |cfg: &str| format!("#[cfg({cfg})]\n#[cfg_attr(not(test), warn(clippy::unwrap_used))]\n{UNWRAP}");
+    let want = &["warning unwrap_used src/lib.rs:3"][..];
+    let either = format!("any(test, {off})");
+    same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib(&either))], &[], &[], false);
+    assert_eq!(run(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib(&either))], &["--check-cfg-off"]).0, want);
+    same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib("any(test, debug_assertions)"))], &[], want, false);
+}
+
 /// Found by the property test (seed 3): a derive that a `cfg_attr` doesn't give here writes nothing after the test module.
 #[test]
 fn a_derive_that_is_off_here_does_not_hide_an_item_after_the_tests() {
@@ -2510,6 +2522,31 @@ fn rustflags_are_not_for_host_crates_when_a_target_is_named() {
     d.write("tests/t.rs", "#[test]\nfn t() {\n    let o = Some(1);\n    let _ = o.unwrap();\n}\n");
     assert_eq!(run(&d, &[deny], &[]), ["src/inner.rs:2: error", "src/main.rs:3: error", "tests/t.rs:4: error"]);
     assert_eq!(run(&d, &[deny, host], &[]), ["src/main.rs:3: error", "tests/t.rs:4: error"]);
+}
+
+/// Review of #165: a build script and a proc macro have levels of their own then, and what a library hands on as any crate has it.
+#[test]
+fn a_build_script_and_a_proc_macro_see_what_a_library_hands_on_under_a_named_target() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"shim\", \"app\", \"pm\"]\n");
+    d.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::now\"]\n");
+    let package = |name: &str, rest: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{rest}");
+    let shim = "clock_shim = { path = \"../shim\" }\n";
+    let now = "    let _ = clock_shim::Instant::now();\n";
+    d.write("shim/Cargo.toml", &package("clock_shim", ""));
+    d.write("shim/src/lib.rs", "pub use std::time::Instant;\n");
+    d.write("app/Cargo.toml", &package("app", &format!("[build-dependencies]\n{shim}")));
+    d.write("app/build.rs", &format!("fn main() {{\n{now}}}\n"));
+    d.write("app/src/lib.rs", "");
+    d.write("pm/Cargo.toml", &package("pm", &format!("[lib]\nproc-macro = true\n[dependencies]\n{shim}")));
+    let pm = "#[proc_macro]\npub fn p(input: proc_macro::TokenStream) -> proc_macro::TokenStream {\n";
+    d.write("pm/src/lib.rs", &format!("{pm}{now}    input\n}}\n"));
+    let flags = ("RUSTFLAGS", "-Wclippy::todo");
+    let warned = ["app/build.rs:2: warning: clippy::disallowed_methods", "pm/src/lib.rs:3: warning: clippy::disallowed_methods"];
+    for vars in [&[][..], &[flags], &[flags, ("CARGO_BUILD_TARGET", "aarch64-apple-darwin")]] {
+        let (_, found, err) = under(&d, vars, &["--preview", "clippy::disallowed_methods", "--message-format", "json"]);
+        assert_eq!(found, warned, "{vars:?}: {err}");
+    }
 }
 
 #[test]

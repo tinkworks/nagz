@@ -672,7 +672,8 @@ the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (
 `allow-panic-in-tests`, `allow-indexing-slicing-in-tests`, `suppress-restriction-lint-in-const`, `allow-one-hash-in-raw-strings`, for batch 1 (#61)
 `cognitive-complexity-threshold`, `too-many-lines-threshold`, `max-struct-bools`, `max-fn-params-bools`, `struct-field-name-threshold`,
 `avoid-breaking-exported-api`, `accept-comment-above-statement`, `accept-comment-above-attributes` and
-`disallowed-methods` (paths, tables with `reason` and `replacement`, and `allow-invalid`, which is ignored: nagz can't tell that a path names nothing),
+`disallowed-methods` (paths, tables with `reason` and `replacement`, and `allow-invalid`, which is ignored: nagz can't tell that a path names nothing;
+a path through the `pub use` of a library that the package depends on by a `path` in the tree counts as std's own),
 for batch 22 (#61) `disallowed-types`, `disallowed-macros` and `disallowed-fields` (as `disallowed-methods`), `await-holding-invalid-types`
 (the same without `replacement`) and `enforced-import-renames` (tables with `path` and `rename`),
 and an `msrv` (before 1.17
@@ -686,7 +687,7 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-23 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 207 fixtures, 4335 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 207 fixtures, 4362 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
@@ -721,7 +722,7 @@ one find what the fixtures of the others hold.
 | `clippy::derived_hash_with_manual_eq` | 4 | 0 | 0 | parity |
 | `clippy::disallowed_fields` | 16 | 0 | 0 | parity |
 | `clippy::disallowed_macros` | 47 | 0 | 0 | parity |
-| `clippy::disallowed_methods` | 23 | 0 | 0 | parity |
+| `clippy::disallowed_methods` | 50 | 0 | 0 | parity |
 | `clippy::disallowed_names` | 23 | 0 | 0 | parity |
 | `clippy::disallowed_types` | 36 | 0 | 0 | parity |
 | `clippy::doc_broken_link` | 7 | 0 | 0 | parity |
@@ -912,7 +913,7 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 22 | 0 | 0 | parity |
-| **all** | **7078** | **2** | **61** | |
+| **all** | **7105** | **2** | **61** | |
 
 The 61 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,

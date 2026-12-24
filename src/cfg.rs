@@ -110,6 +110,34 @@ pub(crate) fn of_cfg(name: &str) -> String {
     format!("cfg:{name}")
 }
 
+/// The targets that clippy commonly runs on, for each of which it is built itself.
+const HOSTS: &[&str] =
+    &["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"];
+
+/// Whether every predicate in `texts` holds in a build without `cfg(test)` for each of [`HOSTS`], when the features `on` are the
+/// ones that are on (`Some(true)`), or for none (`Some(false)`). `None` when they differ, or a name decides that nagz doesn't know.
+pub(crate) fn on_hosts<'a>(texts: impl IntoIterator<Item = &'a str>, on: &BTreeSet<String>) -> Option<bool> {
+    let plain: Vec<String> = texts.into_iter().map(plain).collect();
+    let all = Cfg::All(plain.iter().map(|t| parse(t)).collect());
+    if plain.is_empty() {
+        return Some(true);
+    }
+    let table = table();
+    let mut hosts = table.targets.iter().filter(|(name, _)| HOSTS.contains(name)).map(|(_, names)| {
+        let value = |atom: &str| match atom.split_once('=') {
+            _ if of_the_profile(atom).is_some() => of_the_profile(atom),
+            Some(("feature", name)) => Some(on.contains(name.trim_matches('"'))),
+            _ if table.keys.contains(key(atom)) => Some(names.contains(atom)),
+            Some(_) => None,
+            None if atom == "test" || OF_TOOLS.contains(&atom) => Some(false),
+            None => settled(atom).or(if on.contains(&of_cfg(atom)) || on.contains(ANY_NAME) { None } else { Some(false) }),
+        };
+        eval(&all, &value)
+    });
+    let first = hosts.next()??;
+    hosts.all(|host| host == Some(first)).then_some(first)
+}
+
 /// Whether a target decides the predicate, in a build with `cfg(test)` or one without, when the features `on` are the ones
 /// that are on. A name that a build script may set is taken for off here: code under it is looked at like any other.
 pub(crate) fn a_target_decides(text: &str, on: &BTreeSet<String>) -> bool {

@@ -1,10 +1,10 @@
 //! `disallowed_methods`: a function or a method that clippy.toml's `disallowed-methods` names.
 //!
 //! clippy resolves each path of an expression, and each method call, to the item it names, and looks that up among the
-//! items of the configured paths. This resolves a path as far as the file's `use`s say, and a method call when the type of
-//! the receiver is on the page; both are compared with the configured path, written in its one form ([`super::paths`]).
+//! items of the configured paths. This resolves a path as far as the file's `use`s say and as a library of the tree
+//! hands it on ([`mod@crate::reexports`]), and a method call when the type of the receiver is on the page; both are compared with the configured path, written in its one form ([`super::paths`]).
 
-use super::super::idioms::resolve::{Mode, Ns, resolve};
+use super::super::idioms::resolve::{Mode, Ns, hides_a_crate, resolve};
 use super::super::{Place, Sink, bare};
 use super::around;
 use super::paths::canonical;
@@ -69,17 +69,23 @@ fn path<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) 
     let path = ast::PathExpr::cast(node.clone())?.path()?;
     let name = bare(path.segment()?.name_ref()?.text()).to_string();
     // A path of several names is read before it is resolved. A single name may be one that `use .. as` gives.
-    if path.qualifier().is_some() && !config.disallowed_methods.iter().any(|d| last(d) == name) {
+    if path.qualifier().is_some() && !config.disallowed_methods.iter().any(|d| last(d) == name) && !config.reexports.renamed.contains(&name)
+    {
         return None;
     }
-    if starts_with_generic(&path, node, outside) {
-        return None;
-    }
-    let crates = crates(&config.disallowed_methods);
+    let mut crates = crates(&config.disallowed_methods);
+    crates.extend(config.reexports.crates.iter().cloned());
     let wanted = |p: &[String]| entry(config, p).is_some();
     let mode = Mode { prelude: true, crates: &crates };
     let found = resolve(&path, Ns::Value, node, outside, &wanted, &mode)?;
-    entry(config, &found)
+    let entry = entry(config, &found).or_else(|| handed_on(&found, node, config, outside))?;
+    // Asked last: nearly no path is a listed one.
+    (!starts_with_generic(&path, node, outside)).then_some(entry)
+}
+
+/// The entry that `path` is by a `pub use` of the crate that it starts in ([`crate::reexports`]).
+fn handed_on<'a>(path: &[String], node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) -> Option<&'a DisallowedPath> {
+    entry(config, &config.reexports.of_std(path)?).filter(|_| !hides_a_crate(node, outside, &path[0]))
 }
 
 /// Does a generic parameter of the item around `node` have the name `name`? It hides what the name would be.
@@ -237,19 +243,17 @@ fn constructed(path: &[String]) -> Option<Vec<String>> {
 
 /// The one binding of `name` in the function around `node`.
 pub(super) fn binding(name: &str, node: &SyntaxNode, outside: Option<&Place<'_>>) -> Option<ast::IdentPat> {
-    // The outermost function, which is in the file's own tree, and the one that a macro's arguments were put in.
-    let mut outer = node.clone();
-    let mut place = outside;
-    while let Some(p) = place {
-        outer = p.call.clone();
-        place = p.outside;
+    // The outermost function, which is in the file's own tree, and those that the arguments of each macro around `node` were put in.
+    let mut functions: Vec<SyntaxNode> = Vec::new();
+    let (mut at, mut place) = (node, outside);
+    loop {
+        functions.push(at.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last()?);
+        let Some(p) = place else { break };
+        (at, place) = (p.call, p.outside);
     }
-    let mut functions = vec![outer.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last()?];
-    if outside.is_some() {
-        functions.extend(node.ancestors().filter(|n| n.kind() == SyntaxKind::FN).last());
-    }
-    let mut named = functions.iter().flat_map(|f| {
-        let facts = super::facts::of(f);
+    let (file, arguments) = functions.split_last()?;
+    let of_arguments = arguments.iter().map(|f| (f, super::facts::of_arguments(f, file)));
+    let mut named = of_arguments.chain([(file, super::facts::of(file))]).flat_map(|(f, facts)| {
         crate::work::counted(facts.bindings.get(&(f.text_range().start(), name.to_string())).cloned().unwrap_or_default().into_iter())
     });
     let (pat, rest) = (named.next()?, named.next());
