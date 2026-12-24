@@ -1096,6 +1096,22 @@ fn code_that_is_off_is_checked_where_it_is_asked_for() {
     assert_eq!(code, Some(4));
 }
 
+/// Found by the property test (seed 3): a derive that a `cfg_attr` doesn't give here writes nothing after the test module.
+#[test]
+fn a_derive_that_is_off_here_does_not_hide_an_item_after_the_tests() {
+    let off = if cfg!(windows) { "unix" } else { "windows" };
+    let lib = |cfg: &str| format!("#[cfg(test)]\nmod t {{}}\n#[cfg_attr({cfg}, derive(Clone))]\npub struct S;\n");
+    let want = &["warning items_after_test_module src/lib.rs:2"][..];
+    for cfg in ["feature = \"extra\"", off] {
+        for args in [&[][..], &["--check-cfg-off"]] {
+            same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib(cfg))], args, want, false);
+        }
+    }
+    for cfg in ["test", "debug_assertions"] {
+        same_as_clippy(&[("Cargo.toml", PACKAGE), ("src/lib.rs", &lib(cfg))], &[], &[], false);
+    }
+}
+
 /// Each side of a change has its own table: one that asks for the code that is off adds its findings, and what a change writes in such
 /// code is no finding by default.
 #[test]
