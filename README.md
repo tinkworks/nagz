@@ -737,7 +737,7 @@ before attributes) turns them on.
 ### Last fixtures run
 
 Run on 2026-12-24 on Linux (4 vCPU Intel Xeon @ 2.10GHz, 15 GB), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 209 fixtures, 4395 seeded findings; every lint is on in every fixture, so the lints of
+doesn't depend on the machine. 209 fixtures, 4404 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
@@ -831,7 +831,7 @@ one find what the fixtures of the others hold.
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
 | `clippy::linkedlist` | 45 | 0 | 0 | parity |
 | `clippy::lint_groups_priority` | 10 | 0 | 0 | parity |
-| `clippy::macro_metavars_in_unsafe` | 32 | 0 | 0 | parity |
+| `clippy::macro_metavars_in_unsafe` | 33 | 0 | 0 | parity |
 | `clippy::main_recursion` | 12 | 0 | 0 | parity |
 | `clippy::manual_assert` | 17 | 0 | 0 | parity |
 | `clippy::manual_async_fn` | 12 | 0 | 0 | parity |
@@ -841,7 +841,7 @@ one find what the fixtures of the others hold.
 | `clippy::manual_range_patterns` | 21 | 0 | 0 | parity |
 | `clippy::manual_take` | 8 | 0 | 0 | parity |
 | `clippy::many_single_char_names` | 250 | 0 | 0 | parity |
-| `clippy::map_unwrap_or` | 50 | 0 | 0 | parity |
+| `clippy::map_unwrap_or` | 58 | 0 | 0 | parity |
 | `clippy::match_single_binding` | 58 | 0 | 0 | parity |
 | `clippy::misrefactored_assign_op` | 22 | 0 | 0 | parity |
 | `clippy::missing_enforced_import_renames` | 14 | 0 | 0 | parity |
@@ -965,7 +965,7 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 22 | 0 | 0 | parity |
-| **all** | **7151** | **0** | **62** | |
+| **all** | **7160** | **0** | **62** | |
 
 The 62 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
@@ -1072,7 +1072,7 @@ that nothing in its crate calls has no finding. A file's outline has the `unsafe
 them. For a crate that has one, the files with that macro's name are parsed (`src/metavars.rs`), each call is matched against the macro's
 rules and written out (`src/metavars/rules.rs`), and a walk over that says which arguments are only in an `unsafe` block of the macro's
 (`src/metavars/walk.rs`). What clippy takes for an argument's place was tried on real clippy, not read off rustc: a `$x:ident` is never
-one, `$a + $b` is one place when both are `tt`, a closure is a body of its own, and an argument that is written outside of every statement
+one, `$a + $b` is one place when both are `tt`, a closure is a body of its own, and so is a constant in a type or a generic argument (`[u8; $x + 1]`), and an argument that is written outside of every statement
 counts only when the call is a statement or a body's whole value. An argument that the macro hands to a macro that isn't std's isn't known,
 and has no finding. `Lint::gap` has the rest. `warn-unsafe-macro-metavars-in-private-macros` is read.
 

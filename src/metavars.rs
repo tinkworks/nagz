@@ -25,8 +25,7 @@ use std::rc::Rc;
 
 pub(crate) const GAP: &str = "a macro that only a macro calls, a call in a macro's arguments that isn't a whole argument of one of std's, as in `assert!(m!(1) == 1)`, or in the place of a type or \
      a pattern; a call given through a fragment `item`, or one `meta` that is a `cfg` or a level, or a rule with `${..}`, a `cfg` or a level of its own; an argument that \
-     the macro hands to another macro (but std's that evaluate it in place), or puts in an `async` or `const` block, an item or an \
-     array's length, or in a field's short form, or that is a macro's call itself or ends in `?` or `.await`; a macro whose name another macro or import of the \
+     the macro hands to another macro (but std's that evaluate it in place), or puts in an `async` or `const` block, or in a field's short form, or that is a macro's call itself or ends in `?` or `.await`; a macro whose name another macro or import of the \
      crate has too, or that isn't directly in a module; one whose first call that writes the block is where the lint is allowed; an argument for one of `core::arch`'s functions, but the first of those of x86 \
      and Arm, as it may be a constant";
 

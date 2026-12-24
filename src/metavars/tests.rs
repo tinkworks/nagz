@@ -91,9 +91,8 @@ fn what_is_not_known_has_no_finding() {
         // Another macro may put it anywhere.
         ("$x:expr", "{ id!($x); unsafe { f($x) } }", "let _ = m!(1);"),
         ("$x:expr", "unsafe { id!($x) }", "let _ = m!(1);"),
-        ("$x:expr", "{ fn h() { $x; } unsafe { f($x) } }", "let _ = m!(1);"),
         ("$x:expr", "{ async { $x }; unsafe { f($x) } }", "let _ = m!(1);"),
-        ("$x:expr", "{ [0; $x]; unsafe { f($x) } }", "let _ = m!(1);"),
+        ("$x:expr", "{ let _: id!($x) = 1; unsafe { f($x) } }", "let _ = m!(1);"),
         // rustc takes it for a generic argument.
         ("$x:expr", "unsafe { _mm_srli_epi64(a, $x) }", "let _ = m!(1);"),
         ("$x:expr", "unsafe { vshrq_n_u32(a, $x) }", "let _ = m!(1);"),
@@ -116,6 +115,36 @@ fn what_is_not_known_has_no_finding() {
         ("$x:expr", "unsafe { f($($x)*) }", "let _ = m!(1);"),
     ] {
         assert_eq!(of(matches, writes, call), 0, "({matches}) => {{ {writes} }}, {call}");
+    }
+}
+
+/// Each is a body of its own, so what is in it is outside of the `unsafe` block, and a constant that is the argument alone is no part of
+/// what the macro writes. As clippy 1.100.1 has it on each.
+#[test]
+fn a_constant_in_a_type_is_outside_of_the_block() {
+    for of in [
+        "let _a: [u8; N] = a;",
+        "let _a = b as *const [u8; N];",
+        "size_of::<[u8; N]>();",
+        "let _a = [0; N];",
+        "let _c = |_: [u8; N]| 1;",
+        "fn q(_: [u8; N]) {}",
+        "fn q() -> [u8; N] { [0; 2] }",
+        "struct Q([u8; N]);",
+        "type Q = [u8; N];",
+        "const Q: [u8; N] = [0; 2];",
+        "impl T for [u8; N] {}",
+        "enum Q { A = N }",
+    ] {
+        for (length, found) in [("$x + 1", 0), ("{ $x }", 0), ("$x", 1)] {
+            let writes = of.replace('N', length);
+            let text = format!("#[macro_export]\nmacro_rules! m {{ ($x:expr) => {{{{ {writes} unsafe {{ f($x) }} }}}}; }}\n{CALL}");
+            assert_eq!(lines(&[("src/lib.rs", &text)]).len(), found, "{writes}");
+        }
+    }
+    for of in ["f::<{ $x + 1 }>();", "f::<{ $x }>();", "a.f::<{ $x + 1 }>();", "let _ = S::<{ $x + 1 }> {};"] {
+        let text = format!("#[macro_export]\nmacro_rules! m {{ ($x:expr) => {{{{ {of} unsafe {{ f($x) }} }}}}; }}\n{CALL}");
+        assert_eq!(lines(&[("src/lib.rs", &text)]), [""; 0], "{of}");
     }
 }
 

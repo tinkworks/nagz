@@ -1,7 +1,7 @@
 //! clippy's walk over what a call writes: which of the call's expressions are in an `unsafe` block of the macro's, and in none.
 
 use super::rules::{BEFORE, Expansion, From, Segment, Unsure, body, expressions};
-use ra_ap_syntax::ast::{self, BlockModifier, HasArgList, HasModuleItem};
+use ra_ap_syntax::ast::{self, BlockModifier, HasArgList, HasGenericArgs, HasModuleItem};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -172,6 +172,9 @@ impl<'e> Walk<'e> {
                     }
                 }
                 ast::Stmt::LetStmt(s) => {
+                    for node in s.pat().map(|p| p.syntax().clone()).into_iter().chain(s.ty().map(|t| t.syntax().clone())) {
+                        self.constants(&node, base)?;
+                    }
                     if let Some(e) = s.initializer() {
                         self.expr(&e, inside, base)?;
                     }
@@ -187,6 +190,14 @@ impl<'e> Walk<'e> {
 
     /// The bodies in an item, each by itself.
     fn item(&mut self, item: &ast::Item, base: usize) -> Result<(), Unsure> {
+        // Its head: what is in it and no body or member.
+        for child in item.syntax().children() {
+            if !matches!(child.kind(), SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST)
+                && !ast::Expr::can_cast(child.kind())
+            {
+                self.constants(&child, base)?;
+            }
+        }
         let members = |list: Option<ast::AssocItemList>| list.into_iter().flat_map(|l| l.assoc_items()).map(ast::Item::from);
         match item {
             ast::Item::Fn(f) => f.body().map_or(Ok(()), |b| self.whole(&ast::Expr::BlockExpr(b), base)),
@@ -195,12 +206,27 @@ impl<'e> Walk<'e> {
             ast::Item::Impl(i) => members(i.assoc_item_list()).try_for_each(|i| self.item(&i, base)),
             ast::Item::Trait(t) => members(t.assoc_item_list()).try_for_each(|i| self.item(&i, base)),
             ast::Item::Module(m) => m.item_list().into_iter().flat_map(|l| l.items()).try_for_each(|i| self.item(&i, base)),
-            ast::Item::ExternBlock(_) | ast::Item::Struct(_) | ast::Item::TypeAlias(_) | ast::Item::Use(_) => Ok(()),
             // A macro that is called, or defined, may write it anywhere.
-            other => {
-                self.give_up_on(&Self::place(other.syntax(), base));
+            ast::Item::MacroCall(_) | ast::Item::MacroRules(_) | ast::Item::MacroDef(_) => {
+                self.give_up_on(&Self::place(item.syntax(), base));
                 Ok(())
             }
+            _ => Ok(()),
+        }
+    }
+
+    /// The constants in a type, a path or a pattern, as an array's length: each is a body of its own.
+    fn constants(&mut self, node: &SyntaxNode, base: usize) -> Result<(), Unsure> {
+        if let Some(e) = ast::Expr::cast(node.clone()) {
+            return self.whole(&e, base);
+        }
+        match node.kind() {
+            SyntaxKind::ATTR => Ok(()),
+            SyntaxKind::MACRO_CALL => {
+                self.give_up_on(&Self::place(node, base));
+                Ok(())
+            }
+            _ => node.children().try_for_each(|child| self.constants(&child, base)),
         }
     }
 
@@ -252,6 +278,9 @@ impl<'e> Walk<'e> {
             // A body of its own: the blocks around it don't count.
             ast::Expr::ClosureExpr(c) => {
                 let Some(inner) = c.body() else { return Err(Unsure) };
+                for child in c.syntax().children().filter(|child| child != inner.syntax()) {
+                    self.constants(&child, base)?;
+                }
                 self.whole(&inner, base)
             }
             ast::Expr::CallExpr(c) => {
@@ -281,15 +310,21 @@ impl<'e> Walk<'e> {
                 self.give_up_on(&at);
                 Ok(())
             }
+            // The length is a constant.
             ast::Expr::ArrayExpr(a) if a.semicolon_token().is_some() => {
-                self.give_up_on(&at);
-                Ok(())
+                let mut both = a.syntax().children().filter_map(ast::Expr::cast);
+                let (Some(element), Some(length)) = (both.next(), both.next()) else { return Err(Unsure) };
+                self.expr(&element, around, base)?;
+                self.whole(&length, base)
             }
             ast::Expr::AsmExpr(_) | ast::Expr::FormatArgsExpr(_) | ast::Expr::OffsetOfExpr(_) => {
                 self.give_up_on(&at);
                 Ok(())
             }
             ast::Expr::MethodCallExpr(m) => {
+                if let Some(list) = m.generic_arg_list() {
+                    self.constants(list.syntax(), base)?;
+                }
                 for e in m.receiver().into_iter().chain(m.arg_list().into_iter().flat_map(|l| l.args())) {
                     self.expr(&e, around, base)?;
                 }
@@ -321,7 +356,8 @@ impl<'e> Walk<'e> {
                         self.children(&child, around, base)?;
                     }
                 }
-                _ => {}
+                // A type, a path or a pattern.
+                _ => self.constants(&child, base)?,
             }
         }
         Ok(())

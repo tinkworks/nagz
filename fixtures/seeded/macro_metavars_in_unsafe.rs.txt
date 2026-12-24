@@ -668,3 +668,47 @@ macro_rules! mmu_constant {
 }
 
 mmu_constant!(MMU_CONSTANT, 1);
+
+// The length of an array is a body of its own, so the argument is outside of the block too.
+#[macro_export]
+macro_rules! mmu_length {
+    ($x:expr) => {{
+        let a: [i32; $x + 1] = [0; 2];
+        unsafe { mmu_two(a[0], $x) }
+    }};
+}
+
+// So is what is between the braces of a generic argument, and the type in a function's head.
+#[macro_export]
+macro_rules! mmu_generic {
+    ($x:expr) => {{
+        mmu_const::<{ $x + 1 }>();
+        unsafe { mmu_id($x) }
+    }};
+}
+
+#[macro_export]
+macro_rules! mmu_signature {
+    ($x:expr) => {{
+        fn len(a: [u8; $x + 1]) -> usize {
+            a.len()
+        }
+        unsafe { mmu_id($x) }
+    }};
+}
+
+// The argument alone isn't.
+#[macro_export]
+macro_rules! mmu_length_alone {
+    ($x:expr) => {{
+        let a: [i32; $x] = [0; 1];
+        unsafe { mmu_two(a[0], $x) } //~ clippy::macro_metavars_in_unsafe
+    }};
+}
+
+fn mmu_call_lengths() {
+    let _ = mmu_length!(1);
+    let _ = mmu_generic!(1);
+    let _ = mmu_signature!(1);
+    let _ = mmu_length_alone!(1);
+}

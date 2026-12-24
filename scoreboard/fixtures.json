@@ -445,7 +445,7 @@
     "clippy_only": 0
   },
   "clippy::macro_metavars_in_unsafe": {
-    "both": 32,
+    "both": 33,
     "nagz_only": 0,
     "clippy_only": 0
   },
