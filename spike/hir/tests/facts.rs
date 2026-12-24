@@ -125,6 +125,19 @@ fn a_change_that_no_edge_records_leaves_nothing_known() {
     is_refused(&dir, "other inner attributes");
 }
 
+/// cargo finds an example by its place, so the package has a crate more and its manifest is the same.
+#[test]
+fn a_new_example_is_a_crate_that_an_update_sees() {
+    let dir = built("example");
+    std::fs::create_dir_all(dir.join("examples")).expect("a directory");
+    std::fs::write(dir.join("examples/e.rs"), "fn main() { example::a::make().unwrap(); }\n").expect("a file");
+    let (code, found, said) = facts(&dir, "check");
+    assert_eq!((code, found.len()), (3, 3), "{said}");
+    let (code, _, said) = facts(&dir, "verify");
+    assert_eq!(code, 0, "{said}");
+    assert!(facts(&dir, "check").1.contains(&("examples/e.rs:1".to_owned(), "clippy::unwrap_used".to_owned())));
+}
+
 /// The marks of `item_lints.rs.txt`, the index and clippy, on the same file.
 #[test]
 fn the_lints_of_items_are_clippys() {

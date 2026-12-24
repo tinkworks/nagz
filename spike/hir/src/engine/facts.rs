@@ -78,7 +78,8 @@ pub struct Index {
     pub facts: BTreeMap<String, Vec<Fact>>,
 }
 
-/// A package of the workspace. The key has every manifest, so an index's packages are those of now.
+/// A package of the workspace. The key has every manifest, but a new example or test is a crate without one's change: it can
+/// name what no other crate of the package could, in its own file, which is new too.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Package {
     /// Its directory, with a `/` at the end unless it is the root.
@@ -453,7 +454,7 @@ pub fn update(engine: &Engine, old: &Index, now: &Now, red: &Red) -> Index {
         key: now.key.clone(),
         always: engine.run_at_compile_time(),
         external_traits: old.external_traits.clone(),
-        packages: old.packages.clone(),
+        packages: engine.packages(&now.packages),
         includes: now.includes.clone(),
         files: now.files.clone(),
         facts,
