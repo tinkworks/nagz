@@ -1217,7 +1217,7 @@ fn raise_restriction(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| matches!(a, Attr::Lint(l, n) | Attr::Conditional(_, l, n) if raises(*l, *n)))
 }
 
-/// `tags` with `cfg-off` when `attrs` leave the code out of every build of the target.
+/// `tags` with `cfg-off` when `attrs` leave the code out of every build of the target, or may do so out of the one that has its level.
 fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<&'static str> {
     let mut tags = tags.to_vec();
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
@@ -1239,6 +1239,10 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
         tags.push("cfg-attr-test");
     }
     if narrow(builds, attrs) == (false, false) {
+        tags.push("cfg-off");
+    }
+    // Only a build that a target leaves the code out of has the level (#179).
+    if tags.contains(&"cfg-test-or-target") && tags.contains(&"cfg-attr-other") {
         tags.push("cfg-off");
     }
     if raise_restriction(attrs) {
