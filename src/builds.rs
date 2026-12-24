@@ -36,6 +36,7 @@ use crate::conf::CARGO;
 use crate::files::{Files, lexical};
 use crate::manifest;
 use crate::needed::{Members, Whole};
+use crate::source::{cfg_attr, predicate};
 use crate::targets::{Builds, scripts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -56,6 +57,18 @@ pub(crate) fn may_have(cfg: &str, test: bool, on: &Features) -> bool {
         None if cfg::holds(cfg, !test) == Some(true) => cfg::holds_with(cfg, test, on) != Some(false),
         None => true,
     }
+}
+
+/// Whether the build with `cfg(test)` that `cargo clippy --all-targets` makes here is known to have what is under all of `attrs`, as
+/// [`attr_text`](crate::modtree::attr_text) writes them: a `cfg` that isn't known to hold may leave it out, and so may one that a
+/// `cfg_attr` gives. `target` is the caller's.
+pub(crate) fn surely_has<'a>(mut attrs: impl Iterator<Item = &'a str>, on: &Features, target: Option<&str>) -> bool {
+    let holds = |cfg: &str| cfg::holds_here(cfg, true, on, target);
+    attrs.all(|attr| match (predicate(attr), cfg_attr(attr)) {
+        (Some(cfg), _) => holds(cfg) == Some(true),
+        (_, Some((when, given))) => surely_has(given.into_iter(), on, target) || holds(when) == Some(false),
+        _ => true,
+    })
 }
 
 /// What one crate's builds say of a place.
@@ -255,26 +268,40 @@ fn unsure(docs: &BTreeMap<&Path, Table>, in_run: &BTreeSet<PathBuf>, members: &M
 }
 
 /// Whether the library of the package with this manifest is a proc macro: rustc sets `proc_macro` for it.
-fn is_proc_macro(doc: &Table) -> bool {
+pub(crate) fn is_proc_macro(doc: &Table) -> bool {
     let lib = |keys: [&str; 2]| keys.into_iter().find_map(|key| doc.get("lib")?.get(key));
     let types = lib(["crate-type", "crate_type"]).and_then(Value::as_array).into_iter().flatten();
     lib(["proc-macro", "proc_macro"]).and_then(Value::as_bool) == Some(true) || types.into_iter().any(|t| t.as_str() == Some("proc-macro"))
 }
 
+/// The texts of cargo's configuration where [`configured`] reads it; `None` for one that can't be read.
+fn configurations(files: &Whole<'_>) -> Vec<Option<String>> {
+    let here = CARGO.iter().map(|name| files.root().join(name)).filter(|path| files.has(path));
+    here.map(|path| files.text(&path)).chain(files.cargo_configs_outside()).collect()
+}
+
+/// What `build.target` in the configuration `doc` names: one target, or a list.
+fn build_targets(doc: &Table) -> &[Value] {
+    let target = doc.get("build").and_then(|build| build.get("target"));
+    target.map_or(&[], |t| t.as_array().map_or(std::slice::from_ref(t), Vec::as_slice))
+}
+
+/// Whether cargo's configuration names a target to build for, this machine's own too: `RUSTFLAGS` isn't for build scripts and
+/// proc macros then. One that an `include` of the configuration names isn't seen.
+pub(crate) fn names_a_target(files: &Whole<'_>) -> bool {
+    configurations(files).into_iter().flatten().filter_map(|text| text.parse::<Table>().ok()).any(|doc| !build_targets(&doc).is_empty())
+}
+
 /// The names that cargo's configuration sets for every package: the files that cargo reads when it runs in the root, but for
 /// one that only `CARGO_HOME` leads to.
 fn configured(files: &Whole<'_>) -> Features {
-    let here = CARGO.iter().map(|name| files.root().join(name)).filter(|path| files.has(path));
-    let texts: Vec<Option<String>> = here.map(|path| files.text(&path)).chain(files.cargo_configs_outside()).collect();
     let mut out = Features::new();
-    for text in texts {
+    for text in configurations(files) {
         match text.and_then(|text| text.parse::<Table>().ok()) {
             Some(doc) if !doc.contains_key("include") => {
                 names_set(&doc, &mut out);
-                let target = doc.get("build").and_then(|build| build.get("target"));
-                let named = target.into_iter().flat_map(|t| t.as_array().map_or(std::slice::from_ref(t), Vec::as_slice));
                 // `host-tuple` is this machine's.
-                out.extend(named.map(|t| t.as_str().unwrap_or("?")).filter(|t| *t != "host-tuple").map(built_for));
+                out.extend(build_targets(&doc).iter().map(|t| t.as_str().unwrap_or("?")).filter(|t| *t != "host-tuple").map(built_for));
             }
             // It says what can't be seen here.
             _ => out.extend([ANY_NAME.to_string(), built_for("?")]),

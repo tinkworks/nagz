@@ -696,9 +696,10 @@ impl Lint {
         }
     }
 
-    /// The lint called `name` (with its `clippy::` prefix, if it has one).
+    /// The lint called `name` (with its `clippy::` prefix, if it has one), by a name that clippy gave it before too.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Lint> {
+        let name = crate::old_names::current(name);
         Lint::ALL.iter().copied().find(|l| l.name() == name)
     }
 
@@ -1169,7 +1170,7 @@ impl Lint {
     /// like any other: the lints that don't look in arguments miss what is in it.
     ///
     /// For every lint: a crate of another workspace that loads a file by a `#[path]` isn't seen, and with `--base` neither is
-    /// one of a package that the change doesn't reach. A file that a crate has in more than 64 ways, or below more than
+    /// one of a package that the change doesn't reach. A file that a crate has in more than 256 ways, or below more than
     /// 64 others, is an error. Where a file of the package gives one of std's macro names to a macro that others may call, no call of that
     /// name without `std::` is taken for std's, in any of the package's files.
     #[must_use]
@@ -1357,7 +1358,7 @@ impl Lint {
             }
             // clippy too says nothing of a member's manifest, and `tests/props` compares the levels of the command line.
             Lint::LintGroupsPriority => {
-                "a crate's root with an attribute that may allow the lint, or with a `cfg` and a level, under a predicate that nagz can't \
+                "a crate's root with an attribute that may allow or raise the lint, or with a `cfg` and a level, under a predicate that nagz can't \
                  know (`debug_assertions`, `panic = ..`, a name that a build script sets), of which it says nothing"
             }
             Lint::MixedAttributesStyle => {

@@ -33,8 +33,14 @@ impl Dir {
     }
 
     fn nagz(&self, args: &[&str]) -> Output {
+        self.nagz_under(&[], args)
+    }
+
+    /// [`Dir::nagz`] with these variables in its environment.
+    fn nagz_under(&self, vars: &[(&str, &str)], args: &[&str]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_nagz"));
         command.arg(&self.0).arg("--doc-links").args(args).env_remove("RUSTDOCFLAGS").env_remove("CARGO_ENCODED_RUSTDOCFLAGS");
+        command.env_remove("RUSTFLAGS").env_remove("CARGO_ENCODED_RUSTFLAGS").envs(vars.iter().copied());
         command.output().expect("nagz runs")
     }
 }
@@ -62,9 +68,15 @@ fn copy(from: &Path, to: &Path) {
 type Findings = BTreeSet<String>;
 
 fn rustdoc(dir: &Dir, args: &[&str]) -> Findings {
+    rustdoc_under(dir, &[], args)
+}
+
+/// [`rustdoc`] with these variables in cargo's environment.
+fn rustdoc_under(dir: &Dir, vars: &[(&str, &str)], args: &[&str]) -> Findings {
     let mut command = Command::new("cargo");
     command.args(["doc", "--workspace", "--no-deps", "--keep-going", "--message-format=json", "--target-dir", "target/rustdoc"]);
     command.args(args).current_dir(&dir.0).env_remove("RUSTDOCFLAGS").env_remove("CARGO_ENCODED_RUSTDOCFLAGS");
+    command.env_remove("RUSTFLAGS").env_remove("CARGO_ENCODED_RUSTFLAGS").envs(vars.iter().copied());
     let out = command.output().expect("cargo runs");
     let mut found = Findings::new();
     for line in String::from_utf8(out.stdout).expect("utf-8").lines() {
@@ -388,6 +400,19 @@ fn deny_warnings_is_rustdocs() {
         assert_eq!(nagz(&out), rustdoc(&dir, flag), "{name}: {}", stderr(&out));
         assert_ne!(nagz(&out), Findings::new(), "{name}");
         assert_eq!(out.status.code(), Some(i32::from(name != "deny-capped")), "{name}");
+    }
+}
+
+/// `RUSTFLAGS` gives rustdoc no level: a broken link stays a warning under its `-D warnings`, and nothing in it is refused.
+#[test]
+fn rustflags_give_doc_links_no_level() {
+    let dir = Dir::library("rustflags", "", "//! [`Gone`]\n");
+    for flags in ["-D warnings", "--force-warn clippy::unwrap_used", "-D clippy::unwrap_used --cap-lints=allow"] {
+        let vars = [("RUSTFLAGS", flags)];
+        let out = dir.nagz_under(&vars, &[]);
+        assert_eq!(out.status.code(), Some(0), "{flags}: {}", stderr(&out));
+        assert_eq!(nagz(&out), rustdoc_under(&dir, &vars, &[]), "{flags}");
+        assert!(nagz(&out).iter().all(|found| found.starts_with("warning")) && !nagz(&out).is_empty(), "{flags}");
     }
 }
 

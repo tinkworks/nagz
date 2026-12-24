@@ -106,8 +106,10 @@ pub(crate) fn lint(
             });
         });
     }
-    let mut sink =
-        |lint, at: &SyntaxNode, start, message: Cow<'static, str>| report(lint, at, start, message.into_owned(), &Scope::default());
+    let mut sink = |lint, at: &SyntaxNode, start, message: Cow<'static, str>| {
+        let sure = lint == Lint::ItemsAfterTestModule && test_module::passes_over_a_module(at, config);
+        report(lint, at, start, message.into_owned(), &Scope { sure, ..Scope::default() });
+    };
     if node.kind() != SyntaxKind::MACRO_CALL {
         check(node, config, own, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {

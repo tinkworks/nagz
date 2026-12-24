@@ -55,6 +55,10 @@ impl Dir {
             .args(every(args))
             .args(args)
             .env_remove("CLIPPY_CONF_DIR")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .envs(conf_dir.map(|dir| ("CLIPPY_CONF_DIR", dir)));
         nagz.output().expect("nagz runs")
     }
@@ -116,11 +120,30 @@ fn base_with_no_change_adds_nothing() {
 }
 
 #[test]
+fn a_workspace_pinned_to_an_older_clippy_is_warned() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n");
+    d.write("src/lib.rs", "pub fn f() {}\n");
+    let said = |d: &Dir| String::from_utf8_lossy(&d.nagz(&[]).stderr).into_owned();
+    assert!(!said(&d).contains("toolchain"));
+    d.write("rust-toolchain", "stable\n");
+    assert!(!said(&d).contains("toolchain"));
+    d.write("rust-toolchain", "1.99.1\n");
+    let err = said(&d);
+    assert!(err.contains("is 1.99.1, and nagz matches clippy 1.100.1"), "{err}");
+    assert_eq!(d.nagz(&[]).status.code(), Some(0));
+}
+
+#[test]
 fn version_alone_prints_the_version() {
     for flag in ["--version", "-V"] {
         let out = Command::new(env!("CARGO_BIN_EXE_nagz")).arg(flag).output().expect("nagz runs");
         assert_eq!(out.status.code(), Some(0), "{flag}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("nagz {}\n", env!("CARGO_PKG_VERSION")), "{flag}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("nagz {} (matches clippy 1.100.1)\n", env!("CARGO_PKG_VERSION")),
+            "{flag}"
+        );
     }
     // With anything else it is still an unknown argument: nagz never checks something it wasn't asked to.
     let d = repo();
@@ -931,6 +954,36 @@ fn a_reason_or_a_comment_names_no_lint_for_the_crate_wide_lints() {
     same_as_clippy(&files, &["-D", "warnings"], &["error duplicate_mod src/lib.rs:1"], true);
 }
 
+/// #166. The `cfg`s that a file inherits from its `mod`s count too, when a module after its tests is left out here.
+#[test]
+fn an_item_after_the_tests_past_a_module_that_is_left_out_is_a_finding_where_the_file_is_built() {
+    let (off, here) = if cfg!(windows) { ("unix", "windows") } else { ("windows", "unix") };
+    let part = format!("#[cfg(test)]\nmod tests {{}}\n#[cfg({off})]\nmod c {{}}\npub fn f() {{}}\n");
+    let check = |lib: String, path: &str, reported: bool| {
+        let want = format!("warning items_after_test_module {path}:2");
+        let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", lib.as_str()), (path, part.as_str()), ("src/other.rs", "")];
+        same_as_clippy(&files, &[], &[want.as_str()][..usize::from(reported)], false);
+    };
+    check("pub mod part;\n".into(), "src/part.rs", true);
+    check(format!("#[cfg({here})]\npub mod part;\n"), "src/part.rs", true);
+    check(format!("#[cfg({off})]\npub mod part;\n"), "src/part.rs", false);
+    check(format!("#[cfg({off})]\npub mod a {{\n    pub mod part;\n}}\n"), "src/a/part.rs", false);
+    check(format!("#[cfg_attr({here}, cfg({off}))]\npub mod part;\n"), "src/part.rs", false);
+    // Only a build for another target looks for it there.
+    check(format!("#[cfg_attr({off}, path = \"part.rs\")]\npub mod other;\n"), "src/part.rs", false);
+    check(format!("#[cfg_attr({here}, path = \"other.rs\")]\npub mod part;\n"), "src/part.rs", false);
+    // One of two `mod`s is enough.
+    check(format!("#[cfg({off})]\npub mod part;\n#[cfg({here})]\n#[path = \"part.rs\"]\npub mod b;\n"), "src/part.rs", true);
+    // The file that loads it is left out, not its `mod`.
+    let files = [
+        ("Cargo.toml", PACKAGE),
+        ("src/lib.rs", &format!("#[cfg({off})]\npub mod a;\n")),
+        ("src/a.rs", "pub mod part;\n"),
+        ("src/a/part.rs", &part),
+    ];
+    same_as_clippy(&files, &[], &[], false);
+}
+
 #[test]
 fn a_crate_that_leaves_code_out_gives_it_no_level() {
     let tests = "pub fn k() {}\n#[cfg(test)]\nmod tests {\n#[test]\nfn t() { Some(1).unwrap(); }\n}\n";
@@ -1212,7 +1265,7 @@ fn a_file_that_is_not_utf_8_is_not_said_to_be_in_no_crate() {
 #[test]
 fn only_attributes_that_set_a_level_make_a_way_of_their_own() {
     let mut files = vec![("Cargo.toml".to_string(), PACKAGE.to_string()), ("tests/common/mod.rs".to_string(), UNWRAP.to_string())];
-    files.extend((0..70).map(|i| (format!("tests/t{i:02}.rs"), format!("#![allow(unused_{i})]\nmod common;\n"))));
+    files.extend((0..70).map(|i| (format!("tests/t{i:03}.rs"), format!("#![allow(unused_{i})]\nmod common;\n"))));
     files.push(("tests/zz.rs".to_string(), "#![deny(clippy::unwrap_used)]\nmod common;\n".to_string()));
     let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     same_as_clippy(&files, &[], &["error unwrap_used tests/common/mod.rs:1"], true);
@@ -1222,8 +1275,8 @@ fn only_attributes_that_set_a_level_make_a_way_of_their_own() {
 fn a_file_with_more_ways_than_are_followed_is_an_error() {
     let mut files = vec![("Cargo.toml".to_string(), PACKAGE.to_string()), ("tests/common/mod.rs".to_string(), UNWRAP.to_string())];
     let lints = nagz::Lint::ALL;
-    let two = lints.iter().flat_map(|a| lints.iter().map(move |b| (a.name(), b.name()))).take(70).enumerate();
-    files.extend(two.map(|(i, (a, b))| (format!("tests/t{i:02}.rs"), format!("#![allow({a})]\n#![warn({b})]\nmod common;\n"))));
+    let two = lints.iter().flat_map(|a| lints.iter().map(move |b| (a.name(), b.name()))).take(260).enumerate();
+    files.extend(two.map(|(i, (a, b))| (format!("tests/t{i:03}.rs"), format!("#![allow({a})]\n#![warn({b})]\nmod common;\n"))));
     files.push(("tests/zz.rs".to_string(), "#![deny(clippy::unwrap_used)]\nmod common;\n".to_string()));
     let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     let (_, code, errors) = run(&files, &[]);
@@ -1622,6 +1675,33 @@ fn doc_links_need_the_feature() {
         let out = dir.nagz(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("--features types"), "{args:?}");
+    }
+}
+
+/// Clippy 1.100.1 takes a lint's old name in `--force-warn` and in the levels (2026-12-23).
+#[test]
+fn a_flag_takes_a_lint_s_old_name() {
+    let d = Dir::new();
+    d.write("Cargo.toml", MANIFEST);
+    d.write("src/lib.rs", "#[allow(clippy::unwrap_used)]\npub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    for (args, code, found) in [
+        (&["--force-warn", "clippy::option_unwrap_used"][..], 0, 1),
+        (&["-D", "clippy::option_unwrap_used"], 0, 0),
+        (&["-F", "clippy::result_unwrap_used"], 1, 1),
+    ] {
+        let out = d.nagz(args);
+        let text = String::from_utf8_lossy(&out.stdout).matches("= note: `clippy::unwrap_used`").count();
+        assert_eq!((out.status.code(), text), (Some(code), found), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert_eq!(d.nagz(&["--force-warn", "clippy::option_unwrap_usedd"]).status.code(), Some(2));
+    // In `RUSTFLAGS` too, also where a cap leaves nothing else.
+    for (flags, code, level) in [
+        ("--force-warn clippy::option_unwrap_used", 0, "warning"),
+        ("--force-warn clippy::option_unwrap_used --cap-lints allow", 0, "warning"),
+        ("-F clippy::option_unwrap_used", 1, "error"),
+    ] {
+        let (got, found, err) = under(&d, &[("RUSTFLAGS", flags)], &JSON);
+        assert_eq!((got, found), (Some(code), vec![format!("src/lib.rs:3: {level}: clippy::unwrap_used")]), "{flags}: {err}");
     }
 }
 
@@ -2198,6 +2278,22 @@ fn a_cfg_attr_for_a_target_counts_the_target_that_cargo_builds_for() {
     assert!(!finds(None));
 }
 
+/// #155: a file that a crate loads under more `cfg`s than 64, one for each feature, is linted in each: it is no error.
+#[test]
+fn a_file_under_more_than_64_feature_cfgs_is_linted() {
+    let d = Dir::new();
+    let names: Vec<String> = (0..70).map(|i| format!("f{i}")).collect();
+    let features: String = names.iter().map(|f| format!("{f} = []\n")).collect();
+    d.write("Cargo.toml", &format!("[package]\nname = \"a\"\n[features]\n{features}"));
+    let mods: String = names.iter().map(|f| format!("#[cfg(feature = \"{f}\")]\n#[path = \"shared.rs\"]\nmod m_{f};\n")).collect();
+    d.write("src/lib.rs", &format!("#![warn(clippy::unwrap_used)]\n{mods}"));
+    d.write("src/shared.rs", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    let out = d.nagz(&["--preview", "all"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("wasn't checked") && out.status.code() != Some(4), "{stderr}");
+    assert_eq!(places(&out), ["src/shared.rs:2:5"], "{out:?}");
+}
+
 /// The default build has no types, and doesn't answer as if it had.
 #[cfg(not(feature = "types"))]
 #[test]
@@ -2205,6 +2301,138 @@ fn types_need_their_feature() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_nagz")).args([".", "--types"]).output().expect("nagz runs");
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("--features types"));
+}
+
+/// What nagz says of `d` under the environment `vars`, without the levels that this process has in its own: the exit code, each
+/// finding as `file:line: level: lint`, and stderr.
+fn under(d: &Dir, vars: &[(&str, &str)], args: &[&str]) -> (Option<i32>, Vec<String>, String) {
+    let mut nagz = Command::new(env!("CARGO_BIN_EXE_nagz"));
+    nagz.arg(&d.0).args(args).env_remove("CLIPPY_CONF_DIR").env_remove("CARGO_BUILD_TARGET");
+    nagz.env_remove("RUSTFLAGS").env_remove("CARGO_ENCODED_RUSTFLAGS").envs(vars.iter().copied());
+    let out = nagz.output().expect("nagz runs");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let found = text.lines().filter_map(|line| {
+        let json: serde_json::Value = serde_json::from_str(line).ok()?;
+        let span = &json["spans"][0];
+        let said = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        Some(format!("{}:{}: {}: {}", said(&span["file_name"]), span["line_start"], said(&json["level"]), said(&json["code"]["code"])))
+    });
+    (out.status.code(), found.collect(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+const JSON: [&str; 4] = ["--preview", "all", "--message-format", "json"];
+
+/// #106: `RUSTFLAGS` gives levels as cargo hands them to clippy: after `[lints]` and before the command line's own; the encoded
+/// variable wins over the plain one.
+#[test]
+fn rustflags_give_levels() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n");
+    d.write("src/lib.rs", "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    let run = |vars: &[(&str, &str)], args: &[&str]| under(&d, vars, &[&["--preview", "clippy::unwrap_used"], args].concat()).0;
+    assert_eq!(run(&[], &[]), Some(0));
+    assert_eq!(run(&[("RUSTFLAGS", "-D clippy::unwrap_used")], &[]), Some(1));
+    assert_eq!(run(&[("RUSTFLAGS", "-Dclippy::unwrap_used")], &["-A", "clippy::unwrap_used"]), Some(0));
+    let both = [("RUSTFLAGS", "-D clippy::unwrap_used"), ("CARGO_ENCODED_RUSTFLAGS", "-A\x1fclippy::unwrap_used")];
+    assert_eq!(run(&both, &[]), Some(0));
+    assert_eq!(run(&[("RUSTFLAGS", "-C opt-level=3 -D unused_variables")], &[]), Some(0));
+}
+
+/// Each is clippy 1.100.1's answer (2026-12-23) for the same crate and flags.
+#[test]
+fn cap_lints_in_rustflags_caps_every_level_but_force_warn() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n");
+    d.write(
+        "src/lib.rs",
+        "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\npub fn g(c: bool) -> bool {\n    if c { true } else { false }\n}\n\
+         #[deny(clippy::todo)]\npub fn h() {\n    todo!()\n}\n",
+    );
+    // The levels of the `unwrap`, the `needless_bool` and the `todo!`.
+    let all = |levels: [&str; 3]| {
+        let lints = [(2, "unwrap_used"), (5, "needless_bool"), (9, "todo")];
+        let found = levels.iter().zip(lints).filter(|(level, _)| !level.is_empty());
+        found.map(|(level, (line, lint))| format!("src/lib.rs:{line}: {level}: clippy::{lint}")).collect::<Vec<_>>()
+    };
+    let (e, w) = ("error", "warning");
+    for (flags, args, code, levels) in [
+        ("-D clippy::unwrap_used -Dwarnings --cap-lints=allow", &[][..], 0, ["", "", ""]),
+        ("-D clippy::unwrap_used -Dwarnings --cap-lints=warn", &[], 0, [w, w, w]),
+        ("-D clippy::unwrap_used -Dwarnings --cap-lints=deny", &[], 1, [e, e, e]),
+        ("-F clippy::unwrap_used --cap-lints warn", &[], 0, [w, w, w]),
+        ("-F clippy::unwrap_used --cap-lints deny", &[], 1, [e, w, e]),
+        ("--force-warn clippy::unwrap_used -Dwarnings --cap-lints=allow", &[], 0, [w, "", ""]),
+        ("--force-warn clippy::unwrap_used -Dwarnings --cap-lints=warn", &[], 0, [w, w, w]),
+        ("--force-warn clippy::all --cap-lints allow", &[], 0, ["", w, ""]),
+        ("--cap-lints=warn -A warnings", &[], 0, ["", "", ""]),
+        ("--cap-lints=warn", &["-D", "warnings"], 0, ["", w, w]),
+        ("--cap-lints=allow", &["--force-warn", "clippy::unwrap_used"], 0, ["", "", ""]),
+    ] {
+        let (got, found, err) = under(&d, &[("RUSTFLAGS", flags)], &[&JSON[..], args].concat());
+        assert_eq!((got, found), (Some(code), all(levels)), "{flags} {args:?}: {err}");
+    }
+    let (code, _, err) = under(&d, &[("RUSTFLAGS", "--cap-lints=nope")], &[]);
+    assert!(code == Some(2) && err.contains("--cap-lints nope"), "{err}");
+    let (code, _, err) = under(&d, &[("RUSTFLAGS", "-D clippy::no_such -D no_such")], &JSON);
+    assert!(code == Some(1) && err.contains("so it wasn't checked: clippy::no_such\n"), "{err}");
+}
+
+/// A manifest's deny of a lint that nagz doesn't check is no failure where a cap makes it a warning for clippy.
+#[test]
+fn a_cap_counts_for_what_was_not_checked() {
+    let d = Dir::new();
+    let other = ["--preview", "clippy::needless_bool"];
+    d.write("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lints.clippy]\nmodule_name_repetitions = \"deny\"\ntodo = \"deny\"\n");
+    d.write("src/lib.rs", "pub fn f() {}\n");
+    assert_eq!(under(&d, &[], &other).0, Some(4));
+    assert_eq!(under(&d, &[("RUSTFLAGS", "--cap-lints=warn")], &other).0, Some(0));
+    d.write("build.rs", "fn main() {}\n");
+    let to_target = [("RUSTFLAGS", "--cap-lints=warn"), ("CARGO_BUILD_TARGET", "aarch64-apple-darwin")];
+    assert_eq!(under(&d, &to_target, &other).0, Some(4), "the build script has no cap");
+}
+
+/// Cargo gives `RUSTFLAGS` to no build script and no proc macro when a target is named, this machine's too. Each is clippy
+/// 1.100.1's answer (2026-12-23).
+#[test]
+fn rustflags_are_not_for_host_crates_when_a_target_is_named() {
+    let host = ("CARGO_BUILD_TARGET", "host-tuple");
+    let deny = ("RUSTFLAGS", "-D clippy::unwrap_used");
+    let unwrap = "fn main() {\n    let o = Some(1);\n    let _ = o.unwrap();\n}\n";
+    let in_mod = "pub fn _f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n";
+    let run = |d: &Dir, vars: &[(&str, &str)], args: &[&str]| {
+        let args = [&["--preview", "clippy::unwrap_used", "--message-format", "json"], args].concat();
+        let (code, found, err) = under(d, vars, &args);
+        let files = found.iter().map(|f| f.split(": clippy").next().unwrap_or_default().to_string()).collect::<Vec<_>>();
+        assert!(code.is_some_and(|c| c < 2), "{err}");
+        files
+    };
+
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n");
+    d.write("build.rs", unwrap);
+    d.write("src/lib.rs", in_mod);
+    assert_eq!(run(&d, &[deny], &[]), ["build.rs:3: error", "src/lib.rs:2: error"]);
+    assert_eq!(run(&d, &[deny, host], &[]), ["src/lib.rs:2: error"]);
+    assert_eq!(run(&d, &[("RUSTFLAGS", "--force-warn clippy::unwrap_used"), host], &[]), ["src/lib.rs:2: warning"]);
+    // The command line's levels are for every crate, and a cap in the variable isn't.
+    let args = ["-D", "clippy::unwrap_used"];
+    assert_eq!(run(&d, &[("RUSTFLAGS", "--cap-lints=warn"), host], &args), ["build.rs:3: error", "src/lib.rs:2: warning"]);
+    for target in ["\"host-tuple\"", "[\"aarch64-apple-darwin\"]"] {
+        d.write(".cargo/config.toml", &format!("[build]\ntarget = {target}\n"));
+        assert_eq!(run(&d, &[deny], &[]), ["src/lib.rs:2: error"], "{target}");
+    }
+    d.write(".cargo/config.toml", "[build]\njobs = 1\n");
+    assert_eq!(run(&d, &[deny], &[]), ["build.rs:3: error", "src/lib.rs:2: error"]);
+
+    // The library alone is the proc macro: its modules are too, and the package's binary and test are not.
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"pm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\nproc-macro = true\n[workspace]\n");
+    d.write("src/lib.rs", "mod inner;\n");
+    d.write("src/inner.rs", in_mod);
+    d.write("src/main.rs", unwrap);
+    d.write("tests/t.rs", "#[test]\nfn t() {\n    let o = Some(1);\n    let _ = o.unwrap();\n}\n");
+    assert_eq!(run(&d, &[deny], &[]), ["src/inner.rs:2: error", "src/main.rs:3: error", "tests/t.rs:4: error"]);
+    assert_eq!(run(&d, &[deny, host], &[]), ["src/main.rs:3: error", "tests/t.rs:4: error"]);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! A directory of Rust files: find them, lint the ones the cache doesn't know, on every core.
 
-use crate::builds::{Features, enabled};
+use crate::builds::{Features, enabled, names_a_target};
 use crate::conf::Place;
 use crate::files::{Dir, Files};
 use crate::generated::{Guessed, guess};
@@ -88,7 +88,7 @@ const UNREADABLE: &str = "it can't be read as UTF-8 text, or is a link that lead
 const UNLISTED: &str = "the directory can't be listed, and may hold a crate's files";
 const TOO_DEEP: &str = "its code nests too deep";
 const OUTSIDE: &str = "a crate loads it, and it is outside of the tree";
-const CUT: &str = "not in every way that its crates have it: more than 64 differ, or it is below more than 64 files or 128 modules";
+const CUT: &str = "not in every way that its crates have it: more than 256 differ, or it is below more than 64 files or 128 modules";
 
 impl Report {
     /// Each path that wasn't checked, or not as clippy would have, and why. While there is one, no finding is not a clean
@@ -149,9 +149,14 @@ struct Packages<'f> {
 impl<'f> Packages<'f> {
     fn new(files: &'f Whole<'f>, base: &Config) -> Packages<'f> {
         let root = files.root().to_path_buf();
+        let mut flagged = base.with_rustflags();
+        // Cargo gives `RUSTFLAGS` to no build script and no proc macro when it is told a target, though that is this machine's.
+        if !base.rustflags.is_empty() && (base.build_target.is_some() || names_a_target(files)) {
+            flagged.host = Some(Box::new(base.without_rustflags()));
+        }
         let mut packages = Packages {
             files,
-            workspace: base.clone(),
+            workspace: flagged,
             shared: None,
             workspace_manifest: toml::Table::new(),
             configs: Vec::new(),
@@ -169,16 +174,20 @@ impl<'f> Packages<'f> {
             root,
         };
         // Where a `clippy.toml` comes from is no level, and neither is what is skipped: they have no place in the cache's keys.
-        packages.workspace.conf_dir = None;
-        packages.workspace.skip.clear();
+        packages.workspace.change_both(|workspace| {
+            workspace.conf_dir = None;
+            workspace.skip.clear();
+        });
         let manifest = packages.root.join("Cargo.toml");
         if files.lists(&manifest) {
             let doc = packages.manifest(&manifest, true).0;
             packages.shared = packages.lints(&manifest, &doc, true);
             if let Some(shared) = &packages.shared {
-                packages.workspace.take_lints(shared);
-                // The flags come after it, also for what is said of the lints that they name.
-                packages.workspace.command_line_from(base);
+                packages.workspace.change_both(|workspace| {
+                    workspace.take_lints(shared);
+                    // The flags come after it, also for what is said of the lints that they name.
+                    workspace.command_line_again();
+                });
             }
             packages.workspace.take_workspace_package(&doc);
             match Switches::read(&doc) {
@@ -187,10 +196,13 @@ impl<'f> Packages<'f> {
             }
             packages.workspace_manifest = doc;
         }
-        packages.workspace.on = packages.switches.on(&base.by_caller);
-        // As with `conf_dir`: `on` says it.
-        packages.workspace.by_caller.clear();
-        packages.asked.command_line(&packages.workspace);
+        let on = packages.switches.on(&base.by_caller);
+        packages.workspace.change_both(|workspace| {
+            workspace.on = on;
+            // As with `conf_dir`: `on` says it.
+            workspace.by_caller.clear();
+        });
+        packages.asked.command_line(&packages.workspace, &base.rustflags);
         packages
     }
 
@@ -304,13 +316,17 @@ impl<'f> Packages<'f> {
         // package that doesn't has its own `[lints]`. A virtual manifest's directory holds no package: what is
         // under it alone gets the workspace's.
         let takes_shared = lints.inherits || (dir == self.root && !doc.contains_key("package"));
-        let mut config = if takes_shared { self.workspace.clone() } else { Config::default() };
-        config.force_warn.clone_from(&self.workspace.force_warn);
-        config.build_target.clone_from(&self.workspace.build_target);
-        config.on = self.workspace.on;
-        config.take_lints(&lints);
-        // After the manifest's levels, `warnings` among them.
-        config.command_line_from(&self.workspace);
+        let levels_in = |workspace: &Config| {
+            let mut config = if takes_shared { workspace.without_host() } else { Config::default() };
+            config.build_target.clone_from(&workspace.build_target);
+            config.on = workspace.on;
+            config.take_lints(&lints);
+            // After the manifest's levels, `warnings` among them.
+            config.command_line_from(workspace);
+            config
+        };
+        let mut config = levels_in(&self.workspace);
+        let host = self.workspace.host.as_deref().map(levels_in);
         config.flow.apply_package(&doc, Some(&self.workspace_manifest));
         if doc.contains_key("package") {
             config.apply_package(&doc, &self.workspace);
@@ -324,7 +340,7 @@ impl<'f> Packages<'f> {
         if let Some(why) = why {
             self.refuse(&manifest, why, used);
         }
-        let Found { lost, wrong, idle, .. } = look(dir, &doc, self.files);
+        let Found { lost, wrong, idle, targets } = look(dir, &doc, self.files);
         for why in wrong {
             self.refuse(&manifest, why, used);
         }
@@ -348,13 +364,16 @@ impl<'f> Packages<'f> {
             self.idle.extend(idle.into_iter().map(|path| (dir.to_path_buf(), path)));
         }
         config.features = self.features.get(dir).cloned().unwrap_or_default();
+        config.host = host.filter(|_| targets.iter().any(|t| t.host)).map(|host| Box::new(config.with_levels_of(&host)));
         if used && doc.contains_key("package") {
             if dir != self.root && doc.get("package").and_then(|p| p.get("metadata")).is_some_and(|m| m.get("nagz").is_some()) {
                 self.warnings.insert((manifest.clone(), "nagz reads `metadata.nagz` in the root's `Cargo.toml` alone, not here".into()));
             }
             let (from, taken) =
                 if lints.inherits { (self.root.join("Cargo.toml"), self.shared.as_ref()) } else { (manifest, Some(&lints)) };
-            self.asked.package(&from, taken.unwrap_or(&Lints::default()), &config, &self.switches);
+            for config in [Some(&config), config.host.as_deref()].into_iter().flatten() {
+                self.asked.package(&from, taken.unwrap_or(&Lints::default()), config, &self.switches);
+            }
         }
         self.dirs.push(dir.to_path_buf());
         self.places.extend(places(dir, &doc));
@@ -504,7 +523,17 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
     let views = guessed.views(path);
     let by_itself = (views.is_empty() || guessed.is_open(path)).then(|| {
         let above = above.clone();
-        let view = View { above, builds: Builds::Plain, of_root: None, private: true, open: false, hidden: false, mod_rs: true };
+        let view = View {
+            above,
+            builds: Builds::Plain,
+            of_root: None,
+            private: true,
+            open: false,
+            hidden: false,
+            mod_rs: true,
+            host: false,
+            unsure: true,
+        };
         Crates { config: package.0, views: vec![view], seen: false }
     });
     let mut out: Vec<View> = Vec::new();
@@ -517,7 +546,8 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
             out.push(view);
         }
     }
-    let guess = (!out.is_empty()).then_some(Crates { config: package.1, views: out, seen: false });
+    let config = package.1.for_crate(out.iter().all(|view| view.host));
+    let guess = (!out.is_empty()).then_some(Crates { config, views: out, seen: false });
     guess.into_iter().chain(by_itself).collect()
 }
 
@@ -964,11 +994,14 @@ fn crate_levels(source: &dyn Files, packages: &[crate_lints::Package<'_>]) -> Ve
         .flat_map(|(dir, config)| {
             let targets = targets(dir, source);
             let built = targets.iter().filter(|t| t.is_built(&config.features));
-            let roots: Vec<_> = built.filter_map(|t| Some((source.text(&t.root)?, t.builds))).collect();
+            let roots: Vec<_> = built.filter_map(|t| Some((source.text(&t.root)?, t.builds, t.host))).collect();
             if roots.is_empty() {
                 return vec![((*config).clone(), false), ((*config).clone(), true)];
             }
-            roots.iter().flat_map(|(text, builds)| config.of_crate(Lint::LintGroupsPriority, text, builds.all())).collect()
+            roots
+                .iter()
+                .flat_map(|(text, builds, host)| config.for_crate(*host).of_crate(Lint::LintGroupsPriority, text, builds.all()))
+                .collect()
         })
         .collect()
 }
@@ -978,7 +1011,7 @@ fn crates_of<'a>(views: &[(usize, View)], packages: &Packages<'_>, configs: &'a 
     let mut crates: Vec<Crates<'_>> = Vec::new();
     for (package, view) in views {
         let Some(of) = packages.by_dir.get(&packages.dirs[*package]).copied().flatten() else { continue };
-        let config = &configs[of];
+        let config = configs[of].for_crate(view.host);
         match crates.iter_mut().find(|c| std::ptr::eq(c.config, config)) {
             Some(same) if same.views.contains(view) => {}
             Some(same) => same.views.push(view.clone()),

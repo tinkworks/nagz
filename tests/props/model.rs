@@ -155,6 +155,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::legacy_numeric_constants",
     "clippy::let_with_type_underscore",
     "clippy::linkedlist",
+    "clippy::lint_groups_priority",
     "clippy::manual_assert",
     "clippy::manual_range_patterns",
     "clippy::manual_take",
@@ -260,6 +261,18 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::zero_prefixed_literal",
     "clippy::zero_ptr",
     "unsafe_code",
+];
+
+/// The tags that a module's file has from the `mod`s that reach it.
+const INHERITED: &[&str] = &[
+    "cfg-off",
+    "cfg-attr-other",
+    "cfg-attr-test-raises",
+    "cfg-attr-test",
+    "cfg-target",
+    "cfg-test-or-target",
+    "glob-in-module",
+    "restriction-raised",
 ];
 
 /// The tags of a group tied at one priority with another entry, in the order of the groups in [`LINTS`].
@@ -513,6 +526,9 @@ pub(crate) enum Kind {
     IndexInConstFn,
     SliceStr,
     SliceInMacros,
+    PrintStdout,
+    MixedAttributes,
+    UselessAttribute,
     /// One of [`snippets::SNIPPETS`], by its place there.
     Snippet(u8),
 }
@@ -668,6 +684,9 @@ impl Kind {
             Kind::IndexInConstFn => "index:in-const-fn",
             Kind::SliceStr => "slice:str",
             Kind::SliceInMacros => "slice:in-macros",
+            Kind::PrintStdout => "print:stdout",
+            Kind::MixedAttributes => "attribute:mixed",
+            Kind::UselessAttribute => "attribute:useless",
             Kind::Snippet(ix) => snippets::snippet(ix).0,
         }
     }
@@ -950,6 +969,9 @@ impl Kind {
             Kind::IndexInMacros => func("v: &[u8]", "    println!(\"{}\", v[0]);\n    assert!(v[1] > 0);"),
             Kind::IndexInConstFn => one(format!("pub const fn {f}(v: &[u8]) -> u8 {{\n    v[0]\n}}")),
             Kind::SliceStr => ret("x: &str, y: String", "usize", "    x[1..].len() + y[..1].len() + x[..].len()"),
+            Kind::PrintStdout => func("", "    println!(\"{}\", 1);"),
+            Kind::MixedAttributes => one(format!("#[allow(unused)]\npub fn {f}() {{\n    #![allow(unused)]\n}}")),
+            Kind::UselessAttribute => one(format!("#[allow(dead_code)]\nuse std::fmt as u{n};")),
             Kind::SliceInMacros => func("x: &str", "    assert!(x[1..].is_empty());\n    println!(\"{}\", &x[..1]);"),
         }
     }
@@ -1189,17 +1211,26 @@ fn narrow(builds: (bool, bool), attrs: &[Attr]) -> (bool, bool) {
     attrs.iter().filter_map(Attr::cfg).fold(builds, |b, p| (b.0 && p.builds().0, b.1 && p.builds().1))
 }
 
+/// Whether one of `attrs` turns on `clippy::restriction`, and `ref_patterns` with it. An `expect` does too.
+fn raise_restriction(attrs: &[Attr]) -> bool {
+    let raises = |level: Level, lint: u8| level != Level::Allow && lint_name(lint) == "clippy::restriction";
+    attrs.iter().any(|a| matches!(a, Attr::Lint(l, n) | Attr::Conditional(_, l, n) if raises(*l, *n)))
+}
+
 /// `tags` with `cfg-off` when `attrs` leave the code out of every build of the target.
 fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<&'static str> {
     let mut tags = tags.to_vec();
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
         tags.push("cfg-attr-other");
     }
+    if attrs.iter().any(|a| matches!(a, Attr::Conditional(..))) {
+        tags.push("cfg-attr-on-item");
+    }
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
     }
-    if attrs.contains(&Attr::Cfg(Pred::TestOrWindows)) {
-        tags.push("cfg-tests-or-windows");
+    if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::TestOrWindows))) {
+        tags.push("cfg-test-or-target");
     }
     if attrs.iter().any(|a| matches!(a, Attr::Cfg(Pred::Unix | Pred::Windows | Pred::TestOrWindows))) {
         tags.push("cfg-target");
@@ -1209,6 +1240,9 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr], builds: (bool, bool)) -> Vec<
     }
     if narrow(builds, attrs) == (false, false) {
         tags.push("cfg-off");
+    }
+    if raise_restriction(attrs) {
+        tags.push("restriction-raised");
     }
     tags
 }
@@ -1350,10 +1384,11 @@ fn tag_inside(t: &mut Vec<&'static str>, inner: &[Attr], outer: &[&'static str])
     if inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
         t.push("cfg-attr-test");
     }
-    for inherited in
-        ["cfg-off", "cfg-attr-other", "cfg-attr-test-raises", "cfg-attr-test", "cfg-target", "cfg-tests-or-windows", "glob-in-module"]
-    {
-        if outer.contains(&inherited) && !t.contains(&inherited) {
+    if raise_restriction(inner) {
+        t.push("restriction-raised");
+    }
+    for inherited in INHERITED {
+        if outer.contains(inherited) && !t.contains(inherited) {
             t.push(inherited);
         }
     }
@@ -1498,6 +1533,9 @@ impl Package {
             }
             if r.inner.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, ..))) {
                 tags.push("cfg-attr-test");
+            }
+            if raise_restriction(&r.inner) {
+                tags.push("restriction-raised");
             }
             attr_lines(tree, &path, &r.inner, true, &tags);
             tree.files.entry(path.clone()).or_default();
@@ -1663,8 +1701,46 @@ fn pred() -> Gen<Pred> {
     )
 }
 
+/// The lints of [`GENERATED`] that the crates had too few findings of (`the_crates_have_findings_of_every_lint_that_is_said_to_be_generated`
+/// counts): an attribute or a manifest names them as often as all the others together.
+const SELDOM_LINTS: &[&str] = &[
+    "clippy::checked_conversions",
+    "clippy::collapsible_else_if",
+    "clippy::duplicate_mod",
+    "clippy::duplicated_attributes",
+    "clippy::enum_glob_use",
+    "clippy::expect_used",
+    "clippy::fn_params_excessive_bools",
+    "clippy::ineffective_open_options",
+    "clippy::items_after_test_module",
+    "clippy::manual_assert",
+    "clippy::many_single_char_names",
+    "clippy::mixed_attributes_style",
+    "clippy::no_mangle_with_rust_abi",
+    "clippy::option_option",
+    "clippy::print_stdout",
+    "clippy::same_functions_in_if_condition",
+    "clippy::similar_names",
+    "clippy::string_slice",
+    "clippy::todo",
+    "clippy::unimplemented",
+    "clippy::useless_attribute",
+    "unsafe_code",
+];
+
+/// The index in [`LINTS`] of a lint of [`SELDOM_LINTS`], or of a group.
+fn seldom_ix() -> Gen<u8> {
+    let ix: Vec<Gen<u8>> = SELDOM_LINTS
+        .iter()
+        .filter_map(|name| LINTS.iter().position(|l| l == name))
+        .filter_map(|ix| u8::try_from(ix).ok())
+        .map(gens::constant::<u8>)
+        .collect();
+    gens::one_of(ix)
+}
+
 fn lint_ix() -> Gen<u8> {
-    gens::u8_range(0..=u8::try_from(LINTS.len() - 1).unwrap_or(0))
+    gens::frequency([(1, gens::u8_range(0..=u8::try_from(LINTS.len() - 1).unwrap_or(0))), (1, seldom_ix())])
 }
 
 fn attr() -> Gen<Attr> {
@@ -1686,8 +1762,38 @@ fn lint_attrs(max: usize, weight_none: u32) -> Gen<Vec<Attr>> {
     ])
 }
 
+/// The kinds of code that fire a lint of [`GENERATED`] too seldom among all of them (`the_crates_have_findings_of_every_lint_that_is_said_to_be_generated`
+/// counts): each is drawn a second time, so that its lint counts.
+const SELDOM: &[Kind] = &[
+    Kind::CheckedConversion,
+    Kind::CollapsibleElse,
+    Kind::EnumGlob,
+    Kind::FnBools,
+    Kind::ManualAssertPanic,
+    Kind::SingleCharNames,
+    Kind::NoMangleRust,
+    Kind::OptionOptionPrivate,
+    Kind::PanicCall,
+    Kind::ResultFnPanics,
+    Kind::SameFunctionsInIf,
+    Kind::SimilarNames,
+    Kind::SliceStr,
+    Kind::TodoBare,
+    Kind::UnimplementedNear,
+    Kind::UnsafeUndocumented,
+    Kind::UnsafeBlock,
+    Kind::UnreachableCall,
+    Kind::PrintStdout,
+    Kind::MixedAttributes,
+    Kind::UselessAttribute,
+];
+
+fn kind() -> Gen<Kind> {
+    gens::frequency([(1, Kind::arbitrary()), (2, gens::one_of(SELDOM.iter().copied().map(gens::constant::<Kind>).collect::<Vec<_>>()))])
+}
+
 fn piece() -> Gen<Item> {
-    gens::tuple((Kind::arbitrary(), attrs(2, 5))).map(|(kind, attrs)| Item::Piece(Piece { kind, attrs, id: 0 }))
+    gens::tuple((kind(), attrs(3, 3))).map(|(kind, attrs)| Item::Piece(Piece { kind, attrs, id: 0 }))
 }
 
 /// A snippet, at its lint's level in the manifest or, for half of them, at one of its own: few manifests turn its lint on.
@@ -1715,7 +1821,7 @@ fn module(depth: u8) -> Gen<Vec<Item>> {
         ));
     }
     // The snippets come on top, so that they leave the other kinds of code as frequent as they are.
-    gens::tuple((gens::vec(gens::frequency(item), 0..=4), gens::vec(snippet(), 0..=3))).map(|(mut items, snippets)| {
+    gens::tuple((gens::vec(gens::frequency(item), 1..=6), gens::vec(snippet(), 0..=3))).map(|(mut items, snippets)| {
         items.extend(snippets);
         items
     })
@@ -1724,14 +1830,18 @@ fn module(depth: u8) -> Gen<Vec<Item>> {
 fn root(depth: u8) -> Gen<Root> {
     // An attribute of the root counts for `Cargo.toml` too, a `cfg_attr` where its predicate holds.
     let conditional = gens::tuple((pred(), level(), lint_ix())).map(|(p, l, n)| vec![Attr::Conditional(p, l, n)]);
-    let inner = gens::frequency([(5, lint_attrs(2, 3)), (1, conditional)]);
+    let inner = gens::frequency([(5, lint_attrs(3, 1)), (1, conditional)]);
     gens::tuple((inner, module(depth))).map(|(inner, items)| Root { inner, items })
 }
 
 fn manifest_lint() -> Gen<ManifestLint> {
     gens::tuple((
-        // Mostly lints, which are what the code under test makes fire.
-        gens::frequency([(5, gens::u8_range(0..=12)), (1, gens::u8_range(13..=17))]),
+        // Mostly lints, which are what the code under test makes fire; the groups come with priorities.
+        gens::frequency([
+            (3, gens::u8_range(0..=u8::try_from(PORTED - 1).unwrap_or(0))),
+            (2, seldom_ix()),
+            (2, gens::u8_range(u8::try_from(PORTED).unwrap_or(0)..=u8::try_from(LINTS.len() - 1).unwrap_or(0))),
+        ]),
         gens::frequency([(3, gens::constant(Level::Warn)), (2, gens::constant(Level::Allow)), (1, gens::constant(Level::Deny))]),
         gens::i64_range(-1..=1).map(|p| i8::try_from(p).unwrap_or(0)),
     ))

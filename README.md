@@ -18,6 +18,9 @@ From source: `cargo install --locked --git https://github.com/tinkworks/nagz`.
 
 ## Use
 
+nagz gives clippy 1.100.1's findings. When the root's `rust-toolchain.toml` or `rust-toolchain` pins an older release (`1.N` or `1.N.P`; `stable` or a
+nightly says nothing), nagz warns once on stderr: findings of lints that changed in between can differ from those of that `cargo clippy`.
+
 ```bash
 nagz [root] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N]   # lints the .rs files under root at the levels of its Cargo.toml
 nagz [root] --base <rev>                   # only the findings the working tree's change adds since merge-base(rev, HEAD)
@@ -27,7 +30,7 @@ nagz [root] --skip bench                   # not the files in there that no crat
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
 nagz [root] --preview clippy::todo         # checks a lint that is in preview ("Proven and preview"; repeatable, or `all`)
 nagz [root] --message-format json|short    # one line a finding: rustc's JSON diagnostic (what check.overrideCommand reads), or `file:line:col: level: text`
-nagz --version                             # prints `nagz <version>` and checks nothing (alone, or -V)
+nagz --version                             # prints `nagz <version> (matches clippy 1.100.1)` and checks nothing (alone, or -V)
 ```
 
 `root` is a directory, the current one when left out; it and the options go in any order.
@@ -77,7 +80,7 @@ not as clippy would have: stderr names it and says why. That is one of:
   such as `b"64"`, may be anything. When every target lacks it, it is this error. When only
   some do, such as `#[cfg(windows)] mod w;`, it is a warning that names how many and one of them: a crate may refuse those
   targets with `compile_error!`. When none does, such as `cfg(any())` or `cfg(not(debug_assertions))`, it is nothing;
-- a file that a crate has in more ways than nagz follows (64), or below more than 64 files or 128 modules;
+- a file that a crate has in more ways than nagz follows (256), or below more than 64 files or 128 modules;
 - a file that nests too deep to be parsed without a risk for the stack: more than 1,000 nodes of the syntax tree in each
   other (some hundred brackets or blocks, or a chain of about 1,000 operators or calls), 128 blocks and modules, more than 32
   levels of `mod`s and of blocks with an item in them (what the cache keeps of a file for `missing_safety_doc` and
@@ -97,7 +100,8 @@ not as clippy would have: stderr names it and says why. That is one of:
 
 What cargo or clippy only warns about, such as `unwrap-used` for `unwrap_used`, is a warning on stderr. nagz can't tell a lint of clippy's
 that it doesn't port from a typing error: it says of both that they weren't checked ("Proven and preview"), and of a name of rustc's
-that it doesn't know, nothing.
+that it doesn't know, nothing. A lint's old name (`clippy::blacklisted_name`, 42 of clippy 1.100.1's renamed names) sets the level of the lint it
+was renamed to, as it does for rustc, and `--force-warn`, `--preview` and nagz's own table take it too; what clippy says of the old name itself (`renamed_and_removed_lints`, `unknown_lints`) is not yet reported (#104).
 
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
 root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
@@ -505,8 +509,8 @@ targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
 nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 131
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 173 of the 222 have a finding in 1,000 generated crates,
-at the levels they have there (`GENERATED`); `lint_groups_priority` is not one, as `[lints]` gets no group (#143). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 174 of the 222 have a finding in 1,000 generated crates,
+at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
@@ -616,7 +620,7 @@ known, as build scripts and proc macros are still built for this machine. Not kn
 `panic`, `target_feature`, what differs between the C libraries of Linux (`target_env`), and a name that something may set.
 A crate of another
 package of the workspace judges by its own package's `[lints]` and `clippy.toml`. A crate of another workspace isn't seen. A file
-that one package has in more than 64 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
+that one package has in more than 256 ways that differ, or below more than 64 others, is an error (exit 4), and so is a crate's file that isn't UTF-8.
 One that no crate is seen to load, such as a test's data, is only named on stderr, though rustc refuses the crate if an `include!`
 loads it after all.
 `warnings` is no group but whatever is at warn: a lint that all of that leaves at warn gets the level of `warnings`
@@ -624,7 +628,13 @@ there, which stacks the same way by itself, after the last `-W`, `-A`, `-D` or `
 a `-F warnings`). When the last one, or without any the manifest, says `allow`, nothing is reported at warn, whatever an attribute says, but by
 `--force-warn`. Under a crate root's `#![allow(warnings)]`
 a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for clippy it doesn't: nagz can give a false finding there.
-`RUSTFLAGS` isn't read, but by `--doc-links`. The nearest
+`RUSTFLAGS` (`CARGO_ENCODED_RUSTFLAGS` first) gives `-D`, `-W`, `-A`, `-F` and `--force-warn` as cargo hands them to clippy: after the manifest's
+levels and before the command line's own. `--cap-lints` there caps every level, that of an attribute and of `-D` on the command line too, but not
+`--force-warn`. When `CARGO_BUILD_TARGET` or `build.target` in cargo's configuration names a target, this machine's too, cargo gives these flags to no
+build script and no proc macro, and neither does nagz; that the same holds for a library that one of them needs isn't seen, nor a target that only an `include`
+in that configuration names. A lint of clippy's that the flags name and nagz doesn't port is named on stderr. What rustc refuses (`--cap-lints` of no level,
+`--force-warn warnings`) is a bad argument. `.cargo/config.toml`'s `rustflags` aren't read yet (#106).
+`--doc-links` takes no level from `RUSTFLAGS`, as rustdoc takes none. The nearest
 `clippy.toml` or `.clippy.toml`, from the package's directory up to the top of the file system as clippy looks for it, so also one above
 the root, or from the directory `CLIPPY_CONF_DIR` when the environment sets it (a relative one is from the root; one that only cargo's
 `[env]` sets isn't read), gives the thresholds, `allow-unwrap-in-tests`, `allow-unwrap-in-consts`, `allow-dbg-in-tests`,
