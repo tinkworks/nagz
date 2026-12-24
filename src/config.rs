@@ -164,6 +164,8 @@ pub struct Config {
     pub disallowed_methods: Vec<DisallowedPath>,
     /// `disallowed-types` in clippy.toml.
     pub disallowed_types: Vec<DisallowedPath>,
+    /// The paths by which the libraries of the tree that the package names hand on what `disallowed-methods` names of std's.
+    pub(crate) reexports: crate::reexports::Reexports,
     /// `enforced-import-renames` in clippy.toml.
     pub enforced_import_renames: Vec<ImportRename>,
     /// `allow-one-hash-in-raw-strings` in clippy.toml: `r#""#` is no more hashes than `needless_raw_string_hashes` needs.
@@ -256,6 +258,7 @@ impl Default for Config {
             disallowed_macros: Vec::new(),
             disallowed_methods: Vec::new(),
             disallowed_types: Vec::new(),
+            reexports: crate::reexports::Reexports::default(),
             enforced_import_renames: Vec::new(),
             allow_one_hash_in_raw_strings: false,
             command_line: Vec::new(),
