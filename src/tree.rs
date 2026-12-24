@@ -88,7 +88,7 @@ const UNREADABLE: &str = "it can't be read as UTF-8 text, or is a link that lead
 const UNLISTED: &str = "the directory can't be listed, and may hold a crate's files";
 const TOO_DEEP: &str = "its code nests too deep";
 const OUTSIDE: &str = "a crate loads it, and it is outside of the tree";
-const CUT: &str = "not in every way that its crates have it: more than 64 differ, or it is below more than 64 files or 128 modules";
+const CUT: &str = "not in every way that its crates have it: more than 256 differ, or it is below more than 64 files or 128 modules";
 
 impl Report {
     /// Each path that wasn't checked, or not as clippy would have, and why. While there is one, no finding is not a clean
