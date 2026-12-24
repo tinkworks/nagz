@@ -241,7 +241,7 @@ fn error(db: &RootDatabase, target: hir::DisplayTarget, d: &AnyDiagnostic<'_>) -
     use AnyDiagnostic as D;
     macro_rules! at {
         ($e:expr) => {
-            Place::Node($e.clone().map(Into::into))
+            Place::Node($e.map(Into::into))
         };
     }
     Some(match d {
@@ -258,7 +258,7 @@ fn error(db: &RootDatabase, target: hir::DisplayTarget, d: &AnyDiagnostic<'_>) -
         D::UnresolvedExternCrate(d) => ("E0463", at!(d.decl), "can't find crate".into()),
         D::UnresolvedModule(d) => ("E0583", at!(d.decl), "file not found for module".into()),
         D::UnresolvedIdent(d) => {
-            let node = d.node.clone();
+            let node = d.node;
             let place = match node.value.1 {
                 Some(range) => Place::Range(node.with_value(range)),
                 None => Place::Node(node.map(|(expr, _)| expr.into())),
@@ -288,7 +288,7 @@ fn error(db: &RootDatabase, target: hir::DisplayTarget, d: &AnyDiagnostic<'_>) -
             ("E0308", at!(d.expr_or_pat), format!("mismatched types: expected `{expected}`, found `{actual}`"))
         }
         D::MissingFields(d) => {
-            let node: SyntaxNodePtr = d.field_list_parent.clone().into();
+            let node: SyntaxNodePtr = d.field_list_parent.into();
             ("E0063", Place::Node(InFile::new(d.file, node)), "missing fields".into())
         }
         D::NoSuchField(d) => ("E0560", at!(d.field), "no such field".into()),
@@ -297,15 +297,15 @@ fn error(db: &RootDatabase, target: hir::DisplayTarget, d: &AnyDiagnostic<'_>) -
         D::PrivateField(d) => ("E0616", at!(d.expr), "private field".into()),
         D::PrivateAssocItem(d) => ("E0624", at!(d.expr_or_pat), "private item".into()),
         D::UnimplementedTrait(d) => {
-            let place = Place::Node(d.span.clone().map(Into::into));
+            let place = Place::Node(d.span.map(Into::into));
             ("E0277", place, "the trait bound is not satisfied".into())
         }
-        D::TypeMustBeKnown(d) => ("E0282", Place::Node(d.at_point.clone().map(Into::into)), "type annotations needed".into()),
+        D::TypeMustBeKnown(d) => ("E0282", Place::Node(d.at_point.map(Into::into)), "type annotations needed".into()),
         D::TraitImplMissingAssocItems(d) => {
-            ("E0046", Place::Node(InFile::new(d.file_id, d.impl_.clone().into())), "not all trait items implemented".into())
+            ("E0046", Place::Node(InFile::new(d.file_id, d.impl_.into())), "not all trait items implemented".into())
         }
         D::TraitImplRedundantAssocItems(d) => {
-            ("E0407", Place::Node(InFile::new(d.file_id, d.impl_.clone().into())), "an item the trait doesn't have".into())
+            ("E0407", Place::Node(InFile::new(d.file_id, d.impl_.into())), "an item the trait doesn't have".into())
         }
         // Said, with its kind, rather than left out.
         other => {

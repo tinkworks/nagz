@@ -341,6 +341,78 @@ Not modeled yet, and silent on this corpus. Each would need a seeded case first:
 - Reported, though rustdoc doesn't: a lint turned off with `#[allow(rustdoc::..)]`, and docs rustdoc skips (`#[doc(hidden)]` items, impls of private
   traits without `--private-items`, items inside function bodies, a `main.rs` binary with its library's name).
 
+## Another target's compile errors (#12, experiment 2)
+
+`--errors --target aarch64-apple-darwin` loads a workspace on Linux as the macOS build has it and prints its compile
+errors with rustc's codes (`src/errors.rs`): what simee's `mac-cross-lint` job finds after a push. It compiles build scripts
+and proc macros only. It is as accurate as #12 hoped, and too slow and too large to use as it is.
+
+Most of it is rust-analyzer's own diagnostics. Three things had to be added:
+
+- Types, traits and the front of a path that name nothing (E0433, E0405, E0425 on a type). rust-analyzer reports none of
+  them. The spike looks for them itself, not inside a macro call's arguments.
+- What follows from a missing name. rust-analyzer goes on to methods missing on a type it doesn't know. The spike holds those
+  back while a name in the same module is wrong, and says on stderr how many. A real one among them shows only once the
+  names are right.
+- Targets whose `required-features` are off, which cargo doesn't build.
+
+**simee at the pin has no error, and the spike reports none**, for macOS (2,621 modules) and for the Linux host (2,542).
+
+**Seeded**: `scripts/errors_replay.py seed` breaks lines in the 140 or so files that have macOS code, in three rounds. rustc
+then checks each crate with `mac-cross-lint`'s flags (`cargo check`, not clippy). Of the seeds that rustc reports, by line:
+
+| seed | rustc reports | the spike too | missed |
+|---|--:|--:|--:|
+| a function or a type that isn't there (E0425) | 897 | 896 | 1 |
+| a path through a type that isn't there (E0433) | 386 | 370 | 16 |
+| an import of a name that isn't there (E0432) | 259 | 259 | 0 |
+| an argument too many (E0061) | 1,081 | 1,079 | 2 |
+| a value of another type (E0308) | 225 | 224 | 1 |
+
+The 16 are mostly inside a macro call's arguments. Without `--target`, on the same seeds, the spike misses 291 of the 1,296
+lines rustc reports in the names round and 310 of the 1,351 in the types round that it finds with it: code only macOS compiles.
+
+What the spike reports and rustc doesn't:
+
+- 359 seeds, nearly all in `sim-api`. rustc hadn't got to them, as far as the recheck shows: with only those lines broken, it
+  reports all 290 of the names and types rounds. The 69 of the imports round were not checked again.
+- 26 lines without a seed in the names round and 62 in the types round. 49 of the 62 are one broken line in a macro's
+  definition, which the spike reports at each call. The others were not looked into one by one.
+- After a broken import the two differ in what they say of the lines that use the name: 1,092 such lines from rustc, 1,375
+  from the spike, 943 the same. Read the import first.
+
+**Time**, simee at the pin with its toolchain (1.99.1), a cloud VM (4 cores of a Xeon at 2.1 GHz, 15 GB), 2026-12-24, one run each,
+4 threads, nothing else running:
+
+| | time | peak memory |
+|---|--:|--:|
+| `--errors`, the first pass (after 2 s to load, build scripts already built) | 133 s | 6.7 GB |
+| `--errors` again in the same process, one line added to `sim-core/src/lib.rs` | 79 s | 8.0 GB |
+| `cargo check --target` after touching that file, dependencies built | 67 s | |
+
+So a whole pass has no advantage over cargo's own check, not even warm. It asks every module for its diagnostics again, and those aren't
+salsa queries as the two lints' are. What it has over cargo is that it goes on past the first broken crate.
+
+**What to do with it.** Don't ship it as a whole-workspace pass. To be worth it, it would have to answer for the changed
+modules and what uses them, on the warm engine above. That wasn't built or measured. Until then `cargo check --target
+aarch64-apple-darwin` before a push finds the same errors sooner.
+
+**Not done**: the failures of the real pull requests, replayed on their heads, and experiment 3, the CI time each costs. Both need
+simee's Actions logs, which the session that made this couldn't read.
+
+```bash
+cd spike/hir && cargo build --release
+python3 -I scripts/errors_replay.py seed <simee> <seeds>
+python3 -I scripts/errors_replay.py rustc <simee> <seeds> names rustc-names.jsonl -- --locked --target aarch64-apple-darwin \
+  --no-default-features --config <mac.toml> --all-targets --profile ci --keep-going
+target/release/nagz-hir-spike <another checkout of simee> --errors --target aarch64-apple-darwin --no-default-features \
+  --cargo-config <mac.toml> --cfg simee_no_apple_sdk --threads 4 --overlay <seeds>/names > spike.txt
+python3 -I scripts/errors_replay.py compare rustc-names.jsonl spike.txt names <simee> <seeds> --show 20
+```
+
+`<mac.toml>` holds the job's two `--config` values. `rustc` puts broken files in the checkout while it runs and its own back after, so
+the spike needs another one.
+
 ## Recommendation
 
 Continue on `ra_ap_hir`, as a warm process, not a per-run CLI: in nagz behind a feature (`--types`) for the lints that

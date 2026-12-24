@@ -121,12 +121,12 @@ def rustc_found(path, root):
     for crate in map(json.loads, open(path)):
         before = len(out)
         for e in crate["errors"]:
-            for s in e["spans"]:
+            for s in filter(lambda s: s["is_primary"], e["spans"]):
+                # In a macro of the standard library's: where it is called.
                 while s.get("expansion") and s["file_name"].startswith("/"):
                     s = s["expansion"]["span"]
-                if s["is_primary"] or s.get("expansion"):
-                    out.add((s["file_name"], s["line_start"], code(e)))
-                    break
+                out.add((s["file_name"], s["line_start"], code(e)))
+                break
         if len(out) == before:
             silent.append(crate["crate"])
     if not out:
