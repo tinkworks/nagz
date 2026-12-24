@@ -107,6 +107,10 @@ fn an_updated_index_is_a_new_one() {
         }
     })
     .runs(std::env::var("NAGZ_HIR_RUNS").map_or(60, |n| n.parse().expect("a number of runs")))
+    .failure_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tear-failures"))
+    .slow_case_ms(None)
+    // It waits for the tests that must be alone.
+    .total_generation_timeout_ms(None)
     .check();
     eprintln!("{} edits, {} facts kept in all, {} edits kept none", edits_run.get(), kept.get(), everything.get());
     assert!(everything.get() * 2 < edits_run.get(), "most edits must keep something, or this shows nothing");
@@ -403,6 +407,10 @@ fn an_updated_index_is_a_new_one_after_changes_of_shape() {
         Err(e) => prop_assert!(false, "{e}"),
     })
     .runs(std::env::var("NAGZ_HIR_RUNS").map_or(60, |n| n.parse().expect("a number of runs")))
+    .failure_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/target/tear-failures"))
+    .slow_case_ms(None)
+    // It waits for the tests that must be alone.
+    .total_generation_timeout_ms(None)
     .check();
     eprintln!("{} edits, {} facts kept in all, {} edits kept none", edits_run.get(), kept.get(), everything.get());
     assert!(everything.get() * 2 < edits_run.get(), "most edits must keep something, or this shows nothing");

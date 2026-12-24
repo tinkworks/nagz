@@ -384,6 +384,54 @@ dependencies and unchanged crates, with inference run only on the bodies a chang
 warm engine does when it lints just the edited file (0.06 to 0.19 s above), so the next measurement is that hybrid,
 not a table alone.
 
+## Sizes from rustc: `large_enum_variant` on the index (#32)
+
+`--index` also checks `clippy::large_enum_variant`. A variant's size is the sum of its fields', as clippy counts it, so the
+lint needs the layout of each field's type and no function body.
+
+- **std's types: rustc is asked** (`src/layouts.rs`). A generated program has one static table with the size and alignment of
+  every std type (and primitive, and pointer) that the workspace's enums reach, and one loop that prints it. It is compiled and
+  run with the workspace's toolchain and target (`CARGO_BUILD_TARGET`, or cargo's `build.target`). A type is written with
+  the fewest type arguments first. One that rustc rejects leaves the table, and is tried again without the others and with
+  one argument more; when no spelling compiles it is kept as unknown.
+- **Types of the workspace in them** (`Vec<Mine>`, `Option<Mine>`) can't be named in the probe. Five types of other sizes,
+  alignments and niches stand for them: `Vec<_>` is the same with each, so that is its size; `Option<_>` isn't, so it is
+  worked out from its fields.
+- **Once per toolchain.** The answers are in `layouts-<release>-<commit>-<target>.json`, in `nagz-hir/` in cargo's target
+  directory or in `--layouts <directory>`, which several workspaces can share. A later run asks only about types that aren't
+  in the file, so an edit that brings in no new std type runs no rustc but for `rustc -vV`. A file of another toolchain, or a
+  damaged one, isn't used. The table of signatures isn't stored yet (#9, step 3), so the layouts are a file of their own.
+- **The other types** follow from their fields and `#[repr]`. A struct's size is exact. An enum's depends on which values its
+  fields never have, which their sizes don't tell, so it is a range: from no tag to a tag of its own.
+- **Unknown is silent.** The lint reports an enum only when every size in the ranges says so. An enum with a field of unknown size,
+  or whose range has the threshold in it, is on stderr as `large_enum_variant: unknown: <place>: <why>`, and isn't reported.
+
+`tests/large_enum.rs.txt` is run through real clippy and `--index` (`tests/cli.rs`): both report exactly its marked lines, with
+`Option<Box<_>>`, `Option<String>` and other niches next to the threshold. A second run there, after an edit, probes nothing.
+`src/layouts/tests.rs` checks the arithmetic against rustc's sizes of 600 generated types (`NAGZ_HIR_SEED=<n>` makes others; 80
+more seeds were run once, no difference).
+
+On real code no enum of nagz or waaagh is over the threshold. So both were compared at a threshold of 8 bytes instead of 200, with `THRESHOLD` in
+`src/large_enum.rs` changed for a build and `enum-variant-size-threshold = 8` for clippy (`--all-targets`):
+
+| | enums | both | index only (false positives) | clippy only (false negatives) | unknown |
+|---|--:|--:|--:|--:|--:|
+| nagz (8c3596f) | 106 | 30 | 0 | 3, each named as unknown | 4 |
+| waaagh (ccc909a) | 56 | 17 | 0 | 0 | 3 |
+
+At 200 bytes neither has an unknown one. nagz's enums reach 33 std types, probed by one run of rustc; the whole lint took 0.22 s with the
+probe and 0.13 s with the file there, after loading and the table of signatures. Linux container, 4 vCPU, 15 GB, 2026-12-24, rust 1.100.1, one run
+each: `cargo build --release` here, then `target/release/nagz-hir-spike <checkout> --index --layouts <directory>`, twice.
+
+Not covered:
+
+- A std type with private fields around a workspace type (`Mutex<Mine>`): unknown.
+- A generic enum with an associated type of a parameter (`I::Item`) or a pointer to a `?Sized` parameter: unknown.
+- An enum that a macro's own definition writes: clippy reports it in the macro, `--index` names it as unknown at the call.
+- `enum-variant-size-threshold` in `clippy.toml` isn't read.
+- A target whose programs don't run on this machine is an error, not a guess, and exit code 2.
+- The simee corpus wasn't run.
+
 ## An index of answers, kept up to date (#9)
 
 `--facts <index> build|check|update|verify` keeps what the engine said in a file, so that a change is checked without an engine
@@ -406,7 +454,68 @@ the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't p
   build script's or a procedural macro's source, a module that another file now loads, a `pub use ..::*`, a call among the items
   of a macro from outside the workspace), `check` says why, reports nothing and exits with 3.
 
-The measurements on simee's and nagz's history, and against clippy, are being run and go here.
+**On real commits.** An index of the first commit, then `check` and `verify` on each next one
+(`scripts/facts_replay.py <binary> <clone> <index> <first>..<last> 4`). "Differences" are between the updated index and a new one.
+Cloud container, 4 vCPU, 15 GB, 2026-12-24, rust 1.100.1, one run each.
+
+simee, 43f2b87..c8c3bbc, five commits with Rust and one without. The first index took 143 s and has 19 MB; `check` peaked at 0.34
+to 0.40 GB:
+
+| commit | `.rs` files | items edited | unknown | `check` | `update` after loading | bodies inferred | differences |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| 322e877 | 13 | 197 | 13,701 of 92,962 (14.7%) | 2.68 s | 70.7 s | 12,079 | 0 |
+| 25b8406 | 1 | 11 | 42 of 92,973 (0.0%) | 1.91 s | 27.2 s | 30 | 0 |
+| 4d832c6 | 13 | 54 | 4,752 of 93,011 (5.1%) | 2.08 s | 44.5 s | 4,175 | 0 |
+| f0eeab2 | 0 | 0 | 0 of 93,011 (0.0%) | 1.37 s | 24.4 s | 0 | 0 |
+| 4e5dbd7 | 7 | 56 | 19,568 of 93,061 (21.0%) | 2.12 s | 81.9 s | 15,373 | 0 |
+| c8c3bbc | 2 | 4 | 4 of 93,063 (0.0%) | 1.69 s | 28.7 s | 4 | 0 |
+
+nagz, 911acde..3e52294, with a build from before the last two fixes (which packages a crate's names mean).
+The first index took 24 s and has 5 MB; `check` peaked at 0.08 GB:
+
+| commit | `.rs` files | items edited | unknown | `check` | `update` after loading | bodies inferred | differences |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| 1ff91a6 | 3 | 6 | 10 of 23,115 (0.0%) | 0.23 s | 8.4 s | 9 | 0 |
+| 377c4bb | 5 | 7 | 17 of 23,116 (0.1%) | 0.46 s | 7.3 s | 15 | 0 |
+| 018361b | 14 | 80 | 1,808 of 23,169 (7.8%) | 0.49 s | 10.5 s | 1,429 | 0 |
+| 0381bdf | 4 | 17 | 2,766 of 23,184 (11.9%) | 0.24 s | 12.4 s | 2,039 | 0 |
+| d90e7ae | 3 | 20 | 2,543 of 23,190 (11.0%) | 0.24 s | 11.9 s | 2,543 | 0 |
+| 9e8e1f3 | 11 | 25 | 409 of 23,205 (1.8%) | 0.34 s | 9.2 s | 316 | 0 |
+| 39ebdee | 10 | 30 | 1,790 of 23,221 (7.7%) | 0.47 s | 9.7 s | 1,500 | 0 |
+| a1bade2 | 0 | 0 | 0 of 23,221 (0.0%) | 0.12 s | 6.2 s | 0 | 0 |
+| 83c263f | 17 | 190 | 3,437 of 23,381 (14.7%) | 0.73 s | 12.9 s | 2,577 | 0 |
+| 3e52294 | 13 | 65 | 2,412 of 23,411 (10.3%) | 0.56 s | 13.6 s | 2,003 | 0 |
+
+- **It is exact**: no fact, read or byte differs on any of the 16. An earlier build differed on simee in which packages see which: a
+  new example is a crate more without a change of a manifest (`a_new_example_is_a_crate_that_an_update_sees`).
+- **`check` is not under a second on simee**: 1.4 s with nothing changed, 1.7 to 2.7 s with a commit. Reading the index and the files is
+  most of the first. On nagz it is 0.1 to 0.7 s.
+- **How much stays known depends on the commit**: 80 to 100% on simee. An edited type or trait that much else holds takes its holders
+  along, whether or not their answers change.
+- **`update` infers little and still takes 24 s and more**: loading comes before it, and every crate's names are resolved again.
+
+**Against clippy**, on simee at the pin seeded with `scripts/seed.py` and then `scripts/seed_items.py` (156 `.clone()`s of what is
+copied, and `enum-variant-size-threshold = 16`, as the pin has no finding of the two new lints). `check` with no engine against
+`cargo clippy --workspace --all-targets -- --cap-lints warn -Wclippy::unwrap_used`, by (file, line, lint)
+(`scripts/facts_compare.py`):
+
+| lint | both | index only | clippy only |
+|---|--:|--:|--:|
+| `clippy::large_enum_variant` | 207 | 0 | 1 |
+| `clippy::clone_on_copy` | 108 | 0 | 0 |
+| `unused_must_use` | 1,916 | 0 | 0 |
+| `clippy::unwrap_used` | 3,882 | 0 | 0 |
+
+The one missed has a field whose layout rust-analyzer can't compute (`aws-lc-rs`). The warm engine gives the same number of findings
+(6,409 with their columns and messages).
+
+| the four lints on that copy | time | peak RSS |
+|---|--:|--:|
+| the engine, first pass after loading (`--threads 4`) | 148 s | 6.3 GB |
+| `--facts build`, after loading | 101 s | 6.7 GB |
+| `--facts check`, nothing changed, 6,409 findings to place | 2.7 s | 0.5 GB |
+
+The engine and the index were timed at different loads, so the first two rows don't say that one is faster.
 
 **What guards it** (`src/engine/facts/props.rs`, `tests/facts.rs`):
 
@@ -416,14 +525,25 @@ The measurements on simee's and nagz's history, and against clippy, are being ru
   What `check` says must be among what the engine finds.
 - `every_single_edit_agrees` and `every_single_change_of_shape_agrees` make each edit of the two alone, there and back.
 - Each of the rules in `change.rs` was taken out by hand, 11 in all (reads, leaks, names, variants, methods, traits' methods,
-  imports, `impl`s, globs, paths, crates' names): one of these tests failed for each (2026-12-24, 60 runs of each random one). Two
-  of them, leaks and variants, passed at first, and got a case of their own; so did globs.
+  imports, `impl`s, globs, paths, crates' names): one of these tests failed for each (2026-12-24, 60 runs of each random one).
+  Leaks, variants and globs passed at first, and got a case of their own.
 - `the_lints_of_items_are_clippys` compares the marks of `tests/item_lints.rs.txt`, the index and real clippy.
 
 **Known gaps:**
 
 - What a build script reads outside of its package or from the environment, and what a procedural macro reads, isn't in the key.
 - A `macro_rules!` that moves above or below its use, where two have its name, isn't seen as a change.
-- `large_enum_variant` misses an enum with a type whose layout rust-analyzer can't compute, as the warm engine does.
+- `large_enum_variant` misses an enum with a type whose layout rust-analyzer can't compute, as the warm engine does. `--index`
+  has them from rustc (#32, above), and the facts could take them from there.
 - A body that an edit reaches is never answered from its syntax: it needs `update`. #9's step 4 asks for that where possible.
 - The index is read whole (#35), and a load of the workspace is most of an `update` (#33).
+
+**What it says for #9.** The index with an engine for what it can't answer, not the index alone:
+
+- For what a change doesn't reach the index is as good as the engine, at a twentieth of the memory and with nothing kept warm.
+- For the change itself it says nothing: an edited body is always unknown, and new code is where new findings are. The warm engine
+  answers those in 0.14 to 4.5 s (above). A cold one needs a load and its first queries, 24 s and more here.
+- So the index serves as the start of a cold run: `update` infers 0 to 25% of what a new index does. To get under a second on simee, it
+  has to be read in place (#35) and the load has to go (#33).
+- #158's facts, which rustc writes during the build, need no load and no second type checker. The outlines and the edges here could
+  say which of those a change leaves true before the next build.
