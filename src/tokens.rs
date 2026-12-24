@@ -260,6 +260,9 @@ pub(crate) struct Scope {
     pub(crate) given: bool,
     /// The finding is only one where the build with `cfg(test)` that clippy makes here is known to have the place.
     pub(crate) sure: bool,
+    /// The finding is only one where clippy has this lint at allow.
+    #[cfg(feature = "types")]
+    pub(crate) allowing: Option<crate::config::Aside>,
 }
 
 impl Scope {

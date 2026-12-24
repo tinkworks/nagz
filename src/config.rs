@@ -224,8 +224,35 @@ pub struct Config {
     /// The lints that are checked: every one here, and in a run on a tree those that [`crate::preview`] says. A lint that isn't
     /// among them is at allow everywhere, whatever names it.
     pub(crate) on: LintSet,
+    /// The lints that are turned on and that this run can't answer, since it has no types: [`Lint::needs_types`].
+    pub(crate) untyped: LintSet,
+    /// The run is one with `--types`.
+    pub(crate) types: bool,
     /// What `--preview` names.
     pub(crate) by_caller: BTreeSet<Lint>,
+    /// The levels that a manifest gives to those of [`Aside`].
+    asides: BTreeMap<Aside, Set>,
+}
+
+/// A lint of clippy's that nagz doesn't port, and that another waits for: clippy has a finding of the other only where this
+/// one is allowed. Both are in `complexity`, and warn by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Aside {
+    MatchAsRef,
+    OptionMapUnitFn,
+}
+
+impl Aside {
+    const DEFAULT: Set = Set { level: Level::Warn, by_group: false };
+
+    /// [`names`] for this.
+    fn named(self, name: &str) -> Option<bool> {
+        let own = match self {
+            Aside::MatchAsRef => "clippy::match_as_ref",
+            Aside::OptionMapUnitFn => "clippy::option_map_unit_fn",
+        };
+        if name == own { Some(false) } else { matches!(name, "clippy::all" | "clippy::complexity").then_some(true) }
+    }
 }
 
 impl Default for Config {
@@ -293,6 +320,9 @@ impl Default for Config {
             items: crate::item_options::ItemOptions::default(),
             flow: crate::syntax::flow::Flow::default(),
             on: LintSet::EVERY,
+            untyped: LintSet::of(&[]),
+            types: false,
+            asides: BTreeMap::new(),
             by_caller: BTreeSet::new(),
         }
     }
@@ -527,6 +557,7 @@ impl Config {
     pub(crate) fn with_levels_of(&self, other: &Config) -> Config {
         Config {
             levels: other.levels.clone(),
+            asides: other.asides.clone(),
             warnings: other.warnings,
             no_warnings: other.no_warnings,
             deny_warnings: other.deny_warnings,
@@ -631,9 +662,28 @@ impl Config {
         if self.force_warn.contains(&lint) {
             return Level::Warn;
         }
-        let mut own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
+        let own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
+        self.level_from(own, &|name| names(lint, name), test, cfgs, attrs)
+    }
+
+    /// Whether clippy has `aside` at allow, where [`Config::level_if_on`] says the level of a ported lint.
+    #[cfg(feature = "types")]
+    pub(crate) fn allows<'a>(&self, aside: Aside, test: bool, cfgs: &[&str], attrs: impl Iterator<Item = &'a str>) -> bool {
+        let own = self.asides.get(&aside).copied().unwrap_or(Aside::DEFAULT);
+        self.level_from(own, &|name| aside.named(name), test, cfgs, attrs) == Level::Allow
+    }
+
+    /// The level that `own`, a manifest's, comes to by the command line and by `attrs`; `named` says how a name names the lint.
+    fn level_from<'a>(
+        &self,
+        mut own: Set,
+        named: &dyn Fn(&str) -> Option<bool>,
+        test: bool,
+        cfgs: &[&str],
+        attrs: impl Iterator<Item = &'a str>,
+    ) -> Level {
         for (name, level) in &self.command_line {
-            if let Some(by_group) = names(lint, name) {
+            if let Some(by_group) = named(name) {
                 own = after_flag(own, Set { level: *level, by_group });
             }
         }
@@ -642,7 +692,7 @@ impl Config {
         let is_built = LazyCell::new(|| cfgs.iter().all(|when| here(when) != Some(false)));
         let holds = |when: &str| cfg::holds(when, test).unwrap_or_else(|| here(when) == Some(true) && *is_built);
         let mut apply = |text: &str| {
-            if let Some(next) = crate::source::text_level(text, &holds, &|name| names(lint, name)) {
+            if let Some(next) = crate::source::text_level(text, &holds, named) {
                 own = after_attribute(own, next);
             }
             if let Some(next) = crate::source::text_level(text, &holds, &|name| (name == WARNINGS).then_some(true)) {
@@ -814,6 +864,12 @@ impl Config {
                 if let Some(by_group) = names(lint, name) {
                     let next = Set { level, by_group };
                     self.levels.entry(lint).and_modify(|held| *held = after_flag(*held, next)).or_insert(next);
+                }
+            }
+            for aside in [Aside::MatchAsRef, Aside::OptionMapUnitFn] {
+                if let Some(by_group) = aside.named(name) {
+                    let own = self.asides.entry(aside).or_insert(Aside::DEFAULT);
+                    *own = after_flag(*own, Set { level, by_group });
                 }
             }
         }

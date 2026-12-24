@@ -70,7 +70,7 @@ template, so a bump is made there and copied out, never here.
   `levels.rs`, `config.rs` (cargo's flags). `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
 - `src/types/` — `--types` (README, "Types"), only with the `types` feature: `load.rs` (a workspace in rust-analyzer, for
   `--doc-links` too), `bodies.rs` (the calls and their receivers' types), `mod.rs` (their answers in place of the syntax
-  tier's). `source::lint_typed` gives them their levels. `tests/types.rs` compares it with real clippy.
+  tier's), `manual_map.rs` and `struct_pattern.rs` (the lints that only types answer, `Lint::needs_types`), `shapes.rs` (what looks like one of theirs). `source::lint_typed` gives them their levels. `tests/types.rs` compares it with real clippy.
 - `tests/props/` — property tests (tear): generated crates against real clippy (`KNOWN` lists the differences filed as #42) and
   properties that need no clippy (README, "Property tests"). `snippets.rs` has a small text for a lint: a new lint gets one, and a line in `GENERATED`. `NAGZ_PROPS=weekly` runs many cases at a random seed.
   `src/files/props.rs` holds the paths of `files.rs` against the kernel, on trees with symbolic links.

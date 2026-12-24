@@ -6,12 +6,17 @@
 //! tier's for the lints in [`TYPED`], at the same levels. Without one of them on, no workspace is loaded.
 //!
 //! - `load`: the workspace in rust-analyzer's database;
-//! - `bodies`: which calls there are, and what their receivers are.
+//! - `bodies`: which calls there are, and what their receivers are; and the walk over the bodies;
+//! - `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `shapes`: where code looks like a finding of theirs.
 //!
 //! What rust-analyzer can't answer is no clean answer: it is in [`Report::untyped`], and nagz exits with 4.
 
 pub(crate) mod bodies;
 pub(crate) mod load;
+mod manual_map;
+pub(crate) mod shapes;
+mod struct_pattern;
 
 use crate::builds::NEVER;
 use crate::modtree::View;
@@ -32,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The lints that types answer.
-pub const TYPED: &[Lint] = &[Lint::ExpectUsed, Lint::UnwrapUsed];
+pub const TYPED: &[Lint] = &[Lint::ExpectUsed, Lint::ManualMap, Lint::UnneededStructPattern, Lint::UnwrapUsed];
 
 /// Why nothing was checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +77,9 @@ pub struct Work {
 /// The workspace can't be loaded.
 pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -> Result<(Report, Option<Work>), Error> {
     let source = Dir::new(root);
+    let mut base = base.clone();
+    base.types = true;
+    let base = &base;
     let mut report = lint_files(&source, base, cache, threads);
     let whole = Whole::of_run(&source, base);
     let work = with_crates(&whole, base, threads, |files| {
@@ -161,7 +169,7 @@ impl Tier {
             files.iter().filter_map(|f| Some((f.path, &**self.db.file_text(*ids.get(f.path)?).text(&self.db)))).collect();
         let done = on_threads(files, threads, |file| {
             let sites = sites(file.path).unwrap_or(&none);
-            if sites.is_empty() && !bodies::may_call(file.text, lints) {
+            if sites.is_empty() && !bodies::may_find(file.text, lints) {
                 return None;
             }
             let text = &file.text.strip_prefix('\u{feff}').unwrap_or(file.text).replace("\r\n", "\n");

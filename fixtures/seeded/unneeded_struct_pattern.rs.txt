@@ -1,0 +1,133 @@
+// A line ending in a mark is where real clippy fires, and nagz with `--types` alone (README, "Types"): the path may name a
+// variant of another file or crate.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::unneeded_struct_pattern)]
+
+use std::cmp::Ordering::{self, *};
+
+pub enum E {
+    Unit,
+    Tuple(),
+    Braces {},
+    Field { a: u8 },
+    One(u8),
+    #[non_exhaustive]
+    Later,
+}
+
+pub enum Single {
+    V,
+}
+
+pub struct S;
+
+type Alias = E;
+
+mod inner {
+    pub enum Far<T> {
+        Unit,
+        Has(T),
+    }
+    pub use self::Far::Unit as Renamed;
+}
+
+fn std_s(o: Option<Option<u8>>) -> u8 {
+    match o {
+        None {} => 0, //~ clippy::unneeded_struct_pattern
+        Some(None { .. }) => 1, //~ clippy::unneeded_struct_pattern
+        Some(Some(n)) => n,
+    }
+}
+
+fn own(e: E) -> u8 {
+    match e {
+        E::Unit {} => 0, //~ clippy::unneeded_struct_pattern
+        E::Tuple { .. } => 1, //~ clippy::unneeded_struct_pattern
+        E::Braces {} => 2,
+        E::Field { .. } => 3,
+        E::One { .. } => 4,
+        E::Later {} => 5, //~ clippy::unneeded_struct_pattern
+    }
+}
+
+fn paths(e: E, f: inner::Far<u8>, o: Ordering) {
+    if let self::E::Unit { /* nothing */ } = e {} //~ clippy::unneeded_struct_pattern
+    if let E::Unit
+        {
+        } = e
+    {} //~^^^ clippy::unneeded_struct_pattern
+    if let inner::Far::Unit::<u8> {} | inner::Far::Has(_) = f {} //~ clippy::unneeded_struct_pattern
+    if let inner::Renamed { .. } = f {} //~ clippy::unneeded_struct_pattern
+    if let Less {} = o {} //~ clippy::unneeded_struct_pattern
+    if let Option::<u8>::None {} = Some(1) {} //~ clippy::unneeded_struct_pattern
+    // These go by a type.
+    if let Alias::Unit {} = e {}
+    if let S {} = S {}
+    // As they should be.
+    if let E::Unit | E::Tuple() = e {}
+}
+
+impl E {
+    fn by_self(&self) -> bool {
+        match self {
+            Self::Unit {} => true,
+            &E::Tuple {} => false, //~ clippy::unneeded_struct_pattern
+            _ => false,
+        }
+    }
+}
+
+fn places(Single::V {}: Single, all: [Single; 1]) { //~ clippy::unneeded_struct_pattern
+    let None { .. } = Some(1) else { return }; //~ clippy::unneeded_struct_pattern
+    let Single::V {}; //~ clippy::unneeded_struct_pattern
+    for Single::V {} in all {} //~ clippy::unneeded_struct_pattern
+    let f = |Single::V {}: Single| 1; //~ clippy::unneeded_struct_pattern
+    while let None {} = Some(1) {} //~ clippy::unneeded_struct_pattern
+    enum Local {
+        V,
+        W,
+    }
+    match Local::V {
+        Local::V {} => {} //~ clippy::unneeded_struct_pattern
+        whole @ Local::W { .. } => {} //~ clippy::unneeded_struct_pattern
+    }
+    let c = matches!(Some(1), None {}); //~ clippy::unneeded_struct_pattern
+}
+
+const N: u8 = match Some(1) {
+    None {} => 0, //~ clippy::unneeded_struct_pattern
+    Some(n) => n,
+};
+
+macro_rules! writes {
+    ($e:expr) => {
+        match $e {
+            None {} => 0,
+            Some(n) => n,
+        }
+    };
+}
+
+macro_rules! takes {
+    ($p:pat) => {
+        if let $p = Some(1) {}
+    };
+}
+
+fn macros() {
+    writes!(Some(1));
+    takes!(None {}); //~ clippy::unneeded_struct_pattern
+}
+
+fn levels(o: Option<u8>) {
+    match o {
+        #[allow(clippy::unneeded_struct_pattern)]
+        None {} => {}
+        Some(_) => {}
+    }
+}
+
+#[allow(clippy::style)]
+fn by_group(o: Option<u8>) {
+    if let None {} = o {}
+}

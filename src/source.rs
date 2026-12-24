@@ -139,10 +139,12 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         let Some(node) = node else { continue };
         // What is in a macro's arguments has no node of its own: it is where the call is.
         let call = node.ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last().and_then(|tree| tree.parent());
-        let start = if call.is_some() { site.range.start() } else { tokens::expr_start(&node) };
+        let exact = call.is_some() || site.lint == Lint::UnneededStructPattern;
+        let start = if exact { site.range.start() } else { tokens::expr_start(&node) };
         let (line, column) = lines.position(text, start);
         let node = call.unwrap_or(node);
-        let scope = tokens::Scope { attrs: Rc::new(site.attrs.clone()), constant: site.constant, ..tokens::Scope::default() };
+        let attrs = Rc::new(site.attrs.clone());
+        let scope = tokens::Scope { attrs, constant: site.constant, allowing: site.allowing, ..tokens::Scope::default() };
         let found = at_levels(site.lint, &node, &scope);
         match site.verdict {
             Verdict::Quiet => {}
@@ -156,7 +158,8 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     }
     // A call ends where it does however it starts, in a macro's arguments too.
     let seen: BTreeSet<(Lint, TextSize)> = sites.iter().map(|s| (s.lint, s.range.end())).collect();
-    for (lint, name, end) in calls(file).filter(|(lint, ..)| lints.contains(lint)) {
+    let shapes = crate::types::shapes::shapes(file.syntax(), lints);
+    for (lint, name, end) in calls(file).filter(|(lint, ..)| lints.contains(lint)).chain(shapes) {
         if seen.contains(&(lint, end)) {
             continue;
         }
@@ -377,7 +380,7 @@ fn is_allowed_in_consts(lint: Lint, config: &Config) -> bool {
     match lint {
         Lint::ExpectUsed => config.allow_expect_in_consts,
         // Whatever the options say.
-        Lint::Panic => true,
+        Lint::ManualMap | Lint::Panic => true,
         Lint::UnwrapUsed => config.allow_unwrap_in_consts,
         _ => false,
     }
@@ -721,8 +724,14 @@ fn levels(
         let of_crate = view.of_root.unwrap_or(above.len() + of_file);
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
+        let attrs: Vec<&str> = attrs.map(|(_, a)| a).collect();
         let cfgs: Vec<&str> = above.iter().filter_map(|a| predicate(a)).chain(cfgs.iter().copied()).collect();
-        levels.extend(config.levels_at(lint, &builds, &cfgs, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
+        #[cfg(feature = "types")]
+        let builds: Vec<bool> = {
+            let allows = |test: bool| inner.allowing.is_none_or(|aside| config.allows(aside, test, &cfgs, attrs.iter().copied()));
+            builds.into_iter().filter(|&test| allows(test)).collect()
+        };
+        levels.extend(config.levels_at(lint, &builds, &cfgs, &attrs));
     }
     levels
 }

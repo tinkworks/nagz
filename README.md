@@ -182,7 +182,7 @@ Each lint is in one of two states (the owner's decision, #136):
 - **preview**: ported, and not shown to be. It reports nothing, even when `[lints]`, an attribute, `-W` or `--force-warn` names
   it, until the codebase turns it on. A lint is in preview until `PROVEN` in `src/proven.rs` has it.
 
-Today no lint is proven, so all 222 are in preview. A codebase says which it wants in the `Cargo.toml` of its root:
+Today no lint is proven, so all 224 are in preview, with the two that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
 
 ```toml
 [workspace.metadata.nagz]                  # [package.metadata.nagz] when the root is one package
@@ -203,6 +203,7 @@ A run says which lints it left out, so that a pass isn't taken for more than it 
   when it is at deny, `-D warnings` counted: exit 4, unless there is a finding at deny (1). At warn it is a note. Turn it on,
   or put it in `off` when clippy checks it. For rustc's lints this counts those nagz ports, as cargo checks the others;
 - the lints in preview that are on for clippy by a group or by default are a note with their number;
+- the lints that are turned on and that only `--types` checks are a note with their names, in a run without it;
 - a run with no lint on is an error (exit 4), as it checked nothing;
 - a lint that only an attribute in the code names isn't counted.
 
@@ -510,23 +511,27 @@ times are from before that change.
 
 ### Types
 
-`--types` answers `clippy::unwrap_used` and `clippy::expect_used` with the types of the workspace, in a build with the `types`
-feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
+`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::manual_map` and `clippy::unneeded_struct_pattern` with the
+types of the workspace, in a build with the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
 
 ```bash
 nagz [root] --types        # with every other option but --base, --skip and --doc-links
 ```
 
-- **It turns no lint on.** Both lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
-  the flag. With neither on, it says so and loads nothing.
+- **It turns no lint on.** The four lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+  the flag. With none of them on, it says so and loads nothing.
+- **`manual_map` and `unneeded_struct_pattern` have an answer here alone:** the first asks for the types of both sides and for what a
+  closure would capture, the second for what a path names in any crate. A run without `--types` checks neither. When one is on, it
+  says so in a `note:`, and when a manifest or the command line has it by its name at deny, the exit code is 4.
 - **What changes:** without types nagz goes by the syntax. It reports another type's `unwrap` as if it were std's, and it misses
   an `expect` whose argument it can't see to be a message, such as `x.expect(msg::MSG)`, and a call by path through another
   file's alias, such as `msg::Opt::unwrap(x)`. With `--types` the type of the receiver decides, by clippy's rules.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
-  `cfg(test)`. It infers the types of a body only when a call of one of the names is in it.
-- **What has no answer is an error** (exit code 4, with the file and line): a receiver without a type, a macro that can't be
+  `cfg(test)`. It infers the types of a body only when a call of one of the names is in it, or a `match` or `if let` with the
+  shape of a `map`.
+- **What has no answer is an error** (exit code 4, with the file and line): a receiver or an `Option` without a type, a macro that can't be
   expanded and has one of the names in its arguments, code that only a build without `cfg(test)` has, a constant in a type
   (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
@@ -535,7 +540,8 @@ nagz [root] --types        # with every other option but --base, --skip and --do
   without the flag either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a
   macro's arguments, under a `cfg` that `cfg(test)` turns off.
 
-`tests/types.rs` compares it with clippy. On an M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
+`tests/types.rs` compares it with clippy, on the fixtures of the two lints that need types too: in the scoreboard, whose runs are
+without `--types`, clippy alone has what they mark. On an M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
 `-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way
 around, by place, level and message:
 
@@ -1023,7 +1029,7 @@ in the place of an item names it, and every file of the crate was found (`src/ga
 in bodies, where rustc takes an `impl` for a type outside too (`const _: () = { impl Display for S { .. } };`): each file of the crate that
 names the type is parsed for them, and for the macros called there with the type's name, but std's (`src/syntax/impls/written.rs`). Code under a `cfg` that
 the target decides, or a feature that is off, has no finding of theirs. Of the 115 lints that the census has on by default in the tiers `items` and
-`syntax`, three aren't ported: `manual_map` and `unneeded_struct_pattern` (#55, they need types) and `macro_metavars_in_unsafe` (#57).
+`syntax`, `macro_metavars_in_unsafe` (#57) isn't ported, and `manual_map` and `unneeded_struct_pattern` need `--types` (#55, "Types").
 
 These were compared with clippy 1.100.1 on the crates of a local cargo registry (2026-12-23, Apple M3 Max, macOS) with
 `scripts/offline_registry.py run --lints <the 11>`: the 80 crates of its 2,944 in which nagz has one of these findings at any level (175 findings), and
