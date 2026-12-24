@@ -90,3 +90,18 @@ mod reasons {
         return 14;
     }
 }
+
+// A lint's old name sets the level of the lint it was renamed to (clippy also warns of the old name).
+#[allow(renamed_and_removed_lints)]
+mod renamed {
+    #[allow(clippy::blacklisted_name)]
+    fn quiet() -> u8 {
+        let foo = 15;
+        foo
+    }
+
+    fn loud() -> u8 {
+        let foo = 16; //~ clippy::disallowed_names
+        foo
+    }
+}

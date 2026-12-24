@@ -12,7 +12,7 @@ use crate::config::sets_a_level;
 use crate::files::{Files, normalize};
 use crate::needed::any_in;
 use crate::nesting;
-use crate::source::{is_test_attr, needs_test};
+use crate::source::{cfg_attr, is_test_attr, needs_test, predicate};
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{Builds, targets};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
@@ -94,8 +94,8 @@ pub(crate) fn attr_walk(attr: &ast::Attr, mut each: impl FnMut(&str, TextRange))
 }
 
 /// The attributes worth handing down, and whether one of them is `cfg(test)`. They are those that set the level of a
-/// lint that nagz knows, and the `cfg`s that may leave the file out of a build ([`crate::builds`]): any other would only be
-/// one more way to have a file.
+/// lint that nagz knows, and the `cfg`s that may leave the file out of a build ([`crate::builds`]), a `cfg_attr`'s too:
+/// any other would only be one more way to have a file.
 #[cfg(test)]
 fn kept(attrs: impl Iterator<Item = ast::Attr>, out: &mut Inherited) {
     let texts: Vec<String> = attrs.map(|a| attr_text(&a)).collect();
@@ -114,10 +114,22 @@ fn kept_texts(texts: &[String], out: &mut Inherited) {
             if may_leave_out(predicate) && !out.attrs.contains(&text) {
                 out.attrs.push(text);
             }
-        } else if sets_a_level(&text) {
+        } else if sets_a_level(&text) || gives_a_cfg(&text) {
             out.attrs.push(text);
         }
     }
+}
+
+/// Whether a build may lack `decl` by a `cfg` that isn't among the attributes above it, in a file with `above` over it: that of a
+/// `cfg_attr(.., path = ..)` on an inline module, which is in its `cfgs` alone.
+fn has_an_unsaid_cfg(decl: &ModDecl, above: &Inherited) -> bool {
+    let said = |cfg: &str| above.attrs.iter().chain(&decl.above.attrs).any(|a| predicate(a) == Some(cfg));
+    decl.cfgs.iter().any(|cfg| cfg != "test" && may_leave_out(cfg) && !said(cfg))
+}
+
+/// Whether `text` is a `cfg_attr` that gives a `cfg`, by itself or in another `cfg_attr`.
+fn gives_a_cfg(text: &str) -> bool {
+    cfg_attr(text).is_some_and(|(_, given)| given.into_iter().any(|a| predicate(a).is_some() || gives_a_cfg(a)))
 }
 
 /// Whether some build may lack what is under the predicate `cfg`: one that every build has says nothing.
@@ -543,6 +555,11 @@ pub(crate) struct View {
     pub(crate) hidden: bool,
     /// The modules of the file live beside it, as those of a crate root do, and not in the directory of its name.
     pub(crate) mod_rs: bool,
+    /// Its crate is a build script or a proc macro ([`Target::host`](crate::targets::Target::host)).
+    pub(crate) host: bool,
+    /// Whether a build has it may hang on a `cfg` that `above` doesn't say: a `cfg_attr` that gives a `mod` above it another path
+    /// in some builds.
+    pub(crate) unsure: bool,
 }
 
 impl View {
@@ -556,13 +573,13 @@ impl View {
             above.test_code |= more.test_code;
         }
         let of_root = self.of_root.or(Some(self.above.attrs.len() + summary.inner.attrs.len()));
-        View { above, builds: self.builds, of_root, private: true, open: false, hidden: false, mod_rs: true }
+        View { above, builds: self.builds, of_root, private: true, open: false, hidden: false, mod_rs: true, host: self.host, unsure: true }
     }
 }
 
 /// More ways for a package to have a file than this are too many to lint it for. No package written by hand comes near it,
 /// and without an end, modules that load each other twice by `#[path]` would double them at each step.
-pub(crate) const MOST_VIEWS: usize = 64;
+pub(crate) const MOST_VIEWS: usize = 256;
 
 /// How many files a file may be in: real module trees are far shallower.
 const DEEPEST: usize = 64;
@@ -618,6 +635,8 @@ impl ModTree {
                     open: true,
                     hidden: false,
                     mod_rs: true,
+                    host: target.host,
+                    unsure: false,
                 };
                 // A target with `required-features` is built with them: `--all-features` does. Its files are judged so.
                 let mut conds: Vec<String> = target.needs.iter().map(|f| format!("feature={f:?}")).collect();
@@ -782,7 +801,7 @@ impl ModTree {
             let tests: &[bool] = if test { &[true] } else { &[false, true] };
             tests.iter().any(|&test| summary.cfgs.iter().chain(cfgs).all(|cfg| may_have(cfg, test, on)))
         };
-        let View { above: mut here, builds, of_root, private, open, mod_rs, .. } = view;
+        let View { above: mut here, builds, of_root, private, open, mod_rs, host, unsure, .. } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
         let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
@@ -821,6 +840,8 @@ impl ModTree {
                         open: open && decl.open,
                         hidden: decl.hidden,
                         mod_rs: true,
+                        host,
+                        unsure: unsure || has_an_unsaid_cfg(decl, &here),
                     };
                     let built = built && may_build(std::slice::from_ref(cfg), here.test || decl.above.test);
                     self.file(child, (package, view), (built, on, &with), (summaries, files), around);
@@ -844,7 +865,6 @@ impl ModTree {
             inherited.attrs.extend(decl.above.attrs.iter().cloned());
             inherited.test |= decl.above.test;
             inherited.test_code |= decl.above.test_code;
-            let mod_rs = modules_beside(decl, &child);
             let view = View {
                 above: inherited,
                 builds,
@@ -852,7 +872,9 @@ impl ModTree {
                 private: private && !decl.public,
                 open: open && decl.open,
                 hidden: decl.hidden,
-                mod_rs,
+                mod_rs: modules_beside(decl, &child),
+                host,
+                unsure: unsure || !decl.cfg_paths.is_empty() || has_an_unsaid_cfg(decl, &here),
             };
             self.file(&child, (package, view), (built, on, &has), (summaries, files), around);
         }
