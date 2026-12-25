@@ -47,8 +47,10 @@ pub struct Build {
     pub all_targets: bool,
     /// `--profile`, or `release` for `--release`: it decides `debug_assertions`, and `test` builds what is asked for with `cfg(test)`.
     pub profile: Option<String>,
-    /// `--locked`, `--frozen` or `--offline`, which change nothing here: nagz has cargo do nothing.
+    /// `--locked`, or `--frozen`, which is this and `--offline`. They count where cargo runs, which is with `--types` alone.
     pub locked: bool,
+    /// `--offline`, or `--frozen`.
+    pub offline: bool,
 }
 
 impl Build {
@@ -73,7 +75,12 @@ impl Build {
             "--examples" => &mut self.examples,
             "--benches" => &mut self.benches,
             "--all-targets" => &mut self.all_targets,
-            "--locked" | "--frozen" | "--offline" => &mut self.locked,
+            "--locked" => &mut self.locked,
+            "--offline" => &mut self.offline,
+            "--frozen" => {
+                self.locked = true;
+                &mut self.offline
+            }
             "--release" | "-r" if own.is_none() => {
                 self.profile = Some("release".into());
                 return Ok(true);
@@ -934,7 +941,13 @@ pub(crate) struct Part {
 
 #[cfg(feature = "types")]
 impl Part {
-    /// This, and where what isn't known is on, also the same with it off: code may be under a name or under its `not`.
+    /// Whether the types of its crates may hang on something that isn't known.
+    pub(crate) fn is_unsure(&self) -> bool {
+        self.read.values().chain(self.others.values()).any(Built::is_unsure)
+    }
+
+    /// This, and where what isn't known is on, also the same with it off: code may be under a name or under its `not`, and a type may
+    /// hang on it.
     fn in_each_way(self) -> Vec<Part> {
         let mut off = self.clone();
         for built in off.read.values_mut().chain(off.others.values_mut()) {
@@ -959,8 +972,14 @@ pub(crate) struct Built {
 impl Built {
     /// Whether what a profile, a flag or something outside of the tree may set isn't known, of what rust-analyzer isn't told by cargo.
     fn is_unsure(&self) -> bool {
-        let is_open = |name: &String| *name == cfg::PANIC_OF_PROFILE || cfg::is_asked_for(name);
-        self.on.iter().any(is_open) || ["debug_assertions", "panic"].iter().any(|name| self.on.contains(&of_cfg(name)))
+        self.panic_of_profile()
+            || self.on.iter().any(|name| cfg::is_asked_for(name))
+            || ["debug_assertions", "panic"].iter().any(|name| self.on.contains(&of_cfg(name)))
+    }
+
+    /// Whether a profile may set the `panic` of its build without `cfg(test)`: cargo gives a test none.
+    pub(crate) fn panic_of_profile(&self) -> bool {
+        self.plain && self.on.contains(cfg::PANIC_OF_PROFILE)
     }
 
     /// Leaves out [`cfg::UNKNOWN_IS_ON`] where nothing hangs on it: two builds that are the same are read once.
@@ -974,8 +993,8 @@ impl Built {
 #[cfg(feature = "types")]
 impl Units {
     /// These in parts: more than one where some crates are for another target than others, or a crate is there twice, for the target and
-    /// for this machine, with other features.
-    pub(crate) fn parts(&self) -> Vec<Part> {
+    /// for this machine, with other features. Each is there in the ways that it may be: two where something isn't known.
+    pub(crate) fn parts(&self) -> Vec<Vec<Part>> {
         let mut parts: [BTreeMap<(PathBuf, PathBuf), Built>; 2] = Default::default();
         for (dir, crates) in &self.crates {
             for target in crates.iter().filter(|target| target.builds != Builds::Never) {
@@ -997,7 +1016,7 @@ impl Units {
             others: others.clone(),
         };
         let both = [of(self.target.as_ref(), &other, &host), of(None, &host, &other)];
-        both.into_iter().filter(|part| !part.read.is_empty()).flat_map(Part::in_each_way).collect()
+        both.into_iter().filter(|part| !part.read.is_empty()).map(Part::in_each_way).collect()
     }
 }
 

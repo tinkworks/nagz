@@ -36,6 +36,8 @@ pub(crate) struct Flags {
     pub(crate) profile: Option<String>,
     /// Whether the profile has `debug_assertions`: for the packages outside of the tree, as those in it have a word of their own.
     pub(crate) debug_assertions: bool,
+    pub(crate) locked: bool,
+    pub(crate) offline: bool,
 }
 
 impl Flags {
@@ -44,6 +46,10 @@ impl Flags {
         // rust-analyzer gives `cargo check` the features that a package has by that very name, and `cargo metadata` all.
         let of_a_package = self.features.iter().filter(|f| f.contains('/')).flat_map(|f| ["--features".to_owned(), f.clone()]);
         config.extra_args = of_a_package.chain(self.profile.into_iter().flat_map(|p| ["--profile".to_owned(), p])).collect();
+        // For `cargo check`, and for `cargo metadata`, which has its own.
+        let of_the_lock = [(self.locked, "--locked"), (self.offline, "--offline")].into_iter().filter(|(given, _)| *given);
+        config.metadata_extra_args = of_the_lock.map(|(_, flag)| flag.to_owned()).collect();
+        config.extra_args.extend(config.metadata_extra_args.iter().cloned());
         config.features = if self.all_features {
             CargoFeatures::All
         } else {

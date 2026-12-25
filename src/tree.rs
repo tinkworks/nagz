@@ -1384,12 +1384,21 @@ pub fn lint_builds(
     cache: &mut Cache,
     threads: usize,
 ) -> Result<(Report, Vec<Vec<usize>>), String> {
-    lint_builds_then(source, base, configurations, cache, threads, &mut |_, _, _, _| Ok(()))
+    lint_builds_then(source, base, configurations, cache, threads, &mut |_, _, _, _| Ok(Open::default()))
+}
+
+/// What hangs on something that nagz can't tell, beside the predicates that [`crate::cfg`] was asked for.
+#[derive(Default)]
+pub(crate) struct Open {
+    /// Whether anything may, so that the run where it is on is needed too.
+    pub(crate) is_unsure: bool,
+    /// The findings that do, which aren't in the report.
+    pub(crate) findings: Vec<(String, Finding)>,
 }
 
 /// What a run over one build of a tree does with the report, which it may change: it gets the tree with its [`Units`], the configuration
 /// and the flags.
-pub(crate) type Then<'a, E> = dyn FnMut(&Whole<'_>, &Config, &Build, &mut Report) -> Result<(), E> + 'a;
+pub(crate) type Then<'a, E> = dyn FnMut(&Whole<'_>, &Config, &Build, &mut Report) -> Result<Open, E> + 'a;
 
 /// [`lint_builds`], with `then` after each run, before what two runs find is compared.
 pub(crate) fn lint_builds_then<E: From<String>>(
@@ -1463,17 +1472,17 @@ fn lint_units<E>(
         let mut whole = Whole::of_run(source, &base);
         whole.units = Some(units);
         let mut report = lint_scoped(&whole, &base, cache, threads, None).0;
-        then(&whole, &base, build, &mut report).map(|()| report)
+        then(&whole, &base, build, &mut report).map(|open| (report, open))
     };
-    let mut report = run(units.clone())?;
+    let (mut report, open) = run(units.clone())?;
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
     report.undecided = units.unsure().iter().map(|(path, why)| (shown(path), why.clone())).collect();
     // What the cache answered asked for no predicate.
-    if crate::cfg::unknown_so_far() == before && report.hits == 0 {
+    if crate::cfg::unknown_so_far() == before && report.hits == 0 && !open.is_unsure {
         return Ok(report);
     }
-    let mut other = run(units.where_unknown_is_on())?;
-    let (mut undecided, mut kept) = (Vec::new(), Vec::new());
+    let (mut other, open) = run(units.where_unknown_is_on())?;
+    let (mut undecided, mut kept) = (open.findings, Vec::new());
     let of_other: BTreeSet<Spot> = other.findings.iter().map(place_of).collect();
     for found in std::mem::take(&mut report.findings) {
         if of_other.contains(&place_of(&found)) { &mut kept } else { &mut undecided }.push(found);

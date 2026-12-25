@@ -1116,3 +1116,85 @@ fn a_profile_that_is_not_known_is_said_with_types_too() {
     // What cargo refuses is a bad argument, as without types.
     assert_eq!(dir.nagz(&["--types", "-p", "c"]).status.code(), Some(2));
 }
+
+/// A `cfg` that isn't known may decide a type in another crate, with none above the call: that is said, whichever way has the finding.
+#[test]
+fn a_type_that_hangs_on_a_profile_that_is_not_known_is_said() {
+    let dir = two("hangs");
+    // nagz takes a package's own setting for one that isn't known.
+    dir.write("Cargo.toml", &format!("{TWO}[profile.release.package.b]\ndebug-assertions = true\n"));
+    dir.write("a/src/lib.rs", "pub fn f() {\n    b::get().unwrap()\n}\npub fn sure(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    let own = "pub struct Own;\nimpl Own {\n    pub fn unwrap(self) {}\n}\n";
+    for (option, own_is, theirs) in [("debug_assertions", "not(debug_assertions)", 2), ("not(debug_assertions)", "debug_assertions", 1)] {
+        let gets = format!(
+            "{own}#[cfg({option})]\npub fn get() -> Option<()> {{\n    None\n}}\n#[cfg({own_is})]\npub fn get() -> Own {{\n    Own\n}}\n"
+        );
+        dir.write("b/src/lib.rs", &gets);
+        let flags = ["-p", "a", "--release"];
+        assert_eq!(clippy_with(&dir, &flags).values().sum::<usize>(), theirs, "{option}");
+        let out = dir.nagz(&[&["--types"], &flags[..]].concat());
+        assert_eq!(out.status.code(), Some(4), "{option}: {}", stderr(&out));
+        assert!(stderr(&out).contains("whether `clippy::unwrap_used` is there depends, for line 2,"), "{option}: {}", stderr(&out));
+        let found = nagz(&out);
+        assert!(found.len() == 1 && found.keys().all(|f| f.contains("a/src/lib.rs:5:")), "{option}: {found:?}");
+    }
+}
+
+/// Cargo gives a test no `panic` of a profile, so only the build without `cfg(test)` hangs on it.
+#[test]
+fn a_test_s_build_has_no_panic_of_a_profile() {
+    let dir = two("panic");
+    dir.write("Cargo.toml", &format!("{TWO}[profile.dev]\npanic = \"abort\"\n"));
+    let flags = ["-p", "b", "--all-targets"];
+    let run = |lib: &str| {
+        dir.write("b/src/lib.rs", lib);
+        dir.nagz(&[&["--types"], &flags[..]].concat())
+    };
+    let out = run("#[cfg(panic = \"unwind\")]\npub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    assert_eq!((nagz(&out), out.status.code()), (clippy_with(&dir, &flags), Some(0)), "{}", stderr(&out));
+    assert_eq!(nagz(&out).len(), 1);
+    let out = run("pub struct Own;\nimpl Own {\n    pub fn unwrap(self) {}\n}\n\
+         #[cfg(panic = \"abort\")]\npub fn get() -> Option<()> {\n    None\n}\n\
+         #[cfg(panic = \"unwind\")]\npub fn get() -> Own {\n    Own\n}\n\
+         #[cfg(not(test))]\npub fn f() {\n    get().unwrap()\n}\n");
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert!(stderr(&out).contains("whether `clippy::unwrap_used` is there depends, for line 15,"), "{}", stderr(&out));
+}
+
+/// Cargo builds a dependency by a path that is no member without `cfg(test)`, also for the tests of a member.
+#[test]
+fn a_path_dependency_that_is_no_member_has_no_test_build() {
+    let dir = two("excluded");
+    dir.write("Cargo.toml", &TWO.replace("[workspace]\n", "[workspace]\nexclude = [\"shared\"]\n"));
+    dir.write("shared/Cargo.toml", "[package]\nname = \"shared\"\nversion = \"0.0.0\"\nedition = \"2021\"\n");
+    dir.write(
+        "a/Cargo.toml",
+        "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[dependencies]\nshared = { path = \"../shared\" }\n\
+         [lints]\nworkspace = true\n",
+    );
+    dir.write("a/src/lib.rs", "pub fn f() -> u8 {\n    shared::get().unwrap()\n}\n");
+    dir.write("a/tests/t.rs", "#[test]\nfn t() {\n    shared::get().unwrap();\n}\n");
+    let real = "#[cfg(not(test))]\npub fn get() -> Option<u8> {\n    None\n}\n";
+    let own = "pub struct Own;\nimpl Own {\n    pub fn unwrap(self) -> u8 {\n        0\n    }\n}\n#[cfg(test)]\npub fn get() -> Own {\n    Own\n}\n";
+    for lib in [format!("{own}{real}"), real.to_owned()] {
+        dir.write("shared/src/lib.rs", &lib);
+        for (flags, count) in [(&["-p", "a"][..], 1), (&["-p", "a", "--all-targets"], 2)] {
+            let out = dir.nagz(&[&["--types"], flags].concat());
+            assert_eq!((nagz(&out), out.status.code()), (clippy_with(&dir, flags), Some(0)), "{flags:?}: {}", stderr(&out));
+            assert_eq!(nagz(&out).len(), count, "{flags:?}");
+        }
+    }
+}
+
+/// `--types` runs cargo, which gets the flags on its `Cargo.lock` and the network.
+#[test]
+fn a_lock_file_that_is_not_there_is_refused_with_locked() {
+    let dir = two("locked");
+    for flag in ["--locked", "--frozen"] {
+        let out = dir.nagz(&["--types", "-p", "a", flag]);
+        assert_eq!(out.status.code(), Some(4), "{flag}: {}", stderr(&out));
+        assert!(!dir.0.join("Cargo.lock").exists(), "{flag}");
+    }
+    assert_eq!(dir.nagz(&["--types", "-p", "a", "--offline"]).status.code(), Some(0));
+    assert_eq!(dir.nagz(&["--types", "-p", "a", "--frozen"]).status.code(), Some(0));
+}

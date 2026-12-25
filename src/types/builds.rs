@@ -2,7 +2,7 @@
 //! the one without. Most crates have nothing in the second that the first hasn't, so it is read only where the text may tell them apart.
 
 use super::bodies::files_of;
-use crate::cfg::{NO_DEBUG_ASSERTIONS, PANIC_OF_PROFILE, UNKNOWN_IS_ON, asked_for, of_cfg};
+use crate::cfg::{NO_DEBUG_ASSERTIONS, UNKNOWN_IS_ON, asked_for, of_cfg};
 use crate::units::Built;
 use ra_ap_cfg::{CfgAtom, CfgDiff, CfgExpr, CfgOptions};
 use ra_ap_hir::Symbol;
@@ -30,7 +30,6 @@ fn has_one_without_test(db: &RootDatabase, krate: Crate, run: &Run) -> bool {
 /// What nagz can't tell is off, and on where [`UNKNOWN_IS_ON`] is there: what is found in one of the two alone is an error then.
 pub(super) fn build_as(db: &mut RootDatabase, krate: Crate, built: &Built) {
     let mut options = krate.cfg_options(db).clone();
-    let key = |key: &str, value: &str| CfgAtom::KeyValue { key: Symbol::intern(key), value: Symbol::intern(value) };
     let has = |name: &str| built.on.contains(name);
     let unknown_is_on = has(UNKNOWN_IS_ON);
     let (mut on, mut off) = (Vec::new(), Vec::new());
@@ -44,13 +43,27 @@ pub(super) fn build_as(db: &mut RootDatabase, krate: Crate, built: &Built) {
     let debug = if has(&of_cfg("debug_assertions")) { unknown_is_on } else { !has(NO_DEBUG_ASSERTIONS) };
     if debug { &mut on } else { &mut off }.push(super::flag("debug_assertions"));
     if built.tests { &mut on } else { &mut off }.push(super::flag("test"));
-    // Cargo gives a test no `panic` of a profile. A crate may have a build without `cfg(test)` too, and the levels are of that one alone then.
-    if unknown_is_on && (has(&of_cfg("panic")) || has(PANIC_OF_PROFILE)) {
-        off.push(key("panic", "unwind"));
-        on.push(key("panic", "abort"));
-    }
     options.apply_diff(CfgDiff::new(on, off));
+    // Where it has a build with `cfg(test)`, that one is read first.
+    if unknown_is_on && (has(&of_cfg("panic")) || (built.panic_of_profile() && !built.tests)) {
+        options.apply_diff(aborts());
+    }
     krate.set_cfg_options(db).to(options);
+}
+
+fn key(key: &str, value: &str) -> CfgAtom {
+    CfgAtom::KeyValue { key: Symbol::intern(key), value: Symbol::intern(value) }
+}
+
+/// What `panic = "abort"` changes.
+fn aborts() -> CfgDiff {
+    CfgDiff::new(vec![key("panic", "abort")], vec![key("panic", "unwind")])
+}
+
+/// Whether only the build of `krate` without `cfg(test)` has the `panic` that a profile may set, and has it here.
+fn aborts_without_test(krate: Crate, run: &Run) -> bool {
+    let built = run.as_ref().and_then(|run| run.get(&krate));
+    built.is_some_and(|built| built.panic_of_profile() && built.on.contains(UNKNOWN_IS_ON))
 }
 
 /// Those of `crates` that have, or depend on a crate of the workspace that has, something that only a build without `cfg(test)` has.
@@ -59,7 +72,10 @@ pub(super) fn told_apart(db: &RootDatabase, crates: &[Crate], run: &Run) -> Vec<
         let files = || files_of(db, crate_def_map(db, *k));
         k.data(db).origin.is_local()
             && has_one_without_test(db, *k, run)
-            && files().iter().any(|f| tells_test_apart(db.file_text(*f).text(db)))
+            && files().iter().any(|f| {
+                let text = db.file_text(*f).text(db);
+                tells_test_apart(text) || (aborts_without_test(*k, run) && asks_for_panic(text))
+            })
     };
     let told: HashSet<Crate> = all_crates(db).iter().copied().filter(is_told).collect();
     let is_of_one = |k: &Crate| told.contains(k) || k.transitive_deps(db).iter().any(|of| told.contains(of));
@@ -72,14 +88,27 @@ pub(super) fn take_test(db: &mut RootDatabase, run: &Run) {
     let ours: Vec<Crate> =
         all_crates(db).iter().copied().filter(|k| k.data(db).origin.is_local() && has_one_without_test(db, *k, run)).collect();
     for krate in ours {
-        let options = without_test(krate.cfg_options(db));
+        let options = without_test(krate.cfg_options(db), aborts_without_test(krate, run));
         krate.set_cfg_options(db).to(options);
     }
 }
 
-fn without_test(options: &CfgOptions) -> CfgOptions {
+/// Takes `cfg(test)` from the crates of this machine's files that `run` doesn't have, such as a dependency by a path that is no member:
+/// rust-analyzer gives it to them too, and cargo never does.
+pub(super) fn take_test_from_others(db: &mut RootDatabase, run: &HashMap<Crate, Built>) {
+    let others: Vec<Crate> = all_crates(db).iter().copied().filter(|k| k.data(db).origin.is_local() && !run.contains_key(k)).collect();
+    for krate in others {
+        let options = without_test(krate.cfg_options(db), false);
+        krate.set_cfg_options(db).to(options);
+    }
+}
+
+fn without_test(options: &CfgOptions, aborts_then: bool) -> CfgOptions {
     let mut options = options.clone();
     options.apply_diff(CfgDiff::new(Vec::new(), vec![super::flag("test")]));
+    if aborts_then {
+        options.apply_diff(aborts());
+    }
     options
 }
 
@@ -101,7 +130,8 @@ pub(crate) struct Options {
 impl Options {
     pub(super) fn of(db: &RootDatabase, krate: Crate, run: &Run) -> Options {
         let options = krate.cfg_options(db).clone();
-        Options { without_test: has_one_without_test(db, krate, run).then(|| without_test(&options)), options }
+        let aborts_then = aborts_without_test(krate, run);
+        Options { without_test: has_one_without_test(db, krate, run).then(|| without_test(&options, aborts_then)), options }
     }
 
     /// The build that has what is under all of `cfgs`: the one with `cfg(test)` if it does.
@@ -135,6 +165,18 @@ fn tells_test_apart(text: &str) -> bool {
         || ["cfg_if", "cfg_select"].iter().any(|name| words(text).any(|word| word == *name))
         || attrs.any(|(within, _)| names_test(within) && words(within).any(|word| word == "path"))
         || cfgs.any(|(within, rest)| names_test(within) && is_a_macro(rest))
+}
+
+/// Whether `text` may have a predicate on `panic`.
+fn asks_for_panic(text: &str) -> bool {
+    if !text.contains("panic") {
+        return false;
+    }
+    let text = &code_of(text);
+    text.match_indices("panic").any(|(at, name)| {
+        let is_compared = text[at + name.len()..].trim_start().strip_prefix('=').is_some_and(|rest| !rest.starts_with(['=', '>']));
+        is_compared && !text[..at].ends_with(is_part_of_a_word)
+    })
 }
 
 /// `text` with a space for each string and comment: a test may have a crate's text in one.
@@ -208,6 +250,16 @@ mod tests {
             "/// Not `#[cfg(not(test))]`.\nfn f() { g(\"#[cfg(not(test))]\", r#\"cfg_if! { test }\"#) } // cfg_if!",
         ] {
             assert!(!tells_test_apart(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_text_asks_for_panic_only_where_it_compares_it() {
+        for text in ["#[cfg(panic = \"abort\")]\nfn f() {}", "cfg_select! { panic=\"unwind\" => {} _ => {} }"] {
+            assert!(asks_for_panic(text), "{text}");
+        }
+        for text in ["", "panic!(\"panic = 1\")", "// panic = \"abort\"", "let no_panic = 1;", "a.panic == 1", "match x { panic => 1 }"] {
+            assert!(!asks_for_panic(text), "{text}");
         }
     }
 }

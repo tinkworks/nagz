@@ -339,7 +339,7 @@ nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --
 
 - `--features` (also `package/feature`), `--all-features`, `--no-default-features`, `--target` (repeatable), `-p`/`--package`, `--workspace`,
   `--exclude`, `--lib`, `--bins`, `--bin NAME`, `--tests`, `--examples`, `--benches`, `--all-targets`, `--profile NAME` and `--release` mean what
-  they mean to cargo. `--locked`, `--frozen` and `--offline` are taken and change nothing. As with cargo, one flag alone leaves the rest at cargo's
+  they mean to cargo. `--locked`, `--frozen` and `--offline` change nothing but with `--types`, which runs cargo and hands them on. As with cargo, one flag alone leaves the rest at cargo's
   defaults, which aren't those of nagz without flags: `nagz . --features x` lints the libraries and binaries of the root's package, or of
   the `default-members`, and no tests. `--profile test` builds what is asked for with `cfg(test)`, as in `cargo check`.
 - Without `--target`, `CARGO_BUILD_TARGET` counts, and then `build.target` in cargo's configuration: one target in the nearest place that has any.
@@ -702,7 +702,8 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   compile isn't read. Another target needs no `std` of its own, only the source. Build scripts and proc macros are built for the whole workspace, also where `-p` names
   one package. What nagz can't tell of a build stays an error: a finding under a name that a build script sets is one, though
   rust-analyzer ran the script. A package outside of the workspace has the features that all members together ask of it. Each
-  configuration and target is loaded for itself, and read up to three times where `debug_assertions`, `panic` or a feature isn't known.
+  configuration and target is loaded for itself, and read in two ways where `debug_assertions`, `panic` or a feature isn't known: a finding that is
+  there in one of them alone, as where a `cfg` in another crate decides a type, is an error (exit code 4) and not a finding.
 - **What has no answer is an error** (exit code 4, with the file and line): a receiver, an operand or an `Option` without a type, a divisor or a bound whose
   constant rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, a place in a macro's
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that

@@ -40,7 +40,7 @@ use crate::files::Files;
 use crate::modtree::View;
 use crate::needed::Whole;
 use crate::source::{LineIndex, Sites, lint_typed, predicate};
-use crate::tree::{InCrates, Spot, lint_builds_then, lint_files, on_threads, place_of, with_crates};
+use crate::tree::{InCrates, Open, Spot, lint_builds_then, lint_files, on_threads, place_of, with_crates};
 use crate::units::{Built, Part, Units};
 use crate::{Build, Cache, Config, Configuration, Dir, Finding, Level, Lint, Report, cfg, nesting};
 use bodies::Answers;
@@ -186,46 +186,58 @@ struct Tiers {
     threads: usize,
     /// Cargo and the build scripts ran once for each of these.
     workspaces: Vec<(load::Flags, load::Workspace)>,
-    /// The last answers, with what was asked: a build that hangs on what nagz can't tell is linted twice, and most often the types say the same.
-    last: Option<(Asked, Vec<Tier>)>,
+    /// The last answers, with what was asked, in the same order: a build that hangs on what nagz can't tell is linted twice, and the second time
+    /// asks for what the first did and more.
+    last: Option<(Asked, Vec<Vec<Tier>>)>,
     work: Option<Work>,
 }
 
 /// The parts of a build, each with cargo's flags for it, and what is looked for there.
 struct Asked {
-    parts: Vec<(load::Flags, Part)>,
+    /// Each in the ways that it may be.
+    parts: Vec<Vec<(load::Flags, Part)>>,
     lints: Wanted,
 }
 
 impl Tiers {
-    /// Puts the answers for the build `build` of the tree `whole`, whose crates are its units, in `report`.
-    fn answer(&mut self, whole: &Whole<'_>, build: &Build, files: &[InCrates<'_>], report: &mut Report) -> Result<(), Error> {
+    /// Puts the answers for the build `build` of the tree `whole`, whose crates are its units, in `report`. A finding that is there in one way
+    /// that a part may be and not in the other isn't in the report: what decides may be a `cfg` in another crate, far from the finding.
+    fn answer(&mut self, whole: &Whole<'_>, build: &Build, files: &[InCrates<'_>], report: &mut Report) -> Result<Open, Error> {
         let lints = wanted(files);
-        let Some(units) = whole.units.as_ref().filter(|_| !lints.is_empty()) else { return Ok(()) };
+        let Some(units) = whole.units.as_ref().filter(|_| !lints.is_empty()) else { return Ok(Open::default()) };
         refuse_too_deep(report)?;
         let asked = Asked { parts: self.parts(units, build, whole.root()), lints };
-        let last = self.last.take().filter(|(last, _)| last.parts == asked.parts && last.lints.is_as(&asked.lints));
-        let tiers = match last {
-            Some((_, tiers)) => tiers,
-            None => self.read(&asked)?,
-        };
+        let tiers = self.read(&asked)?;
         let before = std::mem::take(&mut report.findings);
-        let mut findings: BTreeMap<Spot, Finding> = BTreeMap::new();
+        let (mut sure, mut open): (BTreeMap<Spot, Finding>, BTreeMap<Spot, Finding>) = Default::default();
         let mut untyped = BTreeSet::new();
-        for tier in &tiers {
-            report.findings.clone_from(&before);
-            tier.answer(files, &asked.lints, self.threads, report);
-            findings.extend(std::mem::take(&mut report.findings).into_iter().map(|found| (place_of(&found), found.1)));
-            untyped.extend(std::mem::take(&mut report.untyped));
+        for ways in &tiers {
+            let mut found: Vec<BTreeMap<Spot, Finding>> = Vec::new();
+            for tier in ways {
+                report.findings.clone_from(&before);
+                tier.answer(files, &asked.lints, self.threads, report);
+                found.push(std::mem::take(&mut report.findings).into_iter().map(|found| (place_of(&found), found.1)).collect());
+                untyped.extend(std::mem::take(&mut report.untyped));
+            }
+            let spots: Vec<BTreeSet<Spot>> = found.iter().map(|found| found.keys().cloned().collect()).collect();
+            for (spot, finding) in found.into_iter().flatten() {
+                let in_each = spots.iter().all(|spots| spots.contains(&spot));
+                if in_each { &mut sure } else { &mut open }.insert(spot, finding);
+            }
         }
-        report.findings = findings.into_iter().map(|((path, ..), f)| (path.to_string_lossy().into_owned(), f)).collect();
+        // Another part's crate may have it for sure.
+        open.retain(|spot, _| !sure.contains_key(spot));
+        let shown =
+            |found: BTreeMap<Spot, Finding>| found.into_iter().map(|((path, ..), f)| (path.to_string_lossy().into_owned(), f)).collect();
+        report.findings = shown(sure);
         report.untyped = untyped.into_iter().collect();
+        let is_unsure = asked.parts.iter().flatten().any(|(_, part)| part.is_unsure());
         self.last = Some((asked, tiers));
-        Ok(())
+        Ok(Open { is_unsure, findings: shown(open) })
     }
 
     /// The parts of `units`, with the paths that rust-analyzer has for those below `from`.
-    fn parts(&self, units: &Units, build: &Build, from: &Path) -> Vec<(load::Flags, Part)> {
+    fn parts(&self, units: &Units, build: &Build, from: &Path) -> Vec<Vec<(load::Flags, Part)>> {
         let here = |path: &Path| self.root.join(path.strip_prefix(from).unwrap_or(path));
         let moved = |crates: BTreeMap<(PathBuf, PathBuf), Built>| {
             crates.into_iter().map(|((dir, root), built)| ((here(&dir), here(&root)), built)).collect::<BTreeMap<_, _>>()
@@ -239,16 +251,27 @@ impl Tiers {
                 all_features: build.all_features,
                 no_default_features: build.no_default_features,
                 profile: build.profile.clone(),
+                locked: build.locked,
+                offline: build.offline,
                 debug_assertions: !part.read.values().any(|built| built.on.contains(cfg::NO_DEBUG_ASSERTIONS)),
             };
             (flags, part)
         };
-        units.parts().into_iter().map(with_flags).collect()
+        units.parts().into_iter().map(|ways| ways.into_iter().map(with_flags).collect()).collect()
     }
 
-    fn read(&mut self, asked: &Asked) -> Result<Vec<Tier>, Error> {
+    /// The answers for each part of `asked`, in each way: the last ones where they are of the same.
+    fn read(&mut self, asked: &Asked) -> Result<Vec<Vec<Tier>>, Error> {
+        let last = self.last.take().filter(|(last, _)| last.lints.is_as(&asked.lints));
+        let mut last: Vec<_> =
+            last.into_iter().flat_map(|(last, tiers)| last.parts.into_iter().flatten().zip(tiers.into_iter().flatten())).collect();
         let mut tiers = Vec::new();
-        for (flags, part) in &asked.parts {
+        for of in asked.parts.iter().flatten() {
+            if let Some(at) = last.iter().position(|(before, _)| before == of) {
+                tiers.push(last.swap_remove(at).1);
+                continue;
+            }
+            let (flags, part) = of;
             let start = Instant::now();
             let at = if let Some(at) = self.workspaces.iter().position(|(of, _)| of == flags) {
                 at
@@ -274,7 +297,8 @@ impl Tiers {
             tier.elsewhere = owned.iter().enumerate().filter(|(i, _)| *i != at).flat_map(|(_, files)| files).cloned().collect();
             tier.packages.clone_from(&packages);
         }
-        Ok(tiers)
+        let mut tiers = tiers.into_iter();
+        Ok(asked.parts.iter().map(|ways| tiers.by_ref().take(ways.len()).collect()).collect())
     }
 }
 
@@ -349,6 +373,7 @@ impl Loaded {
                 for (krate, built) in &run {
                     builds::build_as(&mut db, *krate, built);
                 }
+                builds::take_test_from_others(&mut db, &run);
                 (crates, Some(run))
             }
         };
