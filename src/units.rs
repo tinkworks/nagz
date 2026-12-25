@@ -30,7 +30,7 @@ pub struct Build {
     pub features: Vec<String>,
     pub all_features: bool,
     pub no_default_features: bool,
-    /// `--target`: triples, or `host-tuple`. Without one, what `CARGO_BUILD_TARGET` or cargo's configuration names counts.
+    /// `--target`: triples, or `host-tuple`. Without one, what `CARGO_BUILD_TARGET` and cargo's configuration name counts.
     pub targets: Vec<String>,
     /// `--package`: names, or patterns of them.
     pub packages: Vec<String>,
@@ -45,7 +45,7 @@ pub struct Build {
     pub examples: bool,
     pub benches: bool,
     pub all_targets: bool,
-    /// `--profile`, or `release` for `--release`: it decides `debug_assertions`.
+    /// `--profile`, or `release` for `--release`: it decides `debug_assertions`, and `test` builds what is asked for with `cfg(test)`.
     pub profile: Option<String>,
     /// `--locked`, `--frozen` or `--offline`, which change nothing here: nagz has cargo do nothing.
     pub locked: bool,
@@ -140,9 +140,15 @@ impl Build {
         self.lib || self.bins || !self.bin.is_empty() || self.tests || self.examples || self.benches || self.all_targets
     }
 
+    /// Whether each crate that is asked for is built with `cfg(test)` alone: `cargo check` does so for the profile with this very name, not
+    /// for one that inherits it.
+    fn is_of_tests(&self) -> bool {
+        self.profile.as_deref() == Some("test")
+    }
+
     /// Whether cargo has the dependencies that only tests, benchmarks and examples need.
     fn has_dev(&self) -> bool {
-        self.tests || self.examples || self.benches || self.all_targets
+        self.is_of_tests() || self.tests || self.examples || self.benches || self.all_targets
     }
 }
 
@@ -552,14 +558,15 @@ fn is_old_resolver(root: &Table) -> bool {
     said.map_or_else(|| edition.is_none_or(|e| matches!(e, "2015" | "2018")), |resolver| resolver == "1")
 }
 
-/// The targets that a run builds for: the flags', or the environment's, or those of the nearest configuration of cargo's.
+/// The targets that a run builds for: the flags', or those of the environment and of cargo's configuration.
 fn triples(files: &Whole<'_>, build: &Build, by_environment: Option<&str>) -> Result<Vec<Option<String>>, String> {
-    let named = if !build.targets.is_empty() {
-        build.targets.clone()
-    } else if let Some(target) = by_environment {
-        vec![target.to_string()]
+    let named = if build.targets.is_empty() {
+        crate::builds::configured_targets(files, by_environment).ok_or(
+            "which target cargo builds for isn't known: a configuration of cargo's has an `include` or can't be read. Name it with \
+             `--target`, which takes `host-tuple` for this machine",
+        )?
     } else {
-        crate::builds::configured_targets(files)
+        build.targets.clone()
     };
     let mut out: Vec<Option<String>> = Vec::new();
     for name in named {
@@ -790,6 +797,7 @@ impl Graph<'_> {
                 } else {
                     (matches!(kind, Kind::Lib | Kind::Bin), false)
                 };
+                let (plain, tests) = if build.is_of_tests() { (false, plain || tests) } else { (plain, tests) };
                 if !(plain || tests) {
                     continue;
                 }
@@ -972,6 +980,19 @@ mod tests {
         assert_eq!(of(&files("2"), ""), ["a Lib Plain", "b Lib Plain"]);
         assert_eq!(of(&files("2"), "-p a --examples --lib"), ["a Lib Plain", "b Lib Plain x"]);
         assert_eq!(of(&files("1"), ""), ["a Lib Plain", "b Lib Plain x"]);
+    }
+
+    /// Each as `cargo check` 1.100.1 has it (2026-12-25).
+    #[test]
+    fn the_profile_test_builds_what_is_asked_for_as_tests_and_no_other_does() {
+        let a = "[lib]\ntest = false\n[dev-dependencies]\nb = { path = \"../b\", features = [\"x\"] }\n";
+        let mut files = workspace("2", a, "[features]\nx = []\n");
+        files[0].1 += "[profile.mine]\ninherits = \"test\"\n";
+        files.push(("a/examples/e.rs".into(), String::new()));
+        assert_eq!(of(&files, "-p a --profile test"), ["a Lib Test", "b Lib Plain x"]);
+        assert_eq!(of(&files, "-p a --profile test --lib"), ["a Lib Test", "b Lib Plain x"]);
+        assert_eq!(of(&files, "-p a --profile test --examples"), ["a Example Test", "a Lib Plain", "b Lib Plain x"]);
+        assert_eq!(of(&files, "-p a --profile mine"), ["a Lib Plain"]);
     }
 
     #[test]

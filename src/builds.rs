@@ -334,15 +334,33 @@ pub(crate) fn names_a_target(files: &Whole<'_>) -> bool {
     configurations(files).into_iter().flatten().filter_map(|text| text.parse::<Table>().ok()).any(|doc| !build_targets(&doc).is_empty())
 }
 
-/// The targets that cargo's configuration names, from the nearest file that has any: those in the root, above it and then in cargo's own
-/// directory.
-pub(crate) fn configured_targets(files: &Whole<'_>) -> Vec<String> {
-    let named = |text: String| -> Vec<String> {
-        let doc: Table = text.parse().unwrap_or_default();
-        build_targets(&doc).iter().map(|t| t.as_str().unwrap_or("?").to_string()).collect()
-    };
-    let nearest = configurations(files).into_iter().flatten().map(named).find(|targets| !targets.is_empty());
-    nearest.unwrap_or_else(|| cfg::targets_named(&files.environment))
+/// The targets that `CARGO_BUILD_TARGET`, which is `by_environment`, and cargo's configuration name: one target where the nearest of them
+/// that has any says it, or the lists of all, which cargo joins, with the variable's too. The files are those in the root, above it and then in
+/// cargo's own directory. `None` when an `include`, or a file that can't be read, may name another.
+pub(crate) fn configured_targets(files: &Whole<'_>, by_environment: Option<&str>) -> Option<Vec<String>> {
+    let mut out: Vec<String> = by_environment.map(String::from).into_iter().collect();
+    for text in configurations(files) {
+        let doc: Table = text?.parse().ok()?;
+        let named = build_targets(&doc).iter().map(|t| t.as_str().unwrap_or("?").to_string());
+        // What a file says itself goes before what it includes.
+        if doc.get("build").and_then(|build| build.get("target")).is_some_and(|target| !target.is_array()) {
+            return Some(if out.is_empty() { named.collect() } else { out });
+        }
+        out.extend(named);
+        if doc.contains_key("include") {
+            return None;
+        }
+    }
+    let of_home = cfg::targets_named(&files.environment);
+    // As `by_configuration` has one that it can't tell.
+    if of_home.iter().any(|name| name == "?") {
+        return None;
+    }
+    // Whether one alone was in a list isn't kept. It is taken for a target that the variable replaces.
+    if by_environment.is_none() || of_home.len() > 1 {
+        out.extend(of_home);
+    }
+    Some(out)
 }
 
 /// What cargo's configuration sets for every package: the files that cargo reads when it runs in the root, and the environment

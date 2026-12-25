@@ -99,6 +99,55 @@ fn a_target_s_code_is_linted_and_no_other_s() {
     assert_eq!(dir.found(both), ["src/lib.rs:1", "src/lib.rs:2", "src/lib.rs:3", "src/lib.rs:4", "src/lib.rs:5", "src/w.rs:1"]);
 }
 
+/// Each as `cargo check` 1.100.1 has it, or an error (2026-12-25).
+#[test]
+fn a_target_that_the_configuration_may_name_elsewhere_is_an_error() {
+    let of = |config: &str, home: &str| {
+        Dir::new(&[
+            ("Cargo.toml", &package("")),
+            ("src/lib.rs", &under(&["windows", "target_family = \"wasm\"", "unix"])),
+            (".cargo/config.toml", config),
+            ("no-home/config.toml", home),
+        ])
+    };
+    let include = "include = [\"more.toml\"]\n";
+    let (one, list) = ("[build]\ntarget = \"wasm32-unknown-unknown\"\n", "[build]\ntarget = [\"wasm32-unknown-unknown\"]\n");
+    let windows = "[build]\ntarget = [\"x86_64-pc-windows-gnu\"]\n";
+    let with = |text: &str| format!("{include}{text}");
+    // A list is joined with the one that the other file has.
+    for (config, home) in [(include, ""), (include, one), ("", include), (&with(list), ""), (list, include), ("target = [", "")] {
+        let dir = of(config, home);
+        let (found, code, stderr) = dir.run("--lib");
+        assert_eq!((found.len(), code), (0, Some(2)), "{config}{home}: {stderr}");
+        assert!(stderr.contains("which target cargo builds for isn't known"), "{config}{home}: {stderr}");
+        let named = dir.run("--lib --target x86_64-pc-windows-gnu").0;
+        assert_eq!(named, ["src/lib.rs:1"], "{config}{home}");
+        // The list that it may name would be joined with the variable's.
+        assert_eq!(dir.run_with("--lib", &[("CARGO_BUILD_TARGET", "wasm32-unknown-unknown")]).1, Some(2), "{config}{home}");
+    }
+    // What a file names itself goes first, and one target ends the search.
+    assert_eq!(of(&with(one), "").found("--lib"), ["src/lib.rs:2"]);
+    assert_eq!(of(one, include).found("--lib"), ["src/lib.rs:2"]);
+    assert_eq!(of(list, windows).found("--lib"), ["src/lib.rs:1", "src/lib.rs:2"]);
+    // So does the variable, but a list has it too.
+    let by_environment = |config: &str| of(config, "").run_with("--lib", &[("CARGO_BUILD_TARGET", "x86_64-pc-windows-gnu")]).0;
+    assert_eq!(by_environment(one), ["src/lib.rs:1"]);
+    assert_eq!(by_environment(list), ["src/lib.rs:1", "src/lib.rs:2"]);
+}
+
+/// Each as `cargo clippy` 1.100.1 compiles it (2026-12-25).
+#[test]
+fn the_profile_test_lints_what_is_asked_for_as_a_test_s_build() {
+    let dir = Dir::new(&[
+        ("Cargo.toml", &(package("") + "[profile.mine]\ninherits = \"test\"\n")),
+        ("src/lib.rs", &under(&["test", "not(test)", "debug_assertions"])),
+    ]);
+    for args in ["--profile test", "--lib --profile test"] {
+        assert_eq!(dir.found(args), ["src/lib.rs:1", "src/lib.rs:3"], "{args}");
+    }
+    assert_eq!(dir.found("--profile mine"), ["src/lib.rs:2", "src/lib.rs:3"]);
+}
+
 #[test]
 fn a_module_with_no_file_counts_only_where_it_is_compiled() {
     let dir = Dir::new(&[("Cargo.toml", &package("")), ("src/lib.rs", "#[cfg(windows)]\nmod w;\n")]);
@@ -166,7 +215,8 @@ fn what_else_sets_debug_assertions_is_followed_or_an_error() {
         (String::new(), "include = [\"more.toml\"]\n".to_string()),
     ] {
         let dir = of(&manifest, &config);
-        unknown(&dir, "--lib", &[]);
+        // An `include` may name the target too.
+        unknown(&dir, if config.contains("include") { "--lib --target host-tuple" } else { "--lib" }, &[]);
         if !config.contains("include") {
             // Another profile has none of it, and it says what this one has anyway.
             assert_eq!(dir.found("--lib --release"), ["src/lib.rs:2"], "{manifest}{config}");

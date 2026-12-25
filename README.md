@@ -329,8 +329,9 @@ nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --
   `--exclude`, `--lib`, `--bins`, `--bin NAME`, `--tests`, `--examples`, `--benches`, `--all-targets`, `--profile NAME` and `--release` mean what
   they mean to cargo. `--locked`, `--frozen` and `--offline` are taken and change nothing. As with cargo, one flag alone leaves the rest at cargo's
   defaults, which aren't those of nagz without flags: `nagz . --features x` lints the libraries and binaries of the root's package, or of
-  the `default-members`, and no tests.
-- Without `--target`, `CARGO_BUILD_TARGET` counts, and then `build.target` in the nearest configuration of cargo's.
+  the `default-members`, and no tests. `--profile test` builds what is asked for with `cfg(test)`, as in `cargo check`.
+- Without `--target`, `CARGO_BUILD_TARGET` counts, and then `build.target` in cargo's configuration: one target in the nearest place that has any.
+  Cargo joins lists of targets, with the variable's too. Where an `include` may name a target, nagz refuses (exit 2) and asks for `--target`.
 - Features are resolved as cargo does: by the workspace's `resolver`, `dep/x`, `dep?/x` and `dep:x`, apart for build scripts and proc macros, and with
   dev-dependencies only where a test, an example or a benchmark is built. clippy also looks at the library of each member that a
   selected package depends on, and so does nagz.
@@ -344,7 +345,9 @@ nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --
 - Refused (exit 2), as with cargo: a package, feature, binary or profile that isn't there. Also refused: flags that compile no file, a target that rustc doesn't have
   built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base`, `--types`, `--fix` and
   `--check-cfg-off` beside these flags.
-- Not seen: what a package outside of the directory asks of one inside it, but for a `[patch]`, whose packages' features aren't known then.
+- Not seen: what a package outside of the directory asks of one inside it, but for a `[patch]`, whose packages' features aren't known then. Nor is
+  a finding whose code and whose level hang on the same unknown name: an `unwrap()` under `#[cfg(has_x)]` in a package that
+  allows the lint where `not(has_x)`.
 
 `--config-set FILE` lints several configurations in one run and parses each file once. The file has a name for each, with its flags as a text or a list:
 
