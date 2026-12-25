@@ -146,7 +146,7 @@ nearest directory's `include!` is for tests and another module loads the file. T
 
 ### Suggestions and `--fix`
 
-For 33 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
+For 67 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
 child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. The rest of #108's
 lints have none yet.
 
@@ -165,6 +165,15 @@ like any other, so read the diff. It goes with the options of a run on the whole
 A finding has no suggestion here, though clippy has one, where that turns on what the file doesn't say:
 
 - in the arguments of a macro, but for a token such as a literal: nagz has only tokens there;
+- where clippy's edit takes away parentheses, or a macro's, that the code around needs. It writes `!(a == b || a < b)` as `!a <= b` and
+  `dbg!(a + b) * 2` as `a + b * 2`, which may compile and mean something else;
+- `blocks_in_conditions`: when the block around has the name `res` already, which clippy's `let` takes;
+- `byte_char_slices` on the receiver of a method or an index: whether it needs a `*` is up to the types;
+- `checked_conversions` before edition 2021, whose prelude has no `TryFrom`;
+- `map_unwrap_or`: when `unwrap_or`'s argument may be of a type that Rust turns into another, as a reference is, or of one that isn't known;
+- `needless_bool_assign` on an `if` that isn't a statement: clippy writes a `;` there;
+- `non_ascii_literal` on a text that isn't composed: what clippy writes is up to the level of `unicode_not_nfc`;
+- `single_component_path_imports` under an attribute, which would go to the next item;
 - `needless_return`: on `return m!() + 1`, as the macro may expand to a block; on a `return` in an arm of a `match` whose other arms have a value; and on one with an attribute;
 - `needless_ifs`: when a macro, a struct or what looks like a constructor in the condition says whether it does anything;
 - `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust.

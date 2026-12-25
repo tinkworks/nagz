@@ -488,7 +488,7 @@ fn lint_for(
             return;
         }
         let (line, column) = lines.position(text, start);
-        let suggestion = metered("suggestions", || crate::suggest::of(lint, text, node, start, config));
+        let suggestion = metered("suggestions", || crate::suggest::of(lint, text, (node, start), &message, config));
         let finding = |level| Finding { lint, level, line, column, message: message.clone(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(finding));
     };

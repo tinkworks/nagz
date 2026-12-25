@@ -1,22 +1,10 @@
 //! The suggestions on blocks and what ends them: `if`, `else`, `return` and `()`.
 
+use super::sugg::{peel_parens, with_parens};
 use super::{At, Suggestion, edit, insert, sure};
 use crate::source::head_start;
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasAttrs};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextRange, TextSize};
-
-fn peel_parens(mut e: ast::Expr) -> Option<ast::Expr> {
-    while let ast::Expr::ParenExpr(p) = &e {
-        e = p.expr()?;
-    }
-    Some(e)
-}
-
-/// `node` and the parentheses around it: what clippy has as the expression's span.
-fn with_parens(node: &SyntaxNode) -> SyntaxNode {
-    let around = node.ancestors().skip(1).take_while(|n| n.kind() == SyntaxKind::PAREN_EXPR);
-    around.last().unwrap_or_else(|| node.clone())
-}
 
 /// An empty `else`.
 pub(super) fn needless_else(at: &At<'_>) -> Option<Suggestion> {
@@ -119,15 +107,13 @@ pub(super) fn collapsible_else_if(at: &At<'_>) -> Option<Suggestion> {
     }
     // An `expect` of the lint on the `if` isn't part of what clippy copies.
     let copied = TextRange::new(head_start(inner.syntax()), inner.syntax().text_range().end());
-    let line = &at.text[at.text[..usize::from(at.start)].rfind('\n').map_or(0, |n| n + 1)..];
-    let indent = line.find(|c: char| !c.is_whitespace())?;
     let space = if at.text[..usize::from(at.start)].ends_with(char::is_whitespace) { "" } else { " " };
-    let new = format!("{space}{}", reindented(at.source(copied), indent));
+    let new = format!("{space}{}", reindented(at.source(copied), at.indent(at.start)));
     sure(help, vec![edit(block.syntax().text_range(), new)])
 }
 
 /// Clippy's `reindent_multiline`: `text` with its lines after the first moved so that the least indented has `indent`.
-fn reindented(text: &str, indent: usize) -> String {
+pub(super) fn reindented(text: &str, indent: usize) -> String {
     [' ', '\t', ' '].into_iter().fold(text.to_string(), |text, with| {
         let after = |line: &str| line.find(|c| c != with).unwrap_or(line.len());
         let least = text.lines().skip(1).filter(|l| !l.is_empty()).map(after).min().unwrap_or(0);

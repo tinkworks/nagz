@@ -17,6 +17,7 @@ mod pure_macros;
 pub(in crate::syntax) mod spanless;
 mod units;
 
+pub(crate) use branches::peel_blocks_with_stmt;
 pub(crate) use options::Flow;
 
 use super::{Place, Sink};

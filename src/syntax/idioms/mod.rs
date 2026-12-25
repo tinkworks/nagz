@@ -15,6 +15,7 @@ mod std_calls;
 pub(crate) use approx_constant::known as known_constants;
 #[cfg(feature = "types")]
 pub(crate) use casts_and_ranges::{PARENS, int_value, is_parenthesized_bound, is_zero_cast, may_lose_parens, parenthesized, zero_to};
+pub(crate) use comparisons::is_null_call;
 #[cfg(feature = "types")]
 pub(crate) use comparisons::{CMP_NULL, ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
 #[cfg(feature = "types")]
