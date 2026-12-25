@@ -331,6 +331,9 @@ nagz's table, or pass `--check-cfg-off`.
 - Five lints report in such code by default too, as clippy runs them before it applies a `cfg`: `deprecated_cfg_attr`,
   `deprecated_clippy_cfg_attr`, `non_minimal_cfg`, `nonstandard_macro_braces` and `unnecessary_clippy_cfg`. In a file whose `mod` is switched off
   they don't: rustc never loads it.
+- Of a crate that a `#![cfg(..)]` in its root switches off, the attributes and docs above that line are still linted, at the levels that they set, as
+  rustc keeps those. In a module's file they aren't. Docs on both sides of that line are read as one text, so a link's definition or a closing
+  backtick below it can hide a finding above it.
 - Not seen, so that nagz may say nothing of code that clippy checks:
   - `--config` on cargo's own command line, and a toolchain whose own target isn't the one nagz was built for;
   - for a file whose `mod` is switched off, that it is loaded by a `mod` that a macro of another crate writes, or by a macro that is
@@ -358,7 +361,8 @@ nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --
   defaults, which aren't those of nagz without flags: `nagz . --features x` lints the libraries and binaries of the root's package, or of
   the `default-members`, and no tests. `--profile test` builds what is asked for with `cfg(test)`, as in `cargo check`.
 - Without `--target`, `CARGO_BUILD_TARGET` counts, and then `build.target` in cargo's configuration: one target in the nearest place that has any.
-  Cargo joins lists of targets, with the variable's too. Where an `include` may name a target, nagz refuses (exit 2) and asks for `--target`.
+  Cargo joins lists of targets, with the variable's too (not seen: `host-tuple` in a list in `CARGO_HOME`'s configuration, and a list of one
+  target there beside the variable). Where an `include` may name a target, nagz refuses (exit 2) and asks for `--target`.
 - Features are resolved as cargo does: by the workspace's `resolver`, `dep/x`, `dep?/x` and `dep:x`, apart for build scripts and proc macros, and with
   dev-dependencies only where a test, an example or a benchmark is built. clippy also looks at the library of each member that a
   selected package depends on, and so does nagz.
@@ -391,6 +395,15 @@ Compared with `cargo clippy` with the same flags and each ported lint at `--forc
 repository with CI's `--locked --all-targets --profile ci`, nagz gives 0 findings that clippy doesn't, where `--check-cfg-off` gives 339; on
 tinkworks/waaagh with 7 sets of flags, 2 `expect_used` in compiled code, which nagz has without flags too, and none in other code. No finding
 that `--check-cfg-off` has and clippy too is lost in any of them. To compare again: `cargo test --test props nagz_with_cargo_s_flags`, on random workspaces.
+
+On the 17 pinned repositories, with the flags of each of the 26 clippy runs that their CI makes (`python3 -I scripts/scoreboard.py corpus --all`, the same day and
+kind of machine):
+
+- At the repositories' own levels nagz gives clippy's findings, but for 2 `map_unwrap_or` in tot whose receiver's type the text doesn't say. It misses them without flags too.
+- With each ported lint at `--force-warn` no finding is in code that the run doesn't compile. `--check-cfg-off` gives 3,950 that clippy doesn't, and the flags leave 60, in compiled code:
+  nearly all `expect` on what can't fail (`Infallible`, `!`), 4 at a `tokio::select!` and 5 `doc_markdown`. nagz gives all 60 without flags too.
+- 80 findings of clippy's in simee are under names that its build scripts set (`hv`, `soft`). nagz names them, and 193 more that this machine's clippy
+  doesn't have, as unchecked (exit 4). No other is lost to the flags.
 
 ### Use it in a repository
 
@@ -818,12 +831,15 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   of its own, with that edition or that `clippy.toml`. `scoreboard/fixtures.json` is the last accepted result:
   CI fails when a lint that was at parity with clippy no longer is, or when a suggestion or a fix isn't clippy's ("Suggestions and `--fix`").
 - **Corpora** (`corpus`): real public repositories, a file each. `scoreboard/<name>.pin` has the commit and the
-  repository, then a line for each clippy run of the repository's own CI, `<workspace directory>: <arguments>`. Each is
-  fetched and compared twice: at its own lint levels, and with every ported lint forced to warn at every site, allowed
-  or not, in the files clippy compiled. Repositories allow or have fixed most sites, so the second is where a miss
-  shows. `scoreboard/<name>.json` is the last accepted result, with the sites where the two disagree. `--check` fails
+  repository, then a line for each clippy run of the repository's own CI, `<workspace directory>: <arguments>`. Each run is
+  compared with `nagz <the same arguments>` ("One configuration, or several"), so a finding in code that the run doesn't
+  compile is a false one, also when another run compiles it. That is done twice: at the repository's own lint levels, and with every
+  ported lint forced to warn at every site, allowed or not. Repositories allow or have fixed most sites, so the second is where a miss
+  shows. `scoreboard/<name>.json` is the last accepted result, with the sites where the two disagree, and those that nagz names as
+  unchecked for a `cfg` that it can't evaluate (exit 4). `--check` fails
   on a new one, or when fewer findings agree; `--update` records a result. The record is for one kind of host, since a
-  `cfg` differs between them: these are from an Apple silicon Mac, as the weekly job's runner is.
+  `cfg` differs between them: these are from an Apple silicon Mac, as the weekly job's runner is. A `--check` that fails prints the record
+  that `--update` would write there, to commit it from another machine.
   To add a repository, write its `.pin` and run `corpus <name> --update`. After porting a lint, run
   `corpus --all --update`: until then `--check` names the lint and doesn't check it.
   The lints clippy reports on simee have a seeded fixture each (`fixtures/seeded/`), so false negatives can be counted
@@ -848,7 +864,7 @@ where they also look for `debug/nagz`. `python3 -I scripts/test_scoreboard.py` t
 
 Known limits of the numbers: clippy sees one `cfg` set, and nagz checks what it can't tell to be off in it. Those below that count findings under
 a `cfg` that is off are from before 2026-12-24, when nagz reported them by default; `--check-cfg-off` gives them still.
-For a corpus with a clippy run that sets features, nagz runs with `--check-cfg-off`.
+Since 2026-12-25 nagz runs on a corpus with the arguments of each of its clippy runs; before, it ran once, and with `--check-cfg-off` where a run sets features.
 
 Lint levels stack as rustc's do (`fixtures/levels.rs.txt`): `Cargo.toml`'s `[lints]` (group names such as
 `restriction` included, in `priority` order), then the crate root's inner attributes, the `mod`s above the file
