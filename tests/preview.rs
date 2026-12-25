@@ -119,6 +119,10 @@ fn a_name_that_nagz_does_not_know_is_refused() {
         ("off = [\"warnings\"]", "no lint of clippy's"),
         ("on = []", "no key `on`"),
         ("check-cfg-off = \"yes\"", "neither `true` nor `false`"),
+        ("skip = \"src\"", "no list of names"),
+        ("skip = [\"../x\"]", "`../x` is not a path from the root"),
+        ("skip = [\"src\", \"/x\"]", "`/x` is not a path from the root"),
+        ("skip = [\".\"]", "`.` names no file"),
     ] {
         let report = run(&format!("[package.metadata.nagz]\n{table}\n"), LIB, &with(&["clippy::todo"]));
         assert!(reasons(&report).contains(said), "{table}: {}", reasons(&report));

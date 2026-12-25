@@ -10,15 +10,17 @@
 //! preview = ["clippy::todo"]      # or ["all"]
 //! off = ["clippy::unwrap_used"]   # not for nagz, whatever its level
 //! check-cfg-off = true            # also what is in code that a `cfg` leaves out of clippy's build here
+//! skip = ["bench"]                # not the files in there that no crate loads
 //! ```
 //!
 //! So does `--preview`, which comes after the table as `-W` comes after `[lints]`, and `--check-cfg-off` does what `check-cfg-off` does.
+//! `--skip` adds to `skip`.
 
 use crate::cargo_lints::CLIPPY_GROUPS;
 use crate::manifest::Lints;
 use crate::old_names::current;
 use crate::proven::PROVEN;
-use crate::{Config, Level, Lint, Rustflags};
+use crate::{Config, Level, Lint, Rustflags, Skip};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
@@ -97,6 +99,8 @@ pub(crate) struct Switches {
     off: BTreeSet<String>,
     /// Whether code that clippy's build here leaves out is checked too.
     pub(crate) check_cfg_off: bool,
+    /// Paths from the root, as in [`Config::skip`].
+    pub(crate) skip: Vec<PathBuf>,
 }
 
 impl Switches {
@@ -111,8 +115,8 @@ impl Switches {
             (None, None) => return Ok(Switches::default()),
         };
         let table = found.as_table().ok_or_else(|| format!("`{place}` is no table"))?;
-        if let Some(key) = table.keys().find(|key| !matches!(key.as_str(), "preview" | "off" | "check-cfg-off")) {
-            return Err(format!("`{place}` has no key `{key}`: only `preview`, `off` and `check-cfg-off`"));
+        if let Some(key) = table.keys().find(|key| !matches!(key.as_str(), "preview" | "off" | "check-cfg-off" | "skip")) {
+            return Err(format!("`{place}` has no key `{key}`: only `preview`, `off`, `check-cfg-off` and `skip`"));
         }
         let list = |key: &str| -> Result<Vec<&str>, String> {
             let names = table.get(key).map(|v| v.as_array().and_then(|l| l.iter().map(Value::as_str).collect::<Option<Vec<_>>>()));
@@ -133,6 +137,9 @@ impl Switches {
                 return Err(format!("`{place}.off`: `{name}` is no lint of clippy's and none that nagz ports"));
             }
             out.off.insert(current(name).to_string());
+        }
+        for path in list("skip")? {
+            out.skip.push(Skip::path_from(path).map_err(|why| format!("`{place}.skip`: `{path}` {why}"))?);
         }
         Ok(out)
     }
