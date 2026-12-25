@@ -384,7 +384,7 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
   lints it wants ("Proven and preview").
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
   isn't in them.
-- **On today's mains nothing is in the way in nagz.** On 2026-12-25 (UTC), nagz at 0bd198e with `skip` in its table ran with `nagz . -D warnings` on
+- **On today's mains nothing is in the way in nagz.** On 2026-12-25 (UTC), on a Linux x86_64 VM with 4 cores, nagz at 0bd198e with `skip` in its table ran with `nagz . -D warnings` on
   the main of each repository in the table above but nagz, with the table that the repository would need added to its root's `Cargo.toml`. All 27 exit 0 with
   no finding. So do nagz itself and the nested workspaces `desktop/` of spectra and rust-build, with `--preview all` and no table.
   Beside `preview = ["all"]` the table needs:
