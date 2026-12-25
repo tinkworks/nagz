@@ -21,7 +21,7 @@ use crate::{Cache, Config, Finding, Lint, crate_lints, nesting, reexports};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -67,25 +67,46 @@ pub struct Report {
     /// The files with a finding that no crate is seen to load and of which nothing is guessed, relative to the root: they were
     /// linted by themselves, without what a module above them would hand down.
     pub alone: Vec<String>,
-    /// What came of each path of [`Config::skip`], in its order.
+    /// What came of each path of [`Config::skip`], in its order, and then of each other one in the root's manifest.
     pub skips: Vec<Skip>,
     /// Path (relative to the root) and finding, in path then source order.
     pub findings: Vec<(String, Finding)>,
 }
 
-/// A path that the run was told to skip ([`Config::skip`]), and what came of it. A file in it is left out only when no crate
-/// that `cargo clippy --workspace` checks is seen to load it: by a target, a `mod` or a `#[path]`, in the tokens of a macro too.
+/// A path that the run was told to skip, by [`Config::skip`] or by `skip` in nagz's table of the root's manifest, and what came
+/// of it. A file in it is left out only when no crate that `cargo clippy --workspace` checks is seen to load it: by a target, a
+/// `mod` or a `#[path]`, in the tokens of a macro too.
 /// All else is as without the skip: the file is read, and what it says to others counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skip {
-    /// As it was given.
     pub path: PathBuf,
+    /// Whether the root's manifest alone names it, and not [`Config::skip`].
+    pub by_table: bool,
     /// Whether the tree has a Rust file there. One without says nothing, and is most likely a typing error.
     pub there: bool,
     /// How many files of the run were left out.
     pub left_out: usize,
     /// How many were linted all the same.
     pub linted: usize,
+}
+
+impl Skip {
+    /// The path that `given` names, from the root and in it, or what it is instead. The root itself isn't one.
+    ///
+    /// # Errors
+    ///
+    /// When it is absolute, has a `..` or names nothing below the root.
+    pub fn path_from(given: &str) -> Result<PathBuf, &'static str> {
+        let mut path = PathBuf::new();
+        for part in Path::new(given).components() {
+            match part {
+                Component::Normal(name) => path.push(name),
+                Component::CurDir => {}
+                _ => return Err("is not a path from the root, as findings are printed with"),
+            }
+        }
+        if path.as_os_str().is_empty() { Err("names no file or directory in the root") } else { Ok(path) }
+    }
 }
 
 const UNREADABLE: &str = "it can't be read as UTF-8 text, or is a link that leads out of the tree";
@@ -96,13 +117,17 @@ const CUT: &str = "not in every way that its crates have it: more than 256 diffe
 
 impl Report {
     /// Each path that wasn't checked, or not as clippy would have, and why. While there is one, no finding is not a clean
-    /// answer. A lint that the codebase has at deny and nagz doesn't check is one more, by the path of its manifest.
+    /// answer. A lint that the codebase has at deny and nagz doesn't check is one more, by the path of its manifest, and so is a
+    /// path that nagz's table skips and that has no Rust file: it is a typing error, or the files are gone.
     #[must_use]
     pub fn unchecked(&self) -> Vec<(String, String)> {
-        self.unchecked_files().into_iter().chain(self.lints.at_deny()).collect()
+        let gone = self.skips.iter().filter(|s| s.by_table && !s.there);
+        let gone =
+            gone.map(|s| ("Cargo.toml".to_string(), format!("`skip` in nagz's table names {}, where no Rust file is", s.path.display())));
+        self.unchecked_files().into_iter().chain(self.lints.at_deny()).chain(gone).collect()
     }
 
-    /// [`Report::unchecked`] without the lints.
+    /// [`Report::unchecked`] without the lints and the skips.
     #[must_use]
     pub fn unchecked_files(&self) -> Vec<(String, String)> {
         let lists = [
@@ -147,6 +172,8 @@ struct Packages<'f> {
     idle: Vec<(PathBuf, PathBuf)>,
     /// What the root's manifest says of the lints that are checked, and what the packages ask for beyond them.
     switches: Switches,
+    /// The paths to skip: the caller's, and after them those that only the root's table has.
+    skip: Vec<PathBuf>,
     asked: Asked,
 }
 
@@ -174,6 +201,7 @@ impl<'f> Packages<'f> {
             outside: BTreeSet::new(),
             idle: Vec::new(),
             switches: Switches::default(),
+            skip: base.skip.clone(),
             asked: Asked::default(),
             root,
         };
@@ -202,6 +230,7 @@ impl<'f> Packages<'f> {
             }
             packages.workspace_manifest = doc;
         }
+        packages.skip.extend(packages.switches.skip.iter().filter(|path| !base.skip.contains(path)).cloned());
         let need_types: Vec<Lint> = Lint::ALL.iter().copied().filter(|l| !base.types && l.needs_types()).collect();
         let (untyped, on) = packages.switches.on(&base.by_caller).split(&LintSet::of(&need_types));
         let only_built = !base.check_cfg_off && !packages.switches.check_cfg_off;
@@ -543,7 +572,7 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
         let view = View {
             above,
             builds: Builds::Plain,
-            of_root: None,
+            of_mod: None,
             private: true,
             open: false,
             hidden: false,
@@ -641,13 +670,14 @@ pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads:
     lint_scoped(&Whole::of_run(source, base), base, cache, threads, None).0
 }
 
-/// Each Rust file of `source` with the crates that have it, as [`lint_scoped`] lints it, given to `then`.
+/// Each Rust file of `source` that isn't skipped, with the crates that have it, as [`lint_scoped`] lints it, given to `then`.
 #[cfg(feature = "types")]
 pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, then: impl FnOnce(&[InCrates<'_>]) -> R) -> R {
-    let Walked { packages, files, read, tree, .. } = walk_crates(source, base, &Cache::default(), threads, &|_| true);
+    let Walked { packages, files, read, summaries, tree } = walk_crates(source, base, &Cache::default(), threads, &|_| true);
+    let set_aside = set_aside(&packages.skip, &files, &packages, &summaries);
     let in_tree: Vec<Config> = packages.configs.iter().map(Config::without_crate_root).collect();
     let guessed = Guessed::default();
-    let all = files.iter().zip(&read).filter_map(|((path, at), read)| {
+    let all = files.iter().zip(&read).filter(|((path, _), _)| !set_aside.contains(path)).filter_map(|((path, at), read)| {
         let text = std::str::from_utf8(&read.as_ref()?.bytes).ok()?;
         let mut crates = crates_of(tree.views(path), &packages, &in_tree);
         if crates.is_empty() {
@@ -1058,16 +1088,16 @@ fn in_a_skip(skip: &[PathBuf], packages: &Packages<'_>, path: &Path) -> bool {
     path.strip_prefix(&packages.root).is_ok_and(|path| skip.iter().any(|s| path.starts_with(s)))
 }
 
-/// [`Report::skips`], of the run's `files`.
-fn skips(skip: &[PathBuf], source: &Whole<'_>, files: &[&PathBuf], set_aside: &HashSet<PathBuf>) -> Vec<Skip> {
-    let one = |path: &PathBuf| {
+/// [`Report::skips`], of the run's `files`. The first `by_caller` of `skip` are the caller's.
+fn skips(skip: &[PathBuf], by_caller: usize, source: &Whole<'_>, files: &[&PathBuf], set_aside: &HashSet<PathBuf>) -> Vec<Skip> {
+    let one = |(i, path): (usize, &PathBuf)| {
         let at = source.root().join(path);
         let (left_out, linted): (Vec<&PathBuf>, Vec<&PathBuf>) =
             files.iter().filter(|p| p.starts_with(&at)).partition(|p| set_aside.contains(**p));
         let there = source.paths().iter().any(|p| p.extension().is_some_and(|e| e == "rs") && p.starts_with(&at));
-        Skip { path: path.clone(), there, left_out: left_out.len(), linted: linted.len() }
+        Skip { path: path.clone(), by_table: i >= by_caller, there, left_out: left_out.len(), linted: linted.len() }
     };
-    skip.iter().map(one).collect()
+    skip.iter().enumerate().map(one).collect()
 }
 
 /// A report of what isn't in a file's own answer: what of a crate is cut, outside, refused or warned about, and the directories
@@ -1078,7 +1108,7 @@ fn without_findings(
     packages: &Packages<'_>,
     tree: &ModTree,
     cut: &BTreeSet<PathBuf>,
-    (skip, set_aside): (&[PathBuf], &HashSet<PathBuf>),
+    set_aside: &HashSet<PathBuf>,
 ) -> Report {
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
     let said = |of_packages: &BTreeSet<(PathBuf, String)>, of_files: &BTreeSet<(PathBuf, String)>| {
@@ -1092,7 +1122,7 @@ fn without_findings(
         let own = path.ancestors().find(|dir| source.members.has(dir) || source.lists(&dir.join("Cargo.toml")));
         own.is_none_or(|dir| source.members.has(dir))
     };
-    let links = source.outside.iter().filter(|path| !in_a_skip(skip, packages, path) || a_member_s(path));
+    let links = source.outside.iter().filter(|path| !in_a_skip(&packages.skip, packages, path) || a_member_s(path));
     let loaded = tree.outside().iter().filter(|(_, by)| !set_aside.contains(by)).map(|(path, _)| path);
     let outside = loaded.chain(&packages.outside).chain(links).collect::<BTreeSet<_>>();
     Report {
@@ -1132,7 +1162,7 @@ pub(crate) fn lint_scoped(
     let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
     let (idle, guessed) = unseen_in(&packages, (&tree, &summaries), &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
-    let set_aside = set_aside(&base.skip, &files, &packages, &summaries);
+    let set_aside = set_aside(&packages.skip, &files, &packages, &summaries);
     let counts = |p: &PathBuf| asked(p) && !forgotten(p) && !idle.contains(p);
     let linted = |p: &PathBuf| counts(p) && !set_aside.contains(p);
     let configs = &packages.configs;
@@ -1193,7 +1223,7 @@ pub(crate) fn lint_scoped(
     for (path, f) in found.into_iter().filter(|(path, _)| !set_aside.contains(path)) {
         crate_wide.entry(shown(&path)).or_default().push(f);
     }
-    let mut report = without_findings(source, &packages, &tree, &cut, (&base.skip, &set_aside));
+    let mut report = without_findings(source, &packages, &tree, &cut, &set_aside);
     keep_summaries(&read, cache);
     // Without any crate, every file is linted by itself.
     let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains(&files[i].0);
@@ -1228,8 +1258,8 @@ pub(crate) fn lint_scoped(
     add_crate_wide(source, &mut report.findings, crate_wide, &package_levels);
     let unseen = files.iter().zip(&in_crates).filter(|((path, _), known)| !**known && !tree.is_empty() && linted(path));
     note_unseen(&mut report, &guessed, unseen.map(|((path, _), _)| path).collect(), root);
-    let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !base.skip.is_empty() && counts(p)).collect();
-    report.skips = skips(&base.skip, source, &counted, &set_aside);
+    let counted: Vec<&PathBuf> = files.iter().map(|(path, _)| path).filter(|p| !packages.skip.is_empty() && counts(p)).collect();
+    report.skips = skips(&packages.skip, base.skip.len(), source, &counted, &set_aside);
     (report, Elsewhere { guessed, by_macro, ..elsewhere })
 }
 

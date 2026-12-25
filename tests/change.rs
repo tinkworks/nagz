@@ -106,6 +106,8 @@ const ROOTS: &[&str] = &[
     "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"warn\"\n",
     "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"deny\"\n",
     "[workspace]\nmembers = [\"a\", \"b\"]\n",
+    "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"warn\"\n\
+     [workspace.metadata.nagz]\nskip = [\"a/src/x\", \"a/src/p.rs\", \"a/tests\"]\n",
 ];
 
 const PACKAGES: &[&str] = &[
