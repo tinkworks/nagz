@@ -129,7 +129,7 @@ fn every_single_edit_agrees() {
 
 /// What the workspace of `engine/props.rs` has no edits for: files and modules that come and go, items that move, imports of
 /// each scope, derives, sizes, and names that two items have. Each slot is a file's part, or a file that isn't always there.
-const SHAPES: [(&str, &str, &str); 12] = [
+const SHAPES: [(&str, &str, &str); 14] = [
     (
         "/low/lib.rs",
         "crate:low cfg:test",
@@ -139,6 +139,8 @@ pub mod deep;
 pub mod given;
 pub mod taken;
 mod calls;
+pub mod lends;
+mod borrows;
 @low_use@
 @low_items@
 pub fn pick() -> @pick@ { loop {} }
@@ -307,6 +309,73 @@ fn z() { given::by_default(); }
 fn aa() { given::third(1u16); }
 ",
     ),
+    // What `needless_borrow` takes from elsewhere: the type that a borrow is for, and which method a receiver has without it.
+    (
+        "/low/lends.rs",
+        "",
+        "pub struct Owned;
+impl Owned { @lend_own@ }
+pub trait Lends { fn lend(&self) {} }
+impl Lends for Owned {}
+@lend_by_ref@
+pub trait Marker {}
+pub trait Also { @also@ }
+@also_for@
+pub trait Beside { @beside@ }
+@beside_for@
+pub fn takes(o: @takes@) {}
+pub type Lent<'a> = @lent@;
+pub fn by_alias(o: Lent<'_>) {}
+pub struct Keeps<'a> { pub kept: @kept@ }
+pub struct Other;
+impl Other { pub fn lend(&self) {} }
+pub trait Weighs { fn weigh(&self) -> crate::Stuck { loop {} } }
+@weighs@
+pub trait Falls { fn weigh(&self) -> u8 { 1 } }
+impl Falls for &u8 {}
+",
+    ),
+    (
+        "/low/borrows.rs",
+        "",
+        "use crate::lends::{self, Lends, Owned};
+fn a(o: &Owned) { lends::takes(&o); }
+fn b(o: &Owned) { lends::by_alias(&o); }
+fn c(o: &Owned) { let _k = lends::Keeps { kept: &o }; }
+fn d(o: Owned) { (&o).lend(); }
+mod also { use crate::lends::{Also, Lends, Owned}; fn e(o: Owned) { (&o).lend(); } }
+mod beside { use crate::lends::{Beside, Lends, Owned}; fn f(o: Owned) { (&o).lend(); } }
+mod imports { use crate::lends::{Lends, Owned}; @lend_use@ fn g(o: Owned) { (&o).lend(); } }
+fn h(o: &Owned) { let _l: lends::Lent<'_> = &o; }
+fn i(o: Owned) { (&&o).lend(); }
+mod first { pub trait Through {} pub trait Veiled {} pub fn helper() -> Option<u8> { None } pub trait Carry { fn got(&self) -> u8 { 1 } } impl<T> Carry for T {} }
+mod second { pub use self::Through as Veiled; pub fn helper() -> u8 { 1 } pub trait Through { fn lend(self, n: u8) where Self: Sized {} } impl Through for crate::lends::Owned {} pub trait Carry { fn got(&self) -> crate::Stuck { loop {} } } impl<T> Carry for T {} }
+@lend_through@
+mod renamed { use super::through::Through; use crate::lends::{Lends, Owned}; fn j(o: Owned) { (&o).lend(); } }
+mod carries { use super::through::Carry; pub fn hides(o: &crate::lends::Owned) -> impl Sized { o.got() } }
+mod told { use crate::Leak; fn l(o: &crate::lends::Owned) { super::carries::hides(o).leak().unwrap(); } }
+mod weighed { use crate::lends::{Falls, Weighs}; pub fn hides() -> impl Sized { 1u8.weigh() } }
+mod sent { use crate::Leak; fn m() { super::weighed::hides().leak().unwrap(); } }
+mod foreign { @reach_use@ fn k(o: crate::lends::Owned) { o.reach().unwrap(); } }
+mod globbed { use super::through::*; use crate::lends::{Lends, Owned}; fn n(o: Owned) { (&o).lend(); } }
+mod helped { use super::through::*; fn p() { helper().unwrap(); } }
+mod handed { @hand_on@ }
+mod handled { use super::handed::*; fn q() { helper().unwrap(); } }
+mod veiled { use super::through::Veiled; use crate::lends::{Lends, Owned}; fn r(o: Owned) { (&o).lend(); } }
+mod names { @near@ pub use core::fmt::Debug as Shown; }
+mod near { use crate::lends::{Lends, Owned}; @near_use@ fn s(o: Owned) { (&o).lend(); } }
+mod shown { @shown_use@ fn t(o: crate::lends::Owned) { o.reach().unwrap(); } }
+mod twice { use super::through as onward; use self::onward::*; fn u() { helper().unwrap(); } }
+mod one { pub use super::first as onto; }
+mod two { pub use super::second as onto; }
+mod chain { @chain@ pub use onto::*; }
+mod chained { use super::chain::*; fn v() { helper().unwrap(); } }
+mod gated { @gated@ fn w() { helper().unwrap(); } }
+mod gated_trait { @gated@ use crate::lends::{Lends, Owned}; fn x(o: Owned) { (&o).lend(); } }
+mod sorts { @sorts@ }
+mod sorted { use super::sorts::Sort::*; fn y() { let Two = 1u8; Two.clone(); } }
+",
+    ),
     (
         "/low/deep/mod.rs",
         "",
@@ -365,7 +434,7 @@ mod picks { use low::Choice::*; pub fn two() { let Two = 1u8; Two.clone(); } }
     ),
 ];
 
-const PARTS: [(&str, &[&str]); 47] = [
+const PARTS: [(&str, &[&str]); 67] = [
     (
         "low_mods",
         &[
@@ -497,6 +566,46 @@ const PARTS: [(&str, &[&str]); 47] = [
             "} impl Sizes where u8: Clone { pub const fn moved(&self) -> usize { 1000 }",
         ],
     ),
+    ("lend_own", &["", "pub fn lend(self, n: u8) {}"]),
+    ("lend_by_ref", &["", "impl Lends for &Owned {}"]),
+    ("also", &["", "fn lend(self, n: u8) where Self: Sized {}"]),
+    // For every type that is marked, which `Owned` isn't: clippy asks for no more than such an `impl`.
+    ("also_for", &["impl<T: Marker> Also for T {}", "", "impl Also for Owned {}"]),
+    ("beside", &["fn lend(self, n: u8) where Self: Sized {}", "fn lends(self, n: u8) where Self: Sized {}"]),
+    ("beside_for", &["", "impl Beside for Owned {}", "impl<T: Marker> Beside for T {}", "impl Beside for Other {}"]),
+    ("takes", &["&Owned", "&&Owned", "&dyn Lends"]),
+    ("lent", &["&'a Owned", "&'a &'a Owned"]),
+    ("kept", &["&'a Owned", "&'a &'a Owned"]),
+    // Nobody reads `u8`: only the trait leads to the call, which hides what it gives.
+    ("weighs", &["", "impl Weighs for u8 {}"]),
+    // A trait of no crate of the workspace, which has its method for every type.
+    ("reach_use", &["", "pub use core::fmt::Debug;", "use core::fmt::Debug;"]),
+    ("lend_through", &["use first as through;", "use second as through;", "pub use second as through;"]),
+    ("lend_use", &["", "use crate::lends::Beside;", "pub use crate::lends::Beside;", "pub use crate::lends::Beside as _;"]),
+    // Beside it no fact is known after a change of `lend_through`, so it isn't in the first texts.
+    ("hand_on", &["pub fn helper() -> Option<u8> { None }", "pub use super::through::*;"]),
+    // A glob that gives what the path of a public one begins with.
+    ("chain", &["use super::one::*;", "use super::two::*;"]),
+    // Two private globs of which one is there: only their `cfg`s change.
+    (
+        "gated",
+        &[
+            "#[cfg(not(nothing))] use super::first::*; #[cfg(nothing)] use super::second::*;",
+            "#[cfg(nothing)] use super::first::*; #[cfg(not(nothing))] use super::second::*;",
+        ],
+    ),
+    // The same of two enums that a glob looks in.
+    (
+        "sorts",
+        &[
+            "#[cfg(not(nothing))] pub enum Sort { One } #[cfg(nothing)] pub enum Sort { One, Two }",
+            "#[cfg(nothing)] pub enum Sort { One } #[cfg(not(nothing))] pub enum Sort { One, Two }",
+        ],
+    ),
+    // Traits by a name that isn't theirs.
+    ("near", &["pub use crate::lends::Beside as Near;", "pub trait Near {}"]),
+    ("near_use", &["", "use super::names::Near;", "pub use super::names::Near;", "use super::names::Near as Nearer;"]),
+    ("shown_use", &["", "use super::names::Shown;", "pub use super::names::Shown;"]),
     ("no_extra", &["", "gone"]),
     ("no_more", &["", "gone"]),
     ("no_tests", &["", "gone"]),
@@ -559,6 +668,45 @@ fn every_single_change_of_shape_agrees() {
         wrong.extend(shapes_agree(&vec![0; PARTS.len()], &edits).err());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Edits after some that the first texts don't have.
+fn agree_after(start: &[(&str, usize)], edits: &[(&str, usize)]) {
+    let part = |name: &str| PARTS.iter().position(|(n, _)| *n == name).expect("a part");
+    let mut choices = vec![0; PARTS.len()];
+    start.iter().for_each(|(name, to)| choices[part(name)] = *to);
+    let edits: Vec<(usize, usize)> = edits.iter().map(|(name, to)| (part(name), *to)).collect();
+    if let Err(e) = shapes_agree(&choices, &edits) {
+        panic!("{e}");
+    }
+}
+
+/// An import shows only beside an `impl` that isn't in the first texts.
+#[test]
+fn an_import_of_a_trait_reaches_who_calls_its_methods() {
+    for import in ["lend_use", "near_use"] {
+        let edits: Vec<(&str, usize)> = (1..4).flat_map(|to| [(import, to), (import, 0)]).collect();
+        agree_after(&[("beside_for", 1)], &edits);
+    }
+}
+
+/// The first index has the trait's other name, and the files of now have neither that nor what imported it.
+#[test]
+fn an_import_that_goes_with_the_name_of_its_trait_reaches_who_called_it() {
+    agree_after(&[("beside_for", 1), ("near_use", 1)], &[("near_use", 0), ("near", 1)]);
+}
+
+/// Seen from the first index, the trait's method goes in the same change as the import that brought it in, a private or a public one.
+#[test]
+fn a_method_that_goes_with_the_import_of_its_trait_reaches_who_called_it() {
+    for import in [1, 2] {
+        agree_after(&[("beside_for", 2), ("lend_use", import)], &[("lend_use", 0), ("beside", 1)]);
+    }
+}
+
+#[test]
+fn an_import_that_leads_elsewhere_reaches_who_has_a_public_glob_of_it() {
+    agree_after(&[("hand_on", 1)], &[("lend_through", 1), ("lend_through", 0), ("lend_through", 2)]);
 }
 
 #[test]
@@ -625,6 +773,44 @@ fn the_shapes_have_findings_that_edits_elsewhere_change() {
             assert_ne!(at(&[], &place), at(&[(part, to)], &place), "{part} {place}");
         }
     }
+    let borrows = [
+        ("takes", 1, 2),
+        ("lent", 1, 3),
+        ("kept", 1, 4),
+        ("lend_own", 1, 5),
+        ("lend_by_ref", 1, 10),
+        ("also", 1, 6),
+        ("beside_for", 1, 7),
+        ("beside_for", 2, 7),
+        ("lent", 1, 9),
+    ];
+    for (part, to, line) in borrows {
+        let place = format!("borrows.rs:{line}");
+        assert!(at(&[], &place) && !at(&[(part, to)], &place), "{part} {to} {place}");
+    }
+    assert!(at(&[], "borrows.rs:14") && !at(&[("lend_through", 1)], "borrows.rs:14"));
+    assert!(!at(&[], "borrows.rs:19") && at(&[("reach_use", 1)], "borrows.rs:19"));
+    assert!(at(&[], "borrows.rs:18") && !at(&[("weighs", 1)], "borrows.rs:18"));
+    assert!(at(&[], "borrows.rs:16") && !at(&[("lend_through", 1)], "borrows.rs:16"));
+    for line in [20, 21, 24, 28] {
+        let place = format!("borrows.rs:{line}");
+        assert!(at(&[], &place) && !at(&[("lend_through", 1)], &place), "{place}");
+    }
+    assert!(at(&[], "borrows.rs:32") && !at(&[("chain", 1)], "borrows.rs:32"));
+    for line in [33, 34] {
+        let place = format!("borrows.rs:{line}");
+        assert!(at(&[], &place) && !at(&[("gated", 1)], &place), "{place}");
+    }
+    assert!(at(&[], "borrows.rs:36") && !at(&[("sorts", 1)], "borrows.rs:36"));
+    let marked = [("beside_for", 2), ("beside", 1), ("lend_use", 1)];
+    assert!(at(&marked[..2], "borrows.rs:8") && !at(&[marked[0], marked[2]], "borrows.rs:8"));
+    let handed = [("hand_on", 1), ("lend_through", 1)];
+    assert!(at(&handed[..1], "borrows.rs:23") && !at(&handed, "borrows.rs:23"));
+    let near = [("beside_for", 1), ("near_use", 1)];
+    assert!(at(&near[..1], "borrows.rs:26") && !at(&near, "borrows.rs:26"));
+    assert!(!at(&[], "borrows.rs:27") && at(&[("shown_use", 1)], "borrows.rs:27"));
+    let imported = [("beside_for", 1), ("lend_use", 1)];
+    assert!(at(&imported[..1], "borrows.rs:8") && !at(&imported, "borrows.rs:8"));
     for (part, line) in [("length", 13), ("count", 14), ("moved", 15)] {
         let place = format!("taken.rs:{line}");
         assert!(!at(&[], &place) && at(&[(part, 1)], &place), "{part} {place}");
