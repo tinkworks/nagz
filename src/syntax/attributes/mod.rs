@@ -44,7 +44,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&
         // The attributes of a call are gone with it.
         K::MACRO_CALL | K::MACRO_EXPR | K::MACRO_STMTS | K::MACRO_ITEMS | K::MACRO_PAT | K::MACRO_TYPE => {}
         _ => {
-            let list = list::of(node);
+            let list = list::of(node, &config.features);
             let is_item = is_item(node);
             if list.entries.is_empty() && !is_item {
                 return;
@@ -55,7 +55,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&
                 }
                 return;
             }
-            let [plain, test] = [false, true].map(|test| of_list(&list::in_build(node, test), node, config));
+            let [plain, test] = [false, true].map(|test| of_list(&list::in_build(node, test, &config.features), node, config));
             for found in &plain {
                 report(node, found.clone(), (!test.contains(found)).then_some("cfg(not(test))"));
             }
@@ -94,7 +94,7 @@ fn of_list(list: &list::List, node: &SyntaxNode, config: &Config) -> Vec<Found> 
         _ => {}
     }
     // These come after macros and `cfg`s are expanded: what a `cfg` takes away has no finding.
-    if !found.is_empty() && (list.removed || list::is_removed(node)) {
+    if !found.is_empty() && (list.removed || list::is_removed(node, &config.features)) {
         found.clear();
     }
     found

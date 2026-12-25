@@ -3,11 +3,12 @@
 
 use super::super::bare;
 use super::macros::{Rule, Token, may_give_include, may_glue, read, tokens};
+use super::under::Attributes;
 use crate::outline::{after_lines, is_comment};
 use ra_ap_rustc_lexer::TokenKind;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// The keys of an attribute whose string is a text or a name of something else.
 const TEXTS: &[&str] = &["about", "alias", "doc", "feature", "help", "long", "name", "path", "reason", "rename", "target_os"];
@@ -22,8 +23,8 @@ enum Mention<'a> {
 }
 
 /// Give `found` what `text` mentions other than to call it. A word is a call when `(` follows it, and a method or a function's
-/// own name when `.` or `fn` is before it; a turbofish is a mention.
-fn mentions<'a>(tokens: &[Token<'a>], found: &mut dyn FnMut(Mention<'a>)) {
+/// own name when `.` or `fn` is before it; a turbofish is a mention. `found` gets where each one's last token starts too.
+fn mentions<'a>(tokens: &[Token<'a>], found: &mut dyn FnMut(Mention<'a>, usize)) {
     // A mention, unless a `(` is next.
     let mut waiting = None;
     // The three tokens before, the last one last.
@@ -34,10 +35,10 @@ fn mentions<'a>(tokens: &[Token<'a>], found: &mut dyn FnMut(Mention<'a>)) {
     let mut paste: Option<(Vec<&str>, bool)> = None;
     for token in tokens {
         let word = token.text;
-        if let Some(mention) = waiting.take()
+        if let Some((mention, at)) = waiting.take()
             && token.kind != TokenKind::OpenParen
         {
-            found(mention);
+            found(mention, at);
         }
         let is_named = |before: &str| matches!(before, "." | "fn");
         match token.kind {
@@ -47,7 +48,7 @@ fn mentions<'a>(tokens: &[Token<'a>], found: &mut dyn FnMut(Mention<'a>)) {
                 if let Some((parts, false)) = paste.take()
                     && last[2] == ">"
                 {
-                    waiting = Some(Mention::Pasted(parts));
+                    waiting = Some((Mention::Pasted(parts), token.at));
                 }
             }
             TokenKind::Lt if last[2] == "[" => paste = Some((Vec::new(), is_named(last[1]))),
@@ -59,7 +60,7 @@ fn mentions<'a>(tokens: &[Token<'a>], found: &mut dyn FnMut(Mention<'a>)) {
                 }
                 // `..f` is a range, whose two dots are two tokens.
                 if !is_named(last[2]) || (last[1] == "." && last[2] == ".") {
-                    waiting = Some(Mention::Word(bare(word)));
+                    waiting = Some((Mention::Word(bare(word)), token.at));
                 }
             }
             TokenKind::Literal { .. } => {
@@ -71,15 +72,15 @@ fn mentions<'a>(tokens: &[Token<'a>], found: &mut dyn FnMut(Mention<'a>)) {
                     && !(last[2] == "=" && TEXTS.contains(&last[1]))
                     && let Some(path) = inside
                 {
-                    found(Mention::Text(bare(path.rsplit("::").next().unwrap_or(path).trim())));
+                    found(Mention::Text(bare(path.rsplit("::").next().unwrap_or(path).trim())), token.at);
                 }
             }
             _ => {}
         }
         last = [last[1], last[2], word];
     }
-    if let Some(mention) = waiting {
-        found(mention);
+    if let Some((mention, at)) = waiting {
+        found(mention, at);
     }
 }
 
@@ -123,7 +124,7 @@ impl Indirect {
     pub(super) fn of(text: &str) -> Indirect {
         let mut out = Indirect::default();
         let tokens = tokens(text);
-        mentions(&tokens, &mut |mention| match mention {
+        mentions(&tokens, &mut |mention, _| match mention {
             Mention::Word(_) => {}
             Mention::Text(name) => drop(out.texts.insert(name.to_string())),
             Mention::Pasted(parts) => out.pasted.add(parts),
@@ -143,9 +144,12 @@ impl Indirect {
 /// What a file says of the names that are looked for ([`scan`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Scan {
-    /// Those that it may use as a value.
+    /// Those that it may use as a value, whatever the build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) named: Vec<String>,
+    /// Those that it may use so only under attributes that may leave the use out of a build ([`super::under`]): each with those of one use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) under: Vec<(String, Vec<String>)>,
     /// It has an `include!`, whose file may name anything.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) includes: bool,
@@ -173,14 +177,30 @@ pub(crate) fn scan(text: &str, wanted: &BTreeSet<String>) -> Scan {
     if by_name || by_macro() {
         let mut pasted = Pasted::default();
         let tokens = tokens(text);
-        mentions(&tokens, &mut |mention| match mention {
-            Mention::Word(name) | Mention::Text(name) => named.extend(wanted.get(name)),
+        let mut places: BTreeMap<&String, Vec<usize>> = BTreeMap::new();
+        mentions(&tokens, &mut |mention, at| match mention {
+            Mention::Word(name) | Mention::Text(name) => {
+                if let Some(name) = wanted.get(name) {
+                    places.entry(name).or_default().push(at);
+                }
+            }
             Mention::Pasted(parts) => pasted.add(parts),
         });
         named.extend(wanted.iter().filter(|name| pasted.may_be(name)));
         let macros = read(&tokens, &|name| wanted.contains(name));
         named.extend(macros.glued.iter().filter_map(|name| wanted.get(name)));
         (out.rules, out.given, out.given_include) = (macros.rules, macros.given, macros.given_include);
+        places.retain(|name, _| !named.contains(name));
+        let attributes = if places.is_empty() { None } else { Attributes::of(text) };
+        for (name, places) in places {
+            let under: BTreeSet<Vec<String>> = places.iter().map(|at| attributes.as_ref().map_or_default(|a| a.around(*at))).collect();
+            // The first is the one with the fewest: none.
+            if under.first().is_none_or(Vec::is_empty) {
+                named.insert(name);
+            } else {
+                out.under.extend(under.into_iter().map(|attributes| (name.clone(), attributes)));
+            }
+        }
     }
     out.named = named.into_iter().cloned().collect();
     out

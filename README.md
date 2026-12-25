@@ -253,7 +253,7 @@ turn it on. Where one of these is there, nagz doesn't know, and it reports:
 
 | What is there | What isn't known to be off |
 |---|---|
-| A build script in the package | Every feature and every name but the target's, in that package: what the script prints isn't read, as it may come from any crate |
+| A build script in the package | Every feature and every name but the target's, in that package: what the script prints isn't read, as it may come from any crate. Of the names of other tools (`docsrs`, `loom`, `fuzzing`), those that the script's text has |
 | `--cfg x` in `rustflags` of cargo's configuration (`CARGO_HOME`'s too), `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` or `CARGO_TARGET_<triple>_RUSTFLAGS` | That name or feature, in every package |
 | A `rustc-wrapper` other than `sccache`, `ccache` and `cachepot`, or a configuration with an `include` | Every name but the target's |
 | A run in a workspace above, a `package.workspace` in the root's manifest, a member or a `path` dependency outside of the directory, or a `[patch]` in cargo's configuration | Every feature, in every package |
@@ -730,7 +730,8 @@ outside tests only when a member of the workspace, or a package that one depends
 `--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
 `has_x`: a `rustflags` in cargo's configuration (`CARGO_HOME`'s too) or the environment, or the
 package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
-only those of other tools, such as `fuzzing`, `coverage` or `miri`, never do. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
+only those of other tools, such as `fuzzing`, `coverage` or `docsrs`, don't unless the script's own text has the name. The lints that wait for the whole crate
+(`missing_safety_doc`, `module_inception`, `macro_metavars_in_unsafe`, `unused_async` of a `pub` function) say nothing of code under one all the same. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
 dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry.
 A `cfg_attr` for a feature or a target sets its level where its predicate is known to hold here, and only for code that the same
 run has: `#![cfg_attr(not(feature = "x"), forbid(unsafe_code))]` says nothing of code under `cfg(feature = "x")`. The target is

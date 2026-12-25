@@ -8,8 +8,9 @@ use crate::crate_lints::Source;
 use crate::files::{Files, normalize};
 use crate::hidden::Beside;
 use crate::syntax::uses::mentions::{Scan, scan};
+use crate::syntax::uses::unused_async::Values;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -32,7 +33,7 @@ impl Wanted {
 }
 
 /// Which names some of a directory's files may use as a value; `None` when that can't be told.
-type Named = Arc<Option<HashSet<String>>>;
+type Named = Arc<Option<Values>>;
 
 /// Those of each directory and names' key, each found once.
 type NamedByDir = HashMap<(PathBuf, String), Arc<OnceLock<Named>>>;
@@ -91,14 +92,10 @@ impl<'a> Texts<'a> {
 
     /// The names that `files` may use as a value, or `None` when one can't be read or has an `include!`, whose file may name
     /// anything.
-    pub(crate) fn scan_each<'p>(&self, files: impl IntoIterator<Item = &'p Path>, wanted: &Wanted) -> Option<HashSet<String>> {
-        let mut named = HashSet::new();
+    fn scan_each<'p>(&self, files: impl IntoIterator<Item = &'p Path>, wanted: &Wanted) -> Option<Values> {
+        let mut named = Values::default();
         for file in files {
-            let Scan { named: more, includes, .. } = self.scan(file, wanted)?;
-            if includes {
-                return None;
-            }
-            named.extend(more);
+            named.add(&self.scan(file, wanted).filter(|scan| !scan.includes)?, &[]);
         }
         Some(named)
     }
