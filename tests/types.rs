@@ -228,7 +228,8 @@ fn a_run_without_types_does_not_check_what_needs_them() {
     assert!(!stderr(&out).contains("only a run with --types"), "{}", stderr(&out));
 }
 
-/// What looks like a finding of theirs and has no answer: a type or a name that isn't there, and code that only another build has.
+/// What looks like a finding of theirs and has no answer: a type or a name that isn't there. Code that only the build without
+/// `cfg(test)` has is answered.
 #[test]
 fn a_shape_without_an_answer_is_said() {
     let map = "match o {\n        Some(x) => Some(x),\n        None => None,\n    };\n";
@@ -243,9 +244,9 @@ fn a_shape_without_an_answer_is_said() {
     dir.write("Cargo.toml", &format!("{PACKAGE}\n{MAPS}")).write("src/lib.rs", &lib);
     let out = dir.nagz(&["--types"]);
     let err = stderr(&out);
-    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    assert_eq!((out.status.code(), file_lines(&nagz(&out))), (Some(4), in_lib([15, 19])), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
-    assert_eq!(lines, ["3", "10", "15", "19", "23"], "{err}");
+    assert_eq!(lines, ["3", "10", "23"], "{err}");
 }
 
 /// What a table of the root says to have the lints on remainders and comparisons on in nagz.
@@ -287,6 +288,62 @@ fn what_macros_make_is_clippys() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let without = nagz(&dir.nagz(&[]));
     assert!(without.len() < clippys.len() / 2 && without.keys().all(|f| clippys.contains_key(f)), "{without:#?}");
+}
+
+/// Nagz has the findings that clippy has on `dir`, `least` or more of them, and an answer for everything.
+fn is_clippys(dir: &Dir, least: usize) {
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert!(clippys.len() >= least, "{}: {clippys:#?}", clippys.len());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// The levels that the crates below need: some of the lints are errors by default, and `unwrap` in a constant is allowed.
+const ALL_WARN: &str =
+    "[lints.clippy]\napprox_constant = \"warn\"\nexpect_used = \"warn\"\nmodulo_one = \"warn\"\nunwrap_used = \"warn\"\n\n";
+const IN_CONSTS: &str = "allow-expect-in-consts = false\nallow-unwrap-in-consts = false\n";
+
+/// A range's bound that is all a macro's call, and constants in the types of items.
+#[test]
+fn bounds_and_types_that_macros_make_are_clippys() {
+    let dir = Dir::new("made-heads");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{ALL_WARN}{}", all_on())).write("clippy.toml", IN_CONSTS);
+    dir.write("src/lib.rs", "#![allow(unused)]\npub mod heads;\npub mod ranges;\n");
+    dir.write("src/heads.rs", include_str!("types/made/heads.rs.txt")).write("src/ranges.rs", include_str!("types/made/ranges.rs.txt"));
+    is_clippys(&dir, 45);
+}
+
+/// What a `not(test)` keeps from the build with `cfg(test)`: calls, definitions, a `use`, modules, and another file for one.
+#[test]
+fn what_only_the_build_without_test_has_is_clippys() {
+    let dir = Dir::new("made-builds");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{ALL_WARN}{}", all_on()));
+    dir.write("src/builds.rs", include_str!("types/made/builds.rs.txt"));
+    // A module that a macro was given.
+    let given = "macro_rules! give {\n    ($($t:tt)*) => { $($t)* };\n}\n";
+    dir.write("src/lib.rs", &format!("#![allow(unused)]\n{given}pub mod builds;\ngive! {{\n    #[cfg(not(test))]\n    pub mod far;\n}}\n"));
+    dir.write("src/far.rs", &format!("{given}pub fn f(x: u8) {{\n    give!(x % 1);\n    let _ = 3 % 1;\n}}\n"));
+    dir.write("src/builds/real.rs", "pub fn r() {\n    let _ = 2 % 1;\n}\n");
+    dir.write("src/fake.rs", "pub fn r() {\n    let _ = 12 % 1;\n}\n");
+    // A test's crate has the library without `cfg(test)`.
+    dir.write("tests/it.rs", "#[test]\nfn it() {\n    one::builds::only(1);\n    let _ = 3 % 1;\n}\n");
+    is_clippys(&dir, 20);
+}
+
+/// A macro of a crate that isn't in the directory is reported where it is defined, and std's aren't.
+#[test]
+fn macros_defined_outside_of_the_directory_are_clippys() {
+    let dir = Dir::new("made-outside");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n");
+    dir.write("out/Cargo.toml", &head("out")).write("out/src/lib.rs", include_str!("types/made/outside.rs.txt"));
+    dir.write("in/Cargo.toml", &format!("{}[dependencies]\nout.path = \"../out\"\n\n{ALL_WARN}{}", head("in"), all_on()));
+    dir.write("in/src/lib.rs", include_str!("types/made/calls_outside.rs.txt"));
+    let inner = Dir(dir.0.join("in"));
+    is_clippys(&inner, 30);
+    let found = nagz(&inner.nagz(&["--types"]));
+    let outside = format!(" at {}:", dir.0.join("out/src/lib.rs").display());
+    assert!(found.keys().filter(|f| f.contains(&outside)).count() > 8, "{found:#?}");
 }
 
 /// A table of the root that has every lint of [`LINTS`] on in nagz.
@@ -336,8 +393,8 @@ fn calls_that_macros_of_other_crates_make_are_clippys() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
-/// A call that a macro that can't be expanded was given, or that only a build without `cfg(test)` gives one, has no answer; one that no
-/// lint has something to say of needs none.
+/// A call that a macro that can't be expanded was given has no answer, and one that only a build without `cfg(test)` gives a macro has a
+/// finding; one that no lint has something to say of needs none.
 #[test]
 fn a_call_in_arguments_without_an_answer_is_said() {
     let calls = [
@@ -369,9 +426,9 @@ fn a_call_in_arguments_without_an_answer_is_said() {
     assert_eq!(out.status.code(), Some(4), "{err}");
     let lines: BTreeSet<usize> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()?.parse().ok()).collect();
     let first = |name: &str| 1 + lib.lines().position(|l| l.contains(&format!(" {name}!("))).expect("a call");
-    let expected: BTreeSet<usize> = ["missing", "same"].iter().flat_map(|name| first(name)..first(name) + calls.len()).collect();
-    assert_eq!(lines, expected, "{err}");
-    assert!(out.stdout.is_empty(), "{:?}", nagz(&out));
+    let calls_of = |name: &str| first(name)..first(name) + calls.len();
+    assert_eq!(lines, calls_of("missing").collect(), "{err}");
+    assert_eq!(file_lines(&nagz(&out)), in_lib(calls_of("same")), "{err}");
 }
 
 /// Each of the lints on calls alone: another may have the body read for its own reasons.
@@ -403,6 +460,17 @@ fn a_call_is_seen_with_its_lint_alone() {
             format!("{SAME}pub fn f() {{\n    let _ = unsafe {{ std::ffi::CStr::from_ptr(same!(b\"a\\0\".as_ptr().cast())) }};\n}}\n"),
         ),
     );
+}
+
+/// The `file:line`s of `found`.
+fn file_lines(found: &Findings) -> BTreeSet<String> {
+    let place = |f: &String| Some(f.split_once(" at ")?.1.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
+    found.keys().filter_map(place).collect()
+}
+
+/// `lines` of `src/lib.rs`, as [`file_lines`] has them.
+fn in_lib(lines: impl IntoIterator<Item = usize>) -> BTreeSet<String> {
+    lines.into_iter().map(|line| format!("src/lib.rs:{line}")).collect()
 }
 
 fn places(found: &Findings) -> Vec<&String> {
@@ -453,7 +521,7 @@ fn a_macro_of_another_crate_is_at_its_callers_levels() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
-/// What a macro that can't be expanded was given, and what only a build without `cfg(test)` gives one, have no answer; other calls
+/// What a macro that can't be expanded was given has no answer, and what only a build without `cfg(test)` gives one has; other calls
 /// need none.
 #[test]
 fn what_a_macro_was_given_without_an_answer_is_said() {
@@ -469,8 +537,8 @@ fn what_a_macro_was_given_without_an_answer_is_said() {
     let err = stderr(&out);
     assert_eq!(out.status.code(), Some(4), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")).filter_map(|(_, l)| l.split(':').next()).collect();
-    assert_eq!(lines, ["6", "8", "12", "13"], "{err}");
-    assert!(out.stdout.is_empty(), "{:?}", nagz(&out));
+    assert_eq!(lines, ["6", "8"], "{err}");
+    assert_eq!(file_lines(&nagz(&out)), in_lib([12, 13]), "{err}");
 }
 
 /// A workspace with `code` and `lint` alone on.
@@ -534,17 +602,15 @@ fn a_renamed_null_is_seen_with_its_lint_alone() {
     seen_alone("cmp_null", &shapes);
 }
 
-/// What only a build without `cfg(test)` gives a macro has no answer with its lint alone, too.
+/// So is what only a build without `cfg(test)` gives a macro.
 #[test]
-fn a_number_without_an_answer_is_said_with_its_lint_alone() {
+fn a_number_without_test_is_seen_with_its_lint_alone() {
     let code = format!("{SAME}#[cfg(not(test))]\npub fn f() {{\n    let _ = same!(3.14159_f64.sqrt());\n}}\n");
-    let out = alone("alone-gap", "approx_constant", &code).nagz(&["--types"]);
-    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{}", stderr(&out));
-    assert!(stderr(&out).contains("line 8: "), "{}", stderr(&out));
+    seen_alone("approx_constant", &[("under not(test)", code)]);
 }
 
-/// What the build with `cfg(test)` hasn't, and a constant that isn't there, have no answer; a divisor and a string that can't be what
-/// the lints are about need none.
+/// A constant and a string that aren't there have no answer, and what the build with `cfg(test)` hasn't has one; a divisor and a string
+/// that can't be what the lints are about need none.
 #[test]
 fn a_remainder_or_comparison_without_an_answer_is_said() {
     let lib = "#![warn(clippy::chars_next_cmp, clippy::modulo_one)]\n\
@@ -563,8 +629,8 @@ fn a_remainder_or_comparison_without_an_answer_is_said() {
     let err = stderr(&out);
     assert_eq!(out.status.code(), Some(4), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")).filter_map(|(_, l)| l.split(':').next()).collect();
-    assert_eq!(lines, ["3", "6", "12", "14", "19", "20", "25", "32"], "{err}");
-    assert!(out.stdout.is_empty(), "{:?}", nagz(&out));
+    assert_eq!(lines, ["3", "6"], "{err}");
+    assert_eq!(file_lines(&nagz(&out)), in_lib([12, 14, 19, 20, 25, 32]), "{err}");
 }
 
 /// An attribute that turns a lint on by the name that it had before asks for the types too: the syntax alone takes the `unwrap` of
@@ -601,21 +667,20 @@ fn what_has_no_answer_is_said() {
     let out = dir.nagz(&["--types"]);
     let err = stderr(&out);
     assert_eq!(out.status.code(), Some(4), "{err}");
-    assert_eq!(
-        nagz(&out).into_keys().collect::<Vec<_>>(),
-        ["warning: used `unwrap()` on an `Option` value at src/lib.rs:2:5 by clippy::unwrap_used"]
-    );
+    // Those that only a build without `cfg(test)` has are answered.
+    let found = in_lib([2, 22]).into_iter().chain(["src/plain.rs:2".to_owned()]).collect();
+    assert_eq!(file_lines(&nagz(&out)), found, "{err}");
     let gaps: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")).map(|(_, l)| l).collect();
     let lines: Vec<&str> = gaps.iter().filter_map(|l| l.split(':').next()).collect();
-    assert_eq!(lines, ["6", "15", "18", "22", "2"], "{err}");
-    for (gap, why) in gaps.iter().zip(["no type", "can't expand", "`missing_items`", "without `cfg(test)`", "without `cfg(test)`"]) {
+    assert_eq!(lines, ["6", "15", "18"], "{err}");
+    for (gap, why) in gaps.iter().zip(["no type", "can't expand", "`missing_items`"]) {
         assert!(gap.contains(why), "{gap}: {why}");
     }
 }
 
-/// The calls that the syntax tier misses too: only their text says that they have no answer.
+/// The calls that the syntax tier misses too, in a type and in what only the build without `cfg(test)` has.
 #[test]
-fn what_the_syntax_misses_has_no_answer_either() {
+fn what_the_syntax_misses_is_clippys() {
     let lib = "mod msg;\n\
                #[cfg(not(test))]\npub fn by_method() -> u8 {\n    msg::gives().expect(msg::MSG)\n}\n\
                #[cfg(not(test))]\npub fn by_path(v: Option<u8>) -> u8 {\n    msg::Opt::unwrap(v)\n}\n\
@@ -633,23 +698,8 @@ fn what_the_syntax_misses_has_no_answer_either() {
     let call = "pub fn f() -> u8 {\n    crate::msg::gives().expect(crate::msg::MSG)\n}\n";
     dir.write("clippy.toml", "allow-expect-in-consts = false\n").write("src/msg.rs", msg);
     dir.write("src/plain.rs", call).write("src/solaris.rs", call);
-    let out = dir.nagz(&["--types"]);
-    let err = stderr(&out);
-    assert_eq!(out.status.code(), Some(4), "{err}");
-    assert_eq!(nagz(&out), Findings::new());
-    let gaps = err.lines().filter_map(|l| l.strip_prefix("error: ")?.split_once(" wasn't checked: line "));
-    let gaps: Vec<(&str, &str)> = gaps.map(|(file, rest)| (file, rest.split(':').next().expect("a line"))).collect();
-    assert_eq!(
-        gaps,
-        [("src/lib.rs", "7"), ("src/lib.rs", "11"), ("src/lib.rs", "14"), ("src/lib.rs", "19"), ("src/plain.rs", "2")],
-        "{err}"
-    );
-    // Clippy finds each of them, and none of the others.
-    let found = clippy(&dir);
-    let place = |f: &String| Some(f.split_once(" at ")?.1.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
-    let clippys: BTreeSet<String> = found.keys().filter_map(place).collect();
-    let ours: BTreeSet<String> = gaps.iter().map(|(file, line)| format!("{file}:{line}")).collect();
-    assert_eq!(ours, clippys);
+    is_clippys(&dir, 5);
+    assert!(nagz(&dir.nagz(&[])).is_empty());
 }
 
 /// Nothing is loaded when no lint on types is on, and a workspace that would not load is fine then.

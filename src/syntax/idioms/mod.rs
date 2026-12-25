@@ -14,7 +14,7 @@ mod std_calls;
 #[cfg(feature = "types")]
 pub(crate) use approx_constant::known as known_constants;
 #[cfg(feature = "types")]
-pub(crate) use casts_and_ranges::{PARENS, int_value, is_parenthesized_bound, is_zero_cast, parenthesized, zero_to};
+pub(crate) use casts_and_ranges::{PARENS, int_value, is_parenthesized_bound, is_zero_cast, may_lose_parens, parenthesized, zero_to};
 #[cfg(feature = "types")]
 pub(crate) use comparisons::{CMP_NULL, ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
 #[cfg(feature = "types")]
@@ -105,7 +105,7 @@ fn next_but(token: &SyntaxToken, skipped: &[SyntaxKind]) -> Option<SyntaxKind> {
 }
 
 /// `expr` without the parentheses around it.
-pub(in crate::syntax) fn peel_parens(mut expr: ast::Expr) -> Option<ast::Expr> {
+pub(crate) fn peel_parens(mut expr: ast::Expr) -> Option<ast::Expr> {
     while let ast::Expr::ParenExpr(p) = expr {
         expr = p.expr()?;
     }

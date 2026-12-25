@@ -9,7 +9,7 @@
 use super::bodies::{Verdict, is_unknown};
 use crate::config::Aside;
 use ra_ap_hir_def::expr_store::path::Path;
-use ra_ap_hir_def::expr_store::{Body, HygieneId, StoreVisitor};
+use ra_ap_hir_def::expr_store::{Body, ExpressionStore, HygieneId, StoreVisitor};
 use ra_ap_hir_def::hir::{Array, BinaryOp, BindingAnnotation, BindingId, Expr, ExprId, LabelId, MatchArm, Pat, PatId, Statement, UnaryOp};
 use ra_ap_hir_def::lang_item::{LangItems, lang_items};
 use ra_ap_hir_def::resolver::{HasResolver, Resolver, ValueNs};
@@ -36,7 +36,7 @@ pub(super) struct Candidate {
 }
 
 impl Candidate {
-    pub(super) fn of(body: &Body, id: ExprId) -> Option<Candidate> {
+    pub(super) fn of(body: &ExpressionStore, id: ExprId) -> Option<Candidate> {
         match &body[id] {
             Expr::Match { expr, arms } => {
                 let [MatchArm { pat, guard: None, expr: then }, MatchArm { pat: other, guard: None, expr: or }] = **arms else {
@@ -53,7 +53,7 @@ impl Candidate {
     }
 
     /// Whether it looks like one before anything is resolved: one side calls something with one value, the other is a name.
-    pub(super) fn may_fire(&self, body: &Body) -> bool {
+    pub(super) fn may_fire(&self, body: &ExpressionStore) -> bool {
         let calls = |e: ExprId| matches!(&body[inside(body, e, false)], Expr::Call { args, .. } if args.len() == 1);
         let names = |e: ExprId| matches!(body[inside(body, e, true)], Expr::Path(_));
         let (a, b) = (self.then.1, self.other.1);
@@ -62,7 +62,7 @@ impl Candidate {
 }
 
 /// The value of `e` when it is a block of nothing else, however deep; an unsafe one is left when `safe`.
-fn inside(body: &Body, mut e: ExprId, safe: bool) -> ExprId {
+fn inside(body: &ExpressionStore, mut e: ExprId, safe: bool) -> ExprId {
     while let Expr::Block { statements, tail: Some(tail), unsafe_, .. } = &body[e] {
         if !statements.is_empty() || (safe && matches!(unsafe_, ra_ap_hir_def::hir::Unsafe::Yes)) {
             break;

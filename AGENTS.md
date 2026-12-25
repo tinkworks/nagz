@@ -71,7 +71,7 @@ template, so a bump is made there and copied out, never here.
   (what a `use` names), `docs.rs` (their text and its places), `links.rs` (Markdown), `resolve.rs` (what a link names), `textual.rs` (which `macro_rules!` it can name),
   `levels.rs`, `config.rs` (cargo's flags). `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
 - `src/types/` — `--types` (README, "Types"), only with the `types` feature: `load.rs` (a workspace in rust-analyzer, for
-  `--doc-links` too), `bodies.rs` (the calls, comparisons and remainders, and what their types say), `consts.rs` (the value
+  `--doc-links` too), `bodies.rs` (the calls, comparisons and remainders, and what their types say), `builds.rs` (the build without `cfg(test)`, read where it may differ), `stores.rs` (the constants in an item's types, beside its body), `consts.rs` (the value
   of a divisor, as clippy folds it), `made.rs` (the lints on what macros make, added to the syntax tier's), `calls.rs` (those of them on calls: `print!`, `concat!`, `CStr`), `spans.rs` (where rustc says
   that this is), `mod.rs` (their answers in place of the syntax
   tier's), `manual_map.rs` and `struct_pattern.rs` (the lints that only types answer, `Lint::needs_types`), `shapes.rs` (what looks like one of theirs). `source::lint_typed` gives them their levels. `tests/types.rs` compares it with real clippy.

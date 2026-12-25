@@ -69,7 +69,8 @@ pub(crate) use idioms::gap;
 #[cfg(feature = "types")]
 pub(crate) use idioms::{
     C_STR_LITERALS, CMP_NULL, CONCAT, ENDS_WITH, FROM_BYTES, FROM_PTR, MANUALLY, MODULO_MINUS_ONE, MODULO_ONE, PARENS, STARTS_WITH,
-    int_value, is_nul_terminated, is_parenthesized_bound, is_useless_as, is_zero_cast, known_constants, msrv_has, parenthesized, zero_to,
+    int_value, is_nul_terminated, is_parenthesized_bound, is_useless_as, is_zero_cast, known_constants, may_lose_parens, msrv_has,
+    parenthesized, peel_parens, zero_to,
 };
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.

@@ -13,10 +13,10 @@ use ra_ap_hir_def::signatures::{FunctionSignature, StructSignature};
 use ra_ap_hir_def::{CallableDefId, HasModule};
 use ra_ap_hir_expand::builtin::EagerExpander;
 use ra_ap_hir_expand::{InFile, MacroDefId, MacroDefKind};
-use ra_ap_hir_ty::InferenceResult;
 use ra_ap_hir_ty::next_solver::TyKind;
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::SourceDatabase;
+use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, Edition, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use ra_ap_vfs::FileId;
@@ -118,6 +118,22 @@ fn is_useless_text(text: &str) -> bool {
     call.is_some_and(|call| is_useless_as(&call, text))
 }
 
+/// Whether `text` has one comma, with a name and a `=` after it at most.
+fn is_a_comma(text: &str) -> bool {
+    use TokenKind as T;
+    let mut commas = 0;
+    let is_known = tokenize(text, FrontmatterAllowed::No).all(|token| match token.kind {
+        T::LineComment { .. } | T::BlockComment { .. } | T::Whitespace => true,
+        T::Comma => {
+            commas += 1;
+            commas == 1
+        }
+        T::Ident | T::Eq => commas == 1,
+        _ => false,
+    });
+    is_known && commas == 1
+}
+
 /// The name that std's macro `def` has there, when it is one of std's.
 fn name_in_std(db: &RootDatabase, def: MacroDefId) -> Option<String> {
     if !is_core(db, def.krate) && !is_std(db, def.krate) {
@@ -199,7 +215,7 @@ impl Of<'_> {
         let text = self.db.file_text(file).text(self.db).get(range.start().into()..range.end().into())?;
         // From the text and not from `call`: what a definition puts together has a `$` there, and is all in it for a `$name:ident`.
         let is_whole = || within.place(call).is_some_and(|(at, _)| at == (file, range));
-        (is_useless_text(text) && is_whole()).then(|| self.seen(Lint::UselessConcat, within, call, (file, range), CONCAT.into()))
+        (is_useless_text(text) && is_whole()).then(|| seen(Lint::UselessConcat, within, call, (file, range), CONCAT.into()))
     }
 
     /// What is found of `call`, one of the macro that std has as `name`.
@@ -212,7 +228,7 @@ impl Of<'_> {
             return Vec::new();
         }
         let at = |start| (file, TextRange::at(range.start() + start, TextSize::from(1)));
-        found.into_iter().map(|(lint, start, message)| self.seen(lint, within, call, at(start), message)).collect()
+        found.into_iter().map(|(lint, start, message)| seen(lint, within, call, at(start), message)).collect()
     }
 
     /// Whether rustc has in a file what is around `call`: clippy's `first_node_in_macro` asks that of the node above it, past a statement.
@@ -245,12 +261,6 @@ impl Of<'_> {
         })
     }
 
-    fn seen(&self, lint: Lint, within: &Expansion<'_>, node: &SyntaxNode, place: At, message: Cow<'static, str>) -> Seen {
-        let node = InFile::new(within.call.into(), node.clone());
-        // None of these lints asks whether a constant is computed.
-        Seen { lint, expr: self.body.root_expr(), node, message: Some(message), since: 0, place: Some(place) }
-    }
-
     /// `write!(stdout(), ..).unwrap()` and `stderr().write_fmt(..).unwrap()`: `expr`, on `written`.
     fn explicit_write(&self, expr: ExprId, written: ExprId) -> Option<Seen> {
         let Expr::MethodCall { receiver, method_name, args, .. } = &self.body[written] else { return None };
@@ -263,9 +273,9 @@ impl Of<'_> {
         }
         let node = self.node(expr)?;
         let place = self.place(&node);
-        let ty = InferenceResult::of(self.db, self.def).expr_ty(*callee);
-        let to = match ty.inner().internee {
-            TyKind::FnDef(of, _) => match of.0 {
+        let ty = self.infer(*callee).map(|infer| infer.expr_ty(*callee));
+        let to = match ty.map(|ty| ty.inner().internee) {
+            Some(TyKind::FnDef(of, _)) => match of.0 {
                 CallableDefId::FunctionId(f) if is_std(self.db, f.krate(self.db)) => {
                     let is_stdio = f.module(self.db).name(self.db).is_some_and(|name| name.as_str() == "stdio");
                     let name = FunctionSignature::of(self.db, f).name.as_str().to_owned();
@@ -273,8 +283,8 @@ impl Of<'_> {
                 }
                 _ => return None,
             },
-            _ if super::bodies::is_unknown(ty) => {
-                return Some(Seen { lint: Lint::ExplicitWrite, expr, node, message: None, since: 0, place });
+            _ if ty.is_none_or(super::bodies::is_unknown) => {
+                return Some(Seen { lint: Lint::ExplicitWrite, expr: Some(expr), node, message: None, since: 0, place });
             }
             _ => return None,
         };
@@ -283,7 +293,7 @@ impl Of<'_> {
             None => format!("{to}().write_fmt(...)"),
         };
         let message = Some(format!("use of `{used}.unwrap()`").into());
-        Some(Seen { lint: Lint::ExplicitWrite, expr, node, message, since: 0, place })
+        Some(Seen { lint: Lint::ExplicitWrite, expr: Some(expr), node, message, since: 0, place })
     }
 
     /// The macro, `write` or `writeln`, that wrote the call `written` of `write_fmt`.
@@ -299,8 +309,8 @@ impl Of<'_> {
         ["writeln", "write"].into_iter().find(|name| writers.iter().any(|w| w == name))
     }
 
-    /// Whether `expr` has a `format_args!` with a format string that somebody wrote: a `writeln!(to)` has one of std's, which clippy
-    /// doesn't find, as it doesn't find what a proc macro writes.
+    /// Whether `expr` has a `format_args!` with a format string that this crate wrote: clippy doesn't find one that a macro of another crate
+    /// writes, such as std's in a `writeln!(to)`.
     fn has_format(&self, expr: ExprId) -> bool {
         let mut todo = vec![expr];
         while let Some(expr) = todo.pop() {
@@ -311,16 +321,27 @@ impl Of<'_> {
                 && let Some(call) = node.file_id.macro_file()
                 && let Some(format) = ast::FormatArgsExpr::cast(node.value)
             {
+                let within = Expansion { db: self.db, spans: self.spans, call };
                 let first = format.template().and_then(|t| t.syntax().first_token());
-                let mut by = first.into_iter().flat_map(|t| Expansion { db: self.db, spans: self.spans, call }.writers(&t));
-                return !by.any(|def| {
-                    let is_proc = matches!(def.kind, MacroDefKind::ProcMacro(..));
-                    is_proc || name_in_std(self.db, def).is_some_and(|name| name == "writeln")
-                });
+                let mut by = first.into_iter().flat_map(|t| within.writers(&t));
+                return !by.any(|def| def.krate != self.def.krate(self.db)) && self.is_put_together(&within, &format);
             }
             self.body.walk_child_exprs(expr, |child| todo.push(child));
         }
         false
+    }
+
+    /// Whether a comma alone is between the format string and each argument of `format` where they are written, but for a name: clippy's
+    /// `has_span_from_proc_macro` takes the others for what a proc macro makes, such as a `$s` with an argument from the definition.
+    fn is_put_together(&self, within: &Expansion<'_>, format: &ast::FormatArgsExpr) -> bool {
+        let Some((template, first)) = format.template().and_then(|t| Some((t.clone(), tokens(t.syntax()).next()?))) else { return false };
+        let parts = std::iter::once(template).chain(format.args().filter_map(|arg| arg.expr()));
+        let Some(ends) = parts.map(|part| within.ends_beside(part.syntax(), &first)).collect::<Option<Vec<_>>>() else { return false };
+        ends.windows(2).all(|pair| {
+            let ((_, (file, end)), ((other, start), _)) = (pair[0], pair[1]);
+            let text = self.db.file_text(file).text(self.db);
+            file == other && text.get(end.end().into()..start.start().into()).is_some_and(is_a_comma)
+        })
     }
 
     /// Where the string `expr` is, when it ends in a nul and rustc has it in a file.
@@ -351,7 +372,14 @@ impl Of<'_> {
             return None;
         }
         let place = self.place(&string);
-        Some(Seen { lint: Lint::ManualCStrLiterals, expr, node: string, message: Some(MANUALLY.into()), since: C_STR_LITERALS, place })
+        Some(Seen {
+            lint: Lint::ManualCStrLiterals,
+            expr: Some(expr),
+            node: string,
+            message: Some(MANUALLY.into()),
+            since: C_STR_LITERALS,
+            place,
+        })
     }
 
     /// `CStr::from_bytes_with_nul(b"a\0")` and its kin: `expr`, a call of `callee` with `argument`.
@@ -391,7 +419,7 @@ impl Of<'_> {
             None => self.place(&node),
         };
         let message = Some(if from_ptr { FROM_PTR } else { FROM_BYTES }.into());
-        Some(Seen { lint: Lint::ManualCStrLiterals, expr, node, message, since: C_STR_LITERALS, place })
+        Some(Seen { lint: Lint::ManualCStrLiterals, expr: Some(expr), node, message, since: C_STR_LITERALS, place })
     }
 
     /// Whether the crate's edition has `c".."`.
@@ -430,6 +458,12 @@ impl Of<'_> {
         });
         all.get(&expr).copied()
     }
+}
+
+/// What is found of `node`, a macro's call.
+fn seen(lint: Lint, within: &Expansion<'_>, node: &SyntaxNode, place: At, message: Cow<'static, str>) -> Seen {
+    let node = InFile::new(within.call.into(), node.clone());
+    Seen { lint, expr: None, node, message: Some(message), since: 0, place: Some(place) }
 }
 
 /// `edition` as a year.

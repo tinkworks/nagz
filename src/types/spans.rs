@@ -152,6 +152,32 @@ impl Expansion<'_> {
         node.kind() == SyntaxKind::STMT_LIST || !matches!(self.span(node), Some(Span::Definition(_)))
     }
 
+    /// Where rustc has the ends of `part`, an argument of the call of a std macro that has `beside` too: in the definition that wrote
+    /// `beside`, for what that has a `$name` for, but not when one that isn't a name is all of `part`.
+    pub(super) fn ends_beside(&self, part: &SyntaxNode, beside: &SyntaxToken) -> Option<(At, At)> {
+        let (first, last) = (tokens(part).next()?, tokens(part).last()?);
+        let written = (self.written(&first), self.written(&last));
+        let Some(call) = self.writer(beside) else { return Some(written) };
+        let by = Expansion { db: self.db, spans: self.spans, call };
+        let root = HirFileId::from(call).parse_or_expand(self.db);
+        // A token is where it is written, whatever number of calls it went through.
+        let there = |token: &SyntaxToken| tokens(&root).find(|t| t.kind() == token.kind() && by.written(t) == self.written(token));
+        let (Some(from), Some(to)) = (there(&first), there(&last)) else { return Some(written) };
+        let file = by.definition_file()?;
+        let all: Vec<_> = tokens(part).filter_map(|t| there(&t)).collect();
+        // `$e.0` is put together by the definition, whatever `$e` is.
+        let is_mixed = all.iter().any(|t| by.is_by_definition(t));
+        let names: Vec<_> = all.iter().map(|t| by.variable(t)).collect();
+        let is_one = !is_mixed
+            && names.windows(2).all(|pair| pair[0] == pair[1])
+            && matches!(names.first(), Some(Variable::Of { kind: Kind::Group, .. }));
+        let end = |token: &SyntaxToken, written: At| match by.variable(token) {
+            Variable::Of { kind, at, .. } if !is_one && (is_mixed || kind != Kind::Token) && !by.is_by_definition(token) => (file, at),
+            _ => written,
+        };
+        Some((end(&from, written.0), end(&to, written.1)))
+    }
+
     /// The macros that wrote `token`, innermost first: rustc's `macro_backtrace`.
     pub(super) fn writers(&self, token: &SyntaxToken) -> Vec<MacroDefId> {
         let mut out = Vec::new();
