@@ -3,7 +3,8 @@
 
     facts_replay.py <nagz-hir-spike> <checkout to move> <index file> <first>..<last> [threads]
 
-Prints a Markdown table: "reached" is what a commit's change can reach, "left unknown" what of it the text alone doesn't answer. Exit code 1 if an updated index isn't what a new one is. The checkout is moved: give it a clone."""
+Prints a Markdown table: "reached" is what a commit's change can reach, "left unknown" what of it the text alone doesn't answer.
+Exit code 1 if an updated index isn't what a new one is. The checkout is moved: give it a clone."""
 import re, subprocess, sys
 
 binary, repo, index, commits, *threads = sys.argv[1:]
