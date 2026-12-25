@@ -691,7 +691,8 @@ The engine ran last, with everything in the page cache; the index has also to wr
 - 5,290 random edits of the two workspaces found no difference (`NAGZ_HIR_RUNS=700`, 2026-12-25); 11,349 before these rules. With
   the rules for globs and for traits by another name, which came after that and after the tables above, 3,021 did (`NAGZ_HIR_RUNS=400`,
   the same day, another cloud container with 4 vCPU). nagz's ten commits were replayed with them too: as many items unknown on each,
-  and no difference. simee's were not.
+  and no difference. simee's were not. The rules for a `cfg` that changes and for a method that goes with its import came last: 1,506
+  random edits (`NAGZ_HIR_RUNS=200`) and nagz's ten commits again, with the same result.
 - `given.rs`, `taken.rs` and `calls.rs` there have what a signature or a size takes from an `impl`: its types, its constants and
   the `const fn`s that a length calls, one call in each function so that none hides another.
 - `lends.rs` and `borrows.rs` have what `needless_borrow` takes from elsewhere: a parameter's, a field's or an alias's type, and
@@ -699,7 +700,9 @@ The engine ran last, with everything in the page cache; the index has also to wr
   loses a method reaches who calls that name where the trait can be in scope, whether or not it has read the trait: one with an
   `impl` for every type can take part in the choice. So does a trait that a `pub use` brings in, and an import whose path leads
   elsewhere now, by whatever name it has the trait (`pub use Beside as Near`). A private glob whose path goes through such an import
-  leaves nothing known where it is in scope. And where such a caller returns an `impl Trait`, its own callers are reached. Each was
+  leaves nothing known where it is in scope, and so does one whose `cfg` changes. A method that goes in the same change as the
+  import of its trait counts as the import's. Of two enums with one name, another `cfg` is a change of what every variant's name
+  means. And where such a caller returns an `impl Trait`, its own callers are reached. Each was
   taken out again and a test failed (2026-12-25).
 - `the_lints_of_items_are_clippys` and `needless_borrow_is_clippys` compare the marks of `tests/item_lints.rs.txt` and
   `tests/needless_borrow.rs.txt`, the index and real clippy.

@@ -712,7 +712,11 @@ pub fn red(old: &Index, new: &Files, includes: &BTreeMap<String, u128>) -> Red {
         let kept: HashSet<usize> = found.iter().flatten().copied().collect();
         for (unit, at) in was.units.iter().zip(&found) {
             match at {
-                Some(at) => edits.modified(path, unit, &now.units[*at], (number[path], *at)),
+                Some(at) => {
+                    // The one of two that is there can be the other now.
+                    let twice = unit.key.contains(" #") || keys.contains_key(format!("{} #1", unit.key).as_str());
+                    edits.modified(path, unit, &now.units[*at], (number[path], *at), twice);
+                }
                 None => edits.comes_or_goes(path, unit),
             }
         }
@@ -831,7 +835,7 @@ fn untraceable(old: &Index, new: &Files, changed: &[&str]) -> Option<String> {
 }
 
 impl<'a> Edits<'a> {
-    fn modified(&mut self, path: &'a str, was: &'a Unit, now: &'a Unit, id: Id) {
+    fn modified(&mut self, path: &'a str, was: &'a Unit, now: &'a Unit, id: Id, twice: bool) {
         if (was.sig, was.body) == (now.sig, now.body) {
             return;
         }
@@ -841,6 +845,8 @@ impl<'a> Edits<'a> {
         }
         self.seeds.insert(id, natural(now.kind));
         match now.kind {
+            // Who has a glob of an enum needn't have read it: the names of its variants were something else there.
+            Kind::Adt if twice => self.name(path, now.kind, was.defines.iter().chain(&now.defines)),
             Kind::Adt => {
                 let (a, b): (BTreeSet<_>, BTreeSet<_>) = (was.defines.iter().collect(), now.defines.iter().collect());
                 self.name(path, now.kind, a.symmetric_difference(&b).copied());
@@ -852,6 +858,8 @@ impl<'a> Edits<'a> {
                 self.name(path, now.kind, was.defines.iter().chain(&now.defines));
                 self.exported.extend([(path, was), (path, now)]);
             }
+            // A public one whose text changed leaves no fact known (`untraceable`).
+            Kind::Glob if now.private => self.scoped.push((path, now)),
             // Another receiver or another `where`: a call can now find it, or not.
             Kind::Assoc if was.sig != now.sig => self.method(path, now),
             _ => {}
@@ -994,6 +1002,10 @@ fn follow<'a>(
     }
     let mut of_trait: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     for (_, unit) in graph.all().filter(|(_, u)| u.kind == Kind::Assoc && u.self_type.is_empty()) {
+        unit.owners.iter().for_each(|o| _ = of_trait.entry(o).or_default().insert(&unit.defines[0]));
+    }
+    // One that the change removed too: the import may have gone with it.
+    for (_, unit) in &edits.declared {
         unit.owners.iter().for_each(|o| _ = of_trait.entry(o).or_default().insert(&unit.defines[0]));
     }
     // The methods that an import brings in if it is one of a trait, and whether that can be one of outside of the workspace.

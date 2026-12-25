@@ -370,6 +370,10 @@ mod one { pub use super::first as onto; }
 mod two { pub use super::second as onto; }
 mod chain { @chain@ pub use onto::*; }
 mod chained { use super::chain::*; fn v() { helper().unwrap(); } }
+mod gated { @gated@ fn w() { helper().unwrap(); } }
+mod gated_trait { @gated@ use crate::lends::{Lends, Owned}; fn x(o: Owned) { (&o).lend(); } }
+mod sorts { @sorts@ }
+mod sorted { use super::sorts::Sort::*; fn y() { let Two = 1u8; Two.clone(); } }
 ",
     ),
     (
@@ -430,7 +434,7 @@ mod picks { use low::Choice::*; pub fn two() { let Two = 1u8; Two.clone(); } }
     ),
 ];
 
-const PARTS: [(&str, &[&str]); 65] = [
+const PARTS: [(&str, &[&str]); 67] = [
     (
         "low_mods",
         &[
@@ -582,6 +586,22 @@ const PARTS: [(&str, &[&str]); 65] = [
     ("hand_on", &["pub fn helper() -> Option<u8> { None }", "pub use super::through::*;"]),
     // A glob that gives what the path of a public one begins with.
     ("chain", &["use super::one::*;", "use super::two::*;"]),
+    // Two private globs of which one is there: only their `cfg`s change.
+    (
+        "gated",
+        &[
+            "#[cfg(not(nothing))] use super::first::*; #[cfg(nothing)] use super::second::*;",
+            "#[cfg(nothing)] use super::first::*; #[cfg(not(nothing))] use super::second::*;",
+        ],
+    ),
+    // The same of two enums that a glob looks in.
+    (
+        "sorts",
+        &[
+            "#[cfg(not(nothing))] pub enum Sort { One } #[cfg(nothing)] pub enum Sort { One, Two }",
+            "#[cfg(nothing)] pub enum Sort { One } #[cfg(not(nothing))] pub enum Sort { One, Two }",
+        ],
+    ),
     // Traits by a name that isn't theirs.
     ("near", &["pub use crate::lends::Beside as Near;", "pub trait Near {}"]),
     ("near_use", &["", "use super::names::Near;", "pub use super::names::Near;", "use super::names::Near as Nearer;"]),
@@ -674,6 +694,14 @@ fn an_import_of_a_trait_reaches_who_calls_its_methods() {
 #[test]
 fn an_import_that_goes_with_the_name_of_its_trait_reaches_who_called_it() {
     agree_after(&[("beside_for", 1), ("near_use", 1)], &[("near_use", 0), ("near", 1)]);
+}
+
+/// Seen from the first index, the trait's method goes in the same change as the import that brought it in, a private or a public one.
+#[test]
+fn a_method_that_goes_with_the_import_of_its_trait_reaches_who_called_it() {
+    for import in [1, 2] {
+        agree_after(&[("beside_for", 2), ("lend_use", import)], &[("lend_use", 0), ("beside", 1)]);
+    }
 }
 
 #[test]
@@ -769,6 +797,13 @@ fn the_shapes_have_findings_that_edits_elsewhere_change() {
         assert!(at(&[], &place) && !at(&[("lend_through", 1)], &place), "{place}");
     }
     assert!(at(&[], "borrows.rs:32") && !at(&[("chain", 1)], "borrows.rs:32"));
+    for line in [33, 34] {
+        let place = format!("borrows.rs:{line}");
+        assert!(at(&[], &place) && !at(&[("gated", 1)], &place), "{place}");
+    }
+    assert!(at(&[], "borrows.rs:36") && !at(&[("sorts", 1)], "borrows.rs:36"));
+    let marked = [("beside_for", 2), ("beside", 1), ("lend_use", 1)];
+    assert!(at(&marked[..2], "borrows.rs:8") && !at(&[marked[0], marked[2]], "borrows.rs:8"));
     let handed = [("hand_on", 1), ("lend_through", 1)];
     assert!(at(&handed[..1], "borrows.rs:23") && !at(&handed, "borrows.rs:23"));
     let near = [("beside_for", 1), ("near_use", 1)];
