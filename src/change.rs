@@ -44,11 +44,11 @@
 use crate::builds::enabled;
 use crate::conf::CARGO;
 use crate::dependents::dependents;
-use crate::files::Files;
+use crate::files::{Files, lexical};
 use crate::manifest;
 use crate::modtree::{Loaders, Summary, may_load, summarize};
 use crate::needed::Whole;
-use crate::targets::{Found, look};
+use crate::targets::{Found, look, scripts};
 use crate::tree::{Elsewhere, Scope, Skip, by_reexports, lint_files, lint_scoped};
 use crate::{Cache, Config, Finding, nesting};
 use ra_ap_syntax::ast::{self, HasName};
@@ -141,9 +141,21 @@ fn is_config(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "Cargo.toml" || n == "clippy.toml" || n == ".clippy.toml")
 }
 
-/// Whether nagz may take names in a `cfg` for on or off by the file `path`: a build script, or cargo's configuration.
-fn sets_names(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n == "build.rs") || CARGO.iter().any(|name| path == Path::new(name))
+/// Whether nagz may take names in a `cfg` for on or off by one of the files `changed`: a build script of a package of either side,
+/// whatever its name, or cargo's configuration.
+fn sets_names(sides: [&Whole<'_>; 2], changed: &[PathBuf]) -> bool {
+    if changed.iter().any(|p| p.file_name().is_some_and(|n| n == "build.rs") || CARGO.iter().any(|name| p == Path::new(name))) {
+        return true;
+    }
+    let names: BTreeSet<&str> = changed.iter().filter_map(|p| p.file_name()?.to_str()).collect();
+    // A package may name a script outside of its directory, so each manifest counts; few have the name of a changed file in them.
+    sides.iter().any(|side| {
+        side.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml")).any(|path| {
+            let Some(text) = side.text(path).filter(|text| names.iter().any(|name| text.contains(name))) else { return false };
+            let dir = path.parent().unwrap_or(Path::new(""));
+            scripts(&manifest::table(&text)).into_iter().any(|script| changed.contains(&lexical(&dir.join(script))))
+        })
+    })
 }
 
 /// `src/lib.rs` or `src/main.rs`: its inner attributes are part of its package's levels.
@@ -306,7 +318,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
         under.push(head.root().to_path_buf());
         all_from.push(head.root().to_path_buf());
     }
-    if changed.iter().any(|p| is_config(p) || sets_names(p)) {
+    if changed.iter().any(|p| is_config(p)) || sets_names(sides, changed) {
         // A manifest may turn on a feature of another package, and a new build script or cargo's configuration names in a `cfg`.
         let [was, now] = sides.map(|side| enabled(side));
         for dir in was.keys().chain(now.keys()).filter(|dir| was.get(*dir) != now.get(*dir)) {

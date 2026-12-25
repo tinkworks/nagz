@@ -30,9 +30,28 @@ pub(super) struct Facts {
     pub(super) bindings: HashMap<(TextSize, String), Vec<ast::IdentPat>>,
     /// See [`Facts::indirect`].
     indirect: OnceCell<Indirect>,
+    /// See [`Facts::is_always_a_value`].
+    always_values: OnceCell<HashSet<String>>,
 }
 
 impl Facts {
+    /// Whether something in the file of `node`, whose facts these are, may use `name` as a value in every build: not only what a `cfg`
+    /// or a `#[test]` may leave out. Asked only for a function that the file does name so.
+    pub(super) fn is_always_a_value(&self, name: &str, node: &SyntaxNode) -> bool {
+        let read = || {
+            let mut names = HashSet::new();
+            if let Some(root) = node.ancestors().last() {
+                super::under::always_there(&root, &mut |t| {
+                    if t.kind() == SyntaxKind::IDENT && is_value_use(t, bare(t.text())) {
+                        names.insert(bare(t.text()).to_string());
+                    }
+                });
+            }
+            names
+        };
+        self.always_values.get_or_init(read).contains(name)
+    }
+
     /// What the file of `node`, whose facts these are, names other than by a word: asked only for a function that nothing else
     /// keeps from being a finding.
     pub(super) fn indirect(&self, node: &SyntaxNode) -> &Indirect {

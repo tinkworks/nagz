@@ -385,6 +385,6 @@ mod tests {
         let wanted = Wanted::new(BTreeSet::from(["f".to_string()]));
         let [first, again] = [(); 2].map(|()| texts.scan_all(&one, &wanted));
         assert!(Arc::ptr_eq(&first, &again));
-        assert_eq!(*first, Some(HashSet::from(["f".to_string()])));
+        assert!(first.as_ref().as_ref().is_some_and(|names| names.has("f") && !names.has("g")));
     }
 }
