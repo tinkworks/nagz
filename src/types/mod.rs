@@ -7,29 +7,35 @@
 //!
 //! - `load`: the workspace in rust-analyzer's database;
 //! - `bodies`: which calls, comparisons and remainders there are, and what the types say of each;
-//! - `consts`: the value of a divisor, as clippy computes it.
+//! - `consts`: the value of a divisor, as clippy computes it;
+//! - `made`: the lints on what macros make;
+//! - `spans`: where rustc says that this is.
 //!
 //! What rust-analyzer can't answer is no clean answer: it is in [`Report::untyped`], and nagz exits with 4.
 
 pub(crate) mod bodies;
 mod consts;
 pub(crate) mod load;
+pub(crate) mod made;
+pub(crate) mod spans;
 
 use crate::builds::NEVER;
 use crate::modtree::View;
 use crate::needed::Whole;
-use crate::source::{lint_typed, predicate};
+use crate::source::{LineIndex, Sites, lint_typed, predicate};
 use crate::tree::{InCrates, lint_files, on_threads, with_crates};
-use crate::{Cache, Config, Dir, Lint, Report, nesting};
+use crate::{Cache, Config, Dir, Finding, Level, Lint, Report, nesting};
 use bodies::Answers;
+use made::ADDED;
 use ra_ap_cfg::{CfgAtom, CfgDiff, CfgExpr, CfgOptions};
 use ra_ap_hir as hir;
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::salsa::Setter;
 use ra_ap_ide_db::base_db::{Crate, SourceDatabase, TargetKind, all_crates};
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, ast};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, ast};
 use ra_ap_vfs::{FileId, Vfs};
-use std::collections::{BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -96,7 +102,7 @@ pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: u
     Ok((report, work))
 }
 
-/// The lints of [`TYPED`] that a file may have a finding of. One that is only named in an `allow` may be among them.
+/// The lints of [`TYPED`] and [`ADDED`] that a file may have a finding of. One that is only named in an `allow` may be among them.
 fn wanted(files: &[InCrates<'_>]) -> Vec<Lint> {
     let may = |lint: Lint, file: &InCrates<'_>| {
         file.crates.iter().any(|of| {
@@ -104,7 +110,7 @@ fn wanted(files: &[InCrates<'_>]) -> Vec<Lint> {
             of.config.may_report(lint, above) || (of.config.on.has(lint) && names(file.text, lint))
         })
     };
-    TYPED.iter().copied().filter(|&lint| files.iter().any(|file| may(lint, file))).collect()
+    TYPED.iter().chain(ADDED).copied().filter(|&lint| files.iter().any(|file| may(lint, file))).collect()
 }
 
 /// Whether `text` has the name of `lint`, one that it had before, or that of a group of it.
@@ -112,6 +118,9 @@ fn names(text: &str, lint: Lint) -> bool {
     let now = std::iter::once(lint.name()).chain(lint.groups().iter().copied());
     now.chain(crate::old_names::old_names(lint.name())).any(|name| text.contains(name))
 }
+
+/// Findings by their file, their start and end, their lint and their level.
+type ByPlace = BTreeMap<(FileId, TextSize, TextSize, Lint, Level), Cow<'static, str>>;
 
 /// A workspace, and what its types say.
 struct Tier {
@@ -152,18 +161,25 @@ impl Tier {
     /// Puts the answers of the types in `report`, in place of the syntax tier's.
     fn answer(&self, files: &[InCrates<'_>], lints: &[Lint], threads: usize, report: &mut Report) {
         let mut findings = std::mem::take(&mut report.findings);
-        findings.retain(|(_, f)| !lints.contains(&f.lint));
+        findings.retain(|(_, f)| !(lints.contains(&f.lint) && TYPED.contains(&f.lint)));
         let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
-        let (ids, by_file) = (&self.files, &self.answers.sites);
-        let sites = |path: &Path| ids.get(path).and_then(|id| by_file.get(id));
-        let none = Vec::new();
+        let (ids, answers) = (&self.files, &self.answers);
+        let sites = |path: &Path| {
+            let id = ids.get(path);
+            Sites {
+                asked: id.and_then(|id| answers.sites.get(id)).map_or(&[], Vec::as_slice),
+                made: id.and_then(|id| answers.made.get(id)).map_or(&[], Vec::as_slice),
+                looked_at: id.and_then(|id| answers.looked_at.get(id)),
+            }
+        };
         // Sites are places in the text that rust-analyzer has. It is the same but for a byte order mark and
         // `\r\n`, unless the file changed.
         let read: HashMap<&Path, &str> =
             files.iter().filter_map(|f| Some((f.path, &**self.db.file_text(*ids.get(f.path)?).text(&self.db)))).collect();
         let done = on_threads(files, threads, |file| {
-            let sites = sites(file.path).unwrap_or(&none);
-            if sites.is_empty() && !bodies::may_call(file.text, lints) {
+            let sites = sites(file.path);
+            let is_asked = bodies::may_call(file.text, lints) || made::has_a_part(file.text, lints);
+            if sites.asked.is_empty() && sites.made.is_empty() && !is_asked {
                 return None;
             }
             let text = &file.text.strip_prefix('\u{feff}').unwrap_or(file.text).replace("\r\n", "\n");
@@ -174,16 +190,17 @@ impl Tier {
             // One that nests too deep has no answer: the syntax tier says so already.
             let (answer, too_deep) = nesting::watch(|| {
                 let tree = nesting::tree_in(text, year)?;
-                let mut typed = lint_typed(text, &tree, &file.crates, lints, sites);
+                let mut typed = lint_typed(text, &tree, &file.crates, lints, &sites);
                 let unseen = std::mem::take(&mut typed.unseen).into_iter();
                 let unseen: Vec<_> = unseen.map(|(lint, line, name)| (lint, line, Above::of(&name))).collect();
-                Some((typed.findings, typed.unknown, unseen))
+                Some((typed.findings, typed.made, typed.unknown, unseen))
             });
             answer.filter(|_| !too_deep).map(Ok)
         });
         let mut untyped: BTreeSet<(String, u32, String)> = BTreeSet::new();
+        let mut made = BTreeMap::new();
         for ((file, path), answer) in files.iter().zip(shown).zip(done) {
-            let (found, unknown, unseen) = match answer {
+            let (found, in_macros, unknown, unseen) = match answer {
                 None => continue,
                 Some(Err(why)) => {
                     untyped.insert((path, 1, why.to_owned()));
@@ -192,6 +209,10 @@ impl Tier {
                 Some(Ok(answer)) => answer,
             };
             findings.extend(found.into_iter().map(|f| (path.clone(), f)));
+            // Each once, however many calls make it. Two that end apart are two.
+            made.extend(
+                in_macros.into_iter().map(|((file, at), lint, level, message)| ((file, at.start(), at.end(), lint, level), message)),
+            );
             for (lint, line) in unknown {
                 untyped.insert((path.clone(), line, format!("rust-analyzer has no type or no value for what `{}` is about", lint.name())));
             }
@@ -202,6 +223,7 @@ impl Tier {
             }
         }
         let paths: HashMap<FileId, &PathBuf> = self.files.iter().map(|(path, id)| (*id, path)).collect();
+        findings.extend(self.in_macros(made, &paths, &findings));
         for (file, range, why) in &self.answers.gaps {
             // One in a file outside of the root is for that file's own workspace.
             if let Some(path) = paths.get(file) {
@@ -213,6 +235,24 @@ impl Tier {
         report.untyped = untyped.into_iter().map(|(path, line, why)| (path, format!("line {line}: {why}"))).collect();
         findings.sort_by(|(a, f), (b, g)| (Path::new(a), f.line, f.column).cmp(&(Path::new(b), g.line, g.column)));
         report.findings = findings;
+    }
+
+    /// The findings `made` in what macros make, but those that the syntax tier has in `known` and those outside of the root.
+    fn in_macros(&self, made: ByPlace, paths: &HashMap<FileId, &PathBuf>, known: &[(String, Finding)]) -> Vec<(String, Finding)> {
+        let place = |path: &str, f: &Finding| (path.to_owned(), f.line, f.column, f.lint, f.level);
+        let known: BTreeSet<_> = known.iter().filter(|(_, f)| ADDED.contains(&f.lint)).map(|(path, f)| place(path, f)).collect();
+        let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
+        let mut out = Vec::new();
+        for ((file, start, _, lint, level), message) in made {
+            let Some(path) = paths.get(&file) else { continue };
+            let text = self.db.file_text(file).text(&self.db);
+            let (line, column) = lines.entry(file).or_insert_with(|| LineIndex::new(text)).position(text, start);
+            let finding = (path.to_string_lossy().into_owned(), Finding { lint, level, line, column, message: message.into_owned() });
+            if !known.contains(&place(&finding.0, &finding.1)) {
+                out.push(finding);
+            }
+        }
+        out
     }
 
     /// Why the types have no answer for a call in `file` at `above`, or nothing when no build of this machine's target has it:

@@ -523,7 +523,10 @@ times are from before that change.
 nagz [root] --types        # with every other option but --base, --skip and --doc-links
 ```
 
-- **It turns no lint on.** All five lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+For five more it adds what macros make to what the syntax gives: `clippy::approx_constant`, `clippy::cmp_null`,
+`clippy::default_instead_of_iter_empty`, `clippy::needless_parens_on_range_literals` and `clippy::zero_ptr`.
+
+- **It turns no lint on.** All ten lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
 - **What changes:** without types nagz goes by the syntax. It reports another type's `unwrap` as if it were std's, and it misses
   an `expect` whose argument it can't see to be a message, such as `x.expect(msg::MSG)`, and a call by path through another
@@ -531,17 +534,22 @@ nagz [root] --types        # with every other option but --base, --skip and --do
   `s.chars().next() == Some('a')`, which nagz reports only of a string literal without types, and the value of a divisor decides
   for `x % ONE` or `x % (2 - 1)`, which it misses: `src/types/consts.rs` folds what clippy folds, and rust-analyzer has the value
   of a named constant. These three see the arguments of any macro too.
+- **What macros make:** clippy looks at the code after expansion, so it reports the `3.14159` in the body of a `macro_rules!` that is
+  called, and the one in the arguments of a macro that isn't std's. So do `modulo_one` and the five lints above with `--types`:
+  where the definition has the code, in another crate of the workspace too (`zero_ptr` only in the same crate, as clippy), and at the
+  levels of the call. Of `$x % 1` the definition has the `%`, so it is reported there, at its `$x`: `src/types/spans.rs` ports rustc's
+  rules for that. A definition that no build calls has no finding, for clippy either.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
   `cfg(test)`. It infers the types of a body only when a call of one of the names is in it, or a
   comparison or a divisor that needs them.
 - **What has no answer is an error** (exit code 4, with the file and line): a receiver without a type, a divisor whose constant
   rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, code that only a build
-  without `cfg(test)` has, a constant in a type (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
+  without `cfg(test)` has, a place in a macro's definition that nagz can't tell, a constant in a type (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
-  --all-targets`. And four that clippy reports: a remainder that a macro's definition writes (`$x % 1` in a
-  `macro_rules!`); a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
+  --all-targets`. And six that clippy reports: what a macro's definition outside of the directory writes; what a definition writes
+  that only a build without `cfg(test)` calls; a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
   either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a macro's arguments, under a `cfg` that `cfg(test)` turns off.
 
 `tests/types.rs` compares it with clippy. The runs below are of `unwrap_used` and `expect_used` alone. On an

@@ -1,0 +1,167 @@
+//! What the lints of `made::ADDED` and `modulo_one` find in the body of a macro, and in its arguments.
+//! `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(
+    clippy::approx_constant,
+    clippy::zero_ptr,
+    clippy::needless_parens_on_range_literals,
+    clippy::cmp_null,
+    clippy::default_instead_of_iter_empty,
+    clippy::modulo_one
+)]
+
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! ex {
+    ($e:expr) => {
+        $e
+    };
+}
+macro_rules! drops {
+    ($($t:tt)*) => {
+        ()
+    };
+}
+macro_rules! rem1 {
+    ($x:expr) => {
+        $x % 1
+    };
+}
+macro_rules! rem2 {
+    ($x:expr, $y:expr) => {
+        $x % $y
+    };
+}
+macro_rules! rem3 {
+    ($y:expr) => {
+        7 % $y
+    };
+}
+macro_rules! rem4 {
+    () => {
+        7 % 1
+    };
+}
+macro_rules! rem5 {
+    ($x:ident) => {
+        $x.len() % 1
+    };
+}
+macro_rules! rem6 { ($x:tt $o:tt $y:tt) => { $x $o $y }; }
+macro_rules! pi {
+    () => {
+        3.14159
+    };
+}
+macro_rules! pi_fn {
+    ($n:ident) => {
+        fn $n() -> f64 {
+            3.14159
+        }
+    };
+}
+macro_rules! pi_never {
+    () => {
+        3.14159
+    };
+}
+macro_rules! zp {
+    () => {
+        0 as *const u8
+    };
+}
+macro_rules! zp2 {
+    ($z:expr) => {
+        $z as *const u8
+    };
+}
+macro_rules! zp3 {
+    ($t:ty) => {
+        0 as *mut $t
+    };
+}
+macro_rules! rng {
+    () => {
+        (0)..(5)
+    };
+}
+macro_rules! rng2 {
+    ($a:expr) => {
+        $a..(5)
+    };
+}
+macro_rules! rng3 {
+    ($a:expr) => {
+        ($a)..9
+    };
+}
+macro_rules! cn {
+    ($p:expr) => {
+        $p == std::ptr::null()
+    };
+}
+macro_rules! cn2 {
+    ($p:expr) => {
+        $p == $crate::bodies::nul()
+    };
+}
+macro_rules! cn3 {
+    ($p:expr, $n:expr) => {
+        $p == $n
+    };
+}
+macro_rules! em {
+    () => {
+        std::iter::Empty::<u8>::default()
+    };
+}
+macro_rules! em2 {
+    ($t:ty) => {
+        <std::iter::Empty<$t>>::default()
+    };
+}
+pub fn nul() -> *const u8 {
+    std::ptr::null()
+}
+pi_fn!(aa);
+pi_fn!(bb);
+#[allow(clippy::approx_constant)]
+mod quiet {
+    pi_fn!(cc);
+}
+fn rems(x: u32, s: &str) {
+    let _ = rem1!(x);
+    let _ = rem2!(x, 1);
+    let _ = rem3!(1);
+    let _ = rem4!();
+    let _ = rem5!(s);
+    let _ = rem6!(x % 1);
+    let _ = same!(x % 1);
+    let _ = ex!(x % 1);
+    let _ = drops!(x % 1);
+    let _ = same!(ex!(x) % 1);
+    let _ = x % ex!(1);
+    let _ = ex!(x) % 1;
+    let _ = same!(rem1!(x));
+}
+fn lits(p: *const u8) {
+    let _ = pi!();
+    let _ = same!(3.14159);
+    let _ = ex!(3.14159);
+    let _ = drops!(3.14159);
+    let _ = zp!();
+    let _ = zp2!(0);
+    let _ = zp3!(u8);
+    let _ = same!(0 as *const u8);
+    let _ = ex!(0) as *const u8;
+    let _ = rng!();
+    let _ = rng2!((1));
+    let _ = rng3!(1);
+    let _ = same!((0)..(5));
+    let _ = cn!(p);
+    let _ = cn2!(p);
+    let _ = cn3!(p, std::ptr::null());
+    let _ = same!(p == std::ptr::null());
+    let _ = em!();
+    let _ = em2!(u8);
+    let _ = same!(std::iter::Empty::<u8>::default());
+}

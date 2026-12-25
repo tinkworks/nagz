@@ -12,9 +12,11 @@ pub(in crate::syntax) mod resolve;
 mod std_calls;
 
 #[cfg(feature = "types")]
-pub(crate) use casts_and_ranges::int_value;
+pub(crate) use approx_constant::known as known_constants;
 #[cfg(feature = "types")]
-pub(crate) use comparisons::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
+pub(crate) use casts_and_ranges::{PARENS, int_value, is_parenthesized_bound, is_zero_cast, parenthesized, zero_to};
+#[cfg(feature = "types")]
+pub(crate) use comparisons::{CMP_NULL, ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
 
 use super::arguments::{self, OwnMacros};
 use super::{Place, Sink, bare};
@@ -151,6 +153,12 @@ pub(in crate::syntax) fn msrv_allows(node: &SyntaxNode, outside: Option<&Place<'
     attribute.unwrap_or_else(|| config.msrv()).is_none_or(|msrv| msrv >= (1, u64::from(since), 0))
 }
 
+/// [`msrv_allows`] for a `node` of a file, not of a macro's arguments.
+#[cfg(feature = "types")]
+pub(crate) fn msrv_has(node: &SyntaxNode, config: &Config, since: u32) -> bool {
+    since == 0 || msrv_allows(node, None, config, since)
+}
+
 /// Run the lints of this module that need only the name of a macro, on its call `call`: the one with `name` in the
 /// arguments of `outside`, if it is.
 pub(super) fn macro_call(
@@ -169,17 +177,18 @@ pub(super) fn macro_call(
 
 /// What `lint`, one of this module's, gets wrong: the doc's fidelity table.
 pub(crate) fn gap(lint: Lint) -> &'static str {
-    const MACROS: &str = "code that a macro writes, such as the body of a `macro_rules!` that clippy reports where it is written, and in the \
-                          arguments of a macro that isn't std's";
     match lint {
         Lint::ApproxConstant => {
-            "a literal that a macro writes or that is in the arguments of a macro that isn't std's; a `#[clippy::msrv]` on a `mod` of \
-             another file isn't applied in that file"
-        }
-        Lint::ZeroPtr => MACROS,
-        Lint::NeedlessParensOnRangeLiterals => {
-            "code that a macro writes, such as the body of a `macro_rules!`, and in the arguments of a macro that isn't std's; a \
+            "a literal that a macro writes or that is in the arguments of a macro that isn't std's, which `--types` finds; a \
              `#[clippy::msrv]` on a `mod` of another file isn't applied in that file"
+        }
+        Lint::ZeroPtr => {
+            "code that a macro writes, such as the body of a `macro_rules!` that clippy reports where it is written, and in the arguments \
+             of a macro that isn't std's, which `--types` finds"
+        }
+        Lint::NeedlessParensOnRangeLiterals => {
+            "code that a macro writes, such as the body of a `macro_rules!`, and in the arguments of a macro that isn't std's, which \
+             `--types` finds, but not a bound that is all a macro's call (`five!()..9`)"
         }
         Lint::CharsLastCmp | Lint::CharsNextCmp => {
             "`s.chars().next() == Some(c)` (and `last()` and `next_back()`) for any receiver but a string literal, which clippy takes for \
@@ -188,10 +197,11 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::CmpNull => {
             "a name of a macro's `use` or of a glob of another crate; a `ptr::null` that a `use` renames, in the arguments of a macro; \
-             code that a macro writes or in the arguments of a macro that isn't std's"
+             code that a macro writes or in the arguments of a macro that isn't std's, which `--types` finds"
         }
         Lint::DefaultInsteadOfIterEmpty => {
-            "`Empty` from a macro's `use` or from a glob of another crate; code that a macro writes or in the arguments of a macro that isn't std's"
+            "`Empty` from a macro's `use` or from a glob of another crate; code that a macro writes or in the arguments of a macro that \
+             isn't std's, which `--types` finds"
         }
         Lint::ExplicitWrite => {
             "`stdout` or `stderr` from a macro's `use` or from a glob of another crate; a `format_args!` inside another expression \
@@ -204,8 +214,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::ModuloOne => {
             "a divisor that is an unsigned 1 or a -1 and isn't a literal (`2 - 1`, `!0`, a named constant), which clippy evaluates with \
-             its type, and code in the arguments of a macro that isn't std's, both of which `--types` finds; code that a macro writes, such \
-             as the body of a `macro_rules!`, with `--types` too"
+             its type; code that a macro writes, such as the body of a `macro_rules!`, and in the arguments of a macro that isn't std's. \
+             `--types` finds them"
         }
         Lint::UselessConcat => "a `concat!` in a `macro_rules!` body, and in the arguments of a macro that isn't std's",
         Lint::PrintLiteral

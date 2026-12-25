@@ -8,6 +8,10 @@ use crate::syntax::walk;
 use crate::targets::Builds;
 #[cfg(feature = "types")]
 use crate::types::bodies::{Site, Verdict, named};
+#[cfg(feature = "types")]
+use crate::types::made::{self, Made};
+#[cfg(feature = "types")]
+use crate::types::spans::At;
 use crate::work::metered;
 use crate::{Config, Level, Lint, cfg, nesting, tokens, work};
 #[cfg(feature = "types")]
@@ -18,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+#[cfg(feature = "types")]
+use std::{borrow::Cow, collections::HashSet};
 
 /// One thing a lint found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +128,8 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
 /// What the types say of the calls, comparisons and remainders at `sites` in one file, at the levels that the crates which have it
 /// give there, and which of them for `lints` in its text have no site.
 #[cfg(feature = "types")]
-pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], lints: &[Lint], sites: &[Site]) -> Typed {
+pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], lints: &[Lint], sites: &Sites<'_>) -> Typed {
+    let Sites { asked, made, looked_at } = *sites;
     let lines = LineIndex::new(text);
     let attrs = AttrsAbove::default();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
@@ -131,14 +138,14 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         let asked = crates.iter().enumerate().filter(|(_, of)| !(scope.constant && is_allowed_in_consts(lint, of.config)));
         asked.flat_map(|(at, _)| levels(lint, node, &attrs.of(node), scope, (crates, at), &macros)).collect::<BTreeSet<Level>>()
     };
-    for site in sites {
+    for site in asked {
         let node = match file.syntax().covering_element(site.range) {
             NodeOrToken::Node(node) => Some(node),
             NodeOrToken::Token(token) => token.parent(),
         };
         let Some(node) = node else { continue };
         // What is in a macro's arguments has no node of its own: it is where the call is.
-        let call = node.ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last().and_then(|tree| tree.parent());
+        let call = around_macros(&node);
         let start = if call.is_some() { site.range.start() } else { tokens::expr_start(&node) };
         let (line, column) = lines.position(text, start);
         let node = call.unwrap_or(node);
@@ -154,13 +161,31 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             }
         }
     }
-    let seen: BTreeSet<(Lint, TextSize)> = sites.iter().map(|s| (s.lint, s.key)).collect();
+    // What a macro makes is at the levels of its call, or of its arguments when they have all of it.
+    for made in made {
+        let node = match file.syntax().covering_element(made.call) {
+            NodeOrToken::Node(node) => Some(node),
+            NodeOrToken::Token(token) => token.parent(),
+        };
+        let Some(node) = node else { continue };
+        let node = around_macros(&node).unwrap_or(node);
+        let scope = tokens::Scope { attrs: Rc::new(made.attrs.clone()), constant: made.constant, ..tokens::Scope::default() };
+        let having = crates.iter().enumerate().filter(|(_, of)| crate::syntax::msrv_has(&node, of.config, made.since));
+        let found: BTreeSet<Level> =
+            having.flat_map(|(at, _)| levels(made.lint, &node, &attrs.of(&node), &scope, (crates, at), &macros)).collect();
+        match (&made.message, made.at) {
+            (Some(message), Some(at)) => out.made.extend(found.into_iter().map(|level| (at, made.lint, level, message.clone()))),
+            _ if found.is_empty() => {}
+            _ => out.unknown.push((made.lint, lines.position(text, made.call.start()).0)),
+        }
+    }
+    let seen: BTreeSet<(Lint, TextSize)> = asked.iter().map(|s| (s.lint, s.key)).collect();
     for (lint, name, key) in candidates(file).filter(|(lint, ..)| lints.contains(lint)) {
-        if seen.contains(&(lint, key)) {
+        if seen.contains(&(lint, key)) || looked_at.is_some_and(|l| l.contains(&key)) {
             continue;
         }
         let Some(within) = name.parent() else { continue };
-        let call = within.ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last().and_then(|tree| tree.parent());
+        let call = around_macros(&within);
         let node = call.unwrap_or(within);
         let scope = tokens::Scope { constant: tokens::in_const_context(&node), ..tokens::Scope::default() };
         if !at_levels(lint, &node, &scope).is_empty() {
@@ -170,6 +195,21 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     out
 }
 
+/// What the types say of one file.
+#[cfg(feature = "types")]
+#[derive(Clone, Copy)]
+pub(crate) struct Sites<'a> {
+    pub(crate) asked: &'a [Site],
+    pub(crate) made: &'a [Made],
+    pub(crate) looked_at: Option<&'a HashSet<TextSize>>,
+}
+
+/// The outermost macro call that has `node` in its arguments.
+#[cfg(feature = "types")]
+fn around_macros(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last().and_then(|tree| tree.parent())
+}
+
 /// What in `file` may be a site of a lint of the types: its lint, a token of it and its [`Site::key`]. In a macro's arguments it is
 /// what looks like one; what a macro's definition or an attribute has is none.
 #[cfg(feature = "types")]
@@ -177,6 +217,10 @@ fn candidates(file: &SourceFile) -> impl Iterator<Item = (Lint, SyntaxToken, Tex
     let tokens = file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
     tokens.filter_map(|token| {
         let start = token.text_range().start();
+        // The syntax tier has what is outside of a macro's arguments, and in std's.
+        if let Some(lint) = made::lint_of(&token).filter(|_| token.parent().is_some_and(|tree| is_in_others_arguments(&tree))) {
+            return Some((lint, token, start));
+        }
         match token.kind() {
             SyntaxKind::PERCENT => is_remainder(&token).then_some((Lint::ModuloOne, token, start)),
             SyntaxKind::IDENT if token.text() == "chars" => Some((compared_chars(&token)?, token, start)),
@@ -195,6 +239,17 @@ fn is_in_arguments(tree: &SyntaxNode) -> bool {
     use SyntaxKind as K;
     let above = || tree.ancestors().map(|n| n.kind());
     above().any(|k| k == K::MACRO_CALL) && !above().any(|k| matches!(k, K::MACRO_RULES | K::MACRO_DEF | K::ATTR))
+}
+
+/// Whether the tree of tokens `tree` is of the arguments of a macro that isn't one of std's.
+#[cfg(feature = "types")]
+fn is_in_others_arguments(tree: &SyntaxNode) -> bool {
+    tree.kind() == SyntaxKind::TOKEN_TREE
+        && is_in_arguments(tree)
+        && tree.ancestors().filter_map(ast::MacroCall::cast).any(|call| {
+            let name = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref());
+            name.is_none_or(|n| !crate::printing::keeps_arguments(n.text()))
+        })
 }
 
 /// The first of `e` and those after it, by `next`, that isn't a space or a comment.
@@ -379,6 +434,8 @@ fn compared_chars(name: &SyntaxToken) -> Option<Lint> {
 #[derive(Default)]
 pub(crate) struct Typed {
     pub(crate) findings: Vec<Finding>,
+    /// Those in what macros make, each with its place, which may be in another file.
+    pub(crate) made: Vec<(At, Lint, Level, Cow<'static, str>)>,
     /// The sites whose receiver has no type, or whose divisor has no value, and that aren't allowed, by lint and line.
     pub(crate) unknown: Vec<(Lint, u32)>,
     /// The calls, comparisons and remainders that no site is for and that aren't allowed, by lint, line and token.

@@ -1,0 +1,246 @@
+//! The ways that a macro takes what is a part of a finding, and macros that call or write others.
+//! `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(
+    clippy::approx_constant,
+    clippy::zero_ptr,
+    clippy::needless_parens_on_range_literals,
+    clippy::cmp_null,
+    clippy::default_instead_of_iter_empty,
+    clippy::modulo_one
+)]
+
+use std::iter::Empty;
+use std::iter::Empty as Nothing;
+type Alias = Empty<u8>;
+macro_rules! tt1 {
+    ($x:tt) => {
+        $x % 1
+    };
+}
+macro_rules! tt2 {
+    ($x:tt, $y:tt) => {
+        $x % $y
+    };
+}
+macro_rules! tt3 {
+    ($x:tt, $y:expr) => {
+        $x % $y
+    };
+}
+macro_rules! tt4 {
+    ($x:expr, $y:tt) => {
+        $x % $y
+    };
+}
+macro_rules! tt5 {
+    ($y:tt) => {
+        7 % $y
+    };
+}
+macro_rules! id2 {
+    ($x:ident, $y:literal) => {
+        $x % $y
+    };
+}
+macro_rules! all { ($($t:tt)*) => { $($t)* % 1 }; }
+macro_rules! neg {
+    ($x:ident) => {
+        -$x % 1
+    };
+}
+macro_rules! par {
+    ($x:expr) => {
+        ($x) % 1
+    };
+}
+macro_rules! fld {
+    ($x:ident . $f:ident) => {
+        $x.$f % 1
+    };
+}
+macro_rules! op { ($o:tt) => { 7 $o 1 }; }
+macro_rules! opx { ($x:expr, $o:tt) => { $x $o 1 }; }
+macro_rules! inner {
+    ($x:expr) => {
+        $x % 1
+    };
+}
+macro_rules! outer {
+    ($x:expr) => {
+        inner!($x)
+    };
+}
+macro_rules! outer2 {
+    () => {
+        inner!(9)
+    };
+}
+macro_rules! outer3 {
+    ($m:ident) => {
+        $m!(9 % 1)
+    };
+}
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! outer4 {
+    () => {
+        same!(9 % 1)
+    };
+}
+macro_rules! z1 {
+    ($z:tt) => {
+        $z as *const u8
+    };
+}
+macro_rules! z2 {
+    ($t:ty) => {
+        0 as $t
+    };
+}
+macro_rules! z3 {
+    ($z:expr, $t:ty) => {
+        $z as $t
+    };
+}
+macro_rules! z4 {
+    ($z:tt, $t:ty) => {
+        $z as $t
+    };
+}
+macro_rules! nl {
+    ($p:ident, $f:ident) => {
+        $p == $f()
+    };
+}
+macro_rules! nl2 {
+    ($p:ident, $f:path) => {
+        $f() == $p
+    };
+}
+macro_rules! nl3 {
+    ($p:expr, $q:expr) => {
+        $p != $q
+    };
+}
+macro_rules! e1 {
+    ($t:ty) => {
+        <$t>::default()
+    };
+}
+macro_rules! e2 {
+    ($t:ident) => {
+        $t::<u8>::default()
+    };
+}
+macro_rules! e3 {
+    ($t:ty) => {
+        Nothing::<$t>::default()
+    };
+}
+macro_rules! e4 {
+    ($t:ident) => {
+        std::iter::Empty::<u8>::$t()
+    };
+}
+macro_rules! pat {
+    ($e:expr) => {
+        match $e {
+            3.14159 => 1,
+            _ => 2,
+        }
+    };
+}
+macro_rules! c {
+    ($n:ident, $v:expr) => {
+        pub const $n: f64 = $v;
+        pub const _: f64 = 2.71828;
+    };
+}
+macro_rules! mk {
+    ($n:ident) => {
+        macro_rules! $n {
+            () => {
+                3.14159
+            };
+        }
+    };
+}
+macro_rules! cl { ($n:ident, $($a:tt)*) => { #[allow(clippy::approx_constant)] fn $n() -> f64 { $($a)* } }; }
+macro_rules! inc {
+    ($a:expr) => {
+        0..=($a)
+    };
+}
+macro_rules! inc2 { ($($a:tt)*) => { 0..=($($a)*) }; }
+macro_rules! lead {
+    ($a:expr) => {
+        (1)..$a
+    };
+}
+c!(AAA, 3.14159);
+mk!(made);
+cl!(quietly, 3.14159);
+struct F {
+    f: u32,
+}
+fn rems(x: u32, y: F, v: i32) {
+    let _ = tt1!(x);
+    let _ = tt2!(x, 1);
+    let _ = tt3!(x, 1);
+    let _ = tt4!(x, 1);
+    let _ = tt5!(1);
+    let _ = id2!(x, 1);
+    let _ = all!(x);
+    let _ = neg!(v);
+    let _ = par!(x);
+    let _ = fld!(y.f);
+    let _ = op!(%);
+    let _ = opx!(x, %);
+    let _ = outer!(x);
+    let _ = outer2!();
+    let _ = outer3!(same);
+    let _ = outer4!();
+    let _ = same!(1 % 1 % 1);
+    let _ = same!(x % (2 - 1));
+}
+fn lits(p: *const u8, f: f64) {
+    use std::ptr::null;
+    let _ = z1!(0);
+    let _ = z2!(*const u8);
+    let _ = z3!(0, *const u8);
+    let _ = z4!(0, *mut u8);
+    let _ = nl!(p, null);
+    let _ = nl2!(p, std::ptr::null);
+    let _ = nl3!(p, null());
+    let _ = nl3!(null(), null::<u8>());
+    let _ = e1!(Empty<u8>);
+    let _ = e2!(Empty);
+    let _ = e2!(Nothing);
+    let _ = e3!(u8);
+    let _ = e4!(default);
+    let _: Empty<u8> = same!(Alias::default());
+    let _: Empty<u8> = same!(Default::default());
+    let _: Empty<u8> = same!(Empty::default());
+    let _: Empty<u8> = same!(<Nothing<u8>>::default());
+    let _ = pat!(f);
+    let _ = pat!(3.14159);
+    let _ = made!();
+    let _ = inc!(5);
+    let _ = inc2!(5);
+    let _ = inc2!((5));
+    let _ = lead!(7);
+    let _ = lead!((7));
+    let _ = lead!((7.0) as u8);
+    let _ = same!((1.0)..(2.0));
+    let _ = same!([0u8; 3 % 1]);
+    let _ = same!(|| 3.14159);
+}
+#[allow(clippy::modulo_one)]
+fn quiet(x: u32) {
+    let _ = tt1!(x);
+}
+#[deny(clippy::approx_constant)]
+#[cfg(any())]
+fn off() {
+    let _ = made!();
+}

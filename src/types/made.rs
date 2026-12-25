@@ -1,0 +1,403 @@
+//! The lints on numbers, operators and paths in what a macro makes: the body of a `macro_rules!` that is called, and what a
+//! macro that isn't std's does with its arguments. Clippy looks at the code after expansion, so it sees both; the syntax tier
+//! sees neither.
+//!
+//! For the lints in [`ADDED`] this adds to what the syntax tier finds. `modulo_one` is of the types ([`super::TYPED`]), and only
+//! what a macro's definition writes is from here.
+//!
+//! What is all of a macro's arguments is reported where they are written. Of `$x % 1` the definition has the `%`, so the whole is
+//! there ([`super::spans`]). The levels are those at the call.
+
+use super::bodies::Verdict;
+use super::consts;
+use super::spans::{At, Expansion, tokens};
+use crate::Lint;
+use crate::syntax::{CMP_NULL, PARENS, is_parenthesized_bound, is_zero_cast, known_constants, parenthesized, zero_to};
+use ra_ap_hir_def::expr_store::{Body, BodySourceMap, ExprOrPatSource, path::Path as HirPath};
+use ra_ap_hir_def::hir::type_ref::TypeRef;
+use ra_ap_hir_def::hir::{BinaryOp, CmpOp, Expr, ExprId, Literal};
+use ra_ap_hir_def::nameres::crate_def_map;
+use ra_ap_hir_def::resolver::{HasResolver, TypeNs};
+use ra_ap_hir_def::signatures::{FunctionSignature, StructSignature};
+use ra_ap_hir_def::{AdtId, CallableDefId, DefWithBodyId, HasModule, StructId};
+use ra_ap_hir_expand::{InFile, MacroCallId, resolve_span};
+use ra_ap_hir_ty::InferenceResult;
+use ra_ap_hir_ty::next_solver::TyKind;
+use ra_ap_ide_db::RootDatabase;
+use ra_ap_ide_db::base_db::{Crate, CrateOrigin, LangCrateOrigin};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
+use ra_ap_vfs::FileId;
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+/// The lints whose findings in what macros make are added to those of the syntax tier.
+pub(crate) const ADDED: &[Lint] =
+    &[Lint::ApproxConstant, Lint::CmpNull, Lint::DefaultInsteadOfIterEmpty, Lint::NeedlessParensOnRangeLiterals, Lint::ZeroPtr];
+
+/// Something of a lint in what a macro makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Made {
+    pub(crate) lint: Lint,
+    /// Where clippy points, or nothing when this can't tell.
+    pub(crate) at: Option<At>,
+    /// None when rust-analyzer has no answer.
+    pub(crate) message: Option<Cow<'static, str>>,
+    /// The minor version of Rust 1 that the crate's `msrv` has to allow, or 0.
+    pub(crate) since: u32,
+    /// Where the call is, or the arguments when it is all from there: this has the levels.
+    pub(crate) call: TextRange,
+    pub(crate) constant: bool,
+    /// See [`super::bodies::Site::attrs`].
+    pub(crate) attrs: Vec<String>,
+}
+
+/// What is known of a body before a lint is asked.
+pub(super) struct Of<'a> {
+    pub(super) db: &'a RootDatabase,
+    pub(super) def: DefWithBodyId,
+    pub(super) body: &'a Body,
+    pub(super) map: &'a BodySourceMap,
+}
+
+/// One finding in an expansion: the node that has it, its lint, what it says and since when.
+pub(super) struct Seen {
+    pub(super) lint: Lint,
+    pub(super) expr: ExprId,
+    pub(super) node: InFile<SyntaxNode>,
+    /// None when it can't be told whether the lint is right.
+    pub(super) message: Option<Cow<'static, str>>,
+    pub(super) since: u32,
+    pub(super) place: Option<At>,
+}
+
+impl Of<'_> {
+    /// What the lints of [`ADDED`] among `lints` find in what macros make, and where the numbers and names are that they looked at in
+    /// macros' arguments.
+    pub(super) fn read(&self, lints: &[Lint]) -> (Vec<Seen>, Vec<(FileId, TextSize)>) {
+        let (mut out, mut read, mut done) = (Vec::new(), Vec::new(), HashSet::new());
+        if !lints.iter().any(|l| ADDED.contains(l)) {
+            return (out, read);
+        }
+        for (expr, _) in self.body.exprs() {
+            let Ok(source) = self.map.expr_syntax(expr) else { continue };
+            let Some(call) = source.file_id.macro_file() else {
+                out.extend(self.on_a_call(expr, &source));
+                continue;
+            };
+            let node = source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(self.db));
+            // Two expressions may be of one node: a `(1)` is its `1`.
+            if !done.insert((source.file_id, node.text_range(), node.kind())) {
+                continue;
+            }
+            read.extend(self.looked_at(call, &node));
+            let within = Expansion { db: self.db, call };
+            let of = |lint, place, message: Option<Cow<'static, str>>, since| Seen {
+                lint,
+                expr,
+                node: InFile::new(source.file_id, node.clone()),
+                message,
+                since,
+                place,
+            };
+            let place = || within.place(&node).map(|(at, _)| at);
+            match node.kind() {
+                SyntaxKind::LITERAL => {
+                    let Some(token) = node.first_token() else { continue };
+                    if matches!(token.kind(), SyntaxKind::FLOAT_NUMBER | SyntaxKind::INT_NUMBER) {
+                        out.extend(
+                            known_constants(token.text())
+                                .map(|(message, since)| of(Lint::ApproxConstant, within.written_whole(&node), Some(message.into()), since)),
+                        );
+                    }
+                }
+                SyntaxKind::CAST_EXPR => {
+                    let message = self.zero(expr, &node);
+                    // Clippy leaves this one alone in what a macro of another crate writes, and only this one.
+                    if let Some(message) = message.filter(|_| !self.is_of_another_crate(call, &node)) {
+                        // Constants could not call `ptr::null` before 1.24.
+                        out.push(of(Lint::ZeroPtr, place(), Some(message.into()), if self.is_const() { 24 } else { 0 }));
+                    }
+                }
+                SyntaxKind::RANGE_EXPR => {
+                    let Some(range) = ast::RangeExpr::cast(node.clone()) else { continue };
+                    for (operand, literal) in parenthesized(&range) {
+                        if let Some(at) = with_parens(&within, &operand, &literal) {
+                            out.push(of(Lint::NeedlessParensOnRangeLiterals, Some(at), Some(PARENS.into()), 0));
+                        }
+                    }
+                }
+                SyntaxKind::BIN_EXPR if lints.contains(&Lint::CmpNull) => match self.compares_null(expr) {
+                    Verdict::Fires(message) => out.push(of(Lint::CmpNull, place(), Some(message.into()), 0)),
+                    Verdict::Unknown => out.push(of(Lint::CmpNull, place(), None, 0)),
+                    Verdict::Quiet => {}
+                },
+                SyntaxKind::CALL_EXPR if lints.contains(&Lint::DefaultInsteadOfIterEmpty) => {
+                    let place = within.place(&node);
+                    if self.is_of_empty(expr) && !place.is_some_and(|(_, by_definition)| by_definition && has_type_argument(&within, &node))
+                    {
+                        let std = if crate_def_map(self.db, self.def.krate(self.db)).is_no_std() { "core" } else { "std" };
+                        let message = format!("`{std}::iter::empty()` is the more idiomatic way");
+                        out.push(of(Lint::DefaultInsteadOfIterEmpty, place.map(|(at, _)| at), Some(message.into()), 0));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.retain(|seen| lints.contains(&seen.lint));
+        (out, read)
+    }
+
+    /// Whether rustc has the expression `expr` in a macro's definition: of one that is `written` in a file, or in arguments, it can be by a
+    /// `$name` in the definition.
+    pub(super) fn is_of_a_definition(&self, expr: ExprId, written: bool) -> bool {
+        let Ok(source) = self.map.expr_syntax(expr) else { return !written };
+        let Some(call) = source.file_id.macro_file().filter(|_| written) else { return !written };
+        let node = source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(self.db));
+        Expansion { db: self.db, call }.place(&node).is_none_or(|(_, by_definition)| by_definition)
+    }
+
+    /// What is found of an expression that is written in a file and has a macro's call for an operand: `zero!() as *const u8`. The
+    /// syntax tier can't see what the call makes.
+    fn on_a_call(&self, expr: ExprId, source: &ExprOrPatSource) -> Option<Seen> {
+        let operands = match &self.body[expr] {
+            Expr::Cast { expr, .. } => [*expr, *expr],
+            Expr::BinaryOp { lhs, rhs, op: Some(BinaryOp::CmpOp(CmpOp::Eq { .. })) } => [*lhs, *rhs],
+            _ => return None,
+        };
+        let is_made = |of: ExprId| self.map.expr_syntax(of).is_ok_and(|source| source.file_id.is_macro());
+        if !operands.into_iter().any(is_made) {
+            return None;
+        }
+        let node = source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(self.db));
+        let (lint, message, since) = match node.kind() {
+            SyntaxKind::CAST_EXPR => (Lint::ZeroPtr, Some(self.zero(expr, &node)?), if self.is_const() { 24 } else { 0 }),
+            _ => match self.compares_null(expr) {
+                Verdict::Fires(message) => (Lint::CmpNull, Some(message), 0),
+                Verdict::Unknown => (Lint::CmpNull, None, 0),
+                Verdict::Quiet => return None,
+            },
+        };
+        let file = source.file_id.original_file(self.db).file_id(self.db);
+        let place = Some((file, node.text_range()));
+        Some(Seen { lint, expr, node: InFile::new(source.file_id, node), message: message.map(Cow::from), since, place })
+    }
+
+    /// What clippy says of the cast `expr`, at `node`, if it is a literal 0's to a pointer.
+    fn zero(&self, expr: ExprId, node: &SyntaxNode) -> Option<&'static str> {
+        let Expr::Cast { expr: from, .. } = self.body[expr] else { return None };
+        let is_zero = matches!(self.body[from], Expr::Literal(Literal::Int(0, _) | Literal::Uint(0, _)));
+        ast::CastExpr::cast(node.clone())?.ty().filter(|_| is_zero).and_then(|ty| zero_to(&ty))
+    }
+
+    /// What clippy says of the comparison `expr`: something if one side of it is a null and the other isn't.
+    fn compares_null(&self, expr: ExprId) -> Verdict {
+        let Expr::BinaryOp { lhs, rhs, op: Some(BinaryOp::CmpOp(CmpOp::Eq { .. })) } = &self.body[expr] else { return Verdict::Quiet };
+        match (self.is_null(*lhs), self.is_null(*rhs)) {
+            (Some(one), Some(other)) if one != other => Verdict::Fires(CMP_NULL),
+            (Some(_), Some(_)) => Verdict::Quiet,
+            _ => Verdict::Unknown,
+        }
+    }
+
+    /// The places of the numbers and names in `node` itself that [`may_matter`] looks for, when a macro's arguments have them.
+    fn looked_at(&self, call: MacroCallId, node: &SyntaxNode) -> Vec<(FileId, TextSize)> {
+        if !matches!(node.kind(), SyntaxKind::LITERAL | SyntaxKind::PATH_EXPR) {
+            return Vec::new();
+        }
+        let tokens = tokens(node).filter(|t| t.kind() != SyntaxKind::IDENT || matches!(t.text(), "null" | "null_mut" | "Empty"));
+        let map = call.expansion_span_map(self.db);
+        let spans = tokens.map(|t| map.span_at(t.text_range().start())).filter(|span| span.ctx.is_root());
+        let places = spans.map(|span| resolve_span(self.db, span)).map(|range| (range.file_id.file_id(self.db), range.range.start()));
+        places.collect()
+    }
+
+    /// Whether the body only runs, or may run, when a constant is computed.
+    fn is_const(&self) -> bool {
+        match self.def {
+            DefWithBodyId::FunctionId(f) => FunctionSignature::of(self.db, f).is_const(),
+            _ => true,
+        }
+    }
+
+    /// Whether the definition that wrote some of `node` is of another crate than the body.
+    fn is_of_another_crate(&self, call: MacroCallId, node: &SyntaxNode) -> bool {
+        let map = call.expansion_span_map(self.db);
+        let made = tokens(node).filter_map(|t| map.span_at(t.text_range().start()).ctx.outer_expn(self.db));
+        let mut krates = made.map(|by| MacroCallId::from(by).loc(self.db).def.krate);
+        krates.any(|krate| krate != self.def.krate(self.db))
+    }
+
+    /// Whether `expr` is a call of `ptr::null` or `ptr::null_mut`. None when its callee has no type.
+    fn is_null(&self, expr: ExprId) -> Option<bool> {
+        let Expr::Call { callee, args } = &self.body[expr] else { return Some(false) };
+        if !args.is_empty() || !matches!(self.body[*callee], Expr::Path(_)) {
+            return Some(false);
+        }
+        let ty = InferenceResult::of(self.db, self.def).expr_ty(*callee);
+        match ty.inner().internee {
+            TyKind::FnDef(of, _) => Some(match of.0 {
+                CallableDefId::FunctionId(f) => {
+                    matches!(FunctionSignature::of(self.db, f).name.as_str(), "null" | "null_mut")
+                        && is_core(self.db, f.krate(self.db))
+                        && f.module(self.db).name(self.db).is_some_and(|name| name.as_str() == "ptr")
+                }
+                _ => false,
+            }),
+            _ if super::bodies::is_unknown(ty) => None,
+            _ => Some(false),
+        }
+    }
+
+    /// Whether the call `expr` is a function of std's `iter::Empty`, by its own name or by one that a `use` gives it: an alias of the type
+    /// is another path for clippy.
+    fn is_of_empty(&self, expr: ExprId) -> bool {
+        self.type_of_path(expr).is_some_and(|of| {
+            StructSignature::of(self.db, of).name.as_str() == "Empty"
+                && is_core(self.db, of.krate(self.db))
+                && of.module(self.db).name(self.db).is_some_and(|name| name.as_str() == "empty")
+        })
+    }
+
+    /// The struct that `expr`, a call without arguments, names the function of.
+    fn type_of_path(&self, expr: ExprId) -> Option<StructId> {
+        let Expr::Call { callee, args } = &self.body[expr] else { return None };
+        let Expr::Path(path) = &self.body[*callee] else { return None };
+        if !args.is_empty() {
+            return None;
+        }
+        let mut resolver = self.def.resolver(self.db);
+        let _ = resolver.update_to_inner_scope(self.db, self.def, expr);
+        let of = match path.type_anchor() {
+            Some(anchor) => match &self.body[anchor] {
+                TypeRef::Path(inner) if path.segments().len() == 1 => resolver.resolve_path_in_type_ns_fully(self.db, inner),
+                _ => None,
+            },
+            None => resolver.resolve_path_in_type_ns_fully(self.db, &HirPath::qualifier(path)?),
+        };
+        match of {
+            Some(TypeNs::AdtId(AdtId::StructId(of))) => Some(of),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the call `node` is `<$t>::default()`, with a type from the arguments: it and the call are of two places, and clippy asks for
+/// one.
+fn has_type_argument(within: &Expansion<'_>, node: &SyntaxNode) -> bool {
+    let callee = ast::CallExpr::cast(node.clone()).and_then(|call| match call.expr()? {
+        ast::Expr::PathExpr(callee) => callee.path()?.qualifier()?.segment()?.type_anchor(),
+        _ => None,
+    });
+    let ty = callee.and_then(|anchor| anchor.syntax().children().find_map(ast::Type::cast));
+    ty.is_some_and(|ty| within.is_type_argument(ty.syntax()))
+}
+
+/// Where `literal` is with those of the parentheses around it in `operand` that are around it where it is written, too, if there are any:
+/// in `($a)..` of a macro, they aren't.
+fn with_parens(within: &Expansion<'_>, operand: &ast::Expr, literal: &ast::Literal) -> Option<At> {
+    let alone = within.written_whole(literal.syntax())?;
+    let mut at = alone;
+    let around = literal.syntax().ancestors().skip(1).take_while(|n| operand.syntax().text_range().contains_range(n.text_range()));
+    for parens in around {
+        let ((file, from), (other, to)) = (within.written(&parens.first_token()?), within.written(&parens.last_token()?));
+        if file == at.0 && other == at.0 && from.start() <= at.1.start() && at.1.end() <= to.end() {
+            at.1 = from.cover(to);
+        }
+    }
+    (at != alone).then_some(at)
+}
+
+/// Whether `krate` is core, which has what std hands on.
+fn is_core(db: &RootDatabase, krate: Crate) -> bool {
+    matches!(krate.data(db).origin, CrateOrigin::Lang(LangCrateOrigin::Core))
+}
+
+/// Whether a macro's arguments with the tokens of `within` may have something of `lints`.
+pub(crate) fn may_matter(mut within: impl Iterator<Item = SyntaxToken>, lints: &[Lint]) -> bool {
+    within.any(|token| lint_of(&token).is_some_and(|lint| lints.contains(&lint)))
+}
+
+/// The lint that `token`, in a macro's arguments, may be a part of a finding of.
+pub(crate) fn lint_of(token: &SyntaxToken) -> Option<Lint> {
+    use SyntaxKind as K;
+    match token.kind() {
+        K::FLOAT_NUMBER | K::INT_NUMBER if known_constants(token.text()).next().is_some() => Some(Lint::ApproxConstant),
+        K::INT_NUMBER if is_zero_cast(token) => Some(Lint::ZeroPtr),
+        K::INT_NUMBER | K::FLOAT_NUMBER | K::CHAR | K::BYTE if is_parenthesized_bound(token) => Some(Lint::NeedlessParensOnRangeLiterals),
+        K::IDENT if matches!(token.text(), "null" | "null_mut") => {
+            let compares = |t: SyntaxToken| matches!(t.kind(), K::EQ2 | K::NEQ | K::EQ | K::BANG);
+            token.parent()?.children_with_tokens().filter_map(NodeOrToken::into_token).any(compares).then_some(Lint::CmpNull)
+        }
+        K::IDENT if token.text() == "Empty" => {
+            let mut after = std::iter::successors(token.next_token(), SyntaxToken::next_token).take(12);
+            after.any(|t| t.text() == "default").then_some(Lint::DefaultInsteadOfIterEmpty)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `text` calls a macro that isn't one of std's.
+pub(super) fn calls_a_macro(text: &str) -> bool {
+    text.match_indices('!').any(|(at, _)| {
+        let name = text[..at].trim_end();
+        let name = &name[name.trim_end_matches(|c: char| c == '_' || c.is_alphanumeric()).len()..];
+        let opens = text[at + 1..].trim_start().starts_with(['(', '[', '{']);
+        opens && !name.is_empty() && !crate::printing::keeps_arguments(name)
+    })
+}
+
+/// Whether what macros make of `text` may have something of `lints` that is in it: a body without it isn't read.
+pub(super) fn has_a_part(text: &str, lints: &[Lint]) -> bool {
+    let has = |lint| lints.contains(&lint);
+    (has(Lint::ApproxConstant) && numbers(text).any(|n| known_constants(n).next().is_some()))
+        || (has(Lint::ZeroPtr) && text.contains("as"))
+        || (has(Lint::NeedlessParensOnRangeLiterals) && text.contains('('))
+        || (has(Lint::CmpNull) && text.contains("null"))
+        || (has(Lint::DefaultInsteadOfIterEmpty) && text.contains("default"))
+}
+
+/// Whether a `macro_rules!` with the text `text` may write something of `lints` that its arguments don't have.
+pub(super) fn may_write(text: &str, lints: &[Lint]) -> bool {
+    let has = |lint| lints.contains(&lint);
+    has_a_part(text, lints)
+        || (has(Lint::ModuloOne) && text.contains('%'))
+        || (has(Lint::NeedlessParensOnRangeLiterals) && text.contains(".."))
+        || (has(Lint::CmpNull) && (text.contains("==") || text.contains("!=")))
+}
+
+/// The numbers with a `.` or a suffix in `text`, and what only looks like one.
+fn numbers(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c != '_' && c != '.' && !c.is_alphanumeric()).filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// See [`Made`]: a remainder that a macro's definition wrote, or a part of.
+pub(super) fn remainder(of: &Of<'_>, expr: ExprId, right: ExprId) -> Option<Seen> {
+    let source = of.map.expr_syntax(expr).ok()?;
+    let call = source.file_id.macro_file()?;
+    let infer = (consts::literal(of.body, right).is_none() && consts::may_fold(of.body, right)).then(|| InferenceResult::of(of.db, of.def));
+    let consts = infer.map(|infer| consts::Consts { db: of.db, def: of.def, body: of.body, infer });
+    let message = match super::bodies::remainder(of.body, right, consts) {
+        Verdict::Fires(message) => Some(message.into()),
+        Verdict::Quiet => return None,
+        Verdict::Unknown => None,
+    };
+    let node = source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(of.db));
+    let place = Expansion { db: of.db, call }.place(&node).map(|(at, _)| at);
+    Some(Seen { lint: Lint::ModuloOne, expr, node: InFile::new(source.file_id, node), message, since: 0, place })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body that calls none is left out, and what macros make of it with it. An `if !(a)` counts as a call: it costs a reading.
+    #[test]
+    fn a_call_of_a_macro_is_seen_in_any_text() {
+        for text in ["same!(1)", "a::b! { }", "é_1![1]", "\"…\" same !(x)", "(m!(1))", "assert!(own!(1))"] {
+            assert!(calls_a_macro(text), "{text}");
+        }
+        for text in ["", "a != (b)", "!(a)", "\"…!(\"", "assert!(a)", "println!(\"!\")"] {
+            assert!(!calls_a_macro(text), "{text}");
+        }
+    }
+}
