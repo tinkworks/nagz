@@ -43,22 +43,10 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: an item (or unsafe code) that a macro writes",
     },
     Known {
-        tag: "return:in-closure",
-        lints: &["clippy::needless_return"],
-        way: Way::NagzSilent,
-        note: "Lint::gap: a `return` that ends a closure",
-    },
-    Known {
         tag: "unwrap:user-type",
         lints: &["clippy::unwrap_used"],
         way: Way::NagzExtra,
         note: "Lint::gap: an `unwrap` that isn't Option's or Result's",
-    },
-    Known {
-        tag: "self:pub-method",
-        lints: &["clippy::unused_self"],
-        way: Way::NagzSilent,
-        note: "Lint::gap: whether a `pub` method of a `pub` type is exported (a type of another file than its `mod`'s)",
     },
     Known {
         tag: "map-unwrap-or:unsettled",
@@ -84,12 +72,6 @@ const KNOWN: &[Known] = &[
         ],
         way: Way::NagzSilent,
         note: "Lint::gap: an attribute in a `cfg_attr` that a feature or a target decides, which is not looked at itself",
-    },
-    Known {
-        tag: "expect:user-type",
-        lints: &["clippy::unused_self"],
-        way: Way::NagzSilent,
-        note: "found by #143 (seeds 13, 14 and 15 at 300 cases): a `pub` method of a `pub` type in a private `mod` is reported by clippy, and by nagz only when the crate has no other file; the same gap as `self:pub-method`, whose cause in nagz was not traced further",
     },
     Known {
         tag: "mod-attr-and-inner",
@@ -281,7 +263,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let lib = |text: &str| vec![("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", text.to_string())];
     vec![
         ("safety:macro-writes-fn", lib("macro_rules! m {\n    () => {\n        pub unsafe fn g() {}\n    };\n}\nm!();\n")),
-        ("return:in-closure", lib("pub fn f() -> u8 {\n    let g = || {\n        return 1;\n    };\n    g()\n}\n")),
         (
             "unwrap:user-type",
             vec![
@@ -303,26 +284,7 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("src/lib.rs", "pub fn f() -> u8 {\n    let v = vec![1, 2];\n    v[0]\n}\n".into()),
             ],
         ),
-        (
-            "self:pub-method",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
-                ("src/lib.rs", "mod a;\n".into()),
-                ("src/a.rs", "pub struct S;\nimpl S {\n    pub fn m(&self) -> u8 {\n        1\n    }\n}\n".into()),
-            ],
-        ),
         ("cfg-attr-other", lib("#![cfg_attr(unix, warn(clippy::restriction))]\n")),
-        (
-            "expect:user-type",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
-                (
-                    "src/lib.rs",
-                    "mod a {\n    mod c {\n        pub struct S;\n        impl S {\n            pub fn expect(&self, what: &str) -> usize {\n                what.len()\n            }\n        }\n        pub fn f(s: &S) -> usize {\n            s.expect(\"x\")\n        }\n    }\n}\nmod b;\n".into(),
-                ),
-                ("src/b.rs", "pub fn g() {}\n".into()),
-            ],
-        ),
         (
             "mod-attr-and-inner",
             vec![
@@ -701,6 +663,83 @@ fn a_checked_cast_is_found_beside_a_module_with_the_name_of_an_integer() {
     assert_eq!((found("clippy::checked_conversions"), found("clippy::legacy_numeric_constants") > 0), (3, true), "{theirs:?}");
 }
 
+/// #42: a `return` ends a closure and an `async` block as it does a function. One that keeps a guard from outliving the locals it
+/// borrows from is left alone.
+#[test]
+fn a_return_that_ends_a_closure_or_uses_a_guard() {
+    let mut lib =
+        "#![allow(unused, clippy::all)]\n#![warn(clippy::needless_return)]\nuse std::cell::RefCell;\nuse std::sync::Mutex;\n".to_string();
+    for (n, body) in [
+        "let c = || { return 1; };",
+        "let c = || return 1;",
+        "let c = |x: bool| if x { return 1 } else { return 2 };",
+        "let c = || async { return 1; };",
+        "let c = async move { return 1; };",
+        "let c = || || return 1;",
+        "let c = || (return 1);",
+        "let c = || unsafe { return 1; };",
+        "let c = || { #[cfg(all())] return 1; #[cfg(any())] return 2; };",
+        "let c = || { loop { return 1; } };",
+        "let c = async { if true { return 1; } 2 };",
+    ]
+    .iter()
+    .enumerate()
+    {
+        lib += &format!("pub fn c{n}() {{ {body} }}\n");
+    }
+    for (n, (of, value)) in [
+        ("usize", "m.lock().unwrap().len()"),
+        ("bool", "m.lock().is_ok()"),
+        ("usize", "m.lock().map(|g| g.len()).unwrap_or(0)"),
+        ("usize", "match m.lock() { Ok(g) => g.len(), _ => 0 }"),
+        ("bool", "matches!(m.lock().unwrap().first(), Some(1))"),
+        ("Vec<u8>", "r.borrow().clone()"),
+        ("usize", "h(&r.borrow())"),
+        ("usize", "{ let n = r.borrow().len(); n }"),
+        ("Option<u8>", "v.drain(..).next()"),
+        ("Option<u8>", "v.drain(..).map(|x| x + 1).next()"),
+        ("Vec<u8>", "v.drain(..).collect()"),
+        ("usize", "v.iter().count()"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        lib += &format!("pub fn g{n}(m: &Mutex<Vec<u8>>, r: &RefCell<Vec<u8>>, v: &mut Vec<u8>) -> {of} {{ return {value}; }}\n");
+    }
+    lib += "fn h(v: &Vec<u8>) -> usize { v.len() }\n";
+    let files = [("Cargo.toml".to_string(), format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs".to_string(), lib)];
+    let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let of = |lines: std::ops::Range<u32>| theirs.iter().filter(|f| lines.contains(&f.1)).count();
+    // By line: the closures, then the values.
+    assert_eq!((of(5..16), of(16..28)), (8, 4), "{theirs:?}");
+}
+
+/// #42: whether a `pub` method of a `pub` type is exported is for the crate to say, from all of its files.
+#[test]
+fn unused_self_is_silent_on_what_the_crate_exports_alone() {
+    let method = |ty: &str| format!("pub struct {ty};\nimpl {ty} {{\n    pub fn m(&self) {{}}\n}}\n");
+    let lib = "mod private;\npub mod public;\nmod handed_on;\npub use handed_on::*;\nmod named;\npub use named::Named as Other;\nmod aliased;\n\
+               pub type Alias = aliased::Aliased;\nimpl private::Private {\n    pub fn elsewhere(&self) {}\n}\nuse public::Public;\n\
+               mod other {\n    struct Public;\n}\nimpl Public {\n    pub fn elsewhere(&self) {}\n}\n\
+               pub fn f() {\n    pub struct Local;\n    impl Local {\n        pub fn m(&self) {}\n    }\n}\n";
+    for (option, want) in [("", 4), ("avoid-breaking-exported-api = false\n", 8)] {
+        let mut files = vec![
+            ("Cargo.toml".to_string(), format!("{MANIFEST_2021}[lints.clippy]\nunused_self = \"warn\"\n[workspace]\n")),
+            ("clippy.toml".to_string(), option.to_string()),
+            ("src/lib.rs".to_string(), lib.to_string()),
+        ];
+        for (name, ty) in
+            [("private", "Private"), ("public", "Public"), ("handed_on", "HandedOn"), ("named", "Named"), ("aliased", "Aliased")]
+        {
+            files.push((format!("src/{name}.rs"), method(ty)));
+        }
+        let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+        assert_eq!(ours, theirs, "{option}");
+        assert_eq!(theirs.iter().filter(|f| f.2 == "clippy::unused_self").count(), want, "{option}{theirs:?}");
+    }
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {
@@ -730,13 +769,10 @@ type Expected = &'static [(&'static str, u32, &'static str)];
 #[rustfmt::skip]
 const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("safety:macro-writes-fn", &[("src/lib.rs", 3, "clippy::missing_safety_doc")], &[]),
-    ("return:in-closure", &[("src/lib.rs", 3, "clippy::needless_return")], &[]),
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
     ("index:inferred", &[("src/lib.rs", 3, "clippy::indexing_slicing")], &[]),
-    ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
     ("cfg-attr-other", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
-    ("expect:user-type", &[("src/lib.rs", 5, "clippy::unused_self")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),

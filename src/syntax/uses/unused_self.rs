@@ -2,27 +2,65 @@
 
 use super::super::{Sink, bare};
 use super::is_stub;
+use crate::gated::{Candidate, Via, When, exportable_method, in_modules};
+use crate::outline::type_path;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 
-/// Run the lint on a function `node`.
+const MESSAGE: &str = "unused `self` argument";
+
+/// Run the lint on a function `node`. One that only the crate can tell is exported is for [`candidates`].
 pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
-    let Some(function) = ast::Fn::cast(node.clone()) else { return };
-    // A method of an `impl` of no trait. An `async` one uses its `self` in what `async` makes of it.
-    let Some(imp) = node.parent().filter(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST).and_then(|p| p.parent()).and_then(ast::Impl::cast)
-    else {
+    let Some((function, imp, start)) = without_self(node) else { return };
+    if config.items.avoid_breaking_exported_api && may_be_exported(&function, &imp) {
         return;
-    };
+    }
+    sink(Lint::UnusedSelf, node, start, MESSAGE.into());
+}
+
+/// The methods of the `impl` `item` that its file doesn't tell whether they are exported: [`crate::gated`] does, by their type.
+pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
+    let Some(imp) = ast::Impl::cast(item.clone()).filter(|i| i.trait_().is_none()) else { return };
+    for method in imp.assoc_item_list().into_iter().flat_map(|l| l.assoc_items()) {
+        let node = method.syntax();
+        if !matches!(method, ast::AssocItem::Fn(_)) || !exportable_method(node) {
+            continue;
+        }
+        let Some((function, imp, start)) = without_self(node) else { continue };
+        // The file has reported the others.
+        if may_be_exported(&function, &imp) {
+            let of = type_path(imp.self_ty());
+            if of.is_empty() {
+                return;
+            }
+            out.push(Candidate {
+                lint: Lint::UnusedSelf,
+                node: node.clone(),
+                start,
+                message: MESSAGE.into(),
+                when: When::AvoidsBreaking,
+                via: Via::Method(of),
+                traits: Vec::new(),
+                hides: Vec::new(),
+                unbuilt: None,
+                spare: true,
+            });
+        }
+    }
+}
+
+/// The method `node` of an `impl` of no trait, when it doesn't use its `self`, with that `impl` and where the `self` is.
+fn without_self(node: &SyntaxNode) -> Option<(ast::Fn, ast::Impl, TextSize)> {
+    let function = ast::Fn::cast(node.clone())?;
+    let imp = node.parent().filter(|p| p.kind() == SyntaxKind::ASSOC_ITEM_LIST)?.parent().and_then(ast::Impl::cast)?;
+    // An `async` one uses its `self` in what `async` makes of it.
     if imp.trait_().is_some() || function.async_token().is_some() {
-        return;
+        return None;
     }
-    let Some(self_param) = function.param_list().and_then(|l| l.self_param()) else { return };
-    let Some(body) = function.body() else { return };
-    if is_stub(&body) || uses_self(body.syntax()) || (config.items.avoid_breaking_exported_api && may_be_exported(&function, &imp)) {
-        return;
-    }
-    sink(Lint::UnusedSelf, node, crate::source::head_start(self_param.syntax()), "unused `self` argument".into());
+    let self_param = function.param_list()?.self_param()?;
+    let body = function.body()?;
+    (!is_stub(&body) && !uses_self(body.syntax())).then(|| (function, imp, crate::source::head_start(self_param.syntax())))
 }
 
 /// Does `body` mention the `self` of the method? Any `self` token that isn't the start of a path (`self::f()`), and a format
@@ -43,7 +81,7 @@ fn starts_a_path(token: &SyntaxToken) -> bool {
 }
 
 /// Could the method be exported from the crate, as clippy's `effective_visibilities` says? One that isn't plain `pub` is not;
-/// one that is, is when its type is, and a type that is declared in the file with no plain `pub` is not exported. Where this
+/// one that is, is when its type is, and a type that is declared beside the `impl` with no plain `pub` is not exported. Where this
 /// doesn't know the type, it says that the method may be.
 fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
     if !is_pub(function.visibility()) {
@@ -57,7 +95,9 @@ fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
         return true;
     }
     let facts = super::facts::of(function.syntax());
-    let declared: &[SyntaxNode] = facts.declared.get(&name).map_or(&[], Vec::as_slice);
+    // One of another scope may be another type of the name than what a `use` beside the `impl` gives.
+    let beside = |n: &&SyntaxNode| n.parent() == imp.syntax().parent();
+    let declared: Vec<&SyntaxNode> = facts.declared.get(&name).into_iter().flatten().filter(beside).collect();
     // An alias is the type that it names, which isn't read here.
     if declared.is_empty() || declared.iter().any(|n| n.kind() == SyntaxKind::TYPE_ALIAS) {
         return true;
@@ -70,9 +110,10 @@ fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
             || ty.ancestors().filter_map(ast::Module::cast).filter_map(|m| m.name()).any(|m| facts.glob_use_words.contains(bare(m.text())))
     };
     declared.iter().any(|n| {
-        let public = ast::AnyHasVisibility::cast(n.clone()).is_some_and(|d| is_pub(d.visibility()));
+        let public = ast::AnyHasVisibility::cast((*n).clone()).is_some_and(|d| is_pub(d.visibility()));
         let in_private = n.ancestors().filter_map(ast::Module::cast).any(|m| !is_pub(m.visibility()));
-        public && (!in_private || reexported(n))
+        // Nothing names a type that is in a body from outside of it.
+        public && in_modules(n) && (!in_private || reexported(n))
     })
 }
 
@@ -153,7 +194,9 @@ mod tests {
         // A type in a private module is not exported unless something re-exports it.
         assert_eq!(unused("mod m { pub struct S; impl S { pub fn f(&self) {} } }\n").len(), 1);
         assert_eq!(unused("mod m { pub struct S; impl S { pub fn f(&self) {} } }\npub use m::S;\n").len(), 0);
-        assert_eq!(unused("mod m { pub struct S; impl S { pub fn f(&self) {} } }\nmod other;\n").len(), 0);
+        // What a private module of a file of its own has, the crate says: nothing here hands on what it may name.
+        assert_eq!(unused("mod m { pub struct S; impl S { pub fn f(&self) {} } }\nmod other;\n").len(), 1);
+        assert_eq!(unused("mod m { pub struct S; impl S { pub fn f(&self) {} } }\npub use m::*;\nmod other;\n").len(), 0);
         assert_eq!(unused("pub mod m { pub struct S; impl S { pub fn f(&self) {} } }\n").len(), 0);
         // An alias is another type.
         assert_eq!(unused("pub struct T;\ntype S = T;\nimpl S { pub fn f(&self) {} }\n").len(), 0);

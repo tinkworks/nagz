@@ -485,6 +485,9 @@ fn lint_for(
     let names = tokens::Names::new(own.year);
     for node in walk::nodes(file.syntax(), |kind| wants(kind) || crate::syntax::wants(kind)) {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
+        if crate::returns::is_a_body(&node) {
+            metered("needless_return", || crate::returns::in_expression(&node, &mut at));
+        }
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
@@ -721,83 +724,10 @@ fn fn_lints(f: &ast::Fn, config: &Config, at: &mut Sink<'_>) {
         metered("type_complexity", || signature_types(f.param_list(), written, config, at));
     }
     metered("needless_return", || {
-        if let Some(stmts) = f.body().and_then(|b| b.stmt_list()) {
-            needless_return_in(&stmts, at);
+        if let Some(body) = f.body() {
+            crate::returns::in_function(&body, at);
         }
     });
-}
-
-/// `return x;` as the last statement, or `return x` as the tail, of a function's body, or in the
-/// tail position of an `if`/`else`, `match` arm or block there.
-fn needless_return_in(list: &ast::StmtList, at: &mut Sink<'_>) {
-    if let Some(tail) = list.tail_expr() {
-        needless_return_expr(&tail, at);
-        return;
-    }
-    let Some(last) = list.statements().last() else { return };
-    // clippy skips a block whose last statement is followed by a `#[cfg]`: with that cfg off, the
-    // statement before is the last one. nagz sees every cfg at once, so a last statement under a
-    // `cfg` is that case for some build, and a `return` with attributes is skipped anyway (below).
-    let attrs_of = match &last {
-        ast::Stmt::ExprStmt(s) => s.expr().and_then(|e| ast::AnyHasAttrs::cast(e.syntax().clone())),
-        other => ast::AnyHasAttrs::cast(other.syntax().clone()),
-    };
-    if attrs_of.is_some_and(|s| s.attrs().any(|a| attr_text(&a).starts_with("cfg("))) {
-        return;
-    }
-    if let ast::Stmt::ExprStmt(s) = last
-        && let Some(e) = s.expr()
-    {
-        needless_return_expr(&e, at);
-    }
-}
-
-fn needless_return_expr(e: &ast::Expr, at: &mut Sink<'_>) {
-    match e {
-        // A `return` with attributes is how code puts `#[cfg]` or `#[allow]` on a final
-        // expression: clippy accepts it (clippy#9361), save an `expect` of this lint.
-        ast::Expr::ReturnExpr(r) if has_attrs(r) => {}
-        ast::Expr::ReturnExpr(r) => {
-            at(Lint::NeedlessReturn, r.syntax(), "unneeded `return` statement".into());
-        }
-        ast::Expr::IfExpr(i) => {
-            for block in [
-                i.then_branch(),
-                match i.else_branch() {
-                    Some(ast::ElseBranch::Block(b)) => Some(b),
-                    _ => None,
-                },
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if let Some(list) = block.stmt_list() {
-                    needless_return_in(&list, at);
-                }
-            }
-            if let Some(ast::ElseBranch::IfExpr(inner)) = i.else_branch() {
-                needless_return_expr(&ast::Expr::IfExpr(inner), at);
-            }
-        }
-        ast::Expr::MatchExpr(m) => {
-            for arm in m.match_arm_list().into_iter().flat_map(|l| l.arms()) {
-                if let Some(e) = arm.expr() {
-                    needless_return_expr(&e, at);
-                }
-            }
-        }
-        ast::Expr::BlockExpr(b) if b.label().is_none() && b.unsafe_token().is_none() && b.const_token().is_none() => {
-            if let Some(list) = b.stmt_list() {
-                needless_return_in(&list, at);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Attributes on a `return` (a statement's attributes are its expression's).
-fn has_attrs(r: &ast::ReturnExpr) -> bool {
-    r.attrs().any(|a| !attr_text(&a).starts_with("expect("))
 }
 
 fn redundant_field(f: &ast::RecordExprField, node: &SyntaxNode, at: &mut Sink<'_>) {

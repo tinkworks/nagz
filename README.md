@@ -1198,7 +1198,7 @@ merge with batch 12, `python3 -I scripts/scoreboard.py fixtures --check` (the 23
 The four misses: `undocumented_unsafe_blocks` in three `unsafe` blocks in the arguments of `format!` and `write!`
 (`fixtures/seeded/excessive_nesting.rs.txt:198` and `:199`, `fixtures/seeded/manual_c_str_literals.rs.txt:125`),
 and `unused_self` on a `pub` method of a `pub` type in a private module that nothing re-exports
-(`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported).
+(`fixtures/seeded/missing_safety_doc.rs.txt:159`: clippy knows it isn't exported), which nagz has reported since it asks the crate (#42).
 
 **On the 252 crates of crates.io's most downloaded that build** (the newest release of the 260 most downloaded on 2026-12-20; 8 don't
 build with clippy: `http`, `num-traits`, `subtle`, `want`, `try-lock`, `mime`, `bumpalo`, `schemars`), each lint forced on at every site

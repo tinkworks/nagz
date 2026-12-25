@@ -19,7 +19,7 @@ mod recursion;
 mod renames;
 mod under;
 pub(crate) mod unused_async;
-mod unused_self;
+pub(crate) mod unused_self;
 
 use super::arguments::{Inner, OwnMacros};
 use super::{Place, Sink};
@@ -258,8 +258,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              the macro puts it"
         }
         Lint::UnusedSelf => {
-            "a `pub` method of a `pub` type, or of a type that isn't declared in the file, which is silent where clippy knows the type \
-             isn't exported; a use of `self` that is only in the tokens of a macro, which counts as a use"
+            "a `pub` method of a type that a macro may export, that isn't found in the crate or whose `impl` is in a body that the type \
+             isn't declared in, or in a file that no `mod` reaches; a use of `self` that is only in the tokens of a macro, which counts \
+             as a use"
         }
         _ => "",
     }
