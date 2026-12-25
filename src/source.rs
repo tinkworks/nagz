@@ -1,7 +1,7 @@
 //! One file: parse it, run every lint that isn't allowed, drop what an attribute allows.
 
 use crate::builds::{Having, surely_has};
-use crate::config::{Set, sets_a_level};
+use crate::config::{Aside, Set, sets_a_level};
 use crate::modtree::{Inherited, View, attr_text};
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::walk;
@@ -520,7 +520,7 @@ fn on_macro_call(
     });
     metered("macro_arguments", || {
         let found = tokens::macro_arguments(call, names).into_iter();
-        for found in found.filter(|f| !is_own_macro(f.lint, own)) {
+        for found in found.filter(|f| !is_own_macro(f, own)) {
             report(found.lint, call.syntax(), found.start, found.message.into(), &found.scope);
         }
     });
@@ -554,16 +554,17 @@ fn is_allowed_in_consts(lint: Lint, config: &Config) -> bool {
     }
 }
 
-/// Does the file give the name of the std macro that `lint` is about to a macro of its own?
-fn is_own_macro(lint: Lint, own: &OwnMacros<'_>) -> bool {
-    match lint {
-        Lint::DbgMacro => own.has("dbg"),
-        Lint::Panic => own.has("panic"),
-        Lint::Todo => own.has("todo"),
-        Lint::Unimplemented => own.has("unimplemented"),
-        Lint::Unreachable => own.has("unreachable"),
-        _ => false,
-    }
+/// Is `found` in a macro's arguments a call of a macro that isn't std's, by what names the file gives?
+fn is_own_macro(found: &tokens::Found, own: &OwnMacros<'_>) -> bool {
+    let name = match found.lint {
+        Lint::DbgMacro => "dbg",
+        Lint::Panic => "panic",
+        Lint::Todo => "todo",
+        Lint::Unimplemented => "unimplemented",
+        Lint::Unreachable => "unreachable",
+        _ => return false,
+    };
+    own.defines_at(name, found.start)
 }
 
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
@@ -899,11 +900,11 @@ fn levels(
         let attrs = attrs.filter(|(i, a)| !early || (*i >= of_mod && (*i < expanded || !a.starts_with("cfg_attr("))));
         let attrs: Vec<&str> = attrs.map(|(_, a)| a).collect();
         let cfgs: Vec<&str> = above.iter().filter_map(|a| predicate(a)).chain(cfgs.iter().copied()).collect();
+        let waits_for = Aside::before(lint);
         #[cfg(feature = "types")]
-        let builds: Vec<bool> = {
-            let allows = |test: bool| inner.allowing.is_none_or(|aside| config.allows(aside, test, &cfgs, attrs.iter().copied()));
-            builds.into_iter().filter(|&test| allows(test)).collect()
-        };
+        let waits_for = waits_for.or(inner.allowing);
+        let allows = |test: bool| waits_for.is_none_or(|aside| config.allows(aside, test, &cfgs, attrs.iter().copied()));
+        let builds: Vec<bool> = builds.into_iter().filter(|&test| allows(test)).collect();
         // Of a file that a macro's `mod` loads, the levels of the crate's root are in the configuration, and are further out too.
         let bare = (early && view.of_mod.is_some() && !config.crate_levels().is_empty()).then(|| config.without_crate_root());
         levels.extend(bare.as_ref().unwrap_or(config).levels_at(lint, &builds, &cfgs, &attrs));

@@ -21,6 +21,13 @@ fn unfinished() -> u8 {
     same!(todo!()) //~ clippy::todo
 }
 
+fn unfinished_as_a_whole_value() {
+    // The macro's own code is around the call, so clippy doesn't take it for one that the function has.
+    let a: Vec<u8> = vec![1, todo!()];
+    let b: Vec<u8> = vec![(todo!())];
+    let c = matches!(todo!(), 1);
+}
+
 macro_rules! tokens {
     ($($t:tt)*) => {
         $($t)*

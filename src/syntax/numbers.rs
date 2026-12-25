@@ -85,7 +85,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              that file; code that a macro writes or in the arguments of a macro that isn't std's"
         }
         Lint::LegacyNumericConstants => {
-            "a path that another crate's re-export or a glob of another crate gives, a type alias of an integer (`T::max_value()`), \
+            "a path that another crate's re-export or a glob of another crate gives, a name that a glob of another file of the crate may give \
+             (`use super::*`), a type alias of an integer (`T::max_value()`), \
              `core::primitive::u8::max_value()`, a name that a `use ::std::..` with a leading `::` renames; a `#[clippy::msrv]` on a \
              `mod` of another file isn't applied in that file; code that a macro writes or in the arguments of a macro that isn't std's"
         }

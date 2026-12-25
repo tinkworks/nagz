@@ -81,7 +81,7 @@ fn has_panic(body: &SyntaxNode, own: &OwnMacros<'_>) -> bool {
         if name.is_some_and(|n| panics(n.text()).is_some()) && source::is_std_path(&path) && !own.defines(&call) {
             return true;
         }
-        if panics_in_arguments(&call, &names, |name| own.has(name)) {
+        if panics_in_arguments(&call, &names, |name, at| own.defines_at(name, at)) {
             return true;
         }
     }
