@@ -203,7 +203,9 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             }
             continue;
         }
-        let having = crates.iter().enumerate().filter(|(_, of)| crate::syntax::msrv_has(&node, of.config, made.since));
+        let having = crates.iter().enumerate().filter(|(_, of)| {
+            !(made.constant && is_allowed_in_consts(made.lint, of.config)) && crate::syntax::msrv_has(&node, of.config, made.since)
+        });
         let found: BTreeSet<Level> =
             having.flat_map(|(at, _)| levels(made.lint, &node, &attrs.of(&node), &scope, (crates, at), &macros)).collect();
         match (&made.message, made.at) {
@@ -703,6 +705,7 @@ fn is_allowed_in_consts(lint: Lint, config: &Config) -> bool {
         Lint::ExpectUsed => config.allow_expect_in_consts,
         // Whatever the options say.
         Lint::ManualMap | Lint::Panic => true,
+        Lint::OutOfBoundsIndexing => config.suppress_restriction_lint_in_const,
         Lint::UnwrapUsed => config.allow_unwrap_in_consts,
         _ => false,
     }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 28] = [
+const LINTS: [&str; 29] = [
     "clippy::approx_constant",
     "clippy::await_holding_lock",
     "clippy::await_holding_refcell_ref",
@@ -23,6 +23,7 @@ const LINTS: [&str; 28] = [
     "clippy::manual_map",
     "clippy::modulo_one",
     "clippy::needless_parens_on_range_literals",
+    "clippy::out_of_bounds_indexing",
     "clippy::print_literal",
     "clippy::print_with_newline",
     "clippy::println_empty_string",
@@ -304,6 +305,51 @@ fn a_value_without_an_answer_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, BTreeSet::from(["2", "3", "4", "9", "14", "15", "16", "17"]), "{err}");
+}
+
+/// `out_of_bounds_indexing`, on in nagz.
+const BOUNDS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::out_of_bounds_indexing\"]\n";
+
+/// Its seeded fixture, what macros of each kind make of an index, and a package that wants no such lint in what is constant.
+#[test]
+fn an_index_out_of_bounds_is_clippys() {
+    let marked = include_str!("../fixtures/seeded/out_of_bounds_indexing.rs.txt");
+    let dir = Dir::new("bounds");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"one\", \"pm\", \"quiet\"]\nresolver = \"3\"\n\n{BOUNDS}"));
+    member("one", "[dependencies]\npm.path = \"../pm\"\n");
+    member("pm", "[lib]\nproc-macro = true\n");
+    member("quiet", "");
+    dir.write("one/src/lib.rs", "#![allow(unused, clippy::all)]\npub mod edge;\npub mod seeded;\n")
+        .write("one/src/edge.rs", include_str!("types/made/bounds.rs.txt"))
+        .write("one/src/seeded.rs", marked)
+        .write("pm/src/lib.rs", include_str!("types/bounds_macros.rs.txt"))
+        .write("quiet/clippy.toml", "suppress-restriction-lint-in-const = true\n")
+        .write("quiet/src/lib.rs", include_str!("types/bounds_const.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(lines_of(&ours, "one/src/seeded.rs"), marks("one/src/seeded.rs", marked));
+    assert!(lines_of(&ours, "one/src/edge.rs").len() > 50 && lines_of(&ours, "quiet/").len() > 2, "{ours:#?}");
+}
+
+/// An index into what has no type, by what has no value, and in arguments that no macro takes.
+#[test]
+fn an_index_without_an_answer_is_said() {
+    let lib = "pub fn no_type(v: missing::V, n: usize) {\n    let _ = v[4];\n    let _ = v[n];\n    let _ = &v[0..];\n    let _ = &v[..4];\n}\n\n\
+               pub fn no_value(a: [u8; 4], v: Vec<u8>) {\n    let _ = a[missing::END];\n    let _ = v[missing::END];\n}\n\n\
+               pub fn no_macro(a: [u8; 4], n: usize) {\n    missing!(a[4]);\n    missing!(&a[..5]);\n    missing!(a[n], &a[0..], &a[..], [4], n);\n}\n";
+    let dir = Dir::new("bounds-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{BOUNDS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["2", "5", "9", "14", "15"]), "{err}");
 }
 
 /// The lints on what a future keeps, which only types answer, on in nagz.

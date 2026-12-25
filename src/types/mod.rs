@@ -12,7 +12,7 @@
 //! - `disallowed`: what the paths of clippy.toml's `disallowed-methods` name, and what calls it;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
-//! - `awaits`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `awaits`, `bounds`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is;
 //! - `stores`: the code of an item that is in its types, beside its body.
@@ -21,6 +21,7 @@
 
 mod awaits;
 pub(crate) mod bodies;
+mod bounds;
 mod builds;
 mod calls;
 mod constants;
@@ -70,6 +71,7 @@ pub const TYPED: &[Lint] = &[
     Lint::IteratorStepByZero,
     Lint::ManualMap,
     Lint::ModuloOne,
+    Lint::OutOfBoundsIndexing,
     Lint::ReversedEmptyRanges,
     Lint::UnneededStructPattern,
     Lint::UnwrapUsed,

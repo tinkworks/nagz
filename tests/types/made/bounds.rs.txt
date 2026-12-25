@@ -1,0 +1,150 @@
+//! Where an index is that a macro writes, or a part of, and arrays and constants in other places.
+#![allow(unused, unconditional_panic, unconditional_recursion, clippy::all, long_running_const_eval)]
+#![warn(clippy::out_of_bounds_indexing)]
+macro_rules! get { ($a:expr, $i:expr) => { $a[$i] }; }
+macro_rules! get_tt { ($a:tt, $i:tt) => { $a[$i] }; }
+macro_rules! get_id { ($a:ident) => { $a[9] }; }
+macro_rules! from { ($a:expr, $i:expr) => { &$a[$i..] }; }
+macro_rules! to { ($a:expr, $i:expr) => { &$a[..$i + 1] }; }
+macro_rules! to_tt { ($a:expr, $i:tt) => { &$a[..=$i] }; }
+macro_rules! by { ($a:expr, $($i:tt)*) => { $a[$($i)*] }; }
+macro_rules! own { () => {{ let a = [0u8; 2]; let _ = a[2]; let _ = &a[3..]; (a[7]) }}; }
+macro_rules! nine { () => { 9 }; }
+macro_rules! nine_p { () => { (9) }; }
+macro_rules! after { ($a:ident $i:tt) => { $a $i }; }
+macro_rules! rng { ($r:expr) => {{ let a = [0u8; 2]; let _ = &a[$r]; }}; }
+macro_rules! outer { ($a:expr, $i:expr) => { get!($a, $i) }; }
+macro_rules! outer2 { ($a:expr) => {{ let _ = get!($a, 9); from!($a, 9) }}; }
+macro_rules! items { ($n:ident, $i:expr) => { pub fn $n(a: [u8; 4]) -> u8 { a[$i] } }; }
+macro_rules! paren { ($a:expr) => {{ let _ = ($a[9]); let _ = &$a[(9)..]; let _ = &$a[(nine!())..(nine_p!())]; }}; }
+macro_rules! idx { ($i:expr) => { [0u8, 1][$i] }; }
+pub fn macros(a: [u8; 4], n: usize) {
+    let _ = get!(a, 9);
+    let _ = get!(a, n);
+    let _ = get!([1, 2], 3 + 4);
+    let _ = get!((a), (9));
+    let _ = get_tt!(a, 9);
+    let _ = get_tt!(a, (9));
+    let _ = get_id!(a);
+    let _ = from!(a, 9);
+    let _ = from!(a, 2 + 7);
+    let _ = to!(a, 9);
+    let _ = to_tt!(a, 9);
+    let _ = by!(a, 9);
+    let _ = by!(a, 9..);
+    let _ = by!(a, 1..9);
+    let _ = own!();
+    let _ = after!(a[9]);
+    let _ = &a[nine!()..];
+    let _ = &a[nine_p!()..];
+    let _ = &a[(nine!())..];
+    let _ = &a[..nine!()];
+    let _ = a[nine_p!()];
+    let _ = (a[9]);
+    let _ = ((a[9]));
+    let _ = &a[(9)..];
+    let _ = &a[..((9))];
+    let _ = &a[1..(2 + 7)];
+    rng!(9..);
+    rng!(..9);
+    let _ = outer!(a, 9);
+    let _ = outer2!(a);
+    paren!(a);
+    idx!(4);
+    let _ = vec![a[9], 1];
+    let _ = format!("{}", a[9]);
+    let _ = matches!(a[9], 1);
+    debug_assert!(a[9] == 1, "{}", a[8]);
+}
+items!(it, 9);
+pub fn procs(a: [u8; 4], arr: [u8; 4]) {
+    pm::write!();
+    let _ = pm::give!(a[9]);
+    let _ = pm::index!(a);
+    let _ = pm::index!(arr);
+    let _ = a[pm::nine!()];
+    let _ = &a[pm::nine!()..];
+    let _ = pm::give!(&a[7..]);
+    let _ = pm::give!(get!(a, 9));
+}
+#[pm::same]
+pub fn attributed(a: [u8; 4]) { let _ = a[9]; let _ = &a[..9]; }
+#[derive(pm::Arr)]
+pub struct Derived;
+pub fn levels(a: [u8; 4]) {
+    #[allow(clippy::out_of_bounds_indexing)]
+    a[9];
+    #[allow(clippy::out_of_bounds_indexing)]
+    let _ = a[9];
+    #[expect(clippy::out_of_bounds_indexing)]
+    let _ = &a[9..];
+    #[allow(unused)]
+    a[9];
+    #[deny(clippy::correctness)]
+    { let x = 1; }
+    let _ = [a[9], a[8]];
+    a
+        [9];
+}
+pub fn cfgs(a: [u8; 4]) {
+    let _ = a[{ #[cfg(no)] f(); 9 }];
+    let _ = a[{ #[cfg(not(no))] { 9 } }];
+    let _ = &a[{ #[cfg(no)] f(); 9 }..];
+    let _ = a[if cfg!(test) { 9 } else { 0 }];
+    let _ = a[if cfg!(no) { 9 } else { 0 }];
+    let _ = a[if cfg!(windows) { 0 } else { 9 }];
+}
+#[cfg(not(test))]
+pub fn nt(a: [u8; 4]) { let _ = a[9]; }
+#[cfg(test)]
+pub fn t(a: [u8; 4]) { let _ = a[9]; }
+pub trait Len { const N: usize = 4; const M: usize; fn f(a: [u8; 4]) -> u8 where Self: Sized { a[Self::N] + a[Self::M] } }
+pub struct L; pub struct K;
+impl Len for L { const M: usize = 4; }
+impl Len for K { const M: usize = 1; const N: usize = 9; }
+impl L { const O: usize = 4; pub fn g(&self, a: [u8; Self::O], b: [u8; <L as Len>::N]) { let _ = a[4]; let _ = b[4]; let _ = b[Self::O]; let _ = a[K::N]; } }
+pub struct G<const N: usize>([u8; N]);
+impl<const N: usize> G<N> { const D: usize = N * 2; pub fn h(&self, a: [u8; 4]) { let _ = self.0[9]; let _ = a[Self::D]; let _ = a[G::<9>::D]; let _ = a[G::<1>::D]; } }
+pub fn anon<T>(t: T) { let a = [0u8; 2 + 2]; let _ = a[4]; let b: [u8; { 1 + 1 }] = [0; _]; let _ = b[2]; let c = [0u8; size_of::<u32>()]; let _ = c[4]; let d = [0u8; size_of::<usize>()]; let _ = d[8]; }
+pub const C: u8 = { let a = [1u8, 2]; if a.len() > 5 { a[7] } else { 0 } };
+pub static ST: fn([u8; 2]) -> u8 = |a| a[2];
+pub enum E { A = { let a = [1isize, 2]; if false { a[7] } else { 0 } } }
+pub struct Ty([u8; { let a = [1usize, 2]; if false { a[7] } else { 0 } }]);
+pub fn closures(a: [u8; 4]) { let f = |i: usize| a[4 + i]; let g = || a[4]; let _ = [1u8, 2, 3].map(|x| [x; 3][3]); }
+pub struct W; impl std::ops::Index<W> for G<1> { type Output = [u8; 1]; fn index(&self, _: W) -> &[u8; 1] { &self.0 } }
+impl std::ops::Index<u8> for L { type Output = u8; fn index(&self, _: u8) -> &u8 { &1 } }
+pub fn own(g: G<1>, l: L) { let _ = g[W][1]; let _ = l[9]; let _ = g[W][0]; let _ = std::array::from_fn::<u8, 3, _>(|_| 1)[3]; let _ = u32::to_be_bytes(1)[4]; }
+pub fn pats(x: Option<[u8; 2]>, y: &([u8; 2], [[u8; 3]; 2])) { if let Some(a) = x { a[2]; } let ([p, ..], q) = y; q[2]; q[1][3]; for r in q { r[3]; } match y { (a, _) if a[2] == 1 => {} _ => {} } }
+pub fn consts(a: [u8; 4]) { const five: usize = 5; const R: std::ops::RangeFrom<usize> = 9..; let _ = a[five]; let _ = &a[R]; { let six = 6; let _ = a[six]; } let _ = a[u8::MAX as usize]; let _ = a[*&9]; let _ = &a[*&9..]; let _ = a[!0]; let _ = &a[..=usize::MAX]; let _ = a[1 - 1]; let _ = a[usize::MIN]; let _ = a[usize::BITS as usize]; let _ = a[SM.0]; let _ = a[AR[0]]; let _ = a[(9, 1).0]; }
+const SM: (usize, u8) = (9, 1); const AR: [usize; 1] = [9];
+pub async fn fut(a: [u8; 4]) -> u8 { let x = a[4]; let y = std::future::ready([1u8]).await[1]; x + y }
+pub unsafe fn ptrs(p: *const [u8; 2], u: &mut [[u8; 2]; 2]) { unsafe { let _ = (*p)[2]; } u[0][2] += 1; u[5..][0][0] = 1; }
+macro_rules! names { ($a:ident, $m:ident, $p:path, $f:ident) => {{
+    let _ = $a.f[9]; let _ = $m::A[9]; let _ = $p[9]; let _ = $f()[9]; let _ = &$a.f[9..]; let _ = $a.f[$m::N]; let _ = &$a.f[$m::N..];
+    let _ = [$a.f[9]]; let _ = ($a.f)[9]; let _ = (*&$a.f)[9]; let _ = $crate::edge::inner::A[9]; let _ = self::inner::A[9];
+}}; }
+pub mod inner { pub const A: [u8; 2] = [1, 2]; pub const N: usize = 9; pub struct S { pub f: [u8; 2] } }
+fn arr() -> [u8; 2] { [1, 2] }
+macro_rules! name_to_expr { ($a:ident) => { get!($a, 9) }; }
+macro_rules! deep { ($a:ident, $i:ident) => {{ let _ = &$a[$i..]; let _ = &$a[..$i]; }}; }
+macro_rules! lits { ($a:tt, $l:literal) => {{ let _ = &$a[$l..]; let _ = $a[$l]; let _ = $a[0..$l].len(); }}; }
+macro_rules! st { ($($t:tt)*) => { $($t)* }; }
+macro_rules! rep { ($a:expr; $($i:expr),*) => {{ $( let _ = $a[$i]; let _ = &$a[$i..]; )* }}; }
+pub fn more(s: inner::S, a: [u8; 4]) {
+    names!(s, inner, inner::A, arr);
+    let _ = name_to_expr!(a);
+    const I: usize = 9;
+    deep!(a, I);
+    lits!(a, 9);
+    st! { #[allow(unused)] a[9]; let _ = &a[7..]; }
+    rep!(a; 1, 9, 3 + 3);
+    let _ = pm::give!(a[8]);
+    let _ = &a[pm::nine!()..pm::nine!()];
+    let _ = &a[1..=pm::nine!()];
+    let _ = &a[st!(9)..];
+    let _ = &a[st!(4 + 5)..];
+    let _ = &a[1 + pm::nine!()..];
+    let _ = &a[1 + nine!()..];
+}
+macro_rules! bounds { ($a:expr) => { &$a[$crate::edge::inner::N..] }; }
+pub fn last(a: [u8; 4]) { let _ = bounds!(a); }
