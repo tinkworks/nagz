@@ -44,8 +44,8 @@ pub(super) fn build_as(db: &mut RootDatabase, krate: Crate, built: &Built) {
     let debug = if has(&of_cfg("debug_assertions")) { unknown_is_on } else { !has(NO_DEBUG_ASSERTIONS) };
     if debug { &mut on } else { &mut off }.push(super::flag("debug_assertions"));
     if built.tests { &mut on } else { &mut off }.push(super::flag("test"));
-    // Cargo gives a test no `panic` of a profile.
-    if unknown_is_on && (has(&of_cfg("panic")) || (has(PANIC_OF_PROFILE) && !built.tests)) {
+    // Cargo gives a test no `panic` of a profile. A crate may have a build without `cfg(test)` too, and the levels are of that one alone then.
+    if unknown_is_on && (has(&of_cfg("panic")) || has(PANIC_OF_PROFILE)) {
         off.push(key("panic", "unwind"));
         on.push(key("panic", "abort"));
     }

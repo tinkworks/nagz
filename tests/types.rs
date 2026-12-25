@@ -1041,7 +1041,8 @@ fn two(name: &str) -> Dir {
     };
     let map = "(o: Option<u8>) -> Option<u8> {\n    match o {\n        Some(x) => Some(x + 1),\n        None => None,\n    }\n}\n";
     let dir = Dir::new(name);
-    dir.write("Cargo.toml", TWO);
+    // Its own, or the one of this repository would count, unless another test has one above.
+    dir.write("Cargo.toml", TWO).write("clippy.toml", "");
     dir.write("a/Cargo.toml", &member("a", "[features]\nx = [\"b/y\"]\n[dependencies]\nb = { path = \"../b\" }\n"));
     dir.write("b/Cargo.toml", &member("b", "[features]\ny = []\n"));
     dir.write(
@@ -1071,8 +1072,7 @@ fn with_cargo_s_flags_the_types_are_those_of_that_build() {
         (&["-p", "a"][..], 1),
         (&["-p", "a", "--features", "x"], 3),
         (&["--workspace", "--features", "b/y"], 2),
-        // The `unwrap` in the test is allowed, by the `clippy.toml` of this repository.
-        (&["-p", "a", "--tests", "--all-features"], 4),
+        (&["-p", "a", "--tests", "--all-features"], 5),
         (&["-p", "a", "--lib", "--release"], 2),
         (&["-p", "b", "--all-targets", "--all-features"], 0),
     ] {
@@ -1107,6 +1107,12 @@ fn a_profile_that_is_not_known_is_said_with_types_too() {
     assert!(stderr(&out).contains("whether `clippy::manual_map` is there depends, for line"), "{}", stderr(&out));
     let out = dir.nagz(&["--types", "-p", "b"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // Also where the crate has a test's build beside the one that the profile counts for.
+    dir.write(".cargo/config.toml", "").write("Cargo.toml", &format!("{TWO}[profile.dev]\npanic = \"abort\"\n"));
+    dir.write("b/src/lib.rs", "#[cfg(panic = \"abort\")]\npub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n");
+    let out = dir.nagz(&["--types", "-p", "b", "--all-targets"]);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert!(stderr(&out).contains("whether `clippy::unwrap_used` is there depends, for line 3"), "{}", stderr(&out));
     // What cargo refuses is a bad argument, as without types.
     assert_eq!(dir.nagz(&["--types", "-p", "c"]).status.code(), Some(2));
 }

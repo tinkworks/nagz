@@ -708,9 +708,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target than those of the run, as with `cargo clippy
-  --all-targets`. And four that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
+  --all-targets`. And five that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
   or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`); an `explicit_write` whose result a block names
-  (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; and a call in a file that a build script
+  (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; an `expect` that a proc
+  macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the nine lints that need types too: in the scoreboard, whose runs are
@@ -724,6 +725,20 @@ around, by place, level and message:
 | tinkworks/mek at 619a442, nothing built | 4,110 | 24.8 s | 2.9 GB | | 57.4 s |
 | the same, build scripts and proc macros built | 4,110 | 16.6 s | 2.9 GB | 5.7 s | |
 | nagz itself, build scripts and proc macros built | 224 | 6.9 s | 1.1 GB | 1.7 s | |
+
+With cargo's flags too, compared by file, line and lint on `cargo clippy` with the same flags and `--force-warn` for ten of the lints (`unwrap_used`,
+`expect_used`, `manual_map`, `unneeded_struct_pattern`, `chars_next_cmp`, `modulo_one`, `identity_op`, `erasing_op`, `iterator_step_by_zero`,
+`reversed_empty_ranges`), on 2026-12-25 on a cloud VM with 4 cores, x86_64 Linux:
+
+| | flags | both | nagz only | clippy only |
+| --- | --- | ---: | ---: | ---: |
+| tinkworks/tot at 65b1dc8 | `--locked --all-targets --profile ci` | 376 | 0 | 0 |
+| tinkworks/waaagh at 22c8596 | `--locked --all-targets --all-features --profile ci` | 457 | 0 | 14 |
+| the same | `--workspace --exclude waaagh --lib --release` | 5 | 0 | 0 |
+| the same | `-p waaagh-db --features postgres` | 2 | 0 | 0 |
+
+All 14 are the `expect` that `#[tokio::test]` writes. To compare again: `cargo test --features types --test props types::`, on
+random workspaces.
 
 Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats
 clippy only where nothing is built, and it isn't the check for every edit: each run reads the whole workspace again.

@@ -959,10 +959,8 @@ pub(crate) struct Built {
 impl Built {
     /// Whether what a profile, a flag or something outside of the tree may set isn't known, of what rust-analyzer isn't told by cargo.
     fn is_unsure(&self) -> bool {
-        let by_profile = !self.tests && self.on.contains(cfg::PANIC_OF_PROFILE);
-        by_profile
-            || ["debug_assertions", "panic"].iter().any(|name| self.on.contains(&of_cfg(name)))
-            || self.on.iter().any(|name| cfg::is_asked_for(name))
+        let is_open = |name: &String| *name == cfg::PANIC_OF_PROFILE || cfg::is_asked_for(name);
+        self.on.iter().any(is_open) || ["debug_assertions", "panic"].iter().any(|name| self.on.contains(&of_cfg(name)))
     }
 
     /// Leaves out [`cfg::UNKNOWN_IS_ON`] where nothing hangs on it: two builds that are the same are read once.
