@@ -1,0 +1,31 @@
+use proc_macro::TokenStream;
+/// The listed name is in no text, here either.
+fn call() -> String {
+    format!("std::thread::{}(std::time::Duration::ZERO);", ["sl", "eep"].concat())
+}
+#[proc_macro]
+pub fn nap(_: TokenStream) -> TokenStream {
+    format!("{{ {} }}", call()).parse().unwrap()
+}
+#[proc_macro_attribute]
+pub fn wrap(_: TokenStream, item: TokenStream) -> TokenStream {
+    let mut out: TokenStream = format!("pub fn made() {{ {} }}", call()).parse().unwrap();
+    out.extend(item);
+    out
+}
+#[proc_macro_derive(Zz)]
+pub fn zz(_: TokenStream) -> TokenStream {
+    format!("const _: () = {{ fn zz() {{ {} }} }};", call()).parse().unwrap()
+}
+#[proc_macro]
+pub fn define(_: TokenStream) -> TokenStream {
+    format!("macro_rules! defined {{ () => {{ {} }}; }}", call()).parse().unwrap()
+}
+#[proc_macro_attribute]
+pub fn same(_: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+#[proc_macro]
+pub fn outer(_: TokenStream) -> TokenStream {
+    "m::nap!()".parse().unwrap()
+}

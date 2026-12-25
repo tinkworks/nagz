@@ -1,0 +1,118 @@
+//! What `erasing_op` finds: a product, a quotient or an `&` with a 0, which gives 0 whatever the other side is, where the result has
+//! the other side's type. The lint takes the value from the expression alone, so a named constant is no finding.
+#![allow(dead_code, unused, unconditional_panic, clippy::all)]
+#![warn(clippy::erasing_op)]
+
+const ZERO: u8 = 0;
+
+struct Length(u8);
+struct Meter;
+
+impl std::ops::Mul<Meter> for u8 {
+    type Output = Length;
+    fn mul(self, _: Meter) -> Length {
+        Length(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Vec1<'a, T> {
+    x: i32,
+    of: &'a T,
+}
+
+impl<'a, T> std::ops::Mul<Vec1<'a, T>> for i32 {
+    type Output = Vec1<'a, T>;
+    fn mul(self, right: Vec1<'a, T>) -> Vec1<'a, T> {
+        right
+    }
+}
+
+impl<'a, T> std::ops::Mul<i32> for Vec1<'a, T> {
+    type Output = Vec1<'a, T>;
+    fn mul(self, _: i32) -> Vec1<'a, T> {
+        self
+    }
+}
+
+impl<'a> std::ops::BitAnd<i32> for Vec1<'a, u8> {
+    type Output = Vec1<'a, u16>;
+    fn bitand(self, _: i32) -> Vec1<'a, u16> {
+        Vec1 { x: 1, of: &1 }
+    }
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! zero {
+    () => {
+        0
+    };
+}
+
+macro_rules! times {
+    ($a:expr, $b:expr) => {
+        $a * $b
+    };
+}
+
+fn erased(x: u8, y: &u8) {
+    x * 0; //~ clippy::erasing_op
+    0 * x; //~ clippy::erasing_op
+    0 & x; //~ clippy::erasing_op
+    x & 0; //~ clippy::erasing_op
+    0 / x; //~ clippy::erasing_op
+}
+
+fn erased_2(x: u8, y: &u8) {
+    y * 0; //~ clippy::erasing_op
+    0 * 0; //~ clippy::erasing_op
+    x * &0;
+    x * (1 - 1); //~ clippy::erasing_op
+    x * { 0 }; //~ clippy::erasing_op
+}
+
+fn erased_3(x: u8, y: &u8) {
+    x & u8::MIN; //~ clippy::erasing_op
+    x * ZERO;
+    x * 1;
+    x + 0;
+    x << 0;
+}
+
+fn erased_4(x: u8, y: &u8) {
+    0 % x;
+    x * 0 as u8;
+    (x * 0) + 1; //~ clippy::erasing_op
+}
+
+fn other_types(f: f64, v: Vec1<'_, u8>) {
+    0 * Meter;
+    0 * v; //~ clippy::erasing_op
+    v * 0; //~ clippy::erasing_op
+    v & 0;
+    f * 0.0;
+    std::time::Duration::from_secs(1) * 0; //~ clippy::erasing_op
+}
+
+const OFFSET: usize = 0 * 8 + 1; //~ clippy::erasing_op
+
+fn in_macros(x: u8) {
+    same!(x * 0); //~ clippy::erasing_op
+    x * same!(0); //~ clippy::erasing_op
+    x * zero!();
+    times!(x, 0);
+    times!(0 * x, 1); //~ clippy::erasing_op
+    assert_eq!(0 & x, 0); //~ clippy::erasing_op
+}
+
+fn assigned(mut x: u8) {
+    x *= 0;
+}
+
+#[allow(clippy::correctness)]
+fn allowed(x: u8) {
+    x * 0;
+}

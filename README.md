@@ -30,7 +30,10 @@ nagz [root] --skip bench                   # not the files in there that no crat
 nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc takes -W; -A, -D and -F too, repeatable
 nagz [root] --preview clippy::todo         # checks a lint that is in preview ("Proven and preview"; repeatable, or `all`)
 nagz [root] --check-cfg-off                # checks code that a `cfg` switches off here too ("Code that is switched off")
+nagz [root] --workspace --all-features     # what `cargo clippy` with the same flags compiles, and nothing else ("One configuration, or several")
+nagz [root] --config-set FILE              # several such configurations in one run; a finding names those that have it
 nagz [root] --message-format json|short    # one line a finding: rustc's JSON diagnostic (what check.overrideCommand reads), or `file:line:col: level: text`
+nagz [root] --fix [--allow-dirty] [--allow-no-vcs]   # writes what clippy would, then reports what is left ("Suggestions and `--fix`")
 nagz --version                             # prints `nagz <version> (matches clippy 1.100.1)` and checks nothing (alone, or -V)
 ```
 
@@ -59,14 +62,14 @@ one file. What one run used last, of one version of nagz and one choice of level
 `--doc-links`. `json` prints one object per line, in rustc's diagnostic schema (the keys of clippy's: `code.code`, `level`,
 `spans[]` with `file_name`, line, column and byte, `children`, `rendered` with the text above), without cargo's wrapper
 (`reason`, `package_id`, `target`), which rust-analyzer's check also takes. A span ends where it starts, as a finding keeps
-no end yet, and has no suggestion; SARIF and the wrapper are what #107 has left.
+no end yet; what a finding suggests is a child, as rustc has it. SARIF and the wrapper are what #107 has left.
 
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` and
 `--doc-links` too.
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root that isn't a directory or has no Rust file
 is one, and so is a `CLIPPY_CONF_DIR` that names nothing), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but something wasn't checked, or
-not as clippy would have: stderr names it and says why. That is one of:
+not as clippy would have, or `--fix` left something: stderr names it and says why. That is one of:
 
 - a file of a crate that isn't UTF-8 text, or a directory that can't be listed and may hold one;
 - a module or a target outside of the root, also by a symbolic link, and a member or a directory of targets (`tests/`,
@@ -143,6 +146,44 @@ A directory that holds the root of a target, as `src/` and `tests/` do, counts f
 files and which `include!`. Where the guess is wrong, the levels are too: a finding can be missing or one too many. One can be missing where the
 nearest directory's `include!` is for tests and another module loads the file. The lints that need a whole crate don't see such a file in it.
 
+### Suggestions and `--fix`
+
+For 67 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
+child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. The rest of #108's
+lints have none yet.
+
+`nagz --fix` applies the suggestions that clippy marks as machine-applicable, of the findings that the run would report, and then reports what is
+left, with the exit code of that. Like `cargo clippy --fix`:
+
+- it refuses a tree with changes that aren't committed (exit 2), unless `--allow-dirty` is given, and one that isn't in git or that git ignores, unless `--allow-no-vcs` is;
+- of edits that overlap it applies the outermost, lints again, and goes on until nothing changes or for 4 rounds. When there is more to do
+  after those, stderr says to run it again;
+- `fixed <file> (<n> fixes)` on stderr names what it wrote.
+
+nagz doesn't compile, so it can't take back a fix that doesn't, as cargo does. It takes back an edit after which the file
+doesn't parse: stderr names the file, and the exit code is 4 when nothing is at deny. A finding that is wrong (`Lint::gap`) is fixed
+like any other, so read the diff. It goes with the options of a run on the whole tree, not with `--base`, `--types` or `--doc-links`,
+nor with cargo's flags or `--config-set`.
+
+A finding has no suggestion here, though clippy has one, where that turns on what the file doesn't say:
+
+- in the arguments of a macro, but for a token such as a literal: nagz has only tokens there;
+- where clippy's edit takes away parentheses, or a macro's, that the code around needs. It writes `!(a == b || a < b)` as `!a <= b` and
+  `dbg!(a + b) * 2` as `a + b * 2`, which may compile and mean something else;
+- `blocks_in_conditions`: when the block around has the name `res` already, which clippy's `let` takes;
+- `byte_char_slices` on the receiver of a method or an index: whether it needs a `*` is up to the types;
+- `checked_conversions` before edition 2021, whose prelude has no `TryFrom`;
+- `map_unwrap_or`: when `unwrap_or`'s argument may be of a type that Rust turns into another, as a reference is, or of one that isn't known;
+- `needless_bool_assign` on an `if` that isn't a statement: clippy writes a `;` there;
+- `non_ascii_literal` on a text that isn't composed: what clippy writes is up to the level of `unicode_not_nfc`;
+- `single_component_path_imports` under an attribute, which would go to the next item;
+- `needless_return`: on `return m!() + 1`, as the macro may expand to a block; on a `return` in an arm of a `match` whose other arms have a value; and on one with an attribute;
+- `needless_ifs`: when a macro, a struct or what looks like a constructor in the condition says whether it does anything;
+- `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust.
+
+`scripts/scoreboard.py fixtures --check` compares each suggestion on the fixtures with clippy's, help and edits, and what `cargo clippy --fix` and
+`nagz --fix` write of the fixtures of each lint, with that lint alone on. One that differs fails it, and it lists where nagz has none.
+
 ### Leave files out
 
 `--skip <path>` leaves out the Rust files at `path`, a file or a directory, that no crate is seen to load: programs that a benchmark
@@ -184,12 +225,12 @@ Each lint is in one of two states (the owner's decision, #136):
 - **preview**: ported, and not shown to be. It reports nothing, even when `[lints]`, an attribute, `-W` or `--force-warn` names
   it, until the codebase turns it on. A lint is in preview until `PROVEN` in `src/proven.rs` has it.
 
-Today no lint is proven, so all 225 are in preview, with the two that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
+Today no lint is proven, so all 231 are in preview, with the eight that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
 
 ```toml
 [workspace.metadata.nagz]                  # [package.metadata.nagz] when the root is one package
 preview = ["clippy::todo"]                 # checked, though in preview; ["all"] for all of them, also those that come later
-off = ["clippy::await_holding_lock"]       # left to clippy: nagz doesn't check it, and doesn't say so
+off = ["clippy::large_futures"]            # left to clippy: nagz doesn't check it, and doesn't say so
 check-cfg-off = true                       # also what is in code that clippy's build here leaves out ("Code that is switched off")
 skip = ["bench"]                           # not the files in there that no crate is seen to load ("Leave files out")
 ```
@@ -261,11 +302,10 @@ turn it on. Where one of these is there, nagz doesn't know, and it reports:
 
 So in a package with a build script, nagz still reports what is in the code of a feature that is off, as it did for all code before.
 
-**nagz has no `--all-features`, `--features` or `--no-default-features`.** It always judges features as a run without those flags has them, so
-code under a feature that is off by default counts as switched off, also in a repository whose own clippy run turns that feature on.
-
-To check such code as well, put `check-cfg-off = true` in nagz's table, or pass `--check-cfg-off`. Do that when your CI runs clippy with
-other features or for another target: by default nagz says nothing of what only those runs have.
+Without a flag of cargo's, nagz judges features as a run without those flags has them, so code under a feature that is off by default counts as
+switched off, also in a repository whose own clippy run turns that feature on. When your CI runs clippy with other features or for another
+target, give nagz the same flags ("One configuration, or several"). To check all code whatever its `cfg`, put `check-cfg-off = true` in
+nagz's table, or pass `--check-cfg-off`.
 
 - nagz can't tell either, and checks the code, for: `debug_assertions`, `panic = ".."`, `target_feature`, a name with a value that isn't a
   feature's, a feature that only some builds of the package have, and a package that is in no run over the workspace. A file that nagz only
@@ -284,6 +324,56 @@ other features or for another target: by default nagz says nothing of what only 
 - With the setting, a lint that needs to know what a build has still says nothing of code that no build here has, as before.
 - What keeps a file from being read is an error in switched-off code too, as before.
 
+### One configuration, or several
+
+With any of cargo's flags for what is compiled, nagz lints what `cargo clippy` with the same flags compiles, at the levels that it has there,
+and nothing else (#105):
+
+```bash
+nagz . --workspace --all-targets --all-features
+nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --features codec/alloc
+```
+
+- `--features` (also `package/feature`), `--all-features`, `--no-default-features`, `--target` (repeatable), `-p`/`--package`, `--workspace`,
+  `--exclude`, `--lib`, `--bins`, `--bin NAME`, `--tests`, `--examples`, `--benches`, `--all-targets`, `--profile NAME` and `--release` mean what
+  they mean to cargo. `--locked`, `--frozen` and `--offline` are taken and change nothing. As with cargo, one flag alone leaves the rest at cargo's
+  defaults, which aren't those of nagz without flags: `nagz . --features x` lints the libraries and binaries of the root's package, or of
+  the `default-members`, and no tests. `--profile test` builds what is asked for with `cfg(test)`, as in `cargo check`.
+- Without `--target`, `CARGO_BUILD_TARGET` counts, and then `build.target` in cargo's configuration: one target in the nearest place that has any.
+  Cargo joins lists of targets, with the variable's too. Where an `include` may name a target, nagz refuses (exit 2) and asks for `--target`.
+- Features are resolved as cargo does: by the workspace's `resolver`, `dep/x`, `dep?/x` and `dep:x`, apart for build scripts and proc macros, and with
+  dev-dependencies only where a test, an example or a benchmark is built. clippy also looks at the library of each member that a
+  selected package depends on, and so does nagz.
+- `check-cfg-off` in nagz's table doesn't count here, and a file that no crate is seen to load isn't linted: a `note:` names it.
+- **What nagz can't tell is an error (exit 4) and no finding.** When a finding hangs on a `cfg` that it can't evaluate, stderr names the lint and the
+  lines. That is a name that a build script, `RUSTFLAGS` or a wrapper may set, and, without `--target`, one that differs between the targets that
+  this machine may be, such as `target_env`. `debug_assertions` is one too where a flag of rustc's, a `package` or `build-override` of the
+  profile, cargo's configuration or a `CARGO_PROFILE_*` variable may say otherwise than the profile in the root's `Cargo.toml`, and so is
+  `panic` where a flag or, outside of a test's build, a profile sets it. `required-features` that name a feature of a package outside of the tree are one too, unless a
+  manifest here asks for that feature.
+- Refused (exit 2), as with cargo: a package, feature, binary or profile that isn't there. Also refused: flags that compile no file, a target that rustc doesn't have
+  built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base`, `--types`, `--fix` and
+  `--check-cfg-off` beside these flags.
+- Not seen: what a package outside of the directory asks of one inside it, but for a `[patch]`, whose packages' features aren't known then. Nor is
+  a finding whose code and whose level hang on the same unknown name: an `unwrap()` under `#[cfg(has_x)]` in a package that
+  allows the lint where `not(has_x)`.
+
+`--config-set FILE` lints several configurations in one run and parses each file once. The file has a name for each, with its flags as a text or a list:
+
+```toml
+host = "--workspace --all-targets"
+all = "--workspace --all-targets --all-features"
+wasm = ["--target", "wasm32-unknown-unknown", "--package", "core"]
+```
+
+Each finding is printed once, with the names of the configurations that have it: `= note: \`clippy::todo\`, in all, wasm`. In `json` they are a child of level
+`note`, after what clippy suggests, and in `short` they follow the message. What one configuration leaves unchecked makes the run exit 4.
+
+Compared with `cargo clippy` with the same flags and each ported lint at `--force-warn` (2026-12-25, a cloud VM with 4 cores, x86_64 Linux): on this
+repository with CI's `--locked --all-targets --profile ci`, nagz gives 0 findings that clippy doesn't, where `--check-cfg-off` gives 339; on
+tinkworks/waaagh with 7 sets of flags, 2 `expect_used` in compiled code, which nagz has without flags too, and none in other code. No finding
+that `--check-cfg-off` has and clippy too is lost in any of them. To compare again: `cargo test --test props nagz_with_cargo_s_flags`, on random workspaces.
+
 ### Use it in a repository
 
 The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 223 lints,
@@ -294,7 +384,7 @@ nagz doesn't:
   nagz would have missed.
 - rustc's own warnings, which `-D warnings` denies in that step: `dead_code`, `unused_*`, `deprecated` and the rest.
 - Compiling: every feature set, the examples, and the code for another target (`clippy --target` for macOS and Windows).
-  With `check-cfg-off`, nagz lints that code whatever its `cfg`, but doesn't check that it compiles.
+  With the same flags nagz lints that code, but doesn't check that it compiles.
 
 And what to know of nagz itself before it gates anything:
 
@@ -313,7 +403,7 @@ And what to know of nagz itself before it gates anything:
 - In edition 2015, the argument of `try!(..)` is read as a macro's: only the lints that look in macros' arguments see what is
   in it, and clippy reports every lint there. A crate's own `try!` is taken for std's.
 - A level in a `cfg_attr` that a feature or a target decides (`cfg_attr(unix, allow(..))`) counts as in a `cargo clippy --workspace
-  --all-targets` on the machine that nagz runs on. With `--all-features`, `--features`, `--target` or `RUSTFLAGS`, clippy may differ.
+  --all-targets` on the machine that nagz runs on, or in the run that cargo's flags name.
   Where nagz can't tell, it sets no level: "Lint levels" below says when. The lints about attributes don't look at one in such a `cfg_attr`.
 - `duplicate_mod` leaves two loads of a file alone when a feature or a target may leave out one and keep the other
   (`mod a;` and `#[cfg(windows)] mod b;`): whether clippy reports them, and where, depends on where it runs.
@@ -391,7 +481,7 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 
   | repositories | in the table |
   |---|---|
-  | mek, pgmem, pgmig, spectra, erk, tot, reseetz | `off = ["clippy::await_holding_lock"]`, which they deny and nagz doesn't port |
+  | mek, pgmem, pgmig, spectra, erk, tot, reseetz | `off = ["clippy::await_holding_lock"]`, which they deny and only `--types` checks |
   | rust-build | the same and `clippy::multiple_unsafe_ops_per_block` |
   | brrrlift | `skip = ["patches/checks"]` |
   | rok | `skip = ["bench"]` |
@@ -538,8 +628,10 @@ times are from before that change.
 
 ### Types
 
-`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::modulo_one`, `clippy::chars_next_cmp`,
-`clippy::chars_last_cmp`, `clippy::manual_map` and `clippy::unneeded_struct_pattern` with the types of the workspace, in a build with
+`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_methods`, `clippy::modulo_one`,
+`clippy::chars_next_cmp`, `clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`,
+`clippy::identity_op`, `clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::await_holding_lock` and
+`clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
 the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
 
@@ -552,19 +644,33 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 `clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
 `clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All 21 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 28 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
-- **`manual_map` and `unneeded_struct_pattern` have an answer here alone:** the first asks for the types of both sides and for what a
-  closure would capture, the second for what a path names in any crate. A run without `--types` checks neither. When one is on, it
-  says so in a `note:`, and when a manifest or the command line has it by its name at deny, the exit code is 4.
+- **Eight have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
+  `unneeded_struct_pattern` for what a path names in any crate, and `erasing_op`, `identity_op`, `iterator_step_by_zero` and
+  `reversed_empty_ranges` for the value of a constant and the types beside it (`src/types/constants.rs`), and `await_holding_lock`
+  and `await_holding_refcell_ref` for what a future keeps while it waits (`src/types/awaits/`). A run without `--types`
+  checks none of them. When one is on, it says so in a `note:`, and when a manifest or the command line has it by its name at deny, the exit code is 4.
 - **What changes:** without types nagz goes by the syntax. It reports another type's `unwrap` as if it were std's, and it misses
   an `expect` whose argument it can't see to be a message, such as `x.expect(msg::MSG)`, and a call by path through another
   file's alias, such as `msg::Opt::unwrap(x)`. With `--types` the type of the receiver decides, by clippy's rules. So it does for
   `s.chars().next() == Some('a')`, which nagz reports only of a string literal without types, and the value of a divisor decides
   for `x % ONE` or `x % (2 - 1)`, which it misses: `src/types/consts.rs` folds what clippy folds, and rust-analyzer has the value
   of a named constant. These three see the arguments of any macro too.
+- **Which values count:** `identity_op` and `erasing_op` take a value from the expression alone, as clippy does: `x + (1 - 1)` and
+  `x & u8::MAX` are findings, `x + ZERO` and `x + zero!()` aren't. The other two take that of a named constant too.
+- **`disallowed_methods`:** each path of a `clippy.toml` is looked up as clippy does it (`src/types/disallowed.rs`), and compared with the
+  function that a call or a path names. So a call on a field, a return value or a closure's argument counts (`self.start.elapsed()`), and so
+  does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
+  has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call,
+  which a `macro_rules!` may have. Nothing says what a proc macro writes, so with a list each body that names one is read, and each that calls a macro
+  when a `macro_rules!` names one.
+- **What a future keeps:** clippy asks rustc, and rust-analyzer lowers no `.await`. So nagz follows the guards in an `async` body by
+  rustc's rules: how long each temporary lives, in the edition of the code that has it, and what moves or borrows a guard. A guard that was
+  borrowed and then given to `drop` is a finding, as for clippy: rustc keeps its place. The levels are those of the `async` body, so an
+  `#[allow]` on the `let` changes nothing. A value without a type that is kept is an error.
 - **What macros make:** clippy looks at the code after expansion, so it reports the `3.14159` in the body of a `macro_rules!` that is
-  called, and the one in the arguments of a macro that isn't std's. So do `modulo_one` and the fourteen lints above with `--types`:
+  called, and the one in the arguments of a macro that isn't std's. So do `modulo_one`, `reversed_empty_ranges` and the fourteen lints above with `--types`:
   where the definition has the code, in another crate too (`zero_ptr` only in the same crate, as clippy; by its whole path when it is
   outside of the directory), and at the levels of the call. Of `$x % 1` the definition has the `%`, so it is reported there, at its `$x`: `src/types/spans.rs` ports rustc's
   rules for that. A definition that no build calls has no finding, for clippy either. `manual_c_str_literals` and the six on `print!` and
@@ -573,18 +679,19 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
   `cfg(test)`. A crate whose text may tell the build without it apart, by a `not(test)` say, is read a second time without it, and so
-  are those that depend on it (`src/types/builds.rs`). It infers the types of a body only when a call of one of the names is in it, a comparison or a divisor that needs
-  them, or a `match` or `if let` with the shape of a `map`.
-- **What has no answer is an error** (exit code 4, with the file and line): a receiver or an `Option` without a type, a divisor whose
+  are those that depend on it (`src/types/builds.rs`). It infers the types of a body only when a call of one of the names is in it, a comparison, a divisor or another
+  constant that needs them, or a `match` or `if let` with the shape of a `map`.
+- **What has no answer is an error** (exit code 4, with the file and line): a receiver, an operand or an `Option` without a type, a divisor or a bound whose
   constant rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, a place in a macro's
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
-  --all-targets`. And two that clippy reports: an `explicit_write` whose result a block names
+  --all-targets`. And four that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
+  or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`); an `explicit_write` whose result a block names
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
 
-`tests/types.rs` compares it with clippy, on the fixtures of the two lints that need types too: in the scoreboard, whose runs are
+`tests/types.rs` compares it with clippy, on the fixtures of the eight lints that need types too: in the scoreboard, whose runs are
 without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an
 M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
 `-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way
@@ -617,6 +724,9 @@ and a `PBT_REPLAY=tpbt2_...` line.
   differences filed in #42) tags its line, excuses its lint and its direction (nagz silent, or nagz extra); every other
   difference fails. The smallest crate of each entry is pinned with the findings clippy and nagz give on it, and an entry
   whose difference is gone fails the test, so the list only shrinks.
+- **With cargo's flags, against clippy** (`configured`, #105): random workspaces of up to four packages, with each `resolver`, optional, dev-, build and
+  target dependencies, features that turn on others, proc macros, build scripts and `required-features`, linted with random flags by both. Each piece of code is
+  under a `cfg` and has one finding. What cargo refuses, nagz refuses, and two sets of flags in one run say what each says alone.
 - **The files that clippy reads** (`targets`): packages with random `auto*` keys, editions, `[[..]]` tables, build scripts and files in
   the usual places, each file with one finding: nagz and clippy must report the same files. Then files that are no target and that
   `mod`s and macros load in 8 ways, one from another: nagz must report each that clippy does, and none that nothing names.
@@ -688,7 +798,7 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   findings that no mark names are counted as clippy-only. A directory beside a fixture, with its name, holds the files
   it loads. A fixture in a directory `edition-<year>`, or with a `<name>.clippy.toml` beside it, is compiled in a crate
   of its own, with that edition or that `clippy.toml`. `scoreboard/fixtures.json` is the last accepted result:
-  CI fails when a lint that was at parity with clippy no longer is.
+  CI fails when a lint that was at parity with clippy no longer is, or when a suggestion or a fix isn't clippy's ("Suggestions and `--fix`").
 - **Corpora** (`corpus`): real public repositories, a file each. `scoreboard/<name>.pin` has the commit and the
   repository, then a line for each clippy run of the repository's own CI, `<workspace directory>: <arguments>`. Each is
   fetched and compared twice: at its own lint levels, and with every ported lint forced to warn at every site, allowed
@@ -1076,7 +1186,9 @@ ways (`src/names.rs`'s `Reach`): exported, not exported, or unknown, when a macr
 item's name or its module's after a `use` or a `mod` in its tokens (it may write the `pub use`), or, for a call of one of the
 crate's `macro_rules!` that writes a `use` or a `mod`, anywhere in its arguments, or when the type of an `impl` isn't found,
 or when names' rule (an item is exported unless it is proven hidden, which `missing_safety_doc` reads) exports it and a plain
-reading, where a name under a `cfg` hides what a glob gives in every build, doesn't; what is unknown has no finding. `macro_metavars_in_unsafe`
+reading, where a name under a `cfg` hides what a glob gives in every build, doesn't. That last one is then asked of clippy's builds
+here, without `cfg(test)` and with it, as each has the names (`Names::reach_in`), unless `check-cfg-off` is set; what is still
+unknown has no finding. `macro_metavars_in_unsafe`
 came later (below), as it needs what the crate's own macros write.
 
 These were compared with clippy on crates.io (2026-12-20, 4 vCPU Intel Xeon @ 2.20GHz, toolchain 1.100.1, at fbc4831,

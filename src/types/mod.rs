@@ -9,19 +9,23 @@
 //! - `bodies`: which calls, comparisons and remainders there are, and what the types say of each; and the walk over the bodies;
 //! - `builds`: what only a build without `cfg(test)` has;
 //! - `consts`: the value of a divisor, as clippy computes it;
+//! - `disallowed`: what the paths of clippy.toml's `disallowed-methods` name, and what calls it;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
-//! - `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `awaits`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is;
 //! - `stores`: the code of an item that is in its types, beside its body.
 //!
 //! What rust-analyzer can't answer is no clean answer: it is in [`Report::untyped`], and nagz exits with 4.
 
+mod awaits;
 pub(crate) mod bodies;
 mod builds;
 mod calls;
+mod constants;
 mod consts;
+pub(crate) mod disallowed;
 pub(crate) mod load;
 pub(crate) mod made;
 mod manual_map;
@@ -38,6 +42,7 @@ use crate::tree::{InCrates, lint_files, on_threads, with_crates};
 use crate::{Cache, Config, Dir, Finding, Level, Lint, Report, nesting};
 use bodies::Answers;
 use builds::{Options, With};
+use disallowed::Wanted;
 use made::ADDED;
 use ra_ap_cfg::{CfgAtom, CfgDiff, CfgExpr};
 use ra_ap_hir as hir;
@@ -54,11 +59,18 @@ use std::time::{Duration, Instant};
 
 /// The lints that types answer.
 pub const TYPED: &[Lint] = &[
+    Lint::AwaitHoldingLock,
+    Lint::AwaitHoldingRefcellRef,
     Lint::CharsLastCmp,
     Lint::CharsNextCmp,
+    Lint::DisallowedMethods,
+    Lint::ErasingOp,
     Lint::ExpectUsed,
+    Lint::IdentityOp,
+    Lint::IteratorStepByZero,
     Lint::ManualMap,
     Lint::ModuloOne,
+    Lint::ReversedEmptyRanges,
     Lint::UnneededStructPattern,
     Lint::UnwrapUsed,
 ];
@@ -127,14 +139,16 @@ pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: u
 }
 
 /// The lints of [`TYPED`] and [`ADDED`] that a file may have a finding of. One that is only named in an `allow` may be among them.
-fn wanted(files: &[InCrates<'_>]) -> Vec<Lint> {
+fn wanted(files: &[InCrates<'_>]) -> Wanted {
     let may = |lint: Lint, file: &InCrates<'_>| {
         file.crates.iter().any(|of| {
             let above = of.views.iter().flat_map(|v| &v.above.attrs);
-            of.config.may_report(lint, above) || (of.config.on.has(lint) && names(file.text, lint))
+            let lists = lint != Lint::DisallowedMethods || !of.config.disallowed_methods.is_empty();
+            lists && (of.config.may_report(lint, above) || (of.config.on.has(lint) && names(file.text, lint)))
         })
     };
-    TYPED.iter().chain(ADDED).copied().filter(|&lint| files.iter().any(|file| may(lint, file))).collect()
+    let lints = TYPED.iter().chain(ADDED).copied().filter(|&lint| files.iter().any(|file| may(lint, file))).collect();
+    Wanted::new(lints, files.iter().flat_map(|file| &file.crates).map(|of| of.config))
 }
 
 /// Whether `text` has the name of `lint`, one that it had before, or that of a group of it.
@@ -190,7 +204,7 @@ impl Loaded {
         hir::attach_db(&self.db, || builds::told_apart(&self.db, &self.crates))
     }
 
-    fn read(&self, crates: &[Crate], lints: &[Lint], threads: usize) -> Answers {
+    fn read(&self, crates: &[Crate], lints: &Wanted, threads: usize) -> Answers {
         hir::attach_db(&self.db, || bodies::read(&self.db, crates, lints, threads))
     }
 
@@ -202,7 +216,7 @@ impl Loaded {
 }
 
 impl Tier {
-    fn read(root: &Path, linted: &[InCrates<'_>], lints: &[Lint], threads: usize) -> Result<(Tier, Work), Error> {
+    fn read(root: &Path, linted: &[InCrates<'_>], lints: &Wanted, threads: usize) -> Result<(Tier, Work), Error> {
         let start = Instant::now();
         let root = std::fs::canonicalize(root).map_err(|e| Error::Load(format!("{}: {e}", root.display())))?;
         let workspace = load::workspace(&root, &load::Build { without: &[], tests: true, threads }).map_err(Error::Load)?;
@@ -254,7 +268,7 @@ impl Tier {
 
     /// Puts the answers of the types in `report`, in place of the syntax tier's. Nothing is said of a file in `skip`
     /// that isn't one of `files`: rust-analyzer has it all the same when a member depends on its package.
-    fn answer(&self, (files, skip): (&[InCrates<'_>], &[PathBuf]), lints: &[Lint], threads: usize, report: &mut Report) {
+    fn answer(&self, (files, skip): (&[InCrates<'_>], &[PathBuf]), lints: &Wanted, threads: usize, report: &mut Report) {
         let mut findings = std::mem::take(&mut report.findings);
         findings.retain(|(_, f)| !(lints.contains(&f.lint) && TYPED.contains(&f.lint)));
         let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
@@ -340,7 +354,10 @@ impl Tier {
             let Some(path) = paths.get(&file).copied().or_else(|| self.outside.get(&file)) else { continue };
             let Some(text) = self.texts.get(&file) else { continue };
             let (line, column) = lines.entry(file).or_insert_with(|| LineIndex::new(text)).position(text, start);
-            let finding = (path.to_string_lossy().into_owned(), Finding { lint, level, line, column, message: message.into_owned() });
+            let finding = (
+                path.to_string_lossy().into_owned(),
+                Finding { lint, level, line, column, message: message.into_owned(), suggestion: None },
+            );
             if !known.contains(&place(&finding.0, &finding.1)) {
                 out.push(finding);
             }

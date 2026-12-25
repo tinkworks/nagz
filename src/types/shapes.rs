@@ -4,15 +4,28 @@
 //! A shape is no finding. Whatever clippy reports has one, but in a macro's arguments, where a pattern `S {}` that nothing after
 //! it tells from an expression has none.
 
+use super::constants::{self, Neutral, ordering, sides, token_of};
+use super::consts::Int;
 use crate::Lint;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs};
+use ra_ap_hir_def::hir::ArithOp as Op;
+use ra_ap_syntax::ast::{self, ArithOp, HasArgList, HasAttrs, RangeItem};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken, TextSize};
 
 /// Whether `text` may have a finding of `lint`, one of those that only types answer. It says yes for more than has one: what a
 /// macro made may have no space between its words (`matcho{`), so a word is looked for in any other.
 pub(super) fn may_have(text: &str, lint: Lint) -> bool {
     match lint {
+        // A macro may have the `.await`.
+        Lint::AwaitHoldingLock | Lint::AwaitHoldingRefcellRef => {
+            text.contains("await") || (text.contains("async") && super::made::calls_a_macro(text))
+        }
         Lint::ManualMap => text.contains("match") || ["if", "let", "else"].iter().all(|word| text.contains(word)),
+        Lint::ErasingOp | Lint::IdentityOp => {
+            text.contains(|c: char| c.is_ascii_digit()) && text.contains(['+', '-', '*', '/', '%', '|', '^', '&', '<', '>'])
+                || ["MIN", "MAX"].iter().any(|name| text.contains(name))
+        }
+        Lint::IteratorStepByZero => text.contains("step_by"),
+        Lint::ReversedEmptyRanges => text.contains(".."),
         Lint::UnneededStructPattern => text.match_indices('{').any(|(at, _)| is_empty_brace(&text[at + 1..]) && !after_a_head(&text[..at])),
         _ => false,
     }
@@ -70,7 +83,29 @@ pub(crate) fn shapes(root: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, SyntaxToke
                     add(Lint::ManualMap, keyword, node.text_range().end());
                 }
             }
+            K::BIN_EXPR | K::METHOD_CALL_EXPR | K::RANGE_EXPR => {
+                for lint in of_values(&node) {
+                    add(lint, token_of(&node), token_of(&node).map_or_else(TextSize::default, |t| t.text_range().start()));
+                }
+            }
+            // What is held may be anywhere before it.
+            K::AWAIT_EXPR => {
+                let keyword = node.children_with_tokens().filter_map(NodeOrToken::into_token).find(|t| t.kind() == K::AWAIT_KW);
+                for lint in super::awaits::LINTS {
+                    add(lint, keyword.clone(), start_of(keyword.as_ref()));
+                }
+            }
             K::TOKEN_TREE if is_argument(&node) => {
+                for keyword in node.children_with_tokens().filter_map(NodeOrToken::into_token).filter(is_wait) {
+                    for lint in super::awaits::LINTS {
+                        add(lint, Some(keyword.clone()), start_of(Some(&keyword)));
+                    }
+                }
+                if node.parent().is_some_and(|n| n.kind() == K::MACRO_CALL) {
+                    for (lint, at) in values_in_tokens(&node, lints) {
+                        add(lint, node.token_at_offset(at).right_biased(), at);
+                    }
+                }
                 for element in node.children_with_tokens() {
                     match element {
                         NodeOrToken::Node(tree) => {
@@ -87,6 +122,165 @@ pub(crate) fn shapes(root: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, SyntaxToke
                 }
             }
             _ => {}
+        }
+    }
+    out
+}
+
+fn start_of(token: Option<&SyntaxToken>) -> TextSize {
+    token.map_or_else(TextSize::default, |t| t.text_range().start())
+}
+
+/// Whether `token`, in a macro's arguments, is the `await` of an `.await`.
+fn is_wait(token: &SyntaxToken) -> bool {
+    matches!(token.kind(), K::AWAIT_KW | K::IDENT) && token.text() == "await" && token.prev_token().is_some_and(|t| t.kind() == K::DOT)
+}
+
+/// What the syntax says of an operand.
+#[derive(Clone, Copy)]
+enum Value {
+    Is(Int),
+    /// It may have one: a constant's name, or something that is made of numbers.
+    Any,
+    No,
+}
+
+/// The lints of [`constants::LINTS`] that `node` looks like a finding of.
+fn of_values(node: &SyntaxNode) -> Vec<Lint> {
+    match ast::Expr::cast(node.clone()) {
+        Some(ast::Expr::BinExpr(e)) => {
+            let (Some(left), Some(right), Some(ast::BinaryOp::ArithOp(op))) = (e.lhs(), e.rhs(), e.op_kind()) else { return Vec::new() };
+            let (left, right) = (value(left, false), value(right, false));
+            let may_be = |value: Value, neutral: Neutral| match value {
+                Value::Is(n) => neutral.may_be(n),
+                Value::Any => true,
+                Value::No => false,
+            };
+            let erases = match op {
+                ArithOp::Mul | ArithOp::BitAnd => may_be(left, Neutral::Zero) || may_be(right, Neutral::Zero),
+                ArithOp::Div => may_be(left, Neutral::Zero),
+                _ => false,
+            };
+            let is_identity = match (sides(lowered(op)), left, right) {
+                (Some((neutral, both)), ..) => may_be(right, neutral) || (both && may_be(left, neutral)),
+                (None, Value::Is(l), Value::Is(r)) => ordering(l, r).is_lt() || matches!((l, r), (_, Int::Signed(_)) | (Int::Signed(_), _)),
+                (None, Value::No, _) | (None, _, Value::No) => false,
+                (None, ..) => true,
+            };
+            let found = [(erases, Lint::ErasingOp), (is_identity, Lint::IdentityOp)];
+            found.into_iter().filter_map(|(found, lint)| found.then_some(lint)).collect()
+        }
+        Some(ast::Expr::MethodCallExpr(e)) if e.name_ref().is_some_and(|name| name.text() == "step_by") => {
+            let mut args = e.arg_list().into_iter().flat_map(|list| list.args());
+            let (Some(by), None) = (args.next(), args.next()) else { return Vec::new() };
+            let may_be_zero = match value(by, true) {
+                Value::Is(n) => Neutral::Zero.may_be(n),
+                Value::Any => true,
+                Value::No => false,
+            };
+            if may_be_zero { vec![Lint::IteratorStepByZero] } else { Vec::new() }
+        }
+        Some(ast::Expr::RangeExpr(e)) => {
+            let (Some(start), Some(end)) = (e.start(), e.end()) else { return Vec::new() };
+            let may_be_empty = match (value(start, true), value(end, true)) {
+                (Value::Is(start), Value::Is(end)) => {
+                    let around = node.ancestors().skip(1).find(|n| n.kind() != K::PAREN_EXPR).map(|n| n.kind());
+                    ordering(start, end).is_gt()
+                        || (start == end && e.op_kind() == Some(ast::RangeOp::Exclusive) && around == Some(K::FOR_EXPR))
+                }
+                (Value::No, _) | (_, Value::No) => false,
+                _ => true,
+            };
+            if may_be_empty { vec![Lint::ReversedEmptyRanges] } else { Vec::new() }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn lowered(op: ArithOp) -> Op {
+    match op {
+        ArithOp::Add => Op::Add,
+        ArithOp::Mul => Op::Mul,
+        ArithOp::Sub => Op::Sub,
+        ArithOp::Div => Op::Div,
+        ArithOp::Rem => Op::Rem,
+        ArithOp::Shl => Op::Shl,
+        ArithOp::Shr => Op::Shr,
+        ArithOp::BitXor => Op::BitXor,
+        ArithOp::BitOr => Op::BitOr,
+        ArithOp::BitAnd => Op::BitAnd,
+    }
+}
+
+/// What `e` may be the value of. A constant that is `named` by itself counts for some lints alone.
+fn value(e: ast::Expr, named: bool) -> Value {
+    let any = |parts: [Option<ast::Expr>; 2]| {
+        let is_one = |e: Option<ast::Expr>| e.is_some_and(|e| !matches!(value(e, named), Value::No));
+        if parts.into_iter().all(is_one) { Value::Any } else { Value::No }
+    };
+    match e {
+        ast::Expr::ParenExpr(e) => e.expr().map_or(Value::No, |e| value(e, named)),
+        // A range's bound is no reference, and there it is one that has no finding.
+        ast::Expr::RefExpr(e) => e.expr().map_or(Value::No, |e| value(e, named)),
+        ast::Expr::Literal(e) => match e.kind() {
+            ast::LiteralKind::IntNumber(n) => n.value().map_or(Value::No, |n| Value::Is(Int::Unsigned(n))),
+            ast::LiteralKind::Byte(_) => Value::Any,
+            _ => Value::No,
+        },
+        ast::Expr::PrefixExpr(e) => match (e.op_kind(), e.expr().map_or(Value::No, |e| value(e, named))) {
+            (_, Value::No) => Value::No,
+            (Some(ast::UnaryOp::Neg), Value::Is(Int::Unsigned(n))) => Value::Is(Int::Signed(n.cast_signed().wrapping_neg())),
+            _ => Value::Any,
+        },
+        ast::Expr::BinExpr(e) => any([e.lhs(), e.rhs()]),
+        ast::Expr::IfExpr(e) => {
+            let other = e.else_branch().map(|other| match other {
+                ast::ElseBranch::Block(e) => ast::Expr::from(e),
+                ast::ElseBranch::IfExpr(e) => ast::Expr::from(e),
+            });
+            any([e.then_branch().map(ast::Expr::from), other])
+        }
+        ast::Expr::BlockExpr(e) => match alone(ast::Expr::from(e)) {
+            Some(ast::Expr::BlockExpr(_)) | None => Value::No,
+            Some(e) => value(e, named),
+        },
+        ast::Expr::PathExpr(e) => {
+            let Some(path) = e.path() else { return Value::No };
+            let name = path.segment().and_then(|s| s.name_ref()).map_or_else(String::new, |n| n.text().to_string());
+            let is_constant = !name.is_empty() && !name.contains(char::is_lowercase);
+            let is_std = name == "MIN" || name == "MAX";
+            if is_constant && (named || is_std) { Value::Any } else { Value::No }
+        }
+        ast::Expr::FieldExpr(e) if named => match e.expr().map(|e| value(e, named)) {
+            Some(Value::Any) => Value::Any,
+            _ => Value::No,
+        },
+        _ => Value::No,
+    }
+}
+
+/// The shapes of [`of_values`] in the arguments `tree` of a macro's call, read as code, each with where its [`token_of`] starts.
+fn values_in_tokens(tree: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, TextSize)> {
+    const BEFORE: &str = "fn f() { let _ = ";
+    let text = tree.text().to_string();
+    if !constants::LINTS.iter().any(|lint| lints.contains(lint) && may_have(&text, *lint)) {
+        return Vec::new();
+    }
+    let Some(file) = crate::nesting::tree(&format!("{BEFORE}{text}; }}")) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut add = |lint: Lint, at: TextSize| {
+        let at = at.checked_sub(TextSize::of(BEFORE)).map(|at| at + tree.text_range().start());
+        out.extend(at.filter(|at| tree.text_range().contains(*at)).map(|at| (lint, at)));
+    };
+    for node in file.syntax().descendants() {
+        if node.kind() == K::TOKEN_TREE && node.parent().is_some_and(|n| n.kind() == K::MACRO_CALL) {
+            for (lint, at) in values_in_tokens(&node, lints) {
+                add(lint, at);
+            }
+        } else if let Some(token) = token_of(&node) {
+            for lint in of_values(&node) {
+                add(lint, token.text_range().start());
+            }
         }
     }
     out
@@ -298,6 +492,54 @@ mod tests {
         }
         assert_eq!(found("const fn f() { match a { Some(x) => Some(x), None => None } }"), []);
         assert_eq!(found("macro_rules! m { () => { match a { Some(x) => Some(x), None => None } }; }"), []);
+    }
+
+    /// The lints on values that `text`, the statements of a function, has the shape of.
+    fn on_values(text: &str) -> Vec<Lint> {
+        let text = format!("fn f() {{ {text}; }}");
+        let tree = crate::nesting::tree(&text).expect("a tree");
+        let found: Vec<Lint> = shapes(tree.syntax(), &constants::LINTS).into_iter().map(|(lint, ..)| lint).collect();
+        // A body without the text of a lint isn't read for it.
+        assert!(found.iter().all(|lint| may_have(&text, *lint)), "{text}: {found:?}");
+        found
+    }
+
+    #[test]
+    fn a_value_that_may_matter_is_seen_and_no_other() {
+        use Lint::{ErasingOp as Erases, IdentityOp as Is, IteratorStepByZero as Step, ReversedEmptyRanges as Range};
+        for (text, lints) in [
+            ("x + 0", &[Is][..]),
+            ("0 - x", &[]),
+            ("x * (2 - 1)", &[Erases, Is]),
+            ("x * 0", &[Erases]),
+            ("1 * &x", &[Is]),
+            ("x & -1", &[Is]),
+            ("x & 255", &[Is]),
+            ("x & 254", &[]),
+            ("x & u8::MAX", &[Erases, Is]),
+            ("x + ZERO", &[]),
+            ("x + 1", &[]),
+            ("x + 0.0", &[]),
+            ("2 % 3", &[Is]),
+            ("3 % 2", &[]),
+            ("v.step_by(0)", &[Step]),
+            ("v.step_by(N)", &[Step]),
+            ("v.step_by(2)", &[]),
+            ("v.step_by(n)", &[]),
+            ("3..1", &[Range]),
+            ("1..3", &[]),
+            ("1..1", &[]),
+            ("for _ in (1..1) {}", &[Range]),
+            ("for _ in 1..=1 {}", &[]),
+            ("N..3", &[Range]),
+            ("n..3", &[]),
+            ("3..", &[]),
+        ] {
+            assert_eq!(on_values(text), lints, "{text}");
+            assert_eq!(on_values(&format!("m!(a, {text})")), lints, "{text}");
+            assert_eq!(on_values(&format!("m!(a, n!({text}))")), lints, "{text}");
+        }
+        assert_eq!(on_values("macro_rules! m { () => { x + 0 }; }"), []);
     }
 
     #[test]

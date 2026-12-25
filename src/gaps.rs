@@ -10,8 +10,9 @@ macro_rules! exports {
          when the macro is never called or writes `pub(crate) use`; an item that a macro exports in another way is reported as \
          not exported: a proc macro's, a `macro_rules!` of another crate of the workspace, one imported under another name \
          (`use ex as ey`), or a file that `include!` loads; an item that a glob exports beside a name under a `cfg` that \
-         shadows it in some builds (`pub use inner::*;` and `#[cfg(windows)] struct E;`) has no finding, though the builds \
-         without that name export it"
+         shadows it in some builds (`pub use inner::*;` and `#[cfg(windows)] struct E;`) is answered for the builds here, and \
+         has no finding where the `cfg` isn't known (`debug_assertions`, a name that a build script may set, a target of \
+         `CARGO_BUILD_TARGET` that differs from this machine in it) or with `check-cfg-off`"
     };
 }
 
@@ -51,8 +52,10 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         }
         Lint::ItemsAfterTestModule => {
             "an item that a macro writes after the module, which clippy takes for a reason to say nothing (a macro call there makes this say \
-             nothing too, whatever it writes); an item under a `cfg` that decides by a feature or a target, and a `cfg_attr` that gives a derive or a test \
-             under a target's predicate (`cfg_attr(windows, derive(Debug))`), which makes this say nothing on every target"
+             nothing too, whatever it writes); a module under a `cfg` for a `feature` that is off, which makes this say nothing; a `cfg_attr` that \
+             gives a derive or a test under a predicate that isn't known here, which does too: `debug_assertions`, a `feature` that only \
+             some builds of the package have, a target of `CARGO_BUILD_TARGET` that differs from this machine in it; and an item that \
+             such a predicate leaves out, which is a finding all the same"
         }
         Lint::MainRecursion => {
             "a program whose root says `no_std` or `no_main` under a `cfg_attr` that settles it either way; an alias of `main` that a \

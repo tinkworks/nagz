@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Predicates with more names than this are too many to try: 2^12 cases.
 const MAX_ATOMS: usize = 12;
@@ -241,6 +242,9 @@ const OF_THE_TARGET: &[&str] = &[
 /// The target is this machine's. Where a configuration (in `on`) or `target`, the caller's, names one, a build script and a proc
 /// macro are still built for this machine, so a predicate is known only when both say the same.
 pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> Option<bool> {
+    if on.contains(EXACT) {
+        return Some(exactly(text, test, on, target));
+    }
     let any = on.contains(ANY_NAME);
     let value = |atom: &str| match atom.split_once('=') {
         Some(("feature", name)) => {
@@ -273,6 +277,9 @@ pub(crate) fn holds_here(text: &str, test: bool, on: &BTreeSet<String>, target: 
 /// outside of the tree may ask for ([`crate::builds::enabled`]). What [`holds`] says whatever the build, such as that `loom` is off,
 /// is no more than likely.
 pub(crate) fn surely_here(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> Option<bool> {
+    if on.contains(EXACT) {
+        return Some(exactly(text, test, on, target));
+    }
     let any = on.contains(ANY_NAME);
     let value = |atom: &str| match atom {
         "true" | "clippy" => Some(true),
@@ -288,6 +295,103 @@ pub(crate) fn surely_here(text: &str, test: bool, on: &BTreeSet<String>, target:
         _ => holds_here(atom, test, on, target),
     };
     eval(&parse(&read(text)), &value)
+}
+
+/// In a package's features, says that they are those of a run with flags of cargo's ([`crate::units`]): the target is the one that is
+/// given and no other, and a feature that isn't among them is off.
+pub(crate) const EXACT: &str = "cfg:exact";
+
+/// In a package's features, says that a predicate which isn't known holds, where [`EXACT`] alone says that it doesn't. What a run
+/// finds with one of the two and not with the other hangs on such a predicate.
+pub(crate) const UNKNOWN_IS_ON: &str = "cfg:exact=unknown";
+
+/// In a package's features, says that the profile has no `debug_assertions`.
+pub(crate) const NO_DEBUG_ASSERTIONS: &str = "cfg:no-debug-assertions";
+
+/// In a package's features, says that a profile may set `panic`. Cargo leaves that out of a test's build; what a flag of rustc's sets, which
+/// is [`of_cfg`], it doesn't.
+pub(crate) const PANIC_OF_PROFILE: &str = "cfg:profile-panic";
+
+/// How often [`exactly`] was asked for a predicate that isn't known, in this process.
+static UNKNOWN: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn unknown_so_far() -> usize {
+    UNKNOWN.load(Ordering::Relaxed)
+}
+
+/// Whether the predicate holds in a crate that a run with flags of cargo's compiles for `target`, or for this machine, with `cfg(test)`
+/// or not and with the features `on`.
+fn exactly(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) -> bool {
+    let may_be_set = |name: &str| on.contains(&of_cfg(name));
+    let value = |atom: &str| match key(atom) {
+        "true" | "clippy" => Some(true),
+        "false" => Some(false),
+        "test" if atom == "test" => Some(test),
+        "feature" if atom != "feature" => {
+            let name = value_of(atom);
+            let asked = [name, "*"].iter().any(|name| on.contains(&asked_for(name)));
+            if on.contains(name) { Some(true) } else { (!asked).then_some(false) }
+        }
+        // rustc's `overflow_checks` are its `debug_assertions` where nothing says otherwise.
+        "debug_assertions" | "overflow_checks" if atom == key(atom) => {
+            (!may_be_set(atom) && !may_be_set("debug_assertions")).then(|| !on.contains(NO_DEBUG_ASSERTIONS))
+        }
+        "panic" if !test && on.contains(PANIC_OF_PROFILE) => None,
+        name @ ("panic" | "target_feature") if may_be_set(name) => None,
+        // This machine runs rustc, which needs a target that unwinds. The table has others that a machine like it may be.
+        "panic" if target.is_none() => Some(value_of(atom) == "unwind"),
+        name if name == "panic" || name.starts_with("target_") || matches!(name, "unix" | "windows") => of_target(atom, target),
+        name if !is_read(atom) || may_be_set(name) || OF_THE_COMPILER.contains(&name) || name == "ub_checks" => None,
+        _ if OF_TOOLS.contains(&atom) => Some(false),
+        _ => settled(atom).or(if on.contains(ANY_NAME) { None } else { Some(false) }),
+    };
+    eval(&parse(&read(text)), &value).unwrap_or_else(|| {
+        UNKNOWN.fetch_add(1, Ordering::Relaxed);
+        on.contains(UNKNOWN_IS_ON)
+    })
+}
+
+/// What the target `triple` says of `atom`, or this machine.
+fn of_target(atom: &str, triple: Option<&str>) -> Option<bool> {
+    // A nightly compiler has more names than the table.
+    if !table().keys.contains(key(atom)) {
+        return None;
+    }
+    match triple {
+        Some(triple) => line_of(triple).map(|line| line.split(' ').skip(1).any(|name| name == atom)),
+        None => here(atom, &[]),
+    }
+}
+
+/// Whether the predicate, that of a table of dependencies, holds for the target `triple` or for this machine.
+pub(crate) fn on_target(text: &str, triple: Option<&str>) -> Option<bool> {
+    eval(&parse(&read(text)), &|atom| match atom {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ if table().keys.contains(key(atom)) => of_target(atom, triple),
+        // Cargo asks rustc for the target's names alone.
+        _ => Some(atom == "debug_assertions"),
+    })
+}
+
+/// Whether rustc has the target `triple` built in.
+pub(crate) fn is_a_target(triple: &str) -> bool {
+    line_of(triple).is_some()
+}
+
+/// Whether this machine may be the target `triple`.
+pub(crate) fn may_be_here(triple: &str) -> bool {
+    line_of(triple).is_some_and(is_here)
+}
+
+/// Whether `name`, one of a package's features, is [`built_for`].
+pub(crate) fn names_a_target(name: &str) -> bool {
+    name.starts_with(TARGET)
+}
+
+/// The targets that `on` says [`built_for`] of.
+pub(crate) fn targets_named(on: &BTreeSet<String>) -> Vec<String> {
+    on.iter().filter_map(|name| name.strip_prefix(TARGET)).map(String::from).collect()
 }
 
 /// Names that a nightly compiler sets by itself.

@@ -235,7 +235,7 @@ pub(super) fn needless_bool_assign(node: &SyntaxNode, sink: &mut Sink<'_>) {
 }
 
 /// clippy's `peel_blocks_with_stmt`: a block with one expression or one statement is that.
-pub(super) fn peel_blocks_with_stmt(mut e: ast::Expr) -> ast::Expr {
+pub(crate) fn peel_blocks_with_stmt(mut e: ast::Expr) -> ast::Expr {
     loop {
         e = peel_parens(e);
         let ast::Expr::BlockExpr(b) = &e else { return e };

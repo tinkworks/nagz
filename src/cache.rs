@@ -12,7 +12,8 @@
 use crate::modtree::Summary;
 use crate::outline::Outline;
 use crate::syntax::uses::mentions::Scan;
-use crate::{Config, Finding};
+use crate::{Config, Finding, nesting};
+use ra_ap_syntax::{AstNode, GreenNode, SourceFile, SyntaxNode};
 use ring::digest;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -20,10 +21,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 72;
+const ALGORITHM: u32 = 75;
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -199,7 +201,12 @@ pub struct Cache {
     lines: Vec<(String, u64, usize)>,
     /// Something was added since the cache was read.
     added: bool,
+    /// The trees of the files that were parsed, where more than one run has the cache in turn: by the hash of a file's bytes and its
+    /// edition. No cache is written with them.
+    trees: Option<Arc<Mutex<Trees>>>,
 }
+
+type Trees = HashMap<(String, u16), GreenNode>;
 
 impl PartialEq for Cache {
     fn eq(&self, other: &Cache) -> bool {
@@ -293,6 +300,29 @@ fn sets(bytes: &[u8]) -> Vec<(&str, u64, &[u8])> {
 const MOST_SCANS: usize = 4;
 
 impl Cache {
+    /// Keep the trees of the files that are parsed from now on, until [`Cache::forget_trees`].
+    pub(crate) fn keep_trees(&mut self) {
+        self.trees = Some(Arc::default());
+    }
+
+    pub(crate) fn forget_trees(&mut self) {
+        self.trees = None;
+    }
+
+    /// The tree of the file with the text `text`, whose [`Cache::bytes_key`] is `bytes_key`, in the edition `year`: parsed once for all
+    /// the runs that keep trees.
+    pub(crate) fn tree(&self, text: &str, bytes_key: &str, year: u16) -> Option<SourceFile> {
+        let Some(trees) = &self.trees else { return nesting::tree_in(text, year) };
+        let key = (bytes_key.to_string(), year);
+        let held = trees.lock().unwrap_or_else(PoisonError::into_inner).get(&key).cloned();
+        if let Some(green) = held {
+            return SourceFile::cast(SyntaxNode::new_root(green));
+        }
+        let file = nesting::tree_in(text, year)?;
+        trees.lock().unwrap_or_else(PoisonError::into_inner).insert(key, file.syntax().green().to_owned());
+        Some(file)
+    }
+
     /// The key of `bytes` under `config`, in hex: the start of the SHA-256 of `config`, then that of both.
     #[must_use]
     pub fn key(config: &Config, bytes: &[u8]) -> String {
@@ -558,16 +588,32 @@ mod tests {
     use crate::outline::{Outline, outline};
     use crate::summarize;
     use crate::syntax::uses::mentions::Scan;
+    use ra_ap_syntax::AstNode;
     use std::time::{Duration, SystemTime};
 
     /// What the cache keeps of a file is pinned to `ALGORITHM`: a change to it that keeps the number would make a cache of
     /// the build before answer for this one. 9035ffca and 57a40aa6 kept 17 for two summaries of an inline `cfg_attr` path.
     #[test]
+    fn a_file_is_parsed_once_while_trees_are_kept() {
+        let mut cache = Cache::default();
+        let tree = |cache: &Cache, text: &str, year: u16| cache.tree(text, "key", year).map(|file| file.syntax().text().to_string());
+        assert_eq!(tree(&cache, "fn a() {}", 2024).as_deref(), Some("fn a() {}"));
+        assert_eq!(tree(&cache, "fn b() {}", 2024).as_deref(), Some("fn b() {}"));
+        cache.keep_trees();
+        assert_eq!(tree(&cache, "fn a() {}", 2024).as_deref(), Some("fn a() {}"));
+        // By its key: what is parsed again would be the other text.
+        assert_eq!(tree(&cache, "fn b() {}", 2024).as_deref(), Some("fn a() {}"));
+        assert_eq!(tree(&cache, "fn b() {}", 2021).as_deref(), Some("fn b() {}"));
+        cache.forget_trees();
+        assert_eq!(tree(&cache, "fn b() {}", 2024).as_deref(), Some("fn b() {}"));
+    }
+
+    #[test]
     fn a_summary_of_another_shape_has_another_algorithm() {
         let text =
             "#![cfg(unix)]\n#[cfg_attr(unix, path = \"v\")]\nmod a {\n    #[cfg(test)]\n    mod b;\n}\n#[path = \"c.rs\"]\npub mod c;\n";
         let summary = serde_json::to_string(&summarize(text)).expect("a summary serializes");
-        assert_eq!((ALGORITHM, summary.as_str()), (72, PINNED), "raise ALGORITHM, then pin the new summary");
+        assert_eq!((ALGORITHM, summary.as_str()), (75, PINNED), "raise ALGORITHM, then pin the new summary");
     }
 
     /// The day `n` of the tests' clock.

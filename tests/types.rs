@@ -5,14 +5,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 21] = [
+const LINTS: [&str; 28] = [
     "clippy::approx_constant",
+    "clippy::await_holding_lock",
+    "clippy::await_holding_refcell_ref",
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
     "clippy::default_instead_of_iter_empty",
+    "clippy::disallowed_methods",
+    "clippy::erasing_op",
     "clippy::expect_used",
     "clippy::explicit_write",
+    "clippy::identity_op",
+    "clippy::iterator_step_by_zero",
     "clippy::manual_c_str_literals",
     "clippy::manual_map",
     "clippy::modulo_one",
@@ -20,6 +26,7 @@ const LINTS: [&str; 21] = [
     "clippy::print_literal",
     "clippy::print_with_newline",
     "clippy::println_empty_string",
+    "clippy::reversed_empty_ranges",
     "clippy::unneeded_struct_pattern",
     "clippy::unwrap_used",
     "clippy::useless_concat",
@@ -159,7 +166,7 @@ fn marks(file: &str, text: &str) -> BTreeSet<String> {
 /// `findings` as [`marks`] has them.
 fn lines_of(findings: &Findings, file: &str) -> BTreeSet<String> {
     let place = |f: &String| {
-        let (at, lint) = f.split_once(" at ")?.1.split_once(" by ")?;
+        let (at, lint) = f.rsplit_once(" at ")?.1.split_once(" by ")?;
         Some(format!("{} by {lint}", at.rsplit_once(':')?.0))
     };
     findings.keys().filter_map(place).filter(|at| at.starts_with(file)).collect()
@@ -247,6 +254,108 @@ fn a_shape_without_an_answer_is_said() {
     assert_eq!((out.status.code(), file_lines(&nagz(&out))), (Some(4), in_lib([15, 19])), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, ["3", "10", "23"], "{err}");
+}
+
+/// The lints that ask for the value of a constant, which only types answer, on in nagz.
+const VALUES: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::erasing_op\", \"clippy::identity_op\", \
+                      \"clippy::iterator_step_by_zero\", \"clippy::reversed_empty_ranges\"]\n";
+
+/// Their seeded fixtures, and what macros, other levels and other places of the code make of them.
+#[test]
+fn the_lints_on_values_are_clippys() {
+    let marked = [
+        ("erasing_op", include_str!("../fixtures/seeded/erasing_op.rs.txt")),
+        ("identity_op", include_str!("../fixtures/seeded/identity_op.rs.txt")),
+        ("iterator_step_by_zero", include_str!("../fixtures/seeded/iterator_step_by_zero.rs.txt")),
+        ("reversed_empty_ranges", include_str!("../fixtures/seeded/reversed_empty_ranges.rs.txt")),
+    ];
+    let dir = Dir::new("values");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{VALUES}"));
+    dir.write("src/values.rs", include_str!("types/values.rs.txt")).write("src/reversed.rs", include_str!("types/made/reversed.rs.txt"));
+    let mut lib = "#![allow(unused, clippy::all)]\npub mod reversed;\npub mod values;\n".to_owned();
+    for (name, text) in marked {
+        dir.write(&format!("src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("src/lib.rs", &lib);
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+        assert!(marks(&file, text).len() > 15, "{file}");
+    }
+    assert!(lines_of(&ours, "src/values.rs").len() > 50 && lines_of(&ours, "src/reversed.rs").len() > 15, "{ours:#?}");
+}
+
+/// A value or a type that isn't there, and arguments that no macro takes: what looks like a finding is said, and nothing else is.
+#[test]
+fn a_value_without_an_answer_is_said() {
+    let lib = "pub fn no_type(v: missing::V) {\n    let _ = v + 0;\n    let _ = v * 0;\n    let _ = v.step_by(0);\n    let _ = v + 1;\n}\n\n\
+               pub fn no_value() {\n    let _ = 5..missing::END;\n    let _ = 5..missing::end();\n}\n\n\
+               pub fn no_macro(x: u8, v: Vec<u8>) {\n    missing!(x + 0);\n    missing!(v.iter().step_by(0));\n    missing!(a, 5..0);\n    \
+               missing!(inner!(x * 1));\n    missing!(x + 1, 0..5, v.iter().step_by(1), x..0);\n}\n";
+    let dir = Dir::new("values-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{VALUES}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["2", "3", "4", "9", "14", "15", "16", "17"]), "{err}");
+}
+
+/// The lints on what a future keeps, which only types answer, on in nagz.
+const AWAITS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::await_holding_lock\", \"clippy::await_holding_refcell_ref\"]\n";
+
+/// Their seeded fixtures, and more bodies in two editions: the scopes of temporaries differ. A `format!` has those of std's in both.
+#[test]
+fn the_lints_on_awaits_are_clippys() {
+    let marked = [
+        ("await_holding_lock", include_str!("../fixtures/seeded/await_holding_lock.rs.txt")),
+        ("await_holding_refcell_ref", include_str!("../fixtures/seeded/await_holding_refcell_ref.rs.txt")),
+    ];
+    let dir = Dir::new("awaits");
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"new\", \"old\"]\nresolver = \"3\"\n\n{AWAITS}"));
+    let mut lib = "#![allow(unused, let_underscore_lock, clippy::all)]\n\
+                   #![warn(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]\npub mod awaits;\n"
+        .to_owned();
+    for (name, edition) in [("old", "2021"), ("new", "2024")] {
+        dir.write(&format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"{edition}\"\n"));
+        dir.write(&format!("{name}/src/awaits.rs"), include_str!("types/awaits.rs.txt")).write(&format!("{name}/src/lib.rs"), &lib);
+    }
+    for (name, text) in marked {
+        dir.write(&format!("new/src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("new/src/lib.rs", &lib);
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("new/src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+    }
+    let (old, new) = (lines_of(&ours, "old/src/awaits.rs"), lines_of(&ours, "new/src/awaits.rs"));
+    assert!(new.len() > 60 && old.len() > new.len(), "{ours:#?}");
+}
+
+/// A value without a type that is kept over an `.await`, and an `.await` in a macro that isn't there.
+#[test]
+fn what_a_future_keeps_without_an_answer_is_said() {
+    let lib = "async fn wait() {}\n\n\
+               pub async fn kept() {\n    let g = missing::lock();\n    wait().await;\n}\n\n\
+               pub async fn gone() {\n    let g = missing::lock();\n    drop(g);\n    wait().await;\n}\n\n\
+               pub async fn no_macro() {\n    missing!(wait().await);\n    missing!(await);\n}\n";
+    let dir = Dir::new("awaits-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{AWAITS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["4", "15"]), "{err}");
 }
 
 /// What a table of the root says to have the lints on remainders and comparisons on in nagz.
@@ -464,7 +573,7 @@ fn a_call_is_seen_with_its_lint_alone() {
 
 /// The `file:line`s of `found`.
 fn file_lines(found: &Findings) -> BTreeSet<String> {
-    let place = |f: &String| Some(f.split_once(" at ")?.1.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
+    let place = |f: &String| Some(f.rsplit_once(" at ")?.1.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
     found.keys().filter_map(place).collect()
 }
 
@@ -808,4 +917,109 @@ fn other_modes_and_directories_are_refused() {
         .expect("nagz runs");
     assert_eq!(inner.status.code(), Some(2), "{}", stderr(&inner));
     assert!(stderr(&inner).contains("no Cargo.toml"), "{}", stderr(&inner));
+}
+
+/// What clippy.toml's `disallowed-methods` names, by what a receiver's type and a path say.
+const DISALLOWED: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_methods\"]\n";
+
+/// Each form that a configured path has and each way to call its item: aliases, a `pub use`, traits, constructors, primitive types.
+#[test]
+fn what_disallowed_paths_name_is_clippys() {
+    let dir = Dir::new("disallowed-names");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", include_str!("types/disallowed/dep.rs.txt"));
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n{DISALLOWED}\n[dependencies]\ndep.path = \"dep\"\n", head("names")));
+    dir.write("src/lib.rs", include_str!("types/disallowed/names.rs.txt"))
+        .write("clippy.toml", include_str!("types/disallowed/names.toml"));
+    is_clippys(&dir, 45);
+}
+
+/// A workspace whose members have lists of their own: calls in macros of each kind, in items of blocks, and in each build; std that a
+/// `no_std` crate lacks.
+#[test]
+fn disallowed_calls_are_clippys() {
+    let dir = Dir::new("disallowed-calls");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"a\", \"b\", \"m\", \"n\"]\nresolver = \"3\"\n\n{DISALLOWED}"));
+    member("a", "[features]\noff = []\n\n[dependencies]\nb.path = \"../b\"\nm.path = \"../m\"\n");
+    member("b", "");
+    member("m", "[lib]\nproc-macro = true\n");
+    member("n", "");
+    dir.write("clippy.toml", include_str!("types/disallowed/calls.toml"));
+    dir.write("b/clippy.toml", "disallowed-methods = [\"std::time::Instant::now\", \"std::thread::sleep\"]\n");
+    dir.write("a/src/lib.rs", include_str!("types/disallowed/calls.rs.txt"));
+    dir.write("a/src/names.rs", "use b::other as third;\n\npub fn f() {\n    third();\n    crate::here();\n}\n");
+    dir.write("a/examples/ex.rs", "fn main() {\n    a::here();\n    b::other();\n}\n");
+    dir.write(
+        "a/tests/it.rs",
+        "#[test]\nfn it() {\n    a::here();\n    assert_eq!(std::time::Instant::now().elapsed().as_secs(), 0);\n}\n",
+    );
+    dir.write("b/src/lib.rs", include_str!("types/disallowed/b.rs.txt"))
+        .write("m/src/lib.rs", include_str!("types/disallowed/macros.rs.txt"));
+    let no_std =
+        "#![no_std]\n\npub fn f(d: core::time::Duration) -> u64 {\n    d.as_millis();\n    Some(1).unwrap();\n    d.as_secs()\n}\n";
+    dir.write("n/src/lib.rs", no_std).write("n/tests/it.rs", "#[test]\nfn it() {\n    core::time::Duration::ZERO.as_millis();\n}\n");
+    is_clippys(&dir, 45);
+}
+
+/// What a proc macro writes is in no text of the workspace: each way to call one, where nothing else has the name of a listed method.
+#[test]
+fn disallowed_calls_that_proc_macros_alone_write_are_clippys() {
+    let dir = Dir::new("disallowed-proc-macros");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/disallowed/alone_macros.rs.txt"));
+    dir.write("dep/Cargo.toml", &format!("{}[dependencies]\nm.path = \"../m\"\n", head("dep")));
+    dir.write(
+        "dep/src/lib.rs",
+        "pub use m;\npub use m::nap as rest;\n#[macro_export]\nmacro_rules! through {\n    () => {\n        $crate::m::nap!()\n    };\n}\n",
+    );
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n{DISALLOWED}\n[dependencies]\ndep.path = \"dep\"\nm.path = \"m\"\n", head("a")));
+    dir.write("src/lib.rs", include_str!("types/disallowed/alone.rs.txt"));
+    dir.write("clippy.toml", "disallowed-methods = [\"std::thread::sleep\"]\n");
+    is_clippys(&dir, 20);
+    // Where no `macro_rules!` of a file names one, so that nothing else lets the body through.
+    dir.write("src/lib.rs", "m::define!();\npub fn by_a_defined_one() {\n    defined!();\n}\n").write("dep/src/lib.rs", "");
+    is_clippys(&dir, 1);
+    dir.write("src/lib.rs", "pub fn alone() {\n    m::nap!();\n}\n");
+    is_clippys(&dir, 1);
+}
+
+/// The repro of #110: the syntax has the call on a variable, and only the types the one on a field. The reason goes with both.
+#[test]
+fn a_disallowed_method_of_a_field_needs_types() {
+    let lib = "use std::time::{Duration, Instant};\n\npub struct Timer {\n    start: Instant,\n}\n\nimpl Timer {\n    pub fn spent(&self) -> Duration {\n        \
+               self.start.elapsed()\n    }\n}\n\npub fn spent_local() -> Duration {\n    let t = Instant::now();\n    t.elapsed()\n}\n";
+    let dir = Dir::new("disallowed-field");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{DISALLOWED}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "disallowed-methods = [{ path = \"std::time::Instant::elapsed\", reason = \"use the clock\" }]\n");
+    let texts = |out: &Output| String::from_utf8_lossy(&out.stdout).matches("= note: use the clock").count();
+    let (without, with) = (dir.nagz(&[]), dir.nagz(&["--types"]));
+    assert_eq!((without.status.code(), texts(&without)), (Some(0), 1), "{}", stderr(&without));
+    assert_eq!((with.status.code(), texts(&with)), (Some(0), 2), "{}", stderr(&with));
+    assert_eq!(dir.nagz(&["--types", "-D", "warnings"]).status.code(), Some(1));
+}
+
+/// A call by a listed name that rust-analyzer can't tell is no clean answer, and one of something else is.
+#[test]
+fn a_disallowed_name_without_an_answer_is_said() {
+    let lib = "pub fn no_type() {\n    missing::thing().elapsed();\n}\n\npub fn no_macro() {\n    missing!(t.elapsed());\n}\n\npub fn no_type_of_path() {\n    \
+               missing::Clock::elapsed();\n}\n\n#[allow(clippy::disallowed_methods)]\npub fn allowed() {\n    missing::thing().elapsed();\n}\n\n\
+               pub fn other(elapsed: u8) -> u8 {\n    elapsed\n}\n";
+    let dir = Dir::new("disallowed-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{DISALLOWED}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::elapsed\"]\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["2", "6", "10"], "{err}");
+    // With no list there is nothing to load for.
+    dir.write("clippy.toml", "");
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("no lint on types is on"), "{}", stderr(&out));
 }

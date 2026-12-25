@@ -160,6 +160,7 @@ fn of_manifest(text: &str, levels: impl FnOnce() -> Vec<(Levels, bool)>) -> Vec<
                 line: f.line,
                 column: f.column,
                 message: f.message.clone(),
+                suggestion: None,
             })
         })
         .collect()

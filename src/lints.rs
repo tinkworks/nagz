@@ -11,6 +11,8 @@ pub enum Lint {
     AlmostCompleteRange,
     ApproxConstant,
     AwaitHoldingInvalidType,
+    AwaitHoldingLock,
+    AwaitHoldingRefcellRef,
     BlanketClippyRestrictionLints,
     BlockScrutinee,
     BlocksInConditions,
@@ -60,6 +62,7 @@ pub enum Lint {
     EmptyLoop,
     EnumGlobUse,
     EnumVariantNames,
+    ErasingOp,
     ExcessiveNesting,
     Exit,
     ExpectUsed,
@@ -70,6 +73,7 @@ pub enum Lint {
     FnParamsExcessiveBools,
     FourForwardSlashes,
     FromOverInto,
+    IdentityOp,
     IfNotElse,
     IfSameThenElse,
     IgnoreWithoutReason,
@@ -88,6 +92,7 @@ pub enum Lint {
     InvisibleCharacters,
     ItemsAfterStatements,
     ItemsAfterTestModule,
+    IteratorStepByZero,
     JustUnderscoresAndDigits,
     LargeDigitGroups,
     LegacyNumericConstants,
@@ -170,6 +175,7 @@ pub enum Lint {
     RefOptionRef,
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
+    ReversedEmptyRanges,
     SameFunctionsInIfCondition,
     SelfAssignment,
     SelfNamedConstructors,
@@ -249,6 +255,8 @@ impl Lint {
         Lint::AlmostCompleteRange,
         Lint::ApproxConstant,
         Lint::AwaitHoldingInvalidType,
+        Lint::AwaitHoldingLock,
+        Lint::AwaitHoldingRefcellRef,
         Lint::BlanketClippyRestrictionLints,
         Lint::BlockScrutinee,
         Lint::BlocksInConditions,
@@ -298,6 +306,7 @@ impl Lint {
         Lint::EmptyLoop,
         Lint::EnumGlobUse,
         Lint::EnumVariantNames,
+        Lint::ErasingOp,
         Lint::ExcessiveNesting,
         Lint::Exit,
         Lint::ExpectUsed,
@@ -308,6 +317,7 @@ impl Lint {
         Lint::FnParamsExcessiveBools,
         Lint::FourForwardSlashes,
         Lint::FromOverInto,
+        Lint::IdentityOp,
         Lint::IfNotElse,
         Lint::IfSameThenElse,
         Lint::IgnoreWithoutReason,
@@ -326,6 +336,7 @@ impl Lint {
         Lint::InvisibleCharacters,
         Lint::ItemsAfterStatements,
         Lint::ItemsAfterTestModule,
+        Lint::IteratorStepByZero,
         Lint::JustUnderscoresAndDigits,
         Lint::LargeDigitGroups,
         Lint::LegacyNumericConstants,
@@ -408,6 +419,7 @@ impl Lint {
         Lint::RefOptionRef,
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
+        Lint::ReversedEmptyRanges,
         Lint::SameFunctionsInIfCondition,
         Lint::SelfAssignment,
         Lint::SelfNamedConstructors,
@@ -481,6 +493,8 @@ impl Lint {
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
             Lint::ApproxConstant => "clippy::approx_constant",
             Lint::AwaitHoldingInvalidType => "clippy::await_holding_invalid_type",
+            Lint::AwaitHoldingLock => "clippy::await_holding_lock",
+            Lint::AwaitHoldingRefcellRef => "clippy::await_holding_refcell_ref",
             Lint::BlanketClippyRestrictionLints => "clippy::blanket_clippy_restriction_lints",
             Lint::BlockScrutinee => "clippy::block_scrutinee",
             Lint::BlocksInConditions => "clippy::blocks_in_conditions",
@@ -530,6 +544,7 @@ impl Lint {
             Lint::EmptyLoop => "clippy::empty_loop",
             Lint::EnumGlobUse => "clippy::enum_glob_use",
             Lint::EnumVariantNames => "clippy::enum_variant_names",
+            Lint::ErasingOp => "clippy::erasing_op",
             Lint::ExcessiveNesting => "clippy::excessive_nesting",
             Lint::Exit => "clippy::exit",
             Lint::ExpectUsed => "clippy::expect_used",
@@ -540,6 +555,7 @@ impl Lint {
             Lint::FnParamsExcessiveBools => "clippy::fn_params_excessive_bools",
             Lint::FourForwardSlashes => "clippy::four_forward_slashes",
             Lint::FromOverInto => "clippy::from_over_into",
+            Lint::IdentityOp => "clippy::identity_op",
             Lint::IfNotElse => "clippy::if_not_else",
             Lint::IfSameThenElse => "clippy::if_same_then_else",
             Lint::IgnoreWithoutReason => "clippy::ignore_without_reason",
@@ -558,6 +574,7 @@ impl Lint {
             Lint::InvisibleCharacters => "clippy::invisible_characters",
             Lint::ItemsAfterStatements => "clippy::items_after_statements",
             Lint::ItemsAfterTestModule => "clippy::items_after_test_module",
+            Lint::IteratorStepByZero => "clippy::iterator_step_by_zero",
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
             Lint::LargeDigitGroups => "clippy::large_digit_groups",
             Lint::LegacyNumericConstants => "clippy::legacy_numeric_constants",
@@ -640,6 +657,7 @@ impl Lint {
             Lint::RefOptionRef => "clippy::ref_option_ref",
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
+            Lint::ReversedEmptyRanges => "clippy::reversed_empty_ranges",
             Lint::SameFunctionsInIfCondition => "clippy::same_functions_in_if_condition",
             Lint::SelfAssignment => "clippy::self_assignment",
             Lint::SelfNamedConstructors => "clippy::self_named_constructors",
@@ -715,7 +733,17 @@ impl Lint {
     /// Whether only the types of a workspace answer it: a run without `--types` doesn't check it, and says so.
     #[must_use]
     pub fn needs_types(self) -> bool {
-        matches!(self, Lint::ManualMap | Lint::UnneededStructPattern)
+        matches!(
+            self,
+            Lint::AwaitHoldingLock
+                | Lint::AwaitHoldingRefcellRef
+                | Lint::ErasingOp
+                | Lint::IdentityOp
+                | Lint::IteratorStepByZero
+                | Lint::ManualMap
+                | Lint::ReversedEmptyRanges
+                | Lint::UnneededStructPattern
+        )
     }
 
     /// The level when nothing sets one: deny for clippy's `correctness`, warn for its other default groups, allow for
@@ -801,10 +829,12 @@ impl Lint {
             | Lint::DeprecatedSemver
             | Lint::DeriveOrdXorPartialOrd
             | Lint::DerivedHashWithManualEq
+            | Lint::ErasingOp
             | Lint::ImplHashBorrowWithStrAndBytes
             | Lint::InherentToStringShadowDisplay
             | Lint::InlineFnWithoutBody
             | Lint::InvisibleCharacters
+            | Lint::IteratorStepByZero
             | Lint::LintGroupsPriority
             | Lint::MistypedLiteralSuffixes
             | Lint::ModuloOne
@@ -812,11 +842,14 @@ impl Lint {
             | Lint::NonsensicalOpenOptions
             | Lint::OptionEnvUnwrap
             | Lint::PossibleMissingComma
+            | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
             | Lint::SerdeApiMisuse
             | Lint::UselessAttribute => Level::Deny,
             Lint::AlmostCompleteRange
             | Lint::AwaitHoldingInvalidType
+            | Lint::AwaitHoldingLock
+            | Lint::AwaitHoldingRefcellRef
             | Lint::BlanketClippyRestrictionLints
             | Lint::BlockScrutinee
             | Lint::BlocksInConditions
@@ -857,6 +890,7 @@ impl Lint {
             | Lint::ExtraUnusedTypeParameters
             | Lint::FourForwardSlashes
             | Lint::FromOverInto
+            | Lint::IdentityOp
             | Lint::IfSameThenElse
             | Lint::InconsistentDigitGrouping
             | Lint::IneffectiveOpenOptions
@@ -964,6 +998,7 @@ impl Lint {
             | Lint::ExplicitWrite
             | Lint::ExtraUnusedLifetimes
             | Lint::ExtraUnusedTypeParameters
+            | Lint::IdentityOp
             | Lint::IntPlusOne
             | Lint::LetWithTypeUnderscore
             | Lint::ManualCStrLiterals
@@ -993,10 +1028,12 @@ impl Lint {
             | Lint::DeprecatedSemver
             | Lint::DeriveOrdXorPartialOrd
             | Lint::DerivedHashWithManualEq
+            | Lint::ErasingOp
             | Lint::ImplHashBorrowWithStrAndBytes
             | Lint::InherentToStringShadowDisplay
             | Lint::InlineFnWithoutBody
             | Lint::InvisibleCharacters
+            | Lint::IteratorStepByZero
             | Lint::LintGroupsPriority
             | Lint::MistypedLiteralSuffixes
             | Lint::ModuloOne
@@ -1004,6 +1041,7 @@ impl Lint {
             | Lint::NonsensicalOpenOptions
             | Lint::OptionEnvUnwrap
             | Lint::PossibleMissingComma
+            | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
             | Lint::SerdeApiMisuse
             | Lint::UselessAttribute => &["clippy::all", "clippy::correctness"],
@@ -1075,6 +1113,8 @@ impl Lint {
             | Lint::ZeroPtr => &["clippy::all", "clippy::style"],
             Lint::AlmostCompleteRange
             | Lint::AwaitHoldingInvalidType
+            | Lint::AwaitHoldingLock
+            | Lint::AwaitHoldingRefcellRef
             | Lint::BlanketClippyRestrictionLints
             | Lint::BlockScrutinee
             | Lint::CrateInMacroDef
@@ -1249,7 +1289,14 @@ impl Lint {
                  a macro named after tests is on and that isn't one; code under a `cfg` that nagz can't tell to be off here is reported",
                 in_arguments!()
             ),
-            Lint::ManualMap | Lint::UnneededStructPattern => {
+            Lint::AwaitHoldingLock
+            | Lint::AwaitHoldingRefcellRef
+            | Lint::ErasingOp
+            | Lint::IdentityOp
+            | Lint::IteratorStepByZero
+            | Lint::ManualMap
+            | Lint::ReversedEmptyRanges
+            | Lint::UnneededStructPattern => {
                 "it has findings with `--types` alone; and there none in a file that a build script writes, in code that rust-analyzer can't \
                  read, which is an error, or in a file whose `mod` is among a macro's arguments under a `cfg` that `cfg(test)` turns off"
             }

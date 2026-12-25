@@ -1,0 +1,514 @@
+//! The lints that ask for the value of a constant and for the type beside it, by the rules of clippy 1.100.1: `identity_op` and
+//! `erasing_op` (`operators/`), `iterator_step_by_zero` (`methods/`) and `reversed_empty_ranges` (`ranges.rs`).
+//!
+//! The two on operators take a value only from the expression itself (`ConstEvalCtxt::eval_local`): `x + ZERO` is no finding. The
+//! others take that of a named constant too. Only `reversed_empty_ranges` looks at what a macro's definition writes.
+
+use super::bodies::{Site, Verdict, attrs, is_unknown, written_at};
+use super::consts::{self, Consts, Int, Local, No};
+use super::made::{Of, Seen};
+use super::spans::{expression, has_parens, without_parens};
+use super::stores;
+use crate::Lint;
+use ra_ap_hir_def::expr_store::Body;
+use ra_ap_hir_def::expr_store::ExpressionStore;
+use ra_ap_hir_def::hir::type_ref::TypeRef;
+use ra_ap_hir_def::hir::{ArithOp, BinaryOp, Expr, ExprId, Statement};
+use ra_ap_hir_def::lang_item::lang_items;
+use ra_ap_hir_def::resolver::{HasResolver, TypeNs};
+use ra_ap_hir_def::signatures::FunctionSignature;
+use ra_ap_hir_def::{ExpressionStoreOwnerId, FunctionId, HasModule, ItemContainerId, Lookup};
+use ra_ap_hir_expand::InFile;
+use ra_ap_hir_ty::next_solver::{GenericArgs, Ty, TyKind};
+use ra_ap_syntax::ast::RangeItem;
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, ast};
+use ra_ap_vfs::FileId;
+use std::cmp::Ordering;
+
+/// The lints that are answered here.
+pub(super) const LINTS: [Lint; 4] = [Lint::ErasingOp, Lint::IdentityOp, Lint::IteratorStepByZero, Lint::ReversedEmptyRanges];
+
+const IDENTITY: &str = "this operation has no effect";
+const ERASING: &str = "this operation will always return zero. This is likely not the intended outcome";
+const STEP: &str = "`Iterator::step_by(0)` will panic at runtime";
+const EMPTY: &str = "this range is empty so it will yield no values";
+const REVERSED_INDEX: &str = "this range is reversed and using it to index a slice will panic at run-time";
+
+/// What one body gives.
+#[derive(Default)]
+pub(super) struct Found {
+    /// The findings, and what has no answer.
+    pub(super) sites: Vec<(FileId, Site)>,
+    pub(super) seen: Vec<Seen>,
+    /// The operator or the name of each expression that was asked for.
+    pub(super) looked_at: Vec<(FileId, TextSize)>,
+    pub(super) inferred: bool,
+}
+
+/// An expression of the kinds that the lints look at.
+#[derive(Clone, Copy)]
+enum Look {
+    Operator(ArithOp, ExprId, ExprId),
+    /// `receiver.step_by(by)`.
+    Step {
+        receiver: ExprId,
+        by: ExprId,
+    },
+    Range {
+        start: ExprId,
+        end: ExprId,
+    },
+}
+
+impl Look {
+    fn of(expr: &Expr, kind: impl FnOnce() -> Option<SyntaxKind>) -> Option<Look> {
+        let (start, end) = match expr {
+            Expr::BinaryOp { lhs, rhs, op: Some(BinaryOp::ArithOp(op)) } => return Some(Look::Operator(*op, *lhs, *rhs)),
+            Expr::MethodCall { receiver, method_name, args, .. } if method_name.as_str() == "step_by" && args.len() == 1 => {
+                return Some(Look::Step { receiver: *receiver, by: args[0] });
+            }
+            // What lowering makes of a range.
+            Expr::RecordLit { fields, .. } if fields.len() == 2 => (fields[0].expr, fields[1].expr),
+            Expr::Call { args, .. } if args.len() == 2 => (args[0], args[1]),
+            _ => return None,
+        };
+        (kind()? == SyntaxKind::RANGE_EXPR).then_some(Look::Range { start, end })
+    }
+
+    fn lints(self) -> &'static [Lint] {
+        match self {
+            Look::Operator(..) => &[Lint::ErasingOp, Lint::IdentityOp],
+            Look::Step { .. } => &[Lint::IteratorStepByZero],
+            Look::Range { .. } => &[Lint::ReversedEmptyRanges],
+        }
+    }
+}
+
+/// The token that tells `node` from the others of its lint, which [`super::shapes`] finds too.
+pub(super) fn token_of(node: &SyntaxNode) -> Option<SyntaxToken> {
+    match node.kind() {
+        SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node.clone())?.op_token(),
+        SyntaxKind::RANGE_EXPR => ast::RangeExpr::cast(node.clone())?.op_token(),
+        SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node.clone())?.name_ref()?.syntax().first_token(),
+        _ => None,
+    }
+}
+
+/// What the lints of [`LINTS`] among `lints` say of the body `of`.
+pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
+    let mut out = Found::default();
+    if !lints.iter().any(|lint| LINTS.contains(lint)) {
+        return out;
+    }
+    for (id, expr) in of.body.exprs() {
+        let kind = || Some(of.map.expr_syntax(id).ok()?.value.syntax_node_ptr().kind());
+        let Some(look) = Look::of(expr, kind) else { continue };
+        if !look.lints().iter().any(|lint| lints.contains(lint)) {
+            continue;
+        }
+        let written = written_at(of.db, of.map, id);
+        if let Some((node, file, _)) = &written
+            && let Some(token) = token_of(&node.value)
+            && let Some(at) = node.with_value(token).original_file_range_opt(of.db)
+        {
+            out.looked_at.push((*file, at.range.start()));
+        }
+        let made = of.is_of_a_definition(id, written.is_some());
+        // Clippy leaves the others alone in what a definition makes.
+        if made && !matches!(look, Look::Range { .. }) {
+            continue;
+        }
+        let asker = Asker { of, id };
+        for (lint, verdict) in asker.ask(look, lints, &mut out.inferred) {
+            if verdict == Verdict::Quiet {
+                continue;
+            }
+            if made {
+                out.seen.extend(seen(of, id, lint, verdict));
+            } else if let Some((node, file, range)) = &written {
+                // The parentheses around it are a part of it, but not around a range.
+                let is_apart = !matches!(look, Look::Range { .. }) && has_parens(of.db, node);
+                let around = if is_apart { expression(of.db, of.spans, node) } else { None };
+                let range = around.filter(|((of, _), _)| of == file).map_or(*range, |((_, around), _)| around.cover(*range));
+                let attrs = attrs(of.db, node.clone());
+                let key = range.end();
+                out.sites.push((
+                    *file,
+                    Site {
+                        lint,
+                        range,
+                        key,
+                        verdict,
+                        allowing: None,
+                        within: None,
+                        constant: false,
+                        attrs,
+                        paths: super::disallowed::Paths::default(),
+                    },
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// A range that a macro's definition wrote, or a part of.
+fn seen(of: &Of<'_>, id: ExprId, lint: Lint, verdict: Verdict) -> Option<Seen> {
+    let source = of.map.expr_syntax(id).ok()?;
+    source.file_id.macro_file()?;
+    let message = if let Verdict::Fires(message) = verdict { Some(message.into()) } else { None };
+    let node = InFile::new(source.file_id, source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(of.db)));
+    let place = without_parens(of.db, of.spans, &node).map(|(at, _)| at);
+    Some(Seen { lint, expr: Some(id), node, message, since: 0, place })
+}
+
+/// What a lint finds, or why it can't tell.
+type Answer = Result<bool, No>;
+
+fn verdict(answer: Answer, message: &'static str) -> Verdict {
+    match answer {
+        Ok(true) => Verdict::Fires(message),
+        Ok(false) | Err(No::Constant) => Verdict::Quiet,
+        Err(No::Answer) => Verdict::Unknown,
+    }
+}
+
+/// One expression, with what it is asked in.
+struct Asker<'a> {
+    of: &'a Of<'a>,
+    id: ExprId,
+}
+
+impl<'a> Asker<'a> {
+    /// What the lints of `look` among `lints` say, and whether the types were `inferred` for it: most operands are seen to have no value
+    /// that matters without them.
+    fn ask(&self, look: Look, lints: &[Lint], inferred: &mut bool) -> Vec<(Lint, Verdict)> {
+        let body = self.of.body;
+        let mut consts = || {
+            let infer = self.of.infer(self.id)?;
+            *inferred = true;
+            Some(Consts::new(self.of.db, self.of.def, (body, self.of.map), infer))
+        };
+        let mut out = Vec::new();
+        match look {
+            Look::Operator(op, left, right) => {
+                let is_on = |lint| lints.contains(&lint);
+                let erases = is_on(Lint::ErasingOp) && may_erase(body, op, left, right);
+                let is_identity = is_on(Lint::IdentityOp) && may_be_identity(body, op, left, right);
+                if !erases && !is_identity {
+                    return out;
+                }
+                let consts = consts();
+                let of = |answer: &dyn Fn(&Consts<'a>) -> Answer| consts.as_ref().map_or(Err(No::Answer), answer);
+                if erases {
+                    out.push((Lint::ErasingOp, verdict(of(&|consts| self.erases(consts, op, left, right)), ERASING)));
+                }
+                if is_identity {
+                    out.push((Lint::IdentityOp, verdict(of(&|consts| self.is_identity(consts, op, left, right)), IDENTITY)));
+                }
+            }
+            Look::Step { receiver, by } => {
+                let is_zero = consts::literal(body, by).map(is_zero);
+                let is_made = |e| written_at(self.of.db, self.of.map, e).is_none() || self.of.is_of_a_definition(e, true);
+                if is_zero != Some(false) && consts::may_fold(body, by) && !is_made(by) && !is_made(receiver) {
+                    out.push((
+                        Lint::IteratorStepByZero,
+                        verdict(consts().map_or(Err(No::Answer), |consts| self.steps_by_zero(&consts, by)), STEP),
+                    ));
+                }
+            }
+            Look::Range { start, end } => {
+                let ordering = match (consts::literal(body, start), consts::literal(body, end)) {
+                    (Some(start), Some(end)) => Ok(ordering(start, end)),
+                    _ if !consts::may_fold(body, start) || !consts::may_fold(body, end) => return out,
+                    _ => consts().map_or(Err(No::Answer), |consts| match (consts.int(start), consts.int(end)) {
+                        (Ok(start), Ok(end)) => Ok(ordering(start, end)),
+                        // What is no constant has no answer to wait for.
+                        (Err(No::Constant), _) | (_, Err(No::Constant)) => Err(No::Constant),
+                        _ => Err(No::Answer),
+                    }),
+                };
+                out.push((Lint::ReversedEmptyRanges, self.is_empty(ordering)));
+            }
+        }
+        out
+    }
+
+    /// Clippy's `erasing_op`.
+    fn erases(&self, consts: &Consts<'a>, op: ArithOp, left: ExprId, right: ExprId) -> Answer {
+        let whole = consts.infer.expr_ty(self.id).strip_references();
+        let one = |zero: ExprId, other: ExprId| {
+            if consts.local(zero)? != (Local { bits: 0, refs: 0 }) {
+                return Ok(false);
+            }
+            let other = consts.infer.expr_ty(other).strip_references();
+            if is_unknown(other) || is_unknown(whole) { Err(No::Answer) } else { Ok(is_same(other, whole)) }
+        };
+        match op {
+            ArithOp::Div => one(left, right),
+            _ => either(one(left, right), || one(right, left)),
+        }
+    }
+
+    /// Clippy's `identity_op`.
+    fn is_identity(&self, consts: &Consts<'a>, op: ArithOp, left: ExprId, right: ExprId) -> Answer {
+        let ty = |e: ExprId| consts.infer.expr_ty(e).strip_references();
+        let is = |e: ExprId, neutral: Neutral| {
+            let bits = consts.local(e)?.bits;
+            // One of another type has no value that counts.
+            consts.number(bits, ty(e))?;
+            match neutral {
+                Neutral::Zero => Ok(bits == 0),
+                Neutral::One => Ok(bits == 1),
+                Neutral::Ones => consts.is_all_ones(bits, ty(e)),
+            }
+        };
+        let found = match sides(op) {
+            Some((neutral, true)) => either(is(left, neutral), || is(right, neutral)),
+            Some((neutral, false)) => is(right, neutral),
+            None if op == ArithOp::Rem => {
+                let whole = |e: ExprId| match consts.local(e)? {
+                    Local { bits, refs: 0 } => consts.number(bits, ty(e)),
+                    _ => Err(No::Constant),
+                };
+                match (whole(left)?, whole(right)?) {
+                    (Int::Signed(l), Int::Signed(r)) => Ok(l.unsigned_abs() < r.unsigned_abs()),
+                    (Int::Unsigned(l), Int::Unsigned(r)) => Ok(l < r),
+                    _ => Ok(false),
+                }
+            }
+            None => Ok(false),
+        }?;
+        if !found {
+            return Ok(false);
+        }
+        for side in [left, right] {
+            match ty(side).inner().internee {
+                TyKind::Int(_) | TyKind::Uint(_) => {}
+                _ if is_unknown(ty(side)) => return Err(No::Answer),
+                _ => return Ok(false),
+            }
+        }
+        // `1 << 0` is how a table of bits begins.
+        let value = |e| consts.local(e).ok().filter(|v| v.refs == 0).map(|v| v.bits);
+        if op == ArithOp::Shl && value(left) == Some(1) && value(right) == Some(0) {
+            return Ok(false);
+        }
+        let is_told_by_this = [left, right].into_iter().any(|side| self.gives_any_self(side));
+        Ok(!is_told_by_this || self.has_a_written_type())
+    }
+
+    /// Whether `expr` calls a trait's function without a type, as `Default::default()`, that gives a `Self`: the other operand may be all
+    /// that says which.
+    fn gives_any_self(&self, mut expr: ExprId) -> bool {
+        let (db, body) = (self.of.db, self.of.body);
+        while let Expr::Ref { expr: inner, .. } = body[expr] {
+            expr = inner;
+        }
+        let Expr::Call { callee, .. } = &body[expr] else { return false };
+        let Expr::Path(path) = &body[*callee] else { return false };
+        if path.type_anchor().is_some() {
+            return false;
+        }
+        // `<usize as Default>::default()` has the type too.
+        if path.segments().iter().any(|s| s.args_and_bindings.is_some_and(|args| args.has_self_type)) {
+            return false;
+        }
+        let (Some(of), Some(name)) = (ra_ap_hir_def::expr_store::path::Path::qualifier(path), path.segments().last()) else { return false };
+        let mut resolver = self.of.def.resolver(db);
+        let _ = resolver.update_to_inner_scope(db, self.of.def, expr);
+        let Some(TypeNs::TraitId(of)) = resolver.resolve_path_in_type_ns_fully(db, &of) else { return false };
+        let function = of.trait_items(db).items.iter().find_map(|(n, item)| match item {
+            ra_ap_hir_def::AssocItemId::FunctionId(f) if n == name.name => Some(*f),
+            _ => None,
+        });
+        function.is_some_and(|f| {
+            let signature = FunctionSignature::of(db, f);
+            let ty = signature.ret_type.map(|ty| &signature.store[ty]);
+            matches!(ty, Some(TypeRef::Path(p)) if p.is_self_type())
+        })
+    }
+
+    /// Whether the expression is all of a `let` with a type, or of what a function gives.
+    fn has_a_written_type(&self) -> bool {
+        let body = self.of.body;
+        let root = match self.of.def {
+            ExpressionStoreOwnerId::Body(def) => stores::function(self.of.def).map(|_| Body::of(self.of.db, def).root_expr()),
+            _ => None,
+        };
+        let given = body.exprs().flat_map(|(_, expr)| match expr {
+            Expr::Return { expr: Some(expr) } => vec![*expr],
+            Expr::Closure { body, .. } => vec![*body],
+            Expr::Block { statements, .. } => {
+                let typed = statements.iter().filter_map(|s| match s {
+                    Statement::Let { type_ref: Some(_), initializer, .. } => *initializer,
+                    _ => None,
+                });
+                typed.collect()
+            }
+            _ => Vec::new(),
+        });
+        root.into_iter().chain(given).any(|top| gives(body, top, self.id))
+    }
+
+    /// Clippy's `iterator_step_by_zero`.
+    fn steps_by_zero(&self, consts: &Consts<'a>, by: ExprId) -> Answer {
+        if !is_zero(consts.int(by)?) {
+            return Ok(false);
+        }
+        match consts.infer.method_resolution(self.id) {
+            Some((method, _)) => Ok(self.is_of_iterator(method)),
+            None => Err(No::Answer),
+        }
+    }
+
+    fn is_of_iterator(&self, method: FunctionId) -> bool {
+        let db = self.of.db;
+        matches!(method.lookup(db).container, ItemContainerId::TraitId(of) if Some(of) == lang_items(db, self.of.def.krate(db)).Iterator)
+    }
+
+    /// Clippy's `check_reversed_empty_range`, for bounds in the order `ordering`.
+    fn is_empty(&self, ordering: Result<Ordering, No>) -> Verdict {
+        let (Ok(ordering), Ok(source)) = (ordering, self.of.map.expr_syntax(self.id)) else {
+            return if ordering == Err(No::Constant) { Verdict::Quiet } else { Verdict::Unknown };
+        };
+        let db = self.of.db;
+        let node = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(db)));
+        let is_closed = ast::RangeExpr::cast(node.value.clone()).and_then(|r| r.op_kind()) == Some(ast::RangeOp::Inclusive);
+        if ordering == Ordering::Less || (is_closed && ordering == Ordering::Equal) {
+            return Verdict::Quiet;
+        }
+        let mut child = node.value.clone();
+        let mut around = SyntaxKind::TOMBSTONE;
+        for above in node.as_ref().ancestors_with_macros(db).skip(1) {
+            use SyntaxKind as K;
+            if !matches!(above.kind(), K::PAREN_EXPR | K::MACRO_EXPR | K::MACRO_CALL | K::MACRO_STMTS) {
+                let is_looped_over = |f: ast::ForExpr| f.iterable().is_some_and(|e| *e.syntax() == child);
+                if above.kind() == K::INDEX_EXPR || ast::ForExpr::cast(above.value.clone()).is_some_and(is_looped_over) {
+                    around = above.kind();
+                }
+                break;
+            }
+            child = above.value;
+        }
+        match around {
+            SyntaxKind::INDEX_EXPR if ordering == Ordering::Equal => Verdict::Quiet,
+            SyntaxKind::INDEX_EXPR => Verdict::Fires(REVERSED_INDEX),
+            // An empty `5..5` is written on purpose, but not to loop over.
+            SyntaxKind::FOR_EXPR => Verdict::Fires(EMPTY),
+            _ if ordering == Ordering::Equal => Verdict::Quiet,
+            _ => Verdict::Fires(EMPTY),
+        }
+    }
+}
+
+/// The answer of `one`, or that of `other` when it isn't yes.
+fn either(one: Answer, other: impl FnOnce() -> Answer) -> Answer {
+    match one {
+        Ok(true) => Ok(true),
+        Err(No::Answer) => other().and_then(|found| if found { Ok(true) } else { Err(No::Answer) }).or(Err(No::Answer)),
+        _ => other(),
+    }
+}
+
+/// Whether `expr` is what `top` gives, through blocks and branches.
+fn gives(body: &ExpressionStore, top: ExprId, expr: ExprId) -> bool {
+    let through = |e: &ExprId| gives(body, *e, expr);
+    top == expr
+        || match &body[top] {
+            Expr::Block { tail, .. } => tail.iter().any(through),
+            Expr::If { then_branch, else_branch, .. } => through(then_branch) || else_branch.iter().any(through),
+            Expr::Match { arms, .. } => arms.iter().any(|arm| through(&arm.expr)),
+            _ => false,
+        }
+}
+
+fn is_zero(n: Int) -> bool {
+    matches!(n, Int::Signed(0) | Int::Unsigned(0))
+}
+
+/// Of two numbers of one type: a literal is unsigned whatever its type is.
+pub(super) fn ordering(l: Int, r: Int) -> Ordering {
+    let with = |s: i128, u: u128| u128::try_from(s).map_or(Ordering::Less, |s| s.cmp(&u));
+    match (l, r) {
+        (Int::Signed(l), Int::Signed(r)) => l.cmp(&r),
+        (Int::Unsigned(l), Int::Unsigned(r)) => l.cmp(&r),
+        (Int::Signed(l), Int::Unsigned(r)) => with(l, r),
+        (Int::Unsigned(l), Int::Signed(r)) => with(r, l).reverse(),
+    }
+}
+
+/// The operand that an operator does nothing with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Neutral {
+    Zero,
+    One,
+    /// All bits.
+    Ones,
+}
+
+impl Neutral {
+    /// Whether the literal `n` may be this, whatever its type is.
+    pub(super) fn may_be(self, n: Int) -> bool {
+        match (self, n) {
+            (Neutral::Zero, n) => is_zero(n),
+            (Neutral::One, n) => matches!(n, Int::Unsigned(1)),
+            (Neutral::Ones, Int::Signed(n)) => n == -1,
+            (Neutral::Ones, Int::Unsigned(n)) => n >= 0xff && n.checked_add(1).is_none_or(u128::is_power_of_two),
+        }
+    }
+}
+
+/// What `op` does nothing with, and whether that may be on its left too.
+pub(super) fn sides(op: ArithOp) -> Option<(Neutral, bool)> {
+    match op {
+        ArithOp::Add | ArithOp::BitOr | ArithOp::BitXor => Some((Neutral::Zero, true)),
+        ArithOp::Shl | ArithOp::Shr | ArithOp::Sub => Some((Neutral::Zero, false)),
+        ArithOp::Mul => Some((Neutral::One, true)),
+        ArithOp::Div => Some((Neutral::One, false)),
+        ArithOp::BitAnd => Some((Neutral::Ones, true)),
+        ArithOp::Rem => None,
+    }
+}
+
+/// Whether the types may say that `expr` is `neutral`.
+fn may_be(body: &ExpressionStore, mut expr: ExprId, neutral: Neutral) -> bool {
+    while let Expr::Ref { expr: inner, .. } = body[expr] {
+        expr = inner;
+    }
+    consts::literal(body, expr).map_or_else(|| consts::may_be_local(body, expr), |n| neutral.may_be(n))
+}
+
+fn may_be_identity(body: &ExpressionStore, op: ArithOp, left: ExprId, right: ExprId) -> bool {
+    match sides(op) {
+        Some((neutral, both)) => may_be(body, right, neutral) || (both && may_be(body, left, neutral)),
+        None => match (consts::literal(body, left), consts::literal(body, right)) {
+            (Some(Int::Unsigned(l)), Some(Int::Unsigned(r))) => l < r,
+            _ => consts::may_be_local(body, left) && consts::may_be_local(body, right),
+        },
+    }
+}
+
+fn may_erase(body: &ExpressionStore, op: ArithOp, left: ExprId, right: ExprId) -> bool {
+    match op {
+        ArithOp::Mul | ArithOp::BitAnd => may_be(body, left, Neutral::Zero) || may_be(body, right, Neutral::Zero),
+        ArithOp::Div => may_be(body, left, Neutral::Zero),
+        _ => false,
+    }
+}
+
+/// Clippy's `same_type_modulo_regions`.
+fn is_same(a: Ty<'_>, b: Ty<'_>) -> bool {
+    let args = |a: GenericArgs<'_>, b: GenericArgs<'_>| {
+        a.types().count() == b.types().count()
+            && a.types().zip(b.types()).all(|(a, b)| is_same(a, b))
+            && a.consts().zip(b.consts()).all(|(a, b)| format!("{a:?}") == format!("{b:?}"))
+    };
+    match (a.inner().internee, b.inner().internee) {
+        (TyKind::Adt(one, of), TyKind::Adt(other, with)) => one == other && args(of, with),
+        (TyKind::Ref(_, a, one), TyKind::Ref(_, b, other)) => one == other && is_same(a, b),
+        (TyKind::Slice(a), TyKind::Slice(b)) => is_same(a, b),
+        (TyKind::Tuple(a), TyKind::Tuple(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| is_same(a, b)),
+        (one, other) => format!("{one:?}") == format!("{other:?}"),
+    }
+}

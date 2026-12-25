@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_moved_finding_is_not_added_and_a_second_one_in_the_item_is() {
-        let f = |line| Finding { lint: Lint::UnwrapUsed, level: Level::Warn, line, column: 1, message: String::new() };
+        let f = |line| Finding { lint: Lint::UnwrapUsed, level: Level::Warn, line, column: 1, message: String::new(), suggestion: None };
         let at = |line, item: &str| Located { path: "a.rs".into(), item: item.into(), finding: f(line) };
         assert_eq!(subtract(&[at(3, "f")], &[at(9, "f")]), []);
         let added = subtract(&[at(3, "f")], &[at(9, "f"), at(10, "f"), at(11, "g")]);

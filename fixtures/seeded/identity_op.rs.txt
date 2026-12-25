@@ -1,0 +1,287 @@
+//! What `identity_op` finds: an operator with the 0, the 1 or the bits that leave the other side as it is. The lint takes the value
+//! from the expression alone, so a named constant is no finding, and it asks for integers.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::identity_op)]
+
+const ONE: i64 = 1;
+const ZERO: i64 = 0;
+
+struct Text(String);
+
+impl std::ops::Shl<i32> for Text {
+    type Output = Text;
+    fn shl(self, _: i32) -> Self {
+        self
+    }
+}
+
+struct Meter;
+
+impl std::ops::Mul<Meter> for u8 {
+    type Output = u8;
+    fn mul(self, _: Meter) -> u8 {
+        self
+    }
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! zero {
+    () => {
+        0
+    };
+}
+
+macro_rules! plus {
+    ($a:expr, $b:expr) => {
+        $a + $b
+    };
+}
+
+macro_rules! plus_zero {
+    ($a:expr) => {
+        $a + 0
+    };
+}
+
+fn neutral(x: i64, u: u8, w: usize) {
+    x + 0; //~ clippy::identity_op
+    0 + x; //~ clippy::identity_op
+    x | (0); //~ clippy::identity_op
+    x ^ 0; //~ clippy::identity_op
+    x - 0; //~ clippy::identity_op
+}
+
+fn neutral_2(x: i64, u: u8, w: usize) {
+    0 - x;
+    x * 1; //~ clippy::identity_op
+    1 * x; //~ clippy::identity_op
+    x / 1; //~ clippy::identity_op
+    1 / x;
+}
+
+fn neutral_3(x: i64, u: u8, w: usize) {
+    x & -1; //~ clippy::identity_op
+    -1 & x; //~ clippy::identity_op
+    u & 255; //~ clippy::identity_op
+    u & 0xff; //~ clippy::identity_op
+    x & 0xff;
+}
+
+fn neutral_4(x: i64, u: u8, w: usize) {
+    x & 255;
+    w & !0; //~ clippy::identity_op
+    x + 1;
+    x * 0;
+    x / 2;
+}
+
+fn neutral_5(x: i64, u: u8, w: usize) {
+    x + 0x0; //~ clippy::identity_op
+    x + 0i64; //~ clippy::identity_op
+    x + -0; //~ clippy::identity_op
+}
+
+fn shifts(x: i64, w: u32) {
+    1 << 0;
+    (1) << (0);
+    1 << &0; //~ clippy::identity_op
+    42 << 0; //~ clippy::identity_op
+    1 >> 0; //~ clippy::identity_op
+}
+
+fn shifts_2(x: i64, w: u32) {
+    &x >> 0; //~ clippy::identity_op
+    x >> &0; //~ clippy::identity_op
+    x << w;
+    let t = Text(String::new()) << 0;
+}
+
+fn folded(x: i64, u: u8, w: u32, on: bool) {
+    x + (1 - 1); //~ clippy::identity_op
+    x * (3 - 2); //~ clippy::identity_op
+    x + { 0 }; //~ clippy::identity_op
+    x + { /* nothing */ 0 }; //~ clippy::identity_op
+    x + unsafe { 0 };
+}
+
+fn folded_2(x: i64, u: u8, w: u32, on: bool) {
+    x + if true { 0 } else { 5 }; //~ clippy::identity_op
+    x + if true { 0 } else { ZERO }; //~ clippy::identity_op
+    x + if on { 0 } else { 0 };
+    x + {
+        #[cfg(any())]
+        println!();
+        0
+    };
+    x + {
+        let y = 0;
+        y
+    };
+    x + 0 as i64;
+    x + const { 0 }; //~ clippy::identity_op
+}
+
+fn folded_3(x: i64, u: u8, w: u32, on: bool) {
+    x + i64::from(0u8);
+    x + [0][0];
+    x + (0, 1).0;
+}
+
+fn named(x: i64, u: u8, w: u32, s: usize) {
+    x - ZERO;
+    x / ONE;
+    x + (ONE - 1);
+    u + u8::MIN; //~ clippy::identity_op
+    u & u8::MAX; //~ clippy::identity_op
+}
+
+fn named_2(x: i64, u: u8, w: u32, s: usize) {
+    w & u32::MAX; //~ clippy::identity_op
+    u & std::u8::MAX; //~ clippy::identity_op
+    u & core::primitive::u8::MAX; //~ clippy::identity_op
+    u & <u8>::MAX; //~ clippy::identity_op
+    s + usize::MIN; //~ clippy::identity_op
+}
+
+fn named_3(x: i64, u: u8, w: u32, s: usize) {
+    s & usize::MAX;
+    w * (u32::BITS - 31); //~ clippy::identity_op
+    type Byte = u8;
+    u & Byte::MAX;
+}
+
+mod imported {
+    use std::u8::MAX;
+
+    fn f(u: u8) {
+        u & MAX; //~ clippy::identity_op
+    }
+}
+
+fn remainders(x: i64) {
+    2 % 3; //~ clippy::identity_op
+    -2 % 3; //~ clippy::identity_op
+    2 % -3 + x; //~ clippy::identity_op
+    -2 % -3; //~ clippy::identity_op
+    x + 1 % 3; //~ clippy::identity_op
+}
+
+fn remainders_2(x: i64) {
+    (1 + 1) % 3; //~ clippy::identity_op
+    &2 % 3;
+    (x + 1) % 3;
+    4 % 3;
+    4 % -3;
+}
+
+fn remainders_3(x: i64) {
+    3 % 3;
+    2 % ONE;
+}
+
+fn other_types(f: f64, on: bool) {
+    f + 0.0;
+    f * 1.0;
+    on | false;
+    1 * Meter;
+    std::num::Wrapping(3) + std::num::Wrapping(0);
+}
+
+fn references(x: &i32, y: &&i32) {
+    x + 0; //~ clippy::identity_op
+    *x + 0; //~ clippy::identity_op
+    **y + &0; //~ clippy::identity_op
+    let _: i32 = *&x + 0; //~ clippy::identity_op
+}
+
+fn nested(x: i32, y: i32, on: bool) -> i32 {
+    let _ = (x + y + 0) as u64; //~ clippy::identity_op
+    let _ = -(x + y + 0i32); //~ clippy::identity_op
+    let _ = 2 * (0 + { x }); //~ clippy::identity_op
+    let _ = [0; 4 * 1]; //~ clippy::identity_op
+    let _: [u8; 1 * 2] = [0; 2]; //~ clippy::identity_op
+    let _ = |a: i32| a + 0; //~ clippy::identity_op
+    0 + if on { 1 } else { 2 } + if on { 3 } else { 5 } //~ clippy::identity_op
+}
+
+const LONG: i32 = { 2 * 4 } + 0 + 3; //~ clippy::identity_op
+static HELD: usize = 1 * 8; //~ clippy::identity_op
+
+struct Holds([u8; 8 * 1]); //~ clippy::identity_op
+
+enum Bits {
+    First = 1 << 0,
+    Second = 2 << 0, //~ clippy::identity_op
+}
+
+fn assigned(mut x: i32) {
+    x += 0;
+    x *= 1;
+}
+
+fn in_macros(x: i32, v: Vec<i32>) {
+    same!(x + 0); //~ clippy::identity_op
+    x + same!(0); //~ clippy::identity_op
+    x + zero!();
+    x + (1 - same!(1)); //~ clippy::identity_op
+    plus!(x, 0);
+}
+
+fn in_macros_2(x: i32, v: Vec<i32>) {
+    plus!(x + 0, 1); //~ clippy::identity_op
+    plus_zero!(x);
+    assert_eq!(x * 1, 2); //~ clippy::identity_op
+    println!("{}", x | 0); //~ clippy::identity_op
+    let _ = vec![x - 0; 1 * 3]; //~ clippy::identity_op
+}
+
+trait Def {
+    fn def() -> Self;
+    fn number() -> usize;
+}
+
+impl Def for usize {
+    fn def() -> Self {
+        0
+    }
+    fn number() -> usize {
+        0
+    }
+}
+
+fn told_by_this(on: bool) {
+    let _ = 0usize + &Default::default();
+    0usize + &Default::default();
+    0usize + &<usize as Default>::default(); //~ clippy::identity_op
+    let _ = 0usize + &usize::default(); //~ clippy::identity_op
+    let _n: usize = 0usize + &Default::default(); //~ clippy::identity_op
+    let _n: usize = { 0usize + &Default::default() }; //~ clippy::identity_op
+    let _n: usize = if on { 0usize + &Def::def() } else { 1 }; //~ clippy::identity_op
+    let _ = 0usize + &Def::def();
+    let _ = 0usize + <usize as Def>::number(); //~ clippy::identity_op
+}
+
+fn told_by_the_result() -> usize {
+    0usize + &Default::default() //~ clippy::identity_op
+}
+
+fn returned(on: bool) -> usize {
+    if on {
+        return 0usize + &Default::default(); //~ clippy::identity_op
+    }
+    1
+}
+
+#[allow(clippy::identity_op)]
+fn allowed(x: i32) {
+    x + 0;
+}
+
+fn generic<const N: usize, T: std::ops::Add<Output = T> + Copy>(x: T, n: usize) {
+    x + x;
+    n + N;
+    n * N;
+}

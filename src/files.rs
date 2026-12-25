@@ -5,6 +5,7 @@
 //! `vendor/` and hidden directories, unless a crate needs one there ([`crate::needed`]): then it is asked for by its path.
 
 use crate::conf::{self, Outside};
+use crate::units::Units;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
@@ -118,6 +119,11 @@ pub trait Files: Sync {
     /// The `.clippy.toml` or `clippy.toml` that clippy finds outside of the tree: from `from`, an absolute path that isn't
     /// in it, or else from the directory above the root, up to the top of the file system. A tree that isn't on a disk has none.
     fn clippy_toml_outside(&self, _from: Option<&Path>) -> Option<Outside> {
+        None
+    }
+    /// What a run with flags of cargo's compiles of the tree, which nagz finds out itself.
+    #[doc(hidden)]
+    fn units(&self) -> Option<&Units> {
         None
     }
     /// The text of each cargo configuration above the root, as the disk has it now. A tree that isn't on a disk has none.

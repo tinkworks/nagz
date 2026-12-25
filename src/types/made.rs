@@ -67,6 +67,8 @@ pub(crate) struct Made {
     pub(crate) constant: bool,
     /// See [`super::bodies::Site::attrs`].
     pub(crate) attrs: Vec<String>,
+    /// See [`super::bodies::Site::paths`].
+    pub(crate) paths: super::disallowed::Paths,
 }
 
 /// What is known of a body before a lint is asked.
@@ -455,8 +457,9 @@ pub(super) fn may_write(definition: &SyntaxNode, lints: &[Lint]) -> bool {
     let has = |lint| lints.contains(&lint);
     let text = definition.text().to_string();
     has_a_part(definition, &lints)
+        || (super::awaits::LINTS.iter().any(|lint| has(*lint)) && text.contains("await"))
         || (has(Lint::ModuloOne) && text.contains('%'))
-        || (has(Lint::NeedlessParensOnRangeLiterals) && text.contains(".."))
+        || ((has(Lint::NeedlessParensOnRangeLiterals) || has(Lint::ReversedEmptyRanges)) && text.contains(".."))
 }
 
 /// The numbers in `text`, as rustc's lexer has them.
@@ -475,7 +478,7 @@ pub(super) fn remainder(of: &Of<'_>, expr: ExprId, right: ExprId) -> Option<Seen
     source.file_id.macro_file()?;
     let needs_types = consts::literal(of.body, right).is_none() && consts::may_fold(of.body, right);
     let infer = if needs_types { of.infer(right) } else { None };
-    let consts = infer.map(|infer| consts::Consts { db: of.db, def: of.def, body: of.body, infer });
+    let consts = infer.map(|infer| consts::Consts::new(of.db, of.def, (of.body, of.map), infer));
     let message = match super::bodies::remainder(of.body, right, consts) {
         Verdict::Fires(message) => Some(message.into()),
         Verdict::Quiet => return None,
