@@ -17,6 +17,7 @@ pub(crate) mod mentions;
 mod paths;
 mod recursion;
 mod renames;
+mod under;
 pub(crate) mod unused_async;
 mod unused_self;
 
@@ -236,7 +237,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::UnusedAsync => {
             "a function that another file may name: any word of its name that is no call in a file of the crate counts as a use \
-             as a value (clippy asks what each path resolves to), and so does a word in code that no build has; in a crate that calls a macro in the place of an item, each file \
+             as a value (clippy asks what each path resolves to), in the builds that may have it; in a crate that calls a macro in the place of an item, each file \
              beside the crate's counts, one that another crate loads too, as a macro may load it; a string of an attribute that is its name counts too, but for one \
              that says it is a text (`name = ..`, `help = ..`), and so does each name that `paste!` may put together from the parts that \
              are written (each name at all, in a file with very many); a crate is silent when it has an `include!`, a `#[path]` in a \

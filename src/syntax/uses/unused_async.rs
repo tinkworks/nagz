@@ -5,16 +5,17 @@
 //! one that another file may name is a [`Candidate`] that waits for the crate ([`named_as_values`]).
 
 use super::super::{Sink, bare};
+use super::mentions::Scan;
 use super::{is_rewritten, is_stub};
-use crate::Lint;
 use crate::gated::{Candidate, Via, When};
 use crate::hidden::Hidden;
 use crate::krate::Crate;
 use crate::source::head_start;
 use crate::texts::{Texts, Wanted};
+use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 const MESSAGE: &str = "unused `async` for function with no await statements";
@@ -140,6 +141,8 @@ fn has_uninhabited_param(function: &ast::Fn) -> bool {
 /// A free function: clippy says nothing when some path names it without calling it (`let f = name;`, `spawn(name)`, a
 /// `use`), as its `async` may be needed for what that is passed to. This reads the file for such a path, and where another
 /// file could have one it says no: a function that isn't private to the module, or a module with files of its own.
+///
+/// One that is named so only under a `cfg` waits for the crate, whose builds and features say which of them have the use.
 fn is_local_and_unnamed_as_a_value(function: &ast::Fn) -> bool {
     let facts = super::facts::of(function.syntax());
     matches!(scope(function), Some((false, name)) if !facts.value_names.contains(&name) && !facts.indirect(function.syntax()).has(&name))
@@ -168,9 +171,13 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
         return;
     }
     let Some((function, _, None)) = without_await(item) else { return };
-    let Some((elsewhere, name)) = scope(&function) else { return };
+    let Some((mut elsewhere, name)) = scope(&function) else { return };
     if !elsewhere && !is_local_and_unnamed_as_a_value(&function) {
-        return;
+        let facts = super::facts::of(item);
+        if facts.is_always_a_value(&name, item) || facts.indirect(item).has(&name) {
+            return;
+        }
+        elsewhere = true;
     }
     out.push(Candidate {
         lint: Lint::UnusedAsync,
@@ -186,19 +193,77 @@ pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
     });
 }
 
+/// The names that a crate's files may use as a value, and in which builds.
+#[derive(Default)]
+pub(crate) struct Values {
+    /// Those with a use that every build has.
+    always: HashSet<String>,
+    /// The attributes that are around each other use, by the name: a build has it unless one of them leaves it out.
+    under: HashMap<String, BTreeSet<Vec<String>>>,
+}
+
+impl Values {
+    /// Adds what a file says, under the attributes `above` that are on its `mod`s.
+    pub(crate) fn add(&mut self, scan: &Scan, above: &[String]) {
+        if above.is_empty() {
+            self.always.extend(scan.named.iter().cloned());
+        } else {
+            for name in &scan.named {
+                self.under.entry(name.clone()).or_default().insert(above.to_vec());
+            }
+        }
+        for (name, attributes) in &scan.under {
+            self.under.entry(name.clone()).or_default().insert(above.iter().chain(attributes).cloned().collect());
+        }
+    }
+
+    fn extend(&mut self, other: &Values) {
+        self.always.extend(other.always.iter().cloned());
+        for (name, uses) in &other.under {
+            self.under.entry(name.clone()).or_default().extend(uses.iter().cloned());
+        }
+    }
+
+    /// Whether a build may use `name` as a value.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.always.contains(name) || self.under.contains_key(name)
+    }
+
+    /// Whether the build with `cfg(test)`, or the one without it, as `test` says, may.
+    pub(crate) fn has_in(&self, name: &str, test: bool, config: &Config) -> bool {
+        let is_there = |uses: &BTreeSet<Vec<String>>| uses.iter().any(|on| !config.leaves_out(test, on.iter().map(String::as_str)));
+        self.always.contains(name) || self.under.get(name).is_some_and(is_there)
+    }
+}
+
 /// The names among `wanted`, of the crate's candidates ([`candidates`]), that some file of `krate` may use as a value, or
 /// `None` when that can't be told: a `mod name;` has no file, a file it loads can't be read, is missing or is cut, or one has
 /// an `include!`, whose file may name anything. `hidden` are the files that a macro may load ([`crate::hidden`]), which are
 /// asked too ([`super::mentions::scan`]).
-pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: &Texts<'_>, wanted: &Wanted) -> Option<HashSet<String>> {
+pub(crate) fn named_as_values(krate: &Crate<'_>, hidden: Option<Hidden>, texts: &Texts<'_>, wanted: &Wanted) -> Option<Values> {
     if krate.lacks_a_file(true) {
         return None;
     }
     let hidden = hidden?;
-    let files: BTreeSet<&Path> = krate.modules.iter().map(|m| m.file).collect();
-    let mut named = texts.scan_each(files, wanted)?;
+    // What is on the `mod`s that load each file, once for each way that it is loaded.
+    let mut files: BTreeMap<&Path, BTreeSet<Vec<String>>> = BTreeMap::new();
+    for module in &krate.modules {
+        let (_, above) = krate.may_have(module);
+        let test = module.attrs.test.then(|| "cfg(test)".to_string());
+        let cfgs = module.attrs.cfg[above..].iter().map(|cfg| format!("cfg({cfg})"));
+        files.entry(module.file).or_default().insert(test.into_iter().chain(cfgs).collect());
+    }
+    let mut named = Values::default();
+    for (file, loads) in files {
+        let scan = texts.scan(file, wanted).filter(|scan| !scan.includes)?;
+        // The modules in the file have its own attributes and more.
+        let is_least = |above: &&Vec<String>| !loads.iter().any(|other| other != *above && above.starts_with(other));
+        for above in loads.iter().filter(is_least) {
+            named.add(&scan, above);
+        }
+    }
     for beside in &hidden.beside {
-        named.extend(texts.scan_all(beside, wanted).as_ref().as_ref()?.iter().cloned());
+        named.extend(texts.scan_all(beside, wanted).as_ref().as_ref()?);
     }
     Some(named)
 }
@@ -351,6 +416,56 @@ mod tests {
         assert_eq!(of("include!(\"x.rs\");\n").len(), 0);
         assert_eq!(of("use std::include as inc;\nfn h() { inc!(\"x.rs\"); }\n").len(), 0);
         assert_eq!(of("fn h() { include ! (\"x.rs\"); }\n").len(), 0);
+    }
+
+    /// Each as clippy 1.100.1 has it (2026-12-24): a use counts in the builds that have it. The library is built with `cfg(test)` and
+    /// without it, and either build may report the function.
+    #[test]
+    fn a_use_that_a_build_has_not_does_not_count_there() {
+        let off = if cfg!(windows) { "unix" } else { "windows" };
+        let here = if cfg!(windows) { "windows" } else { "unix" };
+        let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n[features]\nx = []\n";
+        let of = |files: &[(&str, &str)]| {
+            crate::crate_lints::tests::found_here(&[&[("Cargo.toml", manifest)], files].concat(), Lint::UnusedAsync)
+        };
+        let ways = |cfg: &str| {
+            let (warn, under) = ("#![warn(clippy::unused_async)]\n", format!("#[cfg({cfg})]\n"));
+            [
+                of(&[("src/lib.rs", &format!("{warn}async fn f() {{}}\n{under}pub fn g() {{ let _ = f; }}\n"))]),
+                of(&[("src/lib.rs", &format!("{warn}pub async fn f() {{}}\n{under}pub fn g() {{ let _ = f; }}\n"))]),
+                of(&[("src/lib.rs", &format!("{warn}pub async fn f() {{}}\npub fn g() {{ {under} let _ = f; }}\n"))]),
+                of(&[
+                    ("src/lib.rs", &format!("{warn}pub async fn f() {{}}\nmod a;\n")),
+                    ("src/a.rs", &format!("{under}pub fn g() {{ let _ = crate::f; }}\n")),
+                ]),
+                of(&[
+                    ("src/lib.rs", &format!("{warn}pub async fn f() {{}}\nmod a;\n")),
+                    ("src/a.rs", &format!("#!{}pub fn g() {{ let _ = crate::f; }}\n", &under[1..])),
+                ]),
+                of(&[
+                    ("src/lib.rs", &format!("{warn}pub async fn f() {{}}\n{under}mod a;\n")),
+                    ("src/a.rs", "pub fn g() { let _ = crate::f; }\n"),
+                ]),
+            ]
+        };
+        for cfg in ["any()", off, "test", "not(test)", "docsrs", "feature = \"x\"", &format!("all(test, {off})")] {
+            assert!(ways(cfg).iter().all(|found| found == &["src/lib.rs:2"]), "{cfg}: {:?}", ways(cfg));
+        }
+        for cfg in ["all()", here, "any(test, not(test))", "not(feature = \"x\")", "debug_assertions"] {
+            assert!(ways(cfg).iter().all(Vec::is_empty), "{cfg}: {:?}", ways(cfg));
+        }
+        let lib = |text: &str| of(&[("src/lib.rs", &format!("#![warn(clippy::unused_async)]\n{text}"))]);
+        assert_eq!(lib("pub async fn f() {}\n#[test]\nfn t() { let _ = f; }\n"), ["src/lib.rs:2"]);
+        // One use in a build is enough, whatever the others are under, and what only a test build has is only used there.
+        assert_eq!(lib(&format!("pub async fn f() {{}}\n#[cfg({off})]\nfn g() {{ let _ = f; }}\nfn h() {{ let _ = f; }}\n")), [""; 0]);
+        assert_eq!(lib("pub async fn f() {}\n#[cfg(test)]\nfn g() { let _ = f; }\n#[cfg(not(test))]\nfn h() { let _ = f; }\n"), [""; 0]);
+        assert_eq!(lib("#[cfg(test)]\nmod tests {\n    async fn f() {}\n    #[test]\n    fn t() { let _ = f; }\n}\n"), [""; 0]);
+        // A build script may turn anything on but the target.
+        let script = |cfg: &str| {
+            let text = format!("#![warn(clippy::unused_async)]\npub async fn f() {{}}\n#[cfg({cfg})]\nfn g() {{ let _ = f; }}\n");
+            of(&[("build.rs", "fn main() {}\n"), ("src/lib.rs", &text)])
+        };
+        assert_eq!((script("has_x"), script("feature = \"x\""), script(off)), (vec![], vec![], vec!["src/lib.rs:2".to_string()]));
     }
 
     #[test]
