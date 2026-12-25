@@ -192,6 +192,10 @@ pub(crate) struct OwnMacros<'a> {
     file: SyntaxNode,
     /// Those that a `macro_rules!` in a file of the package has: which of the two a call here is of may not be known.
     package: &'a StdNames,
+    /// Those of the file, for what one of its macros writes.
+    around: Option<&'a OwnMacros<'a>>,
+    /// Whether a node there is all of what the call gave.
+    given: Option<&'a dyn Fn(&SyntaxNode) -> bool>,
     found: OnceCell<Found>,
     /// [`may_rename_a_lint_s_macro`] of the text, which is asked before the tree.
     renames: OnceCell<bool>,
@@ -222,6 +226,8 @@ impl<'a> OwnMacros<'a> {
             text,
             file: file.clone(),
             package,
+            around: None,
+            given: None,
             found: OnceCell::new(),
             renames: OnceCell::new(),
             globs: OnceCell::new(),
@@ -235,7 +241,28 @@ impl<'a> OwnMacros<'a> {
     }
 
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.package.open.contains(name) || self.found().names.contains_key(name)
+        self.around.is_some_and(|around| around.has(name)) || self.package.open.contains(name) || self.found().names.contains_key(name)
+    }
+
+    /// Are `count` definitions of a macro `name` all that the file gives the name to? An import, or a definition in a macro's tokens,
+    /// may give it to another one.
+    pub(crate) fn are_all(&self, name: &str, count: usize) -> bool {
+        self.found().names.get(name) == Some(&count)
+    }
+
+    /// Is `node` one that a macro of the file writes and that isn't all from its call?
+    pub(crate) fn is_written(&self, node: &SyntaxNode) -> bool {
+        self.given.is_some_and(|given| !given(node))
+    }
+
+    /// Are these for what a macro of the file writes?
+    pub(crate) fn is_within(&self) -> bool {
+        self.around.is_some()
+    }
+
+    /// These names, for `text`, which a macro of the file writes.
+    pub(crate) fn within(&'a self, text: &'a str, root: &SyntaxNode, given: &'a dyn Fn(&SyntaxNode) -> bool) -> OwnMacros<'a> {
+        OwnMacros { around: Some(self), given: Some(given), ..OwnMacros::new(text, root, self.package, self.year) }
     }
 
     /// Is `call` by a name alone, one that the file gives, or by a path into a module of the crate's own that is named as one of
@@ -1033,9 +1060,8 @@ mod tests {
                 let text = format!("{rules}\nfn f() -> R {{\n{name}!(writeln!(d, r\"x\"));\nOk(())\n}}\n");
                 let column = u32::try_from(name.len()).unwrap() + 15;
                 let found: Vec<_> = lint_source(&text, &config).iter().map(|f| (f.lint, f.line, f.column)).collect();
-                // Later one of the crate's own is any macro.
-                let want = if rules.is_empty() || edition < 2018 { &[(Lint::NeedlessRawStrings, 3, column)][..] } else { &[] };
-                assert_eq!(found, want, "{edition} {text}");
+                // Later one of the crate's own is any macro, and the file has what it writes.
+                assert_eq!(found, [(Lint::NeedlessRawStrings, 3, column)], "{edition} {text}");
             }
         }
     }

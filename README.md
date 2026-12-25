@@ -306,7 +306,9 @@ And what to know of nagz itself before it gates anything:
 - In a macro's arguments, an attribute on a `{ .. }` can count for what follows it: when an operator comes next, and the
   arguments aren't Rust's own syntax or parse as one expression (`m!(#[allow(..)] for a in b {} -c.unwrap())`), nagz
   takes both for one expression and misses a finding that clippy may report.
-- It doesn't expand macros. One with the name of one of std's is taken for std's when another crate gives it, by
+- It expands the calls of a file's own `macro_rules!` and no others ("What a file's macros write"): what a macro of another file or
+  crate writes, or a proc macro, isn't seen without `--types`.
+- A macro with the name of one of std's is taken for std's when another crate gives it, by
   `#[macro_use]`. When a file of a crate defines one that others may call, nagz takes no call of that name in
   the crate for std's, unless it is written `std::`, and none in the whole package when its library exports the macro:
   it can miss a finding there, and gives no false one.
@@ -599,6 +601,29 @@ around, by place, level and message:
 Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats
 clippy only where nothing is built, and it isn't the check for every edit: each run reads the whole workspace again.
 
+### What a file's macros write
+
+clippy looks at the code after expansion. Of a macro of the same crate it reports most lints where the definition has the code, once
+for all calls; others only in what the call gives, and nothing in what a definition writes. nagz does the same for the calls of a
+file's own `macro_rules!` (`src/expansion.rs`), for the lints that `Lint::within` in `src/lints.rs` names:
+
+- **`Written`** and `OneOf` (47 lints, `allow_attributes`, `zero_prefixed_literal` and `unsafe_code` among them): in the definition and in what the call gives.
+- **`Given`** (28 lints, `unreadable_literal` and `needless_return` among them): only in what the call gives and the macro keeps in one piece.
+- **`Kept`** (10 lints on the calls of std's macros, `print_stdout` and `panic` among them): the same, where the definition doesn't put it right in an
+  expression or a block of its own, such as `drop($e)`.
+- The others say nothing there: they ask what a name means, which type something has, or what is written between the tokens (a
+  comment, a space), and an expansion doesn't have those; or they haven't been compared with clippy there.
+
+The rule of each lint is what clippy did (`scripts/in_macros.py`, 2026-12-25, 4 vCPU on Linux, clippy 1.100.1): 142 of the fixtures, each with all its
+code in a macro's definition, in the arguments of one that takes `$($t:tt)*` and in those of one that takes `$($i:item)*`. nagz gives no finding there that clippy doesn't, by
+line and column; the script says so of a lint before it is named in `Lint::within`.
+`fixtures/seeded/expansions.rs.txt` has the cases where a definition and a call write something together.
+
+A call is expanded when it is by the macro's name alone, after the definition and in its scope, and nothing else in the file has the name.
+The levels are those at the call and in what the macro writes. What nagz isn't sure of it leaves alone, without a word: a rule with
+`${..}`, a definition under a `cfg`, a call in the place of a type or a pattern, a fragment that it can't tell the end of. A file's calls may write four times
+its length and 16 KiB, at most 256 KiB, and what comes after that isn't looked at. Of calls that differ only in the types of numbers (`imp!(u8); imp!(u16);`), one is.
+
 ## Property tests
 
 `tests/props` runs [tear](https://github.com/anomalyco/tear) (`tear-pbt`, a dev-dependency pinned by commit: it isn't on
@@ -791,14 +816,14 @@ the tokens of a macro's call, where nagz takes the macro to hand on the attribut
 
 ### Last fixtures run
 
-Run on 2026-12-24 on Linux (4 vCPU Intel Xeon @ 2.10GHz, 15 GB), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 209 fixtures, 4406 seeded findings; every lint is on in every fixture, so the lints of
+Run on 2026-12-25 on Linux (4 vCPU Intel Xeon @ 2.10GHz, 15 GB), toolchain 1.100.1, command above; a count of findings
+doesn't depend on the machine. 212 fixtures, 4542 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::allow_attributes` | 431 | 0 | 14 |  |
-| `clippy::allow_attributes_without_reason` | 614 | 0 | 16 |  |
+| `clippy::allow_attributes` | 460 | 0 | 2 |  |
+| `clippy::allow_attributes_without_reason` | 645 | 0 | 3 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
 | `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::await_holding_invalid_type` | 11 | 0 | 0 | parity |
@@ -817,7 +842,7 @@ one find what the fixtures of the others hold.
 | `clippy::collapsible_else_if` | 25 | 0 | 0 | parity |
 | `clippy::collapsible_if` | 20 | 0 | 0 | parity |
 | `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 13 | 0 | 0 | parity |
+| `clippy::dbg_macro` | 19 | 0 | 0 | parity |
 | `clippy::decimal_bitwise_operands` | 25 | 0 | 0 | parity |
 | `clippy::default_instead_of_iter_empty` | 22 | 0 | 0 | parity |
 | `clippy::deprecated_cfg_attr` | 8 | 0 | 0 | parity |
@@ -828,7 +853,7 @@ one find what the fixtures of the others hold.
 | `clippy::disallowed_fields` | 16 | 0 | 0 | parity |
 | `clippy::disallowed_macros` | 47 | 0 | 0 | parity |
 | `clippy::disallowed_methods` | 50 | 0 | 0 | parity |
-| `clippy::disallowed_names` | 24 | 0 | 0 | parity |
+| `clippy::disallowed_names` | 27 | 0 | 0 | parity |
 | `clippy::disallowed_types` | 36 | 0 | 0 | parity |
 | `clippy::doc_broken_link` | 7 | 0 | 0 | parity |
 | `clippy::doc_comment_double_space_linebreaks` | 28 | 0 | 0 | parity |
@@ -838,17 +863,17 @@ one find what the fixtures of the others hold.
 | `clippy::doc_nested_refdefs` | 10 | 0 | 0 | parity |
 | `clippy::doc_overindented_list_items` | 9 | 0 | 0 | parity |
 | `clippy::doc_suspicious_footnotes` | 23 | 0 | 0 | parity |
-| `clippy::double_comparisons` | 37 | 0 | 0 | parity |
+| `clippy::double_comparisons` | 38 | 0 | 0 | parity |
 | `clippy::double_parens` | 22 | 0 | 0 | parity |
 | `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
 | `clippy::duplicate_underscore_argument` | 12 | 0 | 0 | parity |
 | `clippy::duplicated_attributes` | 31 | 0 | 0 | parity |
 | `clippy::elidable_lifetime_names` | 60 | 0 | 0 | parity |
-| `clippy::else_if_without_else` | 78 | 0 | 0 | parity |
+| `clippy::else_if_without_else` | 79 | 0 | 0 | parity |
 | `clippy::empty_docs` | 16 | 0 | 0 | parity |
 | `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
 | `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
-| `clippy::empty_loop` | 14 | 0 | 0 | parity |
+| `clippy::empty_loop` | 15 | 0 | 0 | parity |
 | `clippy::enum_glob_use` | 9 | 0 | 4 |  |
 | `clippy::enum_variant_names` | 45 | 0 | 0 | parity |
 | `clippy::excessive_nesting` | 32 | 0 | 0 | parity |
@@ -863,17 +888,17 @@ one find what the fixtures of the others hold.
 | `clippy::from_over_into` | 9 | 0 | 0 | parity |
 | `clippy::if_not_else` | 11 | 0 | 0 | parity |
 | `clippy::if_same_then_else` | 126 | 0 | 0 | parity |
-| `clippy::ignore_without_reason` | 8 | 0 | 0 | parity |
+| `clippy::ignore_without_reason` | 9 | 0 | 0 | parity |
 | `clippy::impl_hash_borrow_with_str_and_bytes` | 2 | 0 | 0 | parity |
 | `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
-| `clippy::indexing_slicing` | 98 | 0 | 1 |  |
+| `clippy::indexing_slicing` | 99 | 0 | 1 |  |
 | `clippy::ineffective_open_options` | 7 | 0 | 0 | parity |
 | `clippy::infallible_destructuring_match` | 13 | 0 | 0 | parity |
 | `clippy::infallible_try_from` | 4 | 0 | 0 | parity |
 | `clippy::inherent_to_string` | 5 | 0 | 0 | parity |
 | `clippy::inherent_to_string_shadow_display` | 3 | 0 | 0 | parity |
 | `clippy::init_numbered_fields` | 44 | 0 | 0 | parity |
-| `clippy::inline_always` | 22 | 0 | 0 | parity |
+| `clippy::inline_always` | 24 | 0 | 0 | parity |
 | `clippy::inline_fn_without_body` | 6 | 0 | 0 | parity |
 | `clippy::int_plus_one` | 16 | 0 | 0 | parity |
 | `clippy::invisible_characters` | 54 | 0 | 0 | parity |
@@ -891,19 +916,21 @@ one find what the fixtures of the others hold.
 | `clippy::manual_assert` | 17 | 0 | 0 | parity |
 | `clippy::manual_async_fn` | 12 | 0 | 0 | parity |
 | `clippy::manual_c_str_literals` | 61 | 0 | 0 | parity |
+| `clippy::manual_map` | 0 | 0 | 48 |  |
 | `clippy::manual_non_exhaustive` | 19 | 0 | 0 | parity |
 | `clippy::manual_noop_waker` | 7 | 0 | 0 | parity |
-| `clippy::manual_range_patterns` | 21 | 0 | 0 | parity |
+| `clippy::manual_range_patterns` | 22 | 0 | 0 | parity |
 | `clippy::manual_take` | 8 | 0 | 0 | parity |
 | `clippy::many_single_char_names` | 252 | 0 | 0 | parity |
 | `clippy::map_unwrap_or` | 58 | 0 | 0 | parity |
+| `clippy::match_as_ref` | 0 | 0 | 1 |  |
 | `clippy::match_single_binding` | 58 | 0 | 0 | parity |
 | `clippy::misrefactored_assign_op` | 22 | 0 | 0 | parity |
 | `clippy::missing_enforced_import_renames` | 14 | 0 | 0 | parity |
 | `clippy::missing_safety_doc` | 45 | 0 | 0 | parity |
 | `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
 | `clippy::mixed_attributes_style` | 11 | 0 | 0 | parity |
-| `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
+| `clippy::mixed_case_hex_literals` | 8 | 0 | 0 | parity |
 | `clippy::module_inception` | 14 | 0 | 0 | parity |
 | `clippy::modulo_one` | 26 | 0 | 0 | parity |
 | `clippy::multi_assignments` | 5 | 0 | 0 | parity |
@@ -919,14 +946,14 @@ one find what the fixtures of the others hold.
 | `clippy::needless_ifs` | 19 | 0 | 0 | parity |
 | `clippy::needless_lifetimes` | 99 | 0 | 0 | parity |
 | `clippy::needless_parens_on_range_literals` | 30 | 0 | 0 | parity |
-| `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
+| `clippy::needless_pub_self` | 11 | 0 | 0 | parity |
 | `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
-| `clippy::needless_raw_string_hashes` | 18 | 0 | 0 | parity |
+| `clippy::needless_raw_string_hashes` | 19 | 0 | 0 | parity |
 | `clippy::needless_raw_strings` | 91 | 0 | 0 | parity |
-| `clippy::needless_return` | 10 | 0 | 0 | parity |
+| `clippy::needless_return` | 11 | 0 | 0 | parity |
 | `clippy::new_ret_no_self` | 7 | 0 | 0 | parity |
 | `clippy::no_mangle_with_rust_abi` | 14 | 0 | 0 | parity |
-| `clippy::non_ascii_literal` | 78 | 0 | 0 | parity |
+| `clippy::non_ascii_literal` | 81 | 0 | 0 | parity |
 | `clippy::non_minimal_cfg` | 23 | 0 | 0 | parity |
 | `clippy::nonsensical_open_options` | 8 | 0 | 0 | parity |
 | `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
@@ -934,7 +961,7 @@ one find what the fixtures of the others hold.
 | `clippy::only_used_in_recursion` | 30 | 0 | 0 | parity |
 | `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
 | `clippy::option_option` | 32 | 0 | 0 | parity |
-| `clippy::panic` | 38 | 0 | 0 | parity |
+| `clippy::panic` | 39 | 0 | 0 | parity |
 | `clippy::panic_in_result_fn` | 14 | 0 | 0 | parity |
 | `clippy::partial_pub_fields` | 30 | 0 | 0 | parity |
 | `clippy::partialeq_ne_impl` | 7 | 0 | 0 | parity |
@@ -946,12 +973,12 @@ one find what the fixtures of the others hold.
 | `clippy::precedence_bits` | 13 | 0 | 0 | parity |
 | `clippy::print_literal` | 76 | 0 | 0 | parity |
 | `clippy::print_stderr` | 28 | 0 | 0 | parity |
-| `clippy::print_stdout` | 374 | 0 | 4 |  |
+| `clippy::print_stdout` | 382 | 0 | 2 |  |
 | `clippy::print_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::println_empty_string` | 14 | 0 | 0 | parity |
 | `clippy::pub_underscore_fields` | 11 | 0 | 0 | parity |
-| `clippy::pub_use` | 57 | 0 | 3 |  |
-| `clippy::pub_with_shorthand` | 50 | 0 | 0 | parity |
+| `clippy::pub_use` | 60 | 0 | 1 |  |
+| `clippy::pub_with_shorthand` | 53 | 0 | 0 | parity |
 | `clippy::pub_without_shorthand` | 11 | 0 | 0 | parity |
 | `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
 | `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
@@ -968,7 +995,7 @@ one find what the fixtures of the others hold.
 | `clippy::serde_api_misuse` | 5 | 0 | 0 | parity |
 | `clippy::should_panic_without_expect` | 8 | 0 | 0 | parity |
 | `clippy::similar_names` | 31 | 0 | 0 | parity |
-| `clippy::single_char_lifetime_names` | 391 | 0 | 0 | parity |
+| `clippy::single_char_lifetime_names` | 393 | 0 | 0 | parity |
 | `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
 | `clippy::single_element_loop` | 29 | 0 | 0 | parity |
 | `clippy::some_filter` | 30 | 0 | 0 | parity |
@@ -990,25 +1017,26 @@ one find what the fixtures of the others hold.
 | `clippy::too_many_lines` | 21 | 0 | 0 | parity |
 | `clippy::toplevel_ref_arg` | 13 | 0 | 0 | parity |
 | `clippy::type_complexity` | 14 | 0 | 0 | parity |
-| `clippy::undocumented_unsafe_blocks` | 79 | 0 | 3 |  |
-| `clippy::unicode_not_nfc` | 13 | 0 | 0 | parity |
+| `clippy::undocumented_unsafe_blocks` | 81 | 0 | 3 |  |
+| `clippy::unicode_not_nfc` | 16 | 0 | 0 | parity |
 | `clippy::unimplemented` | 13 | 0 | 0 | parity |
 | `clippy::unnecessary_clippy_cfg` | 14 | 0 | 0 | parity |
 | `clippy::unnecessary_literal_bound` | 19 | 0 | 0 | parity |
-| `clippy::unnecessary_self_imports` | 10 | 0 | 0 | parity |
+| `clippy::unnecessary_self_imports` | 11 | 0 | 0 | parity |
 | `clippy::unneeded_field_pattern` | 23 | 0 | 0 | parity |
+| `clippy::unneeded_struct_pattern` | 0 | 0 | 23 |  |
 | `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
 | `clippy::unnested_or_patterns` | 42 | 0 | 0 | parity |
 | `clippy::unreachable` | 18 | 0 | 0 | parity |
-| `clippy::unreadable_literal` | 39 | 0 | 0 | parity |
+| `clippy::unreadable_literal` | 44 | 0 | 0 | parity |
 | `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
-| `clippy::unseparated_literal_suffix` | 94 | 0 | 4 |  |
+| `clippy::unseparated_literal_suffix` | 102 | 0 | 0 | parity |
 | `clippy::unused_async` | 36 | 0 | 0 | parity |
 | `clippy::unused_async_trait_impl` | 5 | 0 | 0 | parity |
 | `clippy::unused_self` | 71 | 0 | 1 |  |
 | `clippy::unused_unit` | 52 | 0 | 0 | parity |
 | `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 64 | 0 | 0 | parity |
+| `clippy::unwrap_used` | 66 | 0 | 0 | parity |
 | `clippy::upper_case_acronyms` | 22 | 0 | 0 | parity |
 | `clippy::useless_attribute` | 20 | 0 | 0 | parity |
 | `clippy::useless_concat` | 30 | 0 | 0 | parity |
@@ -1017,20 +1045,18 @@ one find what the fixtures of the others hold.
 | `clippy::write_literal` | 78 | 0 | 0 | parity |
 | `clippy::write_with_newline` | 29 | 0 | 0 | parity |
 | `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
-| `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
+| `clippy::zero_prefixed_literal` | 22 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
-| `unsafe_code` | 22 | 0 | 0 | parity |
-| **all** | **7164** | **0** | **62** | |
+| `unsafe_code` | 27 | 0 | 0 | parity |
+| **all** | **7300** | **0** | **101** | |
 
-The 62 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
-`print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
-`cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), three
-`println!`s in other macros' arguments, which this leaves to std's macros, and a `use std::println as say` in a crate where
-another file has a `macro_rules!`, which may give the name. One is a `let_and_return`, which nagz doesn't port, in
-`fixtures/levels.rs.txt`. Of the others, 19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
+Of the 101 findings that only clippy gives, 71 are of `manual_map` (48) and `unneeded_struct_pattern` (23), which only `--types` answers, and 2 of
+`let_and_return` and `match_as_ref`, which nagz doesn't port. Six are under a `cfg(unix)` or in a `cfg_attr` of one (`allow_attributes` 2,
+`allow_attributes_without_reason` 3 and `pub_use` 1). The two of `print_stdout` are of a `use std::println as say` in a crate where another file has a
+`macro_rules!`, which may give the name. 19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
 batch 12 (`enum_glob_use` 4 and `wildcard_imports` 11: a glob of another file, or one a file can't tell is of its own module,
-which `Lint::gap` says), and one is an `indexing_slicing` in the arguments of a macro that isn't std's. The last 7 are of the batch of #112:
-4 `unseparated_literal_suffix` and one `pub_use` in the arguments of such macros, a `pub_use` that a `macro_rules!` writes and one under `cfg(unix)`.
+which `Lint::gap` says), and one is an `indexing_slicing` in the arguments of a macro of the file's: what type a value has, an expansion doesn't say.
+Until #109 there were 32 more, in the bodies and the arguments of the fixtures' own macros.
 
 Those lints were also compared with clippy on this repository, on tinkworks/mek, pgmig, ci-setup, one-unit and tot at
 main (2026-12-20, with each one's own `clippy.toml` and CI arguments, `--force-warn` as well as `-W`), and on 212 crates of
@@ -1127,7 +1153,7 @@ the 175 are gone, both right (`from_over_into` in `termwiz`, for a type that a m
 `macro_metavars_in_unsafe`, the last of #43 that needs no type, looks at what a call of an exported macro writes, as clippy does, so a macro
 that nothing in its crate calls has no finding. A file's outline has the `unsafe` blocks of its `macro_rules!` with a metavariable in
 them. For a crate that has one, the files with that macro's name are parsed (`src/metavars.rs`), each call is matched against the macro's
-rules and written out (`src/metavars/rules.rs`), and a walk over that says which arguments are only in an `unsafe` block of the macro's
+rules and written out (`src/expansion/rules.rs`), and a walk over that says which arguments are only in an `unsafe` block of the macro's
 (`src/metavars/walk.rs`). What clippy takes for an argument's place was tried on real clippy, not read off rustc: a `$x:ident` is never
 one, `$a + $b` is one place when both are `tt`, a closure is a body of its own, and so is a constant in a type or a generic argument (`[u8; $x + 1]`), and an argument that is written outside of every statement
 counts only when the call is a statement or a body's whole value. An argument that the macro hands to a macro that isn't std's isn't known,

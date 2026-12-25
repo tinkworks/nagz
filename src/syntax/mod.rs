@@ -466,6 +466,10 @@ static FAMILIES: &[Family] = {
     ]
 };
 
+/// The lints that compare all the names of a function, which costs more than the others together: in what a macro writes they are run
+/// on a function that its call gave whole.
+const OF_A_WHOLE: LintSet = LintSet::of(&[Lint::ManySingleCharNames, Lint::SimilarNames]);
+
 /// The families of each kind of node, by its number.
 static BY_KIND: LazyLock<Vec<Vec<&'static Family>>> = LazyLock::new(by_kind);
 
@@ -486,6 +490,12 @@ pub(crate) fn wants_in_arguments(kind: SyntaxKind) -> bool {
     kind == SyntaxKind::MACRO_CALL || !BY_KIND[kind as usize].is_empty() || walk::every_kind()
 }
 
+/// Is a lint of this module that is among `on` for a node of `kind` in what a macro of the file writes?
+pub(crate) fn wants_in_expansions(kind: SyntaxKind, on: &LintSet) -> bool {
+    let has = |family: &&Family| family.lints.as_ref().is_some_and(|lints| lints.meets(on));
+    kind == SyntaxKind::MACRO_CALL || attributes::wants(kind) || BY_KIND[kind as usize].iter().any(has)
+}
+
 /// Is a lint of this module for a node of `kind` in a file?
 pub(crate) fn wants(kind: SyntaxKind) -> bool {
     wants_in_arguments(kind) || attributes::wants(kind)
@@ -495,7 +505,11 @@ pub(crate) fn wants(kind: SyntaxKind) -> bool {
 fn check(node: &SyntaxNode, config: &Config, own: &arguments::OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let at = At { config, own, outside };
     let run = |family: &Family, sink: &mut Sink<'_>| {
-        if !family.is_on(&config.on) {
+        // One that doesn't say its lints has none that are for what a macro writes.
+        if !family.is_on(&config.on) || own.is_within() && family.lints.is_none() {
+            return;
+        }
+        if family.lints.as_ref().is_some_and(|lints| lints.meets(&OF_A_WHOLE)) && own.is_written(node) {
             return;
         }
         let sink = &mut |lint: Lint, at: &SyntaxNode, start: TextSize, message: Cow<'static, str>| {

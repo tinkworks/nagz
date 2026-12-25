@@ -427,6 +427,13 @@ impl Config {
                 || self.crate_levels.iter().chain(attrs).any(|text| named(text)))
     }
 
+    /// These with only the lints on that are in `lints` too.
+    pub(crate) fn only(&self, lints: &LintSet) -> Config {
+        let mut out = self.clone();
+        out.on = self.on.split(lints).0;
+        out
+    }
+
     /// Check the lint `name` in a run on a tree though it is in preview, or every one with `all`: `--preview`. Its level is
     /// what it would be for clippy. A text by itself ([`lint_source`](crate::lint_source)) is of no codebase, and is
     /// checked with every lint in any case.

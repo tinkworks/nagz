@@ -241,6 +241,22 @@ macro_rules! in_arguments {
     };
 }
 
+/// The part of what a macro writes that has a lint's findings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Within {
+    /// All of it: where the definition has it, or the call.
+    Written,
+    /// All of it, but nothing that the definition and the call wrote together: clippy takes `#[$name]` for a proc macro's.
+    OneOf,
+    /// What the call gave and the macro kept in one piece: clippy says nothing of code that has a macro's definition for its place.
+    Given,
+    /// The same, where what is right around it is of the call too, or of the code around the call: clippy says nothing of a `print!` that is
+    /// a definition's `drop($e)` or `{ $e }`.
+    Kept,
+    /// Not looked at.
+    Nothing,
+}
+
 impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
@@ -1184,11 +1200,109 @@ impl Lint {
         }
     }
 
+    /// Which part of what a `macro_rules!` of the same file writes ([`crate::expansion`]) nagz reports this lint in: clippy's own
+    /// rule for code from a macro, for the lints whose findings there were compared with clippy's. One that asks what a name means,
+    /// what is beside a call, or what is written between the tokens (a comment, a space) isn't one of them: an expansion doesn't
+    /// have that.
+    pub(crate) fn within(self) -> Within {
+        match self {
+            Lint::AllowAttributes | Lint::AllowAttributesWithoutReason => Within::OneOf,
+            Lint::AlmostCompleteRange
+            | Lint::ApproxConstant
+            | Lint::BuiltinTypeShadow
+            | Lint::DbgMacro
+            | Lint::DeprecatedSemver
+            | Lint::DoubleComparisons
+            | Lint::DuplicateUnderscoreArgument
+            | Lint::ElseIfWithoutElse
+            | Lint::FieldScopedVisibilityModifiers
+            | Lint::IgnoreWithoutReason
+            | Lint::InlineFnWithoutBody
+            | Lint::IntPlusOne
+            | Lint::ItemsAfterStatements
+            | Lint::ManualRangePatterns
+            | Lint::MisrefactoredAssignOp
+            | Lint::MistypedLiteralSuffixes
+            | Lint::MixedCaseHexLiterals
+            | Lint::MultiAssignments
+            | Lint::MultipleBoundLocations
+            | Lint::MutFromRef
+            | Lint::NeedlessPubSelf
+            | Lint::NeedlessRawStrings
+            | Lint::OctalEscapes
+            | Lint::OptionEnvUnwrap
+            | Lint::PartialPubFields
+            | Lint::PubUse
+            | Lint::PubWithShorthand
+            | Lint::PubWithoutShorthand
+            | Lint::RedundantAtRestPattern
+            | Lint::RedundantPattern
+            | Lint::ReprPackedWithoutAbi
+            | Lint::SelfAssignment
+            | Lint::SeparatedLiteralSuffix
+            | Lint::ShouldPanicWithoutExpect
+            | Lint::SingleCharLifetimeNames
+            | Lint::ToplevelRefArg
+            | Lint::UnnecessarySelfImports
+            | Lint::UnneededFieldPattern
+            | Lint::UnneededWildcardPattern
+            | Lint::UnnestedOrPatterns
+            | Lint::UnsafeCode
+            | Lint::UnsafeRemovedFromName
+            | Lint::UnseparatedLiteralSuffix
+            | Lint::VerboseBitMask
+            | Lint::ZeroPrefixedLiteral => Within::Written,
+            Lint::BlocksInConditions
+            | Lint::DecimalBitwiseOperands
+            | Lint::DisallowedNames
+            | Lint::EmptyLoop
+            | Lint::ExpectUsed
+            | Lint::IfNotElse
+            | Lint::InconsistentDigitGrouping
+            | Lint::InfallibleDestructuringMatch
+            | Lint::InitNumberedFields
+            | Lint::InlineAlways
+            | Lint::JustUnderscoresAndDigits
+            | Lint::LargeDigitGroups
+            | Lint::ManualAsyncFn
+            | Lint::ManySingleCharNames
+            | Lint::MatchSingleBinding
+            | Lint::NeedlessArbitrarySelfType
+            | Lint::NeedlessBool
+            | Lint::NeedlessBoolAssign
+            | Lint::NeedlessBorrowedReference
+            | Lint::NeedlessReturn
+            | Lint::NoMangleWithRustAbi
+            | Lint::RedundantFieldNames
+            | Lint::SimilarNames
+            | Lint::TooManyArguments
+            | Lint::TypeComplexity
+            | Lint::UnreadableLiteral
+            | Lint::UnusualByteGroupings
+            | Lint::UnwrapUsed => Within::Given,
+            Lint::Panic
+            | Lint::PrintStderr
+            | Lint::PrintStdout
+            | Lint::PrintWithNewline
+            | Lint::PrintlnEmptyString
+            | Lint::Todo
+            | Lint::Unimplemented
+            | Lint::Unreachable
+            | Lint::WriteWithNewline
+            | Lint::WritelnEmptyString => Within::Kept,
+            _ => Within::Nothing,
+        }
+    }
+
     /// What this port gets wrong because it has no types or expansion: the doc's fidelity table. In a macro's arguments
     /// only `byte_char_slices`, `dbg_macro`, `todo`, `unwrap_used`, `expect_used`, `panic`, `unimplemented`, `unreachable`,
     /// `panic_in_result_fn` and the lints of `src/syntax/` look (the last in std's macros
     /// alone), and clippy reports every lint there. That holds for the `try!(..)` of edition 2015 too, whose argument is code
     /// like any other: the lints that don't look in arguments miss what is in it.
+    ///
+    /// Where this says that what a macro writes or is given is missed, and [`Lint::within`] names the lint, that is of a macro that
+    /// [`crate::expansion`] doesn't expand: one of another file or crate, a proc macro, and a call that isn't sure to be of a
+    /// `macro_rules!` of the file or that isn't matched or written out as code.
     ///
     /// For every lint: a crate of another workspace that loads a file by a `#[path]` isn't seen, and with `--base` neither is
     /// one of a package that the change doesn't reach. A file that a crate has in more than 256 ways, or below more than
@@ -1299,8 +1413,8 @@ impl Lint {
             Lint::SingleComponentPathImports => "a `self::name` in a macro's tokens counts as a use of the import",
             Lint::TabsInDocComments => "docs under an attribute that may be a macro, or in a macro's arguments",
             Lint::UnneededWildcardPattern => {
-                "a struct's pattern where `rest_pattern_accessible_field` is on; code that a macro writes, and that \
-                 in a `macro_rules!`, which clippy reports where it is written"
+                "a struct's pattern where `rest_pattern_accessible_field` is on; code that a macro of another file writes, which clippy \
+                 reports where it is written"
             }
             Lint::UnsafeRemovedFromName => "an import that a macro writes",
             Lint::BoxCollection
@@ -1369,7 +1483,7 @@ impl Lint {
             }
             Lint::FourForwardSlashes => "an item under a `cfg` that nagz can't tell to be off here, which is reported",
             Lint::InlineFnWithoutBody | Lint::ReprPackedWithoutAbi => {
-                "an item that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
+                "an item that a `macro_rules!` of another file writes, which clippy reports where it is written when the macro is called; a \
                  `cfg_attr` that depends on a feature or a target"
             }
             Lint::InvisibleCharacters => {

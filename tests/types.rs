@@ -367,7 +367,9 @@ fn calls_that_macros_make_are_clippys() {
     let without = nagz(&dir.nagz(&[]));
     // `unwrap` has another message there.
     let mut calls = without.keys().filter(|f| !f.ends_with("clippy::unwrap_used"));
-    assert!(without.len() < clippys.len() / 4 && calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+    assert!(calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+    // It has those that a call of the file's own macros gives, and none of what a definition or another crate's macro makes.
+    assert!(without.len() < clippys.len() / 2, "{} of {}: {without:#?}", without.len(), clippys.len());
 }
 
 /// The same with the macros in other crates, one of them of proc macros, and with an edition that has no `c".."`.
