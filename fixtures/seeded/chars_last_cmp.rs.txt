@@ -47,6 +47,17 @@ pub fn macros(s: &str) {
     dbg!("a".chars().last() == Some('a')); //~ clippy::chars_last_cmp
 }
 
+macro_rules! text {
+    () => { "abc" };
+}
+pub fn made_by_macros(s: &str) {
+    let a = format!("{s}").chars().last().unwrap() == 'a';
+    let b = 'a' == (text!()).chars().last().unwrap();
+    let c = text!().chars().last() == Some('a');
+    let d = concat!("a", "b").chars().last().unwrap() != 'a';
+    let e = s.replace("a", &format!("{s}")).chars().last().unwrap() == 'a'; //~ clippy::chars_last_cmp
+}
+
 #[allow(clippy::chars_last_cmp)]
 pub fn allowed(s: &str) { let a = s.chars().last().unwrap() == 'a'; }
 

@@ -16,7 +16,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 }
 
 /// The value of an integer literal, or `None` for a number that isn't one (a float, or an integer with a float suffix).
-pub(super) fn int_value(text: &str) -> Option<u128> {
+pub(crate) fn int_value(text: &str) -> Option<u128> {
     let (radix, digits) = match text.get(..2) {
         Some("0x") => (16, &text[2..]),
         Some("0o") => (8, &text[2..]),

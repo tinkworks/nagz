@@ -15,6 +15,7 @@ use crate::nesting;
 use crate::source::{cfg_attr, is_test_attr, needs_test, predicate};
 use crate::syntax::arguments::{self, StdNames};
 use crate::targets::{Builds, targets};
+use crate::work::step;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
@@ -726,6 +727,7 @@ pub(crate) fn may_load(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Fi
 
 /// The file that `decl` loads, a `mod name;` in `file`: the first of its [`places`] that there is.
 pub(crate) fn loads(file: &Path, mod_rs: bool, decl: &ModDecl, files: &dyn Files) -> Option<PathBuf> {
+    step(1);
     places(file, mod_rs, decl, files).into_iter().find(|c| files.has(c))
 }
 
@@ -791,7 +793,7 @@ pub(crate) fn files_below(root: &Path, summaries: &HashMap<PathBuf, Summary>, fi
 }
 
 /// Whether the modules of `child`, which `decl` loads, live beside it.
-fn modules_beside(decl: &ModDecl, child: &Path) -> bool {
+pub(crate) fn modules_beside(decl: &ModDecl, child: &Path) -> bool {
     decl.path.is_some() || child.file_name().is_some_and(|n| n == "mod.rs")
 }
 
