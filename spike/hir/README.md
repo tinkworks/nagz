@@ -601,13 +601,19 @@ What it misses or says too much of:
   and globs, and of the packages that what comes before it in a path can lead to. A type whose text or `impl`s
   change leads to who holds one and to every signature that names it; one that only holds such a type, to who holds it. An `impl`
   for a type that isn't certainly the workspace's (`u8`) leads to every signature with its trait, as no body is known to have met
-  such a type. What it reaches is unknown: it is
-  named on stderr, nothing is said of it and the exit code is 3. The rest is reported at its place now.
-- **`update`** loads the workspace, infers only the unknown items and keeps the rest. **`verify`** does that, builds a new index
+  such a type. The rest is reported at its place now.
+- **What the change reaches** is answered from the text of now where that is enough (`facts/silent.rs`): an item in which no lint
+  can fire, whatever its types are, has no finding. Such an item has no `.unwrap()` or `.clone()`, no `&` or `ref`, no
+  statement that drops a value, no enum with two variants and a field, and no macro or attribute but std's that write none of
+  these. A macro is std's if no other crate's, and none of the workspace, has its name. What is left is unknown: it is named on
+  stderr, nothing is said of it and the exit code is 3.
+- **`update`** loads the workspace, infers only what the change reaches and keeps the rest. **`verify`** does that, builds a new index
   too and compares them, reads and bytes included.
 - **Fail closed.** The key has the spike's own binary, the toolchain, the flags, every `Cargo.toml`, `Cargo.lock`, `.cargo/`,
-  `clippy.toml`, what is beside a build script, cargo's configuration and manifests above the root and in `CARGO_HOME`, and the
-  sources of path dependencies outside of the root. An index of a workspace
+  `clippy.toml`, what is beside a build script, cargo's configuration and manifests above the root and in `CARGO_HOME`, the
+  sources of path dependencies outside of the root, and what every build script told cargo that it reads, wherever that is: files,
+  directories and environment variables (`facts/scripts.rs`). A script that said nothing reads all of its package, as for cargo,
+  unless it names nothing that can read a file. An index of a workspace
   that wasn't read whole (a missing module, an `include!` that can't be expanded, a crate that rust-analyzer panics on, code under a link to a directory) isn't saved. With another key, a missing or damaged file, or a change that no edge records (inner attributes, a
   build script's or a procedural macro's source, a module that another file now loads or whose file is gone, a `pub use ..::*` that is another or whose path can lead elsewhere now, a call among the items
   of a macro from outside the workspace), `check` says why, reports nothing and exits with 3.
@@ -711,13 +717,13 @@ The engine ran last, with everything in the page cache; the index has also to wr
 
 **Known gaps:**
 
-- What a build script reads outside of its package, from the environment or in the `.rs` files of its own package, and what a procedural macro reads, isn't in the key.
+- What a build script reads and doesn't tell cargo isn't in the key, as cargo doesn't know it either, nor is what a procedural macro reads.
 - A file that cargo's configuration names by `include` isn't in the key, nor a file outside of a path dependency's directory that
   it loads.
 - A `macro_rules!` that moves above or below its use, where two have its name, isn't seen as a change.
 - `large_enum_variant` misses an enum with a type whose layout rust-analyzer can't compute, as the warm engine does. `--index`
   has them from rustc (#32, above), and the facts could take them from there.
-- A body that an edit reaches is never answered from its syntax: it needs `update`. #9's step 4 asks for that where possible.
+- An item that a change reaches and in which a lint may fire needs `update`: its text alone never says that a lint does fire.
 - The rules were found one by one: four reviews each found a shape of code that the random edits didn't have and that kept a
   false fact. Each has a case now. Another is possible, so nothing should gate on the index yet.
 - The index is read whole (#35), and a load of the workspace is most of an `update` (#33).

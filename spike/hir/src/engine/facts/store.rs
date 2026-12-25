@@ -9,7 +9,7 @@ use super::{Fact, Index, Package, Site};
 use crate::engine::Lint;
 
 /// Changes with the format, and with what a fact or an outline means.
-const MAGIC: &[u8] = b"nagz type facts 1\n";
+const MAGIC: &[u8] = b"nagz type facts 2\n";
 
 #[derive(Default)]
 struct Writer<'a> {
@@ -56,7 +56,12 @@ impl<'a> Writer<'a> {
         for u in &o.units {
             self.out.push(u.kind as u8);
             self.out.push(
-                u8::from(u.leaks) | u8::from(u.private) << 1 | u8::from(u.loose) << 2 | u8::from(u.constant) << 3 | u8::from(u.plain) << 4,
+                u8::from(u.leaks)
+                    | u8::from(u.private) << 1
+                    | u8::from(u.loose) << 2
+                    | u8::from(u.constant) << 3
+                    | u8::from(u.plain) << 4
+                    | u8::from(u.silent.is_some()) << 5,
             );
             self.string(&u.key);
             self.number(u.start.into());
@@ -64,6 +69,9 @@ impl<'a> Writer<'a> {
             self.print(u.body);
             self.string(&u.inside);
             for names in [&u.defines, &u.owners, &u.self_type, &u.mentions, &u.body_mentions, &u.dotted, &u.bare, &u.rooted, &u.through] {
+                self.strings(names.iter());
+            }
+            if let Some(names) = &u.silent {
                 self.strings(names.iter());
             }
         }
@@ -109,6 +117,7 @@ pub fn write(index: &Index) -> Vec<u8> {
     }
     w.strings(index.always.iter());
     w.strings(index.external_traits.iter());
+    w.strings(index.external_macros.iter());
     w.count(index.packages.len());
     for package in &index.packages {
         w.string(&package.dir);
@@ -231,6 +240,7 @@ impl<'a> Reader<'a> {
             bare: self.strings()?,
             rooted: self.strings()?,
             through: self.strings()?,
+            silent: if flags & 32 != 0 { Some(self.strings()?) } else { None },
         })
     }
 
@@ -279,6 +289,7 @@ pub fn read(bytes: &[u8]) -> Result<Index, String> {
         key: r.list(|r| Ok((r.string()?, r.string()?)))?.into_iter().collect(),
         always: r.strings()?,
         external_traits: r.strings()?.into_iter().collect(),
+        external_macros: r.strings()?.into_iter().collect(),
         packages: r.list(|r| {
             let name = |r: &mut Reader<'_>| Ok((r.string()?, r.list(Reader::small)?.into_iter().collect()));
             Ok(Package { dir: r.string()?, names: r.list(|r| name(r))?.into_iter().collect(), sees: r.list(Reader::small)? })

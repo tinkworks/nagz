@@ -3,7 +3,7 @@
 
     facts_replay.py <nagz-hir-spike> <checkout to move> <index file> <first>..<last> [threads]
 
-Prints a Markdown table. Exit code 1 if an updated index isn't what a new one is. The checkout is moved: give it a clone."""
+Prints a Markdown table: "reached" is what a commit's change can reach, "left unknown" what of it the text alone doesn't answer. Exit code 1 if an updated index isn't what a new one is. The checkout is moved: give it a clone."""
 import re, subprocess, sys
 
 binary, repo, index, commits, *threads = sys.argv[1:]
@@ -30,8 +30,8 @@ code, said = facts("build")
 if code not in (0, 3) or "not saved" in said:
     sys.exit(f"no index of {first}: {said}")
 print(f"index of {first[:7]}: {number(r'done in ([0-9.]+) s', said)} s, {number(r', ([0-9]+) KB', said)} KB", flush=True)
-print("| commit | files | items edited | unknown | of | check | peak | update, engine loaded | bodies | differences |")
-print("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|", flush=True)
+print("| commit | files | items edited | reached | left unknown | of | check | peak | update, engine loaded | bodies | differences |")
+print("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|", flush=True)
 bad = 0
 for commit in git("rev-list", "--reverse", "--first-parent", commits).split():
     files = len(git("diff", "--name-only", f"{commit}~", commit, "--", "*.rs").split())
@@ -41,6 +41,7 @@ for commit in git("rev-list", "--reverse", "--first-parent", commits).split():
     differ = number(r"verified in [0-9.]+ s: (\d+) differences", verified)
     why = number(r"not used: (.*)\. No type lint", checked, "")
     row = [commit[:7], files, number(r"(\d+) of them edited", checked), number(r"(\d+) of \d+ items unknown", checked)]
+    row += [number(r"by their text; (\d+) are left", checked)]
     row += [number(r"of (\d+) items unknown", checked), number(r"checked in ([0-9.]+) s", checked), number(r"checked .* peak RSS (.*)", checked)]
     row += [number(r"answered in ([0-9.]+) s", verified), number(r"with (\d+) bodies", verified), differ]
     print("| " + " | ".join(map(str, row)) + " |" + (f" {why[:160]}" if why else ""), flush=True)

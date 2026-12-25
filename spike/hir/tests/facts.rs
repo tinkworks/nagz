@@ -166,6 +166,95 @@ fn an_edit_of_a_path_dependency_outside_is_another_key() {
     is_refused(&dir, "facts-outside-dep");
 }
 
+/// `check` where a variable has this value.
+fn check_with(dir: &Path, variable: &str, value: &str) -> (i32, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nagz-hir-spike"));
+    let out = command.env(variable, value).arg(dir).arg("--facts").arg(dir.with_extension("index")).arg("check").output();
+    let out = out.expect("the binary runs");
+    (out.status.code().expect("an exit code"), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// A script writes other code once what it reads is another, wherever that is.
+#[test]
+fn what_a_build_script_says_it_reads_is_part_of_the_key() {
+    let script = |more: &str| {
+        format!(
+            "fn main() {{
+                println!(\"cargo::rerun-if-changed=../facts-reads.txt\");
+                println!(\"cargo::rerun-if-env-changed=NAGZ_FACTS_TEST\");
+                {more}
+                let made = std::fs::read_to_string(\"../facts-reads.txt\").expect(\"a file\");
+                std::fs::write(std::path::Path::new(&std::env::var(\"OUT_DIR\").expect(\"set\")).join(\"made.rs\"), made).expect(\"a file\");
+            }}"
+        )
+    };
+    let lib = "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\npub fn f() { make().unwrap(); }\n";
+    let dir = krate("reads", &[("src/lib.rs", lib), ("build.rs", &script(""))]);
+    let reads = dir.with_file_name("facts-reads.txt");
+    let _ = std::fs::remove_file(dir.with_extension("index"));
+    let gives = |ty: &str| std::fs::write(&reads, format!("pub fn make() -> {ty} {{ loop {{}} }}")).expect("a file");
+    gives("Option<u8>");
+    let (code, _, said) = facts(&dir, "build");
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(facts(&dir, "check").1, at(&["src/lib.rs:2"]));
+    gives("std::sync::MutexGuard<'static, u8>");
+    is_refused(&dir, "what a build script reads: ");
+    gives("Option<u8>");
+    assert_eq!(facts(&dir, "check").0, 0);
+    let (code, said) = check_with(&dir, "NAGZ_FACTS_TEST", "1");
+    assert!(code == 3 && said.contains("variable for a build script: NAGZ_FACTS_TEST"), "{said}");
+    // Another script can read something else: an update has that in its key.
+    std::fs::write(dir.join("build.rs"), script("println!(\"cargo::rerun-if-changed=../facts-reads-too.txt\");")).expect("a file");
+    is_refused(&dir, "build.rs is run at compile time");
+    let (code, _, said) = facts(&dir, "update");
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(facts(&dir, "check").0, 0);
+    let too = dir.with_file_name("facts-reads-too.txt");
+    std::fs::write(&too, "").expect("a file");
+    is_refused(&dir, "facts-reads-too.txt");
+    std::fs::remove_file(too).expect("a file");
+}
+
+/// For cargo such a script reads all of its package.
+#[test]
+fn a_build_script_that_says_nothing_may_read_the_sources() {
+    let reads = "fn main() { assert!(!std::fs::read(\"src/a.rs\").unwrap().is_empty()); }";
+    let links = "fn main() { if std::env::var(\"CARGO_CFG_TARGET_OS\").is_err() { println!(\"cargo::rustc-link-arg=-x\"); } }";
+    for (name, script, refused) in [("says-nothing", reads, true), ("only-links", links, false)] {
+        let dir = krate(name, &[("src/lib.rs", LIB), ("src/a.rs", A), ("build.rs", script)]);
+        let _ = std::fs::remove_file(dir.with_extension("index"));
+        assert_eq!(facts(&dir, "build").0, 0);
+        assert_eq!(facts(&dir, "check").0, 0);
+        std::fs::write(dir.join("src/a.rs"), format!("// A comment.\n{A}")).expect("a file");
+        if refused {
+            is_refused(&dir, "what a build script reads: ");
+        } else {
+            assert_eq!(facts(&dir, "check").0, 0);
+        }
+    }
+}
+
+/// An edited item in which nothing can fire has its answer in its text, and one in which something may hasn't.
+#[test]
+fn an_edit_that_no_lint_can_fire_in_is_answered() {
+    let dir = built("answered");
+    let write = |b: &str| std::fs::write(dir.join("src/a.rs"), format!("{A}{b}")).expect("a file");
+    write("pub fn b(n: u8) -> u8 { assert_eq!(n, 1); let m = n; m }\n");
+    let (code, _, said) = facts(&dir, "check");
+    assert_eq!(code, 0, "{said}");
+    write("pub fn b(n: u8) -> u8 { make().unwrap(); n }\n");
+    let (code, _, said) = facts(&dir, "check");
+    assert!(code == 3 && said.contains("not known: src/a.rs:3 Fn b"), "{said}");
+    // The place of a finding that the index has, and the item has none now.
+    std::fs::write(dir.join("src/a.rs"), A.replace("make().unwrap();", "let a = make();")).expect("a file");
+    let (code, found, said) = facts(&dir, "check");
+    assert_eq!((code, found), (0, at(&["src/lib.rs:2", "src/lib.rs:3"])), "{said}");
+    // The name is another macro's: what that writes isn't known.
+    write("pub fn b(n: u8) -> u8 { assert_eq!(n, 1); n }\nmacro_rules! assert_eq { ($a:expr, $b:expr) => { make().unwrap() } }\n");
+    let (code, _, said) = facts(&dir, "check");
+    assert!(code == 3 && said.contains("not known: src/a.rs:3 Fn b"), "{said}");
+}
+
 /// cargo reads the configuration of the directories above too.
 #[test]
 fn a_configuration_above_is_part_of_the_key() {

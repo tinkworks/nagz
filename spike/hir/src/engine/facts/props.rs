@@ -9,7 +9,7 @@ use tear_pbt::property;
 
 use super::super::props::{Choices, FILES, HOT, SLOTS, engine, lines, load, render, slot_at};
 use super::change::{Red, red};
-use super::{Index, Now, Texts, build, check, store, update};
+use super::{Index, Now, Texts, build, check, not_silent, store, unanswered, update};
 
 fn texts_of(choices: &Choices) -> Texts {
     FILES.iter().map(|(path, ..)| (*path).to_owned()).zip(render(choices)).collect()
@@ -33,6 +33,10 @@ fn agrees(old: &Index, now: &Now, engine: &mut super::Engine) -> Result<(Index, 
         let (missed, stale) = (findings.difference(&whole).cloned().collect(), whole.difference(&findings).cloned().collect());
         return Err(format!("a new index misses {:#?} and adds {:#?}", lines(&missed), lines(&stale)));
     }
+    let wrong = not_silent(&new, now);
+    if !wrong.is_empty() {
+        return Err(format!("items that no lint can fire in: {wrong:#?}"));
+    }
     let red = red(old, &now.files, &now.includes);
     let items: usize = now.files.values().map(|o| o.units.len()).sum();
     if red.all.is_some() {
@@ -54,7 +58,23 @@ fn agrees(old: &Index, now: &Now, engine: &mut super::Engine) -> Result<(Index, 
     if !stale.is_empty() {
         return Err(format!("a check with no engine adds {:#?}", lines(&stale)));
     }
+    // Every finding that the check doesn't have is in an item that it says it has no answer for.
+    let left = Index { facts: only(&new, &unanswered(old, now, &red)), ..new.clone() };
+    let left = check(&left, now, &Red::default());
+    let hidden: BTreeSet<_> = findings.difference(&some).filter(|f| !left.contains(*f)).cloned().collect();
+    if !hidden.is_empty() {
+        return Err(format!("a check with no engine doesn't say that it has no answer for {:#?}", lines(&hidden)));
+    }
     Ok((new, items - red.count()))
+}
+
+/// The facts of an index for these units alone.
+fn only(index: &Index, units: &Red) -> BTreeMap<String, Vec<super::Fact>> {
+    let mut facts = index.facts.clone();
+    for (file, facts) in &mut facts {
+        (0..).zip(facts).filter(|(n, _)| !units.has(file, *n)).for_each(|(_, f)| f.sites.clear());
+    }
+    facts
 }
 
 #[derive(Default)]
