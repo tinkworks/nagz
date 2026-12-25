@@ -76,7 +76,7 @@ pub(super) fn async_fn(at: &At<'_>) -> Option<Suggestion> {
         None => format!("async {head}{output}"),
     };
     let block = body.syntax().text_range();
-    let inner = reindented(at.source(future.stmt_list()?.syntax().text_range()), at.indent(block.start()));
+    let inner = reindented(at.source(future.stmt_list()?.syntax().text_range()), at.indent(block.start()))?;
     let header = TextRange::new(at.start, arrow.syntax().text_range().end());
     sure("make the function `async` and return the output of the future directly", vec![edit(header, new), edit(block, inner)])
 }

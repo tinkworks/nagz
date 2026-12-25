@@ -5,7 +5,7 @@ use super::sugg::{Binding, Sugg, binding, peel_parens, with_parens};
 use super::{Applicability, At, Suggestion, edit, span, sure, unsure};
 use crate::source::head_start;
 use crate::syntax::peel_blocks;
-use ra_ap_syntax::ast::{self, AstNode, HasAttrs, HasLoopBody, HasName};
+use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasAttrs, HasLoopBody, HasName};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 use std::collections::BTreeSet;
 
@@ -65,7 +65,7 @@ pub(super) fn single_element(at: &At<'_>) -> Option<Suggestion> {
     };
     let (value, prefix) = element(this.iterable()?)?;
     let bare = peel_parens(value.clone())?;
-    if matches!(bare, ast::Expr::RangeExpr(_)) {
+    if matches!(bare, ast::Expr::RangeExpr(_)) || may_borrow_a_temporary(value.syntax()) {
         return None;
     }
     let mut text = at.source(value.syntax().text_range()).to_string();
@@ -96,6 +96,45 @@ pub(super) fn single_element(at: &At<'_>) -> Option<Suggestion> {
     let indent = " ".repeat(at.indent(head_start(&first)));
     let new = format!("{{\n{indent}let {name} = {prefix}{text};{body}}}");
     sure("try", vec![edit(span(at.start, this.syntax().text_range().end())?, new)])
+}
+
+/// Whether `element` may need a temporary for longer than a `let` keeps it, as `String::new().as_str()` does: what is in the head of a `for`
+/// lives until the loop ends, a lock's guard too.
+fn may_borrow_a_temporary(element: &SyntaxNode) -> bool {
+    // What isn't a new value, or is one that Rust makes a constant of. The parts of a place are looked at by themselves.
+    let lasts = |e: Option<ast::Expr>| {
+        e.and_then(peel_parens).is_some_and(|e| match &e {
+            ast::Expr::PrefixExpr(p) => p.op_kind() == Some(ast::UnaryOp::Deref),
+            _ => matches!(
+                e,
+                ast::Expr::PathExpr(_) | ast::Expr::Literal(_) | ast::Expr::FieldExpr(_) | ast::Expr::IndexExpr(_) | ast::Expr::RefExpr(_)
+            ),
+        })
+    };
+    let is_argument_fine = |argument: ast::Expr| {
+        argument.syntax().descendants().all(|n| match n.kind() {
+            SyntaxKind::CALL_EXPR | SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::MACRO_EXPR => false,
+            SyntaxKind::REF_EXPR => lasts(ast::RefExpr::cast(n).and_then(|r| r.expr())),
+            _ => true,
+        })
+    };
+    let is_fine = |n: SyntaxNode| match ast::Expr::cast(n) {
+        Some(ast::Expr::MethodCallExpr(call)) => {
+            let receiver = call.receiver();
+            lasts(receiver.clone()) && receiver.into_iter().chain(call.arg_list().into_iter().flat_map(|l| l.args())).all(is_argument_fine)
+        }
+        Some(ast::Expr::CallExpr(call)) => call.arg_list().into_iter().flat_map(|l| l.args()).all(is_argument_fine),
+        Some(ast::Expr::FieldExpr(field)) => lasts(field.expr()),
+        Some(ast::Expr::IndexExpr(index)) => lasts(index.base()),
+        Some(ast::Expr::PrefixExpr(p)) if p.op_kind() == Some(ast::UnaryOp::Deref) => lasts(p.expr()),
+        // What a macro does with a call in its arguments isn't known.
+        Some(ast::Expr::MacroExpr(m)) => {
+            let tree = m.macro_call().and_then(|call| call.token_tree());
+            tree.is_some_and(|t| t.syntax().children().next().is_none())
+        }
+        _ => true,
+    };
+    !element.descendants().all(is_fine)
 }
 
 fn binds_as_loosely_as_a_reference(e: &ast::Expr) -> bool {
@@ -136,7 +175,8 @@ pub(super) fn single_binding(at: &At<'_>) -> Option<Suggestion> {
     let outer = with_parens(this.syntax());
     let parent = outer.parent()?;
     let range = outer.text_range();
-    let mut body = reindented(at.source(value.syntax().text_range()), at.indent(range.start()));
+    let (source, indent) = (at.source(value.syntax().text_range()), at.indent(range.start()));
+    let mut body = reindented_after(source, 1, indent);
     let is_block =
         matches!(&value, ast::Expr::BlockExpr(b) if b.async_token().is_none() && b.gen_token().is_none() && b.const_token().is_none());
     if ast::ExprStmt::cast(parent.clone()).is_some_and(|s| s.semicolon_token().is_none()) && !is_block {
@@ -155,6 +195,8 @@ pub(super) fn single_binding(at: &At<'_>) -> Option<Suggestion> {
         if outer != *at.node || ((is_operand || binding(&outer) != Binding::Loose) && !is_whole) {
             return None;
         }
+        // The other edits are only shown, and are what clippy shows.
+        reindented(source, indent)?;
         return sure("consider using the match body instead", vec![edit(range, body)]);
     }
     let of = Single { at, outer, scrutinee: this.expr()?.syntax().clone(), pat: arm.pat()?.syntax().clone(), body };
@@ -191,7 +233,7 @@ impl Single<'_> {
         let inner = " ".repeat(line_of(&self.pat));
         let indent_of = |text: &str, line| text.lines().nth(line).and_then(|l| l.find(|c: char| !c.is_whitespace())).unwrap_or(0);
         let body = if place.is_some() || !self.body.starts_with('{') {
-            reindented(&self.body, indent_of(&self.body, 1))
+            reindented_after(&self.body, 1, indent_of(&self.body, 1))
         } else {
             let body = self.body.trim_start_matches('{').trim_end_matches('}').trim();
             reindented_after(body, 0, indent_of(body, 0).saturating_sub(4))

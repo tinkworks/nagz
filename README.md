@@ -178,6 +178,8 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `non_ascii_literal` on a text that isn't composed: what clippy writes is up to the level of `unicode_not_nfc`;
 - `single_component_path_imports` under an attribute, which would go to the next item;
 - `needless_return`: on `return m!() + 1`, as the macro may expand to a block; on a `return` in an arm of a `match` whose other arms have a value; and on one with an attribute;
+- any lint whose edit moves lines to another indentation, such as `manual_async_fn` and `match_single_binding`, on code with a string of several lines
+  that would have other spaces in it;
 - `needless_ifs`: when a macro, a struct or what looks like a constructor in the condition says whether it does anything;
 - `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust;
 - `disallowed_methods` on a path with generic arguments, as `size_of::<T>()`: clippy writes the `replacement` over all of it, and they would go. The help stays in what the finding says;
@@ -191,7 +193,8 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `print_literal` and `write_literal` when a width or a precision is an argument by its index (`{:1$}`), which may be another's after the edit;
   and on a literal with a brace written as an escape (`"\x7b"`), which would open a placeholder, or with a `\` at the end of a line;
 - `single_element_loop` on `&mut [a]` or `[a].iter_mut()`: the array has a copy of the variable `a`, and clippy's `let x = &mut a` changes `a` itself;
-  and on `[a].into_iter()` before edition 2021, where it gives a `&a` and clippy writes `let x = a`;
+  on `[a].into_iter()` before edition 2021, where it gives a `&a` and clippy writes `let x = a`;
+  and where a call, a macro or an operator's result is borrowed inside the element, as in `[String::from("a").as_str()]`: the loop keeps it to its end, and a `let` drops it;
 - `unnested_or_patterns` on a range that needs its parentheses, after a `&` or, as `1..`, in a slice: clippy drops them;
   and where rustc's printer would write what isn't touched in another way: a macro, generic arguments, or more than 78 characters.
 

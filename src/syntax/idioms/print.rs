@@ -262,8 +262,8 @@ fn holds(literal: &ast::Expr) -> bool {
         return true;
     }
     let braces = |text: &str| text.chars().filter(|c| matches!(c, '{' | '}')).count();
-    // Those of a `\u{..}` are in the text, and not in the value.
-    let written = braces(text) - 2 * text.matches("\\u{").count();
+    // Those of a `\u{..}` are in the text, and not in the value. The `\` may be an escaped one, with a `u{` after it.
+    let Some(written) = braces(text).checked_sub(2 * text.matches("\\u{").count()) else { return false };
     let value = match literal.kind() {
         ast::LiteralKind::String(s) => s.value().ok().map(|v| braces(&v)),
         ast::LiteralKind::Char(c) => c.value().ok().map(|v| braces(v.encode_utf8(&mut [0; 4]))),

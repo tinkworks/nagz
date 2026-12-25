@@ -108,16 +108,58 @@ pub(super) fn collapsible_else_if(at: &At<'_>) -> Option<Suggestion> {
     // An `expect` of the lint on the `if` isn't part of what clippy copies.
     let copied = TextRange::new(head_start(inner.syntax()), inner.syntax().text_range().end());
     let space = if at.text[..usize::from(at.start)].ends_with(char::is_whitespace) { "" } else { " " };
-    let new = format!("{space}{}", reindented(at.source(copied), at.indent(at.start)));
+    let new = format!("{space}{}", reindented(at.source(copied), at.indent(at.start))?);
     sure(help, vec![edit(block.syntax().text_range(), new)])
 }
 
-/// Clippy's `reindent_multiline`: `text` with its lines after the first moved so that the least indented has `indent`.
-pub(super) fn reindented(text: &str, indent: usize) -> String {
-    reindented_after(text, 1, indent)
+/// Clippy's `reindent_multiline`: `text` with its lines after the first moved so that the least indented has `indent`. `None` where that changes the
+/// value of a string of several lines: clippy moves those lines too.
+pub(super) fn reindented(text: &str, indent: usize) -> Option<String> {
+    let new = reindented_after(text, 1, indent);
+    (long_strings(text) == long_strings(&new)).then_some(new)
 }
 
-/// The same, with the first `skip` lines left as they are.
+/// The string literals of `text` that have several lines, without what a `\\` at the end of a line takes away.
+fn long_strings(text: &str) -> Vec<String> {
+    use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind as L, TokenKind, tokenize};
+    if !text.contains('"') || !text.contains('\n') {
+        return Vec::new();
+    }
+    let mut at = 0;
+    let mut found = Vec::new();
+    for token in tokenize(text, FrontmatterAllowed::No) {
+        let start = at;
+        at += token.len as usize;
+        let TokenKind::Literal { kind, .. } = token.kind else { continue };
+        let literal = &text[start..at];
+        if !literal.contains('\n') {
+            continue;
+        }
+        // Rust reads the two characters as one.
+        let literal = literal.replace("\r\n", "\n");
+        let is_raw = matches!(kind, L::RawStr { .. } | L::RawByteStr { .. } | L::RawCStr { .. });
+        found.push(if is_raw { literal } else { without_continuations(&literal) });
+    }
+    found
+}
+
+fn without_continuations(literal: &str) -> String {
+    let mut out = String::with_capacity(literal.len());
+    let mut chars = literal.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+        } else if chars.peek() == Some(&'\n') {
+            while chars.next_if(|c| matches!(c, ' ' | '\t' | '\n' | '\r')).is_some() {}
+        } else {
+            out.push(c);
+            out.extend(chars.next());
+        }
+    }
+    out
+}
+
+/// The same as [`reindented`], with the first `skip` lines left as they are, and whatever it does to a string.
 pub(super) fn reindented_after(text: &str, skip: usize, indent: usize) -> String {
     [' ', '\t', ' '].into_iter().fold(text.to_string(), |text, with| {
         let after = |line: &str| line.find(|c| c != with).unwrap_or(line.len());

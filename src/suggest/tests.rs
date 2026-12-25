@@ -312,6 +312,7 @@ fn no_edit_changes_what_binds() {
         (Lint::PrintLiteral, "println!(\"{} {}\", \"{\\u{7d}\", b);"),
         (Lint::PrintLiteral, "println!(\"{} {}\", '\\x7b', b);"),
         (Lint::PrintLiteral, "println!(\"{} {}\", \"a\\\n\", b);"),
+        (Lint::PrintLiteral, "println!(\"{} {}\", \"\\\\u{\", b);"),
         // rustc's printer has its own spaces in these, and clippy writes no name for the field.
         (Lint::UnnestedOrPatterns, "if let A::<u8, u8>(1) | A::<u8, u8>(2) = c {}"),
         (Lint::UnnestedOrPatterns, "if let S { a } | S { a: 1 } = c {}"),
@@ -324,6 +325,59 @@ fn no_edit_changes_what_binds() {
     for (lint, text) in cases {
         let text = format!("fn f() {{ {text} }}\n");
         assert_eq!(suggested(lint, &text, &only(lint)), (Vec::new(), 1), "{lint:?} in {text}");
+    }
+}
+
+/// Clippy's edit moves the lines of a string with those around it.
+#[test]
+fn no_string_of_several_lines_is_moved() {
+    let future =
+        |body: &str| format!("use std::future::Future;\nfn f() -> impl Future<Output = u8> {{\n    async {{\n{body}\n    }}\n}}\n");
+    let single = |body: &str| format!("fn f() {{\n    let a = match b {{\n        _ => g(\n{body}\n        ),\n    }};\n}}\n");
+    let collapsed =
+        |body: &str| format!("fn f() {{\n    if a {{\n        g();\n    }} else {{\n        if b {{\n{body}\n        }}\n    }}\n}}\n");
+    for lint in [Lint::ManualAsyncFn, Lint::MatchSingleBinding, Lint::CollapsibleElseIf] {
+        let text = |body: &str| match lint {
+            Lint::ManualAsyncFn => future(body),
+            Lint::MatchSingleBinding => single(body),
+            _ => collapsed(body),
+        };
+        for moved in ["\"\n            b\n        \"", "br#\"\n            b\\\n            \"#", "m!(\"a\n            b\")"] {
+            let text = text(&format!("            {moved}"));
+            assert_eq!(suggested(lint, &text, &only(lint)), (Vec::new(), 1), "{lint:?} in {text}");
+        }
+        // One with nothing before its lines' text but what a `\\` takes away has the same value.
+        for same in ["\"a \\\n             b\"", "\"a\\n\""] {
+            let text = text(&format!("            {same}"));
+            let (suggestions, none) = suggested(lint, &text, &only(lint));
+            assert_eq!((suggestions.len(), none), (1, 0), "{lint:?} in {text}");
+        }
+    }
+}
+
+/// What is in the head of a `for` lives until the loop ends, and in a `let` until its `;`.
+#[test]
+fn a_loop_that_keeps_a_temporary_is_left() {
+    let lint = Lint::SingleElementLoop;
+    let kept = [
+        "String::from(\"a\").as_str()",
+        "format!(\"a\").as_str()",
+        "(a + b).as_str()",
+        "g(&h())",
+        "g(&(a + b))",
+        "g(S { a: &h() })",
+        "a.lock().unwrap().b",
+        "*a.lock()",
+        "a.b(&m!())",
+        "m!(g().as_str())",
+    ];
+    for element in kept {
+        let text = format!("fn f() {{ for x in [{element}] {{ i(x); }} }}\n");
+        assert_eq!(suggested(lint, &text, &only(lint)), (Vec::new(), 1), "{text}");
+    }
+    for element in ["g()", "a.b()", "a.b[0].c(&d, \"e\", 1 + 2)", "g(&a.b, *c)", "&g()", "m!(a)", "a + b"] {
+        let text = format!("fn f() {{ for x in [{element}] {{ i(x); }} }}\n");
+        assert_eq!(fixed(lint, &text).0, format!("fn f() {{ {{\nlet x = {element}; i(x); }} }}\n"));
     }
 }
 
