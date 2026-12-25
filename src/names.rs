@@ -427,7 +427,8 @@ impl<'c, 'a> Names<'c, 'a> {
 
     /// Whether the item `i` of the module `m` gives its name to others, or, a glob, the names of its module.
     fn gives(&self, m: usize, i: usize) -> bool {
-        !self.gone.contains(&(m, i)) && !(self.strict && self.unsure.contains(&(m, i)))
+        let here = !self.gone.contains(&(m, i));
+        here && (!self.strict || !self.unsure.contains(&(m, i)))
     }
 
     fn count(&self) {

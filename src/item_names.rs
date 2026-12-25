@@ -602,7 +602,9 @@ mod tests {
         assert_eq!((exported(&glob, &config), private(&glob, &config)), (false, true));
         let by_file = format!("pub use inner::*;\n#[cfg({off})] pub use b::E;\nmod b {{ #![cfg({off})] pub struct E; }}");
         assert_eq!((exported(&by_file, &config), private(&by_file, &config)), (true, false));
-        // What may not be there doesn't surely export: a glob, an import or a module under a `cfg` that isn't known.
+        // What may not be there doesn't surely export: a glob or a module under a `cfg` that isn't known, as `has_x` where a build
+        // script may set it.
+        config.features.insert(crate::cfg::ANY_NAME.into());
         for unknown in ["not(debug_assertions)", "has_x"] {
             let hidden = format!("pub use super::inner::*; #[cfg({off})] struct E;");
             for text in [
@@ -618,6 +620,7 @@ mod tests {
             let both = format!("#[cfg({unknown})] pub use inner::*;\n#[cfg({off})] struct E;\npub mod out {{ {hidden} }}");
             assert_eq!((exported(&both, &config), private(&both, &config)), (true, false), "{both}");
         }
+        config.features.remove(crate::cfg::ANY_NAME);
         // What a macro may export stays unknown.
         let by_macro = format!("{}\nm! {{ pub use inner::E; }}", hides(here));
         assert_eq!((exported(&by_macro, &config), private(&by_macro, &config)), (false, false));
