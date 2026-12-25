@@ -469,6 +469,11 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "clippy::manual_map": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 48
+  },
   "clippy::manual_non_exhaustive": {
     "both": 19,
     "nagz_only": 0,
@@ -998,6 +1003,11 @@
     "both": 23,
     "nagz_only": 0,
     "clippy_only": 0
+  },
+  "clippy::unneeded_struct_pattern": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 23
   },
   "clippy::unneeded_wildcard_pattern": {
     "both": 14,

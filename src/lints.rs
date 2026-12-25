@@ -100,6 +100,7 @@ pub enum Lint {
     ManualAssert,
     ManualAsyncFn,
     ManualCStrLiterals,
+    ManualMap,
     ManualNonExhaustive,
     ManualNoopWaker,
     ManualRangePatterns,
@@ -206,6 +207,7 @@ pub enum Lint {
     UnnecessaryLiteralBound,
     UnnecessarySelfImports,
     UnneededFieldPattern,
+    UnneededStructPattern,
     UnneededWildcardPattern,
     UnnestedOrPatterns,
     Unreachable,
@@ -336,6 +338,7 @@ impl Lint {
         Lint::ManualAssert,
         Lint::ManualAsyncFn,
         Lint::ManualCStrLiterals,
+        Lint::ManualMap,
         Lint::ManualNonExhaustive,
         Lint::ManualNoopWaker,
         Lint::ManualRangePatterns,
@@ -442,6 +445,7 @@ impl Lint {
         Lint::UnnecessaryLiteralBound,
         Lint::UnnecessarySelfImports,
         Lint::UnneededFieldPattern,
+        Lint::UnneededStructPattern,
         Lint::UnneededWildcardPattern,
         Lint::UnnestedOrPatterns,
         Lint::Unreachable,
@@ -566,6 +570,7 @@ impl Lint {
             Lint::ManualAssert => "clippy::manual_assert",
             Lint::ManualAsyncFn => "clippy::manual_async_fn",
             Lint::ManualCStrLiterals => "clippy::manual_c_str_literals",
+            Lint::ManualMap => "clippy::manual_map",
             Lint::ManualNonExhaustive => "clippy::manual_non_exhaustive",
             Lint::ManualNoopWaker => "clippy::manual_noop_waker",
             Lint::ManualRangePatterns => "clippy::manual_range_patterns",
@@ -672,6 +677,7 @@ impl Lint {
             Lint::UnnecessaryLiteralBound => "clippy::unnecessary_literal_bound",
             Lint::UnnecessarySelfImports => "clippy::unnecessary_self_imports",
             Lint::UnneededFieldPattern => "clippy::unneeded_field_pattern",
+            Lint::UnneededStructPattern => "clippy::unneeded_struct_pattern",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
             Lint::UnnestedOrPatterns => "clippy::unnested_or_patterns",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
@@ -704,6 +710,12 @@ impl Lint {
     pub fn from_name(name: &str) -> Option<Lint> {
         let name = crate::old_names::current(name);
         Lint::ALL.iter().copied().find(|l| l.name() == name)
+    }
+
+    /// Whether only the types of a workspace answer it: a run without `--types` doesn't check it, and says so.
+    #[must_use]
+    pub fn needs_types(self) -> bool {
+        matches!(self, Lint::ManualMap | Lint::UnneededStructPattern)
     }
 
     /// The level when nothing sets one: deny for clippy's `correctness`, warn for its other default groups, allow for
@@ -861,6 +873,7 @@ impl Lint {
             | Lint::ManualAsyncFn
             | Lint::ManualCStrLiterals
             | Lint::MacroMetavarsInUnsafe
+            | Lint::ManualMap
             | Lint::ManualNonExhaustive
             | Lint::ManualNoopWaker
             | Lint::ManualRangePatterns
@@ -924,6 +937,7 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::TypeComplexity
             | Lint::UnnecessaryClippyCfg
+            | Lint::UnneededStructPattern
             | Lint::UnneededWildcardPattern
             | Lint::UnsafeRemovedFromName
             | Lint::UnusedUnit
@@ -1021,6 +1035,7 @@ impl Lint {
             | Lint::LegacyNumericConstants
             | Lint::MainRecursion
             | Lint::ManualAsyncFn
+            | Lint::ManualMap
             | Lint::ManualNonExhaustive
             | Lint::MissingEnforcedImportRenames
             | Lint::MissingSafetyDoc
@@ -1049,6 +1064,7 @@ impl Lint {
             | Lint::TabsInDocComments
             | Lint::ToStringTraitImpl
             | Lint::ToplevelRefArg
+            | Lint::UnneededStructPattern
             | Lint::UnsafeRemovedFromName
             | Lint::UnusedUnit
             | Lint::UnusualByteGroupings
@@ -1233,6 +1249,10 @@ impl Lint {
                  a macro named after tests is on and that isn't one; code under a `cfg` that nagz can't tell to be off here is reported",
                 in_arguments!()
             ),
+            Lint::ManualMap | Lint::UnneededStructPattern => {
+                "it has findings with `--types` alone; and there none in a file that a build script writes, in code that rust-analyzer can't \
+                 read, which is an error, or in a file whose `mod` is among a macro's arguments under a `cfg` that `cfg(test)` turns off"
+            }
             Lint::AlmostCompleteRange => "a range that a macro writes",
             Lint::BuiltinTypeShadow => "an item that a macro writes",
             Lint::CrateInMacroDef => "a `#[macro_export]` in a `cfg_attr`",
