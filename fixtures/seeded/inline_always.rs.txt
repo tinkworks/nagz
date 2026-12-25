@@ -185,6 +185,30 @@ fn cfg_attr_off() {
     1;
 }
 
+#[cfg_attr(not(feature = "cargo-clippy"), inline(always))] //~ clippy::inline_always
+fn without_the_old_feature() {
+    1;
+}
+
+#[cfg_attr(feature = "cargo-clippy", inline)]
+#[inline(always)] //~ clippy::inline_always
+fn an_inline_of_the_old_feature_is_not_there() {
+    1;
+}
+
+#[cfg(not(test))]
+#[cfg_attr(test, inline(always))]
+fn never_in_tests() {
+    1;
+}
+
+#[cfg(test)]
+#[cfg_attr(test, inline)]
+#[inline(always)]
+fn only_in_tests() {
+    1;
+}
+
 // Not `always`, or not the first `inline`.
 #[inline]
 fn hint() {

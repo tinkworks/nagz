@@ -70,8 +70,21 @@ fn settled(atom: &str) -> Option<bool> {
     }
 }
 
+/// The feature that clippy once set in every package, and that nothing does now.
+pub(crate) const OLD_CLIPPY: &str = "cargo-clippy";
+
+/// In a package's features, says that the package has one named `name`, on or off.
+pub(crate) fn declared(name: &str) -> String {
+    format!("cfg:declared={name}")
+}
+
 /// [`settled`] in a package with the features `on`: the name of another tool isn't, where they say that something here may set it.
+/// [`OLD_CLIPPY`] is off in a package that doesn't declare it: no flag of cargo's turns such a feature on.
 fn settled_in(atom: &str, on: &BTreeSet<String>) -> Option<bool> {
+    if key(atom) == "feature" && value_of(atom) == OLD_CLIPPY {
+        let may_be_on = [OLD_CLIPPY.to_string(), declared(OLD_CLIPPY), asked_for(OLD_CLIPPY)].iter().any(|name| on.contains(name));
+        return if may_be_on { None } else { Some(false) };
+    }
     settled(atom).filter(|&is_on| is_on || !on.contains(&of_cfg(atom)))
 }
 
@@ -785,6 +798,25 @@ mod tests {
         assert_eq!(known("any()"), Some(false));
         assert_eq!(known("all(unix,clippy)"), None);
         assert_eq!(known("feature=\"a,b(\""), None);
+    }
+
+    /// Clippy 1.100.1 sets no feature: `cargo-clippy` is one like any other, and off for good in a package that has none of the name.
+    #[test]
+    fn the_feature_that_clippy_once_set_is_off_where_no_package_declares_it() {
+        let none = BTreeSet::new();
+        for (text, want) in [
+            ("feature=\"cargo-clippy\"", Some(false)),
+            ("feature=r\"cargo-clippy\"", Some(false)),
+            ("not(feature=\"cargo-clippy\")", Some(true)),
+            ("any(clippy,feature=\"cargo-clippy\")", Some(true)),
+            ("feature=\"cargo-clippy-x\"", None),
+            ("foo=\"cargo-clippy\"", None),
+        ] {
+            assert_eq!((holds_in(text, false, &none), known_in(text, &none)), (want, want), "{text}");
+        }
+        for name in [OLD_CLIPPY.to_string(), declared(OLD_CLIPPY), asked_for(OLD_CLIPPY)] {
+            assert_eq!(known_in("feature=\"cargo-clippy\"", &BTreeSet::from([name])), None);
+        }
     }
 
     #[test]

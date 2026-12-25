@@ -5,7 +5,7 @@ use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&super::Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     let Some(token) = ast::Literal::cast(node.clone()).map(|l| l.token()) else { return };
     let prefix = match token.kind() {
         SyntaxKind::STRING => "r",
@@ -28,9 +28,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&super::
     if config.allow_one_hash_in_raw_strings {
         required = required.max(1);
     }
-    // `needless_raw_strings` is looked at before this, and is none of this when it is expected.
-    let hidden = !content.contains(['\\', '"']) && super::shadows::is_expected(node, outside, Lint::NeedlessRawStrings);
-    if required < max && !hidden {
+    if required < max {
         sink(Lint::NeedlessRawStringHashes, node, start, "unnecessary hashes around raw string literal".into());
     }
 }

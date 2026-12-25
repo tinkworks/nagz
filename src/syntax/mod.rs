@@ -123,8 +123,7 @@ pub(crate) fn lint(
         check(node, config, own, None, &mut sink);
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
         if name.text() == "dbg" {
-            metered("invisible_characters", || invisible::dbg_call(node, own, &mut sink));
-            metered("unicode", || unicode::dbg_call(node, own, &mut sink));
+            dbg_call(node, own, &mut sink);
         }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
@@ -132,6 +131,12 @@ pub(crate) fn lint(
             report(lint, node, start, message.into_owned(), &scope);
         });
     }
+}
+
+/// Run the lints that read the text of a `dbg!`'s arguments on `call`, one by that name.
+fn dbg_call(call: &SyntaxNode, own: &arguments::OwnMacros<'_>, sink: &mut Sink<'_>) {
+    metered("invisible_characters", || invisible::dbg_call(call, own, sink));
+    metered("unicode", || unicode::dbg_call(call, own, sink));
 }
 
 /// What a lint may ask of beside its node.
@@ -367,7 +372,7 @@ static FAMILIES: &[Family] = {
             Lint::UnusualByteGroupings,
             Lint::ZeroPrefixedLiteral,
         ]),
-        given("raw_strings", |kind| kind == K::LITERAL, |node, at, sink| raw_strings::check(node, at.config, at.outside, sink))
+        given("raw_strings", |kind| kind == K::LITERAL, |node, at, sink| raw_strings::check(node, at.config, sink))
             .of(&[Lint::NeedlessRawStringHashes, Lint::NeedlessRawStrings]),
         given("unicode", |kind| kind == K::LITERAL, |node, at, sink| unicode::check(node, at.outside, sink))
             .of(&[Lint::NonAsciiLiteral, Lint::UnicodeNotNfc]),

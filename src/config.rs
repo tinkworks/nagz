@@ -690,6 +690,15 @@ impl Config {
         self.level_from(own, Level::Deny, &|name| aside.named(name), test, cfgs, attrs) == Level::Allow
     }
 
+    /// [`Config::allows`] for a lint that nagz has, checked or not.
+    pub(crate) fn allows_lint<'a>(&self, lint: Lint, test: bool, cfgs: &[&str], attrs: impl Iterator<Item = &'a str>) -> bool {
+        if self.force_warn.contains(&lint) {
+            return false;
+        }
+        let own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
+        self.level_from(own, Level::Deny, &|name| names(lint, name), test, cfgs, attrs) == Level::Allow
+    }
+
     /// The level that `own`, a manifest's, comes to by the command line and by `attrs`; `expect`
     /// is the level that an `expect` sets, and `named` says how a name names the lint.
     fn level_from<'a>(
@@ -724,12 +733,9 @@ impl Config {
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
-    /// whether they have `cfg(test)`. clippy prints a finding for each. One that is off has levels only where it hides
-    /// another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own. So has one that isn't
-    /// printed ([`Config::is_silent`]), and its level is then `allow`, which is there for nothing else.
+    /// whether they have `cfg(test)`. clippy prints a finding for each, but for what it keeps to itself ([`Config::is_silent`]).
     pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], cfgs: &[&str], attrs: &[&str]) -> BTreeSet<Level> {
-        let hides = crate::syntax::shadows::hides_one_of(lint, &self.on);
-        if !self.on.has(lint) && !hides {
+        if !self.on.has(lint) {
             return BTreeSet::new();
         }
         let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
@@ -737,8 +743,7 @@ impl Config {
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
         let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
         let levels = builds.iter().map(|&test| self.level_if_on(lint, test, cfgs, attrs.iter().copied()));
-        let levels = levels.filter(|&l| l != Level::Allow);
-        levels.map(|l| if self.is_silent(lint, l) { Level::Allow } else { l }).filter(|&l| l != Level::Allow || hides).collect()
+        levels.filter(|&l| l != Level::Allow && !self.is_silent(lint, l)).collect()
     }
 
     /// Apply a `clippy.toml`: the options that the ported lints read, which are the fields of [`Config`] named after

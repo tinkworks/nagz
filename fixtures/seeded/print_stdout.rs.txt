@@ -84,6 +84,28 @@ mod renamed {
     }
 }
 
+mod renamed_after_a_comment {
+    use std::println // a comment
+        as tell;
+    fn f() {
+        tell!("x"); //~ clippy::print_stdout
+    }
+}
+
+// std itself under another name, in the module that names it so.
+mod renamed_std {
+    use std as s;
+    fn f() {
+        s::println!("x"); //~ clippy::print_stdout
+    }
+    mod inner {
+        use std::{self as t};
+        fn f() {
+            t::print!("x"); //~ clippy::print_stdout
+        }
+    }
+}
+
 mod rename_in_one_module {
     use std::println as clash;
 }

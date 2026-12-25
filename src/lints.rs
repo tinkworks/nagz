@@ -1207,7 +1207,7 @@ impl Lint {
                 "a macro of that name that comes from another crate by `#[macro_use]` is taken for std's; a call of std's \
                  is missed in a package where a file gives the name to a macro that others may call; in another macro's arguments, a call \
                  that the macro drops or rewrites, or puts whole in an expression of its own where it isn't std's (clippy finds a `dbg!` there); with `allow-dbg-in-tests`, a function that another file's macro makes a `#[test]` of; \
-                 a macro that `use std::dbg as d` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls",
+                 a macro that `use std::dbg as d` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `extern crate std as s; s::println!()`, and `s::println!()` in the arguments of another macro; a rename that another module than the `use`'s calls",
                 in_arguments!()
             ),
             Lint::DuplicateMod => {
@@ -1287,7 +1287,9 @@ impl Lint {
             Lint::NeedlessArbitrarySelfType => "a method that a macro writes or an attribute macro rewrites",
             Lint::NeedlessPubSelf => "an item in a macro's arguments",
             Lint::NonstandardMacroBraces => "a call in the body of a `macro`, and one that another macro writes",
-            Lint::NeedlessRawStrings | Lint::OctalEscapes => "a string in a macro's arguments other than std's",
+            Lint::NeedlessRawStringHashes | Lint::NeedlessRawStrings | Lint::OctalEscapes => {
+                "a string in a macro's arguments other than std's"
+            }
             Lint::OptionEnvUnwrap => "a call in a macro's arguments other than std's",
             Lint::PossibleMissingComma => "an array in a macro's arguments other than `vec!`'s",
             Lint::RedundantStaticLifetimes => {
@@ -1328,20 +1330,17 @@ impl Lint {
             Lint::InlineAlways => {
                 "a function that a macro writes or that is in another macro's arguments, or an `inline` in a `cfg_attr` that a feature or a target decides; a function whose body starts with a call of a macro that isn't std's, which may expand to nothing that clippy takes for work"
             }
-            Lint::NeedlessRawStringHashes => {
-                "a string in a macro's arguments other than std's; an `#[expect]` of `needless_raw_strings` in another file's crate root"
-            }
             Lint::NonAsciiLiteral => {
-                "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; a format string that a macro other than std's takes; the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
+                "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; one in the arguments of a macro that a `use` renames, or that is called by another name of `std` (`use std as s; s::dbg!(\"..\")`); a format string that a macro other than std's takes; the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
             }
             Lint::PrintStderr => {
-                "a call of std's macro in a file that gives the name to another macro elsewhere; a macro that `use std::println as p` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls; a call in the arguments of a macro that isn't std's, which clippy sees where the macro keeps it, or that a `macro_rules!` writes"
+                "a call of std's macro in a file that gives the name to another macro elsewhere; a macro that `use std::println as p` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `extern crate std as s; s::println!()`, and `s::println!()` in the arguments of another macro; a rename that another module than the `use`'s calls; a call in the arguments of a macro that isn't std's, which clippy sees where the macro keeps it, or that a `macro_rules!` writes"
             }
             Lint::PrintStdout => {
-                "a call of std's macro in a file that gives the name to another macro elsewhere; a macro that `use std::println as p` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls; a call in the arguments of a macro that isn't std's, which clippy sees where the macro keeps it, or that a `macro_rules!` writes; a build script is found by `build` in `Cargo.toml` and its modules"
+                "a call of std's macro in a file that gives the name to another macro elsewhere; a macro that `use std::println as p` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `extern crate std as s; s::println!()`, and `s::println!()` in the arguments of another macro; a rename that another module than the `use`'s calls; a call in the arguments of a macro that isn't std's, which clippy sees where the macro keeps it, or that a `macro_rules!` writes; a build script is found by `build` in `Cargo.toml` and its modules"
             }
             Lint::UnicodeNotNfc => {
-                "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; an `#[expect]` of `non_ascii_literal` in another file's crate root; the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
+                "a string in a macro's arguments other than std's, or in a `macro_rules!` that is called; one in the arguments of a macro that a `use` renames, or that is called by another name of `std` (`use std as s; s::dbg!(\"..\")`); the text after an argument in a format string, in a loop of a function that an attribute macro rewrites (`#[tokio::test]`)"
             }
             Lint::BlanketClippyRestrictionLints => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature \
