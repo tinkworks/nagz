@@ -3,6 +3,7 @@
 
     scripts/speed.py table --before NAGZ --after NAGZ --large DIR --small DIR [--reps N] [--threads N] [--default]
     scripts/speed.py record --base REV
+    scripts/speed.py targets --nagz NAGZ
 
 `table` runs two release builds of nagz on the commits that two git checkouts have, in turn, so that what else the
 machine does meets both. It prints Markdown: per workspace the time without a cache, with every file in it, and with one
@@ -13,11 +14,16 @@ Both check the lints in preview too, or with `--default` only those that a user 
 It exits 1 when the two print different findings.
 
 `record` fails when tests/speed/record.toml has a higher number than at REV and no new `why` says why.
+
+`targets` checks a release build against the owner's speed targets, tests/speed/targets.toml: it counts nagz's
+instructions with valgrind's cachegrind, so that the speed of the machine doesn't matter, and exits 1 when a run needs
+more than its target allows. It exits 2 when it couldn't measure. Linux on x86-64 only: elsewhere the counts differ.
 """
-import argparse, os, pathlib, platform, re, statistics, subprocess, sys, tempfile, time, tomllib
+import argparse, concurrent.futures, os, pathlib, platform, re, shutil, statistics, subprocess, sys, tempfile, time, tomllib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 RECORD = "tests/speed/record.toml"
+TARGETS = REPO / "tests/speed/targets.toml"
 MAC = sys.platform == "darwin"
 
 
@@ -155,6 +161,137 @@ def record(args):
     return 1 if found else 0
 
 
+class Unmeasured(Exception):
+    """A run that gave no number to judge."""
+
+
+def limit(target):
+    """The instructions that a target allows: those of the build whose time was measured, and as many as the time between
+    that and the target has room for, at the same speed or at `per_second` where most of that run wasn't nagz's own."""
+    speed = target.get("per_second", target["instructions"] / target["measured_seconds"])
+    return target["instructions"] + (target["seconds"] - target["measured_seconds"]) * speed
+
+
+def cold(parts, cached):
+    """The instructions of a run without a cache, from runs that each found all but one part of the files in the cache:
+    every one of them also did what the run that finds all of them does."""
+    return sum(parts) - (len(parts) - 1) * cached
+
+
+def split(sizes, parts):
+    """The files, by size, dealt out into parts that take about the same time."""
+    out = [[] for _ in range(parts)]
+    for i, file in enumerate(sorted(sizes, key=lambda f: (-sizes[f], f))):
+        out[i % parts if i // parts % 2 == 0 else parts - 1 - i % parts].append(file)
+    return out
+
+
+def counted(command, hits):
+    """The instructions of one run of nagz, without those of the git it starts. `hits` judges how many files were in the
+    cache, of how many: a cache that did something else would make the sum of the parts wrong."""
+    r = subprocess.run(["valgrind", "--tool=cachegrind", "--cache-sim=no", "--cachegrind-out-file=/dev/null", *command], capture_output=True, text=True)
+    refs, files = re.search(r"I\s+refs:\s+([\d,]+)", r.stderr), re.search(r"\b(?:files|changed)=(\d+) .*?\bcache_hits=(\d+)", r.stderr)
+    if r.returncode not in (0, 1) or not refs or not files or not int(files[1]) or not hits(int(files[2]), int(files[1])):
+        raise Unmeasured(f"{' '.join(command)}: exit {r.returncode}\n{r.stderr}")
+    return int(refs[1].replace(",", ""))
+
+
+def fetched(workspace, at):
+    """The workspace at its commit, checked out in `at`."""
+    git(".", "init", "-q", str(at))
+    git(at, "fetch", "-q", "--depth", "1", f"https://github.com/{workspace['repository']}", workspace["commit"])
+    git(at, "checkout", "-q", "--detach", workspace["commit"])  # A clone of a shallow repository has its HEAD alone.
+    return at
+
+
+def measure(nagz, workspace, tmp, pool):
+    """Start the runs of a workspace; gives a function that waits for them: instructions by run, and the peak in MB."""
+    lints, source = every_lint(nagz), tmp / "source"
+
+    def copy(name):
+        git(".", "clone", "-q", "--shared", str(source), str(tmp / name))
+        return tmp / name
+
+    whole = copy("whole")
+    peak = max(run([nagz, str(whole), "--threads", "4", *lints])[1]["peak"] for _ in range(3))
+    runs = {}
+    wanted = {t["run"] for t in workspace["targets"]}
+    if "cached" not in wanted:  # A small one: its run without a cache needs no parts.
+        runs["no cache"] = [pool.submit(counted, [nagz, str(whole), "--threads", "1", *lints], lambda hits, _: hits == 0)]
+    else:
+        cache = tmp / "cache.json"
+        run([nagz, str(whole), "--threads", "4", *lints, "--cache", str(cache)])
+
+        def with_cache(name, checkout, hits):
+            own = shutil.copy(cache, tmp / f"{name}.json")  # nagz locks and rewrites it.
+            return pool.submit(counted, [nagz, str(checkout), "--threads", "1", *lints, "--cache", str(own)], hits)
+
+        sizes = {f: (whole / f).stat().st_size for f in git(whole, "ls-files", "*.rs").splitlines()}
+        runs["no cache"] = []
+        for i, part in enumerate(split(sizes, os.cpu_count() or 1)):
+            changed = copy(f"part-{i}")
+            for file in part:
+                with (changed / file).open("a") as f:
+                    f.write("\n// Not in the cache.\n")
+            runs["no cache"].append(with_cache(f"part-{i}", changed, lambda hits, files: hits < files))
+        runs["cached"] = [with_cache("whole", whole, lambda hits, files: hits == files)]
+    if "one file changed" in wanted:
+        edited = copy("edited")
+        edit(edited)
+        runs["one file changed"] = [pool.submit(counted, [nagz, str(edited), "--threads", "1", *lints, "--base", "HEAD"], lambda *_: True)]
+
+    def wait():
+        got = {name: [f.result() for f in futures] for name, futures in runs.items()}
+        out = {name: values[0] for name, values in got.items()}
+        out["no cache"] = cold(got["no cache"], out.get("cached", 0))
+        return out, peak
+
+    return wait
+
+
+def judge(workspaces, measured):
+    """The table of the targets, and what is over: `measured` has instructions by run and the peak, by workspace."""
+    lines, over = ["| workspace | run | target | allows | needs | of it |", "|---|---|--:|--:|--:|--:|"], []
+
+    def row(name, what, target, unit, allowed, needs):
+        lines.append(f"| {name} | {what} | {target} | {allowed:,.{unit[1]}f} {unit[0]} | {needs:,.{unit[1]}f} {unit[0]} | {needs / allowed * 100:.0f}% |")
+        if needs > allowed:
+            over.append(f"{name}, {what}: over its target of {target}, by {(needs / allowed - 1) * 100:.1f}%")
+
+    for name, workspace in workspaces.items():
+        instructions, peak = measured[name]
+        for target in workspace["targets"]:
+            row(name, target["run"], f"{target['seconds']} s", ("G instructions", 2), limit(target) / 1e9, instructions[target["run"]] / 1e9)
+        row(name, "no cache, peak memory", f"{workspace['peak_mb']} MB", ("MB", 0), workspace["peak_mb"], peak)
+    return lines, over
+
+
+def targets(args):
+    if MAC or platform.machine() != "x86_64" or not shutil.which("valgrind"):
+        print("speed.py targets needs Linux on x86-64 and valgrind", file=sys.stderr)
+        return 2
+    workspaces = tomllib.loads(TARGETS.read_text())
+    nagz = str(pathlib.Path(args.nagz).resolve())
+    try:
+        # Not below cargo's target directory: nagz takes a clippy.toml and cargo's configuration from above its root, and would
+        # lint the workspaces at this repository's levels.
+        with tempfile.TemporaryDirectory(prefix="nagz-speed-") as tmp, concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+            places = {name: pathlib.Path(tmp) / name for name in workspaces}
+            for name, workspace in workspaces.items():
+                fetched(workspace, places[name] / "source")
+            waits = {name: measure(nagz, workspace, places[name], pool) for name, workspace in workspaces.items()}
+            measured = {name: wait() for name, wait in waits.items()}
+    except (Unmeasured, OSError, subprocess.CalledProcessError) as e:
+        print(f"speed.py targets couldn't measure: {e}\n{getattr(e, 'stderr', None) or ''}", file=sys.stderr)
+        return 2
+    lines, over = judge(workspaces, measured)
+    print("\n".join(lines))
+    for line in over:
+        print(f"\n{line}")
+        print(line, file=sys.stderr)
+    return 1 if over else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -165,8 +302,10 @@ def main():
     t.add_argument("--threads", type=int, default=4)
     t.add_argument("--default", action="store_true")
     commands.add_parser("record").add_argument("--base", required=True)
+    g = commands.add_parser("targets")
+    g.add_argument("--nagz", required=True)
     args = parser.parse_args()
-    sys.exit(table(args) if args.command == "table" else record(args))
+    sys.exit({"table": table, "record": record, "targets": targets}[args.command](args))
 
 
 if __name__ == "__main__":

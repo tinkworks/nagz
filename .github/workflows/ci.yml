@@ -14,13 +14,13 @@ on:
       job:
         description: Job to run, alone
         type: choice
-        options: [all, rust, types, fixtures, policy]
+        options: [all, rust, types, fixtures, speed, policy]
         default: all
       ref:
         description: Full commit SHA
         type: string
       test:
-        description: "rust job only: run just the tests matching this nextest filter (all then leaves out types and fixtures)"
+        description: "rust job only: run just the tests matching this nextest filter (all then leaves out types, fixtures and speed)"
         type: string
 
 concurrency:
@@ -131,7 +131,7 @@ jobs:
 
   # What the default build doesn't have: the doc-link check against real rustdoc (tests/doclinks.rs) and the lints on types
   # against real clippy (tests/types.rs).
-  # `rust`, `types` and `fixtures` run at the same time, each with a dependency cache of its own.
+  # `rust`, `types`, `fixtures` and `speed` run at the same time, each with a dependency cache of its own.
   types:
     needs: scope
     if: ${{ !cancelled() && (inputs.job == 'types' || (!inputs.job || inputs.job == 'all') && !inputs.test) && needs.scope.outputs.only != 'true' }}
@@ -231,6 +231,37 @@ jobs:
           path: ${{ steps.setup.outputs.deps-path }}
           key: ${{ steps.setup.outputs.deps-key }}
 
+  # The owner's speed targets (tests/speed/targets.toml; README, "Speed"), in instructions of the build that ships, which
+  # valgrind counts: a runner has no counter of its own, and its times vary. In a job of its own, as it keeps every core busy.
+  speed:
+    needs: scope
+    if: ${{ !cancelled() && (inputs.job == 'speed' || (!inputs.job || inputs.job == 'all') && !inputs.test) && needs.scope.outputs.only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: tinkworks/ci-setup@942d9da9bed2000b5e47b93f2f5128263db4f200 # v0.3.12
+        id: setup
+        with:
+          sha: ${{ inputs.ref }}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends valgrind
+      - run: cargo build --locked --release --bin nagz
+      - run: |
+          set -o pipefail
+          python3 -I scripts/speed.py targets --nagz target/release/nagz | tee -a "$GITHUB_STEP_SUMMARY"
+      # Only the crates that the job's build uses: the build above, named again, compiles nothing.
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
+        run: |
+          cargo build --locked --release --bin nagz --message-format=json >"$RUNNER_TEMP/release.json"
+          ci-setup prune --profile-dir target/release "$RUNNER_TEMP/release.json" ||
+            echo "::warning::ci-setup prune failed: the dependency cache is saved with what no build uses any more"
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.deps-path }}
+          key: ${{ steps.setup.outputs.deps-key }}
+
   # No compiling: dependencies, written rules, Cargo.lock, unused dependencies, workflows, shell, spelling.
   policy:
     needs: scope
@@ -286,7 +317,7 @@ jobs:
   # The one check to require. On main it also lists the merges this run covers.
   ci:
     if: always()
-    needs: [scope, rust, types, fixtures, policy]
+    needs: [scope, rust, types, fixtures, speed, policy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

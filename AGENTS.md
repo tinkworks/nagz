@@ -84,7 +84,8 @@ template, so a bump is made there and copied out, never here.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee or nagz ports since; a directory beside one holds the files it loads.
 - `src/speed.rs`, `tests/speed/` — the speed guard: the work of each lint on a fixed corpus, and its record.
-- `scripts/speed.py` — times of two builds side by side, for a pull request; and the check that the record only rises with a reason.
+- `scripts/speed.py` — times of two builds side by side, for a pull request; the check that the record only rises with a reason; and
+  `targets`, the owner's speed targets (`tests/speed/targets.toml`) in instructions that valgrind counts, which CI's job `speed` runs.
 - `scripts/fidelity.sh` — real clippy against the marks of `fixtures/*.rs.txt` (not `levels.rs.txt`, one with a `clippy.toml` of its own, or the
   seeded ones, which `scoreboard.py fixtures` runs).
 - `spike/hir/` — the tier 3 spike (#3): four lints that need types on `ra_ap_hir`, and `--facts`, an index of their answers

@@ -1458,6 +1458,36 @@ an allocation, only of a node that some lint wants and of those around it. A kin
 out would be a lint that never fires, so a test runs every such family on all nodes of the fixtures and wants the same findings.
 What a lint needs of a whole file it reads once, with `walk::nodes` and the kinds it needs, or adds to the names in `scan.rs`.
 
+The owner set speed targets on 2026-12-20, to hold until nagz is at parity with clippy (#68). CI's job `speed` checks them on every pull
+request, on simee at its pin of 2026-12-19 and on lock-rules:
+
+| workspace | no cache, 4 threads | cached | one file changed (`--base`) | peak memory |
+|---|--:|--:|--:|--:|
+| large (1,833 files) | at most 2 s | at most 0.25 s | at most 1 s | at most 256 MB |
+| lock-rules (11 files) | at most 0.1 s | | | at most 32 MB |
+
+```bash
+scripts/speed.py targets --nagz target/release/nagz   # Linux on x86-64, with valgrind; fetches the two workspaces
+```
+
+It counts the instructions of a release build with valgrind's cachegrind, so the speed of the machine doesn't matter, and exits 1 when
+a run needs more than its target allows. `tests/speed/targets.toml` says how a target in seconds became one in instructions: from the
+build that the times of 2026-12-20 are of. Valgrind runs one thread at a time, so the large run without a cache is counted in parts at
+the same time, one for each core: each finds all files but its own in a cache, and what every part repeats is taken off. For
+212905f that gives 45.35 G, where one whole run counted 45.87 G. A change that brings a run near its target makes something cheaper; the numbers there don't go up for it.
+
+Measured on 2026-12-25 on 4 vCPU and 15 GB, Linux 6.18, valgrind 3.22, with every lint in preview on (222), `scripts/speed.py targets`:
+
+| run | the target allows | 212905f, 85 lints | with the change below, 222 lints |
+|---|--:|--:|--:|
+| large, no cache | 80.98 G | 45.35 G | 73.65 G (91%) |
+| large, cached | 5.01 G | 4.01 G | 4.04 G (81%) |
+| large, one file changed | 4.55 G | 0.57 G | 1.37 G (30%) |
+| lock-rules, no cache | 1.25 G | 0.39 G | 0.65 G (52%) |
+
+The cached run was over its target, at 5.35 G: a file's key in the cache hashed the text of its package's whole configuration, which grows
+with every lint, once for each file. It is hashed once for each configuration now, and the keys are the same.
+
 Times are for people to read. A pull request that ports lints or changes the engine shows this table:
 
 ```bash
