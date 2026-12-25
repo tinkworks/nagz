@@ -302,12 +302,21 @@ impl Cache {
     /// [`Cache::key`] from the file's [`Cache::bytes_key`], so a file is hashed once.
     #[must_use]
     pub fn key_from(config: &Config, bytes_key: &str) -> String {
+        Cache::key_under(&Cache::config_key(config), bytes_key)
+    }
+
+    /// The part of [`Cache::key_from`] that is the same for every file under `config`. Its text is tens of kilobytes, so a
+    /// run asks for it once for each configuration.
+    pub(crate) fn config_key(config: &Config) -> String {
         // A `cfg_attr` for a target sets a level where clippy runs.
         let here = [std::env::consts::OS, std::env::consts::ARCH];
-        let mut key = hex(format!("{here:?}{config:?}").as_bytes(), &[]);
-        let of_file = hex(format!("nagz {ALGORITHM} {}\n{key}\n{bytes_key}", env!("CARGO_PKG_VERSION")).as_bytes(), &[]);
-        key.truncate(LEVELS);
-        key + &of_file
+        hex(format!("{here:?}{config:?}").as_bytes(), &[])
+    }
+
+    /// [`Cache::key_from`] from the [`Cache::config_key`] of the configuration.
+    pub(crate) fn key_under(config_key: &str, bytes_key: &str) -> String {
+        let of_file = hex(format!("nagz {ALGORITHM} {}\n{config_key}\n{bytes_key}", env!("CARGO_PKG_VERSION")).as_bytes(), &[]);
+        config_key[..LEVELS].to_owned() + &of_file
     }
 
     /// The findings kept under `key`.
