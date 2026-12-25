@@ -36,7 +36,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
             found.push((lint, start, message));
         });
         // clippy looks after `cfg`s are applied: what one takes away has no finding. Asked only for a finding.
-        if !found.is_empty() && !removed(node) {
+        if !found.is_empty() && !removed(node, config) {
             for (lint, start, message) in found {
                 sink(lint, node, start, message.into());
             }
@@ -52,13 +52,13 @@ thread_local! {
 
 /// Whether a `cfg` that doesn't hold in a clippy run is on `node` (an attribute's item, or a function) or on what is around
 /// it.
-fn removed(node: &SyntaxNode) -> bool {
+fn removed(node: &SyntaxNode, config: &Config) -> bool {
     let item = if node.kind() == SyntaxKind::ATTR { node.parent() } else { Some(node.clone()) };
     let Some(item) = item else { return false };
     LAST.with_borrow_mut(|last| match last {
         Some((known, answer)) if *known == item => *answer,
         _ => {
-            let answer = super::attributes::list::is_removed(&item);
+            let answer = super::attributes::list::is_removed(&item, &config.features);
             *last = Some((item, answer));
             answer
         }
@@ -84,7 +84,7 @@ pub(super) fn conditional(node: &SyntaxNode, config: &Config, report: &mut dyn F
             let cfg = cfg.cfg();
             judge(&leaf.meta, outer, leaf.start, node, config, &mut |lint, start, message| found.push((lint, start, message, cfg)));
         }
-        if !found.is_empty() && !removed(node) {
+        if !found.is_empty() && !removed(node, config) {
             for (lint, start, message, cfg) in found {
                 report(lint, start, message, cfg);
             }
@@ -92,7 +92,7 @@ pub(super) fn conditional(node: &SyntaxNode, config: &Config, report: &mut dyn F
     } else if let Some(function) = ast::Fn::cast(node.clone()) {
         let mut found = Vec::new();
         inline_always(&function, &mut |lint, start, message, cfg| found.push((lint, start, message, cfg)));
-        if !found.is_empty() && !removed(node) {
+        if !found.is_empty() && !removed(node, config) {
             for (lint, start, message, cfg) in found {
                 report(lint, start, message, cfg);
             }

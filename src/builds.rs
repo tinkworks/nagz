@@ -57,9 +57,9 @@ pub(crate) const NEVER: &str = "any()";
 /// Whether a build with or without `cfg(test)`, as `test` says, has or may have what is under the predicate `cfg`: Yes or
 /// Perhaps.
 pub(crate) fn may_have(cfg: &str, test: bool, on: &Features) -> bool {
-    match cfg::holds(cfg, test) {
+    match cfg::holds_in(cfg, test, on) {
         Some(holds) => holds,
-        None if cfg::holds(cfg, !test) == Some(true) => cfg::holds_with(cfg, test, on) != Some(false),
+        None if cfg::holds_in(cfg, !test, on) == Some(true) => cfg::holds_with(cfg, test, on) != Some(false),
         None => true,
     }
 }
@@ -243,8 +243,10 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
     let twice: BTreeSet<&str> = named.filter(|(_, name)| !names.insert(*name)).map(|(_, name)| name).collect();
     for (dir, doc) in docs.iter().filter(|(_, doc)| doc.contains_key("package")) {
         let mut names = configured.clone();
-        if scripts(doc).iter().any(|path| files.has(&dir.join(path))) {
+        for script in scripts(doc).iter().map(|path| dir.join(path)).filter(|path| files.has(path)) {
             names.insert(ANY_NAME.to_string());
+            // Another tool's name is off all the same, unless the script has it.
+            names.extend(cfg::of_tools_in(&files.text(&script).unwrap_or_default()).map(of_cfg));
         }
         if is_proc_macro(doc) {
             names.insert(of_cfg("proc_macro"));
@@ -529,6 +531,8 @@ mod tests {
             assert_eq!((may(&cfg, &[]), may(&cfg, &[ANY_NAME]), may(&cfg, &[&of_cfg(name)])), ((false, true), (true, true), (true, true)));
         }
         assert_eq!(may("any(test,fuzzing)", &[ANY_NAME]), (false, true));
+        assert_eq!(may("any(test,fuzzing)", &[ANY_NAME, "cfg:fuzzing"]), (true, true));
+        assert_eq!((may("docsrs", &[ANY_NAME]), may("docsrs", &[ANY_NAME, "cfg:docsrs"])), ((false, false), (true, true)));
     }
 
     /// Each cell of the table above.
@@ -745,6 +749,10 @@ mod tests {
             ("", "a/build.rs", "", &[ANY_NAME]),
             ("build = false\n", "a/build.rs", "", &[]),
             ("build = \"b/s.rs\"\n", "a/b/s.rs", "", &[ANY_NAME]),
+            // Another tool's name counts when the script has it, but for telling cargo that there is one.
+            ("", "a/build.rs", "fn main() { println!(\"cargo::rustc-cfg=docsrs\"); }\n", &[ANY_NAME, "cfg:docsrs"]),
+            ("", "a/build.rs", "fn main() { println!(\"cargo::rustc-check-cfg=cfg(docsrs, loom)\"); }\n", &[ANY_NAME]),
+            ("", "a/build.rs", "fn main() { set(\"docsrs_x\"); }\n", &[ANY_NAME]),
             ("[lib]\nproc-macro = true\n", "a/x.rs", "", &["cfg:proc_macro"]),
             ("[lib]\ncrate-type = [\"proc-macro\"]\n", "a/x.rs", "", &["cfg:proc_macro"]),
             ("[lib]\ncrate-type = [\"cdylib\"]\n", "a/x.rs", "", &[]),
