@@ -515,37 +515,42 @@ times are from before that change.
 
 ### Types
 
-`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::manual_map` and `clippy::unneeded_struct_pattern` with the
-types of the workspace, in a build with the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
+`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::modulo_one`, `clippy::chars_next_cmp`,
+`clippy::chars_last_cmp`, `clippy::manual_map` and `clippy::unneeded_struct_pattern` with the types of the workspace, in a build with
+the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
 
 ```bash
 nagz [root] --types        # with every other option but --base, --skip and --doc-links
 ```
 
-- **It turns no lint on.** The four lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All seven lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
 - **`manual_map` and `unneeded_struct_pattern` have an answer here alone:** the first asks for the types of both sides and for what a
   closure would capture, the second for what a path names in any crate. A run without `--types` checks neither. When one is on, it
   says so in a `note:`, and when a manifest or the command line has it by its name at deny, the exit code is 4.
 - **What changes:** without types nagz goes by the syntax. It reports another type's `unwrap` as if it were std's, and it misses
   an `expect` whose argument it can't see to be a message, such as `x.expect(msg::MSG)`, and a call by path through another
-  file's alias, such as `msg::Opt::unwrap(x)`. With `--types` the type of the receiver decides, by clippy's rules.
+  file's alias, such as `msg::Opt::unwrap(x)`. With `--types` the type of the receiver decides, by clippy's rules. So it does for
+  `s.chars().next() == Some('a')`, which nagz reports only of a string literal without types, and the value of a divisor decides
+  for `x % ONE` or `x % (2 - 1)`, which it misses: `src/types/consts.rs` folds what clippy folds, and rust-analyzer has the value
+  of a named constant. These three see the arguments of any macro too.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
-  `cfg(test)`. It infers the types of a body only when a call of one of the names is in it, or a `match` or `if let` with the
-  shape of a `map`.
-- **What has no answer is an error** (exit code 4, with the file and line): a receiver or an `Option` without a type, a macro that can't be
-  expanded and has one of the names in its arguments, code that only a build without `cfg(test)` has, a constant in a type
-  (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
+  `cfg(test)`. It infers the types of a body only when a call of one of the names is in it, a comparison or a divisor that needs
+  them, or a `match` or `if let` with the shape of a `map`.
+- **What has no answer is an error** (exit code 4, with the file and line): a receiver or an `Option` without a type, a divisor whose
+  constant rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, code that only a build
+  without `cfg(test)` has, a constant in a type (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
-  --all-targets`. And three that clippy reports: a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint
-  without the flag either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a
-  macro's arguments, under a `cfg` that `cfg(test)` turns off.
+  --all-targets`. And four that clippy reports: a remainder that a macro's definition writes (`$x % 1` in a
+  `macro_rules!`); a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
+  either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a macro's arguments, under a `cfg` that `cfg(test)` turns off.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the two lints that need types too: in the scoreboard, whose runs are
-without `--types`, clippy alone has what they mark. On an M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
+without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an
+M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
 `-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way
 around, by place, level and message:
 
@@ -742,14 +747,14 @@ before attributes) turns them on.
 
 ### Last fixtures run
 
-Run on 2026-12-23 on an Apple M3 Max (16 cores, 128 GB, macOS), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 207 fixtures, 4362 seeded findings; every lint is on in every fixture, so the lints of
+Run on 2026-12-24 on a 4 vCPU, 16 GB Linux VM (Intel Xeon @ 2.10GHz), toolchain 1.100.1, command above; a count of findings
+doesn't depend on the machine. 207 fixtures, 4373 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::allow_attributes` | 426 | 1 | 14 |  |
-| `clippy::allow_attributes_without_reason` | 606 | 1 | 16 |  |
+| `clippy::allow_attributes` | 428 | 0 | 14 |  |
+| `clippy::allow_attributes_without_reason` | 608 | 0 | 16 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
 | `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::await_holding_invalid_type` | 11 | 0 | 0 | parity |
@@ -760,8 +765,8 @@ one find what the fixtures of the others hold.
 | `clippy::box_collection` | 44 | 0 | 0 | parity |
 | `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
 | `clippy::byte_char_slices` | 26 | 0 | 0 | parity |
-| `clippy::chars_last_cmp` | 27 | 0 | 0 | parity |
-| `clippy::chars_next_cmp` | 22 | 0 | 0 | parity |
+| `clippy::chars_last_cmp` | 28 | 0 | 0 | parity |
+| `clippy::chars_next_cmp` | 23 | 0 | 0 | parity |
 | `clippy::checked_conversions` | 39 | 0 | 0 | parity |
 | `clippy::cmp_null` | 33 | 0 | 0 | parity |
 | `clippy::cognitive_complexity` | 82 | 0 | 0 | parity |
@@ -779,7 +784,7 @@ one find what the fixtures of the others hold.
 | `clippy::disallowed_fields` | 16 | 0 | 0 | parity |
 | `clippy::disallowed_macros` | 47 | 0 | 0 | parity |
 | `clippy::disallowed_methods` | 50 | 0 | 0 | parity |
-| `clippy::disallowed_names` | 23 | 0 | 0 | parity |
+| `clippy::disallowed_names` | 24 | 0 | 0 | parity |
 | `clippy::disallowed_types` | 36 | 0 | 0 | parity |
 | `clippy::doc_broken_link` | 7 | 0 | 0 | parity |
 | `clippy::doc_comment_double_space_linebreaks` | 28 | 0 | 0 | parity |
@@ -833,6 +838,7 @@ one find what the fixtures of the others hold.
 | `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
 | `clippy::large_digit_groups` | 17 | 0 | 0 | parity |
 | `clippy::legacy_numeric_constants` | 59 | 0 | 0 | parity |
+| `clippy::let_and_return` | 0 | 0 | 1 |  |
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
 | `clippy::linkedlist` | 45 | 0 | 0 | parity |
 | `clippy::lint_groups_priority` | 10 | 0 | 0 | parity |
@@ -844,8 +850,8 @@ one find what the fixtures of the others hold.
 | `clippy::manual_noop_waker` | 7 | 0 | 0 | parity |
 | `clippy::manual_range_patterns` | 21 | 0 | 0 | parity |
 | `clippy::manual_take` | 8 | 0 | 0 | parity |
-| `clippy::many_single_char_names` | 250 | 0 | 0 | parity |
-| `clippy::map_unwrap_or` | 50 | 0 | 0 | parity |
+| `clippy::many_single_char_names` | 252 | 0 | 0 | parity |
+| `clippy::map_unwrap_or` | 58 | 0 | 0 | parity |
 | `clippy::match_single_binding` | 58 | 0 | 0 | parity |
 | `clippy::misrefactored_assign_op` | 22 | 0 | 0 | parity |
 | `clippy::missing_enforced_import_renames` | 14 | 0 | 0 | parity |
@@ -969,15 +975,14 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 22 | 0 | 0 | parity |
-| **all** | **7105** | **2** | **61** | |
+| **all** | **7122** | **0** | **62** | |
 
-The 61 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
+The 62 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
 `cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), three
 `println!`s in other macros' arguments, which this leaves to std's macros, and a `use std::println as say` in a crate where
-another file has a `macro_rules!`, which may give the name. The 2 that only nagz gives are the `allow_attributes` lints on an
-item under `cfg(feature = "cargo-clippy")`, a feature that the fixtures' crate doesn't have: `Lint::gap` names both. The other
-19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
+another file has a `macro_rules!`, which may give the name. One is a
+`let_and_return` in `levels.rs`, a lint that nagz doesn't port. The other 19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
 batch 12 (`enum_glob_use` 4 and `wildcard_imports` 11: a glob of another file, or one a file can't tell is of its own module,
 which `Lint::gap` says), and one is an `indexing_slicing` in the arguments of a macro that isn't std's. The last 7 are of the batch of #112:
 4 `unseparated_literal_suffix` and one `pub_use` in the arguments of such macros, a `pub_use` that a `macro_rules!` writes and one under `cfg(unix)`.
@@ -1122,7 +1127,7 @@ merge with batch 12, `python3 -I scripts/scoreboard.py fixtures --check` (the 23
 | `clippy::ineffective_open_options` | 7 | 0 | 0 | parity |
 | `clippy::items_after_statements` | 34 | 0 | 0 | parity |
 | `clippy::manual_assert` | 9 | 0 | 0 | parity |
-| `clippy::map_unwrap_or` | 50 | 0 | 0 | parity |
+| `clippy::map_unwrap_or` | 58 | 0 | 0 | parity |
 | `clippy::nonsensical_open_options` | 8 | 0 | 0 | parity |
 | `clippy::option_option` | 32 | 0 | 0 | parity |
 | `clippy::permissions_set_readonly_false` | 8 | 0 | 0 | parity |

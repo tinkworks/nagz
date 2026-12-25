@@ -6,13 +6,15 @@
 //! tier's for the lints in [`TYPED`], at the same levels. Without one of them on, no workspace is loaded.
 //!
 //! - `load`: the workspace in rust-analyzer's database;
-//! - `bodies`: which calls there are, and what their receivers are; and the walk over the bodies;
+//! - `bodies`: which calls, comparisons and remainders there are, and what the types say of each; and the walk over the bodies;
+//! - `consts`: the value of a divisor, as clippy computes it;
 //! - `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `shapes`: where code looks like a finding of theirs.
 //!
 //! What rust-analyzer can't answer is no clean answer: it is in [`Report::untyped`], and nagz exits with 4.
 
 pub(crate) mod bodies;
+mod consts;
 pub(crate) mod load;
 mod manual_map;
 pub(crate) mod shapes;
@@ -37,7 +39,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The lints that types answer.
-pub const TYPED: &[Lint] = &[Lint::ExpectUsed, Lint::ManualMap, Lint::UnneededStructPattern, Lint::UnwrapUsed];
+pub const TYPED: &[Lint] = &[
+    Lint::CharsLastCmp,
+    Lint::CharsNextCmp,
+    Lint::ExpectUsed,
+    Lint::ManualMap,
+    Lint::ModuloOne,
+    Lint::UnneededStructPattern,
+    Lint::UnwrapUsed,
+];
 
 /// Why nothing was checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,7 +209,7 @@ impl Tier {
             };
             findings.extend(found.into_iter().map(|f| (path.clone(), f)));
             for (lint, line) in unknown {
-                untyped.insert((path.clone(), line, format!("rust-analyzer has no type for what `{}` is about", lint.name())));
+                untyped.insert((path.clone(), line, format!("rust-analyzer has no type or no value for what `{}` is about", lint.name())));
             }
             for (lint, line, above) in unseen {
                 if let Some(why) = self.why_unseen(file, &above) {

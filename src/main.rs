@@ -23,8 +23,10 @@
 //! for `--cache-max-age` days (14) goes, but not the newest set of its levels and version of nagz; then the least recently used
 //! goes until the file has at most `--cache-max-size` MiB (32). A file that isn't a cache of nagz is left as it is.
 //!
-//! With `--types`, in a build with the `types` feature, `unwrap_used` and `expect_used` are answered with the types of the
-//! workspace, which it loads, in place of the syntax. No level is another, and neither lint is on for it.
+//! With `--types`, in a build with the `types` feature, `unwrap_used`, `expect_used`, `modulo_one`, `chars_next_cmp` and
+//! `chars_last_cmp` are answered with the types of the workspace, which it loads, in place of the syntax. No level is another, and
+//! none of the lints is on for it.
+//! `manual_map` and `unneeded_struct_pattern` are checked with it alone.
 //!
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
 //! the workspace's docs.
