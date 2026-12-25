@@ -309,6 +309,12 @@ impl Expansion<'_> {
         file.macro_file().map(|call| Expansion { db: self.db, spans: self.spans, call })
     }
 
+    /// Whether the definition has a `$name:ident` or a `$name:path` for `token`: rustc has what that begins in the definition.
+    pub(super) fn is_a_name(&self, token: &SyntaxToken) -> bool {
+        !self.is_by_definition(token)
+            && matches!(self.variable(token), Variable::Of { kind: Kind::Name, .. } | Variable::Of { is_path: true, .. })
+    }
+
     /// Where the definition has the `$name:path` that is all of the expression `node`: rustc has the expression there, and not in the arguments.
     pub(super) fn path_argument(&self, node: &SyntaxNode) -> Option<At> {
         let Variable::Of { is_path: true, at, .. } = self.variable(&tokens(node).next()?) else { return None };

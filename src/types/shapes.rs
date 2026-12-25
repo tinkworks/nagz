@@ -4,8 +4,10 @@
 //! A shape is no finding. Whatever clippy reports has one, but in a macro's arguments, where a pattern `S {}` that nothing after
 //! it tells from an expression has none.
 
+use super::bounds;
 use super::constants::{self, Neutral, ordering, sides, token_of};
 use super::consts::Int;
+use super::made::calls_a_macro;
 use crate::Lint;
 use ra_ap_hir_def::hir::ArithOp as Op;
 use ra_ap_syntax::ast::{self, ArithOp, HasArgList, HasAttrs, RangeItem};
@@ -16,15 +18,17 @@ use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxElement, SyntaxKind as K, SyntaxN
 pub(super) fn may_have(text: &str, lint: Lint) -> bool {
     match lint {
         // A macro may have the `.await`.
-        Lint::AwaitHoldingLock | Lint::AwaitHoldingRefcellRef => {
-            text.contains("await") || (text.contains("async") && super::made::calls_a_macro(text))
-        }
+        Lint::AwaitHoldingLock | Lint::AwaitHoldingRefcellRef => text.contains("await") || (text.contains("async") && calls_a_macro(text)),
         Lint::ManualMap => text.contains("match") || ["if", "let", "else"].iter().all(|word| text.contains(word)),
         Lint::ErasingOp | Lint::IdentityOp => {
             text.contains(|c: char| c.is_ascii_digit()) && text.contains(['+', '-', '*', '/', '%', '|', '^', '&', '<', '>'])
                 || ["MIN", "MAX"].iter().any(|name| text.contains(name))
         }
         Lint::IteratorStepByZero => text.contains("step_by"),
+        // A macro may put the brackets after something else.
+        Lint::OutOfBoundsIndexing => {
+            text.match_indices('[').any(|(at, _)| indexes(&text[..at])) || (text.contains('[') && calls_a_macro(text))
+        }
         Lint::ReversedEmptyRanges => text.contains(".."),
         Lint::UnneededStructPattern => text.match_indices('{').any(|(at, _)| is_empty_brace(&text[at + 1..]) && !after_a_head(&text[..at])),
         _ => false,
@@ -35,6 +39,12 @@ pub(super) fn may_have(text: &str, lint: Lint) -> bool {
 fn is_empty_brace(rest: &str) -> bool {
     let rest = skip_blank(rest);
     skip_blank(rest.strip_prefix("..").unwrap_or(rest)).starts_with('}')
+}
+
+/// Whether a `[` after `before` may be an index's: one after a word may be a type's or an array too.
+fn indexes(before: &str) -> bool {
+    let before = before.trim_end();
+    before.ends_with(|c: char| c == '_' || c.is_alphanumeric() || ")]}?\"'".contains(c)) || before.ends_with("*/")
 }
 
 /// Whether what ends in `before` is the head of a function without a result.
@@ -83,7 +93,7 @@ pub(crate) fn shapes(root: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, SyntaxToke
                     add(Lint::ManualMap, keyword, node.text_range().end());
                 }
             }
-            K::BIN_EXPR | K::METHOD_CALL_EXPR | K::RANGE_EXPR => {
+            K::BIN_EXPR | K::INDEX_EXPR | K::METHOD_CALL_EXPR | K::RANGE_EXPR => {
                 for lint in of_values(&node) {
                     add(lint, token_of(&node), token_of(&node).map_or_else(TextSize::default, |t| t.text_range().start()));
                 }
@@ -145,7 +155,7 @@ enum Value {
     No,
 }
 
-/// The lints of [`constants::LINTS`] that `node` looks like a finding of.
+/// The lints of [`constants::LINTS`], and [`bounds::LINT`], that `node` looks like a finding of.
 fn of_values(node: &SyntaxNode) -> Vec<Lint> {
     match ast::Expr::cast(node.clone()) {
         Some(ast::Expr::BinExpr(e)) => {
@@ -179,6 +189,26 @@ fn of_values(node: &SyntaxNode) -> Vec<Lint> {
                 Value::No => false,
             };
             if may_be_zero { vec![Lint::IteratorStepByZero] } else { Vec::new() }
+        }
+        Some(ast::Expr::IndexExpr(e)) => {
+            let may_be = |e: Option<ast::Expr>, least: u128| match e.map(|e| value(e, true)) {
+                Some(Value::Is(Int::Unsigned(n))) => n >= least,
+                Some(Value::Any) => true,
+                Some(Value::Is(Int::Signed(_)) | Value::No) | None => false,
+            };
+            let mut index = e.index();
+            while let Some(ast::Expr::ParenExpr(parens)) = index {
+                index = parens.expr();
+            }
+            let may_be_outside = match index {
+                Some(ast::Expr::RangeExpr(range)) => {
+                    let is_closed = range.op_kind() == Some(ast::RangeOp::Inclusive);
+                    may_be(range.start(), 1) || may_be(range.end(), u128::from(!is_closed))
+                }
+                Some(ast::Expr::BlockExpr(block)) if block.const_token().is_some() => false,
+                index => may_be(index, 0),
+            };
+            if may_be_outside { vec![bounds::LINT] } else { Vec::new() }
         }
         Some(ast::Expr::RangeExpr(e)) => {
             let (Some(start), Some(end)) = (e.start(), e.end()) else { return Vec::new() };
@@ -263,7 +293,7 @@ fn value(e: ast::Expr, named: bool) -> Value {
 fn values_in_tokens(tree: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, TextSize)> {
     const BEFORE: &str = "fn f() { let _ = ";
     let text = tree.text().to_string();
-    if !constants::LINTS.iter().any(|lint| lints.contains(lint) && may_have(&text, *lint)) {
+    if !constants::LINTS.iter().chain([&bounds::LINT]).any(|lint| lints.contains(lint) && may_have(&text, *lint)) {
         return Vec::new();
     }
     let Some(file) = crate::nesting::tree(&format!("{BEFORE}{text}; }}")) else { return Vec::new() };
@@ -498,7 +528,8 @@ mod tests {
     fn on_values(text: &str) -> Vec<Lint> {
         let text = format!("fn f() {{ {text}; }}");
         let tree = crate::nesting::tree(&text).expect("a tree");
-        let found: Vec<Lint> = shapes(tree.syntax(), &constants::LINTS).into_iter().map(|(lint, ..)| lint).collect();
+        let found: Vec<Lint> =
+            shapes(tree.syntax(), &[&constants::LINTS[..], &[bounds::LINT]].concat()).into_iter().map(|(lint, ..)| lint).collect();
         // A body without the text of a lint isn't read for it.
         assert!(found.iter().all(|lint| may_have(&text, *lint)), "{text}: {found:?}");
         found
@@ -506,7 +537,9 @@ mod tests {
 
     #[test]
     fn a_value_that_may_matter_is_seen_and_no_other() {
-        use Lint::{ErasingOp as Erases, IdentityOp as Is, IteratorStepByZero as Step, ReversedEmptyRanges as Range};
+        use Lint::{
+            ErasingOp as Erases, IdentityOp as Is, IteratorStepByZero as Step, OutOfBoundsIndexing as Index, ReversedEmptyRanges as Range,
+        };
         for (text, lints) in [
             ("x + 0", &[Is][..]),
             ("0 - x", &[]),
@@ -534,6 +567,17 @@ mod tests {
             ("N..3", &[Range]),
             ("n..3", &[]),
             ("3..", &[]),
+            ("a[4]", &[Index]),
+            ("(a) [(N)]", &[Index]),
+            ("a[n]", &[]),
+            ("a[const { 4 }]", &[]),
+            ("a[1..]", &[Index]),
+            ("a[0..]", &[]),
+            ("a[..0]", &[]),
+            ("a[(..=0)]", &[Index]),
+            ("a[n..N]", &[Index]),
+            ("a[..]", &[]),
+            ("[4]", &[]),
         ] {
             assert_eq!(on_values(text), lints, "{text}");
             assert_eq!(on_values(&format!("m!(a, {text})")), lints, "{text}");

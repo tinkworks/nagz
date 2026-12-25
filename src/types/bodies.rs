@@ -16,7 +16,7 @@ use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{awaits, constants, manual_map, stores, struct_pattern};
+use super::{awaits, bounds, constants, manual_map, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
@@ -40,6 +40,7 @@ use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::{Crate, SourceDatabase};
 use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -138,6 +139,14 @@ pub(super) struct Found {
 }
 
 impl Found {
+    /// Adds `more`, and gives what macros make of it.
+    fn add_values(&mut self, more: constants::Found) -> Vec<made::Seen> {
+        self.sites.extend(more.sites);
+        self.looked_at.extend(more.looked_at);
+        self.inferred |= more.inferred;
+        more.seen
+    }
+
     fn add_awaits(&mut self, more: awaits::Found) {
         self.sites.extend(more.sites);
         self.made.extend(more.made);
@@ -497,11 +506,9 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     let of = made::Of { db, def, body, map, spans };
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
-    let values = constants::read(&of, lints);
-    out.sites.extend(values.sites);
-    out.looked_at.extend(values.looked_at);
-    out.inferred |= values.inferred;
-    seen.extend(values.seen);
+    for values in [constants::read(&of, lints), bounds::read(&of, lints)] {
+        seen.extend(out.add_values(values));
+    }
     disallowed::read(&of, items, lints, &mut out);
     out.add_awaits(awaits::read(&of, lints));
     let mut asked = Vec::new();
@@ -547,9 +554,11 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
         return out;
     }
     let runs = outside_constants(stores::function(def).is_none(), def, body);
+    // Clippy's `is_inside_const_context` has a `const fn` too.
+    let runs_after = LazyCell::new(|| outside_constants(stores::is_const(db, def), def, body));
     for made::Seen { lint, expr, node, message, since, place } in seen {
         let (file, call) = in_file(db, node.file_id, node.value.text_range());
-        let constant = expr.is_some_and(|expr| !runs.contains(&expr));
+        let constant = expr.is_some_and(|expr| !(if lint == bounds::LINT { &*runs_after } else { &runs }).contains(&expr));
         out.made.push((file, Made { lint, at: place, message, since, call, constant, attrs: attrs(db, node), paths: Paths::default() }));
     }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.

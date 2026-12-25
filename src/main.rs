@@ -37,7 +37,7 @@
 //! `cmp_null`, `default_instead_of_iter_empty`, `explicit_write`, `manual_c_str_literals`, `needless_parens_on_range_literals`,
 //! `useless_concat`, `zero_ptr` and the six on the format string of `print!` and `write!` it adds what macros make. No level is another,
 //! and none of the lints is on for it.
-//! `await_holding_lock`, `await_holding_refcell_ref`, `erasing_op`, `identity_op`, `iterator_step_by_zero`, `manual_map`,
+//! `await_holding_lock`, `await_holding_refcell_ref`, `erasing_op`, `identity_op`, `iterator_step_by_zero`, `manual_map`, `out_of_bounds_indexing`,
 //! `reversed_empty_ranges` and `unneeded_struct_pattern` are checked with it alone.
 //!
 //! With `--fix` it first writes what clippy would for the findings whose suggestion is machine-applicable, as `cargo clippy --fix`

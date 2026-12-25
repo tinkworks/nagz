@@ -149,6 +149,7 @@ pub enum Lint {
     OnlyUsedInRecursion,
     OptionEnvUnwrap,
     OptionOption,
+    OutOfBoundsIndexing,
     Panic,
     PanicInResultFn,
     PartialPubFields,
@@ -393,6 +394,7 @@ impl Lint {
         Lint::OnlyUsedInRecursion,
         Lint::OptionEnvUnwrap,
         Lint::OptionOption,
+        Lint::OutOfBoundsIndexing,
         Lint::Panic,
         Lint::PanicInResultFn,
         Lint::PartialPubFields,
@@ -631,6 +633,7 @@ impl Lint {
             Lint::OnlyUsedInRecursion => "clippy::only_used_in_recursion",
             Lint::OptionEnvUnwrap => "clippy::option_env_unwrap",
             Lint::OptionOption => "clippy::option_option",
+            Lint::OutOfBoundsIndexing => "clippy::out_of_bounds_indexing",
             Lint::Panic => "clippy::panic",
             Lint::PanicInResultFn => "clippy::panic_in_result_fn",
             Lint::PartialPubFields => "clippy::partial_pub_fields",
@@ -741,6 +744,7 @@ impl Lint {
                 | Lint::IdentityOp
                 | Lint::IteratorStepByZero
                 | Lint::ManualMap
+                | Lint::OutOfBoundsIndexing
                 | Lint::ReversedEmptyRanges
                 | Lint::UnneededStructPattern
         )
@@ -841,6 +845,7 @@ impl Lint {
             | Lint::MutFromRef
             | Lint::NonsensicalOpenOptions
             | Lint::OptionEnvUnwrap
+            | Lint::OutOfBoundsIndexing
             | Lint::PossibleMissingComma
             | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
@@ -1040,6 +1045,7 @@ impl Lint {
             | Lint::MutFromRef
             | Lint::NonsensicalOpenOptions
             | Lint::OptionEnvUnwrap
+            | Lint::OutOfBoundsIndexing
             | Lint::PossibleMissingComma
             | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
@@ -1295,6 +1301,7 @@ impl Lint {
             | Lint::IdentityOp
             | Lint::IteratorStepByZero
             | Lint::ManualMap
+            | Lint::OutOfBoundsIndexing
             | Lint::ReversedEmptyRanges
             | Lint::UnneededStructPattern => {
                 "it has findings with `--types` alone; and there none in a file that a build script writes, in code that rust-analyzer can't \
