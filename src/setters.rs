@@ -10,6 +10,13 @@ use crate::conf;
 use std::path::Path;
 use toml::{Table, Value};
 
+/// Begins what a profile says of a name in a `cfg`, or of the profile that it inherits: `cfg:profile=DEV:debug-assertions=false`. The
+/// profile's name is as a variable of the environment has it.
+const PROFILE: &str = "cfg:profile=";
+
+/// What of a profile decides a `cfg`, and which one it inherits.
+const OF_A_PROFILE: &[&str] = &["debug-assertions", "inherits", "overflow-checks", "panic"];
+
 /// The programs that cargo may run rustc through and that hand on its arguments as they are.
 const CACHES: &[&str] = &["cachepot", "ccache", "sccache"];
 
@@ -30,9 +37,22 @@ fn name(cfg: &str) -> String {
     }
 }
 
+/// `flag` without the `-C` that may be before a codegen option.
+fn option_of(flag: &str) -> &str {
+    flag.trim_start_matches("--codegen=").trim_start_matches("-C")
+}
+
 /// The names that rustc's `flags` set.
 fn by_flags<'a>(mut flags: impl Iterator<Item = &'a str>, out: &mut Features) {
     while let Some(flag) = flags.next() {
+        // rustc has `debug_assertions` in a build that isn't optimized, and cargo names neither where they go together.
+        if flag == "-O" || option_of(flag).starts_with("opt-level") {
+            out.insert(of_cfg("debug_assertions"));
+        }
+        // What a `-C` of the kind changes in the names that rustc sets itself.
+        let of_codegen = [("target-cpu", "target_feature"), ("target-feature", "target_feature"), ("panic", "panic")];
+        let of_codegen = of_codegen.into_iter().chain([("debug-assertions", "debug_assertions"), ("overflow-checks", "overflow_checks")]);
+        out.extend(of_codegen.filter(|(option, _)| option_of(flag).starts_with(option)).map(|(_, name)| of_cfg(name)));
         if flag == "--cfg" {
             out.extend(flags.next().map(name));
         } else if let Some(cfg) = flag.strip_prefix("--cfg=") {
@@ -75,6 +95,7 @@ pub(crate) fn by_configuration(text: Option<&str>, out: &mut Features) {
         return;
     };
     by_table(&doc, out);
+    out.extend(doc.get("profile").and_then(Value::as_table).into_iter().flat_map(by_profiles));
     // `host-tuple` is this machine's.
     out.extend(build_targets(&doc).iter().map(|t| t.as_str().unwrap_or("?")).filter(|t| *t != "host-tuple").map(built_for));
     let text = |table: &str, key: &str| doc.get(table).and_then(|t| t.get(key)).and_then(Value::as_str);
@@ -86,6 +107,59 @@ pub(crate) fn by_configuration(text: Option<&str>, out: &mut Features) {
     if doc.contains_key("patch") || doc.contains_key("paths") {
         out.insert(asked_for("*"));
     }
+}
+
+/// Whether `name`, one of a package's features, is what a profile says ([`by_profiles`]).
+pub(crate) fn is_of_a_profile(name: &str) -> bool {
+    name.starts_with(PROFILE)
+}
+
+/// The name of a profile as a variable of the environment has it.
+fn in_a_variable(profile: &str) -> String {
+    profile.to_uppercase().replace('-', "_")
+}
+
+/// What the table `[profile]` says of [`OF_A_PROFILE`], in each profile, its `build-override` and its `package`s.
+pub(crate) fn by_profiles(profiles: &Table) -> Features {
+    let mut out = Features::new();
+    for (name, profile) in profiles {
+        let mut add = |of: &str, table: &Value| {
+            for key in OF_A_PROFILE {
+                let value = table.get(key).map(|v| v.as_bool().map_or_else(|| v.as_str().unwrap_or("?").to_string(), |on| on.to_string()));
+                out.extend(value.map(|value| format!("{PROFILE}{}:{of}{key}={value}", in_a_variable(name))));
+            }
+        };
+        add("", profile);
+        if let Some(table) = profile.get("build-override") {
+            add("build-override:", table);
+        }
+        for (spec, table) in profile.get("package").and_then(Value::as_table).into_iter().flatten() {
+            add(&format!("package:{spec}:"), table);
+        }
+    }
+    out
+}
+
+/// What the variable `key` of the environment says of a profile, as [`by_profiles`] has it. Cargo reads none for a `package`.
+fn by_variable(key: &str, value: &str) -> Option<String> {
+    let rest = key.strip_prefix("CARGO_PROFILE_")?;
+    OF_A_PROFILE.iter().find_map(|of| {
+        let name = rest.strip_suffix(&in_a_variable(of))?.strip_suffix('_')?;
+        let (name, table) = name.strip_suffix("_BUILD_OVERRIDE").map_or((name, ""), |name| (name, "build-override:"));
+        Some(format!("{PROFILE}{name}:{table}{of}={value}"))
+    })
+}
+
+/// What `said`, by [`by_profiles`] and [`by_variable`], has for `key` in `profile`.
+pub(crate) fn in_profile<'a>(said: &'a Features, profile: &str, key: &str) -> impl Iterator<Item = &'a str> {
+    let start = format!("{PROFILE}{}:{key}=", in_a_variable(profile));
+    said.iter().filter_map(move |name| name.strip_prefix(&start))
+}
+
+/// The packages of which `said` has `key` in `profile`, each as the profile names it, with the value.
+pub(crate) fn in_packages<'a>(said: &'a Features, profile: &str, key: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let (start, end) = (format!("{PROFILE}{}:package:", in_a_variable(profile)), format!(":{key}="));
+    said.iter().filter_map(move |name| name.strip_prefix(&start)?.rsplit_once(&end))
 }
 
 /// The names that the `rustflags` in `table` set, for any target, and the `rustc-cfg` that stands in for a build script.
@@ -123,7 +197,7 @@ pub(crate) fn by_environment(vars: impl Iterator<Item = (String, String)>, home:
             "RUSTC_WRAPPER" | "CARGO_BUILD_RUSTC_WRAPPER" => by_wrapper(&value, &mut out),
             "CARGO_RESOLVER_FEATURE_UNIFICATION" => by_unification(&value, &mut out),
             key if key.starts_with("CARGO_TARGET_") && key.ends_with("_RUSTFLAGS") => by_flags(value.split_whitespace(), &mut out),
-            _ => {}
+            key => out.extend(by_variable(key, &value)),
         }
     }
     for path in home.into_iter().flat_map(|home| ["config.toml", "config"].map(|name| home.join(name))) {
@@ -159,7 +233,14 @@ mod tests {
             ("RUSTC_WRAPPER", "/usr/bin/sccache", ""),
             ("RUSTC_WRAPPER", "./wrap.sh", "cfg:*"),
             ("CARGO_RESOLVER_FEATURE_UNIFICATION", "package", "cfg:asked=*"),
-            ("RUSTFLAGS", "-Ctarget-cpu=native -C debug-assertions", ""),
+            ("RUSTFLAGS", "-Ctarget-cpu=native -C debug-assertions", "cfg:debug_assertions cfg:target_feature"),
+            ("RUSTFLAGS", "-O", "cfg:debug_assertions"),
+            ("RUSTFLAGS", "-C opt-level=0 --codegen=panic=abort", "cfg:debug_assertions cfg:panic"),
+            ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false", "cfg:profile=DEV:debug-assertions=false"),
+            ("CARGO_PROFILE_MY_CI_BUILD_OVERRIDE_DEBUG_ASSERTIONS", "true", "cfg:profile=MY_CI:build-override:debug-assertions=true"),
+            ("CARGO_PROFILE_DEV_PANIC", "abort", "cfg:profile=DEV:panic=abort"),
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "3", ""),
+            ("RUSTFLAGS", "-Clink-arg=-Wl,-z,now", ""),
             ("OTHER", "--cfg loom", ""),
         ] {
             assert_eq!(of(key, value), want, "{key}={value}");
@@ -185,6 +266,10 @@ mod tests {
             ("[build]\nrustc-wrapper = \"sccache\"\njobs = 2\n", ""),
             ("[patch.crates-io]\na = { path = \"a\" }\n", "cfg:asked=*"),
             ("[build]\ntarget = [\"host-tuple\", \"wasm32-unknown-unknown\"]\n", "cfg:target=wasm32-unknown-unknown"),
+            (
+                "[profile.dev]\npanic = \"abort\"\nopt-level = 1\n[profile.my-ci.package.\"a@1.0\"]\ndebug-assertions = false\n",
+                "cfg:profile=DEV:panic=abort cfg:profile=MY_CI:package:a@1.0:debug-assertions=false",
+            ),
             ("include = [\"more.toml\"]\n", "cfg:* cfg:asked=* cfg:target=?"),
             ("[", "cfg:* cfg:asked=* cfg:target=?"),
         ] {

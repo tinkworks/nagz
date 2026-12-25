@@ -20,6 +20,7 @@ use crate::conf::{self, Outside, Place};
 use crate::files::{Files, Listing, SKIPPED, lexical, named, skipped};
 use crate::manifest::{self, path_dependencies};
 use crate::modtree::inside;
+use crate::units::Units;
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
@@ -72,9 +73,15 @@ fn matches(pattern: &[char], text: &[char]) -> bool {
     }
 }
 
+/// [`matches`] for a package's name.
+pub(crate) fn fits(pattern: &str, name: &str) -> bool {
+    let chars = |text: &str| text.chars().collect::<Vec<char>>();
+    matches(&chars(pattern), &chars(name))
+}
+
 /// The directories that `pattern` names, as cargo's glob finds them. A `**` isn't followed into a directory that a listing
 /// leaves out or a link.
-fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<PathBuf> {
+pub(crate) fn expand(pattern: &Path, root: &Path, files: &dyn Files) -> Vec<PathBuf> {
     let chars = |s: &std::ffi::OsStr| s.to_string_lossy().chars().collect::<Vec<char>>();
     let mut dirs = vec![root.to_path_buf()];
     let links: HashSet<&PathBuf> = files.links().iter().collect();
@@ -194,7 +201,7 @@ pub(crate) fn any_in(paths: &BTreeSet<PathBuf>, dir: &Path) -> bool {
 
 /// The files of a tree with those that a listing leaves out and a crate may need.
 pub(crate) struct Whole<'f> {
-    source: &'f dyn Files,
+    pub(crate) source: &'f dyn Files,
     paths: Vec<PathBuf>,
     set: HashSet<PathBuf>,
     unlisted: Vec<PathBuf>,
@@ -209,6 +216,8 @@ pub(crate) struct Whole<'f> {
     conf_dir: Option<PathBuf>,
     /// [`Config::environment`](crate::Config::environment).
     pub(crate) environment: Features,
+    /// What a run with flags of cargo's compiles; `None` for the run that nagz takes when it is told none.
+    pub(crate) units: Option<Units>,
     /// The clippy configuration outside of the tree, once a package asked for it.
     conf_outside: OnceLock<Option<Outside>>,
 }
@@ -242,6 +251,7 @@ impl<'f> Whole<'f> {
             vendored,
             conf_dir: None,
             environment: Features::new(),
+            units: None,
             conf_outside: OnceLock::new(),
         };
         let mut links: HashSet<PathBuf> = HashSet::new();
@@ -369,6 +379,9 @@ impl Files for Whole<'_> {
     }
     fn omits(&self, dir: &Path) -> bool {
         self.source.omits(dir)
+    }
+    fn units(&self) -> Option<&Units> {
+        self.units.as_ref()
     }
     fn cargo_configs_outside(&self) -> Vec<Option<String>> {
         self.source.cargo_configs_outside()
