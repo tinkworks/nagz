@@ -35,6 +35,7 @@ mod lints;
 mod macros;
 mod main_recursion;
 mod manifest;
+mod metavars;
 mod modtree;
 mod names;
 mod needed;

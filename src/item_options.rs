@@ -1,6 +1,6 @@
 //! The `clippy.toml` options of the lints that read the names of things: `disallowed-names`,
 //! `enum-variant-name-threshold`, `upper-case-acronyms-aggressive`, `avoid-breaking-exported-api`,
-//! `allow-private-module-inception` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
+//! `allow-private-module-inception`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
 
 use crate::Level;
 
@@ -21,6 +21,8 @@ pub(crate) struct ItemOptions {
     pub(crate) avoid_breaking_exported_api: bool,
     /// `allow-private-module-inception`: a module inside one of its own name is fine unless the outer one is `pub`.
     pub(crate) allow_private_module_inception: bool,
+    /// `warn-unsafe-macro-metavars-in-private-macros`: `macro_metavars_in_unsafe` looks at macros that no other crate may call too.
+    pub(crate) metavars_in_private_macros: bool,
     /// `msrv` is before Rust 1.40, which has `#[non_exhaustive]`.
     pub(crate) no_non_exhaustive: bool,
     /// The manifest turns on `ref_patterns` (by name, or with `restriction`): `toplevel_ref_arg` leaves its sites to it.
@@ -35,6 +37,7 @@ impl Default for ItemOptions {
             upper_case_acronyms_aggressive: false,
             avoid_breaking_exported_api: true,
             allow_private_module_inception: false,
+            metavars_in_private_macros: false,
             no_non_exhaustive: false,
             ref_patterns_on: false,
         }
@@ -70,6 +73,9 @@ impl ItemOptions {
         }
         if let Some(b) = flag("allow-private-module-inception") {
             self.allow_private_module_inception = b;
+        }
+        if let Some(b) = flag("warn-unsafe-macro-metavars-in-private-macros") {
+            self.metavars_in_private_macros = b;
         }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.no_non_exhaustive = crate::config::is_before(version, 40);
@@ -120,10 +126,10 @@ mod tests {
 
     #[test]
     fn the_other_options_are_read_with_their_types() {
-        let options = apply("enum-variant-name-threshold = 5\nupper-case-acronyms-aggressive = true\navoid-breaking-exported-api = false\nallow-private-module-inception = true\nmsrv = \"1.39\"").unwrap();
+        let options = apply("enum-variant-name-threshold = 5\nupper-case-acronyms-aggressive = true\navoid-breaking-exported-api = false\nallow-private-module-inception = true\nwarn-unsafe-macro-metavars-in-private-macros = true\nmsrv = \"1.39\"").unwrap();
         assert_eq!(options.enum_variant_name_threshold, 5);
         assert!(options.upper_case_acronyms_aggressive && !options.avoid_breaking_exported_api);
-        assert!(options.allow_private_module_inception && options.no_non_exhaustive);
+        assert!(options.allow_private_module_inception && options.no_non_exhaustive && options.metavars_in_private_macros);
         assert!(apply("enum-variant-name-threshold = -1").is_err());
         assert!(apply("avoid-breaking-exported-api = 1").is_err());
         assert!(!apply("msrv = \"1.40\"").unwrap().no_non_exhaustive);

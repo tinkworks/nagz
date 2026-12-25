@@ -94,6 +94,7 @@ pub enum Lint {
     LetWithTypeUnderscore,
     Linkedlist,
     LintGroupsPriority,
+    MacroMetavarsInUnsafe,
     MacroUseImports,
     MainRecursion,
     ManualAssert,
@@ -331,6 +332,7 @@ impl Lint {
         Lint::LetWithTypeUnderscore,
         Lint::Linkedlist,
         Lint::LintGroupsPriority,
+        Lint::MacroMetavarsInUnsafe,
         Lint::MacroUseImports,
         Lint::MainRecursion,
         Lint::ManualAssert,
@@ -562,6 +564,7 @@ impl Lint {
             Lint::LetWithTypeUnderscore => "clippy::let_with_type_underscore",
             Lint::Linkedlist => "clippy::linkedlist",
             Lint::LintGroupsPriority => "clippy::lint_groups_priority",
+            Lint::MacroMetavarsInUnsafe => "clippy::macro_metavars_in_unsafe",
             Lint::MacroUseImports => "clippy::macro_use_imports",
             Lint::MainRecursion => "clippy::main_recursion",
             Lint::ManualAssert => "clippy::manual_assert",
@@ -869,6 +872,7 @@ impl Lint {
             | Lint::MainRecursion
             | Lint::ManualAsyncFn
             | Lint::ManualCStrLiterals
+            | Lint::MacroMetavarsInUnsafe
             | Lint::ManualMap
             | Lint::ManualNonExhaustive
             | Lint::ManualNoopWaker
@@ -1093,6 +1097,7 @@ impl Lint {
             | Lint::PointersInNomemAsmBlock
             | Lint::PossibleMissingElse
             | Lint::ReprPackedWithoutAbi
+            | Lint::MacroMetavarsInUnsafe
             | Lint::SuspiciousArithmeticImpl
             | Lint::SuspiciousAssignmentFormatting
             | Lint::SuspiciousDocComments
@@ -1524,6 +1529,7 @@ impl Lint {
             | Lint::DocOverindentedListItems
             | Lint::EmptyDocs => crate::syntax::doc_markdown::gap(self),
             Lint::ElidableLifetimeNames | Lint::ExtraUnusedLifetimes | Lint::NeedlessLifetimes => crate::syntax::lifetimes::gap(self),
+            Lint::MacroMetavarsInUnsafe => crate::metavars::GAP,
             Lint::EnumGlobUse | Lint::MacroUseImports | Lint::WildcardImports => crate::syntax::imports::gap(self),
             Lint::ManySingleCharNames | Lint::SimilarNames => crate::syntax::non_expressive_names::gap(self),
             Lint::DeriveOrdXorPartialOrd

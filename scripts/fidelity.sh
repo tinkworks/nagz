@@ -115,6 +115,7 @@ wanted = {m[2] for m in marks} | {
     "clippy::legacy_numeric_constants",
     "clippy::let_with_type_underscore",
     "clippy::linkedlist",
+    "clippy::macro_metavars_in_unsafe",
     "clippy::manual_async_fn",
     "clippy::manual_c_str_literals",
     "clippy::manual_non_exhaustive",
