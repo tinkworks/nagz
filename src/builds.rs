@@ -34,7 +34,7 @@
 //! - A target whose `required-features` aren't all on isn't built: every build of it says No. One that needs a feature of a
 //!   dependency from outside of the tree, `tokio/net`, is taken for built when the package has that dependency.
 
-use crate::cfg::{self, ANY_NAME, asked_for, built_for, of_cfg, unsure_of};
+use crate::cfg::{self, ANY_NAME, OLD_CLIPPY, asked_for, built_for, of_cfg, unsure_of};
 use crate::conf::CARGO;
 use crate::files::{Files, lexical, normalize};
 use crate::manifest;
@@ -246,7 +246,15 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
         for script in scripts(doc).iter().map(|path| normalize(&dir.join(path), files)).filter(|path| files.has(path)) {
             names.insert(ANY_NAME.to_string());
             // Another tool's name is off all the same, unless the script has it.
-            names.extend(cfg::of_tools_in(&files.text(&script).unwrap_or_default()).map(of_cfg));
+            let text = files.text(&script).unwrap_or_default();
+            names.extend(cfg::of_tools_in(&text).map(of_cfg));
+            names.extend(text.contains(OLD_CLIPPY).then(|| asked_for(OLD_CLIPPY)));
+        }
+        // An optional dependency is a feature too.
+        if doc.get("features").is_some_and(|f| f.get(OLD_CLIPPY).is_some())
+            || manifest::dependency_tables(doc).any(|(_, key, _)| key == OLD_CLIPPY)
+        {
+            names.insert(cfg::declared(OLD_CLIPPY));
         }
         if is_proc_macro(doc) {
             names.insert(of_cfg("proc_macro"));
@@ -753,6 +761,10 @@ mod tests {
             ("", "a/build.rs", "fn main() { println!(\"cargo::rustc-cfg=docsrs\"); }\n", &[ANY_NAME, "cfg:docsrs"]),
             ("", "a/build.rs", "fn main() { println!(\"cargo::rustc-check-cfg=cfg(docsrs, loom)\"); }\n", &[ANY_NAME]),
             ("", "a/build.rs", "fn main() { set(\"docsrs_x\"); }\n", &[ANY_NAME]),
+            // The feature that clippy once set: where the package has it, or its script may.
+            ("[features]\ncargo-clippy = []\n", "a/x.rs", "", &["cfg:declared=cargo-clippy"]),
+            ("[dependencies]\ncargo-clippy = { version = \"1\", optional = true }\n", "a/x.rs", "", &["cfg:declared=cargo-clippy"]),
+            ("", "a/build.rs", "fn main() { set(\"cargo-clippy\"); }\n", &[ANY_NAME, "cfg:asked=cargo-clippy"]),
             ("[lib]\nproc-macro = true\n", "a/x.rs", "", &["cfg:proc_macro"]),
             ("[lib]\ncrate-type = [\"proc-macro\"]\n", "a/x.rs", "", &["cfg:proc_macro"]),
             ("[lib]\ncrate-type = [\"cdylib\"]\n", "a/x.rs", "", &[]),

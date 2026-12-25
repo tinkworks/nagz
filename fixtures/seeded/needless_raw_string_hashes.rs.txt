@@ -44,6 +44,12 @@ fn in_patterns_and_attributes(s: &str) {
     fn f() {}
 }
 
+#[cfg_attr(test, allow(clippy::needless_raw_strings, reason = "but in tests"))]
+#[cfg_attr(not(test), expect(clippy::needless_raw_strings, reason = "not looked for here"))]
+fn expected_but_in_tests() {
+    let _ = r#"abc"#; //~ clippy::needless_raw_string_hashes
+}
+
 // Levels.
 #[allow(clippy::needless_raw_string_hashes, reason = "the function")]
 fn allowed() -> &'static str {

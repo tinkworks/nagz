@@ -473,12 +473,14 @@ fn lint_for(
     let config = crates[at].config;
     let mut out = Vec::new();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
+    let mut shadow = crate::syntax::shadows::Shadow::default();
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
         crate::work::found(lint);
         if inner.constant && is_allowed_in_consts(lint, config) {
             return;
         }
-        let levels = levels(lint, node, &attrs.of(node), inner, (crates, at), &macros);
+        let shadowed = shadow.over(lint, start).map(|shadow| tokens::Scope { shadow: Some(shadow), ..inner.clone() });
+        let levels = levels(lint, node, &attrs.of(node), shadowed.as_ref().unwrap_or(inner), (crates, at), &macros);
         if levels.is_empty() {
             return;
         }
@@ -564,7 +566,6 @@ fn lint_for(
             out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message });
         }
     }
-    crate::syntax::shadows::drop_shadowed(&mut out, &config.on);
     out
 }
 
@@ -576,7 +577,7 @@ fn on_macro_call(
     report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &tokens::Scope),
 ) {
     metered("std_macros", || {
-        let std = std_macro(call).filter(|_| !own.defines(call));
+        let std = std_call(call, own, names);
         let std = std.or_else(|| metered("renamed_std_macros", || own.alias(call).and_then(std_named)));
         if let Some((lint, message)) = std {
             let scope = if lint == Lint::Panic { &tokens::Scope::outside(call.syntax()) } else { &tokens::Scope::default() };
@@ -638,6 +639,19 @@ type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, String) + 'a;
 pub(crate) fn std_macro(call: &ast::MacroCall) -> Option<(Lint, &'static str)> {
     let path = call.path()?;
     std_named(path.segment()?.name_ref()?.text()).filter(|_| is_std_path(&path))
+}
+
+/// [`std_macro`] of a `call` that isn't of a macro of the file's own, also where a `use` in sight gives one of std's crates the name
+/// it is called by: `use std as s; s::println!()`.
+fn std_call(call: &ast::MacroCall, own: &OwnMacros<'_>, names: &tokens::Names) -> Option<(Lint, &'static str)> {
+    let path = call.path()?;
+    let found = std_named(path.segment()?.name_ref()?.text())?;
+    let is_std = if is_std_path(&path) {
+        !own.defines(call)
+    } else {
+        metered("renamed_std_macros", || path.qualifier().is_some_and(|krate| names.is_std_renamed(&krate)))
+    };
+    is_std.then_some(found)
 }
 
 /// Can a macro called by `path` be std's? `dbg!` and `std::dbg!` are; `my::dbg!` isn't.
@@ -971,7 +985,8 @@ fn levels(
         #[cfg(feature = "types")]
         let waits_for = waits_for.or(inner.allowing);
         let allows = |test: bool| waits_for.is_none_or(|aside| config.allows(aside, test, &cfgs, attrs.iter().copied()));
-        let builds: Vec<bool> = builds.into_iter().filter(|&test| allows(test)).collect();
+        let shadowed = |test: bool| inner.shadow.is_some_and(|lint| !config.allows_lint(lint, test, &cfgs, attrs.iter().copied()));
+        let builds: Vec<bool> = builds.into_iter().filter(|&test| allows(test) && !shadowed(test)).collect();
         // Of a file that a macro's `mod` loads, the levels of the crate's root are in the configuration, and are further out too.
         let bare = (early && view.of_mod.is_some() && !config.crate_levels().is_empty()).then(|| config.without_crate_root());
         levels.extend(bare.as_ref().unwrap_or(config).levels_at(lint, &builds, &cfgs, &attrs));

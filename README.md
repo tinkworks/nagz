@@ -400,7 +400,10 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 
   That is one run on a clean main: it shows no false finding there, not that a failure would be found. pgmem and pgmig pass
   `cognitive_complexity` as a flag, which a run without options doesn't have (#105). What `off` names stays with the clippy step.
-- No repository but mek calls `nagz()` in its `mek/pull-request.js` yet; brrrlift and nagz (#81) have no such file.
+- Only mek and nagz call `nagz()` in their `mek/pull-request.js`; brrrlift has no such file. nagz's call (#81) is `advisory`, so
+  it fails nothing: the nagz that mek pins (06c7d635, next point) gives `needless_range_loop` once on nagz's main at ad1f85a, in
+  `spike/hir/patched/`, and nagz at ad1f85a gives nothing there (`nagz . -D warnings` with each, 2026-12-25, on a Linux x86_64 VM with 4 cores).
+  mek also counts one file as not checked, for an `include!` of a computed path: `tests/doc-links-workspace/links/src/lib.rs` (its check on #217).
 - mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 223 lints, and of the 8 above only
   `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
@@ -733,7 +736,8 @@ outside tests only when a member of the workspace, or a package that one depends
 `--all-features`, clippy can find more there. A dependency of any target counts, also one that isn't built here. `any(test, has_x)` counts there only where something may set
 `has_x`: a `rustflags` in cargo's configuration (`CARGO_HOME`'s too) or the environment, or the
 package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
-only those of other tools, such as `fuzzing`, `coverage` or `docsrs`, don't unless the script's own text has the name. The lints that wait for the whole crate
+only those of other tools, such as `fuzzing`, `coverage` or `docsrs`, don't unless the script's own text has the name. `feature = "cargo-clippy"`, which clippy once set, is off in a package that doesn't declare
+that feature. The lints that wait for the whole crate
 (`missing_safety_doc`, `module_inception`, `macro_metavars_in_unsafe`, `unused_async` of a `pub` function) say nothing of code under one all the same. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
 dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry.
 A `cfg_attr` for a feature or a target sets its level where its predicate is known to hold here, and only for code that the same

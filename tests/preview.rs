@@ -110,6 +110,24 @@ fn a_lint_that_is_off_still_hides_what_clippy_does_not_find() {
     assert_eq!(found(&run(&lints("allow"), lib, &with(&hidden))), hidden);
 }
 
+/// The `#[expect]` may be the crate's, in another file than the string, and in one of its builds alone.
+#[test]
+fn an_expect_of_the_crate_root_hides_what_clippy_does_not_find() {
+    let root = |attr: &str| format!("{attr}\npub mod m;\n");
+    let m = "pub const A: &str = r#\"abc\"#;\npub const B: &str = \"e\u{301}\";\n";
+    let hidden = ["clippy::needless_raw_string_hashes", "clippy::unicode_not_nfc"];
+    let manifest = "[package]\nname = \"a\"\n[lints.clippy]\nneedless_raw_string_hashes = \"warn\"\nunicode_not_nfc = \"warn\"\n";
+    let found_with = |attr: &str| {
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", &root(attr)), ("src/m.rs", m)];
+        let held = files.map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()));
+        found(&lint_files(&Memory::new(held), &with(&["all"]), &mut Cache::default(), 1)).into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let expect = "expect(clippy::needless_raw_strings, clippy::non_ascii_literal)";
+    assert_eq!(found_with(""), hidden);
+    assert_eq!(found_with(&format!("#![{expect}]")), [""; 0]);
+    assert_eq!(found_with(&format!("#![cfg_attr(test, {expect})]")), hidden);
+}
+
 #[test]
 fn a_name_that_nagz_does_not_know_is_refused() {
     for (table, said) in [

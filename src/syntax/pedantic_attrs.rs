@@ -6,6 +6,7 @@
 //! in, and not at all where a feature or a target decides it.
 
 use super::Sink;
+use crate::builds::Features;
 use crate::config::{Version, parse_version};
 use crate::modtree::squeeze as meta_text;
 use crate::source::own_attrs;
@@ -80,7 +81,7 @@ pub(super) fn conditional(node: &SyntaxNode, config: &Config, report: &mut dyn F
         let outer = attr.excl_token().is_none();
         let mut found = Vec::new();
         for leaf in leaves(attr.meta(), None) {
-            let Some(cfg) = builds(&leaf.when) else { continue };
+            let Some(cfg) = builds(&leaf.when, &config.features) else { continue };
             let cfg = cfg.cfg();
             judge(&leaf.meta, outer, leaf.start, node, config, &mut |lint, start, message| found.push((lint, start, message, cfg)));
         }
@@ -91,7 +92,7 @@ pub(super) fn conditional(node: &SyntaxNode, config: &Config, report: &mut dyn F
         }
     } else if let Some(function) = ast::Fn::cast(node.clone()) {
         let mut found = Vec::new();
-        inline_always(&function, &mut |lint, start, message, cfg| found.push((lint, start, message, cfg)));
+        inline_always(&function, &config.features, &mut |lint, start, message, cfg| found.push((lint, start, message, cfg)));
         if !found.is_empty() && !removed(node, config) {
             for (lint, start, message, cfg) in found {
                 report(lint, start, message, cfg);
@@ -148,10 +149,10 @@ impl In {
 }
 
 /// Where the predicates all hold; `None` in neither or where a feature decides.
-fn builds(when: &[String]) -> Option<In> {
+fn builds(when: &[String], on: &Features) -> Option<In> {
     let mut in_build = [false; 2];
     for (test, here) in in_build.iter_mut().enumerate() {
-        *here = all_hold(when, test == 1)?;
+        *here = all_hold(when, test == 1, on)?;
     }
     match in_build {
         [true, true] => Some(In::Both),
@@ -161,9 +162,10 @@ fn builds(when: &[String]) -> Option<In> {
     }
 }
 
-/// Do all the predicates hold in the build with or without `cfg(test)`, as `test` says? `None` where a feature decides.
-fn all_hold(when: &[String], test: bool) -> Option<bool> {
-    let held: Option<Vec<bool>> = when.iter().map(|p| crate::cfg::holds(p, test)).collect();
+/// Do all the predicates hold in the build with or without `cfg(test)`, as `test` says, of a package with the features `on`? `None`
+/// where a feature decides.
+fn all_hold(when: &[String], test: bool, on: &Features) -> Option<bool> {
+    let held: Option<Vec<bool>> = when.iter().map(|p| crate::cfg::holds_in(p, test, on)).collect();
     held.map(|held| held.into_iter().all(|h| h))
 }
 
@@ -236,7 +238,7 @@ fn meets(node: &SyntaxNode, config: &Config, required: Version) -> bool {
 
 /// `#[inline(always)]` on a function, which is a bad idea unless the function is trivial. The first `inline` attribute is
 /// the one that rustc reads, in each build.
-fn inline_always(function: &ast::Fn, report: &mut dyn FnMut(Lint, TextSize, String, Option<&'static str>)) {
+fn inline_always(function: &ast::Fn, on: &Features, report: &mut dyn FnMut(Lint, TextSize, String, Option<&'static str>)) {
     if !function.attrs().any(|a| meta_text(a.syntax()).contains("inline")) {
         return;
     }
@@ -248,7 +250,7 @@ fn inline_always(function: &ast::Fn, report: &mut dyn FnMut(Lint, TextSize, Stri
         let mut first = None;
         for leaf in &leaves {
             // A predicate that a feature decides may bring an `inline` before it: nothing is said.
-            match all_hold(&leaf.when, test == 1) {
+            match all_hold(&leaf.when, test == 1, on) {
                 Some(true) => {
                     first = Some(leaf);
                     break;
@@ -393,19 +395,46 @@ mod tests {
     fn a_cfg_attr_counts_in_the_builds_where_its_predicate_holds() {
         let at = |predicate: &str| {
             let text = format!("#[cfg_attr({predicate}, allow(dead_code))]\nfn f() {{}}\n");
-            lint_source(&text, &config_with(Lint::AllowAttributes)).iter().map(|f| (f.line, f.column)).collect::<Vec<_>>()
+            places(Lint::AllowAttributes, &text)
         };
         for (predicate, found) in [
-            ("test", vec![(1, 23)]),
-            ("not(test)", vec![(1, 27)]),
-            ("all()", vec![(1, 20)]),
-            ("any(test, not(test))", vec![(1, 40)]),
+            ("test", vec![(1, 18)]),
+            ("not(test)", vec![(1, 23)]),
+            ("all()", vec![(1, 19)]),
+            ("any(test, not(test))", vec![(1, 34)]),
             ("docsrs", vec![]),
+            ("feature = \"cargo-clippy\"", vec![]),
+            ("not(feature = \"cargo-clippy\")", vec![(1, 43)]),
+            ("any(test, feature = \"cargo-clippy\")", vec![(1, 49)]),
             ("feature = \"a\"", vec![]),
             ("all(test, feature = \"a\")", vec![]),
         ] {
-            assert_eq!(at(predicate).len(), found.len(), "{predicate}");
+            assert_eq!(at(predicate), found, "{predicate}");
         }
+    }
+
+    /// Each as clippy 1.100.1 has it in a run with `--all-targets` (2026-12-25).
+    #[test]
+    fn an_item_of_one_build_has_no_attribute_of_the_other() {
+        let lints = [Lint::AllowAttributes, Lint::AllowAttributesWithoutReason, Lint::InlineAlways];
+        let mut config = Config::default();
+        with(&mut config, &lints);
+        let found = |attrs: &str| {
+            let text = format!("{attrs}\nfn f() {{\n    1;\n}}\n");
+            lint_source(&text, &config).iter().filter(|f| lints.contains(&f.lint)).count()
+        };
+        for (item, other, own) in [("not(test)", "test", "not(test)"), ("test", "not(test)", "test")] {
+            assert_eq!(found(&format!("#[cfg({item})]\n#[cfg_attr({other}, allow(dead_code))]")), 0, "{item}");
+            assert_eq!(found(&format!("#[cfg({item})]\n#[cfg_attr({own}, allow(dead_code))]")), 2, "{item}");
+            assert_eq!(found(&format!("#[cfg({item})]\n#[cfg_attr({other}, inline(always))]")), 0, "{item}");
+            assert_eq!(found(&format!("#[cfg({item})]\n#[cfg_attr({own}, inline(always))]")), 1, "{item}");
+            // The build that has the item has another `inline` first, or doesn't have it.
+            assert_eq!(found(&format!("#[cfg({item})]\n#[cfg_attr({own}, inline)]\n#[inline(always)]")), 0, "{item}");
+            assert_eq!(found(&format!("#[cfg({item})]\n#[cfg_attr({other}, inline)]\n#[inline(always)]")), 1, "{item}");
+        }
+        // Code that the old feature switches off is none of a build's.
+        assert_eq!(found("#[cfg(feature = \"cargo-clippy\")]\n#[allow(dead_code)]"), 0);
+        assert_eq!(found("#[cfg(not(feature = \"cargo-clippy\"))]\n#[allow(dead_code)]"), 2);
     }
 
     fn config_with(lint: Lint) -> Config {
@@ -426,6 +455,7 @@ mod tests {
         assert_eq!(at("#[cfg_attr(test, inline(always))]"), [(1, 18)]);
         assert_eq!(at("#[cfg_attr(test, inline)]\n#[inline(always)]").len(), 1);
         assert_eq!(at("#[cfg_attr(feature = \"a\", inline)]\n#[inline(always)]"), []);
+        assert_eq!(at("#[cfg_attr(feature = \"cargo-clippy\", inline)]\n#[inline(always)]"), [(2, 1)]);
     }
 
     #[test]
