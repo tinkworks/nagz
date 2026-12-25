@@ -11,6 +11,7 @@ mod lower;
 mod scopes;
 
 use super::bodies::{Site, Verdict, attrs, in_file, is_unknown, item_of, written};
+use super::disallowed::Paths;
 use super::made::{Made, Of, is_core, is_std};
 use super::spans::{expression, without_parens};
 use crate::Lint;
@@ -112,7 +113,10 @@ fn of_body(of: &Of<'_>, lints: &[Lint], (coroutine, root, source): (ExprId, Expr
                     let verdict = message.map_or(Verdict::Unknown, Verdict::Fires);
                     let attrs = attrs.clone();
                     let (key, within) = (range.end(), Some(within.1));
-                    out.sites.push((file, Site { lint, range, key, verdict, allowing: None, within, constant: false, attrs }));
+                    out.sites.push((
+                        file,
+                        Site { lint, range, key, verdict, allowing: None, within, constant: false, attrs, paths: Paths::default() },
+                    ));
                 }
                 _ => out.made.push((
                     within.0,
@@ -124,6 +128,7 @@ fn of_body(of: &Of<'_>, lints: &[Lint], (coroutine, root, source): (ExprId, Expr
                         call: within.1,
                         constant: false,
                         attrs: attrs.clone(),
+                        paths: Paths::default(),
                     },
                 )),
             }

@@ -1,0 +1,160 @@
+#![allow(unused, clippy::all)]
+#![warn(clippy::disallowed_methods)]
+use std::thread::sleep as doze;
+use std::time::{Duration, Instant};
+pub mod inner {
+    pub fn far() {}
+    pub fn globbed() {}
+}
+pub use inner::*;
+pub struct Own(u8);
+pub enum OwnE {
+    A(u8),
+}
+pub type Alias = Instant;
+pub struct T2;
+impl T2 {
+    pub fn m(&self) {}
+}
+pub struct S;
+impl S {
+    pub fn same(&self) {}
+}
+pub trait OnTrait {
+    fn req(&self);
+}
+impl dyn OnTrait {
+    pub fn on(&self) {}
+}
+impl dep::T for S {}
+pub struct D(Vec<u8>);
+impl Clone for D {
+    fn clone(&self) -> D {
+        D(self.0.clone())
+    }
+}
+pub struct Timer {
+    start: Instant,
+}
+impl Clone for Timer {
+    fn clone(&self) -> Timer {
+        Timer { start: self.start }
+    }
+}
+macro_rules! own_since {
+    ($x:expr) => {
+        $x.elapsed()
+    };
+}
+macro_rules! own_call {
+    ($x:expr, $m:ident) => {
+        $x.$m()
+    };
+}
+macro_rules! own_path {
+    ($t:ident, $m:ident) => {
+        ($t::$m())
+    };
+}
+macro_rules! own_ty {
+    ($t:ty) => {
+        <$t>::now()
+    };
+}
+macro_rules! own_p {
+    ($t:path) => {
+        $t()
+    };
+}
+macro_rules! own_e {
+    ($t:expr) => {
+        $t()
+    };
+}
+impl Own {
+    fn mk() -> Self {
+        Self(1)
+    }
+    fn mk2() -> Self {
+        Own(1)
+    }
+}
+impl Timer {
+    pub fn spent(&self) -> Duration {
+        self.start.elapsed()
+    }
+    pub fn mac(&self) {
+        dep::since!(self.start);
+        dep::call!(self.start, elapsed);
+        own_since!(self.start);
+        own_call!(self.start, elapsed);
+        own_path!(Instant, now);
+        own_ty!(Instant);
+        own_p!(Instant::now);
+        own_e!(Instant::now);
+        assert!(self.start.elapsed() > Duration::ZERO, "{:?}", self.start.elapsed());
+    }
+}
+pub fn a(o: Option<Instant>, d: &D, b: Box<dyn OnTrait>, r: &Timer) {
+    o.map(|i| i.elapsed());
+    let f = Instant::now;
+    f();
+    (f)();
+    (Instant::now)();
+    (Instant::now)().elapsed();
+    let q = <Instant>::now();
+    let g: fn(Duration) = doze;
+    doze(Duration::ZERO);
+    dep::nap(Duration::ZERO);
+    Alias::now();
+    dep::Clock::now();
+    Instant::elapsed(&q);
+    d.clone();
+    let e = r.clone();
+    Clone::clone(d);
+    <D as Clone>::clone(d);
+    D::clone(d);
+    dep::Wrap(1);
+    dep::E::V(2);
+    let dep::E::V(x) = dep::E::V(3) else { return };
+    Own(1);
+    OwnE::A(1);
+    globbed();
+    inner::far();
+    T2.m();
+    Some(1);
+    dep::listed();
+    dep::T::t(&S);
+    use dep::T;
+    S.t();
+    [1u8].len();
+    "a".len();
+    vec![1u8].len();
+    let v = vec![1u8];
+    v.len();
+    String::new().len();
+    for i in 0..3 {}
+    (0..3).next();
+    1.to_string();
+    let z: u64 = u64::from(1u8);
+    let w: u64 = 1u8.into();
+    q.duration_since(q);
+    b.on();
+    S.same();
+    let k = Duration::ZERO.as_secs();
+    let h = || async { q.elapsed() };
+    #[allow(clippy::disallowed_methods)]
+    q.elapsed();
+    let _: [u8; {
+        const fn c() -> usize {
+            1
+        }
+        c()
+    }] = [1];
+    let c: Timer = Timer { ..e.clone() };
+}
+const LEN: usize = "abc".len();
+pub fn fallible(x: Result<u8, String>) -> Result<u8, String> {
+    let y = x?;
+    Ok(y)
+}

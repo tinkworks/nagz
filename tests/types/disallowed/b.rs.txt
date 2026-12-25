@@ -1,0 +1,35 @@
+pub fn real() {}
+pub fn wait() {
+    std::thread::sleep(std::time::Duration::ZERO);
+    let t = std::time::Instant::now();
+    t.elapsed();
+}
+pub use real as other;
+#[macro_export]
+macro_rules! deep {
+    () => {
+        $crate::real()
+    };
+}
+#[macro_export]
+macro_rules! via {
+    ($p:path) => {
+        $crate::via2!($p)
+    };
+}
+#[macro_export]
+macro_rules! via2 {
+    ($p:path) => {
+        $p()
+    };
+}
+/// What it writes is an argument of its next call.
+#[macro_export]
+macro_rules! heap {
+    (@ $done:expr) => {
+        $done
+    };
+    ($t:expr) => {
+        $crate::heap!(@ ($crate::real(), $t.elapsed()))
+    };
+}
