@@ -1073,7 +1073,9 @@ ways (`src/names.rs`'s `Reach`): exported, not exported, or unknown, when a macr
 item's name or its module's after a `use` or a `mod` in its tokens (it may write the `pub use`), or, for a call of one of the
 crate's `macro_rules!` that writes a `use` or a `mod`, anywhere in its arguments, or when the type of an `impl` isn't found,
 or when names' rule (an item is exported unless it is proven hidden, which `missing_safety_doc` reads) exports it and a plain
-reading, where a name under a `cfg` hides what a glob gives in every build, doesn't; what is unknown has no finding. `macro_metavars_in_unsafe`
+reading, where a name under a `cfg` hides what a glob gives in every build, doesn't. That last one is then asked of clippy's builds
+here, without `cfg(test)` and with it, as each has the names (`Names::reach_in`), unless `check-cfg-off` is set; what is still
+unknown has no finding. `macro_metavars_in_unsafe`
 came later (below), as it needs what the crate's own macros write.
 
 These were compared with clippy on crates.io (2026-12-20, 4 vCPU Intel Xeon @ 2.20GHz, toolchain 1.100.1, at fbc4831,

@@ -291,6 +291,19 @@ const LONGEST: usize = 64;
 const FUEL_BASE: usize = 1 << 16;
 const FUEL_PER_ITEM: usize = 16;
 
+/// What one build exports.
+struct Here {
+    /// Where all that may be in it is: what is exported although each name that may hide it does.
+    surely: HashSet<Place>,
+    /// Where only what is known to be in it hides.
+    perhaps: HashSet<Place>,
+    /// The items that it doesn't have.
+    gone: HashSet<Place>,
+}
+
+/// Whether a predicate holds in a build, where that is known.
+type Known<'k> = &'k dyn Fn(&str) -> Option<bool>;
+
 pub(crate) struct Names<'c, 'a> {
     krate: &'c Crate<'a>,
     /// Whether a name under a `cfg` hides only in the builds that have it ([`Names::hides`]).
@@ -309,6 +322,12 @@ pub(crate) struct Names<'c, 'a> {
     /// What a plain reading exports, where a name a module has hides what its globs give whatever its `cfg`: asked only of
     /// what `exported` has ([`Names::reach`]).
     plain: OnceCell<HashSet<Place>>,
+    /// The items that aren't there in the build that this reads the names of, and those that may not be, which hide nothing. Neither
+    /// has any but in a reading for [`Names::reach_in`].
+    gone: HashSet<Place>,
+    unsure: HashSet<Place>,
+    /// What the build here without `cfg(test)`, and the one with it, export ([`Names::reach_in`]).
+    here: [OnceCell<Here>; 2],
     /// The words of the macros called in the place of items, in any module.
     macro_words: HashSet<&'a str>,
     /// What the proofs of `cfg`s found, by what they were asked ([`Names::never`], [`Names::beats`]).
@@ -330,6 +349,12 @@ fn named(item: &Item) -> Option<(&str, Vis)> {
         | Item::Value { name, vis, .. } => Some((name, *vis)),
         Item::Impl { .. } | Item::Block { .. } | Item::Macro { .. } | Item::MacroDef { .. } | Item::Gated(_) | Item::Implements(_) => None,
     }
+}
+
+/// Whether what is under all of `cfgs` is left out of the build that `known` is of, where that is known.
+fn off(cfgs: &[String], known: Known<'_>) -> Option<bool> {
+    let mut all = cfgs.iter().map(|cfg| known(cfg));
+    if all.clone().any(|holds| holds == Some(false)) { Some(true) } else { all.all(|holds| holds == Some(true)).then_some(false) }
 }
 
 /// The space of an item that isn't an import.
@@ -355,6 +380,11 @@ impl<'c, 'a> Names<'c, 'a> {
     /// The names of `krate`. Without `by_cfg` a name that a module has hides what its globs give whatever its `cfg`, as it
     /// did on main: what the tests compare with.
     fn reading(krate: &'c Crate<'a>, by_cfg: bool) -> Names<'c, 'a> {
+        Names::without(krate, by_cfg, HashSet::new(), HashSet::new())
+    }
+
+    /// [`Names::reading`] of a build that lacks the items `gone`, where those in `unsure` hide nothing.
+    fn without(krate: &'c Crate<'a>, by_cfg: bool, gone: HashSet<Place>, unsure: HashSet<Place>) -> Names<'c, 'a> {
         let mut names = Names {
             by_cfg,
             krate,
@@ -366,6 +396,9 @@ impl<'c, 'a> Names<'c, 'a> {
             given: RefCell::default(),
             exported: HashSet::new(),
             plain: OnceCell::new(),
+            gone,
+            unsure,
+            here: Default::default(),
             macro_words: macro_words(krate),
             proofs: RefCell::default(),
             work: Cell::new(0),
@@ -374,7 +407,7 @@ impl<'c, 'a> Names<'c, 'a> {
         for (m, module) in krate.modules.iter().enumerate() {
             let mut index: HashMap<&'a str, Vec<usize>> = HashMap::new();
             for (i, item) in module.items.iter().enumerate() {
-                if let Some((name, _)) = named(item) {
+                if let Some((name, _)) = named(item).filter(|_| !names.gone.contains(&(m, i))) {
                     index.entry(name).or_default().push(i);
                 }
             }
@@ -421,6 +454,48 @@ impl<'c, 'a> Names<'c, 'a> {
         }
     }
 
+    /// [`Names::reach`] in the build here with `cfg(test)`, or without, as `test` says, where `known` says which predicates hold: a name
+    /// under a `cfg` that is off hides nothing, and one under a `cfg` that is on hides as any other. An item that this build
+    /// lacks is [`Reach::Unknown`].
+    pub(crate) fn reach_in(&self, m: usize, i: usize, test: bool, known: Known<'_>) -> Reach {
+        let reach = self.reach(m, i);
+        // Else a macro is what isn't known.
+        if reach != Reach::Unknown || !self.exported.contains(&(m, i)) {
+            return reach;
+        }
+        let here = self.here[usize::from(test)].get_or_init(|| self.in_build(known));
+        if here.gone.contains(&(m, i)) || off(&self.krate.modules[m].attrs.cfg, known) == Some(true) {
+            Reach::Unknown
+        } else if here.surely.contains(&(m, i)) {
+            Reach::Exported
+        } else if here.perhaps.contains(&(m, i)) || self.macro_names(m, i) {
+            Reach::Unknown
+        } else {
+            Reach::Private
+        }
+    }
+
+    /// What the build that `known` is of exports.
+    fn in_build(&self, known: Known<'_>) -> Here {
+        let (mut gone, mut unsure) = (HashSet::new(), HashSet::new());
+        for (m, module) in self.krate.modules.iter().enumerate() {
+            for (i, item) in module.items.iter().enumerate() {
+                // The file of a `mod` may say that it is off too: `#![cfg(..)]`.
+                let files: Vec<_> = self.children((m, i)).map(|child| off(&self.krate.modules[child].attrs.cfg, known)).collect();
+                let by_file = !files.is_empty() && files.iter().all(|off| *off == Some(true));
+                match off(cfg_of(item), known) {
+                    Some(true) => _ = gone.insert((m, i)),
+                    _ if by_file => _ = gone.insert((m, i)),
+                    Some(false) if files.iter().all(|off| *off == Some(false)) => {}
+                    _ => _ = unsure.insert((m, i)),
+                }
+            }
+        }
+        let surely = Names::without(self.krate, false, gone.clone(), HashSet::new()).exported;
+        let perhaps = if unsure.is_empty() { surely.clone() } else { Names::without(self.krate, false, gone.clone(), unsure).exported };
+        Here { surely, perhaps, gone }
+    }
+
     /// Whether a macro called in the place of an item has the words of the item's name, or of a module around it: it may
     /// write the `pub use` that exports it, or a glob of the module.
     fn macro_names(&self, m: usize, i: usize) -> bool {
@@ -432,9 +507,10 @@ impl<'c, 'a> Names<'c, 'a> {
         item.into_iter().chain(&mut modules).any(|name| self.macro_words.contains(name))
     }
 
-    /// The least that `places`, the items a path names, is exported: none of them being found is not telling.
-    pub(crate) fn reach_of(&self, places: &[Place]) -> Reach {
-        let all: Vec<Reach> = places.iter().map(|&(m, i)| self.reach(m, i)).collect();
+    /// The least that `places`, the items a path names, is exported, as `reach` says of each: none of them being found is not
+    /// telling.
+    pub(crate) fn reach_of(places: &[Place], reach: impl Fn(usize, usize) -> Reach) -> Reach {
+        let all: Vec<Reach> = places.iter().map(|&(m, i)| reach(m, i)).collect();
         if all.contains(&Reach::Exported) {
             Reach::Exported
         } else if all.is_empty() || all.contains(&Reach::Unknown) {
@@ -451,6 +527,7 @@ impl<'c, 'a> Names<'c, 'a> {
             for (i, item) in module.items.iter().enumerate() {
                 if let Item::Use(u) = item
                     && u.name.is_none()
+                    && !self.gone.contains(&(m, i))
                 {
                     globs.push((m, i, u, false, self.plain(m, &u.path)));
                     self.globs[m].foreign += 1;
@@ -568,6 +645,7 @@ impl<'c, 'a> Names<'c, 'a> {
             self.count();
             let item = &self.krate.modules[m].items[i];
             let takes = match item {
+                _ if self.unsure.contains(&(m, i)) => false,
                 // It names itself only through what it is looking for, and that is no answer.
                 Item::Use(_) if self.under_way(m, i) => false,
                 Item::Use(u) => self.import(m, i, u).takes(space),
@@ -996,7 +1074,7 @@ impl<'c, 'a> Names<'c, 'a> {
         let modules = &self.krate.modules;
         let mut out = Vec::new();
         for (i, item) in modules[m].items.iter().enumerate() {
-            let Some((name, Vis::Public)) = named(item) else { continue };
+            let Some((name, Vis::Public)) = named(item).filter(|_| !self.gone.contains(&(m, i))) else { continue };
             let here = |place: Place, extra: &[String]| -> Cfgs {
                 let mut cfgs: BTreeSet<String> = cfg_of(&modules[place.0].items[place.1]).iter().cloned().collect();
                 cfgs.extend(modules[place.0].attrs.cfg.iter().chain(&modules[m].attrs.cfg).chain(cfg_of(item)).cloned());
