@@ -140,6 +140,11 @@ mod tests {
                     let sites = host[kind][lint][side].as_array().into_iter().flatten().filter_map(Value::as_str);
                     out.extend(sites.map(|site| format!("{name}: {side} {site}")));
                 }
+                // What nagz names as unchecked there, clippy finds.
+                for kind in ["levels", "force-warn"] {
+                    let sites = host["unchecked"][kind][lint].as_array().into_iter().flatten().filter_map(Value::as_str);
+                    out.extend(sites.map(|site| format!("{name}: unchecked {site}")));
+                }
             }
         }
         // An entry that names no lint is of every one that has its findings in code.
@@ -294,7 +299,7 @@ mod tests {
     fn each_part_of_the_evidence_is_needed() {
         let (evidence, world) = sound();
         assert_eq!(judge("clippy::x", "", &evidence, &world), [] as [String; 0]);
-        let breaks: [(&str, Break); 11] = [
+        let breaks: [(&str, Break); 12] = [
             ("another clippy", |e, _| e.toolchain = "1.99.0".into()),
             ("no command", |e, _| e.command.clear()),
             ("too few crates", |e, _| e.crates = 199),
@@ -306,6 +311,10 @@ mod tests {
             ("a corpus that differs", |_, w| {
                 w.corpora.get_mut("mek").unwrap()["hosts"]["h"]["force-warn"]["clippy::x"] =
                     serde_json::json!({"both": 1, "nagz_only": ["a.rs:1"], "clippy_only": []});
+            }),
+            ("a corpus with a site that isn't checked", |_, w| {
+                w.corpora.get_mut("mek").unwrap()["hosts"]["h"]["unchecked"] =
+                    serde_json::json!({"levels": {}, "force-warn": {"clippy::x": ["a.rs:1"]}});
             }),
             ("a known difference of every lint", |_, w| w.known.push(("cfg-off".into(), vec![]))),
             ("nothing generated", |_, w| w.generated.clear()),
