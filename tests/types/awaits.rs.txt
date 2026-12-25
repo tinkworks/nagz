@@ -772,3 +772,63 @@ pub async fn std_macros(m: &Mutex<u8>, b: bool) {
     wait().await;
 }
 async fn give2<T>(t: T) {}
+
+// Functions that a macro is given or writes keep the attributes that they have there.
+macro_rules! items {
+    ($($t:tt)*) => { $($t)* };
+}
+
+items! {
+    #[allow(clippy::await_holding_lock)]
+    pub async fn allowed_in_a_call(m: &Mutex<u8>) {
+        let g = make(m);
+        wait().await;
+    }
+
+    #[expect(clippy::await_holding_lock)]
+    pub async fn expected_in_a_call(m: &Mutex<u8>) {
+        let g = make(m);
+        wait().await;
+    }
+
+    pub async fn in_a_call(m: &Mutex<u8>) {
+        let g = make(m);
+        wait().await;
+    }
+
+    pub mod inner {
+        #![allow(clippy::await_holding_lock)]
+        pub async fn allowed_around(m: &super::Mutex<u8>) {
+            let g = super::make(m);
+            super::wait().await;
+        }
+    }
+}
+
+macro_rules! writes {
+    ($allowed:ident, $not:ident) => {
+        #[allow(clippy::await_holding_lock)]
+        pub async fn $allowed(m: &Mutex<u8>) {
+            let g = make(m);
+            wait().await;
+        }
+
+        pub async fn $not(m: &Mutex<u8>) {
+            let g = make(m);
+            wait().await;
+        }
+    };
+}
+
+writes!(written_allowed, written_not);
+items! { writes!(written_twice_allowed, written_twice_not); }
+
+impl S {
+    items! {
+        #[allow(clippy::await_holding_lock)]
+        pub async fn method_in_a_call(&self) {
+            let g = self.0.lock().unwrap();
+            wait().await;
+        }
+    }
+}

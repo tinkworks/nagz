@@ -10,7 +10,7 @@ mod flow;
 mod lower;
 mod scopes;
 
-use super::bodies::{Site, Verdict, attrs, in_file, is_unknown, written};
+use super::bodies::{Site, Verdict, attrs, in_file, is_unknown, item_of, written};
 use super::made::{Made, Of, is_core, is_std};
 use super::spans::{expression, without_parens};
 use crate::Lint;
@@ -101,7 +101,7 @@ fn of_body(of: &Of<'_>, lints: &[Lint], (coroutine, root, source): (ExprId, Expr
     // The body has the levels, and not what it holds.
     let around = body_of(of, coroutine);
     let within = around.as_ref().map_or_else(|| written(db, of.def), |node| in_file(db, node.file_id, node.value.text_range()));
-    let attrs = around.map_or_else(Vec::new, |node| attrs(db, node));
+    let attrs = around.or_else(|| item_of(db, of.def)).map_or_else(Vec::new, |node| attrs(db, node));
     for (origin, ty) in kept {
         let known = guard(db, ty);
         for lint in lints.iter().copied().filter(|lint| known.is_none_or(|known| known == *lint)) {

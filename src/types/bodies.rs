@@ -404,6 +404,12 @@ fn place(db: &RootDatabase, def: Owner) -> (HirFileId, TextRange) {
     }
 }
 
+/// The syntax of that item, which a macro may have made.
+pub(super) fn item_of(db: &RootDatabase, def: Owner) -> Option<InFile<SyntaxNode>> {
+    let (file, range) = place(db, def);
+    file.parse_or_expand(db).covering_element(range).into_node().map(|node| InFile::new(file, node))
+}
+
 pub(super) fn written(db: &RootDatabase, def: Owner) -> (FileId, TextRange) {
     let (file, range) = place(db, def);
     in_file(db, file, range)
