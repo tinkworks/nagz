@@ -229,6 +229,19 @@ pub fn bound<T: Foreign<Out = U>, U>(t: T) -> U { loop {} }
 pub fn below<T: Below>(t: T) -> T::Out { loop {} }
 pub fn by_alias<T: Foreign>(t: T) -> ByParameter<T> { loop {} }
 impl Plain { pub fn method<T: Foreign>(&self, t: T) -> T::Out { loop {} } }
+pub type Named<T: Project> = T::Out;
+pub fn named_alias() -> Named<Stand> { loop {} }
+pub type Whole = Named<Stand>;
+pub fn whole_alias() -> Whole { loop {} }
+pub fn told<U>() -> U where Stand: Project<Out = U> { loop {} }
+pub struct Default<T = Stand>(T);
+impl<T: Project> Project for Default<T> { type Out = T::Out; }
+pub fn by_default() -> Named<Default> { loop {} }
+pub trait Second { type Out; }
+impl Second for Stand { type Out = u16; }
+pub trait Third { type Out; }
+impl Third for <Stand as Second>::Out { type Out = @third@; }
+pub fn third<T: Third>(t: T) -> T::Out { loop {} }
 macro_rules! out { ($t:ty) => { <$t as Project>::Out } }
 pub fn by_macro() -> out!(Stand) { loop {} }
 pub trait Makes { fn mint() -> u8 { 0 } }
@@ -287,6 +300,11 @@ fn s() { given::Plain.method(1u8); }
 fn t() { given::by_macro(); }
 use given::Makes;
 fn v() { let x = given::make!(Gains); x.clone(); }
+fn w() { given::named_alias(); }
+fn x() { given::whole_alias(); }
+fn y() { given::told(); }
+fn z() { given::by_default(); }
+fn aa() { given::third(1u16); }
 ",
     ),
     (
@@ -347,7 +365,7 @@ mod picks { use low::Choice::*; pub fn two() { let Two = 1u8; Two.clone(); } }
     ),
 ];
 
-const PARTS: [(&str, &[&str]); 46] = [
+const PARTS: [(&str, &[&str]); 47] = [
     (
         "low_mods",
         &[
@@ -465,6 +483,7 @@ const PARTS: [(&str, &[&str]); 46] = [
     // A method that an `impl` gains, where a trait's was found.
     ("gains", &["", "pub fn gain(&self) -> Result<u8, u8> { Ok(1) }"]),
     ("makes", &["", "pub fn mint() -> Result<u8, u8> { Ok(1) }"]),
+    ("third", &["u8", "Result<u8, u8>"]),
     ("foreign", &["u8", "Result<u8, u8>"]),
     ("granted", &["u8", "Result<u8, u8>"]),
     ("zero", &["1", "0"]),
@@ -590,7 +609,7 @@ fn the_shapes_have_findings_that_edits_elsewhere_change() {
     // Each line of `calls.rs` has a finding, or not, by an edit of `given.rs`; so has each enum of `taken.rs`.
     let at = |edits: &[(&str, usize)], place: &str| found(edits).iter().any(|f| f.starts_with(&format!("/low/{place}:")));
     let calls = [
-        ("project", 1, [2, 3, 4, 10, 23].as_slice()),
+        ("project", 1, [2, 3, 4, 10, 23, 26, 27, 28, 29].as_slice()),
         ("zero", 1, &[5]),
         ("rank", 1, &[6, 7, 8]),
         ("count", 2, &[9]),
@@ -598,6 +617,7 @@ fn the_shapes_have_findings_that_edits_elsewhere_change() {
         ("gains", 1, &[13, 14, 15, 17]),
         ("foreign", 1, &[18, 19, 20, 21, 22]),
         ("makes", 1, &[25]),
+        ("third", 1, &[30]),
     ];
     for (part, to, lines) in calls {
         for line in lines {

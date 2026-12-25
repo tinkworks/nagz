@@ -55,7 +55,9 @@ impl<'a> Writer<'a> {
         self.count(o.units.len());
         for u in &o.units {
             self.out.push(u.kind as u8);
-            self.out.push(u8::from(u.leaks) | u8::from(u.private) << 1 | u8::from(u.loose) << 2 | u8::from(u.constant) << 3);
+            self.out.push(
+                u8::from(u.leaks) | u8::from(u.private) << 1 | u8::from(u.loose) << 2 | u8::from(u.constant) << 3 | u8::from(u.plain) << 4,
+            );
             self.string(&u.key);
             self.number(u.start.into());
             self.print(u.sig);
@@ -214,6 +216,7 @@ impl<'a> Reader<'a> {
             private: flags & 2 != 0,
             loose: flags & 4 != 0,
             constant: flags & 8 != 0,
+            plain: flags & 16 != 0,
             key: self.string()?,
             start: self.small()?,
             sig: self.print()?,

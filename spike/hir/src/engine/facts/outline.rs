@@ -88,6 +88,7 @@ pub struct Unit {
     /// Every name in what `sig` covers that a path can find an item by. Not a field's or a parameter's.
     pub mentions: Vec<String>,
     /// The same in the body. For an `impl`, in what else than its header's types it says: its bounds, its types and constants.
+    /// For a trait, in all but its functions.
     pub body_mentions: Vec<String>,
     /// Those of the mentions, in the signature or the body, that stand alone or begin a path: only what the file has or imports.
     pub bare: Vec<String>,
@@ -98,6 +99,9 @@ pub struct Unit {
     /// What comes right before a name in the paths of the signature: `S` for `S::Out`, nothing for `<S as T>::Out`. Where it is a
     /// type, the signature says what an `impl` of it does.
     pub through: Vec<String>,
+    /// For what is in an `impl`: whether its self type is written with names alone. A path, a projection or a macro there can be
+    /// any type, whatever names are in it.
+    pub plain: bool,
     /// Whether it is a `const fn`: its value can be a type's size.
     pub constant: bool,
     /// The names after a dot, in the signature's constants too: methods and fields, which no path finds.
@@ -287,6 +291,11 @@ fn paths<'t>(tokens: impl IntoIterator<Item = &'t SyntaxToken>) -> (BTreeSet<Str
     (bare, rooted)
 }
 
+fn functions_of(list: Option<ast::AssocItemList>) -> Vec<TextRange> {
+    let functions = list.into_iter().flat_map(|l| l.assoc_items()).filter(|i| matches!(i, ast::AssocItem::Fn(_)));
+    functions.map(|i| i.syntax().text_range()).collect()
+}
+
 /// See [`Unit::through`].
 fn through(rooted: &BTreeSet<String>) -> Vec<String> {
     let before = rooted.iter().filter_map(|r| r.split_once(' ')).map(|(before, _)| before.rsplit("::").next().unwrap_or_default());
@@ -371,6 +380,7 @@ struct Parts {
     leaks: bool,
     private: bool,
     constant: bool,
+    plain: bool,
     /// More of its identity than its name.
     header: String,
 }
@@ -399,6 +409,7 @@ impl Walk<'_> {
         self.out.units.push(Unit {
             through: through(&paths(&sig).1),
             constant: parts.constant,
+            plain: parts.plain,
             loose: matches!(kind, Kind::MacroRules | Kind::Opaque) || (globs && kind != Kind::Glob),
             bare: bare.into_iter().collect(),
             rooted: rooted.into_iter().collect(),
@@ -509,6 +520,10 @@ impl Walk<'_> {
         unit.sig = hash([around.attributes.to_le_bytes(), fingerprint(seen.iter().cloned()).to_le_bytes()]);
         unit.mentions = names(&seen, Word::Path);
         unit.through = through(&paths(&seen).1);
+        // Its supertraits, its types and constants. Not its functions: they are units.
+        let functions = functions_of(t.assoc_item_list());
+        let own = seen.iter().filter(|t| !functions.iter().any(|f| f.contains_range(t.text_range())));
+        unit.body_mentions = names(own, Word::Path);
         let around =
             Around { inside: around.inside.clone(), attributes: hash([around.attributes.to_le_bytes(), attributes(t).to_le_bytes()]) };
         for item in items {
@@ -525,8 +540,11 @@ impl Walk<'_> {
 
     fn impl_(&mut self, i: &ast::Impl, around: &Around) {
         let items: Vec<_> = i.assoc_item_list().into_iter().flat_map(|l| l.assoc_items()).collect();
-        let functions: Vec<TextRange> =
-            items.iter().filter(|i| matches!(i, ast::AssocItem::Fn(_))).map(|i| i.syntax().text_range()).collect();
+        let functions = functions_of(i.assoc_item_list());
+        let plain = i.self_ty().is_some_and(|t| {
+            let other = |n: SyntaxNode| ast::MacroCall::can_cast(n.kind()) || ast::Path::cast(n).is_some_and(|p| p.qualifier().is_some());
+            !t.syntax().descendants().any(other)
+        });
         let list = i.assoc_item_list().map_or(i.syntax().text_range().end(), |l| l.syntax().text_range().start());
         let header: Vec<_> = tokens(i.syntax()).filter(|t| t.text_range().start() < list).collect();
         let written = header.iter().map(|t| t.text().to_owned()).collect::<Vec<_>>().join(" ");
@@ -536,7 +554,8 @@ impl Walk<'_> {
         let self_type = i.self_ty().map_or_else(Vec::new, |t| names(&tokens(t.syntax()).collect::<Vec<_>>(), Word::Path));
         // What an `impl` says by itself: its header, its types and constants. Not its functions: those are units.
         let own: Vec<_> = tokens(i.syntax()).filter(|t| !functions.iter().any(|f| f.contains_range(t.text_range()))).collect();
-        let parts = Parts { name: written.clone(), owners: owners.clone(), self_type: self_type.clone(), leaks: true, ..Parts::default() };
+        let parts =
+            Parts { name: written.clone(), owners: owners.clone(), self_type: self_type.clone(), leaks: true, plain, ..Parts::default() };
         self.add(Kind::Impl, i.syntax(), around, parts);
         let unit = self.out.units.last_mut().expect("just added");
         unit.sig = hash([around.attributes.to_le_bytes(), fingerprint(own.iter().cloned()).to_le_bytes()]);
@@ -551,7 +570,11 @@ impl Walk<'_> {
             match item {
                 ast::AssocItem::Fn(f) => {
                     let header = format!("{written} ");
-                    self.function(&f, &inner, Parts { owners: owners.clone(), self_type: self_type.clone(), header, ..Parts::default() });
+                    self.function(
+                        &f,
+                        &inner,
+                        Parts { owners: owners.clone(), self_type: self_type.clone(), header, plain, ..Parts::default() },
+                    );
                     // `Self` in it is the type of the header.
                     let unit = self.out.units.last_mut().expect("just added");
                     unit.mentions.extend(owners.iter().cloned());

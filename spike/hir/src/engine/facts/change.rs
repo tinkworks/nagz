@@ -50,14 +50,19 @@ impl Red {
 
 /// How a changed unit reaches the units that depend on it.
 ///
-/// Another field in a type (`Shape`) matters to who holds one: other types, constants, and the bodies whose inference met it,
-/// which their facts say ([`super::Fact::reads`]). It doesn't matter to a signature that only names it, nor to an `impl` that
-/// has it in its header, unless the signature or the `impl` says something through a type (`<S as T>::Out`, `S::LEN`): that
-/// can be another type once an `impl` is another. Where a name means something else (`Meaning`: an alias, a trait, an item of that name that comes or
-/// goes) every signature with the name says something else too.
+/// What a type holds (`Shape`) matters to who holds one: other types, constants, and the bodies whose inference met it, which
+/// their facts say ([`super::Fact::reads`]). It doesn't matter to a signature that only names it.
+///
+/// What is said of a type (`Said`: an `impl` of it, its derives, a default of its parameters) can change what a signature with
+/// its name says, though no `::` shows it: `Out<S>` of an alias, `where S: T<Out = U>`. Who calls that function has read the
+/// function, not the type.
+///
+/// Where a name means something else (`Meaning`: an alias, a trait, an item of that name that comes or goes) every signature
+/// with the name says something else too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reach {
     Shape,
+    Said,
     Meaning,
 }
 
@@ -366,14 +371,18 @@ impl<'a> Graph<'a> {
         let mut reached: HashMap<Id, Reach> = HashMap::new();
         let go = |todo: &mut Vec<(Id, Reach)>, by: Id, name: &str, how: Reach| {
             let unit = self.unit(by);
+            let inside = || unit.body_mentions.iter().any(|n| n == name);
             match (how, unit.kind) {
                 // The value can be a size, or what a constant function makes of one.
                 (_, Kind::Const) => todo.push((by, Reach::Meaning)),
                 (Reach::Meaning, kind) => todo.push((by, natural(kind))),
-                (Reach::Shape, kind) if self.projects(unit) => todo.push((by, natural(kind))),
-                (Reach::Shape, Kind::Fn | Kind::Assoc | Kind::Trait) => {}
-                (Reach::Shape, Kind::Impl) if !unit.body_mentions.iter().any(|n| n == name) => {}
-                (Reach::Shape, _) => todo.push((by, Reach::Shape)),
+                (_, kind) if self.projects(unit) => todo.push((by, natural(kind))),
+                (Reach::Said, Kind::Fn | Kind::Assoc) => todo.push((by, natural(unit.kind))),
+                (Reach::Said, Kind::Trait) if inside() => todo.push((by, Reach::Meaning)),
+                (_, Kind::Trait) | (Reach::Shape, Kind::Fn | Kind::Assoc) => {}
+                // Who has a type of its header has read that type.
+                (_, Kind::Impl) if !inside() => {}
+                (how, _) => todo.push((by, how)),
             }
         };
         let mut todo: Vec<(Id, Reach)> = seeds.iter().map(|(&id, &how)| (id, how)).collect();
@@ -414,7 +423,11 @@ impl<'a> Graph<'a> {
     /// the workspace has read the type. Nobody reads `u8`: what an `impl` for it says is found through the trait alone, by
     /// every signature that has the trait, as a bound or in a projection.
     fn of_an_impl(&self, path: &str, unit: &Unit, of: Id) -> Reach {
-        if self.unit(of).kind != Kind::Trait || self.is_for_ours(path, unit) { Reach::Shape } else { Reach::Meaning }
+        match self.unit(of).kind {
+            Kind::Trait if self.is_for_ours(path, unit) => Reach::Shape,
+            Kind::Trait => Reach::Meaning,
+            _ => Reach::Said,
+        }
     }
 
     /// Whether an `impl` is certainly for a type of the workspace: one of its own file, by a name that no import there gives. A
@@ -422,11 +435,12 @@ impl<'a> Graph<'a> {
     fn is_for_ours(&self, path: &str, unit: &Unit) -> bool {
         let Some(&file) = self.number.get(path) else { return false };
         let units = &self.files[file].units;
-        unit.self_type.iter().filter(|n| unit.bare.binary_search(n).is_ok()).any(|name| {
-            let defines = |u: &Unit| u.defines.first() == Some(name);
-            let here = |u: &&Unit| matches!(u.kind, Kind::Adt | Kind::Trait) && defines(u) && unit.inside.starts_with(&u.inside);
-            units.iter().any(|u| here(&u)) && !units.iter().any(|u| u.kind == Kind::Use && defines(u))
-        })
+        unit.plain
+            && unit.self_type.iter().filter(|n| unit.bare.binary_search(n).is_ok()).any(|name| {
+                let defines = |u: &Unit| u.defines.first() == Some(name);
+                let here = |u: &&Unit| matches!(u.kind, Kind::Adt | Kind::Trait) && defines(u) && unit.inside.starts_with(&u.inside);
+                units.iter().any(|u| here(&u)) && !units.iter().any(|u| u.kind == Kind::Use && defines(u))
+            })
     }
 
     /// Whether a unit's signature says something through a type, an alias or a trait: a projection, or a constant of one.
@@ -495,8 +509,10 @@ fn path_of(import: &Unit) -> &str {
 /// How another text of a unit reaches others.
 fn natural(kind: Kind) -> Reach {
     match kind {
-        // Its fields or its derives, its parameters or what it returns: who holds one or calls it read it.
-        Kind::Adt | Kind::Fn | Kind::Assoc => Reach::Shape,
+        // Its parameters or what it returns: who calls it read it.
+        Kind::Fn | Kind::Assoc => Reach::Shape,
+        // Its derives are of its text, and so is what stands for a parameter that isn't given.
+        Kind::Adt => Reach::Said,
         _ => Reach::Meaning,
     }
 }
