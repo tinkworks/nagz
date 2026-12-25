@@ -454,7 +454,7 @@ the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't p
   `clippy.toml`, what is beside a build script, cargo's configuration and manifests above the root and in `CARGO_HOME`, and the
   sources of path dependencies outside of the root. An index of a workspace
   that wasn't read whole (a missing module, an `include!` that can't be expanded, a crate that rust-analyzer panics on) isn't saved. With another key, a missing or damaged file, or a change that no edge records (inner attributes, a
-  build script's or a procedural macro's source, a module that another file now loads, a `pub use ..::*`, a call among the items
+  build script's or a procedural macro's source, a module that another file now loads or whose file is gone, a `pub use ..::*`, a call among the items
   of a macro from outside the workspace), `check` says why, reports nothing and exits with 3.
 
 **On real commits.** An index of the first commit, then `check` and `verify` on each next one
@@ -489,6 +489,10 @@ vendored crates in `patched/`, which no crate of nagz's workspace has and no com
 | 83c263f | 17 | 190 | 3,437 of 23,381 (14.7%) | 0.90 s | 11.7 s | 2,577 | 0 |
 | 3e52294 | 13 | 65 | 2,412 of 23,411 (10.3%) | 0.58 s | 12.7 s | 2,003 | 0 |
 
+- **Since those runs** an `impl` leads to what projects through it, so more is unknown. The ten commits of nagz again on 2026-12-25
+  (same container size, two replays side by side with 2 threads each, so only counts are given): still 0 differences, and 0 to 15.7%
+  unknown. 018361b has 3,019 items (13.0%), 0381bdf 3,471 (15.0%), d90e7ae 3,459 (14.9%), 39ebdee 2,852 (12.3%), 83c263f 3,675
+  (15.7%), 3e52294 3,320 (14.2%); the others are as above. simee wasn't run again.
 - **It is exact**: no fact, read or byte differs on any of the 16. An earlier build differed on simee in which packages see which: a
   new example is a crate more without a change of a manifest (`a_new_example_is_a_crate_that_an_update_sees`).
 - **`check` is not under a second on simee**: 1.4 s with nothing changed, 1.7 to 2.7 s with a commit. Reading the index and the files is
@@ -530,6 +534,8 @@ The engine and the index were timed at different loads, so the first two rows do
 - Each of the rules in `change.rs` was taken out by hand, 11 in all (reads, leaks, names, variants, methods, traits' methods,
   imports, `impl`s, globs, paths, crates' names): one of these tests failed for each (2026-12-24, 60 runs of each random one).
   Leaks, variants and globs passed at first, and got a case of their own.
+- `given.rs`, `taken.rs` and `calls.rs` there have what a signature or a size takes from an `impl`: its types, its constants and
+  the `const fn`s that a length calls, one call in each function so that none hides another.
 - `the_lints_of_items_are_clippys` compares the marks of `tests/item_lints.rs.txt`, the index and real clippy.
 
 **Known gaps:**

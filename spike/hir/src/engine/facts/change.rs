@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::outline::{Kind, Outline, Unit, dir_of, join, module_dir};
+use super::outline::{Kind, ModDecl, Outline, Unit, dir_of, join, module_dir};
 use super::{Files, Index, Package, package_of};
 
 /// The name of what a glob brings in: any.
@@ -491,7 +491,7 @@ struct Edits<'a> {
     scoped: Vec<(&'a str, &'a Unit)>,
     /// Methods that come or go, by the names of whose they are, the file and the inline modules.
     methods: BTreeMap<(&'a [String], &'a str, &'a str), BTreeSet<&'a str>>,
-    /// The headers of `impl`s that come, go or change.
+    /// The headers of `impl`s that come, go or change, or that a `const fn` comes to or goes from.
     impls: Vec<(&'a str, &'a Unit)>,
     /// Macro calls among the items that change: what they write isn't known.
     calls: Vec<(&'a str, &'a Unit)>,
@@ -513,6 +513,16 @@ pub fn red(old: &Index, new: &Files, includes: &BTreeMap<String, u128>) -> Red {
     }
     if let Some(why) = untraceable(old, new, &changed) {
         return Red::every(why);
+    }
+
+    // The declaration may be in a file that didn't change. What isn't there can't be called clean.
+    let gone: HashSet<&str> = changed.iter().copied().filter(|p| !new.contains_key(*p)).collect();
+    let lost = |m: &&ModDecl| {
+        !gone.is_empty() && m.files.iter().any(|f| gone.contains(f.as_str())) && !m.files.iter().any(|f| new.contains_key(f))
+    };
+    if let Some((path, decl)) = new.iter().find_map(|(path, o)| Some((path, o.mods.iter().find(lost)?))) {
+        let file = decl.files.iter().find(|f| gone.contains(f.as_str())).expect("one of them");
+        return Red::every(format!("{path} declares {file}, which is gone"));
     }
 
     let mut graph = Graph::new(new, &old.packages);
@@ -677,7 +687,13 @@ impl<'a> Edits<'a> {
 
     fn comes_or_goes(&mut self, path: &'a str, unit: &'a Unit) {
         match unit.kind {
-            Kind::Assoc => _ = self.methods.entry((&unit.owners, path, &unit.inside)).or_default().insert(&unit.defines[0]),
+            Kind::Assoc => {
+                _ = self.methods.entry((&unit.owners, path, &unit.inside)).or_default().insert(&unit.defines[0]);
+                // A length that calls it can have another value, and is no body that calls a method.
+                if unit.constant {
+                    self.impls.push((path, unit));
+                }
+            }
             Kind::Impl => self.impls.push((path, unit)),
             Kind::Opaque => self.calls.push((path, unit)),
             Kind::Use | Kind::Glob if unit.private => self.scoped.push((path, unit)),

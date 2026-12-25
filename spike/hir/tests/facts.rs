@@ -225,3 +225,17 @@ fn the_lints_of_items_are_clippys() {
     }
     assert_eq!(theirs, marks);
 }
+
+/// The declaration is as it was, and what the file held isn't there to be called clean.
+#[test]
+fn a_module_whose_file_goes_is_not_clean() {
+    let dir = krate("gone", &[("src/lib.rs", "mod a;\n"), ("src/a.rs", "pub fn f() { Some(1u8).unwrap(); }\n")]);
+    assert_eq!(facts(&dir, "build").0, 0);
+    let index = std::fs::read(dir.with_extension("index")).expect("an index");
+    std::fs::remove_file(dir.join("src/a.rs")).expect("a file");
+    is_refused(&dir, "src/a.rs");
+    // An update can't read it either, and leaves the index as it was.
+    let (code, _, said) = facts(&dir, "update");
+    assert!(code == 3 && said.contains("the file of `mod a;` at src/lib.rs:1"), "{said}");
+    assert_eq!(std::fs::read(dir.with_extension("index")).expect("an index"), index);
+}

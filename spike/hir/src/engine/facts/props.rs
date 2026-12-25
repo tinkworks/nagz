@@ -129,13 +129,16 @@ fn every_single_edit_agrees() {
 
 /// What the workspace of `engine/props.rs` has no edits for: files and modules that come and go, items that move, imports of
 /// each scope, derives, sizes, and names that two items have. Each slot is a file's part, or a file that isn't always there.
-const SHAPES: [(&str, &str, &str); 9] = [
+const SHAPES: [(&str, &str, &str); 12] = [
     (
         "/low/lib.rs",
         "crate:low cfg:test",
         "pub mod kinds;
 @low_mods@
 pub mod deep;
+pub mod given;
+pub mod taken;
+mod calls;
 @low_use@
 @low_items@
 pub fn pick() -> @pick@ { loop {} }
@@ -180,6 +183,74 @@ impl<T: Clone> Clone for Holds<T> { fn clone(&self) -> Self { loop {} } }
 ",
     ),
     ("/low/extra.rs", "", "@extra@"),
+    // What a signature or a size takes from an `impl`: a type or a constant of it, or what its `const fn` returns.
+    (
+        "/low/given.rs",
+        "",
+        "pub trait Project { type Out; }
+pub trait Zero { const ZERO: usize = @zero@; }
+pub trait Ranked { const RANK: usize = Rank::First as usize; }
+pub enum Rank { First = @rank@ }
+pub struct Stand;
+pub struct Behind;
+pub struct Plain;
+pub struct Ranks;
+macro_rules! project { ($t:ty) => { impl Project for Stand { type Out = $t; } } }
+@project@
+impl Project for Behind { type Out = <Stand as Project>::Out; }
+impl Zero for Plain {}
+impl Ranked for Plain {}
+impl Zero for Ranks { const ZERO: usize = Rank::First as usize; }
+pub type Through = <Stand as Project>::Out;
+pub struct Sizes;
+impl Sizes { pub const fn length() -> usize { @length@ } pub const fn count(&self) -> usize { @count@ } }
+impl Sizes { @moved@ }
+pub const SIZES: Sizes = Sizes;
+#[must_use] pub struct Must;
+pub struct Granted;
+macro_rules! grant { ($t:ty) => { impl core::ops::Deref for Granted { type Target = $t; fn deref(&self) -> &$t { loop {} } } } }
+pub(crate) use grant;
+pub fn granted() -> <Granted as core::ops::Deref>::Target { loop {} }
+pub fn beside() -> <Stand as Project>::Out { loop {} }
+",
+    ),
+    (
+        "/low/taken.rs",
+        "",
+        "use crate::given::*;
+grant!(@granted@);
+pub fn direct() -> <Stand as Project>::Out { loop {} }
+pub fn behind() -> <Behind as Project>::Out { loop {} }
+pub fn through() -> Through { loop {} }
+pub fn plain() -> [Must; Plain::ZERO] { loop {} }
+pub fn ranked() -> [Must; <Plain as Ranked>::RANK] { loop {} }
+pub fn ranks() -> [Must; <Ranks as Zero>::ZERO] { loop {} }
+pub fn first() -> [Must; Rank::First as usize] { loop {} }
+pub fn counted() -> [Must; SIZES.count()] { loop {} }
+pub struct Long { pub a: [u8; SIZES.count()] }
+pub struct Moved { pub a: [u8; SIZES.moved()] }
+pub enum Far { A([u8; Sizes::length()]), B }
+pub enum Farther { A(Long), B }
+pub enum Farthest { A(Moved), B }
+",
+    ),
+    // One call in each: a function that one of them reaches would hide that another doesn't.
+    (
+        "/low/calls.rs",
+        "",
+        "use crate::{given, taken};
+fn a() { taken::direct(); }
+fn b() { taken::behind(); }
+fn c() { taken::through(); }
+fn d() { taken::plain(); }
+fn e() { taken::ranked(); }
+fn f() { taken::ranks(); }
+fn g() { taken::first(); }
+fn h() { taken::counted(); }
+fn i() { given::beside(); }
+fn j() { given::granted(); }
+",
+    ),
     (
         "/low/deep/mod.rs",
         "",
@@ -238,7 +309,7 @@ mod picks { use low::Choice::*; pub fn two() { let Two = 1u8; Two.clone(); } }
     ),
 ];
 
-const PARTS: [(&str, &[&str]); 36] = [
+const PARTS: [(&str, &[&str]); 43] = [
     (
         "low_mods",
         &[
@@ -343,10 +414,32 @@ const PARTS: [(&str, &[&str]); 36] = [
     // Brought in by a glob, it is what a pattern of its name means.
     ("variant", &["", "Two", "Three"]),
     ("gives", &["u8", "Stuck", "Option<Stuck>"]),
+    (
+        "project",
+        &[
+            "impl Project for Stand { type Out = u8; }",
+            "impl Project for Stand { type Out = Result<u8, u8>; }",
+            "impl Project for Stand where u8: Clone { type Out = Result<u8, u8>; }",
+            "project!(u8);",
+            "project!(Result<u8, u8>);",
+        ],
+    ),
+    ("granted", &["u8", "Result<u8, u8>"]),
+    ("zero", &["1", "0"]),
+    ("rank", &["1", "0"]),
+    ("length", &["10", "1000", "0"]),
+    ("count", &["10", "1000", "0", "Sizes::length()"]),
+    (
+        "moved",
+        &[
+            "pub const fn moved(&self) -> usize { 10 } } impl Sizes where u8: Clone {",
+            "} impl Sizes where u8: Clone { pub const fn moved(&self) -> usize { 1000 }",
+        ],
+    ),
     ("no_extra", &["", "gone"]),
     ("no_more", &["", "gone"]),
     ("no_tests", &["", "gone"]),
-    ("moved", &["", "gone"]),
+    ("elsewhere", &["", "gone"]),
 ];
 
 /// The files of a state. A file can be missing, and two can have changed places.
@@ -359,7 +452,7 @@ fn files_at(choices: &Choices) -> Vec<(&'static str, &'static str, String)> {
     let gone = [("no_extra", "/low/extra.rs"), ("no_more", "/top/more.rs"), ("no_tests", "/top/tests.rs")];
     let there = |path: &str| !gone.iter().any(|(slot, file)| *file == path && chosen(slot) == "gone");
     let mut files: Vec<_> = SHAPES.iter().filter(|(p, ..)| there(p)).map(|(p, meta, text)| (*p, *meta, fill(text))).collect();
-    if chosen("moved") == "gone" {
+    if chosen("elsewhere") == "gone" {
         // A module's file where the other form of its path has it.
         for file in &mut files {
             if file.0 == "/low/deep/mod.rs" {
@@ -452,4 +545,18 @@ fn the_shapes_have_findings_that_edits_elsewhere_change() {
     assert!(seen(&[]) && !seen(&[("gives", 1)]));
     let picked = |edits: &[(&str, usize)]| found(edits).iter().any(|f| f.starts_with("/side/lib.rs:4") && f.contains("clone_on_copy"));
     assert!(picked(&[]) && !picked(&[("variant", 1)]));
+    // Each line of `calls.rs` has a finding, or not, by an edit of `given.rs`; so has each enum of `taken.rs`.
+    let at = |edits: &[(&str, usize)], place: &str| found(edits).iter().any(|f| f.starts_with(&format!("/low/{place}:")));
+    let calls =
+        [("project", 1, [2, 3, 4, 10].as_slice()), ("zero", 1, &[5]), ("rank", 1, &[6, 7, 8]), ("count", 2, &[9]), ("granted", 1, &[11])];
+    for (part, to, lines) in calls {
+        for line in lines {
+            let place = format!("calls.rs:{line}");
+            assert_ne!(at(&[], &place), at(&[(part, to)], &place), "{part} {place}");
+        }
+    }
+    for (part, line) in [("length", 13), ("count", 14), ("moved", 15)] {
+        let place = format!("taken.rs:{line}");
+        assert!(!at(&[], &place) && at(&[(part, 1)], &place), "{part} {place}");
+    }
 }
