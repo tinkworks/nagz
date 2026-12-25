@@ -209,7 +209,8 @@ fn clippy(root: &Path, flags: &[&str]) -> Result<BTreeSet<Found>, String> {
         .output()
         .map_err(|e| format!("cargo clippy didn't start: {e}"))?;
     let (mut found, mut finished, mut errors) = (BTreeSet::new(), false, Vec::new());
-    let ported: BTreeSet<&str> = Lint::ALL.iter().map(|l| l.name()).collect();
+    // What only `--types` answers is compared in tests/types.rs.
+    let ported: BTreeSet<&str> = Lint::ALL.iter().filter(|l| !l.needs_types()).map(|l| l.name()).collect();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let Ok(m) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         match m["reason"].as_str() {

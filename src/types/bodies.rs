@@ -1,20 +1,23 @@
 //! What the types of a workspace say of its calls of `unwrap`, `expect` and their `_err` forms, of its comparisons of a string's
 //! first or last `char`, and of its remainders, by the rules of clippy's `methods/unwrap_expect_used.rs`,
-//! `methods/chars_cmp.rs`, `methods/chars_cmp_with_unwrap.rs` and `operators/modulo_one.rs` (1.100.0).
+//! `methods/chars_cmp.rs`, `methods/chars_cmp_with_unwrap.rs` and `operators/modulo_one.rs` (1.100.0); and the walk over its
+//! bodies, for the lints of `manual_map` and `struct_pattern` too.
 //!
-//! Inference is the dear part, so a body gets there only when it may have something to find: its text has one of the names,
-//! and then so has its lowered code, at a place that is written in a file and not made by a macro.
+//! Inference is the dear part, so a body gets there only when it may have something to find: its text has one of the names or
+//! the shape of a finding, and then so has its lowered code, at a place that is written in a file and not made by a macro.
 //!
 //! One database answers once here and nothing is edited, so the solver cache of rust-analyzer that loses a dependency
 //! (`spike/hir/README.md`, "rust-analyzer loses a dependency") changes no answer: that needs an edit.
 
 use super::consts::{self, Consts, Int, No};
+use super::shapes::{has_cfg, may_have, shapes};
+use super::{manual_map, struct_pattern};
+use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
 use crate::{Lint, source};
 use ra_ap_hir as hir;
-use ra_ap_hir_def::expr_store::BodySourceMap;
-use ra_ap_hir_def::expr_store::{Body, ExpressionStore, StoreVisitor, path::Path as HirPath};
+use ra_ap_hir_def::expr_store::{Body, BodySourceMap, ExprOrPatSource, ExpressionStore, StoreVisitor, path::Path as HirPath};
 use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, PatId};
 use ra_ap_hir_def::nameres::diagnostics::DefDiagnosticKind;
 use ra_ap_hir_def::nameres::{DefMap, crate_def_map};
@@ -26,8 +29,8 @@ use ra_ap_hir_ty::InferenceResult;
 use ra_ap_hir_ty::method_resolution::CandidateId;
 use ra_ap_hir_ty::next_solver::{Ty, TyKind};
 use ra_ap_ide_db::RootDatabase;
-use ra_ap_ide_db::base_db::Crate;
-use ra_ap_syntax::{AstNode, Edition, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
+use ra_ap_ide_db::base_db::{Crate, SourceDatabase};
+use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -44,7 +47,8 @@ pub(crate) enum Verdict {
     Unknown,
 }
 
-/// One call of one of the names, one comparison or one remainder, written in a file.
+/// One place that a lint looks at, written in a file: a call of one of the names, a comparison, a remainder, or what has the shape
+/// of a finding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
     pub(crate) lint: Lint,
@@ -53,6 +57,8 @@ pub(crate) struct Site {
     /// starts or the name `chars` of a comparison does.
     pub(crate) key: TextSize,
     pub(crate) verdict: Verdict,
+    /// Clippy has the finding only where this is allowed.
+    pub(crate) allowing: Option<Aside>,
     /// It runs only when a constant is computed.
     pub(crate) constant: bool,
     /// The attributes above it in the code that macros made of what is around it, outermost first, as [`attr_text`] gives them.
@@ -71,8 +77,8 @@ pub(crate) fn named(name: &str) -> Option<(Lint, bool)> {
 }
 
 /// Whether `text` may lead to a site of one of `lints`: it has a name of its as a word, a `%` before what may be an expression, or
-/// includes a file.
-pub(crate) fn may_call(text: &str, lints: &[Lint]) -> bool {
+/// what [`may_have`] looks for, or includes a file.
+pub(crate) fn may_find(text: &str, lints: &[Lint]) -> bool {
     let word = |c: char| c == '_' || c.is_alphanumeric();
     let has = |name: &str| {
         text.match_indices(name).any(|(at, _)| {
@@ -85,7 +91,15 @@ pub(crate) fn may_call(text: &str, lints: &[Lint]) -> bool {
         || (lints.contains(&Lint::ExpectUsed) && has("expect"))
         || (lints.iter().any(|l| matches!(l, Lint::CharsLastCmp | Lint::CharsNextCmp)) && has("chars"))
         || (lints.contains(&Lint::ModuloOne) && has_remainder(text))
+        || lints.iter().any(|lint| may_have(text, *lint))
         || text.contains("include!")
+}
+
+/// [`may_find`] for a macro call that can't be expanded. That leaves it without an answer, so what only might have a shape
+/// isn't enough.
+fn may_find_in(call: &SyntaxNode, lints: &[Lint]) -> bool {
+    let named: Vec<Lint> = lints.iter().copied().filter(|lint| !lint.needs_types()).collect();
+    may_find(&call.text().to_string(), &named) || !shapes(call, lints).is_empty()
 }
 
 /// Whether `text` has a `%` that may be a remainder's: not one at the end of a string, before a mark or in a `%=`.
@@ -231,8 +245,8 @@ fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint]) -> List {
     defs.retain(|&def| {
         let (file, range) = place(db, def);
         let text = || file.parse_or_expand(db).text().to_string();
-        *known.entry(file).or_insert_with(|| may_call(&text(), lints))
-            && may_call(&file.parse_or_expand(db).text().slice(range).to_string(), lints)
+        *known.entry(file).or_insert_with(|| may_find(&text(), lints))
+            && may_find(&file.parse_or_expand(db).text().slice(range).to_string(), lints)
     });
     List { files: files.into_iter().collect(), defs, bodies, gaps }
 }
@@ -246,7 +260,10 @@ fn unexpanded(db: &RootDatabase, map: &DefMap, lints: &[Lint]) -> Vec<(FileId, T
         DefDiagnosticKind::MacroError { ast, path, .. } => Some((ast.file_id, ast.to_range(db), path)),
         _ => None,
     });
-    let calls = calls.filter(|(file, range, _)| may_call(&file.parse_or_expand(db).text().slice(*range).to_string(), lints));
+    let calls = calls.filter(|(file, range, _)| match file.parse_or_expand(db).covering_element(*range) {
+        NodeOrToken::Node(call) => may_find_in(&call, lints),
+        NodeOrToken::Token(token) => may_find(token.text(), lints),
+    });
     calls
         .map(|(file, range, path)| {
             let (file, range) = in_file(db, file, range);
@@ -313,7 +330,7 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
     }
     for (call, id) in map.expansions() {
         let node = || call.map(|ptr| ptr.to_node(&call.file_id.parse_or_expand(db)));
-        if id.parse_macro_expansion(db).err.is_some() && may_call(&node().value.syntax().text().to_string(), lints) {
+        if id.parse_macro_expansion(db).err.is_some() && may_find_in(node().value.syntax(), lints) {
             let (file, range) = in_file(db, call.file_id, call.value.text_range());
             out.gaps.push((file, range, "rust-analyzer can't expand this macro call".to_owned()));
         }
@@ -327,13 +344,29 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
         let Some(key) = key(db, map, &ask, &node, range) else { continue };
         asked.push(Asked { id, lint, ask, file, range, key, attrs: attrs(db, node) });
     }
+    if lints.contains(&Lint::UnneededStructPattern) {
+        bare_patterns(db, def, (body, map), &mut out);
+    }
+    let maps = if lints.contains(&Lint::ManualMap) { maps_by_hand(db, def, (body, map), &mut out) } else { Vec::new() };
+    if !maps.is_empty() {
+        out.inferred = true;
+        let reader = manual_map::Reader::new(db, def, body, InferenceResult::of(db, def));
+        let written = |id: Result<ExprId, PatId>| {
+            let at = id.map_or_else(|pat| map.pat_syntax(pat), |expr| map.expr_syntax(expr));
+            at.ok().and_then(|at| place_of(db, at)).is_some()
+        };
+        for (candidate, file, mut site) in maps {
+            (site.verdict, site.allowing) = reader.verdict(&candidate, &written);
+            out.sites.push((file, site));
+        }
+    }
     if asked.is_empty() {
         return out;
     }
-    let runs = outside_constants(def, body);
+    let runs = outside_constants(!matches!(def, DefWithBodyId::FunctionId(_)), body);
     // A remainder by a literal has its answer without types, and one by what can't be a constant.
     let infer = asked.iter().any(|a| a.ask.needs_types(body)).then(|| InferenceResult::of(db, def));
-    out.inferred = infer.is_some();
+    out.inferred |= infer.is_some();
     for Asked { id, lint, ask, file, range, key, attrs } in asked {
         let verdict = match ask {
             Ask::Remainder { right } => remainder(body, right, infer.map(|infer| Consts { db, def, body, infer })),
@@ -358,9 +391,79 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
                 }
             }
         };
-        out.sites.push((file, Site { lint, range, key, verdict, constant: !runs.contains(&id), attrs }));
+        out.sites.push((file, Site { lint, range, key, verdict, allowing: None, constant: !runs.contains(&id), attrs }));
     }
     out
+}
+
+/// The syntax of an expression or a pattern and its place, when it is written in a file. Clippy looks at nothing that a macro's
+/// definition makes, and what lowering made up has no syntax.
+fn place_of(db: &RootDatabase, at: ExprOrPatSource) -> Option<(InFile<SyntaxNode>, FileId, TextRange)> {
+    let node = at.map(|ptr| ptr.syntax_node_ptr().to_node(&at.file_id.parse_or_expand(db)));
+    let (range, _) = node.as_ref().original_file_range_opt(db).filter(|(_, context)| context.is_root())?;
+    Some((node, range.file_id.file_id(db), range.range))
+}
+
+/// Puts the answers of `unneeded_struct_pattern` in `out`. Clippy points at what is after the path.
+fn bare_patterns(db: &RootDatabase, def: DefWithBodyId, (body, map): (&Body, &BodySourceMap), out: &mut Found) {
+    for (pat, verdict) in struct_pattern::patterns(db, def, body) {
+        let Some((node, file, range)) = map.pat_syntax(pat).ok().and_then(|at| place_of(db, at)) else { continue };
+        let Some(path) = node.value.children().find(|n| ast::Path::can_cast(n.kind())) else { continue };
+        let path = InFile::new(node.file_id, path).as_ref().original_file_range_opt(db).map(|(at, _)| at.range);
+        // What a macro that isn't a `macro_rules!` made may only say that it is from here.
+        let Some(braces) = path.and_then(|path| range.contains_range(path).then(|| TextRange::new(path.end(), range.end()))) else {
+            continue;
+        };
+        if !db.file_text(file).text(db).get(..braces.end().into()).is_some_and(|before| before.ends_with('}')) {
+            continue;
+        }
+        let lint = Lint::UnneededStructPattern;
+        out.sites
+            .push((file, Site { lint, range: braces, key: range.end(), verdict, allowing: None, constant: false, attrs: attrs(db, node) }));
+    }
+}
+
+/// What `manual_map` needs the types for, each with its place, and in `out` the sites that it leaves alone without them.
+fn maps_by_hand(
+    db: &RootDatabase,
+    def: DefWithBodyId,
+    (body, map): (&Body, &BodySourceMap),
+    out: &mut Found,
+) -> Vec<(manual_map::Candidate, FileId, Site)> {
+    let candidates: Vec<_> = body.exprs().filter_map(|(id, _)| Some((id, manual_map::Candidate::of(body, id)?))).collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    // Clippy's `is_in_const_context` has a `const fn` too.
+    let constant = match def {
+        DefWithBodyId::FunctionId(f) => FunctionSignature::of(db, f).is_const(),
+        _ => true,
+    };
+    let runs = outside_constants(constant, body);
+    let mut maps = Vec::new();
+    for (id, candidate) in candidates {
+        let Some((node, file, range)) = written_at(db, map, id) else { continue };
+        let arms = ast::MatchExpr::cast(node.value.clone()).and_then(|m| m.match_arm_list());
+        let spared = arms.as_ref().is_some_and(|list| list.arms().any(|arm| has_cfg(&arm)));
+        // Clippy asks of a `match` that its text is one: a macro's may only say that it is from here.
+        let text = db.file_text(file).text(db);
+        let is_one = arms.is_none() || text.get(range.start().into()..range.end().into()).is_some_and(|t| t.ends_with('}'));
+        let site = Site {
+            lint: Lint::ManualMap,
+            range,
+            key: range.end(),
+            verdict: Verdict::Quiet,
+            allowing: None,
+            constant: !runs.contains(&id),
+            attrs: attrs(db, node),
+        };
+        if spared || !is_one || site.constant || !candidate.may_fire(body) {
+            out.sites.push((file, site));
+        } else {
+            maps.push((candidate, file, site));
+        }
+    }
+    maps
 }
 
 /// What a lint asks of the types, for one expression.
@@ -471,12 +574,9 @@ fn chars_chain(body: &Body, expr: ExprId) -> Option<Chain> {
     Some(Chain { lint, unwrapped: unwrapped.is_some(), chars, receivers })
 }
 
-/// The syntax of `expr` and where it is written, unless a macro's definition makes it.
+/// [`place_of`] for `expr`.
 fn written_at(db: &RootDatabase, map: &BodySourceMap, expr: ExprId) -> Option<(InFile<SyntaxNode>, FileId, TextRange)> {
-    let source = map.expr_syntax(expr).ok()?;
-    let node = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(db)));
-    let (range, _) = node.as_ref().original_file_range_opt(db).filter(|(_, context)| context.is_root())?;
-    Some((node, range.file_id.file_id(db), range.range))
+    place_of(db, map.expr_syntax(expr).ok()?)
 }
 
 /// See [`Site::key`].
@@ -594,8 +694,8 @@ fn attrs(db: &RootDatabase, node: InFile<SyntaxNode>) -> Vec<String> {
 }
 
 /// The expressions of a body that don't only run when a constant is computed: a constant's, a static's, a discriminant's, and
-/// what is in a `const { .. }`, an array's length or a const argument. A closure there runs later, and so does a `const fn`.
-fn outside_constants(def: DefWithBodyId, body: &Body) -> HashSet<ExprId> {
+/// what is in a `const { .. }`, an array's length or a const argument. A closure there runs later. `constant` says it of the body.
+fn outside_constants(constant: bool, body: &Body) -> HashSet<ExprId> {
     struct Children<'a> {
         store: &'a ExpressionStore,
         constant: bool,
@@ -613,7 +713,7 @@ fn outside_constants(def: DefWithBodyId, body: &Body) -> HashSet<ExprId> {
         }
     }
     let mut runs = HashSet::new();
-    let mut todo = vec![(body.root_expr(), !matches!(def, DefWithBodyId::FunctionId(_)))];
+    let mut todo = vec![(body.root_expr(), constant)];
     while let Some((expr, constant)) = todo.pop() {
         if !constant {
             runs.insert(expr);
@@ -643,19 +743,19 @@ mod tests {
             "include!(\"a.rs\")",
             "r#unwrap()",
         ] {
-            assert!(may_call(text, &both), "{text}");
+            assert!(may_find(text, &both), "{text}");
         }
         for text in ["", "a.unwrap_or(1)", "a.unwrap_errs()", "my_unwrap()", "expected", "a.expect_none(b)"] {
-            assert!(!may_call(text, &both), "{text}");
+            assert!(!may_find(text, &both), "{text}");
         }
         let others = [Lint::CharsLastCmp, Lint::ModuloOne];
         for text in ["s.chars().last()", "a % 1", "a%b", "a %\n    -1", "a % /* one */ 1", "a % $b", "a % b'a'", "a %= 1; a % (1)"] {
-            assert!(may_call(text, &others), "{text}");
-            assert!(!may_call(text, &both), "{text}");
+            assert!(may_find(text, &others), "{text}");
+            assert!(!may_find(text, &both), "{text}");
         }
         for text in ["a %= 1", "\"100%\"", "\"{}%, {}%.\"", "my_chars()", "a.unwrap()"] {
-            assert!(!may_call(text, &others), "{text}");
+            assert!(!may_find(text, &others), "{text}");
         }
-        assert!(!may_call("a.unwrap()", &[Lint::ExpectUsed]) && !may_call("a.expect(b)", &[Lint::UnwrapUsed]));
+        assert!(!may_find("a.unwrap()", &[Lint::ExpectUsed]) && !may_find("a.expect(b)", &[Lint::UnwrapUsed]));
     }
 }
