@@ -20,7 +20,7 @@ use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, LazyCell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 #[cfg(feature = "types")]
 use std::{borrow::Cow, collections::HashSet};
@@ -76,6 +76,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
         host: false,
         unsure: false,
         elsewhere: false,
+        below: BTreeMap::new(),
     };
     let crates = [Crates { config, views: vec![view], seen: true }];
     let (found, too_deep) = nesting::watch(|| {
@@ -960,7 +961,9 @@ fn levels(
         // own attributes are expanded too.
         let of_mod = view.of_mod.unwrap_or(0);
         let expanded = above.len() + if view.of_mod.is_none() { *of_file } else { 0 };
-        let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
+        // Clippy hasn't read the module's file when it looks at its `mod` as that is written.
+        let below = if early { &[] } else { view.levels_below(node) };
+        let attrs = above.iter().chain(own).chain(below).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.filter(|(i, a)| !early || (*i >= of_mod && (*i < expanded || !a.starts_with("cfg_attr("))));
         let attrs: Vec<&str> = attrs.map(|(_, a)| a).collect();
         let cfgs: Vec<&str> = above.iter().filter_map(|a| predicate(a)).chain(cfgs.iter().copied()).collect();

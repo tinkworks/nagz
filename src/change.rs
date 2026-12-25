@@ -16,6 +16,7 @@
 //! - every `.rs` file in and below the directory of a changed file whose module summary changed (its `mod x;`s
 //!   or its kept inner attributes), and the whole package when either side's summary has a `#[path]` or it gives
 //!   another of std's macro names to a macro of its own;
+//! - the files of its package whose `mod` loads a changed file with other inner attributes that set a level: those hold for the `mod` too;
 //! - every `.rs` file when the `clippy.toml` that the root's own package gets is another, also one above the root;
 //! - every file that is no target of the package of a changed file, though it is in one of cargo's usual places, or that is one on
 //!   one side only, with the files that it loads: a crate may have it by what the changed file says to a macro;
@@ -266,6 +267,26 @@ fn loaded_in_another_way(
     }
 }
 
+/// The files with a `mod` that may load one of `changed` whose inner attributes differ between the sides, in the package of that one.
+/// `seen` has what is known of each side.
+fn loading<'a>(sides: [&Whole<'_>; 2], seen: [&mut Summaries; 2], changed: impl Iterator<Item = &'a PathBuf>) -> HashSet<PathBuf> {
+    let [before, after] = seen;
+    let differs = |path: &&PathBuf| before.of(sides[0], path).inner != after.of(sides[1], path).inner;
+    let files: HashSet<&Path> = changed.filter(differs).map(PathBuf::as_path).collect();
+    let packages: BTreeSet<PathBuf> = files.iter().map(|p| package_of(p, &sides)).collect();
+    let mut all = HashSet::new();
+    for (side, seen) in sides.into_iter().zip([before, after]) {
+        let within = packages.iter().flat_map(|dir| files_in(side.paths(), dir)).filter(|p| p.extension().is_some_and(|e| e == "rs"));
+        let loads_one = |path: &&PathBuf| {
+            // Whether a file's modules live beside it isn't known here, so both places count.
+            let mut ways = seen.of(side, path).mods.iter().flat_map(|m| [true, false].map(|beside| (m, beside)));
+            ways.any(|(m, beside)| may_load(path, beside, m, side).iter().any(|(child, _)| files.contains(child.as_path())))
+        };
+        all.extend(within.filter(loads_one).cloned());
+    }
+    all
+}
+
 /// What `changed` (paths as both sides name them) reaches: the files to lint on both sides and the
 /// packages to read for their module trees.
 pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], threads: usize) -> Scope {
@@ -310,6 +331,7 @@ pub(crate) fn reach(base: &Whole<'_>, head: &Whole<'_>, changed: &[PathBuf], thr
             }
         }
     }
+    lint.extend(loading(sides, [&mut before, &mut after], loads.iter().map(|(path, _)| *path)));
     loaded_in_another_way(sides, &loads, (&mut lint, &mut from), (&mut under, &mut all_from));
     // The root's `clippy.toml` may be outside of the tree or where `CLIPPY_CONF_DIR` says, and then no path in `changed` tells
     // which packages it is for. When the root has one of its own, no package reads one from above.
