@@ -538,41 +538,41 @@ the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't p
 (`scripts/facts_replay.py <binary> <clone> <index> <first>..<last> 4`). "Differences" are between the updated index and a new one.
 Cloud container, 4 vCPU, 15 GB, 2026-12-25, rust 1.100.1, one run each.
 
-simee, 43f2b87..c8c3bbc, five commits with Rust and one without. The first index took 144 s and has 20 MB; `check` peaked at 0.38
-to 0.42 GB:
+simee, 43f2b87..c8c3bbc, five commits with Rust and one without. The first index took 161 s and has 20 MB; `check` peaked at 0.38
+to 0.43 GB:
 
 | commit | `.rs` files | items edited | unknown | `check` | `update` after loading | bodies inferred | differences |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| 322e877 | 13 | 197 | 40,029 of 92,962 (43.1%) | 3.52 s | 110.3 s | 35,746 | 0 |
-| 25b8406 | 1 | 11 | 45 of 92,973 (0.0%) | 2.04 s | 28.9 s | 33 | 0 |
-| 4d832c6 | 13 | 54 | 4,975 of 93,011 (5.3%) | 2.53 s | 44.4 s | 4,314 | 0 |
-| f0eeab2 | 0 | 0 | 0 of 93,011 (0.0%) | 1.56 s | 26.7 s | 0 | 0 |
-| 4e5dbd7 | 7 | 56 | 28,089 of 93,061 (30.2%) | 2.69 s | 94.4 s | 26,593 | 0 |
-| c8c3bbc | 2 | 4 | 4 of 93,063 (0.0%) | 1.89 s | 33.8 s | 4 | 0 |
+| 322e877 | 13 | 197 | 41,852 of 92,962 (45.0%) | 4.54 s | 97.9 s | 36,811 | 0 |
+| 25b8406 | 1 | 11 | 45 of 92,973 (0.0%) | 1.99 s | 33.1 s | 33 | 0 |
+| 4d832c6 | 13 | 54 | 11,199 of 93,011 (12.0%) | 2.75 s | 56.0 s | 9,071 | 0 |
+| f0eeab2 | 0 | 0 | 0 of 93,011 (0.0%) | 1.58 s | 23.1 s | 0 | 0 |
+| 4e5dbd7 | 7 | 56 | 29,776 of 93,061 (32.0%) | 2.25 s | 88.4 s | 27,657 | 0 |
+| c8c3bbc | 2 | 4 | 4 of 93,063 (0.0%) | 1.68 s | 27.6 s | 4 | 0 |
 
-nagz, 911acde..3e52294. The first index took 25 s and has 5 MB; `check` peaked at 0.09 GB. More than half of the items are of the
+nagz, 911acde..3e52294. The first index took 20 s and has 5 MB; `check` peaked at 0.09 GB. More than half of the items are of the
 vendored crates in `patched/`, which no crate of nagz's workspace has and no commit here changes, so the share of nagz's own is higher:
 
 | commit | `.rs` files | items edited | unknown | `check` | `update` after loading | bodies inferred | differences |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| 1ff91a6 | 3 | 6 | 10 of 23,115 (0.0%) | 0.31 s | 9.7 s | 9 | 0 |
-| 377c4bb | 5 | 7 | 17 of 23,116 (0.1%) | 0.44 s | 10.2 s | 15 | 0 |
-| 018361b | 14 | 80 | 3,225 of 23,169 (13.9%) | 0.77 s | 15.0 s | 2,398 | 0 |
-| 0381bdf | 4 | 17 | 3,654 of 23,184 (15.8%) | 0.34 s | 13.6 s | 2,597 | 0 |
-| d90e7ae | 3 | 20 | 3,678 of 23,190 (15.9%) | 0.40 s | 13.8 s | 3,153 | 0 |
-| 9e8e1f3 | 11 | 25 | 430 of 23,205 (1.9%) | 0.50 s | 8.9 s | 333 | 0 |
-| 39ebdee | 10 | 30 | 3,112 of 23,221 (13.4%) | 0.68 s | 13.2 s | 2,311 | 0 |
-| a1bade2 | 0 | 0 | 0 of 23,221 (0.0%) | 0.19 s | 7.1 s | 0 | 0 |
-| 83c263f | 17 | 190 | 3,813 of 23,381 (16.3%) | 0.98 s | 12.6 s | 2,740 | 0 |
-| 3e52294 | 13 | 65 | 3,608 of 23,411 (15.4%) | 0.58 s | 12.7 s | 2,762 | 0 |
+| 1ff91a6 | 3 | 6 | 10 of 23,115 (0.0%) | 0.28 s | 8.4 s | 9 | 0 |
+| 377c4bb | 5 | 7 | 17 of 23,116 (0.1%) | 0.47 s | 8.2 s | 15 | 0 |
+| 018361b | 14 | 80 | 3,595 of 23,169 (15.5%) | 0.68 s | 11.9 s | 2,596 | 0 |
+| 0381bdf | 4 | 17 | 3,935 of 23,184 (17.0%) | 0.35 s | 13.7 s | 2,742 | 0 |
+| d90e7ae | 3 | 20 | 4,137 of 23,190 (17.8%) | 0.38 s | 13.0 s | 3,432 | 0 |
+| 9e8e1f3 | 11 | 25 | 433 of 23,205 (1.9%) | 0.49 s | 8.5 s | 336 | 0 |
+| 39ebdee | 10 | 30 | 3,512 of 23,221 (15.1%) | 0.55 s | 11.9 s | 2,539 | 0 |
+| a1bade2 | 0 | 0 | 0 of 23,221 (0.0%) | 0.18 s | 7.1 s | 0 | 0 |
+| 83c263f | 17 | 190 | 4,084 of 23,381 (17.5%) | 0.97 s | 14.2 s | 2,879 | 0 |
+| 3e52294 | 13 | 65 | 3,924 of 23,411 (16.8%) | 0.63 s | 13.7 s | 2,935 | 0 |
 
 - **It is exact**: no fact, read or byte differs on any of the 16. An earlier build differed on simee in which packages see which: a
   new example is a crate more without a change of a manifest (`a_new_example_is_a_crate_that_an_update_sees`).
-- **`check` is not under a second on simee**: 1.6 s with nothing changed, 1.9 to 3.5 s with a commit. Reading the index and the files is
+- **`check` is not under a second on simee**: 1.6 s with nothing changed, 1.7 to 4.5 s with a commit. Reading the index and the files is
   most of the first. On nagz it is 0.2 to 1.0 s.
-- **How much stays known depends on the commit**: 57 to 100% on simee. An edited type or trait that much else holds takes its holders
+- **How much stays known depends on the commit**: 55 to 100% on simee. An edited type or trait that much else holds takes its holders
   along, whether or not their answers change.
-- **`update` takes 26 s and more, with nothing to infer too**: loading comes before it, and every crate's names are resolved again.
+- **`update` takes 23 s and more, with nothing to infer too**: loading comes before it, and every crate's names are resolved again.
 
 **Against clippy**, on simee at the pin seeded with `scripts/seed.py` and then `scripts/seed_items.py` (156 `.clone()`s of what is
 copied, and `enum-variant-size-threshold = 16`, as the pin has no finding of the two new lints). `check` with no engine against
@@ -592,8 +592,8 @@ The one missed has a field whose layout rust-analyzer can't compute (`aws-lc-rs`
 | the four lints on that copy | time | peak RSS |
 |---|--:|--:|
 | the engine, first pass after loading (`--threads 4`) | 148 s | 6.3 GB |
-| `--facts build`, after loading | 103 s | 6.7 GB |
-| `--facts check`, nothing changed, 6,409 findings to place | 2.8 s | 0.6 GB |
+| `--facts build`, after loading | 135 s | 6.7 GB |
+| `--facts check`, nothing changed, 6,409 findings to place | 2.7 s | 0.6 GB |
 
 The engine and the index were timed at different loads, so the first two rows don't say that one is faster.
 
@@ -608,7 +608,7 @@ The engine and the index were timed at different loads, so the first two rows do
   imports, `impl`s, globs, paths, crates' names): one of these tests failed for each (2026-12-24, 60 runs of each random one).
   Leaks, variants and globs passed at first, and got a case of their own. Reviews then found rules that weren't there, first for
   projections and for a type's `const fn`s: each has a case that failed before it.
-- 11,441 random edits of the two workspaces found no difference (`NAGZ_HIR_RUNS=1500`, 2026-12-25).
+- 11,349 random edits of the two workspaces found no difference (`NAGZ_HIR_RUNS=1500`, 2026-12-25).
 - `given.rs`, `taken.rs` and `calls.rs` there have what a signature or a size takes from an `impl`: its types, its constants and
   the `const fn`s that a length calls, one call in each function so that none hides another.
 - `the_lints_of_items_are_clippys` compares the marks of `tests/item_lints.rs.txt`, the index and real clippy.
@@ -622,14 +622,16 @@ The engine and the index were timed at different loads, so the first two rows do
 - `large_enum_variant` misses an enum with a type whose layout rust-analyzer can't compute, as the warm engine does. `--index`
   has them from rustc (#32, above), and the facts could take them from there.
 - A body that an edit reaches is never answered from its syntax: it needs `update`. #9's step 4 asks for that where possible.
+- The rules were found one by one: four reviews each found a shape of code that the random edits didn't have and that kept a
+  false fact. Each has a case now. Another is possible, so nothing should gate on the index yet.
 - The index is read whole (#35), and a load of the workspace is most of an `update` (#33).
 
 **What it says for #9.** The index with an engine for what it can't answer, not the index alone:
 
 - For what a change doesn't reach the index is as good as the engine, at a twentieth of the memory and with nothing kept warm.
 - For the change itself it says nothing: an edited body is always unknown, and new code is where new findings are. The warm engine
-  answers those in 0.14 to 4.5 s (above). A cold one needs a load and its first queries, 26 s and more here.
-- So the index serves as the start of a cold run: `update` infers 0 to 58% of what a new index does. To get under a second on simee, it
+  answers those in 0.14 to 4.5 s (above). A cold one needs a load and its first queries, 23 s and more here.
+- So the index serves as the start of a cold run: `update` infers 0 to 60% of what a new index does. To get under a second on simee, it
   has to be read in place (#35) and the load has to go (#33).
 - #158's facts, which rustc writes during the build, need no load and no second type checker. The outlines and the edges here could
   say which of those a change leaves true before the next build.
