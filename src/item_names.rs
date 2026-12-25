@@ -481,6 +481,7 @@ pub(crate) fn module_inception(krate: &Crate<'_>, config: &Config, out: &mut Vec
                 let levels = crate::gated::levels_of(krate, config, Lint::ModuleInception, child, &Attrs::default());
                 let At { line, column } = m.head;
                 let message = "module has the same name as its containing module";
+                crate::work::found(Lint::ModuleInception);
                 out.extend(levels.into_iter().map(|level| {
                     (module.file.to_path_buf(), Finding { lint: Lint::ModuleInception, level, line, column, message: message.into() })
                 }));
