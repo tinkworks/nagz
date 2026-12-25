@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 25] = [
+const LINTS: [&str; 26] = [
     "clippy::approx_constant",
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
     "clippy::default_instead_of_iter_empty",
+    "clippy::disallowed_methods",
     "clippy::erasing_op",
     "clippy::expect_used",
     "clippy::explicit_write",
@@ -818,4 +819,86 @@ fn other_modes_and_directories_are_refused() {
         .expect("nagz runs");
     assert_eq!(inner.status.code(), Some(2), "{}", stderr(&inner));
     assert!(stderr(&inner).contains("no Cargo.toml"), "{}", stderr(&inner));
+}
+
+/// What clippy.toml's `disallowed-methods` names, by what a receiver's type and a path say.
+const DISALLOWED: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_methods\"]\n";
+
+/// Each form that a configured path has and each way to call its item: aliases, a `pub use`, traits, constructors, primitive types.
+#[test]
+fn what_disallowed_paths_name_is_clippys() {
+    let dir = Dir::new("disallowed-names");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", include_str!("types/disallowed/dep.rs.txt"));
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n{DISALLOWED}\n[dependencies]\ndep.path = \"dep\"\n", head("names")));
+    dir.write("src/lib.rs", include_str!("types/disallowed/names.rs.txt"))
+        .write("clippy.toml", include_str!("types/disallowed/names.toml"));
+    is_clippys(&dir, 45);
+}
+
+/// A workspace whose members have lists of their own: calls in macros of each kind, in items of blocks, and in each build; std that a
+/// `no_std` crate lacks.
+#[test]
+fn disallowed_calls_are_clippys() {
+    let dir = Dir::new("disallowed-calls");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"a\", \"b\", \"m\", \"n\"]\nresolver = \"3\"\n\n{DISALLOWED}"));
+    member("a", "[features]\noff = []\n\n[dependencies]\nb.path = \"../b\"\nm.path = \"../m\"\n");
+    member("b", "");
+    member("m", "[lib]\nproc-macro = true\n");
+    member("n", "");
+    dir.write("clippy.toml", include_str!("types/disallowed/calls.toml"));
+    dir.write("b/clippy.toml", "disallowed-methods = [\"std::time::Instant::now\", \"std::thread::sleep\"]\n");
+    dir.write("a/src/lib.rs", include_str!("types/disallowed/calls.rs.txt"));
+    dir.write("a/src/names.rs", "use b::other as third;\n\npub fn f() {\n    third();\n    crate::here();\n}\n");
+    dir.write("a/examples/ex.rs", "fn main() {\n    a::here();\n    b::other();\n}\n");
+    dir.write(
+        "a/tests/it.rs",
+        "#[test]\nfn it() {\n    a::here();\n    assert_eq!(std::time::Instant::now().elapsed().as_secs(), 0);\n}\n",
+    );
+    dir.write("b/src/lib.rs", include_str!("types/disallowed/b.rs.txt"))
+        .write("m/src/lib.rs", include_str!("types/disallowed/macros.rs.txt"));
+    let no_std =
+        "#![no_std]\n\npub fn f(d: core::time::Duration) -> u64 {\n    d.as_millis();\n    Some(1).unwrap();\n    d.as_secs()\n}\n";
+    dir.write("n/src/lib.rs", no_std).write("n/tests/it.rs", "#[test]\nfn it() {\n    core::time::Duration::ZERO.as_millis();\n}\n");
+    is_clippys(&dir, 45);
+}
+
+/// The repro of #110: the syntax has the call on a variable, and only the types the one on a field. The reason goes with both.
+#[test]
+fn a_disallowed_method_of_a_field_needs_types() {
+    let lib = "use std::time::{Duration, Instant};\n\npub struct Timer {\n    start: Instant,\n}\n\nimpl Timer {\n    pub fn spent(&self) -> Duration {\n        \
+               self.start.elapsed()\n    }\n}\n\npub fn spent_local() -> Duration {\n    let t = Instant::now();\n    t.elapsed()\n}\n";
+    let dir = Dir::new("disallowed-field");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{DISALLOWED}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "disallowed-methods = [{ path = \"std::time::Instant::elapsed\", reason = \"use the clock\" }]\n");
+    let texts = |out: &Output| String::from_utf8_lossy(&out.stdout).matches("= note: use the clock").count();
+    let (without, with) = (dir.nagz(&[]), dir.nagz(&["--types"]));
+    assert_eq!((without.status.code(), texts(&without)), (Some(0), 1), "{}", stderr(&without));
+    assert_eq!((with.status.code(), texts(&with)), (Some(0), 2), "{}", stderr(&with));
+    assert_eq!(dir.nagz(&["--types", "-D", "warnings"]).status.code(), Some(1));
+}
+
+/// A call by a listed name that rust-analyzer can't tell is no clean answer, and one of something else is.
+#[test]
+fn a_disallowed_name_without_an_answer_is_said() {
+    let lib = "pub fn no_type() {\n    missing::thing().elapsed();\n}\n\npub fn no_macro() {\n    missing!(t.elapsed());\n}\n\npub fn no_type_of_path() {\n    \
+               missing::Clock::elapsed();\n}\n\n#[allow(clippy::disallowed_methods)]\npub fn allowed() {\n    missing::thing().elapsed();\n}\n\n\
+               pub fn other(elapsed: u8) -> u8 {\n    elapsed\n}\n";
+    let dir = Dir::new("disallowed-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{DISALLOWED}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "disallowed-methods = [\"std::time::Instant::elapsed\"]\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["2", "6", "10"], "{err}");
+    // With no list there is nothing to load for.
+    dir.write("clippy.toml", "");
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("no lint on types is on"), "{}", stderr(&out));
 }

@@ -9,6 +9,8 @@ use crate::targets::Builds;
 #[cfg(feature = "types")]
 use crate::types::bodies::{Site, Verdict, named};
 #[cfg(feature = "types")]
+use crate::types::disallowed::last as last_of;
+#[cfg(feature = "types")]
 use crate::types::made::{self, Made};
 #[cfg(feature = "types")]
 use crate::types::spans::At;
@@ -142,20 +144,40 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         let asked = crates.iter().enumerate().filter(|(_, of)| !(scope.constant && is_allowed_in_consts(lint, of.config)));
         asked.flat_map(|(at, _)| levels(lint, node, &attrs.of(node), scope, (crates, at), &macros)).collect::<BTreeSet<Level>>()
     };
+    // What each crate says of an item that `is_named` finds in its list, at its levels there.
+    let of_lists = |node: &SyntaxNode, scope: &tokens::Scope, is_named: &dyn Fn(&str) -> bool| {
+        let lists = crates.iter().enumerate();
+        // Of several entries for one item, clippy keeps the last.
+        let listed = lists.filter_map(|(at, of)| Some((at, of.config.disallowed_methods.iter().rev().find(|d| is_named(&d.path))?)));
+        let said = listed.flat_map(|(at, entry)| {
+            let found = levels(Lint::DisallowedMethods, node, &attrs.of(node), scope, (crates, at), &macros);
+            found.into_iter().map(|level| (level, crate::syntax::say_disallowed("method", entry)))
+        });
+        said.collect::<BTreeSet<(Level, String)>>()
+    };
     for site in asked {
-        let node = match file.syntax().covering_element(site.range) {
-            NodeOrToken::Node(node) => Some(node),
-            NodeOrToken::Token(token) => token.parent(),
-        };
-        let Some(node) = node else { continue };
+        let Some(node) = node_at(file, site.range) else { continue };
         // What is in a macro's arguments has no node of its own: it is where the call is.
         let call = around_macros(&node);
-        let exact = call.is_some() || matches!(site.lint, Lint::ReversedEmptyRanges | Lint::UnneededStructPattern);
+        let exact =
+            call.is_some() || matches!(site.lint, Lint::DisallowedMethods | Lint::ReversedEmptyRanges | Lint::UnneededStructPattern);
         let start = if exact { site.range.start() } else { tokens::expr_start(&node) };
         let (line, column) = lines.position(text, start);
         let node = call.unwrap_or(node);
         let attrs = Rc::new(site.attrs.clone());
         let scope = tokens::Scope { attrs, constant: site.constant, allowing: site.allowing, ..tokens::Scope::default() };
+        if site.lint == Lint::DisallowedMethods {
+            let found = of_lists(&node, &scope, &|path| site.paths.iter().any(|p| **p == *path));
+            match site.verdict {
+                Verdict::Unknown if !found.is_empty() => out.unknown.push((site.lint, line)),
+                Verdict::Quiet | Verdict::Unknown => {}
+                Verdict::Fires(_) => {
+                    let finding = |(level, message)| Finding { lint: site.lint, level, line, column, message, suggestion: None };
+                    out.findings.extend(found.into_iter().map(finding));
+                }
+            }
+            continue;
+        }
         let found = at_levels(site.lint, &node, &scope);
         match site.verdict {
             Verdict::Quiet => {}
@@ -169,13 +191,18 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     }
     // What a macro makes is at the levels of its call, or of its arguments when they have all of it.
     for made in made {
-        let node = match file.syntax().covering_element(made.call) {
-            NodeOrToken::Node(node) => Some(node),
-            NodeOrToken::Token(token) => token.parent(),
-        };
-        let Some(node) = node else { continue };
+        let Some(node) = node_at(file, made.call) else { continue };
         let node = around_macros(&node).unwrap_or(node);
         let scope = tokens::Scope { attrs: Rc::new(made.attrs.clone()), constant: made.constant, ..tokens::Scope::default() };
+        if made.lint == Lint::DisallowedMethods {
+            let found = of_lists(&node, &scope, &|path| made.paths.iter().any(|p| **p == *path));
+            match (&made.message, made.at) {
+                (Some(_), Some(at)) => out.made.extend(found.into_iter().map(|(level, message)| (at, made.lint, level, message.into()))),
+                _ if found.is_empty() => {}
+                _ => out.unknown.push((made.lint, lines.position(text, made.call.start()).0)),
+            }
+            continue;
+        }
         let having = crates.iter().enumerate().filter(|(_, of)| crate::syntax::msrv_has(&node, of.config, made.since));
         let found: BTreeSet<Level> =
             having.flat_map(|(at, _)| levels(made.lint, &node, &attrs.of(&node), &scope, (crates, at), &macros)).collect();
@@ -199,7 +226,25 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             out.unseen.push((lint, lines.position(text, name.text_range().start()).0, name));
         }
     }
+    if lints.contains(&Lint::DisallowedMethods) {
+        let is_seen = |at: TextSize| seen.contains(&(Lint::DisallowedMethods, at));
+        for (node, name) in listed_calls(file, crates).into_iter().filter(|(_, name)| !is_seen(name.text_range().start())) {
+            let bare = name.text().trim_start_matches("r#").to_owned();
+            if !of_lists(&node, &tokens::Scope::default(), &|path| last_of(path) == bare).is_empty() {
+                out.unseen.push((Lint::DisallowedMethods, lines.position(text, name.text_range().start()).0, name));
+            }
+        }
+    }
     out
+}
+
+/// The smallest node of `file` that has all of `range`.
+#[cfg(feature = "types")]
+fn node_at(file: &SourceFile, range: ra_ap_syntax::TextRange) -> Option<SyntaxNode> {
+    match file.syntax().covering_element(range) {
+        NodeOrToken::Node(node) => Some(node),
+        NodeOrToken::Token(token) => token.parent(),
+    }
 }
 
 /// What the types say of one file.
@@ -231,6 +276,38 @@ fn candidates(file: &SourceFile) -> impl Iterator<Item = (Lint, SyntaxToken, Tex
         }
         Vec::from_iter(asked_of(token, start))
     })
+}
+
+/// The names in `file` that may be of a call of what the `disallowed-methods` of one of `crates` lists, by the last name of its path: of a method,
+/// or the last of a path; and the node that has the levels. In a macro's arguments, only with a `.` or a `::` before it and a `(` after it. One that a pattern binds is none.
+#[cfg(feature = "types")]
+fn listed_calls(file: &SourceFile, crates: &[Crates<'_>]) -> Vec<(SyntaxNode, SyntaxToken)> {
+    use SyntaxKind as K;
+    let names: HashSet<&str> = crates.iter().flat_map(|of| &of.config.disallowed_methods).map(|d| last_of(&d.path)).collect();
+    let is_listed = |token: &SyntaxToken| token.kind() == K::IDENT && names.contains(token.text().trim_start_matches("r#"));
+    let is_called = |name: &SyntaxToken| {
+        let parent = name.parent()?;
+        if parent.kind() == K::TOKEN_TREE {
+            let before = past_trivia(name.prev_sibling_or_token(), SyntaxElement::prev_sibling_or_token)?;
+            let after = past_trivia(name.next_sibling_or_token(), SyntaxElement::next_sibling_or_token)?;
+            let is_one = matches!(before.kind(), K::DOT | K::COLON | K::COLON2) && after.as_node().is_some_and(is_parenthesized);
+            return Some(is_one && is_in_arguments(&parent));
+        }
+        let of = parent.parent()?;
+        if ast::MethodCallExpr::can_cast(of.kind()) {
+            return Some(true);
+        }
+        let path = ast::PathSegment::cast(of)?.syntax().parent().and_then(ast::Path::cast)?;
+        let expr = path.syntax().parent().and_then(ast::PathExpr::cast)?;
+        // What a value is given to is a variable.
+        let is_target = expr.syntax().parent().and_then(ast::BinExpr::cast).is_some_and(|e| {
+            matches!(e.op_kind(), Some(ast::BinaryOp::Assignment { .. })) && e.lhs().is_some_and(|left| left.syntax() == expr.syntax())
+        });
+        Some(!is_target && !is_bound(&path))
+    };
+    let tokens = file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
+    let called = tokens.filter(is_listed).filter(|name| is_called(name).unwrap_or(false));
+    called.filter_map(|name| name.parent().map(|node| (around_macros(&node).unwrap_or(node), name))).collect()
 }
 
 /// What the lints that types answer look at from `token`, which is at `start`.

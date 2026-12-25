@@ -1,0 +1,124 @@
+#![allow(unused, clippy::all)]
+#![warn(clippy::disallowed_methods)]
+use std::time::*;
+mod names;
+pub fn here() {}
+#[m::wrap]
+pub fn x(t: Instant) {
+    t.elapsed();
+}
+pub struct A(Instant);
+impl A {
+    #[m::same]
+    pub fn y(&self) -> Duration {
+        here();
+        self.0.elapsed()
+    }
+}
+pub fn z() {
+    m::nap!();
+    b::other();
+    b::deep!();
+    b::via!(Instant::now);
+    b::via!(b::real);
+}
+#[derive(m::Zz)]
+pub struct Q;
+#[cfg(not(test))]
+pub fn nt(t: &A) {
+    t.0.elapsed();
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        super::here();
+        let t = std::time::Instant::now();
+        t.elapsed();
+    }
+}
+pub fn inner() {
+    use std::thread::sleep as nap;
+    fn g() {
+        nap(Duration::ZERO)
+    }
+    nap(Duration::ZERO);
+    {
+        use b::real as elapsed;
+        elapsed();
+    }
+    let now = 1;
+    let mut elapsed = now;
+    elapsed = 2;
+    (elapsed, _) = (3, 4);
+}
+pub struct F {
+    now: fn(),
+}
+pub fn sh(now: fn()) -> F {
+    F { now }
+}
+pub fn sf() {
+    use b::real as now;
+    F { now };
+    F { now: now };
+    let v = [now, b::real];
+}
+pub trait Clock {
+    const N: usize = 1;
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn elapsed(&self) {}
+}
+impl Clock for u8 {}
+pub fn c<T: Clock>(t: T, i: Instant) {
+    t.now();
+    t.elapsed();
+    Clock::elapsed(&t);
+    Instant::elapsed(&i);
+    (&i).elapsed();
+    Box::new(i).elapsed();
+    std::rc::Rc::new(i).elapsed();
+}
+pub fn o(o: Option<u8>, r: Result<u8, ()>) {
+    o.unwrap();
+    r.unwrap();
+    Option::unwrap(o);
+    o.map(|x| Instant::now()).unwrap().elapsed().as_secs();
+}
+pub fn gen_(v: Vec<Instant>) -> Vec<Duration> {
+    v.iter().map(Instant::elapsed).chain(v.iter().map(|i| i.elapsed())).collect()
+}
+pub static S: fn() -> Instant = Instant::now;
+pub const D: u64 = Duration::from_secs(1).as_secs();
+pub struct Arr([u8; Duration::from_secs(1).as_secs() as usize]);
+#[cfg(feature = "off")]
+pub fn off(t: Instant) {
+    t.elapsed();
+}
+#[expect(clippy::disallowed_methods, reason = "x")]
+pub fn ex(t: Instant) {
+    t.elapsed();
+}
+pub fn handed(t: &A) {
+    b::heap!(t.0);
+    m::placed!(here);
+}
+type Rc<T> = std::rc::Rc<T>;
+pub struct New;
+impl New {
+    pub fn new() -> New {
+        New
+    }
+    pub fn same() -> New {
+        Self::new()
+    }
+}
+pub fn news() {
+    New::new();
+    Vec::<u8>::new();
+    std::process::Command::new("a");
+    Rc::new(1);
+    std::sync::Arc::new(1);
+}

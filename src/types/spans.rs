@@ -6,7 +6,7 @@
 //! `$f:ident` and at the `%` for two `:tt`s. rust-analyzer doesn't keep the `$name`: it is read off the definition, between the
 //! tokens around it that the definition wrote.
 
-use ra_ap_hir_expand::{HirFileId, InFile, MacroCallId, MacroDefId, resolve_span};
+use ra_ap_hir_expand::{HirFileId, InFile, MacroCallId, MacroCallKind, MacroDefId, MacroDefKind, resolve_span};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_syntax::ast::RangeItem;
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
@@ -256,6 +256,41 @@ impl Expansion<'_> {
         !tokens(ty).any(|t| self.is_by_definition(&t) || is_path(t))
     }
 
+    /// Where rustc has `token`, which a proc macro wrote: where the macro says, or at its call, which is a `derive`'s name, an attribute, or
+    /// all of a call. None when no proc macro wrote it.
+    pub(super) fn by_proc_macro(&self, token: &SyntaxToken) -> Option<At> {
+        let call = self.writer(token)?.loc(self.db);
+        let MacroDefKind::ProcMacro(definition, ..) = call.def.kind else { return None };
+        // rust-analyzer has a span of the call at the macro's function.
+        let written = self.written(token);
+        if definition.file_id.file_id().is_none_or(|of| of.file_id(self.db) != written.0) {
+            return Some(written);
+        }
+        if let (MacroCallKind::FnLike { ast_id, .. }, HirFileId::FileId(file)) = (&call.kind, call.kind.file_id()) {
+            return Some((file.file_id(self.db), ast_id.to_node(self.db).syntax().text_range()));
+        }
+        let whole = call.kind.original_call_range(self.db, call.krate);
+        let file = whole.file_id.file_id(self.db);
+        let root = HirFileId::from(whole.file_id).parse_or_expand(self.db);
+        let MacroCallKind::Derive { derive_index, .. } = &call.kind else {
+            // With its `#[ ]`, unless a `cfg_attr` has it.
+            let around = root.covering_element(whole.range).ancestors().find(|n| n.kind() == SyntaxKind::ATTR);
+            let is_own = |n: &SyntaxNode| n.children().any(|of| of.text_range() == whole.range);
+            return Some((file, around.filter(is_own).map_or(whole.range, |n| n.text_range())));
+        };
+        let mut names = root.covering_element(whole.range).into_node()?.descendants().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE);
+        let inner: Vec<_> = tokens(&names.next()?).filter(|t| !matches!(t.kind(), SyntaxKind::L_PAREN | SyntaxKind::R_PAREN)).collect();
+        let name = inner.split(|t| t.kind() == SyntaxKind::COMMA).nth(*derive_index as usize)?;
+        Some((file, name.first()?.text_range().cover(name.last()?.text_range())))
+    }
+
+    /// Where the definition has the `$name:path` that is all of the expression `node`: rustc has the expression there, and not in the arguments.
+    pub(super) fn path_argument(&self, node: &SyntaxNode) -> Option<At> {
+        let Variable::Of { is_path: true, at, .. } = self.variable(&tokens(node).next()?) else { return None };
+        let is_all = tokens(node).all(|t| matches!(self.variable(&t), Variable::Of { at: of, .. } if of == at));
+        is_all.then(|| Some((self.definition_file()?, at)))?
+    }
+
     /// The file of the definition.
     fn definition_file(&self) -> Option<FileId> {
         self.written_by_all().definition.or_else(|| Some(self.arm()?.1))
@@ -386,7 +421,7 @@ impl Expansion<'_> {
 
     /// What the arm that made this has between its delimiters, and its file, when the definition is written in one.
     fn arm(&self) -> Option<(SyntaxNode, FileId)> {
-        let ra_ap_hir_expand::MacroDefKind::Declarative(id, _) = self.call.loc(self.db).def.kind else { return None };
+        let MacroDefKind::Declarative(id, _) = self.call.loc(self.db).def.kind else { return None };
         let node = id.to_node(self.db);
         let file = id.file_id.file_id()?.file_id(self.db);
         let arm = self.call.expansion_span_map(self.db).matched_arm?;
