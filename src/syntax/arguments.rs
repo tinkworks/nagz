@@ -124,7 +124,9 @@ pub(crate) fn may_rename_a_lint_s_macro(text: &str) -> bool {
             return false;
         }
         let before = text[..at].trim_end();
-        if before.ends_with("*/") {
+        // A comment of a line ends with it.
+        let after_a_line = || text[before.len()..at].contains('\n') && before.lines().next_back().is_some_and(|line| line.contains("//"));
+        if before.ends_with("*/") || after_a_line() {
             return true;
         }
         let word = before.rsplit(|c: char| !in_word(c)).next().unwrap_or("");
@@ -584,6 +586,13 @@ pub(super) fn check(
         if node.kind() == SyntaxKind::MACRO_CALL
             && let Some((name, tree)) = name_and_tree(&node)
         {
+            if name.text() == "dbg" {
+                super::dbg_call(&node, own, &mut |lint, at, start, message| {
+                    if let Some(start) = in_file(start) {
+                        sink(lint, start, message, attrs(at));
+                    }
+                });
+            }
             check(&node, &name, &tree, config, own, Some(&place), &mut |lint, start, message, inner| {
                 if let Some(start) = in_file(start) {
                     let mut above = attrs(&node);
@@ -698,6 +707,8 @@ fn may_find(tree: &SyntaxNode) -> bool {
     // The token before, and the one before that is no space.
     let (mut last, mut solid) = (K::EOF, K::EOF);
     let mut new_line = false;
+    // A `dbg!` makes a literal of the text of its arguments, comments and names too.
+    let mut dbg = false;
     let restricted = super::restrictions::is_on();
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
         let (kind, text) = (token.kind(), token.text());
@@ -752,7 +763,8 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 super::idioms::may_matter(&token)
             }
         };
-        let found = found || (restricted && super::restrictions::may_matter(kind, text, last, solid));
+        dbg |= kind == K::IDENT && text == "dbg";
+        let found = found || (dbg && !text.is_ascii()) || (restricted && super::restrictions::may_matter(kind, text, last, solid));
         if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
             return true;
         }
@@ -859,11 +871,24 @@ mod tests {
 
     #[test]
     fn a_rename_of_a_lint_s_macro_is_found_in_the_text() {
-        for text in ["use std::println as p;", "use std::{dbg as d, todo};", "use std::eprint\n    as e;", "use std::r#todo /* t */ as t;"]
-        {
+        for text in [
+            "use std::println as p;",
+            "use std::{dbg as d, todo};",
+            "use std::eprint\n    as e;",
+            "use std::r#todo /* t */ as t;",
+            "use std::println // c\n as p;",
+            "use std::println\n // c\n // d\n as p;",
+        ] {
             assert!(super::may_rename_a_lint_s_macro(text), "{text}");
         }
-        for text in ["let x = 1 as u8;", "use std::vec as v;", "use std::println;", "fn has() {} // println has"] {
+        for text in [
+            "let x = 1 as u8;",
+            "use std::vec as v;",
+            "use std::println;",
+            "fn has() {} // println has",
+            "// a\n// as b",
+            "f() // a as b\n",
+        ] {
             assert!(!super::may_rename_a_lint_s_macro(text), "{text}");
         }
     }

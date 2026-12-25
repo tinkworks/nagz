@@ -161,6 +161,25 @@ impl Inside {
     }
 }
 
+/// Does the `use` at `node` have the `name` for `std` or `core` itself, and for nothing else?
+fn renames_std(node: &SyntaxNode, name: &str) -> bool {
+    let of_std = |tree: &ast::UseTree| {
+        let is_std = |path: &ast::Path| matches!(path.to_string().trim_start_matches("::"), "std" | "core");
+        let path = tree.path()?;
+        // `use std::{self as s}`.
+        let around = tree.syntax().parent().and_then(|list| list.parent()).and_then(ast::UseTree::cast).and_then(|t| t.path());
+        Some(match around {
+            Some(around) => path.syntax().text() == "self" && is_std(&around),
+            None => is_std(&path),
+        })
+    };
+    let named = |tree: &ast::UseTree| match tree.rename() {
+        Some(rename) => rename.name().is_some_and(|n| n.text() == name),
+        None => tree.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| n.text() == name),
+    };
+    node.descendants().filter_map(ast::UseTree::cast).filter(named).all(|tree| tree.rename().is_some() && of_std(&tree) == Some(true))
+}
+
 impl Names {
     pub(crate) fn new(year: u16) -> Names {
         Names { year, scopes: RefCell::default() }
@@ -168,6 +187,13 @@ impl Names {
 
     fn inside(&self, scope: &SyntaxNode) -> Rc<Inside> {
         self.scopes.borrow_mut().entry(scope.clone()).or_insert_with(|| Rc::new(Inside::of(scope))).clone()
+    }
+
+    /// Is `path`, in the file, one name that a `use` gives to `std` or `core` there?
+    pub(crate) fn is_std_renamed(&self, path: &ast::Path) -> bool {
+        let Some(name) = single_name(path) else { return false };
+        let uses = self.in_scope(path.syntax(), None, name.text(), SyntaxKind::USE);
+        !uses.is_empty() && uses.iter().all(|u| renames_std(u, name.text()))
     }
 
     /// The items that `name` is at `from`, when all that the file calls that there are of `kind`: none when something
@@ -266,6 +292,8 @@ pub(crate) struct Scope {
     pub(crate) given: bool,
     /// The finding is only one where the build with `cfg(test)` that clippy makes here is known to have the place.
     pub(crate) sure: bool,
+    /// The finding is only one where clippy has this lint, which found something at the same place, at allow.
+    pub(crate) shadow: Option<Lint>,
     /// The finding is only one where clippy has this lint at allow.
     #[cfg(feature = "types")]
     pub(crate) allowing: Option<crate::config::Aside>,
