@@ -595,6 +595,33 @@ pub(super) fn check(
     }
 }
 
+/// What the lints on the format string of `print!`, `write!` and their kin find in `text`, a whole call of the one that std has as `name`,
+/// and where in it.
+#[cfg(feature = "types")]
+pub(crate) fn printed(text: &str, name: &str, year: u16) -> Vec<(Lint, TextSize, Cow<'static, str>)> {
+    const BEFORE: &str = "fn f(){";
+    let mut out = Vec::new();
+    let mut read = || {
+        super::idioms::print::format_index(name)?;
+        let takes = takes(name)?;
+        let file = nesting::parse(&format!("{BEFORE}{text};}}"), nesting::edition(year))?.syntax_node();
+        let call = file.descendants().find(|n| n.kind() == SyntaxKind::MACRO_CALL)?;
+        let (_, tree) = name_and_tree(&call)?;
+        let (root, shift) = parse(&tree, takes, year)?;
+        let format = if let Takes::Values(format) = takes { format } else { None };
+        let place = Place { call: &call, outside: None, format, depth: 0 };
+        let wrapper = root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast)?;
+        let opens = tree.text_range().start();
+        let in_file = |at: TextSize| Some(opens + at.checked_sub(shift)?);
+        super::idioms::print::check(&call, name, &wrapper, &place, &in_file, &mut |lint, start, message| {
+            out.extend(start.checked_sub(TextSize::of(BEFORE)).map(|start| (lint, start, message)));
+        });
+        Some(())
+    };
+    read();
+    out
+}
+
 /// The attributes on `node` and what is around it, outermost first.
 fn attrs(node: &SyntaxNode) -> Vec<String> {
     let mut chain: Vec<SyntaxNode> = node.ancestors().collect();

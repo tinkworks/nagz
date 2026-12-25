@@ -1,0 +1,90 @@
+//! Macros of another crate, of a proc macro and with the names of std's, and the ways to hand on a call.
+//! `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(
+    clippy::explicit_write,
+    clippy::manual_c_str_literals,
+    clippy::print_literal,
+    clippy::print_with_newline,
+    clippy::println_empty_string,
+    clippy::useless_concat,
+    clippy::write_literal,
+    clippy::write_with_newline,
+    clippy::writeln_empty_string
+)]
+use std::ffi::CStr;
+use std::io::{Write, stderr};
+macro_rules! three { ($a:tt $b:tt $c:tt) => { $a $b $c }; }
+macro_rules! threei { ($a:ident $b:tt $c:tt) => { $a $b $c }; }
+macro_rules! two { ($a:tt $($b:tt)*) => { $a $($b)* }; }
+macro_rules! add { ($a:expr, $b:expr) => { $a + $b }; }
+macro_rules! munch { (@ [$($o:tt)*]) => { $($o)* }; (@ [$($o:tt)*] $n:tt $($r:tt)*) => { munch!(@ [$($o)* $n] $($r)*) }; ($($r:tt)*) => { munch!(@ [] $($r)*) }; }
+macro_rules! each { ($($e:expr),*) => { $($e;)* }; }
+macro_rules! arms { ($e:expr, $($p:pat => $r:expr),*) => { match $e { $($p => $r),* } }; }
+macro_rules! make { ($n:ident, $s:literal) => { macro_rules! $n { () => { concat!($s) }; (w) => { writeln!(stderr(), $s).unwrap() }; } }; }
+macro_rules! make2 { ($n:ident) => { macro_rules! $n { () => { concat!("made") }; (w) => { writeln!(stderr(), "é made").unwrap() }; } }; }
+make!(m1, "x"); make2!(m2);
+macro_rules! stmts { ($($s:stmt;)*) => { $($s;)* }; }
+macro_rules! asy { ($b:block) => { async $b }; }
+mod shadow {
+    macro_rules! println { ($($t:tt)*) => { $($t)* }; }
+    macro_rules! concat { ($($t:tt)*) => { "a" }; }
+    pub fn f() { a::say!(println!("")); a::say!(concat!("a")); }
+}
+pub fn f(o: &mut Vec<u8>) {
+    a::say!(); a::say!(print!("a\n"));
+    a::err!("b"); a::err!("c");
+    a::text!(); a::log!("{}", "a"); a::log!("");
+    a::say!({ a::log!("") });
+    three!(println ! ("")); threei!(println ! ("")); two!(println ! ("")); two!(std::println!(""));
+    three!(concat ! ("a")); threei!(concat ! ("a")); two!(concat ! ("a"));
+    munch!(print!("a\n")); munch!(println!("{}", "é")); munch!(writeln!(stderr(), "a").unwrap());
+    each!(print!("a\n"), println!("{}", "a"), writeln!(stderr(), "b").unwrap());
+    arms!(1, 1 => print!("a\n"), _ => print!("b\n"));
+    arms!(print!("a\n"), () => ());
+    m1!(); m2!(); m1!(w); m2!(w);
+    stmts!(print!("a\n"); let x = print!("b\n"); let _ = b"a\0".as_ptr(););
+    asy!({ print!("a\n") });
+    a::say!(writeln!(o, "{:?}", stderr().write_fmt(format_args!("a")).unwrap()).unwrap());
+    a::say!(writeln!(o, "{:?}", { println!(""); 1 }).unwrap());
+    a::say!(unsafe { std::arch::asm!(concat!("nop")) });
+    a::say!(eprintln!("{0} {0}", "a")); a::say!(println!("{0} {1}", "a", 1)); a::say!(println!(r"{}", "a\n"));
+    a::say!(println!("{}", r"a")); a::say!(println!("{:>3}", "a")); a::say!(println!("{x}", x = 'x',));
+    a::say!(println!("é {}", "ü")); let é = a::say!(concat!("é"));
+    a::say!(println!(concat!("a"))); println!(a::text!()); println!(a::text!(),);
+    d::give!(print!("a\n")); d::give!({ print!("b\n"); concat!("a"); writeln!(stderr(), "a").unwrap(); b"a\0".as_ptr() });
+    d::make!();
+    a::say!(a::say!(print!("a\n")));
+    a::say!(loop { if true { break; } else { println!("") } });
+    a::say!(S { a: print!("a\n") });
+    a::say!(S { a: { print!("a\n") } }.a);
+    let c = a::say!(|| -> () { println!("") });
+    a::say!(let v = print!("a\n"););
+    a::say!(return println!(""));
+}
+struct S { a: () }
+#[d::same]
+pub fn attr() { print!("a\n"); a::say!(println!("")); concat!("a"); let _ = a::say!(b"a\0".as_ptr()); writeln!(stderr(), "a").unwrap(); }
+a::user!(u1, print!("a\n"); { print!("b\n"); });
+pub fn cs() {
+    let _ = add!(b"a\0".as_ptr() as usize, "b\0".as_ptr() as usize);
+    let _ = a::say!([b"a\0".as_ptr(), "x\0".as_ptr()]);
+    let _ = a::say!(foo(CStr::from_bytes_with_nul(b"a\0").unwrap().to_owned()));
+    let _ = a::say!(CStr::from_bytes_with_nul(b"a\0").ok());
+    let _ = a::say!(b"multi \
+        line\0".as_ptr());
+    let _ = a::say!(<[u8]>::as_ptr(b"a\0"));
+    let _ = a::say!(<std::ffi::CStr>::from_bytes_with_nul(b"a\0"));
+    let _ = a::say!(core::ffi::CStr::from_bytes_with_nul(b"a\0"));
+}
+fn foo(c: std::ffi::CString) {}
+pub const K: &str = a::text!();
+pub static L: &str = a::say!(concat!("k"));
+pub const fn cf() -> &'static str { a::say!(concat!("k")) }
+#[allow(clippy::print_with_newline)]
+pub fn lv() { a::say!(print!("a\n")); }
+trait T { fn d(&self) { a::say!(println!("")) } const C: &'static str = a::say!(concat!("t")); }
+impl T for u8 { fn d(&self) { a::say!(println!("")) } }
+#[derive(Debug)]
+enum En { A = { a::say!(println_const()); 1 } }
+const fn println_const() {}

@@ -5,18 +5,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 12] = [
+const LINTS: [&str; 21] = [
     "clippy::approx_constant",
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
     "clippy::default_instead_of_iter_empty",
     "clippy::expect_used",
+    "clippy::explicit_write",
+    "clippy::manual_c_str_literals",
     "clippy::manual_map",
     "clippy::modulo_one",
     "clippy::needless_parens_on_range_literals",
+    "clippy::print_literal",
+    "clippy::print_with_newline",
+    "clippy::println_empty_string",
     "clippy::unneeded_struct_pattern",
     "clippy::unwrap_used",
+    "clippy::useless_concat",
+    "clippy::write_literal",
+    "clippy::write_with_newline",
+    "clippy::writeln_empty_string",
     "clippy::zero_ptr",
 ];
 
@@ -278,6 +287,122 @@ fn what_macros_make_is_clippys() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let without = nagz(&dir.nagz(&[]));
     assert!(without.len() < clippys.len() / 2 && without.keys().all(|f| clippys.contains_key(f)), "{without:#?}");
+}
+
+/// A table of the root that has every lint of [`LINTS`] on in nagz.
+fn all_on() -> String {
+    format!("[workspace.metadata.nagz]\npreview = {LINTS:?}\n")
+}
+
+/// The lints on calls: those on `print!` and `write!`, `explicit_write`, `manual_c_str_literals` and `useless_concat`.
+#[test]
+fn calls_that_macros_make_are_clippys() {
+    let dir = Dir::new("made-calls");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{}", all_on()));
+    dir.write("src/lib.rs", "pub mod parens;\npub mod prints;\npub mod texts;\npub mod writes;\n");
+    dir.write("src/parens.rs", include_str!("types/made/parens.rs.txt")).write("src/prints.rs", include_str!("types/made/prints.rs.txt"));
+    dir.write("src/texts.rs", include_str!("types/made/texts.rs.txt")).write("src/writes.rs", include_str!("types/made/writes.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert!(clippys.len() > 180, "{}: {clippys:#?}", clippys.len());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let without = nagz(&dir.nagz(&[]));
+    // `unwrap` has another message there.
+    let mut calls = without.keys().filter(|f| !f.ends_with("clippy::unwrap_used"));
+    assert!(without.len() < clippys.len() / 4 && calls.all(|f| clippys.contains_key(f)), "{without:#?}");
+}
+
+/// The same with the macros in other crates, one of them of proc macros, and with an edition that has no `c".."`.
+#[test]
+fn calls_that_macros_of_other_crates_make_are_clippys() {
+    let dir = Dir::new("made-calls-elsewhere");
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"a\", \"b\", \"c\", \"d\"]\nresolver = \"3\"\n\n{}", all_on()));
+    // Not the one of nagz, whose `msrv` goes before a package's.
+    dir.write("clippy.toml", "");
+    let member = |name: &str, edition: &str, rest: &str, lib: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"{edition}\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}")).write(&format!("{name}/src/lib.rs"), lib);
+    };
+    let depends = "[dependencies]\na.path = \"../a\"\nd.path = \"../d\"\n";
+    member("a", "2021", "", include_str!("types/made/macros.rs.txt"));
+    member("b", "2024", depends, include_str!("types/made/crates.rs.txt"));
+    member("c", "2018", depends, include_str!("types/made/old_edition.rs.txt"));
+    member("d", "2024", "[lib]\nproc-macro = true\n", include_str!("types/made/proc_macros.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert!(clippys.len() > 70, "{}: {clippys:#?}", clippys.len());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// A call that a macro that can't be expanded was given, or that only a build without `cfg(test)` gives one, has no answer; one that no
+/// lint has something to say of needs none.
+#[test]
+fn a_call_in_arguments_without_an_answer_is_said() {
+    let calls = [
+        "println!(\"\")",
+        "print!(\"{}\", \"a\")",
+        "write!(o, \"a\\n\")",
+        "concat!(\"a\")",
+        "writeln!(stderr(), \"a\").unwrap()",
+        "stdout().write_fmt(format_args!(\"a\")).unwrap()",
+        "b\"a\\0\".as_ptr()",
+        "CStr::from_bytes_with_nul(b\"a\\0\")",
+    ];
+    let quiet =
+        ["println!(\"a\")", "print!()", "concat!(\"a\", \"b\")", "writeln!(o, \"a\").unwrap()", "stdout()", "b\"a\".as_ptr()", "print"];
+    let body = |name: &str| {
+        let call = |c: &&str| format!("    {name}!({c});\n");
+        calls.iter().map(call).chain(quiet.iter().map(call)).collect::<String>()
+    };
+    let lib = format!(
+        "#![allow(unused)]\nuse std::{{ffi::CStr, io::{{Write, stderr, stdout}}}};\n{SAME}\
+         pub fn unknown(o: &mut String) {{\n{}}}\n#[cfg(not(test))]\npub fn no_test(o: &mut Vec<u8>) {{\n{}}}\n",
+        body("missing"),
+        body("same")
+    );
+    let dir = Dir::new("made-calls-gaps");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{}", all_on())).write("src/lib.rs", &lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    let lines: BTreeSet<usize> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()?.parse().ok()).collect();
+    let first = |name: &str| 1 + lib.lines().position(|l| l.contains(&format!(" {name}!("))).expect("a call");
+    let expected: BTreeSet<usize> = ["missing", "same"].iter().flat_map(|name| first(name)..first(name) + calls.len()).collect();
+    assert_eq!(lines, expected, "{err}");
+    assert!(out.stdout.is_empty(), "{:?}", nagz(&out));
+}
+
+/// Each of the lints on calls alone: another may have the body read for its own reasons.
+#[test]
+fn a_call_is_seen_with_its_lint_alone() {
+    let io = "use std::io::Write;\n";
+    let shape = |name: &'static str, code: String| [(name, code)];
+    seen_alone(
+        "println_empty_string",
+        &shape("a renamed macro", format!("use std::println as p;\n{SAME}pub fn f() {{\n    same!(p!(\"\"));\n}}\n")),
+    );
+    seen_alone(
+        "explicit_write",
+        &shape(
+            "the unwrap in a definition",
+            format!(
+                "{io}macro_rules! m {{\n    ($e:expr) => {{ $e.unwrap() }};\n}}\npub fn f() {{\n    m!(writeln!(std::io::stderr(), \"a\"));\n}}\n"
+            ),
+        ),
+    );
+    seen_alone(
+        "useless_concat",
+        &shape("a definition", "macro_rules! m {\n    () => { concat!(\"a\") };\n}\npub fn f() {\n    m!();\n}\n".to_owned()),
+    );
+    seen_alone(
+        "manual_c_str_literals",
+        &shape(
+            "a pointer",
+            format!("{SAME}pub fn f() {{\n    let _ = unsafe {{ std::ffi::CStr::from_ptr(same!(b\"a\\0\".as_ptr().cast())) }};\n}}\n"),
+        ),
+    );
 }
 
 fn places(found: &Findings) -> Vec<&String> {
