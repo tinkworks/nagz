@@ -360,8 +360,11 @@ impl Cache {
         self.outlines.get(key).map(Kept::touch)
     }
 
-    /// Keep a file's outline under `key`.
+    /// Keep a file's outline under `key`, unless it nests too deep to be read back.
     pub(crate) fn insert_outline(&mut self, key: String, outline: Outline) {
+        if !outline.can_be_kept() {
+            return;
+        }
         self.added = true;
         self.outlines.insert(key, Kept::new(outline));
     }
@@ -552,7 +555,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::{ALGORITHM, Cache, HEADER, Limits};
-    use crate::outline::Outline;
+    use crate::outline::{Outline, outline};
     use crate::summarize;
     use crate::syntax::uses::mentions::Scan;
     use std::time::{Duration, SystemTime};
@@ -637,6 +640,24 @@ mod tests {
 
     type Make = fn(&mut Cache);
     type Ask = fn(&Cache) -> bool;
+
+    /// An outline that the parser of JSON has no levels for isn't kept: it would lose what is in its set beside it.
+    #[test]
+    fn an_outline_of_any_depth_leaves_its_set_readable() {
+        let ways = [("pub mod a { ", "pub unsafe fn f() {}", 32), ("fn f() { ", "impl A { pub unsafe fn f() {} }", 16)];
+        for (opens, inside, most) in ways {
+            for times in 1..=60 {
+                let text = format!("{}{inside}{}", opens.repeat(times), "}".repeat(times));
+                let deep = outline(&text, 2024);
+                let mut cache = Cache::default();
+                cache.insert_outline("beside".into(), Outline::default());
+                cache.insert_outline("deep".into(), deep.clone());
+                let read = Cache::from_bytes(&cache.to_bytes());
+                assert!(read.outline("beside").is_some(), "{opens} {times} times");
+                assert!(read.outline("deep") == (times <= most).then_some(&deep), "{opens} {times} times");
+            }
+        }
+    }
 
     /// What a run used stays although it is over the limit, so the next run has no reason to write it again.
     #[test]
