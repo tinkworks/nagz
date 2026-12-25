@@ -63,6 +63,9 @@ use std::sync::LazyLock;
 
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
 pub(crate) use idioms::gap;
+/// What the types say in the same words.
+#[cfg(feature = "types")]
+pub(crate) use idioms::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH, int_value};
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;
