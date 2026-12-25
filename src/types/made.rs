@@ -25,6 +25,7 @@ use ra_ap_hir_ty::InferenceResult;
 use ra_ap_hir_ty::next_solver::TyKind;
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::{Crate, CrateOrigin, LangCrateOrigin};
+use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind, tokenize};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
 use std::borrow::Cow;
@@ -131,10 +132,10 @@ impl Of<'_> {
                     Verdict::Unknown => out.push(of(Lint::CmpNull, place(), None, 0)),
                     Verdict::Quiet => {}
                 },
-                SyntaxKind::CALL_EXPR if lints.contains(&Lint::DefaultInsteadOfIterEmpty) => {
+                // The place is worked out for a call of `Empty`'s alone: it takes the arguments around each of its tokens.
+                SyntaxKind::CALL_EXPR if lints.contains(&Lint::DefaultInsteadOfIterEmpty) && self.is_of_empty(expr) => {
                     let place = within.place(&node);
-                    if self.is_of_empty(expr) && !place.is_some_and(|(_, by_definition)| by_definition && has_type_argument(&within, &node))
-                    {
+                    if !place.is_some_and(|(_, by_definition)| by_definition && has_type_argument(&within, &node)) {
                         let std = if crate_def_map(self.db, self.def.krate(self.db)).is_no_std() { "core" } else { "std" };
                         let message = format!("`{std}::iter::empty()` is the more idiomatic way");
                         out.push(of(Lint::DefaultInsteadOfIterEmpty, place.map(|(at, _)| at), Some(message.into()), 0));
@@ -346,28 +347,48 @@ pub(super) fn calls_a_macro(text: &str) -> bool {
     })
 }
 
-/// Whether what macros make of `text` may have something of `lints` that is in it: a body without it isn't read.
-pub(super) fn has_a_part(text: &str, lints: &[Lint]) -> bool {
+/// Whether what macros make of `code` may have something of `lints` that is in it: a body without it isn't read. A lint that is on
+/// alone has nothing else to let its bodies through.
+pub(super) fn has_a_part(code: &SyntaxNode, lints: &[Lint]) -> bool {
+    let is_number = |t: &SyntaxToken| matches!(t.kind(), SyntaxKind::FLOAT_NUMBER | SyntaxKind::INT_NUMBER);
+    // Not from the text: that of an expansion has no space in `return 3.14159`.
+    let mut numbers = code.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(is_number);
+    has_a_word(&code.text().to_string(), lints)
+        || (lints.contains(&Lint::ApproxConstant) && numbers.any(|t| known_constants(t.text()).next().is_some()))
+}
+
+/// [`has_a_part`] of the text of a file, which isn't parsed for it.
+pub(super) fn text_has_a_part(text: &str, lints: &[Lint]) -> bool {
+    has_a_word(text, lints) || (lints.contains(&Lint::ApproxConstant) && numbers(text).any(|n| known_constants(n).next().is_some()))
+}
+
+/// [`has_a_part`] for the lints that a word or an operator tells.
+fn has_a_word(text: &str, lints: &[Lint]) -> bool {
     let has = |lint| lints.contains(&lint);
-    (has(Lint::ApproxConstant) && numbers(text).any(|n| known_constants(n).next().is_some()))
-        || (has(Lint::ZeroPtr) && text.contains("as"))
+    (has(Lint::ZeroPtr) && text.contains("as"))
         || (has(Lint::NeedlessParensOnRangeLiterals) && text.contains('('))
-        || (has(Lint::CmpNull) && text.contains("null"))
+        // The operator too: a `use` may give `null` any name.
+        || (has(Lint::CmpNull) && ["null", "==", "!="].iter().any(|part| text.contains(part)))
         || (has(Lint::DefaultInsteadOfIterEmpty) && text.contains("default"))
 }
 
-/// Whether a `macro_rules!` with the text `text` may write something of `lints` that its arguments don't have.
-pub(super) fn may_write(text: &str, lints: &[Lint]) -> bool {
+/// Whether the `macro_rules!` `definition` may write something of `lints` that its arguments don't have.
+pub(super) fn may_write(definition: &SyntaxNode, lints: &[Lint]) -> bool {
     let has = |lint| lints.contains(&lint);
-    has_a_part(text, lints)
+    let text = definition.text().to_string();
+    has_a_part(definition, lints)
         || (has(Lint::ModuloOne) && text.contains('%'))
         || (has(Lint::NeedlessParensOnRangeLiterals) && text.contains(".."))
-        || (has(Lint::CmpNull) && (text.contains("==") || text.contains("!=")))
 }
 
-/// The numbers with a `.` or a suffix in `text`, and what only looks like one.
+/// The numbers in `text`, as rustc's lexer has them.
 fn numbers(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| c != '_' && c != '.' && !c.is_alphanumeric()).filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+    let mut at = 0;
+    tokenize(text, FrontmatterAllowed::Yes).filter_map(move |token| {
+        let start = at;
+        at += token.len as usize;
+        matches!(token.kind, TokenKind::Literal { kind: LiteralKind::Int { .. } | LiteralKind::Float { .. }, .. }).then(|| &text[start..at])
+    })
 }
 
 /// See [`Made`]: a remainder that a macro's definition wrote, or a part of.
@@ -399,5 +420,34 @@ mod tests {
         for text in ["", "a != (b)", "!(a)", "\"…!(\"", "assert!(a)", "println!(\"!\")"] {
             assert!(!calls_a_macro(text), "{text}");
         }
+    }
+
+    /// A number is one wherever it is, and a file's text and its tree say the same.
+    #[test]
+    fn a_number_is_seen_beside_anything() {
+        let has = |code: &str| {
+            let text = format!("macro_rules! m {{ () => {{ {code} }}; }} fn f() {{ {code}; }}");
+            let tree = crate::nesting::tree(&text).expect("a tree");
+            let parts: Vec<bool> = tree.syntax().children().map(|item| has_a_part(&item, &[Lint::ApproxConstant])).collect();
+            assert_eq!(parts, [text_has_a_part(&text, &[Lint::ApproxConstant]); 2], "{code}");
+            parts[0]
+        };
+        for code in
+            ["3.14159", "3.14159_f64.sqrt()", "0.0..3.14159", "3.14159..4.0", "return 3.14159", "-3.14159", "é(3.14159)", "[3.14159]"]
+        {
+            assert!(has(code), "{code}");
+        }
+        for code in ["1.5", "0.0..1.5", "\"3.14159\"", "x3.a", "/* 3.14159 */ 1"] {
+            assert!(!has(code), "{code}");
+        }
+    }
+
+    /// A renamed `null` leaves the operator.
+    #[test]
+    fn a_comparison_may_be_of_a_null() {
+        for text in ["p==nil()", "p != nil()", "$p == $q", "null()"] {
+            assert!(text_has_a_part(text, &[Lint::CmpNull]), "{text}");
+        }
+        assert!(!text_has_a_part("p = nil()", &[Lint::CmpNull]));
     }
 }

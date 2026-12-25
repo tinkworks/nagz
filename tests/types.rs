@@ -348,6 +348,76 @@ fn what_a_macro_was_given_without_an_answer_is_said() {
     assert!(out.stdout.is_empty(), "{:?}", nagz(&out));
 }
 
+/// A workspace with `code` and `lint` alone on.
+fn alone(name: &str, lint: &str, code: &str) -> Dir {
+    let dir = Dir::new(name);
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n[workspace.metadata.nagz]\npreview = [\"clippy::{lint}\"]\n"));
+    dir.write("src/lib.rs", &format!("#![allow(clippy::all)]\n#![warn(clippy::{lint})]\n{code}"));
+    dir
+}
+
+/// Each of `shapes`, a name and its code, has one finding of `lint`. Each is in a workspace of its own, with the one lint on: another
+/// lint or shape may have the body read for its own reasons.
+fn seen_alone(lint: &str, shapes: &[(&str, String)]) {
+    let mut missed = Vec::new();
+    for (i, (shape, code)) in shapes.iter().enumerate() {
+        let dir = alone(&format!("alone-{lint}-{i}"), lint, code);
+        let out = dir.nagz(&["--types"]);
+        let clippys = clippy(&dir);
+        assert_eq!(clippys.len(), 1, "{shape}: {clippys:#?}");
+        if (out.status.code(), places(&nagz(&out))) != (Some(0), places(&clippys)) {
+            missed.push(format!("{shape}: {:?} {}", nagz(&out), stderr(&out)));
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// A macro that gives its arguments back.
+const SAME: &str = "macro_rules! same {\n    ($($t:tt)*) => { $($t)* };\n}\n";
+
+/// A number is seen beside whatever is written next to it.
+#[test]
+fn a_number_is_seen_with_its_lint_alone() {
+    let shapes = [
+        (
+            "a method on the number",
+            "macro_rules! m {\n    () => { 3.14159_f64.sqrt() };\n}\npub fn f() {\n    let _ = m!();\n}\n".to_owned(),
+        ),
+        ("the end of a range", "macro_rules! m {\n    () => { 0.0..3.14159 };\n}\npub fn f() {\n    let _ = m!();\n}\n".to_owned()),
+        ("a method in the arguments", format!("{SAME}pub fn f() {{\n    let _ = same!(3.14159_f64.sqrt());\n}}\n")),
+        ("a range in the arguments", format!("{SAME}pub fn f() {{\n    let _ = same!(0.0..3.14159);\n}}\n")),
+        (
+            "after a keyword, in an item",
+            "macro_rules! m {\n    ($n:ident) => { pub fn $n() -> f64 { return 3.14159; } };\n}\nm!(f);\n".to_owned(),
+        ),
+    ];
+    seen_alone("approx_constant", &shapes);
+}
+
+/// A `null` is seen by the name that a `use` gives it.
+#[test]
+fn a_renamed_null_is_seen_with_its_lint_alone() {
+    let null = "use std::ptr::null as nil;\n";
+    let shapes = [
+        ("a renamed null", format!("{null}{SAME}pub fn f(p: *const u8) {{\n    let _ = same!(p == nil());\n}}\n")),
+        ("a renamed null, with !=", format!("{null}{SAME}pub fn f(p: *const u8) {{\n    let _ = same!(p != nil());\n}}\n")),
+        (
+            "a renamed null, in an item",
+            format!("{null}macro_rules! m {{\n    ($n:ident) => {{ pub fn $n(p: *const u8) -> bool {{ p == nil() }} }};\n}}\nm!(f);\n"),
+        ),
+    ];
+    seen_alone("cmp_null", &shapes);
+}
+
+/// What only a build without `cfg(test)` gives a macro has no answer with its lint alone, too.
+#[test]
+fn a_number_without_an_answer_is_said_with_its_lint_alone() {
+    let code = format!("{SAME}#[cfg(not(test))]\npub fn f() {{\n    let _ = same!(3.14159_f64.sqrt());\n}}\n");
+    let out = alone("alone-gap", "approx_constant", &code).nagz(&["--types"]);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{}", stderr(&out));
+    assert!(stderr(&out).contains("line 8: "), "{}", stderr(&out));
+}
+
 /// What the build with `cfg(test)` hasn't, and a constant that isn't there, have no answer; a divisor and a string that can't be what
 /// the lints are about need none.
 #[test]

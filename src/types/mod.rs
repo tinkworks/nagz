@@ -194,7 +194,7 @@ impl Tier {
             files.iter().filter_map(|f| Some((f.path, &**self.db.file_text(*ids.get(f.path)?).text(&self.db)))).collect();
         let done = on_threads(files, threads, |file| {
             let sites = sites(file.path);
-            let is_asked = bodies::may_find(file.text, lints) || made::has_a_part(file.text, lints);
+            let is_asked = bodies::may_find(file.text, lints) || made::text_has_a_part(file.text, lints);
             if sites.asked.is_empty() && sites.made.is_empty() && !is_asked {
                 return None;
             }

@@ -265,17 +265,16 @@ fn macros_may_write(db: &RootDatabase, krate: Crate, lints: &[Lint]) -> bool {
         let root = file.parse_or_expand(db);
         let text = root.text();
         // Most files define none.
-        text.to_string().contains("macro")
-            && root.descendants().filter(is_definition).any(|n| made::may_write(&n.text().to_string(), lints))
+        text.to_string().contains("macro") && root.descendants().filter(is_definition).any(|n| made::may_write(&n, lints))
     })
 }
 
-/// Whether what is in `file` with the text `text` may have something to find: by its text, or by a macro that it calls when one
+/// Whether `code`, in `file`, may have something to find: by its text, or by a macro that it calls when one
 /// of the workspace `writes` something.
-fn may_make(file: HirFileId, text: &str, lints: &[Lint], writes: bool) -> bool {
-    may_find(text, lints)
-        || (made::calls_a_macro(text) && writes)
-        || ((file.is_macro() || made::calls_a_macro(text)) && made::has_a_part(text, lints))
+fn may_make(file: HirFileId, code: &SyntaxNode, lints: &[Lint], writes: bool) -> bool {
+    let text = code.text().to_string();
+    let calls = made::calls_a_macro(&text);
+    may_find(&text, lints) || (calls && writes) || ((file.is_macro() || calls) && made::has_a_part(code, lints))
 }
 
 fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint], writes: bool) -> List {
@@ -288,9 +287,13 @@ fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint], writes: bool) -> 
     let mut known: HashMap<HirFileId, bool> = HashMap::new();
     defs.retain(|&def| {
         let (file, range) = place(db, def);
-        let text = || file.parse_or_expand(db).text().to_string();
-        *known.entry(file).or_insert_with(|| may_make(file, &text(), lints, writes))
-            && may_make(file, &file.parse_or_expand(db).text().slice(range).to_string(), lints, writes)
+        let root = || file.parse_or_expand(db);
+        *known.entry(file).or_insert_with(|| may_make(file, &root(), lints, writes))
+            && match root().covering_element(range) {
+                NodeOrToken::Node(item) => may_make(file, &item, lints, writes),
+                // No item is one token.
+                NodeOrToken::Token(_) => true,
+            }
     });
     List { files: files.into_iter().collect(), defs, bodies, gaps }
 }
