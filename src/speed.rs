@@ -243,8 +243,10 @@ mod tests {
         println!("{}", table(&counted, &record));
         let mut wrong = judge(&counted, &record);
         let lints: u64 = record.meters.values().map(|e| e.lints).sum();
-        if lints != Lint::ALL.len() as u64 {
-            wrong.push(format!("the meters have {lints} lints and nagz has {}", Lint::ALL.len()));
+        // Those that need types have no part in the walk over the syntax.
+        let here = Lint::ALL.iter().filter(|lint| !lint.needs_types()).count();
+        if lints != here as u64 {
+            wrong.push(format!("the meters have {lints} lints and nagz has {here}"));
         }
         let help = "Make it look at less. If it must cost that, `NAGZ_SPEED_UPDATE=1 cargo t no_meter_counts` writes the numbers to \
                     tests/speed/record.toml, and a `why` there says why (README, \"Speed\")";

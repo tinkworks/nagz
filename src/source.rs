@@ -139,10 +139,12 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         let Some(node) = node else { continue };
         // What is in a macro's arguments has no node of its own: it is where the call is.
         let call = node.ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).last().and_then(|tree| tree.parent());
-        let start = if call.is_some() { site.range.start() } else { tokens::expr_start(&node) };
+        let exact = call.is_some() || site.lint == Lint::UnneededStructPattern;
+        let start = if exact { site.range.start() } else { tokens::expr_start(&node) };
         let (line, column) = lines.position(text, start);
         let node = call.unwrap_or(node);
-        let scope = tokens::Scope { attrs: Rc::new(site.attrs.clone()), constant: site.constant, ..tokens::Scope::default() };
+        let attrs = Rc::new(site.attrs.clone());
+        let scope = tokens::Scope { attrs, constant: site.constant, allowing: site.allowing, ..tokens::Scope::default() };
         let found = at_levels(site.lint, &node, &scope);
         match site.verdict {
             Verdict::Quiet => {}
@@ -155,7 +157,8 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         }
     }
     let seen: BTreeSet<(Lint, TextSize)> = sites.iter().map(|s| (s.lint, s.key)).collect();
-    for (lint, name, key) in candidates(file).filter(|(lint, ..)| lints.contains(lint)) {
+    let shapes = crate::types::shapes::shapes(file.syntax(), lints);
+    for (lint, name, key) in candidates(file).filter(|(lint, ..)| lints.contains(lint)).chain(shapes) {
         if seen.contains(&(lint, key)) {
             continue;
         }
@@ -526,7 +529,7 @@ fn is_allowed_in_consts(lint: Lint, config: &Config) -> bool {
     match lint {
         Lint::ExpectUsed => config.allow_expect_in_consts,
         // Whatever the options say.
-        Lint::Panic => true,
+        Lint::ManualMap | Lint::Panic => true,
         Lint::UnwrapUsed => config.allow_unwrap_in_consts,
         _ => false,
     }
@@ -870,8 +873,14 @@ fn levels(
         let of_crate = view.of_root.unwrap_or(above.len() + of_file);
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
         let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
+        let attrs: Vec<&str> = attrs.map(|(_, a)| a).collect();
         let cfgs: Vec<&str> = above.iter().filter_map(|a| predicate(a)).chain(cfgs.iter().copied()).collect();
-        levels.extend(config.levels_at(lint, &builds, &cfgs, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
+        #[cfg(feature = "types")]
+        let builds: Vec<bool> = {
+            let allows = |test: bool| inner.allowing.is_none_or(|aside| config.allows(aside, test, &cfgs, attrs.iter().copied()));
+            builds.into_iter().filter(|&test| allows(test)).collect()
+        };
+        levels.extend(config.levels_at(lint, &builds, &cfgs, &attrs));
     }
     levels
 }
@@ -1075,13 +1084,22 @@ fn named_lints(args: &str) -> impl Iterator<Item = &str> {
 /// is a group's: `allow` and `expect` allow, `warn`, `deny` and `forbid` set theirs. A `cfg_attr` counts when `holds` says so
 /// of its predicate; the last of several levels in it wins.
 pub(crate) fn text_level(text: &str, holds: &dyn Fn(&str) -> bool, names: &dyn Fn(&str) -> Option<bool>) -> Option<Set> {
+    text_level_with(Level::Allow, text, holds, names)
+}
+
+/// [`text_level`], with the level that an `expect` sets.
+pub(crate) fn text_level_with(
+    expect: Level,
+    text: &str,
+    holds: &dyn Fn(&str) -> bool,
+    names: &dyn Fn(&str) -> Option<bool>,
+) -> Option<Set> {
     if let Some((when, attrs)) = cfg_attr(text) {
         // Few of them name the lint, and those that don't needn't be judged.
-        let level = attrs.into_iter().filter_map(|a| text_level(a, holds, names)).last();
+        let level = attrs.into_iter().filter_map(|a| text_level_with(expect, a, holds, names)).last();
         return level.filter(|_| holds(when));
     }
-    let levels =
-        [("allow", Level::Allow), ("expect", Level::Allow), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];
+    let levels = [("allow", Level::Allow), ("expect", expect), ("warn", Level::Warn), ("deny", Level::Deny), ("forbid", Level::Forbid)];
     levels.into_iter().find_map(|(word, level)| {
         let args = text.strip_prefix(word).filter(|args| args.starts_with('('))?;
         named_lints(args).filter_map(names).last().map(|by_group| Set { level, by_group })

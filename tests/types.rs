@@ -5,8 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 5] =
-    ["clippy::chars_last_cmp", "clippy::chars_next_cmp", "clippy::expect_used", "clippy::modulo_one", "clippy::unwrap_used"];
+const LINTS: [&str; 7] = [
+    "clippy::chars_last_cmp",
+    "clippy::chars_next_cmp",
+    "clippy::expect_used",
+    "clippy::manual_map",
+    "clippy::modulo_one",
+    "clippy::unneeded_struct_pattern",
+    "clippy::unwrap_used",
+];
 
 /// A directory under `CARGO_TARGET_TMPDIR`, removed on drop.
 struct Dir(PathBuf);
@@ -120,6 +127,111 @@ fn findings_are_clippys() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     // Without the types it is another answer: the workspace has what they are for.
     assert_ne!(nagz(&dir.nagz(&[])), clippys);
+}
+
+/// The lints that nothing but types answers, on for clippy by default.
+const MAPS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::manual_map\", \"clippy::unneeded_struct_pattern\"]\n";
+
+/// The lines that `text` marks, as `file:line by lint`.
+fn marks(file: &str, text: &str) -> BTreeSet<String> {
+    let marked = text.lines().enumerate().filter_map(|(i, line)| {
+        let (_, mark) = line.split_once("//~")?;
+        let up = mark.chars().take_while(|&c| c == '^').count();
+        Some(format!("{file}:{} by {}", i + 1 - up, mark[up..].trim()))
+    });
+    marked.collect()
+}
+
+/// `findings` as [`marks`] has them.
+fn lines_of(findings: &Findings, file: &str) -> BTreeSet<String> {
+    let place = |f: &String| {
+        let (at, lint) = f.split_once(" at ")?.1.split_once(" by ")?;
+        Some(format!("{} by {lint}", at.rsplit_once(':')?.0))
+    };
+    findings.keys().filter_map(place).filter(|at| at.starts_with(file)).collect()
+}
+
+/// The seeded fixtures of the lints that need types, beside what only another crate and other levels show.
+#[test]
+fn the_lints_that_need_types_are_clippys() {
+    let (map, pattern) =
+        (include_str!("../fixtures/seeded/manual_map.rs.txt"), include_str!("../fixtures/seeded/unneeded_struct_pattern.rs.txt"));
+    let dir = Dir::new("maps");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"a\", \"b\", \"c\", \"d\"]\nresolver = \"3\"\n\n{MAPS}"));
+    member("a", "");
+    // What a manifest says of the two lints that `manual_map` waits for.
+    member("b", "[dependencies]\na.path = \"../a\"\nd.path = \"../d\"\n[lints.clippy]\nmatch_as_ref = \"allow\"\n");
+    member("c", "[lints.clippy]\ncomplexity = { level = \"allow\", priority = -1 }\nmatch_as_ref = \"warn\"\n");
+    // An attribute's macro gives the item back, and rust-analyzer's text of that has no space between words.
+    member("d", "[lib]\nproc-macro = true\n");
+    dir.write(
+        "d/src/lib.rs",
+        "use proc_macro::TokenStream;\n\n#[proc_macro_attribute]\npub fn same(_: TokenStream, item: TokenStream) -> TokenStream {\n    item\n}\n",
+    );
+    dir.write("a/src/lib.rs", "#![allow(unused, clippy::all)]\npub mod manual_map;\npub mod unneeded_struct_pattern;\npub mod far;\n")
+        .write("a/src/manual_map.rs", map)
+        .write("a/src/unneeded_struct_pattern.rs", pattern)
+        .write("a/src/far.rs", "pub enum Far {\n    Unit,\n    #[non_exhaustive]\n    Later,\n}\n");
+    let levels = "#![allow(unused)]\npub fn unit(mut o: Option<String>) {\n    match &mut o {\n        Some(x) => Some(x.clear()),\n        None => None,\n    };\n}\n\n\
+                  pub fn as_ref(o: &Option<u8>) {\n    match o {\n        Some(x) => Some(x),\n        None => None,\n    };\n}\n";
+    let far = "\npub fn far(f: a::far::Far) {\n    use a::far::Far::*;\n    match f {\n        Unit {} => {}\n        Later { .. } => {}\n    }\n}\n";
+    let made = "\npub struct Made;\n\nimpl Made {\n    #[d::same]\n    pub fn map(o: Option<u8>) -> Option<u8> {\n        match o {\n            \
+                Some(x) => Some(x + 1),\n            None => None,\n        }\n    }\n}\n";
+    dir.write("b/src/lib.rs", &format!("{levels}{far}{made}")).write("c/src/lib.rs", levels);
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(ours, clippys, "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (file, text) in [("a/src/manual_map.rs", map), ("a/src/unneeded_struct_pattern.rs", pattern)] {
+        assert_eq!(lines_of(&ours, file), marks(file, text), "{file}");
+        assert!(marks(file, text).len() > 15);
+    }
+    assert_eq!(lines_of(&ours, "b/").len(), 3, "{ours:#?}");
+    assert_eq!(lines_of(&ours, "c/").len(), 1, "{ours:#?}");
+}
+
+/// A run without the types says that it didn't check them, and one that denies them doesn't pass.
+#[test]
+fn a_run_without_types_does_not_check_what_needs_them() {
+    let lib =
+        "pub fn f(o: Option<u8>) -> Option<u8> {\n    match o {\n        Some(x) => Some(x + 1),\n        None {} => None,\n    }\n}\n";
+    let dir = Dir::new("untyped");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{MAPS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--preview", "clippy::todo"]);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(0), Findings::new()), "{}", stderr(&out));
+    let said = "only a run with --types checks `clippy::manual_map` and `clippy::unneeded_struct_pattern`";
+    assert!(stderr(&out).contains(said), "{}", stderr(&out));
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{MAPS}\n[lints.clippy]\nmanual_map = \"deny\"\n"));
+    let out = dir.nagz(&["--preview", "clippy::todo"]);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert!(stderr(&out).contains("`clippy::manual_map` (needs --types)"), "{}", stderr(&out));
+    let out = dir.nagz(&["--types"]);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(0), clippy(&dir)), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("only a run with --types"), "{}", stderr(&out));
+}
+
+/// What looks like a finding of theirs and has no answer: a type or a name that isn't there, and code that only another build has.
+#[test]
+fn a_shape_without_an_answer_is_said() {
+    let map = "match o {\n        Some(x) => Some(x),\n        None => None,\n    };\n";
+    let lib = format!(
+        "pub fn no_type() {{\n    let o = missing::thing();\n    {map}}}\n\n\
+         pub fn no_name(o: Option<u8>) {{\n    if let missing::Name {{}} = o {{}}\n}}\n\n\
+         #[cfg(not(test))]\npub fn no_test(o: Option<Option<u8>>) {{\n    {map}    if let None {{}} = o {{}}\n}}\n\n\
+         pub fn no_macro(o: Option<u8>) {{\n    missing!({map});\n    missing!(match o);\n}}\n\n\
+         #[cfg(not(test))]\npub const fn never(o: Option<u8>) {{\n    {map}}}\n"
+    );
+    let dir = Dir::new("shapes");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{MAPS}")).write("src/lib.rs", &lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["3", "10", "15", "19", "23"], "{err}");
 }
 
 /// What a table of the root says to have the lints on remainders and comparisons on in nagz.
