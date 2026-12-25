@@ -1,6 +1,6 @@
 //! The lints whose finding depends on what the crate exports: `enum_variant_names`, `upper_case_acronyms`,
 //! `manual_non_exhaustive` and `module_inception`, and the lints of `signatures` that clippy spares in an exported item
-//! (`avoid-breaking-exported-api`), and `unused_async` on a function that another file may name as a value. A finding of
+//! (`avoid-breaking-exported-api`), `unused_async` on a function that another file may name as a value, and `unused_self`. A finding of
 //! `single_element_loop` waits for what the macros in the loop write.
 //!
 //! Whether an item is exported is for [`crate::names`] to say, from every file of the crate. So a file's candidates,
@@ -41,6 +41,8 @@ pub(crate) enum When {
     ScoreAtMost(u64),
     /// Unless `msrv` is before the Rust in which `impl From<Local> for Foreign` is allowed.
     FromForForeign,
+    /// Only with `avoid-breaking-exported-api`: without it the file reports it by itself.
+    AvoidsBreaking,
 }
 
 impl When {
@@ -51,6 +53,7 @@ impl When {
             When::Variants(n) => u64::try_from(n).is_ok_and(|n| n >= config.items.enum_variant_name_threshold),
             When::NonExhaustive => !config.items.no_non_exhaustive,
             When::FromForForeign => !config.msrv_before(41),
+            When::AvoidsBreaking => config.items.avoid_breaking_exported_api,
             When::ScoreAtMost(score) => score <= config.type_complexity_threshold,
         }
     }
@@ -163,6 +166,7 @@ pub(crate) fn candidates(item: &SyntaxNode) -> Vec<Candidate> {
     crate::item_names::candidates(item, &mut out);
     crate::signatures::candidates(item, &mut out);
     crate::syntax::impls::candidates(item, &mut out);
+    crate::syntax::uses::unused_self::candidates(item, &mut out);
     out
 }
 

@@ -375,7 +375,7 @@ mod tests {
         let known = world().known;
         let of = |tag: &str| known.iter().find(|(t, _)| t == tag).map(|(_, lints)| lints.as_slice());
         assert_eq!(known.len(), read("tests/props/vs_clippy.rs").matches("Known {\n        tag:").count(), "each is on lines of its own");
-        assert_eq!(of("return:in-closure"), Some(&["clippy::needless_return".to_string()][..]));
+        assert_eq!(of("unwrap:user-type"), Some(&["clippy::unwrap_used".to_string()][..]));
         assert_eq!(of("cfg-off"), None);
     }
 }

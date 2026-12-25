@@ -1228,7 +1228,11 @@ impl Lint {
                  is bound again in it; a macro with the name of one of std's is taken for std's when another crate gives it by \
                  `#[macro_use]`, and isn't when a file of the package gives the name to one that others may call"
             }
-            Lint::NeedlessReturn => "a `return` that is the last statement of a closure or of a block whose value is unused",
+            Lint::NeedlessReturn => {
+                "a `return` that ends a closure or an `async` block in a macro's arguments; a value that uses a guard it makes, on which \
+                 clippy is silent, is known by the names of std's methods (`m.lock().unwrap().len()`, `borrow`, `read`, `drain` and the \
+                 like): one of another name or in a macro's arguments has a finding, and another type's method of such a name has none"
+            }
             Lint::RedundantFieldNames => "a struct in a macro's arguments",
             Lint::TooManyArguments => "an `extern` function and a trait impl's method are skipped by name, not by resolved ABI",
             Lint::TypeComplexity => {

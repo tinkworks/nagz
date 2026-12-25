@@ -635,7 +635,7 @@
     "clippy_only": 0
   },
   "clippy::needless_return": {
-    "both": 10,
+    "both": 20,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1050,9 +1050,9 @@
     "clippy_only": 0
   },
   "clippy::unused_self": {
-    "both": 71,
+    "both": 78,
     "nagz_only": 0,
-    "clippy_only": 1
+    "clippy_only": 0
   },
   "clippy::unused_unit": {
     "both": 52,
