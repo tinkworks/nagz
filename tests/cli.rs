@@ -3002,6 +3002,50 @@ fn fix_refuses_an_untracked_file_that_git_is_told_to_hide() {
     assert!(err.contains("src/new.rs"), "{err}");
 }
 
+/// Git says nothing of a directory that it ignores, and has no copy of it.
+#[test]
+fn fix_refuses_a_crate_that_git_ignores() {
+    let d = to_fix();
+    d.write(".gitignore", "gen\n");
+    d.git(&["add", "."]);
+    d.git(&["commit", "-qm", "b"]);
+    d.write("gen/Cargo.toml", "[package]\nname = \"g\"\n[lints.clippy]\nneedless_return = \"warn\"\n");
+    d.write("gen/src/lib.rs", "pub fn a() -> u8 { return 1; }\n");
+    let read = || std::fs::read_to_string(d.0.join("gen/src/lib.rs")).unwrap();
+    let out = d.nagz_in("gen", None, &FIX);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!((out.status.code(), read().as_str()), (Some(2), "pub fn a() -> u8 { return 1; }\n"), "{err}");
+    assert!(err.contains("--allow-no-vcs"), "{err}");
+    assert_eq!(d.nagz_in("gen", None, &[&FIX[..], &["--allow-no-vcs"]].concat()).status.code(), Some(0));
+    assert_eq!(read(), "pub fn a() -> u8 { 1}\n");
+    // What isn't ignored is fixed as before.
+    assert_eq!(d.nagz(&FIX).status.code(), Some(0));
+}
+
+/// `diff.ignoreSubmodules` hides a change in one.
+#[test]
+fn fix_refuses_a_change_in_a_submodule_that_git_is_told_to_hide() {
+    let (d, sub) = (to_fix(), to_fix());
+    let from = sub.0.to_str().unwrap();
+    d.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from, "sub"]);
+    d.git(&["commit", "-qm", "b"]);
+    d.git(&["config", "diff.ignoreSubmodules", "all"]);
+    d.write("sub/src/a.rs", "fn changed() {}\n");
+    let out = d.nagz(&FIX);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("\n  sub"), "{err}");
+}
+
+#[test]
+fn fix_keeps_a_byte_order_mark() {
+    let d = to_fix();
+    d.write("src/a.rs", "\u{feff}pub fn a() -> u8 { return 1; }\n");
+    let out = d.nagz(&[&FIX[..], &["--allow-dirty"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read_to_string(d.0.join("src/a.rs")).unwrap(), "\u{feff}pub fn a() -> u8 { 1}\n");
+}
+
 /// The edits for the second path are to the text before the first was written.
 #[cfg(unix)]
 #[test]

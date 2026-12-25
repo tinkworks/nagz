@@ -63,13 +63,28 @@ pub fn changed_since(dir: &Path, commit: &str) -> Result<Vec<PathBuf>, GitError>
     Ok(paths)
 }
 
+/// Whether git is told to ignore the directory `dir`.
+fn is_ignored(dir: &Path) -> Result<bool, GitError> {
+    let out = Command::new("git").arg("-C").arg(dir).args(["check-ignore", "-q", "."]).stdin(Stdio::null()).output();
+    let out = out.map_err(|e| GitError(format!("git check-ignore: {e}")))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GitError(format!("git check-ignore: {}", String::from_utf8_lossy(&out.stderr).trim()))),
+    }
+}
+
 /// Every path under `dir` that isn't as `HEAD` has it, staged or not, or that git doesn't know and isn't told to ignore.
 ///
 /// # Errors
-/// When git can't answer.
+/// When git can't answer, and when it ignores `dir` itself: it has no copy of what is there, and says nothing of it.
 pub fn dirty(dir: &Path) -> Result<Vec<String>, GitError> {
-    // `status.showUntrackedFiles` may hide what git has no copy of.
-    let out = git(dir, &["--no-optional-locks", "status", "--porcelain", "--no-renames", "--untracked-files=normal", "--", "."])?;
+    if is_ignored(dir)? {
+        return Err(GitError(format!("git ignores {}", dir.display())));
+    }
+    // The configuration may hide what git has no copy of: `status.showUntrackedFiles`, `diff.ignoreSubmodules`.
+    let all = ["--untracked-files=normal", "--ignore-submodules=none"];
+    let out = git(dir, &["--no-optional-locks", "status", "--porcelain", "--no-renames", all[0], all[1], "--", "."])?;
     // Two letters and a space, then the path.
     Ok(String::from_utf8_lossy(&out).lines().filter_map(|line| line.get(3..)).map(str::to_string).collect())
 }

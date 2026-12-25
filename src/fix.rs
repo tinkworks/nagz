@@ -110,6 +110,8 @@ fn fixed_text(path: &Path, suggestions: &[Suggestion]) -> Result<Fixed, String> 
 }
 
 pub(crate) fn parses(text: &str, edition: Edition) -> bool {
+    // rustc takes a byte order mark off, and the parser here doesn't.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     SourceFile::parse(text, edition).errors().is_empty()
 }
 

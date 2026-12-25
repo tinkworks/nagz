@@ -153,7 +153,7 @@ lints have none yet.
 `nagz --fix` applies the suggestions that clippy marks as machine-applicable, of the findings that the run would report, and then reports what is
 left, with the exit code of that. Like `cargo clippy --fix`:
 
-- it refuses a tree with changes that aren't committed (exit 2), unless `--allow-dirty` is given, and one that isn't in git, unless `--allow-no-vcs` is;
+- it refuses a tree with changes that aren't committed (exit 2), unless `--allow-dirty` is given, and one that isn't in git or that git ignores, unless `--allow-no-vcs` is;
 - of edits that overlap it applies the outermost, lints again, and goes on until nothing changes or for 4 rounds. When there is more to do
   after those, stderr says to run it again;
 - `fixed <file> (<n> fixes)` on stderr names what it wrote.
