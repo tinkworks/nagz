@@ -28,6 +28,12 @@ class Raised(unittest.TestCase):
         self.check({"allocations": 50, "calls": 5, "lints": 1}, {"a": {"allocations": 250, "calls": 5, "lints": 3}}, [])
         self.check({"allocations": 50, "calls": 5, "lints": 1}, {"a": {"allocations": 251, "calls": 5, "lints": 3}}, ["a"])
 
+    def test_the_lints_are_names_or_were_a_number(self):
+        for old in (1, ["a"]):
+            old = {"allocations": 50, "calls": 5, "lints": old}
+            self.check(old, {"a": {"allocations": 250, "calls": 5, "lints": ["a", "b", "c"]}}, [])
+            self.check(old, {"a": {"allocations": 251, "calls": 5, "lints": ["a", "b", "c"]}}, ["a"])
+
     def test_a_new_meter_is_the_rust_test_s_to_judge(self):
         self.check({"allocations": 50, "calls": 5, "lints": 1}, {"a": {"allocations": 50, "calls": 5, "lints": 1}, "b": {"allocations": 900, "calls": 5, "lints": 1}}, [])
 

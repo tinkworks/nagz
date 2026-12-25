@@ -1,9 +1,10 @@
-//! The warm engine (tinkworks/nagz#19): the two lints as salsa queries over HIR bodies, so that a check after an edit
+//! The warm engine (tinkworks/nagz#19): the lints as salsa queries over HIR bodies, so that a check after an edit
 //! asks salsa what the edit changed and lints only that.
 //!
 //! - [`candidates`] lints one body of one crate. It reads the lowered body and its inferred types, never a position,
 //!   so an edit elsewhere in the file leaves it alone.
-//! - [`findings`] puts a candidate at its file, line and column and applies the `allow`s around it. A body without
+//! - [`oversized`] lints one enum (`large_enum_variant`) by the sizes that rust-analyzer computes for its fields.
+//! - [`findings`] puts a candidate at its place in its file ([`spots`]) and applies the `allow`s around it. A body without
 //!   candidates, nearly all of them, never reads its source map here: rust-analyzer keeps only 512 of those across a
 //!   change, and making them again is what a whole second pass spent its time on.
 //! - [`crate_bodies`] names the bodies of a crate. A file that two crates include has bodies in both.
@@ -17,30 +18,31 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use hir_def::attrs::AttrFlags;
 use hir_def::expr_store::{Body, ExpressionStore, StoreVisitor, path::Path as HirPath};
-use hir_def::hir::{BinaryOp, Expr, ExprId, PatId, Statement, UnaryOp};
+use hir_def::hir::{BinaryOp, BindingAnnotation, Expr, ExprId, Pat, PatId, Statement, UnaryOp};
 use hir_def::nameres::diagnostics::DefDiagnosticKind;
 use hir_def::nameres::{DefMap, crate_def_map};
 use hir_def::resolver::{ResolveValueResult, ValueNs, resolver_for_scope};
-use hir_def::{AdtId, AssocItemId, DefWithBodyId, EnumId, FunctionId, HasModule, ItemContainerId, Lookup, ModuleDefId, TraitId};
-use hir_ty::InferenceResult;
+use hir_def::{AdtId, AssocItemId, DefWithBodyId, EnumId, FunctionId, HasModule, ItemContainerId, Lookup, ModuleDefId, TraitId, VariantId};
 use hir_ty::db::HirDatabase;
-use hir_ty::next_solver::{ClauseKind, Ty, TyKind};
+use hir_ty::next_solver::{ClauseKind, DbInterner, GenericArgs, Ty, TyKind};
+use hir_ty::{InferenceResult, ParamEnvAndCrate};
 use ide_db::RootDatabase;
 use ide_db::base_db::{Crate, FileChange, LibraryRoots, LocalRoots, SourceDatabase, SourceRoot, SourceRootId, all_crates};
 use ra_ap_hir_def as hir_def;
 use ra_ap_hir_expand as hir_expand;
 use ra_ap_hir_ty as hir_ty;
 use ra_ap_ide_db as ide_db;
-use ra_ap_rustc_type_ir::inherent::IntoKind;
+use ra_ap_rustc_type_ir::inherent::{GenericArgs as _, IntoKind};
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextRange};
 use ra_ap_vfs::FileId;
 use ra_ap_vfs::file_set::FileSet;
 
+pub mod facts;
 #[cfg(test)]
 mod props;
 
@@ -51,23 +53,29 @@ pub type Finding = (String, u32, u32, &'static str, String);
 pub enum Lint {
     UnwrapUsed,
     UnusedMustUse,
+    CloneOnCopy,
+    LargeEnumVariant,
 }
 
 impl Lint {
-    const ALL: [Lint; 2] = [Lint::UnwrapUsed, Lint::UnusedMustUse];
+    const ALL: [Lint; 4] = [Lint::UnwrapUsed, Lint::UnusedMustUse, Lint::CloneOnCopy, Lint::LargeEnumVariant];
 
     pub fn name(self) -> &'static str {
         match self {
             Lint::UnwrapUsed => "clippy::unwrap_used",
             Lint::UnusedMustUse => "unused_must_use",
+            Lint::CloneOnCopy => "clippy::clone_on_copy",
+            Lint::LargeEnumVariant => "clippy::large_enum_variant",
         }
     }
 
-    /// The lint group an attribute can name instead.
-    fn group(self) -> &'static str {
+    /// The lint groups an attribute can name instead.
+    fn groups(self) -> &'static [&'static str] {
         match self {
-            Lint::UnwrapUsed => "clippy::restriction",
-            Lint::UnusedMustUse => "unused",
+            Lint::UnwrapUsed => &["clippy::restriction"],
+            Lint::UnusedMustUse => &["unused"],
+            Lint::CloneOnCopy => &["clippy::complexity", "clippy::all"],
+            Lint::LargeEnumVariant => &["clippy::perf", "clippy::all"],
         }
     }
 }
@@ -80,11 +88,21 @@ pub struct Candidate {
     message: String,
 }
 
-/// What one body gives: its candidates, and the bodies of the items declared inside it.
+/// What one body gives: its candidates, and the bodies and the enums of the items declared inside it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct BodyLint {
     candidates: Vec<Candidate>,
     nested: Vec<DefWithBodyId>,
+    enums: Vec<EnumId>,
+}
+
+/// A candidate at its place in a file, whatever the lint levels there say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    file: FileId,
+    text: TextRange,
+    lint: Lint,
+    message: String,
 }
 
 /// A candidate that no `allow` covers, at its place in a file.
@@ -112,6 +130,7 @@ pub fn candidates(db: &dyn HirDatabase, def: DefWithBodyId) -> BodyLint {
     let mut out = BodyLint::default();
     for (_, scope) in body.blocks(db) {
         bodies_of(db, scope, &mut out.nested);
+        enums_of(scope, &mut out.enums);
     }
     let infer = InferenceResult::of(db, def);
     let cx = Cx { db, def, body, infer };
@@ -120,11 +139,13 @@ pub fn candidates(db: &dyn HirDatabase, def: DefWithBodyId) -> BodyLint {
             Expr::MethodCall { receiver, .. } => {
                 if let Some((f, _)) = infer.method_resolution(id) {
                     cx.unwrap_used(f, *receiver, id, &mut out.candidates);
+                    cx.clone_on_copy(f, *receiver, id, &mut out.candidates);
                 }
             }
             Expr::Call { callee, args } => {
                 if let (Some(f), Some(receiver)) = (cx.called(*callee), args.first()) {
                     cx.unwrap_used(f, *receiver, id, &mut out.candidates);
+                    cx.clone_on_copy(f, *receiver, id, &mut out.candidates);
                 }
             }
             Expr::Block { statements, .. } => {
@@ -240,6 +261,56 @@ impl<'db> Cx<'db> {
         };
         let message = format!("used `{}()` on {kind} value", signature.name.as_str());
         out.push(Candidate { expr: at, lint: Lint::UnwrapUsed, message });
+    }
+
+    /// `clippy::clone_on_copy`: `x.clone()` or `Clone::clone(x)` of a `Copy` type.
+    fn clone_on_copy(&self, f: FunctionId, receiver: ExprId, at: ExprId, out: &mut Vec<Candidate>) {
+        let db = self.db;
+        if hir_def::signatures::FunctionSignature::of(db, f).name.as_str() != "clone" {
+            return;
+        }
+        let trait_ = match f.lookup(db).container {
+            ItemContainerId::TraitId(t) => Some(t),
+            ItemContainerId::ImplId(i) => db.impl_trait(i).map(|t| t.skip_binder().def_id.0),
+            _ => None,
+        };
+        let items = self.lang_items();
+        let (Some(copy), true) = (items.Copy, trait_.is_some() && trait_ == items.Clone) else { return };
+        // `(&&x).clone()` clones the reference: another lint's. `Clone::clone(&&x)` is this one's.
+        let adjusted = self.infer.type_of_expr_with_adjust(receiver).unwrap_or_else(|| self.infer.expr_ty(receiver));
+        let method = matches!(self.body[at], Expr::MethodCall { .. });
+        if method && matches!(adjusted.kind(), TyKind::Ref(_, inner, _) if matches!(inner.kind(), TyKind::Ref(..))) {
+            return;
+        }
+        let ty = self.infer.expr_ty(at);
+        if matches!(ty.kind(), TyKind::Error(_) | TyKind::Infer(_)) || self.keeps_a_clone(at) {
+            return;
+        }
+        let env = ParamEnvAndCrate { param_env: db.trait_environment(self.def.generic_def(db)), krate: self.def.krate(db) };
+        if hir_ty::traits::implements_trait_unique(ty, db, env, copy) {
+            let message = "using `clone` on a type which implements the `Copy` trait".to_owned();
+            out.push(Candidate { expr: at, lint: Lint::CloneOnCopy, message });
+        }
+    }
+
+    /// Where the copy that `x.clone()` makes is one clippy leaves: borrowed (`&x.clone()`, a receiver that is borrowed for
+    /// the next call, `let ref y = x.clone()`), so that without it the code would mean another place.
+    fn keeps_a_clone(&self, at: ExprId) -> bool {
+        self.body.exprs().any(|(_, parent)| match parent {
+            Expr::Ref { expr, .. } => *expr == at,
+            Expr::MethodCall { receiver, .. } => {
+                *receiver == at && self.infer.type_of_expr_with_adjust(at).is_some_and(|t| t != self.infer.expr_ty(at))
+            }
+            Expr::Block { statements, .. } => statements.iter().any(|s| match s {
+                Statement::Let { pat, initializer, .. } => {
+                    *initializer == Some(at)
+                        && matches!(self.body[*pat], Pat::Bind { id, .. } if self.body[id].mode == BindingAnnotation::Ref
+                            || self.body[id].mode == BindingAnnotation::RefMut)
+                }
+                _ => false,
+            }),
+            _ => false,
+        })
     }
 
     fn lang_items(&self) -> &'db hir_def::lang_item::LangItems {
@@ -371,6 +442,99 @@ fn bodies_of(db: &dyn HirDatabase, map: &DefMap, out: &mut Vec<DefWithBodyId>) {
     }
 }
 
+fn enums_of(map: &DefMap, out: &mut Vec<EnumId>) {
+    let items = map.modules().flat_map(|(_, module)| module.scope.declarations());
+    out.extend(items.filter_map(|item| match item {
+        ModuleDefId::AdtId(AdtId::EnumId(e)) => Some(e),
+        _ => None,
+    }));
+}
+
+/// The enums declared in a crate's modules. Those in a body are in its [`BodyLint`].
+#[salsa::tracked(returns(deref))]
+pub fn crate_enums(db: &dyn HirDatabase, krate: Crate) -> Vec<EnumId> {
+    let mut out = Vec::new();
+    enums_of(crate_def_map(db, krate), &mut out);
+    out
+}
+
+/// clippy's `enum-variant-size-threshold`, 200 by default. The process lints one workspace, whose `clippy.toml` can set it
+/// before a database is made: [`enum_variant_size`].
+static ENUM_VARIANT_SIZE: AtomicU64 = AtomicU64::new(200);
+
+/// Takes the threshold from the text of a `clippy.toml`.
+pub fn enum_variant_size(conf: &str) {
+    let mut lines = conf.lines().filter_map(|l| l.split_once('='));
+    let set = lines.find(|(name, _)| name.trim() == "enum-variant-size-threshold");
+    if let Some(size) = set.and_then(|(_, n)| n.split('#').next()?.trim().replace('_', "").parse().ok()) {
+        ENUM_VARIANT_SIZE.store(size, Ordering::Relaxed);
+    }
+}
+
+/// `clippy::large_enum_variant`: whether the largest variant of an enum is over the second largest by more
+/// than the threshold.
+/// A variant's size is the sum of its fields', as clippy counts it; the size of a type parameter is 0.
+#[salsa::tracked]
+pub fn oversized(db: &dyn HirDatabase, id: EnumId) -> bool {
+    let env = ParamEnvAndCrate { param_env: db.trait_environment(AdtId::EnumId(id).into()), krate: id.krate(db) };
+    let interner = DbInterner::new_with(db, env.krate);
+    let args = GenericArgs::identity_for_item(interner, AdtId::EnumId(id).into());
+    let mut sizes = variant_sizes(db, env, interner, id, args, 0);
+    sizes.sort_unstable();
+    matches!(sizes[..], [.., second, first] if first - second > ENUM_VARIANT_SIZE.load(Ordering::Relaxed))
+}
+
+fn fields_sizes<'db>(
+    db: &'db dyn HirDatabase,
+    env: ParamEnvAndCrate<'db>,
+    interner: DbInterner<'db>,
+    of: VariantId,
+    args: GenericArgs<'db>,
+    depth: u32,
+) -> Vec<u64> {
+    let fields = db.field_types(of).iter();
+    fields.map(|(_, f)| size_of(db, env, interner, f.ty().instantiate(interner, args).skip_norm_wip(), depth + 1)).collect()
+}
+
+fn variant_sizes<'db>(
+    db: &'db dyn HirDatabase,
+    env: ParamEnvAndCrate<'db>,
+    interner: DbInterner<'db>,
+    id: EnumId,
+    args: GenericArgs<'db>,
+    depth: u32,
+) -> Vec<u64> {
+    let variants = id.enum_variants(db).variants.values();
+    variants.map(|(v, _)| sum(&fields_sizes(db, env, interner, (*v).into(), args, depth))).collect()
+}
+
+fn sum(sizes: &[u64]) -> u64 {
+    sizes.iter().copied().fold(0, u64::saturating_add)
+}
+
+/// clippy's `approx_ty_size`: a type whose layout depends on a parameter counts what is known of its parts.
+fn size_of<'db>(db: &'db dyn HirDatabase, env: ParamEnvAndCrate<'db>, interner: DbInterner<'db>, ty: Ty<'db>, depth: u32) -> u64 {
+    if let Ok(layout) = db.layout_of_ty(ty.store(), env.store()) {
+        return layout.size.bytes();
+    }
+    if depth > 8 {
+        return 0;
+    }
+    match ty.kind() {
+        TyKind::Tuple(fields) => sum(&fields.iter().map(|t| size_of(db, env, interner, t, depth + 1)).collect::<Vec<_>>()),
+        TyKind::Array(of, len) => {
+            let len = hir_ty::consteval::try_const_usize(db, len).and_then(|n| u64::try_from(n).ok()).unwrap_or(0);
+            size_of(db, env, interner, of, depth + 1).saturating_mul(len)
+        }
+        TyKind::Adt(adt, args) => match adt.def_id() {
+            AdtId::StructId(s) => sum(&fields_sizes(db, env, interner, s.into(), args, depth)),
+            AdtId::UnionId(u) => fields_sizes(db, env, interner, u.into(), args, depth).into_iter().max().unwrap_or(0),
+            AdtId::EnumId(e) => variant_sizes(db, env, interner, e, args, depth).into_iter().max().unwrap_or(0),
+        },
+        _ => 0,
+    }
+}
+
 /// What the attributes on the `mod` declarations that reach a module say about the lints, innermost first.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Levels {
@@ -396,6 +560,13 @@ impl Levels {
             }
             self.said[before..].reverse();
         }
+    }
+
+    /// Whether a finding of `lint` is allowed at a place that has these levels, in a module that `outer` reaches.
+    fn allow(&self, outer: &Levels, lint: Lint) -> bool {
+        let in_test = self.in_test || outer.in_test;
+        let mut said = self.said.iter().chain(&outer.said).filter(|s| s.lint == lint && (in_test || !s.test_only));
+        said.next().is_some_and(|s| s.allow)
     }
 
     fn read_meta(&mut self, meta: &ast::Meta, test_only: bool) {
@@ -427,7 +598,7 @@ impl Levels {
                 _ => parts.last_mut().expect("never empty").push_str(token.text()),
             }
         }
-        let named = Lint::ALL.into_iter().filter(|l| parts.iter().any(|p| p == l.name() || p == l.group()));
+        let named = Lint::ALL.into_iter().filter(|l| parts.iter().any(|p| p == l.name() || l.groups().contains(&p.as_str())));
         self.said.extend(named.map(|lint| Said { lint, allow, test_only }));
     }
 }
@@ -448,9 +619,9 @@ fn module_levels<'db>(db: &'db dyn HirDatabase, module: hir_def::ModuleIdLt<'db>
     levels
 }
 
-/// The candidates of one body that no `allow` covers, at their places.
+/// The candidates of one body, at their places.
 #[salsa::tracked(returns(deref))]
-pub fn findings(db: &dyn HirDatabase, def: DefWithBodyId) -> Vec<Placed> {
+pub fn spots(db: &dyn HirDatabase, def: DefWithBodyId) -> Vec<Spot> {
     let found = &candidates(db, def).candidates;
     if found.is_empty() {
         return Vec::new();
@@ -469,31 +640,67 @@ pub fn findings(db: &dyn HirDatabase, def: DefWithBodyId) -> Vec<Placed> {
         // macro produces.
         let range = match c.lint {
             Lint::UnusedMustUse => node.original_file_range_rooted(db),
-            Lint::UnwrapUsed => match node.original_file_range_opt(db) {
+            _ => match node.original_file_range_opt(db) {
                 Some((range, context)) if context.is_root() => range,
                 _ => continue,
             },
         };
         let text = after_attributes(node.value, range.range);
-        let tree = range.file_id.parse(db);
+        out.push(Spot { file: range.file_id.file_id(db), text, lint: c.lint, message: c.message.clone() });
+    }
+    out
+}
+
+/// `large_enum_variant` at the enum it is about.
+#[salsa::tracked(returns(deref))]
+pub fn enum_spots(db: &dyn HirDatabase, id: EnumId) -> Vec<Spot> {
+    if !oversized(db, id) {
+        return Vec::new();
+    }
+    let source = id.lookup(db).id;
+    let node = hir_expand::InFile::new(source.file_id, source.to_node(db));
+    let node = node.as_ref().map(AstNode::syntax);
+    let Some((range, context)) = node.original_file_range_opt(db) else { return Vec::new() };
+    if !context.is_root() || in_derive(db, source.file_id) {
+        return Vec::new();
+    }
+    let text = after_attributes(node.value, range.range);
+    let message = "large size difference between variants".to_owned();
+    vec![Spot { file: range.file_id.file_id(db), text, lint: Lint::LargeEnumVariant, message }]
+}
+
+/// The candidates of one body that no `allow` covers, at their places.
+#[salsa::tracked(returns(deref))]
+pub fn findings(db: &dyn HirDatabase, def: DefWithBodyId) -> Vec<Placed> {
+    let spots = spots(db, def);
+    if spots.is_empty() { Vec::new() } else { not_allowed(db, spots, def.module(db)) }
+}
+
+#[salsa::tracked(returns(deref))]
+pub fn enum_findings(db: &dyn HirDatabase, id: EnumId) -> Vec<Placed> {
+    let spots = enum_spots(db, id);
+    if spots.is_empty() { Vec::new() } else { not_allowed(db, spots, id.module(db)) }
+}
+
+fn not_allowed(db: &dyn HirDatabase, spots: &[Spot], module: hir_def::ModuleId) -> Vec<Placed> {
+    let mut out = Vec::new();
+    for spot in spots {
+        let tree = ra_ap_hir::EditionedFileId::current_edition(db, spot.file).parse(db);
         let mut levels = Levels::default();
-        levels.read(tree.syntax_node().covering_element(text).ancestors());
-        let outer = module_levels(db, def.module(db));
-        let in_test = levels.in_test || outer.in_test;
-        let mut said = levels.said.iter().chain(&outer.said).filter(|s| s.lint == c.lint && (in_test || !s.test_only));
-        if said.next().is_some_and(|s| s.allow) {
+        levels.read(tree.syntax_node().covering_element(spot.text).ancestors());
+        if levels.allow(module_levels(db, module), spot.lint) {
             continue;
         }
-        let file = range.file_id.file_id(db);
-        let at = ide_db::line_index(db, file).line_col(text.start());
-        out.push(Placed { file, line: at.line + 1, col: at.col + 1, lint: c.lint, message: c.message.clone() });
+        let at = ide_db::line_index(db, spot.file).line_col(spot.text.start());
+        out.push(Placed { file: spot.file, line: at.line + 1, col: at.col + 1, lint: spot.lint, message: spot.message.clone() });
     }
     out
 }
 
 /// An expression's outer attributes (`#[cfg(unix)] call();`) are part of its node; rustc's span starts after them.
 fn after_attributes(node: &SyntaxNode, range: TextRange) -> TextRange {
-    let skip = |k| matches!(k, SyntaxKind::ATTR | SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+    use SyntaxKind::{ATTR, COMMENT, DOC_COMMENT, WHITESPACE};
+    let skip = |k| matches!(k, ATTR | WHITESPACE | COMMENT | DOC_COMMENT);
     match node.children_with_tokens().find(|e| !skip(e.kind())) {
         Some(first) if range == node.text_range() => TextRange::new(first.text_range().start(), range.end()),
         _ => range,
@@ -617,26 +824,19 @@ impl Engine {
         self.prune_if_over();
         let (bodies, no_map) =
             self.each(&self.crates(), |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
-        let (placed, no_lint) = self.each(&bodies, |db, (_, def), out| lint_body(db, def, out));
+        let (mut placed, no_lint) = self.each(&bodies, |db, (_, def), out| lint_body(db, def, out));
+        let (enums, _) = self.each(&self.crates(), |db, krate, out| out.extend_from_slice(crate_enums(db, krate)));
+        let (large, no_size) = self.each(&enums, |db, id, out| out.extend_from_slice(enum_findings(db, id)));
+        placed.extend(large);
         let mut failed = Vec::new();
-        for (krate, why) in no_map {
-            let root = krate.data(&self.db).root_file_id;
-            let root = self.names.get(&root).cloned().unwrap_or_default();
-            failed.push(format!("the crate at {root}: {why}"));
-        }
+        failed.extend(self.no_crates(no_map));
         for ((_, def), why) in no_lint {
             let place = self.on_a_thread(|db| written(db, def)).ok().flatten();
             let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
             failed.push(format!("the body at {}: {why}", place.unwrap_or_else(|| format!("{def:?}"))));
         }
-        for krate in self.crates() {
-            for (place, module) in self.on_a_thread(|db| unread_modules(db, krate)).unwrap_or_default() {
-                let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
-                let place = place.unwrap_or_else(|| "a module".to_owned());
-                failed.push(format!("the file of `mod {module};` at {place} is missing, can't be read or isn't UTF-8"));
-            }
-        }
-        failed.extend(self.unexpanded_includes());
+        failed.extend(no_size.into_iter().map(|(id, why)| format!("the enum {id:?}: {why}")));
+        failed.extend(self.unread());
         failed.sort();
         failed.dedup();
         self.failed = failed;
@@ -647,6 +847,28 @@ impl Engine {
         }
         let name = |p: Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message));
         placed.into_iter().filter_map(name).collect()
+    }
+
+    /// The crates that rust-analyzer panicked on, and why.
+    fn no_crates(&self, failed: impl IntoIterator<Item = (Crate, String)>) -> Vec<String> {
+        let root = |krate: Crate| self.names.get(&krate.data(&self.db).root_file_id).cloned().unwrap_or_default();
+        failed.into_iter().map(|(krate, why)| format!("the crate at {}: {why}", root(krate))).collect()
+    }
+
+    /// The files that a `mod` or an `include!` of the workspace names and rust-analyzer hasn't read: what is in them isn't linted.
+    fn unread(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        for krate in self.crates() {
+            for (place, module) in self.on_a_thread(|db| unread_modules(db, krate)).unwrap_or_default() {
+                let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
+                let place = place.unwrap_or_else(|| "a module".to_owned());
+                out.push(format!("the file of `mod {module};` at {place} is missing, can't be read or isn't UTF-8"));
+            }
+        }
+        out.extend(self.unexpanded_includes());
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// What the last [`Engine::check`] couldn't lint, because rust-analyzer panicked on it. Its findings aren't known.
@@ -787,7 +1009,7 @@ fn includes_of(db: &RootDatabase, file: FileId) -> Vec<(u32, String)> {
 
 /// Puts the packages whose files are `ours` into one source root. rust-analyzer makes one for each package and doesn't
 /// follow a path out of it, so a `#[path]` or an `include!` of another package's file would be no file.
-fn one_source_root(db: &mut RootDatabase, ours: impl Fn(FileId) -> bool) {
+pub fn one_source_root(db: &mut RootDatabase, ours: impl Fn(FileId) -> bool) {
     let roots = LocalRoots::get(db).roots(db).len() + LibraryRoots::get(db).roots(db).len();
     let roots = (0..roots).map(|i| SourceRoot::clone(&db.source_root(SourceRootId(i.try_into().expect("a root's id"))).source_root(db)));
     let (ours, mut roots): (Vec<_>, Vec<_>) = roots.partition(|r| !r.is_library && r.iter().any(&ours));
@@ -805,7 +1027,9 @@ fn one_source_root(db: &mut RootDatabase, ours: impl Fn(FileId) -> bool) {
 
 fn lint_body(db: &RootDatabase, def: DefWithBodyId, out: &mut Vec<Placed>) {
     out.extend(findings(db, def).iter().cloned());
-    for &def in &candidates(db, def).nested {
+    let inner = candidates(db, def);
+    inner.enums.iter().for_each(|&id| out.extend_from_slice(enum_findings(db, id)));
+    for &def in &inner.nested {
         lint_body(db, def, out);
     }
 }

@@ -18,6 +18,7 @@
 //! `check-cfg-off = true` in that table or `--check-cfg-off` asks for it.
 //!
 //! `--skip` leaves out the files at a path from `root` that no crate of the workspace is seen to load.
+//! So does `skip` in nagz's table of the root's `Cargo.toml`.
 //!
 //! With `--cache`, what a file's bytes and levels gave before is taken from `FILE`, and what is new is added. What no run has used
 //! for `--cache-max-age` days (14) goes, but not the newest set of its levels and version of nagz; then the least recently used
@@ -53,7 +54,7 @@ use nagz::{
     CONF_DIR, Cache, CacheFile, Config, Limits, Lint, Rustflags, Skip, conf_dir, git, lint_change, lint_tree, read_rustflags,
     rustflags_from_env,
 };
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The command line.
@@ -294,27 +295,20 @@ fn refuse_unknown(flag: &str, name: &str) -> Result<(), String> {
     if Config::knows(name) { Ok(()) } else { Err(format!("{flag} {name}: not a lint nagz ports, nor a group")) }
 }
 
-/// The path of a `--skip`, which findings are printed with: from the root, and in it. The root itself isn't one.
+/// The path of a `--skip`.
 fn skipped_path(given: &str) -> Result<PathBuf, String> {
-    let mut path = PathBuf::new();
-    for part in Path::new(given).components() {
-        match part {
-            Component::Normal(name) => path.push(name),
-            Component::CurDir => {}
-            _ => return Err(format!("--skip {given}: not a path from the root, as findings are printed with")),
-        }
-    }
-    if path.as_os_str().is_empty() { Err(format!("--skip {given:?}: it names no file or directory in the root")) } else { Ok(path) }
+    Skip::path_from(given).map_err(|why| format!("--skip {given:?} {why}"))
 }
 
 /// Say what each `--skip` left out. One where there is no Rust file is a bad argument: the files it is for are linted, or
-/// they are gone.
+/// they are gone. One of nagz's table is said by [`nagz::Report::unchecked`].
 fn note_skips(skips: &[Skip]) {
-    for Skip { path, left_out, linted, .. } in skips.iter().filter(|s| s.there) {
+    for Skip { path, by_table, left_out, linted, .. } in skips.iter().filter(|s| s.there) {
         let but = if *linted == 0 { String::new() } else { format!(", and {linted} linted, which a crate loads or may load") };
-        eprintln!("note: --skip {}: {left_out} files left out{but}", path.display());
+        let by = if *by_table { "`skip` in Cargo.toml," } else { "--skip" };
+        eprintln!("note: {by} {}: {left_out} files left out{but}", path.display());
     }
-    if let Some(skip) = skips.iter().find(|s| !s.there) {
+    if let Some(skip) = skips.iter().find(|s| !s.by_table && !s.there) {
         eprintln!("nagz: --skip {}: no Rust file there, from the root", skip.path.display());
         std::process::exit(2);
     }

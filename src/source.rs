@@ -68,7 +68,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let view = View {
         above: above.clone(),
         builds: Builds::Both,
-        of_root: None,
+        of_mod: None,
         private: true,
         open: true,
         hidden: false,
@@ -466,6 +466,7 @@ fn lint_for(
     let mut out = Vec::new();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
+        crate::work::found(lint);
         if inner.constant && is_allowed_in_consts(lint, config) {
             return;
         }
@@ -487,24 +488,17 @@ fn lint_for(
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    let std = metered("std_macros", || std_macro(&call)).filter(|_| !own.defines(&call));
-                    if let Some((lint, message)) = std.or_else(|| metered("renamed_std_macros", || own.alias(&call).and_then(std_named))) {
-                        let scope = if lint == Lint::Panic { &tokens::Scope::outside(&node) } else { &outside };
-                        report(lint, &node, head_start(&node), message.into(), scope);
-                    }
-                    let found = metered("macro_arguments", || tokens::macro_arguments(&call, &names)).into_iter();
-                    for found in found.filter(|f| !is_own_macro(f.lint, own)) {
-                        report(found.lint, &node, found.start, found.message.into(), &found.scope);
-                    }
+                    on_macro_call(&call, own, &names, &mut report);
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-                if let Some((lint, message)) =
-                    metered("unwrap_and_bytes", || ast::Expr::cast(node.clone()).and_then(|e| expression(&e, None, &names)))
-                {
-                    let scope = if matches!(lint, Lint::ExpectUsed | Lint::UnwrapUsed) { &tokens::Scope::outside(&node) } else { &outside };
-                    report(lint, &node, tokens::expr_start(&node), message.into(), scope);
-                }
+                metered("unwrap_and_bytes", || {
+                    if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e, None, &names)) {
+                        let on_panics = matches!(lint, Lint::ExpectUsed | Lint::UnwrapUsed);
+                        let scope = if on_panics { &tokens::Scope::outside(&node) } else { &outside };
+                        report(lint, &node, tokens::expr_start(&node), message.into(), scope);
+                    }
+                });
             }
             SyntaxKind::CLOSURE_EXPR => {
                 if let Some(c) = ast::ClosureExpr::cast(node.clone()) {
@@ -543,16 +537,18 @@ fn lint_for(
             }
             _ => {}
         }
-        if let Some((start, message)) = metered("unsafe_code", || unsafe_code(&node, own)) {
-            report(Lint::UnsafeCode, &node, start, message, &outside);
-        }
+        metered("unsafe_code", || {
+            if let Some((start, message)) = unsafe_code(&node, own) {
+                report(Lint::UnsafeCode, &node, start, message, &outside);
+            }
+        });
         metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, &mut report));
     }
     // `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
     if config.restriction_on_command_line {
         let roots: Vec<Crates<'_>> = crates
             .iter()
-            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_root.is_none()).cloned().collect(), seen: c.seen })
+            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
             .collect();
         let root = file.syntax();
         for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, (&roots, at), &macros) {
@@ -562,6 +558,29 @@ fn lint_for(
     }
     crate::syntax::shadows::drop_shadowed(&mut out, &config.on);
     out
+}
+
+/// What the lints on a call of one of std's macros say of `call`, and those that read the tokens of its arguments.
+fn on_macro_call(
+    call: &ast::MacroCall,
+    own: &OwnMacros<'_>,
+    names: &tokens::Names,
+    report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &tokens::Scope),
+) {
+    metered("std_macros", || {
+        let std = std_macro(call).filter(|_| !own.defines(call));
+        let std = std.or_else(|| metered("renamed_std_macros", || own.alias(call).and_then(std_named)));
+        if let Some((lint, message)) = std {
+            let scope = if lint == Lint::Panic { &tokens::Scope::outside(call.syntax()) } else { &tokens::Scope::default() };
+            report(lint, call.syntax(), head_start(call.syntax()), message.into(), scope);
+        }
+    });
+    metered("macro_arguments", || {
+        let found = tokens::macro_arguments(call, names).into_iter();
+        for found in found.filter(|f| !is_own_macro(f.lint, own)) {
+            report(found.lint, call.syntax(), found.start, found.message.into(), &found.scope);
+        }
+    });
 }
 
 /// What `unwrap_used`, `expect_used` or `byte_char_slices` says of `e` itself. `call` is the macro call that `e` is an argument of,
@@ -847,9 +866,9 @@ fn levels(
 ) -> BTreeSet<Level> {
     let Above { attrs: own, of_file, test, test_code } = around;
     let config = crates[at].config;
-    // clippy looks for this one before macros are expanded: a call still has its attributes, and a `cfg_attr` that
-    // isn't the crate's is not yet what it gives.
-    let early = lint == Lint::NonstandardMacroBraces;
+    // clippy looks for these before it expands the file: a call still has its attributes, a `cfg_attr` in the file is not
+    // yet what it gives unless it is the crate's, and no `cfg` in the file has taken anything out of a build.
+    let early = BEFORE_CFG.contains(&lint);
     let call = if early { call_attrs(node) } else { Vec::new() };
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
@@ -867,8 +886,8 @@ fn levels(
     // clippy skips a crate that is built for tests: not its code, but the builds that have `cfg(test)`.
     let skips_test_builds = matches!(lint, Lint::WildcardImports | Lint::EnumGlobUse);
     let inner_test = inner.attrs.iter().any(|a| needs_test(a));
-    let only_tests = |view: &View| view.above.test || inner_test || *test;
-    let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();
+    let only_tests = |view: &View| view.above.test || (!early && (inner_test || *test));
+    let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter(|_| !early).filter_map(|a| predicate(a)).collect();
     let having = |of: &Crates<'_>, view: &View| {
         let above = view.above.attrs.iter().filter_map(|a| predicate(a));
         Having::of(view.builds, only_tests(view), above.chain(cfgs.iter().copied()), &of.config.features)
@@ -879,8 +898,10 @@ fn levels(
         let known = of.config.only_built && of.seen && !view.unsure && !view.elsewhere;
         let above = || view.above.attrs.iter().filter(|_| known).map(String::as_str);
         let here = || own.iter().chain(inner.attrs.iter()).map(String::as_str);
-        if BEFORE_CFG.contains(&lint) {
-            return known && view.builds.all().iter().all(|&build| of.config.leaves_out(build, above()));
+        if early {
+            // A `#[cfg(test)]` on a `mod` above is in `test` alone.
+            let lacks = |build: bool| (view.above.test && !build) || of.config.leaves_out(build, above());
+            return known && view.builds.all().iter().all(|&build| lacks(build));
         }
         (known && !view.builds.all().contains(&test)) || of.config.leaves_out(test, above().chain(here()))
     };
@@ -927,9 +948,12 @@ fn levels(
             if skips_test_builds { vec![false; usize::from(having.has_a_build_without_test())] } else { builds.to_vec() };
         let builds: Vec<bool> = builds.into_iter().filter(|&test| !left_out(&crates[at], view, test)).collect();
         let above = &view.above.attrs;
-        let of_crate = view.of_root.unwrap_or(above.len() + of_file);
+        // What clippy has when it loads a file is the `mod` that loads it, expanded, and the file as it is written. A crate's
+        // own attributes are expanded too.
+        let of_mod = view.of_mod.unwrap_or(0);
+        let expanded = above.len() + if view.of_mod.is_none() { *of_file } else { 0 };
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
-        let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
+        let attrs = attrs.filter(|(i, a)| !early || (*i >= of_mod && (*i < expanded || !a.starts_with("cfg_attr("))));
         let attrs: Vec<&str> = attrs.map(|(_, a)| a).collect();
         let cfgs: Vec<&str> = above.iter().filter_map(|a| predicate(a)).chain(cfgs.iter().copied()).collect();
         #[cfg(feature = "types")]
@@ -937,7 +961,9 @@ fn levels(
             let allows = |test: bool| inner.allowing.is_none_or(|aside| config.allows(aside, test, &cfgs, attrs.iter().copied()));
             builds.into_iter().filter(|&test| allows(test)).collect()
         };
-        levels.extend(config.levels_at(lint, &builds, &cfgs, &attrs));
+        // Of a file that a macro's `mod` loads, the levels of the crate's root are in the configuration, and are further out too.
+        let bare = (early && view.of_mod.is_some() && !config.crate_levels().is_empty()).then(|| config.without_crate_root());
+        levels.extend(bare.as_ref().unwrap_or(config).levels_at(lint, &builds, &cfgs, &attrs));
     }
     levels
 }

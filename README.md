@@ -107,7 +107,7 @@ was renamed to, as it does for rustc, and `--force-warn`, `--preview` and nagz's
 Like cargo and rustc, nagz follows a symbolic link, a `mod`, a `#[path]` and a workspace member wherever they lead in the
 root, an inline module's `#[path]` and `cfg_attr(.., path = ..)` included. Nothing else in `target/`, `vendor/`, `node_modules/` or a hidden directory is
 looked at, and a `**` in `members` isn't followed into one. A `mod name;` in the tokens of a macro called or defined among a file's
-items (`cfg_if! { .. }`) counts, and its file is linted by itself, without what the modules above it hand down. A file in such a directory that only an `include!` or a
+items (`cfg_if! { .. }`) counts, and its file is linted by itself, with the levels on that `mod` and without what the modules above it hand down. A file in such a directory that only an `include!` or a
 name given to a macro (`modules!(vendor)`) loads is missed without a word. A package with a `.cargo-checksum.json`, which
 `cargo vendor` writes, is left out in a directory of any name, unless it is a member of the workspace, the root, or directly in a root
 that has no readable `Cargo.toml` (`nagz third_party`).
@@ -160,8 +160,11 @@ note: --skip bench: 15 files left out, and 26 linted, which a crate loads or may
 
 - nagz doesn't see what an `include!`, a macro that names no `mod`, or a file that a build script wrote loads. Don't skip a
   file that is loaded only so: clippy lints it, and nagz then says nothing of it but its place in that count.
-- A path without a Rust file, the root itself and a path out of it are a bad argument (exit 2), and so is, without `--base`,
-  a skip that leaves nothing to lint. With `--base` it is enough that one side has a Rust file there, and the counts are of the
+- `skip = ["bench"]` in nagz's table ("Proven and preview") does the same for every run, also one that is given no options, such as
+  mek's `nagz()`. `--skip` adds to it. With `--base` each side has its own table, and with `--types` it counts too. A path in it without
+  a Rust file, the root itself or a path out of it is an error of `Cargo.toml` (exit 4): with `--base`, one of the head's.
+- For `--skip`, a path without a Rust file, the root itself and a path out of it are a bad argument (exit 2). So is, without `--base`,
+  a skip that leaves nothing to lint, by the option or the table. With `--base` it is enough that one side has a Rust file there, and the counts are of the
   files that the change reaches.
 - A file that is left out is still read: a macro it defines and a `mod` in it count for the other files as they do without `--skip`.
 - It isn't cargo's `--exclude`, which names a package.
@@ -189,6 +192,7 @@ Today no lint is proven, so all 224 are in preview, with the two that only `--ty
 preview = ["clippy::todo"]                 # checked, though in preview; ["all"] for all of them, also those that come later
 off = ["clippy::await_holding_lock"]       # left to clippy: nagz doesn't check it, and doesn't say so
 check-cfg-off = true                       # also what is in code that clippy's build here leaves out ("Code that is switched off")
+skip = ["bench"]                           # not the files in there that no crate is seen to load ("Leave files out")
 ```
 
 This turns a lint on and leaves its level alone: `todo` is reported once `[lints]`, an attribute or an option has it at warn or above.
@@ -381,7 +385,24 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
   lints it wants ("Proven and preview").
 - "Nothing found" is only as good as the logs: a lint that a hook caught before the push, or a run that passed when tried again,
   isn't in them.
-- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 that was 06c7d635, which has 85 of the 222 lints, and of the 8 above only
+- **On today's mains nothing is in the way in nagz.** On 2026-12-25 (UTC), on a Linux x86_64 VM with 4 cores, nagz at 0bd198e with `skip` in its table ran with `nagz . -D warnings` on
+  the main of each repository in the table above but nagz, with the table that the repository would need added to its root's `Cargo.toml`. All 27 exit 0 with
+  no finding. So do nagz itself and the nested workspaces `desktop/` of spectra and rust-build, with `--preview all` and no table.
+  Beside `preview = ["all"]` the table needs:
+
+  | repositories | in the table |
+  |---|---|
+  | mek, pgmem, pgmig, spectra, erk, tot, reseetz | `off = ["clippy::await_holding_lock"]`, which they deny and nagz doesn't port |
+  | rust-build | the same and `clippy::multiple_unsafe_ops_per_block` |
+  | brrrlift | `skip = ["patches/checks"]` |
+  | rok | `skip = ["bench"]` |
+  | rune-a11y-lint | `skip = ["tests/fixtures"]` |
+  | the other 16 | nothing |
+
+  That is one run on a clean main: it shows no false finding there, not that a failure would be found. pgmem and pgmig pass
+  `cognitive_complexity` as a flag, which a run without options doesn't have (#105). What `off` names stays with the clippy step.
+- No repository but mek calls `nagz()` in its `mek/pull-request.js` yet; brrrlift and nagz (#81) have no such file.
+- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 222 lints, and of the 8 above only
   `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
 ### A change against its base
@@ -521,7 +542,7 @@ the `types` feature (`cargo build --release --features types`; the default build
 library source: `rustup component add rust-src`.
 
 ```bash
-nagz [root] --types        # with every other option but --base, --skip and --doc-links
+nagz [root] --types        # with every other option but --base, --skip and --doc-links; `skip` in nagz's table counts
 ```
 
 For five more it adds what macros make to what the syntax gives: `clippy::approx_constant`, `clippy::cmp_null`,
@@ -752,6 +773,12 @@ has none, and a `#[clippy::msrv = ".."]` is nearer than both). The package's `ed
 `collapsible_if`, `single_element_loop` and `unused_unit` look at it). The lints of clippy's `restriction` and `pedantic`
 groups are off until a manifest, an attribute or the command line (`-W clippy::pedantic`, after the manifest's levels and
 before attributes) turns them on.
+
+The five lints that clippy runs before it applies a `cfg` (`deprecated_cfg_attr`, `deprecated_clippy_cfg_attr`, `non_minimal_cfg`,
+`nonstandard_macro_braces` and `unnecessary_clippy_cfg`) run on each file as rustc loads it, before the file is expanded. Beside the
+manifest and the command line, they have the levels on the `mod` that loads the file, in a `cfg_attr` too, and those in the file that
+aren't in a `cfg_attr`; a crate's own `#![cfg_attr(..)]` counts in its root. A level further out, on the crate or on a module around that `mod`, doesn't reach them. The same goes for a `mod` in
+the tokens of a macro's call, where nagz takes the macro to hand on the attributes written on it.
 
 ### Last fixtures run
 
@@ -1388,18 +1415,22 @@ three runs each with no cache, `--threads 4` takes 0.82 to 0.84 s, where the ver
 ## Speed
 
 What a lint costs is counted, not timed, so that a busy machine can't change the answer: the test `speed` (`src/speed.rs`)
-runs nagz on one thread over five of its own files as they were at 05c0866 (`tests/speed/corpus/`, which no change edits)
+runs nagz on one thread over six files, five of its own as they were at 05c0866 and `kinds.rs.txt`, written for the test (`tests/speed/corpus/`, which no change edits),
 and counts the calls of each lint and the allocations in them, with the lints of `ON_DEMAND` (`src/syntax/scan.rs`) on: off, they look at nothing. The parser's tree allocates every node and token that a walk
 visits, so a lint that looks at more counts more. Work that allocates nothing, such as a search in a string, isn't seen.
 
 Lints are called through `work::metered`, which is nothing outside the tests. `tests/speed/record.toml` has a line for each
-meter: its count, how many lints are in it and, where needed, `why`. `cargo t` fails when
+meter: its count, the names of its lints and, where needed, `why`. Each lint is in one line; `also` names those of other lines
+that have a part in the meter. `cargo t` fails when
 
-- a meter counts over 2% more than its line,
-- a meter has no line, or the lines don't have every lint,
+- a meter counts over 2% more than its line, or one with no lint, such as `rest`, over half the `budget` more,
+- a meter has no line, or a lint is in none or in two,
+- a lint finds something in the fixtures while the innermost meter is one whose line doesn't name it: it is called without
+  `metered`, which leaves it in `rest`, or its cost would be hidden in another's line,
+- a line names a lint that finds nothing in that meter in the fixtures,
 - a line has more than the `budget` for each of its lints and no `why`.
 
-`NAGZ_SPEED_UPDATE=1 cargo t no_meter_counts` writes the counts; the number of lints and the `why` are written by hand. On a
+`NAGZ_SPEED_UPDATE=1 cargo t no_meter_counts` writes the counts; the names of the lints and the `why` are written by hand. On a
 pull request CI compares the lines with the base's (`scripts/speed.py record --base REV`): one goes up only with a new
 `why`, or by the budget of the lints it got. CI prints the table in the run's summary. `NAGZ_SPEED_ON=DIR cargo t
 no_meter_counts --no-capture` prints it for a workspace of yours, and judges nothing.
