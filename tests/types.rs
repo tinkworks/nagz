@@ -5,14 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 21] = [
+const LINTS: [&str; 25] = [
     "clippy::approx_constant",
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
     "clippy::default_instead_of_iter_empty",
+    "clippy::erasing_op",
     "clippy::expect_used",
     "clippy::explicit_write",
+    "clippy::identity_op",
+    "clippy::iterator_step_by_zero",
     "clippy::manual_c_str_literals",
     "clippy::manual_map",
     "clippy::modulo_one",
@@ -20,6 +23,7 @@ const LINTS: [&str; 21] = [
     "clippy::print_literal",
     "clippy::print_with_newline",
     "clippy::println_empty_string",
+    "clippy::reversed_empty_ranges",
     "clippy::unneeded_struct_pattern",
     "clippy::unwrap_used",
     "clippy::useless_concat",
@@ -159,7 +163,7 @@ fn marks(file: &str, text: &str) -> BTreeSet<String> {
 /// `findings` as [`marks`] has them.
 fn lines_of(findings: &Findings, file: &str) -> BTreeSet<String> {
     let place = |f: &String| {
-        let (at, lint) = f.split_once(" at ")?.1.split_once(" by ")?;
+        let (at, lint) = f.rsplit_once(" at ")?.1.split_once(" by ")?;
         Some(format!("{} by {lint}", at.rsplit_once(':')?.0))
     };
     findings.keys().filter_map(place).filter(|at| at.starts_with(file)).collect()
@@ -247,6 +251,56 @@ fn a_shape_without_an_answer_is_said() {
     assert_eq!((out.status.code(), file_lines(&nagz(&out))), (Some(4), in_lib([15, 19])), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, ["3", "10", "23"], "{err}");
+}
+
+/// The lints that ask for the value of a constant, which only types answer, on in nagz.
+const VALUES: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::erasing_op\", \"clippy::identity_op\", \
+                      \"clippy::iterator_step_by_zero\", \"clippy::reversed_empty_ranges\"]\n";
+
+/// Their seeded fixtures, and what macros, other levels and other places of the code make of them.
+#[test]
+fn the_lints_on_values_are_clippys() {
+    let marked = [
+        ("erasing_op", include_str!("../fixtures/seeded/erasing_op.rs.txt")),
+        ("identity_op", include_str!("../fixtures/seeded/identity_op.rs.txt")),
+        ("iterator_step_by_zero", include_str!("../fixtures/seeded/iterator_step_by_zero.rs.txt")),
+        ("reversed_empty_ranges", include_str!("../fixtures/seeded/reversed_empty_ranges.rs.txt")),
+    ];
+    let dir = Dir::new("values");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{VALUES}"));
+    dir.write("src/values.rs", include_str!("types/values.rs.txt")).write("src/reversed.rs", include_str!("types/made/reversed.rs.txt"));
+    let mut lib = "#![allow(unused, clippy::all)]\npub mod reversed;\npub mod values;\n".to_owned();
+    for (name, text) in marked {
+        dir.write(&format!("src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("src/lib.rs", &lib);
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+        assert!(marks(&file, text).len() > 15, "{file}");
+    }
+    assert!(lines_of(&ours, "src/values.rs").len() > 50 && lines_of(&ours, "src/reversed.rs").len() > 15, "{ours:#?}");
+}
+
+/// A value or a type that isn't there, and arguments that no macro takes: what looks like a finding is said, and nothing else is.
+#[test]
+fn a_value_without_an_answer_is_said() {
+    let lib = "pub fn no_type(v: missing::V) {\n    let _ = v + 0;\n    let _ = v * 0;\n    let _ = v.step_by(0);\n    let _ = v + 1;\n}\n\n\
+               pub fn no_value() {\n    let _ = 5..missing::END;\n    let _ = 5..missing::end();\n}\n\n\
+               pub fn no_macro(x: u8, v: Vec<u8>) {\n    missing!(x + 0);\n    missing!(v.iter().step_by(0));\n    missing!(a, 5..0);\n    \
+               missing!(inner!(x * 1));\n    missing!(x + 1, 0..5, v.iter().step_by(1), x..0);\n}\n";
+    let dir = Dir::new("values-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{VALUES}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["2", "3", "4", "9", "14", "15", "16", "17"]), "{err}");
 }
 
 /// What a table of the root says to have the lints on remainders and comparisons on in nagz.
@@ -464,7 +518,7 @@ fn a_call_is_seen_with_its_lint_alone() {
 
 /// The `file:line`s of `found`.
 fn file_lines(found: &Findings) -> BTreeSet<String> {
-    let place = |f: &String| Some(f.split_once(" at ")?.1.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
+    let place = |f: &String| Some(f.rsplit_once(" at ")?.1.splitn(3, ':').take(2).collect::<Vec<_>>().join(":"));
     found.keys().filter_map(place).collect()
 }
 

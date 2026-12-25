@@ -2,10 +2,11 @@
 //! (1.100.0), which folds a few kinds of expression and asks the compiler for the named constants. What clippy doesn't fold
 //! has no value here either (a cast, a call, an element of an array), however constant it is.
 
-use ra_ap_hir_def::expr_store::ExpressionStore;
 use ra_ap_hir_def::expr_store::path::Path as HirPath;
+use ra_ap_hir_def::expr_store::{ExpressionStore, ExpressionStoreSourceMap};
+use ra_ap_hir_def::hir::type_ref::TypeRef;
 use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, LogicOp, Ordering, UnaryOp};
-use ra_ap_hir_def::resolver::{HasResolver, ValueNs};
+use ra_ap_hir_def::resolver::{HasResolver, TypeNs, ValueNs};
 use ra_ap_hir_def::{AdtId, ConstId, ExpressionStoreOwnerId, HasModule, ItemContainerId, Lookup, VariantId};
 use ra_ap_hir_ty::db::HirDatabase;
 use ra_ap_hir_ty::method_resolution::{CandidateId, lookup_impl_const};
@@ -13,12 +14,21 @@ use ra_ap_hir_ty::next_solver::infer::DbInternerInferExt;
 use ra_ap_hir_ty::next_solver::{Const, ConstKind, DbInterner, GenericArgs, Ty, TyKind, TypingMode};
 use ra_ap_hir_ty::{InferenceResult, ParamEnvAndCrate};
 use ra_ap_ide_db::RootDatabase;
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, ast};
+use std::cell::Cell;
 
 /// An integer, by the kind of its type: clippy's patterns tell an unsigned 1 from a signed one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Int {
     Signed(i128),
     Unsigned(u128),
+}
+
+/// See [`Consts::local`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Local {
+    pub(super) bits: u128,
+    pub(super) refs: usize,
 }
 
 /// Why there is no value.
@@ -51,7 +61,10 @@ pub(crate) struct Consts<'db> {
     pub(crate) db: &'db RootDatabase,
     pub(crate) def: ExpressionStoreOwnerId,
     pub(crate) body: &'db ExpressionStore,
+    pub(crate) map: &'db ExpressionStoreSourceMap,
     pub(crate) infer: &'db InferenceResult<'db>,
+    /// Whether what was read since [`Consts::local`] began is all from the expression itself: clippy's `ConstantSource`.
+    is_local: Cell<bool>,
 }
 
 /// Clippy's `eval_int` for what needs no type: an integer literal, and one with a `-` before it.
@@ -81,7 +94,89 @@ pub(crate) fn may_fold(body: &ExpressionStore, expr: ExprId) -> bool {
     }
 }
 
+/// Whether [`Consts::local`] may have a value for `expr`: [`may_fold`], with no name but those that may be of an integer type's own.
+pub(super) fn may_be_local(body: &ExpressionStore, expr: ExprId) -> bool {
+    let all = |of: &[ExprId]| of.iter().all(|e| may_be_local(body, *e));
+    match &body[expr] {
+        Expr::Path(path) => {
+            let segments = path.segments();
+            let name = segments.last().map_or("", |s| s.name.as_str());
+            // `u8::MAX`, or a `MAX` that a `use` has from the module `std::u8`.
+            !name.contains(char::is_lowercase) && (segments.len() > 1 || path.type_anchor().is_some() || matches!(name, "MIN" | "MAX"))
+        }
+        Expr::If { condition, then_branch, else_branch } => {
+            // Only the branch that is taken counts.
+            may_be_local(body, *condition) && (may_be_local(body, *then_branch) || else_branch.is_some_and(|e| may_be_local(body, e)))
+        }
+        Expr::Const(of) | Expr::UnaryOp { expr: of, .. } | Expr::Ref { expr: of, .. } => may_be_local(body, *of),
+        Expr::Literal(_) => true,
+        Expr::BinaryOp { lhs, rhs, op: Some(op) } => match op {
+            BinaryOp::Assignment { .. } => false,
+            // Its right side may count for nothing.
+            BinaryOp::LogicOp(_) => may_be_local(body, *lhs),
+            _ => all(&[*lhs, *rhs]),
+        },
+        Expr::Block { statements, tail: Some(tail), .. } => statements.is_empty() && may_be_local(body, *tail),
+        Expr::Call { callee, args } => {
+            args.is_empty()
+                && matches!(&body[*callee], Expr::Path(p) if p.segments().last().is_some_and(|s| s.name.as_str() == "max_value"))
+        }
+        _ => false,
+    }
+}
+
 impl<'db> Consts<'db> {
+    pub(super) fn new(
+        db: &'db RootDatabase,
+        def: ExpressionStoreOwnerId,
+        (body, map): (&'db ExpressionStore, &'db ExpressionStoreSourceMap),
+        infer: &'db InferenceResult<'db>,
+    ) -> Consts<'db> {
+        Consts { db, def, body, map, infer, is_local: Cell::new(false) }
+    }
+
+    /// Clippy's `eval_local`, for an expression that is written in a file: the bits of an integer, behind `refs` references. A value
+    /// that needs another item, or a macro, is none: it may change without the expression.
+    pub(super) fn local(&self, expr: ExprId) -> Result<Local> {
+        self.is_local.set(true);
+        let value = self.expr(expr);
+        if !self.is_local.replace(false) {
+            return Err(No::Constant);
+        }
+        let (mut value, mut refs) = (value?, 0);
+        while let Value::Ref(of) = value {
+            (value, refs) = (*of, refs + 1);
+        }
+        match value {
+            Value::Int(bits) => Ok(Local { bits, refs }),
+            _ => Err(No::Constant),
+        }
+    }
+
+    /// The number that `bits` are in the type `ty`, if it is an integer's.
+    pub(super) fn number(&self, bits: u128, ty: Ty<'_>) -> Result<Int> {
+        let int = self.width(ty).ok_or_else(|| unless_known(ty))?;
+        Ok(if int.signed { Int::Signed(int.extended(bits)) } else { Int::Unsigned(bits) })
+    }
+
+    /// Whether `bits` are all that an integer of the type `ty` has.
+    pub(super) fn is_all_ones(&self, bits: u128, ty: Ty<'_>) -> Result<bool> {
+        self.width(ty).map(|int| int.clipped(u128::MAX) == bits).ok_or_else(|| unless_known(ty))
+    }
+
+    /// Clippy's `check_ctxt` and what `block` asks of the text: whether `expr` itself is from where the whole is.
+    fn is_written(&self, expr: ExprId) -> bool {
+        let Some((node, ..)) = super::bodies::written_at(self.db, self.map, expr) else { return false };
+        let Some(block) = ast::BlockExpr::cast(node.value) else { return true };
+        // Nothing before the value but the brace: a statement under a `cfg` or a macro that makes none is something.
+        let Some(tail) = block.stmt_list().and_then(|list| list.tail_expr()) else { return !matches!(self.body[expr], Expr::Block { .. }) };
+        let is_const = block.const_token().is_some();
+        let tokens = block.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
+        let before = tokens.take_while(|t| t.text_range().start() < tail.syntax().text_range().start());
+        let before = before.filter(|t| !t.kind().is_trivia() && t.kind() != SyntaxKind::SEMICOLON);
+        before.map(|t| t.kind()).filter(|k| !(is_const && *k == SyntaxKind::CONST_KW)).eq([SyntaxKind::L_CURLY])
+    }
+
     /// Clippy's `eval_int`.
     pub(crate) fn int(&self, expr: ExprId) -> Result<Int> {
         if let Some(literal) = literal(self.body, expr) {
@@ -109,6 +204,9 @@ impl<'db> Consts<'db> {
     }
 
     fn expr(&self, expr: ExprId) -> Result<Value<'db>> {
+        if self.is_local.get() && !self.is_written(expr) {
+            self.is_local.set(false);
+        }
         match &self.body[expr] {
             Expr::Missing => Err(No::Answer),
             Expr::Const(inner) => self.expr(*inner),
@@ -178,7 +276,41 @@ impl<'db> Consts<'db> {
                 }
             }
         };
+        if self.is_local.get() && !self.is_of_a_number_type(expr, path, id) {
+            // Its value is no answer then.
+            self.is_local.set(false);
+            return Err(No::Constant);
+        }
         self.named(id, args)
+    }
+
+    /// Whether `path`, at `expr`, names one of the constants of std that clippy takes for a literal: `u8::MAX` by the type's own
+    /// name, or the older `std::u8::MAX`. Those of `usize` and `isize` depend on the target.
+    fn is_of_a_number_type(&self, expr: ExprId, path: &HirPath, id: ConstId) -> bool {
+        const TYPES: [&str; 13] = ["i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f32", "f64", "char"];
+        if !id.krate(self.db).data(self.db).origin.is_lang() {
+            return false;
+        }
+        let is_min = path.segments().last().is_some_and(|s| s.name.as_str() == "MIN");
+        let is_known = |of: &str| TYPES.contains(&of) || (of == "usize" && is_min);
+        match id.lookup(self.db).container {
+            ItemContainerId::ModuleId(module) => {
+                module.name(self.db).is_some_and(|name| is_known(name.as_str()) || name.as_str() == "consts")
+            }
+            ItemContainerId::ImplId(of) if ra_ap_hir_def::signatures::ImplSignature::of(self.db, of).target_trait.is_none() => {
+                let mut resolver = self.def.resolver(self.db);
+                let _ = resolver.update_to_inner_scope(self.db, self.def, expr);
+                let of = |ty: &HirPath| {
+                    matches!(resolver.resolve_path_in_type_ns_fully(self.db, ty), Some(TypeNs::BuiltinType(_)))
+                        && ty.segments().last().is_some_and(|s| is_known(s.name.as_str()))
+                };
+                match path.type_anchor() {
+                    Some(anchor) => path.segments().len() == 1 && matches!(&self.body[anchor], TypeRef::Path(ty) if of(ty)),
+                    None => HirPath::qualifier(path).is_some_and(|ty| of(&ty)),
+                }
+            }
+            _ => false,
+        }
     }
 
     fn named(&self, id: ConstId, args: GenericArgs<'db>) -> Result<Value<'db>> {
@@ -236,13 +368,15 @@ impl<'db> Consts<'db> {
 
     fn binary(&self, op: BinaryOp, left: ExprId, right: ExprId) -> Result<Value<'db>> {
         let l = self.expr(left)?;
+        // Read whatever comes of it: a name in it is another item's.
+        let r = self.expr(right);
         // `true || x` has a value whatever `x` is.
         match (op, &l) {
             (BinaryOp::LogicOp(LogicOp::And), Value::Bool(false)) => return Ok(Value::Bool(false)),
             (BinaryOp::LogicOp(LogicOp::Or), Value::Bool(true)) => return Ok(Value::Bool(true)),
             _ => {}
         }
-        match (l, self.expr(right)?) {
+        match (l, r?) {
             (Value::Int(l), Value::Int(r)) => {
                 let ty = self.infer.expr_ty(left);
                 let int = self.width(ty).ok_or_else(|| unless_known(ty))?;

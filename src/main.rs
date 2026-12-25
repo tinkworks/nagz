@@ -30,7 +30,8 @@
 //! `cmp_null`, `default_instead_of_iter_empty`, `explicit_write`, `manual_c_str_literals`, `needless_parens_on_range_literals`,
 //! `useless_concat`, `zero_ptr` and the six on the format string of `print!` and `write!` it adds what macros make. No level is another,
 //! and none of the lints is on for it.
-//! `manual_map` and `unneeded_struct_pattern` are checked with it alone.
+//! `erasing_op`, `identity_op`, `iterator_step_by_zero`, `manual_map`, `reversed_empty_ranges` and `unneeded_struct_pattern` are checked
+//! with it alone.
 //!
 //! With `--fix` it first writes what clippy would for the findings whose suggestion is machine-applicable, as `cargo clippy --fix`
 //! does, and prints what is left. It refuses a tree with changes that aren't committed, unless `--allow-dirty` says otherwise, and one that git

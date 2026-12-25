@@ -82,7 +82,8 @@ fn a_member_is_checked_as_the_root_says() {
 
 #[test]
 fn off_silences_a_lint_and_the_command_line_comes_after_it() {
-    let off = "off = [\"clippy::todo\", \"clippy::manual_map\", \"clippy::unneeded_struct_pattern\"]";
+    let typed: Vec<&str> = Lint::ALL.iter().filter(|l| l.needs_types()).map(|l| l.name()).collect();
+    let off = format!("off = {:?}", [vec!["clippy::todo"], typed].concat());
     let manifest = format!("{LINTS}[package.metadata.nagz]\npreview = [\"all\"]\n{off}\n");
     let report = run(&manifest, LIB, &Config::default());
     assert_eq!((found(&report), report.unchecked()), (vec!["clippy::unwrap_used"], vec![]));

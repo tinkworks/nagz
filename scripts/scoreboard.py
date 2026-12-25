@@ -613,11 +613,22 @@ def corpus(args):
         print(f"no lint got worse on {', '.join(names)}")
 
 
+# The lints that only a run with --types answers: Lint::needs_types.
+NEEDS_TYPES = {
+    "clippy::erasing_op",
+    "clippy::identity_op",
+    "clippy::iterator_step_by_zero",
+    "clippy::manual_map",
+    "clippy::reversed_empty_ranges",
+    "clippy::unneeded_struct_pattern",
+}
+
+
 def ported():
-    """The lints nagz ports, by the names its src/lints.rs gives them. Not those that only a run with --types answers
-    (Lint::needs_types): tests/types.rs compares them, and the runs here are without it."""
+    """The lints nagz ports, by the names its src/lints.rs gives them. Not those that only a run with --types answers:
+    tests/types.rs compares them, and the runs here are without it."""
     names = set(re.findall(r'=> "((?:clippy::)?[a-z_]+)"', (REPO / "src/lints.rs").read_text()))
-    return (names | RUSTC_LINTS) - {"clippy::manual_map", "clippy::unneeded_struct_pattern"}
+    return (names | RUSTC_LINTS) - NEEDS_TYPES
 
 
 def git(repo, *args, check=True):

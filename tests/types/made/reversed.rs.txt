@@ -1,0 +1,116 @@
+//! Where a range is that a macro writes, or a part of.
+#![allow(unused, clippy::all)]
+#![warn(clippy::reversed_empty_ranges)]
+macro_rules! a {
+    ($a:expr) => {
+        ($a..0).rev()
+    };
+}
+macro_rules! b {
+    ($a:tt, $b:tt) => {
+        for _ in $a..$b {}
+    };
+}
+macro_rules! c {
+    ($a:expr) => {
+        let _ = $a..0;
+    };
+}
+macro_rules! d {
+    ($a:expr) => {
+        let _ = 9..$a;
+    };
+}
+macro_rules! e {
+    ($a:expr, $b:expr) => {
+        let _ = $a..$b;
+    };
+}
+macro_rules! g {
+    ($a:tt) => {
+        let _ = $a..0;
+    };
+}
+macro_rules! h {
+    ($a:tt) => {
+        let _ = -$a..-$a;
+        for _ in -$a..-$a {}
+    };
+}
+pub fn aa() {
+    a!(7);
+}
+pub fn a2() {
+    a!(3 + 4);
+}
+pub fn bb() {
+    b!(4, 4);
+}
+pub fn b2() {
+    b!((4), 1);
+}
+pub fn cc() {
+    c!(7);
+}
+pub fn dd() {
+    d!(7);
+}
+pub fn ee() {
+    e!(7, 3);
+}
+pub fn gg() {
+    g!(7);
+    g!((7));
+}
+pub fn hh() {
+    h!(7);
+}
+struct L {
+    a: i32,
+}
+const LS: L = L { a: 7 };
+const T: L = L { a: 1 };
+macro_rules! i {
+    ($f:ident) => {
+        let _ = LS.$f..T.$f;
+        let _ = 9..T.$f;
+    };
+}
+macro_rules! j {
+    ($s:ident, $f:ident) => {
+        let _ = $s.$f..0;
+        let _ = $s.$f..=T.$f;
+    };
+}
+macro_rules! k { ($s:tt $d:tt $f:tt) => { let _ = $s $d $f..0; let _ = ($s $d $f)..0; }; }
+macro_rules! l { ($($t:tt)*) => { let _ = $($t)*..0; let _ = 9 + $($t)*..0; let _ = 9..$($t)*; }; }
+macro_rules! m {
+    ($a:literal, $b:literal) => {
+        let _ = [$a..$b];
+        let _ = $a + 1..$b;
+        let _ = ($a)..($b);
+        let _ = &[1, 2, 3, 4, 5, 6, 7, 8][$a..$b];
+        for _ in ($a..$b).rev() {}
+    };
+}
+macro_rules! n {
+    ($a:expr) => {
+        m!(9, 1);
+        a!($a);
+        let _ = $a..{ 1 };
+        b!($a, 1);
+    };
+}
+macro_rules! o { ($r:tt) => { let _ = 7 $r 3; }; }
+pub fn ii() {
+    i!(a);
+    j!(LS, a);
+    k!(LS.a);
+    l!(7);
+    l!(3 + 4);
+    m!(7, 3);
+    n!(8);
+    n!(4 + 4);
+    o!(..);
+    o!(..=);
+}

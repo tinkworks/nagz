@@ -15,7 +15,7 @@ use super::consts::{self, Consts, Int, No};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{manual_map, stores, struct_pattern};
+use super::{constants, manual_map, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
@@ -471,6 +471,11 @@ fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
     let of = made::Of { db, def, body, map, spans };
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
+    let values = constants::read(&of, lints);
+    out.sites.extend(values.sites);
+    out.looked_at.extend(values.looked_at);
+    out.inferred |= values.inferred;
+    seen.extend(values.seen);
     let mut asked = Vec::new();
     for (id, expr) in body.exprs() {
         let Some((lint, ask)) = ask(body, expr).filter(|(lint, _)| lints.contains(lint)) else { continue };
@@ -524,7 +529,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
         let infer = if ask.needs_types(body) { stores::infer(db, def, body, id) } else { None };
         out.inferred |= infer.is_some();
         let verdict = match ask {
-            Ask::Remainder { right } => remainder(body, right, infer.map(|infer| Consts { db, def, body, infer })),
+            Ask::Remainder { right } => remainder(body, right, infer.map(|infer| Consts::new(db, def, (body, map), infer))),
             Ask::Call { err, receiver, callee } => infer.map_or(Verdict::Unknown, |infer| match callee {
                 // By path, clippy asks for an associated function: a function `unwrap` of a module is another.
                 Some(callee)
@@ -726,7 +731,11 @@ fn chars_chain(body: &ExpressionStore, expr: ExprId) -> Option<Chain> {
 }
 
 /// [`place_of`] for `expr`.
-fn written_at(db: &RootDatabase, map: &ExpressionStoreSourceMap, expr: ExprId) -> Option<(InFile<SyntaxNode>, FileId, TextRange)> {
+pub(super) fn written_at(
+    db: &RootDatabase,
+    map: &ExpressionStoreSourceMap,
+    expr: ExprId,
+) -> Option<(InFile<SyntaxNode>, FileId, TextRange)> {
     place_of(db, map.expr_syntax(expr).ok()?)
 }
 
@@ -840,7 +849,7 @@ fn verdict(db: &RootDatabase, def: Owner, receiver: Ty<'_>, lint: Lint, err: boo
 }
 
 /// See [`Site::attrs`].
-fn attrs(db: &RootDatabase, node: InFile<SyntaxNode>) -> Vec<String> {
+pub(super) fn attrs(db: &RootDatabase, node: InFile<SyntaxNode>) -> Vec<String> {
     let made: Vec<_> = node.as_ref().ancestors_with_macros(db).take_while(|n| n.file_id.is_macro()).collect();
     made.iter().rev().flat_map(|n| source::own_attr_nodes(&n.value).map(|a| attr_text(&a)).collect::<Vec<_>>()).collect()
 }
