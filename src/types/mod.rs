@@ -11,13 +11,14 @@
 //! - `consts`: the value of a divisor, as clippy computes it;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
-//! - `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `awaits`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is;
 //! - `stores`: the code of an item that is in its types, beside its body.
 //!
 //! What rust-analyzer can't answer is no clean answer: it is in [`Report::untyped`], and nagz exits with 4.
 
+mod awaits;
 pub(crate) mod bodies;
 mod builds;
 mod calls;
@@ -55,6 +56,8 @@ use std::time::{Duration, Instant};
 
 /// The lints that types answer.
 pub const TYPED: &[Lint] = &[
+    Lint::AwaitHoldingLock,
+    Lint::AwaitHoldingRefcellRef,
     Lint::CharsLastCmp,
     Lint::CharsNextCmp,
     Lint::ErasingOp,

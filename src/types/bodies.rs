@@ -15,7 +15,7 @@ use super::consts::{self, Consts, Int, No};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{constants, manual_map, stores, struct_pattern};
+use super::{awaits, constants, manual_map, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
@@ -67,6 +67,8 @@ pub(crate) struct Site {
     pub(crate) verdict: Verdict,
     /// Clippy has the finding only where this is allowed.
     pub(crate) allowing: Option<Aside>,
+    /// What has the levels, when that isn't what is at `range`: an `async` body has those of what it keeps.
+    pub(crate) within: Option<TextRange>,
     /// It runs only when a constant is computed.
     pub(crate) constant: bool,
     /// The attributes above it in the code that macros made of what is around it, outermost first, as [`attr_text`] gives them.
@@ -375,7 +377,7 @@ fn unexpanded(db: &RootDatabase, map: &DefMap, lints: &[Lint]) -> Vec<(FileId, T
 }
 
 /// Where `range` of `file` is written: of what a macro made, the outermost call.
-fn in_file(db: &RootDatabase, file: HirFileId, range: TextRange) -> (FileId, TextRange) {
+pub(super) fn in_file(db: &RootDatabase, file: HirFileId, range: TextRange) -> (FileId, TextRange) {
     let at = InFile::new(file, range).original_node_file_range_rooted(db);
     (at.file_id.file_id(db), at.range)
 }
@@ -402,7 +404,13 @@ fn place(db: &RootDatabase, def: Owner) -> (HirFileId, TextRange) {
     }
 }
 
-fn written(db: &RootDatabase, def: Owner) -> (FileId, TextRange) {
+/// The syntax of that item, which a macro may have made.
+pub(super) fn item_of(db: &RootDatabase, def: Owner) -> Option<InFile<SyntaxNode>> {
+    let (file, range) = place(db, def);
+    file.parse_or_expand(db).covering_element(range).into_node().map(|node| InFile::new(file, node))
+}
+
+pub(super) fn written(db: &RootDatabase, def: Owner) -> (FileId, TextRange) {
     let (file, range) = place(db, def);
     in_file(db, file, range)
 }
@@ -476,6 +484,11 @@ fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
     out.looked_at.extend(values.looked_at);
     out.inferred |= values.inferred;
     seen.extend(values.seen);
+    let awaits = awaits::read(&of, lints);
+    out.sites.extend(awaits.sites);
+    out.made.extend(awaits.made);
+    out.looked_at.extend(awaits.looked_at);
+    out.inferred |= awaits.inferred;
     let mut asked = Vec::new();
     for (id, expr) in body.exprs() {
         let Some((lint, ask)) = ask(body, expr).filter(|(lint, _)| lints.contains(lint)) else { continue };
@@ -551,7 +564,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
                 }
             }
         };
-        out.sites.push((file, Site { lint, range, key, verdict, allowing: None, constant: !runs.contains(&id), attrs }));
+        out.sites.push((file, Site { lint, range, key, verdict, allowing: None, within: None, constant: !runs.contains(&id), attrs }));
     }
     out
 }
@@ -578,8 +591,10 @@ fn bare_patterns(db: &RootDatabase, def: Owner, (body, map): (&ExpressionStore, 
             continue;
         }
         let lint = Lint::UnneededStructPattern;
-        out.sites
-            .push((file, Site { lint, range: braces, key: range.end(), verdict, allowing: None, constant: false, attrs: attrs(db, node) }));
+        out.sites.push((
+            file,
+            Site { lint, range: braces, key: range.end(), verdict, allowing: None, within: None, constant: false, attrs: attrs(db, node) },
+        ));
     }
 }
 
@@ -610,6 +625,7 @@ fn maps_by_hand(
             key: range.end(),
             verdict: Verdict::Quiet,
             allowing: None,
+            within: None,
             constant: !runs.contains(&id),
             attrs: attrs(db, node),
         };
