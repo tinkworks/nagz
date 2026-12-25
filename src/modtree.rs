@@ -871,7 +871,7 @@ pub(crate) struct View {
 }
 
 /// The names by which a `mod` with no `#[path]` may find one of the files that set a level by a `#![..]`.
-pub(crate) fn levelled(summaries: &HashMap<PathBuf, Summary>) -> HashSet<&OsStr> {
+pub(crate) fn leveled(summaries: &HashMap<PathBuf, Summary>) -> HashSet<&OsStr> {
     let set = summaries.iter().filter(|(_, s)| s.inner.attrs.iter().any(|text| predicate(text).is_none()));
     set.filter_map(|(path, _)| {
         let stem = path.file_stem()?;
@@ -881,12 +881,12 @@ pub(crate) fn levelled(summaries: &HashMap<PathBuf, Summary>) -> HashSet<&OsStr>
 }
 
 impl View {
-    /// Fill [`View::below`] for `file`, which has this `summary`. `levelled` are the [`levelled`] of `summaries`.
+    /// Fill [`View::below`] for `file`, which has this `summary`. `leveled` are the [`leveled`] of `summaries`.
     pub(crate) fn look_below(
         &mut self,
         file: &Path,
         summary: &Summary,
-        (summaries, levelled): (&HashMap<PathBuf, Summary>, &HashSet<&OsStr>),
+        (summaries, leveled): (&HashMap<PathBuf, Summary>, &HashSet<&OsStr>),
         files: &dyn Files,
     ) {
         let mut below: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
@@ -894,7 +894,7 @@ impl View {
         for decl in &summary.mods {
             let set_in = |decl: &ModDecl| {
                 // Looking for a file costs, and few set a level.
-                if decl.path.is_none() && !levelled.contains(OsStr::new(&decl.name)) {
+                if decl.path.is_none() && !leveled.contains(OsStr::new(&decl.name)) {
                     return Vec::new();
                 }
                 let of_child = loads(file, self.mod_rs, decl, files).and_then(|child| summaries.get(&child));
@@ -1504,7 +1504,7 @@ mod tests {
                 elsewhere: false,
                 below: BTreeMap::new(),
             };
-            view.look_below(root, &summaries[root], (&summaries, &levelled(&summaries)), &memory);
+            view.look_below(root, &summaries[root], (&summaries, &leveled(&summaries)), &memory);
             view.below.into_keys().map(|names| names.join("::")).collect::<Vec<_>>()
         };
         assert_eq!(below(""), ["c"]);

@@ -7,7 +7,7 @@ use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
 use crate::macros::{library, rust_files_in};
 use crate::manifest::{self, Lints};
-use crate::modtree::{Inherited, ModTree, Summary, View, inside, levelled, may_say_of_its_mod, summarize};
+use crate::modtree::{Inherited, ModTree, Summary, View, inside, leveled, may_say_of_its_mod, summarize};
 use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, LintSet, Switches};
@@ -681,14 +681,14 @@ pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, 
     let set_aside = set_aside(&packages.skip, &files, &packages, &summaries);
     let in_tree: Vec<Config> = packages.configs.iter().map(Config::without_crate_root).collect();
     let guessed = Guessed::default();
-    let levelled = levelled(&summaries);
+    let leveled = leveled(&summaries);
     let all = files.iter().zip(&read).filter(|((path, _), _)| !set_aside.contains(path)).filter_map(|((path, at), read)| {
         let text = std::str::from_utf8(&read.as_ref()?.bytes).ok()?;
         let mut crates = crates_of(tree.views(path), &packages, &in_tree);
         if crates.is_empty() {
             crates.extend(alone_as(path, source.root(), (&tree, &guessed), (&packages.configs[*at], &in_tree[*at])));
         }
-        look_below(&mut crates, path, (&summaries, &levelled), source);
+        look_below(&mut crates, path, (&summaries, &leveled), source);
         Some(InCrates { path: path.strip_prefix(source.root()).unwrap_or(path), text, crates, under: tree.under(path) })
     });
     then(&all.collect::<Vec<_>>())
@@ -1194,9 +1194,9 @@ pub(crate) fn lint_scoped(
             Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }
         })
         .collect();
-    let levelled = levelled(&summaries);
+    let leveled = leveled(&summaries);
     for (w, (path, _)) in work.iter_mut().zip(&files).filter(|(w, _)| w.lint) {
-        look_below(&mut w.crates, path, (&summaries, &levelled), source);
+        look_below(&mut w.crates, path, (&summaries, &leveled), source);
     }
     let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
     let mut done = lint_all(&work, cache, threads);
