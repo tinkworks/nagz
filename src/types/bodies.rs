@@ -10,6 +10,7 @@
 //! (`spike/hir/README.md`, "rust-analyzer loses a dependency") changes no answer: that needs an edit.
 
 use super::consts::{self, Consts, Int, No};
+use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::{manual_map, struct_pattern};
 use crate::config::Aside;
@@ -30,7 +31,7 @@ use ra_ap_hir_ty::method_resolution::CandidateId;
 use ra_ap_hir_ty::next_solver::{Ty, TyKind};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::{Crate, SourceDatabase};
-use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
+use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -99,7 +100,8 @@ pub(crate) fn may_find(text: &str, lints: &[Lint]) -> bool {
 /// isn't enough.
 fn may_find_in(call: &SyntaxNode, lints: &[Lint]) -> bool {
     let named: Vec<Lint> = lints.iter().copied().filter(|lint| !lint.needs_types()).collect();
-    may_find(&call.text().to_string(), &named) || !shapes(call, lints).is_empty()
+    let within = call.descendants_with_tokens().filter_map(NodeOrToken::into_token);
+    may_find(&call.text().to_string(), &named) || !shapes(call, lints).is_empty() || made::may_matter(within, lints)
 }
 
 /// Whether `text` has a `%` that may be a remainder's: not one at the end of a string, before a mark or in a `%=`.
@@ -114,6 +116,8 @@ fn has_remainder(text: &str) -> bool {
 #[derive(Default)]
 struct Found {
     sites: Vec<(FileId, Site)>,
+    made: Vec<(FileId, Made)>,
+    looked_at: Vec<(FileId, TextSize)>,
     /// What couldn't be read of it: where, and why.
     gaps: Vec<(FileId, TextRange, String)>,
     nested: Vec<DefWithBodyId>,
@@ -124,6 +128,10 @@ struct Found {
 #[derive(Default)]
 pub(crate) struct Answers {
     pub(crate) sites: HashMap<FileId, Vec<Site>>,
+    /// What macros make, by the file of the call.
+    pub(crate) made: HashMap<FileId, Vec<Made>>,
+    /// The numbers and names in macros' arguments that the lints of [`made::ADDED`] looked at.
+    pub(crate) looked_at: HashMap<FileId, HashSet<TextSize>>,
     pub(crate) gaps: Vec<(FileId, TextRange, String)>,
     /// The crates that have each file as a module.
     pub(crate) owners: HashMap<FileId, Vec<Crate>>,
@@ -135,7 +143,9 @@ pub(crate) struct Answers {
 pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &[Lint], threads: usize) -> Answers {
     let mut out = Answers::default();
     let mut todo = Vec::new();
-    for (krate, list) in crates.iter().zip(each(db, crates, threads, |db, krate| list_crate(db, *krate, lints))) {
+    // A macro of one crate may be called in another.
+    let writes = each(db, crates, threads, |db, krate| macros_may_write(db, *krate, lints)).into_iter().any(|w| w.unwrap_or(true));
+    for (krate, list) in crates.iter().zip(each(db, crates, threads, |db, krate| list_crate(db, *krate, lints, writes))) {
         match list {
             Ok(List { files, defs, bodies, gaps }) => {
                 for file in files {
@@ -159,6 +169,15 @@ pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &[Lint], threads:
                     out.inferred += usize::from(found.inferred);
                     out.gaps.extend(found.gaps);
                     nested.extend(found.nested);
+                    for (file, at) in found.looked_at {
+                        out.looked_at.entry(file).or_default().insert(at);
+                    }
+                    for (file, made) in found.made {
+                        let all = out.made.entry(file).or_default();
+                        if !all.contains(&made) {
+                            all.push(made);
+                        }
+                    }
                     found.sites.into_iter().for_each(|(file, site)| {
                         let sites = out.sites.entry(file).or_default();
                         // A file that two crates have gives each site twice.
@@ -233,10 +252,34 @@ struct List {
     gaps: Vec<(FileId, TextRange, String)>,
 }
 
-fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint]) -> List {
+/// The files of the modules of `map`.
+fn files_of(db: &RootDatabase, map: &DefMap) -> HashSet<FileId> {
+    map.modules().map(|(_, m)| m.definition_source(db).file_id.original_file(db).file_id(db)).collect()
+}
+
+/// Whether `krate` defines a macro that may write something of `lints`.
+fn macros_may_write(db: &RootDatabase, krate: Crate, lints: &[Lint]) -> bool {
+    let is_definition = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);
+    crate_def_map(db, krate).modules().any(|(_, module)| {
+        let file = HirFileId::from(module.definition_source(db).file_id.original_file(db));
+        let root = file.parse_or_expand(db);
+        let text = root.text();
+        // Most files define none.
+        text.to_string().contains("macro") && root.descendants().filter(is_definition).any(|n| made::may_write(&n, lints))
+    })
+}
+
+/// Whether `code`, in `file`, may have something to find: by its text, or by a macro that it calls when one
+/// of the workspace `writes` something.
+fn may_make(file: HirFileId, code: &SyntaxNode, lints: &[Lint], writes: bool) -> bool {
+    let text = code.text().to_string();
+    let calls = made::calls_a_macro(&text);
+    may_find(&text, lints) || (calls && writes) || ((file.is_macro() || calls) && made::has_a_part(code, lints))
+}
+
+fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint], writes: bool) -> List {
     let map = crate_def_map(db, krate);
-    let files = map.modules().map(|(_, m)| m.definition_source(db).file_id.original_file(db).file_id(db));
-    let files: HashSet<FileId> = files.collect();
+    let files = files_of(db, map);
     let gaps = unexpanded(db, map, lints);
     let mut defs = Vec::new();
     bodies_of(db, map, &mut defs);
@@ -244,9 +287,13 @@ fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint]) -> List {
     let mut known: HashMap<HirFileId, bool> = HashMap::new();
     defs.retain(|&def| {
         let (file, range) = place(db, def);
-        let text = || file.parse_or_expand(db).text().to_string();
-        *known.entry(file).or_insert_with(|| may_find(&text(), lints))
-            && may_find(&file.parse_or_expand(db).text().slice(range).to_string(), lints)
+        let root = || file.parse_or_expand(db);
+        *known.entry(file).or_insert_with(|| may_make(file, &root(), lints, writes))
+            && match root().covering_element(range) {
+                NodeOrToken::Node(item) => may_make(file, &item, lints, writes),
+                // No item is one token.
+                NodeOrToken::Token(_) => true,
+            }
     });
     List { files: files.into_iter().collect(), defs, bodies, gaps }
 }
@@ -335,12 +382,25 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
             out.gaps.push((file, range, "rust-analyzer can't expand this macro call".to_owned()));
         }
     }
+    let of = made::Of { db, def, body, map };
+    let (mut seen, looked_at) = of.read(lints);
+    out.looked_at = looked_at;
     let mut asked = Vec::new();
     for (id, expr) in body.exprs() {
         let Some((lint, ask)) = ask(body, expr).filter(|(lint, _)| lints.contains(lint)) else { continue };
         // One that lowering made up has no syntax. Clippy looks at no call and no comparison that a macro's definition makes; it
-        // looks at such a remainder, which `Lint::gap` has.
-        let Some((node, file, range)) = written_at(db, map, id) else { continue };
+        // looks at such a remainder.
+        let written = written_at(db, map, id);
+        if let Ask::Remainder { right } = ask
+            && of.is_of_a_definition(id, written.is_some())
+        {
+            seen.extend(made::remainder(&of, id, right));
+            if let Some((node, file, range)) = written {
+                out.looked_at.extend(key(db, map, &ask, &node, range).map(|key| (file, key)));
+            }
+            continue;
+        }
+        let Some((node, file, range)) = written else { continue };
         let Some(key) = key(db, map, &ask, &node, range) else { continue };
         asked.push(Asked { id, lint, ask, file, range, key, attrs: attrs(db, node) });
     }
@@ -360,10 +420,15 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
             out.sites.push((file, site));
         }
     }
-    if asked.is_empty() {
+    if asked.is_empty() && seen.is_empty() {
         return out;
     }
     let runs = outside_constants(!matches!(def, DefWithBodyId::FunctionId(_)), body);
+    for made::Seen { lint, expr, node, message, since, place } in seen {
+        let (file, call) = in_file(db, node.file_id, node.value.text_range());
+        let constant = !runs.contains(&expr);
+        out.made.push((file, Made { lint, at: place, message, since, call, constant, attrs: attrs(db, node) }));
+    }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.
     let infer = asked.iter().any(|a| a.ask.needs_types(body)).then(|| InferenceResult::of(db, def));
     out.inferred |= infer.is_some();
@@ -599,7 +664,7 @@ fn key(db: &RootDatabase, map: &BodySourceMap, ask: &Ask, node: &InFile<SyntaxNo
 
 /// Clippy's `modulo_one`. Its patterns ask for an unsigned 1, which a literal is whatever its type: `x % (2 - 1)` is none for an
 /// `i32`.
-fn remainder(body: &Body, right: ExprId, consts: Option<Consts<'_>>) -> Verdict {
+pub(super) fn remainder(body: &Body, right: ExprId, consts: Option<Consts<'_>>) -> Verdict {
     let value = match consts::literal(body, right) {
         Some(literal) => Ok(literal),
         None => match consts {
