@@ -1,7 +1,7 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else (or no more than what the syntax settles), 222 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
+lints that need a parse and nothing else (or no more than what the syntax settles), 223 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
 only once it is proven to be as correct as clippy's, and none is yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
@@ -185,7 +185,7 @@ Each lint is in one of two states (the owner's decision, #136):
 - **preview**: ported, and not shown to be. It reports nothing, even when `[lints]`, an attribute, `-W` or `--force-warn` names
   it, until the codebase turns it on. A lint is in preview until `PROVEN` in `src/proven.rs` has it.
 
-Today no lint is proven, so all 224 are in preview, with the two that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
+Today no lint is proven, so all 225 are in preview, with the two that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
 
 ```toml
 [workspace.metadata.nagz]                  # [package.metadata.nagz] when the root is one package
@@ -287,7 +287,7 @@ other features or for another target: by default nagz says nothing of what only 
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 222 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 223 lints,
 all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -402,7 +402,7 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
   That is one run on a clean main: it shows no false finding there, not that a failure would be found. pgmem and pgmig pass
   `cognitive_complexity` as a flag, which a run without options doesn't have (#105). What `off` names stays with the clippy step.
 - No repository but mek calls `nagz()` in its `mek/pull-request.js` yet; brrrlift and nagz (#81) have no such file.
-- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 222 lints, and of the 8 above only
+- mek runs the nagz that its `Cargo.toml` names. On 2026-12-23 and on its main at 80cf35d (read 2026-12-25) that was 06c7d635, which has 85 of the 223 lints, and of the 8 above only
   `type_complexity` and `useless_concat`. So mek has to move to a newer one before any repository switches.
 
 ### A change against its base
@@ -591,8 +591,8 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2015, 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 131
-(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 174 of the 222 have a finding in 1,000 generated crates,
+nearly triggers the ported lints: kinds of code with parts that vary (`Kind` in `tests/props/model.rs`), and one small text for each of 132
+(`tests/props/snippets.rs`), which a test holds to a finding of nagz and of clippy. 175 of the 223 have a finding in 1,000 generated crates,
 at the levels they have there (`GENERATED`). A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
@@ -774,14 +774,14 @@ the tokens of a macro's call, where nagz takes the macro to hand on the attribut
 
 ### Last fixtures run
 
-Run on 2026-12-24 on a 4 vCPU, 16 GB Linux VM (Intel Xeon @ 2.10GHz), toolchain 1.100.1, command above; a count of findings
-doesn't depend on the machine. 207 fixtures, 4373 seeded findings; every lint is on in every fixture, so the lints of
+Run on 2026-12-24 on Linux (4 vCPU Intel Xeon @ 2.10GHz, 15 GB), toolchain 1.100.1, command above; a count of findings
+doesn't depend on the machine. 209 fixtures, 4406 seeded findings; every lint is on in every fixture, so the lints of
 one find what the fixtures of the others hold.
 
 | lint | both | nagz only (false positives) | clippy only (false negatives) | |
 |---|--:|--:|--:|---|
-| `clippy::allow_attributes` | 428 | 0 | 14 |  |
-| `clippy::allow_attributes_without_reason` | 608 | 0 | 16 |  |
+| `clippy::allow_attributes` | 431 | 0 | 14 |  |
+| `clippy::allow_attributes_without_reason` | 614 | 0 | 16 |  |
 | `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
 | `clippy::approx_constant` | 80 | 0 | 0 | parity |
 | `clippy::await_holding_invalid_type` | 11 | 0 | 0 | parity |
@@ -869,6 +869,7 @@ one find what the fixtures of the others hold.
 | `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
 | `clippy::linkedlist` | 45 | 0 | 0 | parity |
 | `clippy::lint_groups_priority` | 10 | 0 | 0 | parity |
+| `clippy::macro_metavars_in_unsafe` | 33 | 0 | 0 | parity |
 | `clippy::main_recursion` | 12 | 0 | 0 | parity |
 | `clippy::manual_assert` | 17 | 0 | 0 | parity |
 | `clippy::manual_async_fn` | 12 | 0 | 0 | parity |
@@ -1002,14 +1003,14 @@ one find what the fixtures of the others hold.
 | `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
 | `clippy::zero_ptr` | 31 | 0 | 0 | parity |
 | `unsafe_code` | 22 | 0 | 0 | parity |
-| **all** | **7122** | **0** | **62** | |
+| **all** | **7164** | **0** | **62** | |
 
 The 62 findings that only clippy gives are, for 34 of them (`allow_attributes`, `allow_attributes_without_reason` and
 `print_stdout`), attributes in other macros' arguments (`tokens! { #[allow(..)] fn .. }`,
 `cfg_if!`) and in `macro_rules!` bodies, which this can't tell are kept, `allow` in a `cfg_attr` of a target (`unix`), three
 `println!`s in other macros' arguments, which this leaves to std's macros, and a `use std::println as say` in a crate where
-another file has a `macro_rules!`, which may give the name. One is a
-`let_and_return` in `levels.rs`, a lint that nagz doesn't port. The other 19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
+another file has a `macro_rules!`, which may give the name. One is a `let_and_return`, which nagz doesn't port, in
+`fixtures/levels.rs.txt`. Of the others, 19 are the misses of batch 1 of #61 (`undocumented_unsafe_blocks` 3 and `unused_self` 1, below) and of
 batch 12 (`enum_glob_use` 4 and `wildcard_imports` 11: a glob of another file, or one a file can't tell is of its own module,
 which `Lint::gap` says), and one is an `indexing_slicing` in the arguments of a macro that isn't std's. The last 7 are of the batch of #112:
 4 `unseparated_literal_suffix` and one `pub_use` in the arguments of such macros, a `pub_use` that a `macro_rules!` writes and one under `cfg(unix)`.
@@ -1059,8 +1060,7 @@ item's name or its module's after a `use` or a `mod` in its tokens (it may write
 crate's `macro_rules!` that writes a `use` or a `mod`, anywhere in its arguments, or when the type of an `impl` isn't found,
 or when names' rule (an item is exported unless it is proven hidden, which `missing_safety_doc` reads) exports it and a plain
 reading, where a name under a `cfg` hides what a glob gives in every build, doesn't; what is unknown has no finding. `macro_metavars_in_unsafe`
-isn't ported: it needs the expansion of the crate's own macros (which arm an invocation matches, which fragments are
-expressions); it stays for a tier that expands macros.
+came later (below), as it needs what the crate's own macros write.
 
 These were compared with clippy on crates.io (2026-12-20, 4 vCPU Intel Xeon @ 2.20GHz, toolchain 1.100.1, at fbc4831,
 before the review's fixes). The script that downloaded the crates isn't in the repository, so no one command reproduces
@@ -1091,7 +1091,7 @@ in the place of an item names it, and every file of the crate was found (`src/ga
 in bodies, where rustc takes an `impl` for a type outside too (`const _: () = { impl Display for S { .. } };`): each file of the crate that
 names the type is parsed for them, and for the macros called there with the type's name, but std's (`src/syntax/impls/written.rs`). Code under a `cfg` that
 the target decides, or a feature that is off, has no finding of theirs. Of the 115 lints that the census has on by default in the tiers `items` and
-`syntax`, `macro_metavars_in_unsafe` (#57) isn't ported, and `manual_map` and `unneeded_struct_pattern` need `--types` (#55, "Types").
+`syntax`, two aren't ported there: `manual_map` and `unneeded_struct_pattern`, which need `--types` (#55, "Types").
 
 These were compared with clippy 1.100.1 on the crates of a local cargo registry (2026-12-23, Apple M3 Max, macOS) with
 `scripts/offline_registry.py run --lints <the 11>`: the 80 crates of its 2,944 in which nagz has one of these findings at any level (175 findings), and
@@ -1104,6 +1104,21 @@ feature that isn't a default (`managed`). The other 152 are in crates that don't
 `new_ret_no_self` among them: those of one version of each crate (104) were read by eye, not compared with clippy. Only the seeded fixtures
 compare those lints with it. That run was before bodies were read for `impl`s; since then two of
 the 175 are gone, both right (`from_over_into` in `termwiz`, for a type that a macro's call in an `impl` names).
+
+`macro_metavars_in_unsafe`, the last of #43 that needs no type, looks at what a call of an exported macro writes, as clippy does, so a macro
+that nothing in its crate calls has no finding. A file's outline has the `unsafe` blocks of its `macro_rules!` with a metavariable in
+them. For a crate that has one, the files with that macro's name are parsed (`src/metavars.rs`), each call is matched against the macro's
+rules and written out (`src/metavars/rules.rs`), and a walk over that says which arguments are only in an `unsafe` block of the macro's
+(`src/metavars/walk.rs`). What clippy takes for an argument's place was tried on real clippy, not read off rustc: a `$x:ident` is never
+one, `$a + $b` is one place when both are `tt`, a closure is a body of its own, and so is a constant in a type or a generic argument (`[u8; $x + 1]`), and an argument that is written outside of every statement
+counts only when the call is a statement or a body's whole value. An argument that the macro hands to a macro that isn't std's isn't known,
+and has no finding. `Lint::gap` has the rest. `warn-unsafe-macro-metavars-in-private-macros` is read.
+
+It was compared with clippy 1.100.1 on 2026-12-24 (4 vCPU Intel Xeon @ 2.10GHz, Linux) with `scripts/registry.py compare DIR macro_metavars_in_unsafe`, on
+crates of the 600 that `registry.py fetch DIR --count 600` gave. Of the 24 with an exported macro that a search of the text takes for a candidate, 22 were
+compared: neither tool has a finding there. With `warn-unsafe-macro-metavars-in-private-macros` in each crate's `clippy.toml`, 60 of
+the 65 with any such macro were compared: 9 findings agree, none is nagz's alone, and 27 are clippy's alone. Those read
+were of macros that hand the argument to another macro, that have a second definition under a `cfg` or an attribute for a lint, or in a module that `cfg_if!` loads.
 
 ### Batch of #112: 12 lints of clippy's `restriction` group
 
@@ -1260,7 +1275,7 @@ before and after those changes (54,718 lines of output compared).
 
 `await_holding_invalid_type`, `disallowed_fields`, `disallowed_macros`, `disallowed_types`, `missing_enforced_import_renames`,
 `only_used_in_recursion`, `pointers_in_nomem_asm_block` and `self_only_used_in_recursion`, ported from clippy's source at its
-`rust-1.100.0` tag, in `src/syntax/uses/`. The batch's ninth, `macro_metavars_in_unsafe`, needs a macro's expansion (#57). The first five
+`rust-1.100.0` tag, in `src/syntax/uses/`. The batch's ninth, `macro_metavars_in_unsafe`, is described with the lints of #43. The first five
 say nothing without their list in `clippy.toml`. Where clippy asks for a type or for what a name resolves to, nagz decides
 only when the code settles it, and `Lint::gap` has what each misses.
 

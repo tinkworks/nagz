@@ -1,0 +1,42 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard"). Its clippy.toml sets
+// `warn-unsafe-macro-metavars-in-private-macros`.
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::undocumented_unsafe_blocks)]
+#![warn(clippy::macro_metavars_in_unsafe)]
+
+fn mmu_id(a: i32) -> i32 {
+    a
+}
+
+macro_rules! mmu_private {
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_private() {
+    let _ = mmu_private!(1);
+}
+
+#[macro_export]
+macro_rules! mmu_public {
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_public() {
+    let _ = mmu_public!(1);
+}
+
+macro_rules! mmu_private_bound {
+    ($x:expr) => {
+        {
+            let a = $x;
+            unsafe { mmu_id(a) }
+        }
+    };
+}
+
+fn mmu_call_private_bound() {
+    let _ = mmu_private_bound!(1);
+}
