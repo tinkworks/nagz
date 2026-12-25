@@ -382,7 +382,7 @@ kind of machine):
 
 - At the repositories' own levels nagz gives clippy's findings, but for 2 `map_unwrap_or` in tot whose receiver's type the text doesn't say. It misses them without flags too.
 - With each ported lint at `--force-warn` no finding is in code that the run doesn't compile. `--check-cfg-off` gives 3,950 that clippy doesn't, and the flags leave 60, in compiled code:
-  `expect` on what can't fail (`Infallible`, `!`), what `tokio::select!` makes of its arms, and 5 `doc_markdown`.
+  nearly all `expect` on what can't fail (`Infallible`, `!`), 4 at a `tokio::select!` and 5 `doc_markdown`. nagz gives all 60 without flags too.
 - 80 findings of clippy's in simee are under names that its build scripts set (`hv`, `soft`). nagz names them, and 193 more that this machine's clippy
   doesn't have, as unchecked (exit 4). No other is lost to the flags.
 
