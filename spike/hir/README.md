@@ -470,26 +470,26 @@ to 0.40 GB:
 | 4e5dbd7 | 7 | 56 | 19,568 of 93,061 (21.0%) | 2.12 s | 81.9 s | 15,373 | 0 |
 | c8c3bbc | 2 | 4 | 4 of 93,063 (0.0%) | 1.69 s | 28.7 s | 4 | 0 |
 
-nagz, 911acde..3e52294, with a build from before the last two fixes (which packages a crate's names mean).
-The first index took 24 s and has 5 MB; `check` peaked at 0.08 GB:
+nagz, 911acde..3e52294. The first index took 20 s and has 5 MB; `check` peaked at 0.08 GB. More than half of the items are of the
+vendored crates in `patched/`, which no crate of nagz's workspace has and no commit here changes, so the share of nagz's own is higher:
 
 | commit | `.rs` files | items edited | unknown | `check` | `update` after loading | bodies inferred | differences |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| 1ff91a6 | 3 | 6 | 10 of 23,115 (0.0%) | 0.23 s | 8.4 s | 9 | 0 |
-| 377c4bb | 5 | 7 | 17 of 23,116 (0.1%) | 0.46 s | 7.3 s | 15 | 0 |
-| 018361b | 14 | 80 | 1,808 of 23,169 (7.8%) | 0.49 s | 10.5 s | 1,429 | 0 |
-| 0381bdf | 4 | 17 | 2,766 of 23,184 (11.9%) | 0.24 s | 12.4 s | 2,039 | 0 |
-| d90e7ae | 3 | 20 | 2,543 of 23,190 (11.0%) | 0.24 s | 11.9 s | 2,543 | 0 |
-| 9e8e1f3 | 11 | 25 | 409 of 23,205 (1.8%) | 0.34 s | 9.2 s | 316 | 0 |
-| 39ebdee | 10 | 30 | 1,790 of 23,221 (7.7%) | 0.47 s | 9.7 s | 1,500 | 0 |
-| a1bade2 | 0 | 0 | 0 of 23,221 (0.0%) | 0.12 s | 6.2 s | 0 | 0 |
-| 83c263f | 17 | 190 | 3,437 of 23,381 (14.7%) | 0.73 s | 12.9 s | 2,577 | 0 |
-| 3e52294 | 13 | 65 | 2,412 of 23,411 (10.3%) | 0.56 s | 13.6 s | 2,003 | 0 |
+| 1ff91a6 | 3 | 6 | 10 of 23,115 (0.0%) | 0.27 s | 8.3 s | 9 | 0 |
+| 377c4bb | 5 | 7 | 17 of 23,116 (0.1%) | 0.40 s | 8.4 s | 15 | 0 |
+| 018361b | 14 | 80 | 1,808 of 23,169 (7.8%) | 0.55 s | 10.3 s | 1,429 | 0 |
+| 0381bdf | 4 | 17 | 2,766 of 23,184 (11.9%) | 0.23 s | 11.4 s | 2,039 | 0 |
+| d90e7ae | 3 | 20 | 2,543 of 23,190 (11.0%) | 0.25 s | 11.4 s | 2,543 | 0 |
+| 9e8e1f3 | 11 | 25 | 409 of 23,205 (1.8%) | 0.39 s | 8.3 s | 316 | 0 |
+| 39ebdee | 10 | 30 | 1,790 of 23,221 (7.7%) | 0.45 s | 10.7 s | 1,500 | 0 |
+| a1bade2 | 0 | 0 | 0 of 23,221 (0.0%) | 0.14 s | 7.1 s | 0 | 0 |
+| 83c263f | 17 | 190 | 3,437 of 23,381 (14.7%) | 0.90 s | 11.7 s | 2,577 | 0 |
+| 3e52294 | 13 | 65 | 2,412 of 23,411 (10.3%) | 0.58 s | 12.7 s | 2,003 | 0 |
 
 - **It is exact**: no fact, read or byte differs on any of the 16. An earlier build differed on simee in which packages see which: a
   new example is a crate more without a change of a manifest (`a_new_example_is_a_crate_that_an_update_sees`).
 - **`check` is not under a second on simee**: 1.4 s with nothing changed, 1.7 to 2.7 s with a commit. Reading the index and the files is
-  most of the first. On nagz it is 0.1 to 0.7 s.
+  most of the first. On nagz it is 0.1 to 0.9 s.
 - **How much stays known depends on the commit**: 80 to 100% on simee. An edited type or trait that much else holds takes its holders
   along, whether or not their answers change.
 - **`update` infers little and still takes 24 s and more**: loading comes before it, and every crate's names are resolved again.
