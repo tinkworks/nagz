@@ -1,6 +1,6 @@
 //! clippy's walk over what a call writes: which of the call's expressions are in an `unsafe` block of the macro's, and in none.
 
-use super::rules::{BEFORE, Expansion, From, Segment, Unsure, body, expressions};
+use crate::expansion::rules::{BEFORE, Expansion, From, Segment, Unsure, body, expressions};
 use ra_ap_syntax::ast::{self, BlockModifier, HasArgList, HasGenericArgs, HasModuleItem};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};

@@ -50,8 +50,9 @@ fn pieces() -> Vec<String> {
 /// place, took 203 s. Batch 12 of #61 left the thinnest piece 46 cuts at 20 million, under the floor, so the budget
 /// grew by 7.5% to keep it at 51; batch 22 left it 49, and the budget grew by 5% (2026-12-23). The
 /// fixtures of the lints on panics (#103) left it 49 too, so it grew by 5% again,
-/// and so did the 12 fixtures of the lints on `impl`s and signatures (#43): 4.6% more.
-const BUDGET: u64 = 24_800_000;
+/// and so did the 12 fixtures of the lints on `impl`s and signatures (#43): 4.6% more. The fixture of what macros write (#109)
+/// left it 49 once more, for 5% more (2026-12-25).
+const BUDGET: u64 = 26_000_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

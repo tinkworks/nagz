@@ -2,11 +2,13 @@
 
 use crate::nesting;
 use ra_ap_syntax::ast::{self, HasModuleItem};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{Edition, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
 use std::ops::Range;
 
 /// The most bytes that a call may expand to, and the most tokens it may be given: one past them isn't looked into.
 const LONGEST: usize = 1 << 16;
+/// The same where all of a file's calls have a bound ([`super::MOST_WRITTEN`]).
+const LONGEST_WIDE: usize = super::MOST_WRITTEN;
 const MOST_TOKENS: usize = 4_096;
 
 /// The most places at which an argument may end that are tried.
@@ -20,12 +22,12 @@ const JOINED: [&str; 25] = [
 
 /// What a call can't be told of: a part of `macro_rules!` that isn't read here, or a text that isn't understood.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Unsure;
+pub(crate) struct Unsure;
 
 /// A token, or a group with what is in it, by its place in its text.
 #[derive(Clone, Debug)]
-pub(super) struct Tree {
-    pub(super) at: Range<usize>,
+pub(crate) struct Tree {
+    pub(crate) at: Range<usize>,
     kind: SyntaxKind,
     inner: Option<Vec<Tree>>,
 }
@@ -46,7 +48,7 @@ impl Tree {
 }
 
 /// What is between the delimiters of `group`, a `TOKEN_TREE`. The places are from the start of the file of `group`.
-pub(super) fn trees(group: &SyntaxNode) -> Vec<Tree> {
+pub(crate) fn trees(group: &SyntaxNode) -> Vec<Tree> {
     let mut out: Vec<Tree> = Vec::new();
     let mut children = group.children_with_tokens().skip(1).peekable();
     while let Some(child) = children.next() {
@@ -82,11 +84,56 @@ fn joined(trees: Vec<Tree>, text: &str) -> Vec<Tree> {
 }
 
 /// [`trees`], joined, for a call's arguments; `None` when there are too many.
-pub(super) fn arguments(group: &SyntaxNode, text: &str) -> Result<Vec<Tree>, Unsure> {
+pub(crate) fn arguments(group: &SyntaxNode, text: &str) -> Result<Vec<Tree>, Unsure> {
     if group.descendants_with_tokens().take(MOST_TOKENS + 1).count() > MOST_TOKENS {
         return Err(Unsure);
     }
     Ok(joined(trees(group), text))
+}
+
+/// The edition whose keywords are looked for: the one that has the most.
+const KEYWORDS: Edition = Edition::Edition2024;
+
+/// Whether `token` is the name of a type of numbers.
+fn is_number_type(token: &str) -> bool {
+    let size = token.strip_prefix(['i', 'u', 'f']);
+    size.is_some_and(|size| matches!(size, "8" | "16" | "32" | "64" | "128" | "size")) && token != "f8" && token != "fsize"
+}
+
+/// Words that a lint may have something to say of where a call gives them, beside the keywords: names that aren't to be used.
+const TELLING: [&str; 3] = ["baz", "foo", "quux"];
+
+/// `text`, which a macro is given, with one sign for every type of numbers; `None` when a lint may find something in it. A macro that
+/// is given two texts that are the same then writes the same but for those types, and no lint that looks there
+/// ([`crate::Lint::within`]) tells one of them from another: what one of the two writes is enough.
+pub(crate) fn but_for_number_types(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut any = false;
+    while let Some(first) = rest.chars().next() {
+        let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+        if end == 0 {
+            if !(first.is_whitespace() || matches!(first, ',' | ':' | ';' | '.' | '(' | ')' | '<' | '>' | '=' | '@')) {
+                return None;
+            }
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        let word = &rest[..end];
+        let is_plain =
+            word.len() > 1 && first.is_alphabetic() && !TELLING.contains(&word) && SyntaxKind::from_keyword(word, KEYWORDS).is_none();
+        if is_number_type(word) {
+            any = true;
+            out.push('#');
+        } else if is_plain || matches!(word, "0" | "1") {
+            out.push_str(word);
+        } else {
+            return None;
+        }
+        rest = &rest[end..];
+    }
+    any.then_some(out)
 }
 
 /// The kinds of fragment that are told apart here.
@@ -100,10 +147,13 @@ enum Fragment {
     Ty,
     Path,
     Pat,
+    /// One without a `|` outside of parentheses, which `pat` was before edition 2021.
+    PatParam,
     Block,
     Stmt,
     Meta,
     Vis,
+    Item,
 }
 
 fn fragment(name: &str) -> Option<Fragment> {
@@ -115,11 +165,13 @@ fn fragment(name: &str) -> Option<Fragment> {
         "tt" => Fragment::Tt,
         "ty" => Fragment::Ty,
         "path" => Fragment::Path,
-        "pat" | "pat_param" => Fragment::Pat,
+        "pat" => Fragment::Pat,
+        "pat_param" => Fragment::PatParam,
         "block" => Fragment::Block,
         "stmt" => Fragment::Stmt,
         "meta" => Fragment::Meta,
         "vis" => Fragment::Vis,
+        "item" => Fragment::Item,
         _ => return None,
     })
 }
@@ -225,11 +277,25 @@ fn variables(parts: &[Part], out: &mut Vec<String>) {
     }
 }
 
+/// The variable of a `#[$name:meta]` that `parts` start with, which a doc comment is one of too.
+fn doc_slot<'p>(parts: &'p [Part], text: &str) -> Option<&'p str> {
+    let [Part::Token(pound), Part::Group(group, inner), ..] = parts else { return None };
+    let [Part::Variable(name, fragment)] = inner.as_slice() else { return None };
+    let may = pound.text(text) == "#" && group.opens(text) == Some(b'[') && matches!(fragment, None | Some(Fragment::Meta));
+    may.then_some(name)
+}
+
+fn is_doc(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::INNER_DOC_COMMENT | SyntaxKind::OUTER_DOC_COMMENT)
+}
+
 struct Matcher<'t> {
     /// The text of the definition, and that of the call.
     rule: &'t str,
     call: &'t str,
     year: u16,
+    /// Whether an `item`, and an attribute that says something of a build or a level, may be a fragment.
+    wide: bool,
 }
 
 impl Matcher<'_> {
@@ -237,7 +303,21 @@ impl Matcher<'_> {
     /// matches, so the first one is the way.
     fn some(&self, parts: &[Part], trees: &[Tree], out: &mut Bindings) -> Result<Option<usize>, Unsure> {
         let mut at = 0;
-        for part in parts {
+        let mut places = 0..parts.len();
+        while let Some(i) = places.next() {
+            let part = &parts[i];
+            if let Some(tree) = trees.get(at).filter(|t| is_doc(t.kind)) {
+                if let Some(name) = doc_slot(&parts[i..], self.rule) {
+                    out.push((name.to_string(), Bound::One(Fragment::Meta, tree.at.clone())));
+                    at += 1;
+                    places.next();
+                    continue;
+                }
+                // It is the tokens of a `#[doc = ".."]`, which aren't written here.
+                if matches!(part, Part::Token(t) if matches!(t.text(self.rule), "#" | "!") || is_doc(t.kind)) {
+                    return Err(Unsure);
+                }
+            }
             match part {
                 Part::Token(token) => {
                     if trees.get(at).is_none_or(|t| t.inner.is_some() || t.text(self.call) != token.text(self.rule)) {
@@ -268,14 +348,23 @@ impl Matcher<'_> {
                     out.push((name.clone(), Bound::One(fragment, place)));
                     at += taken;
                 }
-                Part::Repeat(inner, separator, op) => at += self.repeated(inner, separator.as_ref(), *op, &trees[at..], out)?,
+                Part::Repeat(inner, separator, op) => {
+                    let Some(taken) = self.repeated(inner, separator.as_ref(), *op, &trees[at..], out)? else { return Ok(None) };
+                    at += taken;
+                }
             }
         }
-        // `+` that nothing matched is told apart by its bindings: see `repeated`.
         Ok(Some(at))
     }
 
-    fn repeated(&self, inner: &[Part], separator: Option<&Tree>, op: u8, trees: &[Tree], out: &mut Bindings) -> Result<usize, Unsure> {
+    fn repeated(
+        &self,
+        inner: &[Part],
+        separator: Option<&Tree>,
+        op: u8,
+        trees: &[Tree],
+        out: &mut Bindings,
+    ) -> Result<Option<usize>, Unsure> {
         let (mut at, mut rounds) = (0, Vec::new());
         while at < trees.len() && (op != b'?' || rounds.is_empty()) {
             let mut from = at;
@@ -296,11 +385,8 @@ impl Matcher<'_> {
             let of_it = rounds.iter().filter_map(|r| r.iter().find(|(n, _)| *n == name)).map(|(_, bound)| bound.clone()).collect();
             out.push((name, Bound::Many(of_it)));
         }
-        if op == b'+' && rounds.is_empty() {
-            // It may be another rule's.
-            return Err(Unsure);
-        }
-        Ok(at)
+        // One that a `+` needs isn't there: the call is another rule's.
+        Ok((op != b'+' || !rounds.is_empty()).then_some(at))
     }
 
     /// Whether the parts match `trees` to the last.
@@ -334,22 +420,46 @@ impl Matcher<'_> {
                 Ok(Some(1 + usize::from(scoped)))
             }
             // What one says of a build or a level isn't read.
-            Fragment::Meta if matches!(text, "allow" | "cfg" | "cfg_attr" | "deny" | "expect" | "forbid" | "test" | "unsafe" | "warn") => {
+            Fragment::Item if !self.wide => Err(Unsure),
+            Fragment::Item => self.item(trees),
+            Fragment::Meta
+                if !self.wide
+                    && matches!(text, "allow" | "cfg" | "cfg_attr" | "deny" | "expect" | "forbid" | "test" | "unsafe" | "warn") =>
+            {
                 Err(Unsure)
             }
             Fragment::Meta if !first.is_name(self.call) => Err(Unsure),
             Fragment::Meta => self.shortest(trees, &["=>", ",", ";"], ("#[", "] let _ = 1;")).map(Some),
-            Fragment::Pat => self.shortest(trees, &["=>", ",", "=", "|", "if", "in"], ("let ", " = 1;")).map(Some),
+            Fragment::Pat if self.year >= 2021 => {
+                self.shortest(trees, &["=>", ",", "=", "if", "in"], ("let _ = match 1 { ", " => 1 };")).map(Some)
+            }
+            Fragment::Pat | Fragment::PatParam => self.shortest(trees, &["=>", ",", "=", "|", "if", "in"], ("let ", " = 1;")).map(Some),
         }
+    }
+
+    /// How many of `trees` are one item, which ends in a `;` or a `}`; `None` when they don't start with one.
+    fn item(&self, trees: &[Tree]) -> Result<Option<usize>, Unsure> {
+        let first = trees.first().ok_or(Unsure)?;
+        if first.kind.is_literal() || first.inner.is_some() {
+            return Ok(None);
+        }
+        let ends = |n: &usize| trees[n - 1].opens(self.call) == Some(b'{') || trees[n - 1].text(self.call) == ";";
+        let is_one = |n: &usize| {
+            let list = statement(&self.call[first.at.start..trees[n - 1].at.end], self.year);
+            list.is_some_and(|l| matches!(l.statements().next(), Some(ast::Stmt::Item(_))))
+        };
+        (1..=trees.len()).filter(ends).take(MOST_ENDS).find(is_one).map(Some).ok_or(Unsure)
     }
 
     /// The fewest of `trees` that are Rust between `around` and that are the last ones, or before one of `ends`: rustc asks that a
     /// rule has one of those after the fragment.
     fn shortest(&self, trees: &[Tree], ends: &[&str], around: (&str, &str)) -> Result<usize, Unsure> {
+        // Of `$($t:ty)*`, one is after another: a type doesn't go on with a name.
+        let is_type = around.0 == "let _: " && self.wide && self.year >= 2018;
         let may_end = |n: &usize| {
             trees.get(*n).is_none_or(|t| match t.opens(self.call) {
                 Some(open) => ends.iter().any(|e| e.as_bytes() == [open]),
-                None => ends.contains(&t.text(self.call)),
+                None => ends.contains(&t.text(self.call)) || is_type && t.is_name(self.call),
             })
         };
         let from = trees.first().ok_or(Unsure)?.at.start;
@@ -371,10 +481,10 @@ fn statement(text: &str, year: u16) -> Option<ast::StmtList> {
 }
 
 /// What is before the text in [`body`].
-pub(super) const BEFORE: &str = "fn f() {";
+pub(crate) const BEFORE: &str = "fn f() {";
 
 /// The statements of a function's body `text`; `None` when they have an error or something is outside of them.
-pub(super) fn body(text: &str, year: u16) -> Option<ast::StmtList> {
+pub(crate) fn body(text: &str, year: u16) -> Option<ast::StmtList> {
     let parse = nesting::parse(&format!("{BEFORE}{text}\n}}"), nesting::edition(year))?;
     if !parse.errors().is_empty() {
         return None;
@@ -415,7 +525,7 @@ fn starts_an_expression(tree: &Tree, text: &str) -> bool {
 
 /// Where a part of an expansion comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum From {
+pub(crate) enum From {
     /// The definition.
     Rule,
     /// An argument that the parser takes as one thing: an expression, a literal or a block.
@@ -428,18 +538,25 @@ pub(super) enum From {
 
 /// A part of an expansion: where it is, and the place in the text of the call or the definition.
 #[derive(Clone, Debug)]
-pub(super) struct Segment {
-    pub(super) at: Range<usize>,
-    pub(super) of: Range<usize>,
-    pub(super) from: From,
+pub(crate) struct Segment {
+    pub(crate) at: Range<usize>,
+    pub(crate) of: Range<usize>,
+    pub(crate) from: From,
 }
 
 /// What a call writes.
 #[derive(Debug, Default)]
-pub(super) struct Expansion {
-    pub(super) text: String,
+pub(crate) struct Expansion {
+    pub(crate) text: String,
     /// In order, without a gap but for spaces.
-    pub(super) segments: Vec<Segment>,
+    pub(crate) segments: Vec<Segment>,
+    /// See [`Matcher::wide`]. A number or a name has no parentheses around it then: the length of an array may be one.
+    wide: bool,
+}
+
+/// Whether `text` is a name, a number or a field of a name.
+fn is_atom(text: &str) -> bool {
+    text.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')) && !text.contains("..")
 }
 
 impl Expansion {
@@ -448,18 +565,29 @@ impl Expansion {
             return Ok(());
         }
         let start = self.text.len();
-        if start + text.len() > LONGEST {
+        if start + text.len() > if self.wide { LONGEST_WIDE } else { LONGEST } {
             return Err(Unsure);
         }
         let (open, close) = if parenthesized { ("(", ")") } else { ("", "") };
         self.text.extend([open, text, close]);
+        let ends_a_line = text.starts_with("//");
         self.segments.push(Segment { at: start..self.text.len(), of, from });
-        self.text.push(' ');
+        self.text.push(if ends_a_line { '\n' } else { ' ' });
         Ok(())
     }
 
     fn write(&mut self, parts: &[Part], bound: &Bindings, rule: &str, call: &str) -> Result<(), Unsure> {
-        for part in parts {
+        let mut places = 0..parts.len();
+        while let Some(i) = places.next() {
+            let part = &parts[i];
+            if let Some(name) = doc_slot(&parts[i..], rule)
+                && let Some((_, Bound::One(Fragment::Meta, of))) = bound.iter().find(|(n, _)| n == name)
+                && call[of.clone()].starts_with('/')
+            {
+                self.push(&call[of.clone()], of.clone(), From::Other, false)?;
+                places.next();
+                continue;
+            }
             match part {
                 Part::Token(t) => self.push(t.text(rule), t.at.clone(), From::Rule, false)?,
                 Part::Group(t, inner) => {
@@ -473,16 +601,22 @@ impl Expansion {
                     let text = &call[of.clone()];
                     let from = match fragment {
                         Fragment::Expr | Fragment::Literal | Fragment::Block => From::Whole,
-                        Fragment::Tt | Fragment::Stmt => From::Tokens,
+                        Fragment::Tt | Fragment::Stmt | Fragment::Item => From::Tokens,
                         Fragment::Ident
                         | Fragment::Lifetime
                         | Fragment::Ty
                         | Fragment::Path
                         | Fragment::Pat
+                        | Fragment::PatParam
                         | Fragment::Meta
                         | Fragment::Vis => From::Other,
                     };
-                    self.push(text, of.clone(), from, *fragment == Fragment::Expr || text.starts_with('-') && from == From::Whole)?;
+                    self.push(
+                        text,
+                        of.clone(),
+                        from,
+                        *fragment == Fragment::Expr && !(self.wide && is_atom(text)) || text.starts_with('-') && from == From::Whole,
+                    )?;
                 }
                 Part::Repeat(inner, separator, _) => {
                     let mut names = Vec::new();
@@ -496,7 +630,25 @@ impl Expansion {
                     if rounds.iter().any(|n| *n != count) {
                         return Err(Unsure);
                     }
+                    // One round for all that have other types of numbers, in the reading that is for lints, where each is a whole item or
+                    // statement: of `$($t)*` each may be one token.
+                    let is_whole = separator.is_none()
+                        && match inner.last() {
+                            Some(Part::Group(group, _)) => inner.len() > 1 && group.opens(rule) == Some(b'{'),
+                            Some(Part::Token(token)) => token.text(rule) == ";",
+                            _ => false,
+                        };
+                    let key = |b: &Bound| if let Bound::One(_, at) = b { but_for_number_types(&call[at.clone()]) } else { None };
+                    let mut seen: Vec<Vec<String>> = Vec::new();
                     for round in 0..count {
+                        let all = bound.iter().filter(|(n, _)| self.wide && is_whole && names.contains(n));
+                        let given = all.filter_map(|(_, b)| if let Bound::Many(all) = b { all.get(round) } else { None });
+                        if let Some(keys) = given.map(key).collect::<Option<Vec<String>>>().filter(|keys| !keys.is_empty()) {
+                            if seen.contains(&keys) {
+                                continue;
+                            }
+                            seen.push(keys);
+                        }
                         if let Some(separator) = separator.as_ref().filter(|_| round > 0) {
                             self.push(separator.text(rule), separator.at.clone(), From::Rule, false)?;
                         }
@@ -514,24 +666,30 @@ impl Expansion {
 }
 
 /// A definition's text and what is between its delimiters.
-pub(super) struct Definition<'t> {
-    pub(super) text: &'t str,
-    pub(super) trees: Vec<Tree>,
+pub(crate) struct Definition<'t> {
+    pub(crate) text: &'t str,
+    pub(crate) trees: Vec<Tree>,
+    at: TextSize,
 }
 
 impl<'t> Definition<'t> {
-    pub(super) fn new(group: &SyntaxNode, text: &'t str) -> Definition<'t> {
-        Definition { text, trees: joined(trees(group), text) }
+    pub(crate) fn new(group: &SyntaxNode, text: &'t str) -> Definition<'t> {
+        Definition { text, trees: joined(trees(group), text), at: group.text_range().start() }
+    }
+
+    /// Where it is, which tells it from the file's others.
+    pub(crate) fn at(&self) -> TextSize {
+        self.at
     }
 
     /// What a call with the arguments `given`, in the text `call`, writes in the edition `year`.
-    pub(super) fn expand(&self, given: &[Tree], call: &str, year: u16) -> Result<Expansion, Unsure> {
-        let matcher = Matcher { rule: self.text, call, year };
+    pub(crate) fn expand(&self, given: &[Tree], call: &str, year: u16, wide: bool) -> Result<Expansion, Unsure> {
+        let matcher = Matcher { rule: self.text, call, year, wide };
         for rule in rules(&self.trees, self.text)? {
             let inner = |t: &Tree, matcher| parts(t.inner.as_deref().unwrap_or_default(), self.text, matcher);
             let mut bound = Bindings::new();
             if matcher.all(&inner(rule.matches, true)?, given, &mut bound)? {
-                let mut out = Expansion::default();
+                let mut out = Expansion { wide, ..Expansion::default() };
                 out.write(&inner(rule.writes, false)?, &bound, self.text, call)?;
                 return Ok(out);
             }
@@ -541,9 +699,9 @@ impl<'t> Definition<'t> {
 }
 
 /// The arguments of a macro of std's, by their places: expressions with a `,` between them, or one and then a pattern.
-pub(super) fn expressions(group: &SyntaxNode, text: &str, year: u16, pattern: bool) -> Result<Vec<Range<usize>>, Unsure> {
+pub(crate) fn expressions(group: &SyntaxNode, text: &str, year: u16, pattern: bool) -> Result<Vec<Range<usize>>, Unsure> {
     let given = arguments(group, text)?;
-    let matcher = Matcher { rule: "", call: text, year };
+    let matcher = Matcher { rule: "", call: text, year, wide: false };
     let (mut out, mut rest) = (Vec::new(), given.as_slice());
     while !rest.is_empty() {
         let taken = matcher.shortest(rest, &[","], ("(", ")"))?;

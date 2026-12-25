@@ -20,6 +20,7 @@ pub mod diagnostic;
 #[cfg(feature = "types")]
 pub mod doclinks;
 mod duplicate_mod;
+mod expansion;
 mod files;
 mod fix;
 mod gaps;

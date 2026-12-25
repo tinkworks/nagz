@@ -6,9 +6,9 @@
 //! calls of those macros against their rules ([`rules`]) and walks what each writes as clippy does ([`walk`]). What it can't tell
 //! gives no finding, which [`GAP`] lists. Only the files that have such a macro's name are parsed.
 
-mod rules;
 mod walk;
 
+use crate::expansion::rules::{self, Definition};
 use crate::gated::{Candidate, Gate, Via, When, builds_of, in_modules, levels_of};
 use crate::krate::Crate;
 use crate::outline::{At, Item, attrs_between};
@@ -17,7 +17,6 @@ use crate::texts::Texts;
 use crate::{Config, Finding, Level, Lint, nesting};
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
-use rules::Definition;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -284,7 +283,7 @@ fn found(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) -> Found {
                 continue;
             }
             let text = call.text.as_deref().unwrap_or(&from.text);
-            let expansion = rules::arguments(given.syntax(), text).and_then(|g| definition.expand(&g, text, config.edition));
+            let expansion = rules::arguments(given.syntax(), text).and_then(|g| definition.expand(&g, text, config.edition, false));
             let Ok(expansion) = expansion else { continue };
             let at_each = call.depths.iter().map(|&d| walk::Walk::blocks(&expansion, d, config.edition, &own).unwrap_or_default());
             let blocks = at_each.reduce(|a, b| &a & &b).unwrap_or_default();

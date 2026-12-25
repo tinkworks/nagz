@@ -1,0 +1,206 @@
+// What the macros of a file write (src/expansion.rs): the code of a definition, which some lints look at, and what a call gives.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction, unsafe_code)] //~ clippy::allow_attributes_without_reason
+#![warn(clippy::allow_attributes, clippy::allow_attributes_without_reason, clippy::disallowed_names, clippy::double_comparisons, clippy::else_if_without_else, clippy::empty_loop, clippy::ignore_without_reason, clippy::manual_range_patterns, clippy::mixed_case_hex_literals, clippy::needless_bool, clippy::needless_pub_self, clippy::needless_return, clippy::print_stdout, clippy::pub_with_shorthand, clippy::single_char_lifetime_names, clippy::unreadable_literal, clippy::unseparated_literal_suffix, clippy::unwrap_used, clippy::zero_prefixed_literal, unsafe_code)]
+
+// A definition that is called, twice: each finding is there once.
+macro_rules! constants {
+    ($name:ident) => {
+        #[allow(dead_code)] //~ clippy::allow_attributes
+        //~^ clippy::allow_attributes_without_reason
+        pub(self) const $name: u32 = 0777; //~ clippy::needless_pub_self
+        //~^ clippy::pub_with_shorthand
+        //~^^ clippy::zero_prefixed_literal
+    };
+}
+constants!(FIRST);
+constants!(SECOND);
+
+// One that nothing calls has none.
+macro_rules! never_called {
+    () => {
+        #[allow(dead_code)]
+        const NEVER: u32 = 0777;
+    };
+}
+
+// The rule that a call doesn't match has none either.
+macro_rules! two_rules {
+    (one) => {
+        const ONE: u32 = 01;
+    };
+    (two) => {
+        const TWO: u32 = 02; //~ clippy::zero_prefixed_literal
+    };
+}
+two_rules!(two);
+
+// An attribute that the call gives, in the brackets of the definition: clippy's `allow_attributes` takes it for a proc macro's.
+macro_rules! getters {
+    ($($(#[$meta:meta])* $vis:vis $name:ident: $ty:ty),* $(,)?) => {
+        $($(#[$meta])* #[allow(dead_code)] $vis fn $name(o: Option<$ty>) -> $ty { o.unwrap() })* //~ clippy::allow_attributes
+        //~^ clippy::allow_attributes_without_reason
+        //~^^ clippy::ignore_without_reason
+    };
+}
+getters! {
+    /// With docs.
+    #[allow(unused, reason = "from the call")]
+    #[ignore]
+    pub(self) one: u8, //~ clippy::needless_pub_self
+    //~^ clippy::pub_with_shorthand
+    two: u16,
+}
+
+// A macro that hands on all that it is given.
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+same! {
+    #[allow(dead_code)] //~ clippy::allow_attributes
+    //~^ clippy::allow_attributes_without_reason
+    fn given<'a>(x: &'a Option<u8>) -> u32 { //~ clippy::single_char_lifetime_names
+        println!("given"); //~ clippy::print_stdout
+        let foo = x.unwrap(); //~ clippy::disallowed_names
+        //~^ clippy::unwrap_used
+        if x.is_some() {
+            return 1;
+        } else if x.is_none() { //~ clippy::else_if_without_else
+            loop {} //~ clippy::empty_loop
+        }
+        return 1234567; //~ clippy::needless_return
+        //~^ clippy::unreadable_literal
+    }
+}
+
+// By an item, and through a second macro.
+macro_rules! outer {
+    ($($t:tt)*) => { inner! { $($t)* } };
+}
+macro_rules! inner {
+    ($e:expr; $i:item) => {
+        fn inner_value() -> u32 { let _ = 1u8; $e } //~ clippy::unseparated_literal_suffix
+        $i
+    };
+}
+outer! {
+    7654321; //~ clippy::unreadable_literal
+    pub(self) unsafe fn item(x: Option<u8>) { x.unwrap(); } //~ clippy::needless_pub_self
+    //~^ clippy::pub_with_shorthand
+    //~^^ clippy::unwrap_used
+    //~^^^ unsafe_code
+}
+
+// Expressions, statements, blocks and patterns.
+macro_rules! arm {
+    ($p:pat => $e:expr) => { match 5 { $p => $e, _ => 0x1aBc } }; //~ clippy::mixed_case_hex_literals
+}
+macro_rules! block {
+    ($b:block) => { { let _ = 2u8; $b } }; //~ clippy::unseparated_literal_suffix
+}
+macro_rules! lets {
+    ($($n:ident: $t:ty = $v:expr),* $(,)?) => { $(let $n: $t = $v;)* };
+}
+macro_rules! compare {
+    ($a:expr, $b:expr) => { $a == $b || $a < $b };
+}
+macro_rules! statement {
+    ($s:stmt) => { $s; };
+}
+fn places() -> bool {
+    let _ = arm!(1 | 2 | 3 => 1234567); //~ clippy::manual_range_patterns
+    //~^ clippy::unreadable_literal
+    let _ = block!({ let foo = 7u8; foo }); //~ clippy::disallowed_names
+    //~^ clippy::unseparated_literal_suffix
+    lets!(foo: u32 = 1234567u32, other: u8 = 03); //~ clippy::disallowed_names
+    //~^ clippy::unreadable_literal
+    //~^^ clippy::unseparated_literal_suffix
+    //~^^^ clippy::zero_prefixed_literal
+    statement!(let bar = 7654321); //~ clippy::unreadable_literal
+    compare!(1, 2)
+}
+
+// The code that clippy leaves alone when a definition has it.
+macro_rules! left_alone {
+    ($x:expr, $m:ident) => {
+        fn left_alone() -> bool {
+            println!("a");
+            let foo = 1234567;
+            let _ = $x.$m();
+            if foo > 1 { return true; } else { return false; }
+        }
+    };
+}
+left_alone!(Some(1), unwrap);
+
+// A `print!` that the call gives, with what is right around it or not, and an expression in parentheses of the definition's.
+macro_rules! print_in {
+    ($e:expr) => {{ let _ = (|| $e)(); drop($e); }};
+}
+macro_rules! print_as {
+    ($s:stmt) => { $s; };
+}
+macro_rules! named {
+    ($name:ident $not:tt $given:tt) => { $name $not $given };
+}
+macro_rules! parens {
+    ($e:expr) => { ($e) };
+}
+fn prints(a: u32, b: u32) -> bool {
+    print_in!(println!("a"));
+    print_as!(println!("b")); //~ clippy::print_stdout
+    named!(println ! ("c"));
+    parens!(a == b || a < b) //~ clippy::double_comparisons
+}
+
+// The functions of an `impl`.
+struct S;
+macro_rules! methods {
+    ($($name:ident)*) => { $(pub(self) fn $name<'a>(&'a self) -> &'a Self { self })* }; //~ clippy::single_char_lifetime_names
+}
+impl S {
+    methods!(three four);
+}
+macro_rules! marker {
+    ($t:ty) => { unsafe impl Send for $t {} }; //~ unsafe_code
+}
+struct Pointer(*const u8);
+marker!(Pointer);
+
+// The last definition before a call is the one it is of, in the scopes around it.
+macro_rules! again {
+    () => { const AGAIN_1: u32 = 03; }; //~ clippy::zero_prefixed_literal
+}
+again!();
+macro_rules! again {
+    () => { const AGAIN_2: u32 = 04; }; //~ clippy::zero_prefixed_literal
+}
+again!();
+fn scopes() {
+    macro_rules! again {
+        () => { let _ = 05; }; //~ clippy::zero_prefixed_literal
+    }
+    again!();
+}
+
+// The levels are those at the call, and those in what it writes.
+macro_rules! numbers {
+    ($n:ident, $m:ident) => {
+        const $n: u32 = 06;
+        #[allow(clippy::zero_prefixed_literal)] //~ clippy::allow_attributes
+        //~^ clippy::allow_attributes_without_reason
+        const $m: u32 = 07;
+    };
+}
+#[allow(clippy::zero_prefixed_literal)] //~ clippy::allow_attributes
+//~^ clippy::allow_attributes_without_reason
+mod allowed {
+    numbers!(A, B);
+}
+macro_rules! more_numbers {
+    ($n:ident, $m:ident) => {
+        const $n: u32 = 010; //~ clippy::zero_prefixed_literal
+        #[allow(clippy::zero_prefixed_literal, reason = "a test")] //~ clippy::allow_attributes
+        const $m: u32 = 011;
+    };
+}
+more_numbers!(C, D);

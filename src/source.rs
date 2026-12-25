@@ -2,7 +2,9 @@
 
 use crate::builds::{Having, surely_has};
 use crate::config::{Aside, Set, sets_a_level};
+use crate::lints::Within;
 use crate::modtree::{Inherited, View, attr_text};
+use crate::preview::LintSet;
 use crate::syntax::arguments::{OwnMacros, StdNames};
 use crate::syntax::walk;
 use crate::targets::Builds;
@@ -22,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::LazyLock;
 #[cfg(feature = "types")]
 use std::{borrow::Cow, collections::HashSet};
 
@@ -112,7 +115,14 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
     // The one that `file` was parsed in: the first crate's.
     let year = crates.first().map_or(2024, |c| c.config.edition);
     let own = OwnMacros::new(text, file.syntax(), macros, year);
-    let mut out: Vec<Finding> = (0..crates.len()).flat_map(|at| lint_for(text, file, crates, at, (&lines, &attrs, &own))).collect();
+    let written = LazyCell::new(|| metered("expansions", || crate::expansion::of_file(text, file.syntax(), &own)));
+    let mut out: Vec<Finding> = Vec::new();
+    for at in 0..crates.len() {
+        out.extend(lint_for(text, file, crates, at, (&lines, &attrs, &own)));
+        if crates[at].config.on.meets(&IN_EXPANSIONS) {
+            lint_expansions(text, file, crates, at, (&lines, &attrs, &own), &written, &mut out);
+        }
+    }
     // One node can have a finding after those of the nodes in it.
     out.sort_by_key(|f| (f.line, f.column));
     if crates.len() < 2 {
@@ -497,13 +507,89 @@ fn lint_for(
         let above = || crates[at].views.iter().flat_map(|v| &v.above.attrs);
         crate::syntax::scan::enter(file.syntax(), |lint| config.may_report(lint, above()));
     });
+    lint_nodes(file.syntax(), config, own, &mut report);
+    // `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
+    if config.restriction_on_command_line {
+        let roots: Vec<Crates<'_>> = crates
+            .iter()
+            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
+            .collect();
+        let root = file.syntax();
+        for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, (&roots, at), &macros) {
+            let message = "`clippy::restriction` is not meant to be enabled as a group".to_string();
+            out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message, suggestion: None });
+        }
+    }
+    out
+}
+
+/// What takes a finding with what is around it in a macro's arguments.
+type Report<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, String, &tokens::Scope) + 'a;
+
+/// The lints that have findings in what a macro of the file writes.
+static IN_EXPANSIONS: LazyLock<LintSet> = LazyLock::new(|| {
+    let lints: Vec<Lint> = Lint::ALL.iter().copied().filter(|l| l.within() != Within::Nothing).collect();
+    LintSet::of(&lints)
+});
+
+/// Add to `found` what the lints find in `written`, the code that the file's own macros write, for the crates at `at` in `crates`. A
+/// finding that two calls give, or that the arguments gave already, is there once.
+fn lint_expansions(
+    text: &str,
+    file: &SourceFile,
+    crates: &[Crates<'_>],
+    at: usize,
+    (lines, attrs, own): (&LineIndex, &AttrsAbove, &OwnMacros<'_>),
+    written: &[crate::expansion::Expanded],
+    found: &mut Vec<Finding>,
+) {
+    if written.is_empty() {
+        return;
+    }
+    let config = &crates[at].config.only(&IN_EXPANSIONS);
+    let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
+    let mut known: BTreeSet<(Lint, Level, u32, u32)> = found.iter().map(|f| (f.lint, f.level, f.line, f.column)).collect();
+    for made in written {
+        let given = |node: &SyntaxNode| made.has(node, Within::Given);
+        let own = own.within(&made.text, &made.root, &given);
+        crate::syntax::scan::enter(&made.root, |lint| config.on.has(lint));
+        lint_nodes(&made.root, config, &own, &mut |lint, node, start, message, inner| {
+            crate::work::found(lint);
+            let constant = made.constant || inner.constant || tokens::in_const_context(node);
+            if !made.has(node, lint.within()) || constant && is_allowed_in_consts(lint, config) {
+                return;
+            }
+            let Some(start) = made.place(node, start, lint.within()) else { return };
+            let around = made.attrs.iter().cloned().chain(attrs_within(node)).chain(inner.attrs.iter().cloned());
+            let scope = tokens::Scope { attrs: Rc::new(around.collect()), constant, ..inner.clone() };
+            let levels = levels(lint, &made.call, &attrs.of(&made.call), &scope, (crates, at), &macros);
+            let (line, column) = lines.position(text, start);
+            for level in levels {
+                if known.insert((lint, level, line, column)) {
+                    // The node's places are the expansion's, and an edit of a definition is one of all its calls.
+                    found.push(Finding { lint, level, line, column, message: message.clone(), suggestion: None });
+                }
+            }
+        });
+    }
+}
+
+/// The attributes on `node` and on what is around it in what a macro writes, outermost first.
+pub(crate) fn attrs_within(node: &SyntaxNode) -> Vec<String> {
+    AttrsAbove::default().of(node).attrs.clone()
+}
+
+/// Run every lint of one node on those of `root`: a file, or what a macro writes.
+fn lint_nodes(root: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, report: &mut Report<'_>) {
+    let outside = tokens::Scope::default();
     let names = tokens::Names::new(own.year);
-    for node in walk::nodes(file.syntax(), |kind| wants(kind) || crate::syntax::wants(kind)) {
+    let of_syntax = |kind| if own.is_within() { crate::syntax::wants_in_expansions(kind, &config.on) } else { crate::syntax::wants(kind) };
+    for node in walk::nodes(root, |kind| wants(kind) || of_syntax(kind)) {
         let mut at = |lint: Lint, node: &SyntaxNode, message: String| report(lint, node, head_start(node), message, &outside);
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    on_macro_call(&call, own, &names, &mut report);
+                    on_macro_call(&call, own, &names, report);
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
@@ -557,21 +643,8 @@ fn lint_for(
                 report(Lint::UnsafeCode, &node, start, message, &outside);
             }
         });
-        metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, &mut report));
+        metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, report));
     }
-    // `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
-    if config.restriction_on_command_line {
-        let roots: Vec<Crates<'_>> = crates
-            .iter()
-            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
-            .collect();
-        let root = file.syntax();
-        for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, (&roots, at), &macros) {
-            let message = "`clippy::restriction` is not meant to be enabled as a group".to_string();
-            out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message, suggestion: None });
-        }
-    }
-    out
 }
 
 /// What the lints on a call of one of std's macros say of `call`, and those that read the tokens of its arguments.
