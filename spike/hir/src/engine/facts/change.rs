@@ -399,15 +399,34 @@ impl<'a> Graph<'a> {
             }
             if unit.kind == Kind::Impl {
                 let of = if how == Reach::Meaning { self.owners(id) } else { self.holders(id) };
-                todo.extend(of.into_iter().map(|id| (id, Reach::Shape)));
+                todo.extend(of.into_iter().map(|of| (of, self.of_an_impl(self.paths[id.0], unit, of))));
             }
             // `S::len()` is a length where `S` is named.
             if unit.kind == Kind::Assoc && unit.constant {
-                todo.extend(self.owners(id).into_iter().map(|id| (id, Reach::Shape)));
+                todo.extend(self.owners(id).into_iter().map(|of| (of, self.of_an_impl(self.paths[id.0], unit, of))));
             }
             todo.extend(self.leaks.get(&id).into_iter().flatten().map(|&by| (by, natural(self.unit(by).kind))));
         }
         reached
+    }
+
+    /// How a change of an `impl`, or of a function in it, is one of an item that its header names. Who has a value of a type of
+    /// the workspace has read the type. Nobody reads `u8`: what an `impl` for it says is found through the trait alone, by
+    /// every signature that has the trait, as a bound or in a projection.
+    fn of_an_impl(&self, path: &str, unit: &Unit, of: Id) -> Reach {
+        if self.unit(of).kind != Kind::Trait || self.is_for_ours(path, unit) { Reach::Shape } else { Reach::Meaning }
+    }
+
+    /// Whether an `impl` is certainly for a type of the workspace: one of its own file, by a name that no import there gives. A
+    /// parameter of the `impl` isn't one.
+    fn is_for_ours(&self, path: &str, unit: &Unit) -> bool {
+        let Some(&file) = self.number.get(path) else { return false };
+        let units = &self.files[file].units;
+        unit.self_type.iter().filter(|n| unit.bare.binary_search(n).is_ok()).any(|name| {
+            let defines = |u: &Unit| u.defines.first() == Some(name);
+            let here = |u: &&Unit| matches!(u.kind, Kind::Adt | Kind::Trait) && defines(u) && unit.inside.starts_with(&u.inside);
+            units.iter().any(|u| here(&u)) && !units.iter().any(|u| u.kind == Kind::Use && defines(u))
+        })
     }
 
     /// Whether a unit's signature says something through a type, an alias or a trait: a projection, or a constant of one.
@@ -418,7 +437,10 @@ impl<'a> Graph<'a> {
             let upper = name.starts_with(|c: char| c.is_uppercase());
             of.into_iter().any(|kind| matches!(kind, Kind::Adt | Kind::Alias | Kind::Trait | Kind::Opaque) || (kind == Kind::Use && upper))
         };
-        unit.through.iter().any(|name| name.is_empty() || name == "Self" || is_type(name))
+        // A macro in a type can write any of these.
+        let is_macro =
+            |name: &String| self.defines.get(name.as_str()).into_iter().flatten().any(|&id| self.unit(id).kind == Kind::MacroRules);
+        unit.through.iter().any(|name| name.is_empty() || name == "Self" || is_type(name)) || unit.mentions.iter().any(is_macro)
     }
 
     /// The workspace's types and traits that the header of an `impl` names: a change of the `impl` is one of theirs.
@@ -729,7 +751,10 @@ fn follow<'a>(
     calls.iter().for_each(|name| edits.names.entry(name).or_default().extend(&from));
     let mut methods: BTreeSet<&str> = calls.clone();
     for (path, unit) in &edits.impls {
-        graph.whose(path, &unit.inside, &unit.owners).into_iter().for_each(|id| seed(&mut edits.seeds, id, Reach::Shape));
+        graph.whose(path, &unit.inside, &unit.owners).into_iter().for_each(|id| {
+            let how = graph.of_an_impl(path, unit, id);
+            seed(&mut edits.seeds, id, how);
+        });
         if !unit.owners.iter().any(|n| graph.is_ours(n)) {
             // Of no type of the workspace: anywhere.
             unit.owners.iter().for_each(|n| _ = edits.names.entry(n).or_default().insert((ANYWHERE, true)));

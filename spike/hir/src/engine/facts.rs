@@ -175,7 +175,8 @@ impl<'a> Cx<'a> {
         for (_, expr) in Body::of(db, def).exprs() {
             match expr {
                 Expr::MethodCall { method_name, .. } => _ = met.calls.insert(method_name.as_str().to_owned()),
-                Expr::Path(path) if path.segments().len() > 1 => {
+                // `<S>::f` has one segment and its type.
+                Expr::Path(path) if path.segments().len() > 1 || path.type_anchor().is_some() => {
                     met.calls.extend(path.segments().last().map(|s| s.name.as_str().to_owned()));
                 }
                 _ => {}

@@ -212,12 +212,29 @@ macro_rules! grant { ($t:ty) => { impl core::ops::Deref for Granted { type Targe
 pub(crate) use grant;
 pub fn granted() -> <Granted as core::ops::Deref>::Target { loop {} }
 pub struct Gains;
-impl Gains { pub fn had(&self) {} @gains@ }
+impl Gains { pub fn had(&self) {} @gains@ @makes@ }
 pub trait Falls { fn gain(&self) -> u8 { 0 } }
 impl Falls for Gains {}
 macro_rules! call { ($e:expr) => { $e.gain() } }
 macro_rules! call_by { ($e:expr) => { $crate::given::call!($e) } }
 pub(crate) use {call, call_by};
+// An `impl` for a type of no crate of the workspace: only the trait leads to it.
+pub trait Foreign { type Out; }
+impl Foreign for u8 { type Out = @foreign@; }
+pub trait Below: Foreign {}
+impl Below for u8 {}
+pub type ByParameter<T: Foreign> = T::Out;
+pub fn parameter<T: Foreign>(t: T) -> T::Out { loop {} }
+pub fn bound<T: Foreign<Out = U>, U>(t: T) -> U { loop {} }
+pub fn below<T: Below>(t: T) -> T::Out { loop {} }
+pub fn by_alias<T: Foreign>(t: T) -> ByParameter<T> { loop {} }
+impl Plain { pub fn method<T: Foreign>(&self, t: T) -> T::Out { loop {} } }
+macro_rules! out { ($t:ty) => { <$t as Project>::Out } }
+pub fn by_macro() -> out!(Stand) { loop {} }
+pub trait Makes { fn mint() -> u8 { 0 } }
+impl Makes for Gains {}
+macro_rules! make { ($t:ty) => { <$t>::mint() } }
+pub(crate) use make;
 pub fn beside() -> <Stand as Project>::Out { loop {} }
 ",
     ),
@@ -262,6 +279,14 @@ fn l() { let x = given::call!(Gains); x.clone(); }
 fn m() { let x = given::call_by!(Gains); x.clone(); }
 struct N;
 impl N { const N: u8 = { let _c = || { Gains.gain(); }; 1 }; }
+fn o() { given::parameter(1u8); }
+fn p() { given::bound(1u8); }
+fn q() { given::below(1u8); }
+fn r() { given::by_alias(1u8); }
+fn s() { given::Plain.method(1u8); }
+fn t() { given::by_macro(); }
+use given::Makes;
+fn v() { let x = given::make!(Gains); x.clone(); }
 ",
     ),
     (
@@ -322,7 +347,7 @@ mod picks { use low::Choice::*; pub fn two() { let Two = 1u8; Two.clone(); } }
     ),
 ];
 
-const PARTS: [(&str, &[&str]); 44] = [
+const PARTS: [(&str, &[&str]); 46] = [
     (
         "low_mods",
         &[
@@ -439,6 +464,8 @@ const PARTS: [(&str, &[&str]); 44] = [
     ),
     // A method that an `impl` gains, where a trait's was found.
     ("gains", &["", "pub fn gain(&self) -> Result<u8, u8> { Ok(1) }"]),
+    ("makes", &["", "pub fn mint() -> Result<u8, u8> { Ok(1) }"]),
+    ("foreign", &["u8", "Result<u8, u8>"]),
     ("granted", &["u8", "Result<u8, u8>"]),
     ("zero", &["1", "0"]),
     ("rank", &["1", "0"]),
@@ -563,12 +590,14 @@ fn the_shapes_have_findings_that_edits_elsewhere_change() {
     // Each line of `calls.rs` has a finding, or not, by an edit of `given.rs`; so has each enum of `taken.rs`.
     let at = |edits: &[(&str, usize)], place: &str| found(edits).iter().any(|f| f.starts_with(&format!("/low/{place}:")));
     let calls = [
-        ("project", 1, [2, 3, 4, 10].as_slice()),
+        ("project", 1, [2, 3, 4, 10, 23].as_slice()),
         ("zero", 1, &[5]),
         ("rank", 1, &[6, 7, 8]),
         ("count", 2, &[9]),
         ("granted", 1, &[11]),
         ("gains", 1, &[13, 14, 15, 17]),
+        ("foreign", 1, &[18, 19, 20, 21, 22]),
+        ("makes", 1, &[25]),
     ];
     for (part, to, lines) in calls {
         for line in lines {
