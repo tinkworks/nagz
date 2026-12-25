@@ -120,6 +120,11 @@ def table(args):
     return 0 if same else 1
 
 
+def lints_of(entry):
+    """How many lints a meter has: their names, or before #67 their number."""
+    return entry["lints"] if isinstance(entry["lints"], int) else len(entry["lints"])
+
+
 def raised(old, new, budget):
     """The numbers of `new` that are higher than in `old` by more than the budget of the lints that the meter got, and
     have no reason written since."""
@@ -128,7 +133,7 @@ def raised(old, new, budget):
         before = old.get(name)
         if not before:
             continue
-        added = max(entry["lints"] - before["lints"], 0)
+        added = max(lints_of(entry) - lints_of(before), 0)
         more = entry["allocations"] > before["allocations"] + budget * added or (entry["calls"] > before["calls"] * 1.02 and not added)
         if more and entry.get("why") in (None, "", before.get("why")):
             out.append(f"{name}: {before['allocations']} to {entry['allocations']} allocations, {before['calls']} to {entry['calls']} calls")

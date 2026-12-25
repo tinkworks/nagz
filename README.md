@@ -1407,18 +1407,22 @@ three runs each with no cache, `--threads 4` takes 0.82 to 0.84 s, where the ver
 ## Speed
 
 What a lint costs is counted, not timed, so that a busy machine can't change the answer: the test `speed` (`src/speed.rs`)
-runs nagz on one thread over five of its own files as they were at 05c0866 (`tests/speed/corpus/`, which no change edits)
+runs nagz on one thread over six files, five of its own as they were at 05c0866 and `kinds.rs.txt`, written for the test (`tests/speed/corpus/`, which no change edits),
 and counts the calls of each lint and the allocations in them, with the lints of `ON_DEMAND` (`src/syntax/scan.rs`) on: off, they look at nothing. The parser's tree allocates every node and token that a walk
 visits, so a lint that looks at more counts more. Work that allocates nothing, such as a search in a string, isn't seen.
 
 Lints are called through `work::metered`, which is nothing outside the tests. `tests/speed/record.toml` has a line for each
-meter: its count, how many lints are in it and, where needed, `why`. `cargo t` fails when
+meter: its count, the names of its lints and, where needed, `why`. Each lint is in one line; `also` names those of other lines
+that have a part in the meter. `cargo t` fails when
 
-- a meter counts over 2% more than its line,
-- a meter has no line, or the lines don't have every lint,
+- a meter counts over 2% more than its line, or one with no lint, such as `rest`, over half the `budget` more,
+- a meter has no line, or a lint is in none or in two,
+- a lint finds something in the fixtures while the innermost meter is one whose line doesn't name it: it is called without
+  `metered`, which leaves it in `rest`, or its cost would be hidden in another's line,
+- a line names a lint that finds nothing in that meter in the fixtures,
 - a line has more than the `budget` for each of its lints and no `why`.
 
-`NAGZ_SPEED_UPDATE=1 cargo t no_meter_counts` writes the counts; the number of lints and the `why` are written by hand. On a
+`NAGZ_SPEED_UPDATE=1 cargo t no_meter_counts` writes the counts; the names of the lints and the `why` are written by hand. On a
 pull request CI compares the lines with the base's (`scripts/speed.py record --base REV`): one goes up only with a new
 `why`, or by the budget of the lints it got. CI prints the table in the run's summary. `NAGZ_SPEED_ON=DIR cargo t
 no_meter_counts --no-capture` prints it for a workspace of yours, and judges nothing.
