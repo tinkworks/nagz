@@ -1,0 +1,544 @@
+// A line ending in a mark is where real clippy fires, and nagz with `--types` alone (README, "Types"): it takes the types of
+// both sides, of the mapped value and of what it uses.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic)]
+#![warn(clippy::manual_map)]
+
+use std::fmt::Debug;
+
+type Alias = Option<u8>;
+
+struct Pair {
+    name: String,
+    n: u8,
+}
+
+struct Dropped(String);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {}
+}
+
+enum Own {
+    Some(u8),
+    None,
+}
+
+fn shapes(o: Option<u8>, e: Own) {
+    match o { //~ clippy::manual_map
+        Some(x) => Some(x + 1),
+        None => None,
+    };
+    match o { //~ clippy::manual_map
+        None => None,
+        Some(x) => Some(x + 1),
+    };
+    match o { //~ clippy::manual_map
+        Some(x) => Some(x + 1),
+        _ => None,
+    };
+    let a = if let Some(x) = o { Some(x > 1) } else { None }; //~ clippy::manual_map
+    let b = (match o { Some(x) => Some(!x), Option::None => { { Option::None } } }); //~ clippy::manual_map
+    match o { //~ clippy::manual_map
+        Option::Some(x) => { Option::Some({ let y = x; y }) }
+        Option::None => None,
+    };
+    match o { //~ clippy::manual_map
+        Alias::Some(x) => Alias::Some(x + 1),
+        None => None,
+    };
+    match o {
+        Some(x) => Some(x + 1),
+        Alias::None => None,
+    };
+    if o.is_some() {
+        Some(0)
+    } else if let Some(x) = o { //~ clippy::manual_map
+        Some(x)
+    } else {
+        None
+    };
+    match o {
+        Some(x) => Some(x),
+        None => Alias::None,
+    };
+    match o {
+        Some(x) if x > 1 => Some(x),
+        _ => None,
+    };
+    match o {
+        Some(1) => Some(2),
+        _ => None,
+    };
+    match o {
+        Some(1 | 2) => Some(2),
+        _ => None,
+    };
+    match e {
+        Own::Some(x) => Some(x),
+        Own::None => None,
+    };
+    match o {
+        Some(x) => Own::Some(x),
+        None => Own::None,
+    };
+    match o {
+        Some(x) => {
+            shapes(None, Own::None);
+            Some(x)
+        }
+        None => None,
+    };
+    match o {
+        Some(x) => Some(x),
+        #[cfg(all())]
+        None => None,
+    };
+    match Ok::<u8, u8>(1) {
+        Ok(x) => Some(x),
+        Err(_) => None,
+    };
+}
+
+fn references(o: Option<String>, mut m: Option<String>, p: Option<(String, u8)>) {
+    match &o { //~ clippy::manual_map
+        Some(x) => Some(x.len()),
+        None => None,
+    };
+    match &&o { //~ clippy::manual_map
+        &&Some(ref x) => Some(x.len()),
+        _ => None,
+    };
+    match &mut m { //~ clippy::manual_map
+        Some(x) => Some(x.pop()),
+        None => None,
+    };
+    match &p { //~ clippy::manual_map
+        Some((x, y)) => Some((y, x)),
+        None => None,
+    };
+    match p {
+        Some((ref x, y)) => Some((y, x.len())),
+        None => None,
+    };
+    match &p {
+        Some((x, y)) => Some((y, x)),
+        _ => None,
+    };
+}
+
+fn coercions(o: Option<u8>, s: &Option<String>, bytes: &'static [u8; 2]) {
+    let a: Option<&[u8]> = match o {
+        Some(_) => Some(bytes),
+        None => None,
+    };
+    let b: Option<Box<dyn Debug>> = match o {
+        Some(x) => Some(Box::new(x)),
+        None => None,
+    };
+    let c = match o { //~ clippy::manual_map
+        Some(x) => Some(Box::new(x)),
+        None => None,
+    };
+    let d: Option<&str> = match s {
+        Some(x) => Some(x),
+        None => None,
+    };
+    let e: Option<&str> = match s {
+        Some(x) => Some(x.as_str()),
+        None => None,
+    };
+    let e = match s { //~ clippy::manual_map
+        Some(x) => Some(x.as_str()),
+        None => None,
+    };
+    let f: Option<(u8, &str)> = match s {
+        Some(x) => Some((1, x)),
+        None => None,
+    };
+    let g: Option<fn(u8) -> u8> = match o {
+        Some(_) => Some(id),
+        None => None,
+    };
+    let h: Option<Vec<&[u8]>> = match o {
+        Some(_) => Some(vec![b"ab"]),
+        None => None,
+    };
+    let i = match o { //~ clippy::manual_map
+        Some(x) => Some(vec![x]),
+        None => None,
+    };
+    let j = match o { //~ clippy::manual_map
+        Some(x) => Some(if x > 1 { x } else { panic!() }),
+        None => None,
+    };
+}
+
+fn id(x: u8) -> u8 {
+    x
+}
+
+unsafe fn danger(x: u8) -> u8 {
+    x
+}
+
+fn generic<T: Clone>(o: Option<T>, w: Option<u8>, t: T) {
+    match o {
+        Some(x) => Some(Wrap { of: x }),
+        None => None,
+    };
+    let f = match w { //~ clippy::manual_map
+        Some(_) => Some((Wrap { of: t }).of),
+        None => None,
+    };
+}
+
+struct Wrap<T> {
+    of: T,
+}
+
+fn calls(o: Option<u8>) {
+    match o { //~ clippy::manual_map
+        Some(x) => Some(id(x)),
+        None => None,
+    };
+    match o { //~ clippy::manual_map
+        Some(x) => unsafe { Some(danger(x)) },
+        None => None,
+    };
+    match o { //~ clippy::manual_map
+        Some(x) => Some(unsafe { danger(x) }),
+        None => None,
+    };
+    match o { //~ clippy::manual_map
+        Some(x) => Some(format!("{x} of {o:?}")),
+        None => None,
+    };
+}
+
+fn leaves(o: Option<u8>) -> Option<u8> {
+    let a = match o {
+        Some(x) => Some(Some(x)?),
+        None => None,
+    };
+    let b = match o {
+        Some(x) => Some(if x > 1 { return None } else { x }),
+        None => None,
+    };
+    let c = match o { //~ clippy::manual_map
+        Some(x) => Some((|| if x > 1 { return 1 } else { x })()),
+        None => None,
+    };
+    for i in 0..3 {
+        let d = match o {
+            Some(x) => Some(if x > 1 { continue } else { x }),
+            None => None,
+        };
+        let e = match o { //~ clippy::manual_map
+            Some(x) => Some(loop { if x > 1 { break x } }),
+            None => None,
+        };
+        let f = match o { //~ clippy::manual_map
+            Some(x) => Some({ for y in 0..x { if y > 1 { break } } }),
+            None => None,
+        };
+        let g = match o { //~ clippy::manual_map
+            Some(x) => Some({ let mut y = x; while y > 1 { y -= 1; continue } y }),
+            None => None,
+        };
+        let h = match o {
+            Some(x) => Some('a: { if x > 1 { break 'a 1 } 2 }),
+            None => None,
+        };
+    }
+    'outer: loop {
+        let i = match o {
+            Some(x) => Some(loop { if x > 1 { break 'outer } else { break 1 } }),
+            None => None,
+        };
+        let j = match o { //~ clippy::manual_map
+            Some(x) => Some('inner: loop { loop { break 'inner x } }),
+            None => None,
+        };
+    }
+    None
+}
+
+async fn waits(o: Option<u8>) {
+    let a = match o {
+        Some(x) => Some(async { x }.await),
+        None => None,
+    };
+    let b = match o { //~ clippy::manual_map
+        Some(x) => Some(async move { async { x }.await }),
+        None => None,
+    };
+}
+
+fn captures(o: Option<u8>, pair: Pair, dropped: Dropped, mut n: u8) {
+    let a = match o { //~ clippy::manual_map
+        Some(x) => Some(pair),
+        None => None,
+    };
+    let pair = Pair { name: String::new(), n: 1 };
+    let b = match o {
+        Some(x) => Some(pair.name),
+        None => None,
+    };
+    let c = match o {
+        Some(x) => Some(pair.n + x),
+        None => None,
+    };
+    let d = match o { //~ clippy::manual_map
+        Some(x) => Some(dropped.0.len()),
+        None => None,
+    };
+    let (copied, by) = ((1, 2), &Pair { name: String::new(), n: 1 });
+    let e = match o { //~ clippy::manual_map
+        Some(x) => Some(copied.0 + x),
+        None => None,
+    };
+    let f = match o { //~ clippy::manual_map
+        Some(x) => Some(by.n + x),
+        None => None,
+    };
+    let g = match o { //~ clippy::manual_map
+        Some(x) => Some({ let own = Pair { name: String::new(), n: x }; own.name }),
+        None => None,
+    };
+    let h = match o { //~ clippy::manual_map
+        Some(x) => Some({ n += x; n }),
+        None => None,
+    };
+}
+
+fn borrows(mut s: Option<String>, mut t: (Option<String>, u8), mut v: Vec<u8>) {
+    let a = match &s {
+        Some(x) => Some((x.len(), s)),
+        None => None,
+    };
+    let mut s = Some(String::new());
+    let b = match &s { //~ clippy::manual_map
+        Some(x) => Some((x.len(), s.is_some())),
+        None => None,
+    };
+    let c = match &s { //~ clippy::manual_map
+        Some(x) => Some((x.len(), &s)),
+        None => None,
+    };
+    let d = match &s {
+        Some(x) => Some({ let n = x.len(); s = None; n }),
+        None => None,
+    };
+    let e = match &s {
+        Some(x) => Some({ let n = x.len(); s.take(); n }),
+        None => None,
+    };
+    let f = match &s {
+        Some(x) => Some({ let n = x.len(); let g = || s; n }),
+        None => None,
+    };
+    let mut s = Some(String::new());
+    let g = match &s { //~ clippy::manual_map
+        Some(x) => Some({ let n = x.len(); let g = || s.is_some(); n }),
+        None => None,
+    };
+    let h = match &s { //~ clippy::manual_map
+        Some(x) => Some(match s { Some(ref y) => x.len() + y.len(), None => 1 }),
+        None => None,
+    };
+    let i = match &s {
+        Some(x) => Some({ let n = x.len(); if let Some(ref mut y) = s { y.clear() } n }),
+        None => None,
+    };
+    let j = match &s {
+        Some(x) => Some({ let n = x.len(); let ref mut y = s; n }),
+        None => None,
+    };
+    let k = match &mut s {
+        Some(x) => Some({ x.clear(); s.is_some() }),
+        None => None,
+    };
+    let l = match &t.0 {
+        Some(x) => Some({ let n = x.len(); t.1 = 1; n }),
+        None => None,
+    };
+    let m = match &s { //~ clippy::manual_map
+        Some(x) => Some({ v[0] = 1; x.len() }),
+        None => None,
+    };
+    let n = match s.as_ref() { //~ clippy::manual_map
+        Some(x) => Some((x.len(), s.clone())),
+        None => None,
+    };
+}
+
+const C: Option<u8> = match Some(1) {
+    Some(x) => Some(x + 1),
+    None => None,
+};
+
+static LATER: fn(Option<u8>) -> Option<u8> = |o| match o { //~ clippy::manual_map
+    Some(x) => Some(x + 1),
+    None => None,
+};
+
+const fn constant(o: Option<u8>) -> Option<u8> {
+    match o {
+        Some(x) => Some(x + 1),
+        None => None,
+    }
+}
+
+impl Pair {
+    fn by_self(self, o: Option<u8>) -> Option<String> {
+        match o {
+            Some(_) => Some(self.name),
+            None => None,
+        }
+    }
+
+    fn by_reference(&self, o: Option<u8>) -> Option<&String> {
+        let name = match o { //~ clippy::manual_map
+            Some(_) => Some(&self.name),
+            None => None,
+        };
+        match o {
+            Some(_) => Some(&self.name),
+            None => None,
+        }
+    }
+}
+
+macro_rules! whole {
+    ($o:expr) => {
+        match $o {
+            Some(x) => Some(x + 1),
+            None => None,
+        }
+    };
+}
+
+macro_rules! some {
+    ($e:expr) => {
+        Some($e)
+    };
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+fn macros(o: Option<u8>) {
+    whole!(o);
+    match o {
+        Some(x) => some!(x + 1),
+        None => None,
+    };
+    match whole!(o) { //~ clippy::manual_map
+        Some(x) => Some(whole!(Some(x))),
+        None => None,
+    };
+    same!(match o { //~ clippy::manual_map
+        Some(x) => Some(x + 1),
+        None => None,
+    });
+    same! {
+        #[allow(clippy::manual_map)]
+        fn quiet(o: Option<u8>) -> Option<u8> {
+            match o {
+                Some(x) => Some(x + 1),
+                None => None,
+            }
+        }
+        fn loud(o: Option<u8>) -> Option<u8> {
+            match o { //~ clippy::manual_map
+                Some(x) => Some(x + 1),
+                None => None,
+            }
+        }
+    }
+}
+
+// Clippy leaves these to `option_map_unit_fn` and to `match_as_ref`, unless they are allowed.
+#[warn(clippy::option_map_unit_fn)]
+fn unit(mut o: Option<String>) {
+    match &mut o {
+        Some(x) => Some(x.clear()),
+        None => None,
+    };
+    #[allow(clippy::complexity)]
+    match &mut o { //~ clippy::manual_map
+        Some(x) => Some(x.clear()),
+        None => None,
+    };
+}
+
+#[warn(clippy::match_as_ref)]
+fn as_ref(o: Option<String>, p: &Option<u8>) {
+    match &o {
+        Some(x) => Some(x),
+        None => None,
+    };
+    match o {
+        Some(ref x) => Some(x),
+        None => None,
+    };
+    match p { //~ clippy::manual_map
+        &Some(x) => Some(x),
+        None => None,
+    };
+    #[allow(clippy::match_as_ref)]
+    match &o { //~ clippy::manual_map
+        Some(x) => Some(x),
+        None => None,
+    };
+}
+
+// An `expect` is no `allow`: clippy leaves these to the other lint too.
+#[expect(clippy::option_map_unit_fn)]
+fn unit_expected(mut o: Option<String>) {
+    match &mut o {
+        Some(x) => Some(x.clear()),
+        None => None,
+    };
+    #[allow(clippy::option_map_unit_fn)]
+    match &mut o { //~ clippy::manual_map
+        Some(x) => Some(x.clear()),
+        None => None,
+    };
+}
+
+#[expect(clippy::match_as_ref)]
+fn as_ref_expected(o: &Option<String>) {
+    match *o {
+        Some(ref x) => Some(x),
+        None => None,
+    };
+}
+
+#[cfg_attr(all(), expect(clippy::complexity))]
+fn as_ref_expected_by_group(o: &Option<String>) {
+    match *o {
+        Some(ref x) => Some(x),
+        None => None,
+    };
+}
+
+// What allows `warnings` doesn't allow what an `expect` names.
+#[allow(warnings)]
+#[deny(clippy::manual_map)]
+fn as_ref_expected_without_warnings(o: &Option<String>) {
+    #[expect(clippy::match_as_ref)]
+    match *o {
+        Some(ref x) => Some(x),
+        None => None,
+    };
+}
+
+#[allow(clippy::style)]
+fn by_group(o: Option<u8>) -> Option<u8> {
+    match o {
+        Some(x) => Some(x + 1),
+        None => None,
+    }
+}
