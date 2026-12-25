@@ -8,6 +8,7 @@
 
 use ra_ap_hir_expand::{HirFileId, InFile, MacroCallId, MacroDefId, resolve_span};
 use ra_ap_ide_db::RootDatabase;
+use ra_ap_syntax::ast::RangeItem;
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
 use std::collections::HashMap;
@@ -38,6 +39,13 @@ enum Variable {
     /// A `$($name)*` of single tokens: rustc doesn't keep the name of those.
     Untold,
     /// This can't tell which.
+    Unknown,
+}
+
+/// Whether an outer macro's `$name` gave a token on: see [`Expansion::outer`].
+enum Outer {
+    None,
+    By(Kind),
     Unknown,
 }
 
@@ -106,13 +114,18 @@ pub(super) fn has_parens(db: &RootDatabase, node: &InFile<SyntaxNode>) -> bool {
     parens_around(db, node).next().is_some()
 }
 
+/// [`expression`] without the parentheses around it: rustc's `range_span`.
+pub(super) fn without_parens(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> Option<(At, bool)> {
+    match node.file_id.macro_file() {
+        Some(call) => Expansion { db, spans, call }.place(&node.value),
+        None => Some(((node.file_id.original_file(db).file_id(db), node.value.text_range()), false)),
+    }
+}
+
 /// Where rustc says that the expression `node` is, and whether a definition has it. The parentheses around it are a part of it when they are
 /// around it where it is written: not a definition's around a `$name`. None when this can't tell.
 pub(super) fn expression(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> Option<(At, bool)> {
-    let place_of = |node: &InFile<SyntaxNode>| match node.file_id.macro_file() {
-        Some(call) => Expansion { db, spans, call }.place(&node.value),
-        None => Some(((node.file_id.original_file(db).file_id(db), node.value.text_range()), false)),
-    };
+    let place_of = |node: &InFile<SyntaxNode>| without_parens(db, spans, node);
     let mut place = place_of(node)?;
     for parens in parens_around(db, node) {
         let is_put_around = |call| parens.value.first_token().is_some_and(|t| Expansion { db, spans, call }.is_put_around(&t));
@@ -296,6 +309,9 @@ impl Expansion<'_> {
         };
         match ast::Expr::cast(node.clone()) {
             Some(ast::Expr::BinExpr(e)) => operator(e.lhs(), e.op_token(), e.rhs()?.syntax()),
+            Some(ast::Expr::RangeExpr(e)) if e.start().is_some() && e.end().is_some() => {
+                Some(self.bound(e.start()?.syntax())?.to(self.token(&e.op_token()?)?).to(self.bound(e.end()?.syntax())?))
+            }
             Some(ast::Expr::CastExpr(e)) => operator(e.expr(), e.as_token(), e.ty()?.syntax()),
             Some(ast::Expr::PrefixExpr(e)) => Some(self.token(&first)?.to(self.interpolated(e.expr()?.syntax())?)),
             Some(ast::Expr::RefExpr(e)) => Some(self.token(&first)?.to(self.interpolated(e.expr()?.syntax())?)),
@@ -307,6 +323,54 @@ impl Expansion<'_> {
             Some(ast::Expr::AwaitExpr(e)) => from(e.expr(), &last),
             _ => ends(),
         }
+    }
+
+    /// A bound of a range, which `parse_expr_range` takes as it is. Of one that is all of a `$name`, rustc knows only the first place that it
+    /// came by: an outer macro's `$name`, which is no place here, or an earlier use of the same one.
+    fn bound(&self, node: &SyntaxNode) -> Option<Span> {
+        let span = self.span(node)?;
+        let Span::Argument(range, Some(at)) = span else { return Some(span) };
+        let first = tokens(node).find(|t| !self.is_put_around(t))?;
+        let Variable::Of { kind, .. } = self.variable(&first) else { return None };
+        let place = match (self.outer(&first), kind) {
+            (Outer::Unknown, _) => return None,
+            // A token that is there twice is taken for one of the second place.
+            (Outer::By(Kind::Token) | Outer::None, Kind::Token) => Some(at),
+            (Outer::By(_), _) => None,
+            (Outer::None, _) => Some(self.first_use(at)?),
+        };
+        Some(Span::Argument(range, place))
+    }
+
+    /// The `$name` of an outer macro that gave on `token`, which is from the arguments.
+    fn outer(&self, token: &SyntaxToken) -> Outer {
+        let mut call = self.call;
+        while let Some(outer) = call.loc(self.db).kind.file_id().macro_file() {
+            let by = Expansion { db: self.db, spans: self.spans, call: outer };
+            let root = HirFileId::from(outer).parse_or_expand(self.db);
+            let there = tokens(&root).find(|t| t.kind() == token.kind() && by.written(t) == self.written(token));
+            // One that isn't there is the inner definition's.
+            let Some(there) = there.filter(|t| !by.is_by_definition(t)) else { return Outer::None };
+            match by.variable(&there) {
+                Variable::Of { kind, .. } => return Outer::By(kind),
+                Variable::Unknown => return Outer::Unknown,
+                // rustc keeps no place for one of a `$($t)*`.
+                Variable::Untold => call = outer,
+            }
+        }
+        Outer::None
+    }
+
+    /// Where the arm has the `$name` at `at` for the first time.
+    fn first_use(&self, at: TextRange) -> Option<TextRange> {
+        let (arm, _) = self.arm()?;
+        let all: Vec<SyntaxToken> = tokens(&arm).collect();
+        let mut uses = all
+            .windows(2)
+            .filter(|w| w[0].kind() == SyntaxKind::DOLLAR)
+            .map(|w| (w[0].text_range().cover(w[1].text_range()), w[1].text().to_owned()));
+        let name = uses.clone().find(|(range, _)| *range == at)?.1;
+        uses.find(|(_, other)| *other == name).map(|(range, _)| range)
     }
 
     /// The token of the definition that `token` is a copy of, or the last of them: a `==` is two there.

@@ -11,7 +11,7 @@
 //! - `consts`: the value of a divisor, as clippy computes it;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
-//! - `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is;
 //! - `stores`: the code of an item that is in its types, beside its body.
@@ -21,6 +21,7 @@
 pub(crate) mod bodies;
 mod builds;
 mod calls;
+mod constants;
 mod consts;
 pub(crate) mod load;
 pub(crate) mod made;
@@ -56,9 +57,13 @@ use std::time::{Duration, Instant};
 pub const TYPED: &[Lint] = &[
     Lint::CharsLastCmp,
     Lint::CharsNextCmp,
+    Lint::ErasingOp,
     Lint::ExpectUsed,
+    Lint::IdentityOp,
+    Lint::IteratorStepByZero,
     Lint::ManualMap,
     Lint::ModuloOne,
+    Lint::ReversedEmptyRanges,
     Lint::UnneededStructPattern,
     Lint::UnwrapUsed,
 ];

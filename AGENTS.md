@@ -74,9 +74,9 @@ template, so a bump is made there and copied out, never here.
   `levels.rs`, `config.rs` (cargo's flags). `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
 - `src/types/` — `--types` (README, "Types"), only with the `types` feature: `load.rs` (a workspace in rust-analyzer, for
   `--doc-links` too), `bodies.rs` (the calls, comparisons and remainders, and what their types say), `builds.rs` (the build without `cfg(test)`, read where it may differ), `stores.rs` (the constants in an item's types, beside its body), `consts.rs` (the value
-  of a divisor, as clippy folds it), `made.rs` (the lints on what macros make, added to the syntax tier's), `calls.rs` (those of them on calls: `print!`, `concat!`, `CStr`), `spans.rs` (where rustc says
+  of a constant, as clippy folds it), `made.rs` (the lints on what macros make, added to the syntax tier's), `calls.rs` (those of them on calls: `print!`, `concat!`, `CStr`), `spans.rs` (where rustc says
   that this is), `mod.rs` (their answers in place of the syntax
-  tier's), `manual_map.rs` and `struct_pattern.rs` (the lints that only types answer, `Lint::needs_types`), `shapes.rs` (what looks like one of theirs). `source::lint_typed` gives them their levels. `tests/types.rs` compares it with real clippy.
+  tier's), `constants.rs` (those on the value of a constant: `identity_op`, `erasing_op`, `iterator_step_by_zero`, `reversed_empty_ranges`), `manual_map.rs` and `struct_pattern.rs` (the lints that only types answer, `Lint::needs_types`), `shapes.rs` (what looks like one of theirs). `source::lint_typed` gives them their levels. `tests/types.rs` compares it with real clippy.
 - `tests/props/` — property tests (tear): generated crates against real clippy (`KNOWN` lists the differences filed as #42) and
   properties that need no clippy (README, "Property tests"). `snippets.rs` has a small text for a lint: a new lint gets one, and a line in `GENERATED`. `NAGZ_PROPS=weekly` runs many cases at a random seed.
   `src/files/props.rs` holds the paths of `files.rs` against the kernel, on trees with symbolic links.
