@@ -1,0 +1,7 @@
+{
+  "clippy::unwrap_used": {
+    "both": 32,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

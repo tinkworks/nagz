@@ -1,0 +1,7 @@
+{
+  "clippy::needless_else": {
+    "both": 8,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

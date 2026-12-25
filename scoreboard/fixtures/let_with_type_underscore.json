@@ -1,0 +1,7 @@
+{
+  "clippy::let_with_type_underscore": {
+    "both": 7,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

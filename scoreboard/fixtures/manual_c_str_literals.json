@@ -1,0 +1,7 @@
+{
+  "clippy::manual_c_str_literals": {
+    "both": 60,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

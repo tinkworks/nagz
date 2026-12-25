@@ -12,8 +12,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-/// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 8;
+/// A hash of nagz's sources, `Cargo.toml` and `Cargo.lock`, which the build makes (`build.rs`): whatever could change a
+/// finding changes it, and so every key. It is the same on every machine for the same files. cargo rewrites
+/// `Cargo.toml` when it publishes, so a build from crates.io has another one than a build from git.
+///
+/// The lock is nagz's own. Where cargo picked other versions, `cargo install` without `--locked` or a program that
+/// has nagz as a library, they aren't in it: such a program that keeps answers needs its own lock in their key too.
+pub const FINGERPRINT: &str = env!("NAGZ_FINGERPRINT");
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -49,7 +54,7 @@ impl Cache {
     /// [`Cache::key`] from the file's [`Cache::bytes_key`], so a file is hashed once.
     #[must_use]
     pub fn key_from(config: &Config, bytes_key: &str) -> String {
-        hex(format!("nagz {ALGORITHM} {}\n{config:?}\n{bytes_key}", env!("CARGO_PKG_VERSION")).as_bytes(), &[])
+        hex(format!("nagz {FINGERPRINT}\n{config:?}\n{bytes_key}").as_bytes(), &[])
     }
 
     /// The findings kept under `key`.
@@ -66,7 +71,7 @@ impl Cache {
     /// The key of `bytes` alone, for what doesn't depend on the levels: a module summary.
     #[must_use]
     pub fn bytes_key(bytes: &[u8]) -> String {
-        hex(format!("nagz {ALGORITHM} {}\n", env!("CARGO_PKG_VERSION")).as_bytes(), bytes)
+        hex(format!("nagz {FINGERPRINT}\n").as_bytes(), bytes)
     }
 
     /// The module summary kept under `key`.

@@ -269,3 +269,5 @@ pub fn explicit() {
     writeln!(std::io::stdout(), "e").unwrap(); //~ clippy::explicit_write
     //~^ clippy::unwrap_used
 }
+
+//@ private

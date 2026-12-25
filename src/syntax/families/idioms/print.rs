@@ -116,7 +116,7 @@ fn is_argument(call: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
         function.is_some_and(|f| f.kind() == SyntaxKind::FN && f.text_range().start() == TextSize::from(0))
     };
     match parent.kind() {
-        SyntaxKind::ARG_LIST => parent.parent().is_some_and(|c| super::super::arguments::is_wrapper(&c, Some(outer))),
+        SyntaxKind::ARG_LIST => parent.parent().is_some_and(|c| crate::syntax::arguments::is_wrapper(&c, Some(outer))),
         SyntaxKind::ARRAY_EXPR => is_root(&parent),
         SyntaxKind::MATCH_EXPR => {
             is_root(&parent) && ast::MatchExpr::cast(parent).and_then(|m| m.expr()).is_some_and(|e| e.syntax() == &at)
@@ -137,7 +137,7 @@ fn argument(expr: &ast::Expr) -> Argument {
         && let Some(n) = segment.name_ref()
         && let Some(value) = b.rhs()
     {
-        return Argument { name: Some(super::super::bare(n.text()).to_string()), value };
+        return Argument { name: Some(crate::syntax::bare(n.text()).to_string()), value };
     }
     Argument { name: None, value: expr.clone() }
 }

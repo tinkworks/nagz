@@ -1,0 +1,7 @@
+{
+  "clippy::suspicious_unary_op_formatting": {
+    "both": 8,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

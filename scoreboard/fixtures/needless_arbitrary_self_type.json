@@ -1,0 +1,7 @@
+{
+  "clippy::needless_arbitrary_self_type": {
+    "both": 8,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

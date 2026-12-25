@@ -4,7 +4,7 @@
 //! module around a path declare or import. A name that is imported from std and declared nowhere else resolves; one
 //! that anything else could give (a glob, a macro, a `mod` of the same name) doesn't, and the lint is left silent.
 
-use super::super::{Place, bare};
+use crate::syntax::{Place, bare};
 use ra_ap_syntax::ast::{self, AstNode, HasName};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 use std::cell::RefCell;

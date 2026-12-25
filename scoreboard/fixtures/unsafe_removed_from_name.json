@@ -1,0 +1,7 @@
+{
+  "clippy::unsafe_removed_from_name": {
+    "both": 5,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

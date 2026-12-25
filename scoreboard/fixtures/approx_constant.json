@@ -1,0 +1,7 @@
+{
+  "clippy::approx_constant": {
+    "both": 79,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

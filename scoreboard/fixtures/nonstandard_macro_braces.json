@@ -1,0 +1,7 @@
+{
+  "clippy::nonstandard_macro_braces": {
+    "both": 14,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

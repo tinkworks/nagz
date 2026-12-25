@@ -1,0 +1,7 @@
+{
+  "clippy::multi_assignments": {
+    "both": 4,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

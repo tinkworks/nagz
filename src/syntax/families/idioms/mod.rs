@@ -7,13 +7,13 @@ mod casts_and_ranges;
 mod comparisons;
 mod concat;
 mod format_string;
-pub(super) mod print;
+pub(in crate::syntax) mod print;
 mod resolve;
 mod std_calls;
 
-use super::arguments::{self, OwnMacros};
-use super::{Place, Sink, bare};
 use crate::source::own_attrs;
+use crate::syntax::arguments::{self, OwnMacros};
+use crate::syntax::{Place, Sink, bare};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
@@ -129,7 +129,7 @@ fn msrv_allows(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config, 
 
 /// Run the lints of this module that need only the name of a macro, on its call `call`: the one with `name` in the
 /// arguments of `outside`, if it is.
-pub(super) fn macro_call(
+pub(in crate::syntax) fn macro_call(
     call: &SyntaxNode,
     name: &SyntaxToken,
     own: &OwnMacros<'_>,
@@ -140,58 +140,6 @@ pub(super) fn macro_call(
         && concat::is_useless(call)
     {
         sink(Lint::UselessConcat, call.text_range().start(), "unneeded use of `concat!` macro".into());
-    }
-}
-
-/// What `lint`, one of this module's, gets wrong: the doc's fidelity table.
-pub(crate) fn gap(lint: Lint) -> &'static str {
-    const MACROS: &str = "code that a macro writes, such as the body of a `macro_rules!` that clippy reports where it is written, and in the \
-                          arguments of a macro that isn't std's";
-    match lint {
-        Lint::ApproxConstant => {
-            "a literal that a macro writes or that is in the arguments of a macro that isn't std's; a `#[clippy::msrv]` on a `mod` of \
-             another file isn't applied in that file"
-        }
-        Lint::ZeroPtr => MACROS,
-        Lint::NeedlessParensOnRangeLiterals => {
-            "code that a macro writes, such as the body of a `macro_rules!`, and in the arguments of a macro that isn't std's; a \
-             `#[clippy::msrv]` on a `mod` of another file isn't applied in that file"
-        }
-        Lint::CharsLastCmp | Lint::CharsNextCmp => {
-            "`s.chars().next() == Some(c)` (and `last()` and `next_back()`) for any receiver but a string literal, which clippy takes for \
-             a `str` by its type; code that a macro writes or in the arguments of a macro that isn't std's"
-        }
-        Lint::CmpNull => {
-            "a name of a macro's `use` or of a glob of another crate; a `ptr::null` that a `use` renames, in the arguments of a macro; \
-             code that a macro writes or in the arguments of a macro that isn't std's"
-        }
-        Lint::DefaultInsteadOfIterEmpty => {
-            "`Empty` from a macro's `use` or from a glob of another crate; code that a macro writes or in the arguments of a macro that isn't std's"
-        }
-        Lint::ExplicitWrite => {
-            "`stdout` or `stderr` from a macro's `use` or from a glob of another crate; a `format_args!` inside another expression \
-             before `write_fmt`; code that a macro writes or in the arguments of a macro that isn't std's"
-        }
-        Lint::ManualCStrLiterals => {
-            "an `edition` that a `[lib]` or a `[[bin]]` sets of its own isn't read; a `#[clippy::msrv]` on a `mod` of another file isn't applied in \
-             that file; `CStr` from a macro's `use` or from a glob of another \
-             crate; code that a macro writes or in the arguments of a macro that isn't std's"
-        }
-        Lint::ModuloOne => {
-            "a constant that is 1 or -1 and isn't a literal (`2 - 1`, `!0`, a named constant), which clippy evaluates with its type; \
-             code that a macro writes or in the arguments of a macro that isn't std's"
-        }
-        Lint::UselessConcat => "a `concat!` in a `macro_rules!` body, and in the arguments of a macro that isn't std's",
-        Lint::PrintLiteral
-        | Lint::PrintWithNewline
-        | Lint::PrintlnEmptyString
-        | Lint::WriteLiteral
-        | Lint::WriteWithNewline
-        | Lint::WritelnEmptyString => {
-            "a call in a `macro_rules!` body or in the arguments of a macro that isn't std's; a format string that another macro \
-             writes (`concat!`) is left alone, as clippy does"
-        }
-        _ => "",
     }
 }
 

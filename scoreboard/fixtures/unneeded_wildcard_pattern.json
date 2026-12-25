@@ -1,0 +1,7 @@
+{
+  "clippy::unneeded_wildcard_pattern": {
+    "both": 13,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

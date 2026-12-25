@@ -1,0 +1,7 @@
+{
+  "clippy::default_instead_of_iter_empty": {
+    "both": 21,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

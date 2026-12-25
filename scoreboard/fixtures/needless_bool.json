@@ -1,0 +1,7 @@
+{
+  "clippy::needless_bool": {
+    "both": 3,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

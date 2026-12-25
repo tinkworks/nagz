@@ -179,5 +179,50 @@ class ReplayRuns(unittest.TestCase):
         self.assertIn("nagz failed", md)
 
 
+class FixtureRecords(unittest.TestCase):
+    """A file for each fixture, so that two pull requests that each port a lint don't edit the same one."""
+    MARKS = {"one-a": {(1, "clippy::a")}, "b.toml": {(2, "clippy::b")}}
+
+    def records(self, clip, ngz):
+        return sb.records(["one-a", "quiet"], self.MARKS, clip, ngz)
+
+    def test_a_finding_is_in_its_fixture(self):
+        for path, name in (("src/x.rs", "x"), ("src/x/loaded/y.rs", "x"), ("src/bin/x.rs", "x"), ("src/g2_x.rs", "x"), ("x.toml", "x.toml")):
+            self.assertEqual(sb.fixture_of(path), name)
+
+    def test_another_lint_that_agrees_changes_no_record(self):
+        found = {("src/one_a.rs", 1, "clippy::a"), ("b.toml", 2, "clippy::b")}
+        alone = self.records(found, found)
+        self.assertEqual(set(alone), {"one-a", "b.toml"})
+        self.assertEqual(alone["one-a"], {"clippy::a": {"both": 1, "nagz_only": 0, "clippy_only": 0}})
+        more = found | {("src/one_a.rs", 5, "clippy::new"), ("src/quiet.rs", 1, "clippy::new")}
+        self.assertEqual(self.records(more, more), alone)
+
+    def test_a_difference_fails_whoever_marks_the_lint(self):
+        found = {("src/one_a.rs", 1, "clippy::a"), ("b.toml", 2, "clippy::b")}
+        want = self.records(found, found)
+        self.assertEqual(sb.regressions(want, want), [])
+        extra = found | {("src/quiet.rs", 1, "clippy::new")}
+        self.assertEqual(len(sb.regressions(want, self.records(extra, found))), 1)
+        self.assertEqual(len(sb.regressions(want, self.records(found, extra))), 1)
+        self.assertEqual(len(sb.regressions(want, self.records(found, {("b.toml", 2, "clippy::b")}))), 1)
+
+    def test_a_known_difference_passes_until_it_grows(self):
+        clip, ngz = {("src/one_a.rs", n, "clippy::a") for n in (1, 2)}, {("src/one_a.rs", 1, "clippy::a")}
+        want = self.records(clip, ngz)
+        self.assertEqual(sb.regressions(want, want), [])
+        self.assertEqual(len(sb.regressions(want, self.records(clip | {("src/one_a.rs", 3, "clippy::a")}, ngz))), 1)
+
+    def test_a_fixture_without_its_record_or_a_record_without_its_fixture_fails(self):
+        found = {("src/one_a.rs", 1, "clippy::a"), ("b.toml", 2, "clippy::b")}
+        got = self.records(found, found)
+        without = {k: v for k, v in got.items() if k != "one-a"}
+        self.assertIn("no record", sb.regressions(without, got)[0])
+        self.assertEqual(len(sb.regressions(got, without)), 1)
+
+    def test_every_lint_file_names_its_lint(self):
+        self.assertEqual({n.removeprefix("clippy::") for n in sb.ported()}, {p.stem for p in (sb.REPO / "src/lints").glob("*.rs")})
+
+
 if __name__ == "__main__":
     unittest.main()

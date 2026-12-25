@@ -1,0 +1,7 @@
+{
+  "clippy::chars_last_cmp": {
+    "both": 26,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

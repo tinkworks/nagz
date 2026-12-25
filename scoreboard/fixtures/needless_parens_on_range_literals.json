@@ -1,0 +1,7 @@
+{
+  "clippy::needless_parens_on_range_literals": {
+    "both": 29,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

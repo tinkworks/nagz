@@ -1,0 +1,12 @@
+{
+  "clippy::dbg_macro": {
+    "both": 4,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::todo": {
+    "both": 1,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "clippy::write_literal": {
+    "both": 77,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "clippy::chars_next_cmp": {
+    "both": 21,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

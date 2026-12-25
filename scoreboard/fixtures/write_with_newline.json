@@ -1,0 +1,7 @@
+{
+  "clippy::write_with_newline": {
+    "both": 28,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

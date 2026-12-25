@@ -1,0 +1,7 @@
+{
+  "clippy::unusual_byte_groupings": {
+    "both": 7,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

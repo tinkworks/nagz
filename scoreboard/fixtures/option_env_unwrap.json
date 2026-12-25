@@ -1,0 +1,7 @@
+{
+  "clippy::option_env_unwrap": {
+    "both": 5,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "clippy::zero_ptr": {
+    "both": 30,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

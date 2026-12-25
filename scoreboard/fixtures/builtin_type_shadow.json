@@ -1,0 +1,7 @@
+{
+  "clippy::builtin_type_shadow": {
+    "both": 9,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "clippy::mistyped_literal_suffixes": {
+    "both": 10,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

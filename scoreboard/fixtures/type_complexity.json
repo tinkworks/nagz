@@ -1,0 +1,7 @@
+{
+  "clippy::type_complexity": {
+    "both": 12,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

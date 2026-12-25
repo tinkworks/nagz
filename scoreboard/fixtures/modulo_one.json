@@ -1,0 +1,7 @@
+{
+  "clippy::modulo_one": {
+    "both": 25,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

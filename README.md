@@ -1,7 +1,8 @@
 # nagz
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
-lints that need a parse and nothing else, 65 of clippy's and rustc's, with a content-hash cache. Design, tiers and the
+lints that need a parse and nothing else ([`src/lints/`](src/lints) has a file for each),
+with a content-hash cache. Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -35,7 +36,7 @@ in every way that its crates have it: stderr names it. `--doc-links` has its own
 
 ### Use it in a repository
 
-The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 65 lints,
+The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it doesn't port every lint,
 so today it runs beside the clippy step, and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
@@ -202,9 +203,9 @@ crates.io) over generated crates. A crate is one package or two in a workspace, 
 targets (a bin, an integration test, an example), editions 2018, 2021 and 2024, a `[lints]` table (or the workspace's) with
 groups and priorities, a `clippy.toml`, and modules that are inline, files, `mod.rs`, `#[path]`, nested, or loaded twice, with
 glob and named imports, `cfg` and `cfg_attr`, lint attributes at every level, macros and tests, holding code that triggers or
-nearly triggers 13 of the 65 ported lints (`byte_char_slices`, `dbg_macro`, `duplicate_mod`, `missing_safety_doc`, `needless_bool`,
+nearly triggers 13 of the ported lints (`byte_char_slices`, `dbg_macro`, `duplicate_mod`, `missing_safety_doc`, `needless_bool`,
 `needless_range_loop`, `needless_return`, `redundant_field_names`, `todo`, `too_many_arguments`, `type_complexity`, `unsafe_code`
-and `unwrap_used`); the other 52 are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
+and `unwrap_used`); the others are not generated. A failure is shrunk to the fewest modules, items and attributes and printed with the crate
 and a `PBT_REPLAY=tpbt2_...` line.
 
 - **Against clippy** (`vs_clippy`): nagz and the pinned toolchain's `cargo clippy --all-targets` run on the same crate (many modules
@@ -247,8 +248,9 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
 - **Fixtures** (`fixtures/`): each file marks, with `//~ lint`, where real clippy fires (`//~^^ lint` marks the line
   two above, for a lint whose span a comment would break). The run fails if clippy doesn't fire at a mark. Clippy
   findings that no mark names are counted as clippy-only. A directory beside a fixture, with its name, holds the files
-  it loads. `scoreboard/fixtures.json` is the last accepted result:
-  CI fails when a lint that was at parity with clippy no longer is.
+  it loads. `scoreboard/fixtures/` has the last accepted result of each
+  fixture: CI fails when nagz and clippy differ more than it says. A line `//@ private` puts the fixture in a module that
+  isn't `pub`.
 - **Corpora** (`corpus`): real public repositories, a file each. `scoreboard/<name>.pin` has the commit and the
   repository, then a line for each clippy run of the repository's own CI, `<workspace directory>: <arguments>`. Each is
   fetched and compared twice: at its own lint levels, and with every ported lint forced to warn at every site, allowed
@@ -302,78 +304,9 @@ a `warn(warnings)` or `deny(warnings)` on an item still counts here, and for cli
 `clippy.toml` gives the thresholds, `allow-unwrap-in-tests`, `allow-dbg-in-tests`,
 `check-private-items`, `standard-macro-braces`, `unreadable-literal-lint-fractions` and an `msrv` before 1.17.
 
-### Last fixtures run
+### The fixtures
 
-Run on 2026-12-20, Apple M3 Max, 16 cores and 128 GB, toolchain 1.100.1, command above:
-
-| lint | both | nagz only (false positives) | clippy only (false negatives) | |
-|---|--:|--:|--:|---|
-| `clippy::almost_complete_range` | 16 | 0 | 0 | parity |
-| `clippy::approx_constant` | 80 | 0 | 0 | parity |
-| `clippy::builtin_type_shadow` | 10 | 0 | 0 | parity |
-| `clippy::byte_char_slices` | 24 | 0 | 0 | parity |
-| `clippy::chars_last_cmp` | 27 | 0 | 0 | parity |
-| `clippy::chars_next_cmp` | 22 | 0 | 0 | parity |
-| `clippy::cmp_null` | 33 | 0 | 0 | parity |
-| `clippy::crate_in_macro_def` | 4 | 0 | 0 | parity |
-| `clippy::dbg_macro` | 6 | 0 | 0 | parity |
-| `clippy::default_instead_of_iter_empty` | 22 | 0 | 0 | parity |
-| `clippy::double_parens` | 22 | 0 | 0 | parity |
-| `clippy::duplicate_mod` | 6 | 0 | 0 | parity |
-| `clippy::empty_line_after_doc_comments` | 21 | 0 | 0 | parity |
-| `clippy::empty_line_after_outer_attr` | 21 | 0 | 0 | parity |
-| `clippy::explicit_write` | 30 | 0 | 0 | parity |
-| `clippy::inconsistent_digit_grouping` | 15 | 0 | 0 | parity |
-| `clippy::int_plus_one` | 16 | 0 | 0 | parity |
-| `clippy::just_underscores_and_digits` | 21 | 0 | 0 | parity |
-| `clippy::let_with_type_underscore` | 8 | 0 | 0 | parity |
-| `clippy::manual_c_str_literals` | 61 | 0 | 0 | parity |
-| `clippy::missing_safety_doc` | 34 | 0 | 0 | parity |
-| `clippy::mistyped_literal_suffixes` | 11 | 0 | 0 | parity |
-| `clippy::mixed_case_hex_literals` | 7 | 0 | 0 | parity |
-| `clippy::modulo_one` | 26 | 0 | 0 | parity |
-| `clippy::multi_assignments` | 5 | 0 | 0 | parity |
-| `clippy::multiple_bound_locations` | 7 | 0 | 0 | parity |
-| `clippy::needless_arbitrary_self_type` | 9 | 0 | 0 | parity |
-| `clippy::needless_bool` | 5 | 0 | 0 | parity |
-| `clippy::needless_else` | 9 | 0 | 0 | parity |
-| `clippy::needless_parens_on_range_literals` | 30 | 0 | 0 | parity |
-| `clippy::needless_pub_self` | 8 | 0 | 0 | parity |
-| `clippy::needless_range_loop` | 11 | 0 | 0 | parity |
-| `clippy::needless_return` | 10 | 0 | 0 | parity |
-| `clippy::nonstandard_macro_braces` | 15 | 0 | 0 | parity |
-| `clippy::octal_escapes` | 10 | 0 | 0 | parity |
-| `clippy::option_env_unwrap` | 6 | 0 | 0 | parity |
-| `clippy::possible_missing_comma` | 8 | 0 | 0 | parity |
-| `clippy::possible_missing_else` | 8 | 0 | 0 | parity |
-| `clippy::precedence` | 16 | 0 | 0 | parity |
-| `clippy::print_literal` | 76 | 0 | 0 | parity |
-| `clippy::print_with_newline` | 29 | 0 | 0 | parity |
-| `clippy::println_empty_string` | 14 | 0 | 0 | parity |
-| `clippy::redundant_at_rest_pattern` | 6 | 0 | 0 | parity |
-| `clippy::redundant_field_names` | 1 | 0 | 0 | parity |
-| `clippy::redundant_pattern` | 7 | 0 | 0 | parity |
-| `clippy::redundant_static_lifetimes` | 14 | 0 | 0 | parity |
-| `clippy::single_component_path_imports` | 8 | 0 | 0 | parity |
-| `clippy::suspicious_assignment_formatting` | 7 | 0 | 0 | parity |
-| `clippy::suspicious_else_formatting` | 7 | 0 | 0 | parity |
-| `clippy::suspicious_unary_op_formatting` | 9 | 0 | 0 | parity |
-| `clippy::tabs_in_doc_comments` | 10 | 0 | 0 | parity |
-| `clippy::todo` | 2 | 0 | 0 | parity |
-| `clippy::too_many_arguments` | 2 | 0 | 0 | parity |
-| `clippy::type_complexity` | 14 | 0 | 0 | parity |
-| `clippy::unneeded_wildcard_pattern` | 14 | 0 | 0 | parity |
-| `clippy::unsafe_removed_from_name` | 6 | 0 | 0 | parity |
-| `clippy::unusual_byte_groupings` | 8 | 0 | 0 | parity |
-| `clippy::unwrap_used` | 42 | 0 | 0 | parity |
-| `clippy::useless_concat` | 30 | 0 | 0 | parity |
-| `clippy::write_literal` | 78 | 0 | 0 | parity |
-| `clippy::write_with_newline` | 29 | 0 | 0 | parity |
-| `clippy::writeln_empty_string` | 14 | 0 | 0 | parity |
-| `clippy::zero_prefixed_literal` | 15 | 0 | 0 | parity |
-| `clippy::zero_ptr` | 31 | 0 | 0 | parity |
-| `unsafe_code` | 16 | 0 | 0 | parity |
-| **all** | **1189** | **0** | **0** | |
+The command above prints the table, a row for each lint. `scoreboard/fixtures/` has the numbers, by fixture.
 
 The lints of `src/syntax/` were also compared on crates.io's code (2026-12-20, Apple M3 Max): each of the 454 files of
 a local cargo registry of 2,739 crates where one fired, as a crate of its own, against `clippy-driver --test` with its

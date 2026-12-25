@@ -90,7 +90,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - if: ${{ !inputs.test }}
-        run: cargo fmt --check
+        run: scripts/fmt.sh --check
       - if: ${{ !inputs.test }}
         run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # A filter that matches no test fails the run.
@@ -106,7 +106,7 @@ jobs:
           cargo clippy --locked --all-targets --features types --profile ci -- -D warnings
           CARGO_PROFILE_CI_OPT_LEVEL=1 cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + test(doclinks::)'
       # Real clippy on the pinned toolchain against the fixtures' marks (fidelity.sh), then the parity scoreboard:
-      # fails when a lint that was at parity with clippy no longer is (README, scoreboard/fixtures.json).
+      # fails when a lint that was at parity with clippy no longer is (README, scoreboard/fixtures/).
       - if: ${{ !inputs.test }}
         run: |
           scripts/fidelity.sh

@@ -1,0 +1,7 @@
+{
+  "clippy::multiple_bound_locations": {
+    "both": 6,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

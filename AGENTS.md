@@ -18,7 +18,7 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
   of every crate (`deny.toml`).
 - No `unsafe`.
 - A change to a lint or to the engine runs `scripts/scoreboard.py fixtures --check` and puts the table in
-  the pull request. A lint at parity with clippy stays there; `--update` rewrites `scoreboard/fixtures.json`
+  the pull request. A lint at parity with clippy stays there; `--update` rewrites a fixture's record in `scoreboard/fixtures/`
   only when a number improves. A lint that is ported gets a fixture under `fixtures/` with `//~` marks that
   real clippy agrees with; a lint clippy reports on the simee corpus gets a seeded one, ported or not.
 - The simee corpus is pinned (`scoreboard/simee.pin`); moving the pin is its own pull request, with the
@@ -27,10 +27,26 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
   `CARGO_TARGET_TMPDIR`.
 - A number in the README names the machine, the date and the command that reproduces it.
 
+## Adding a lint
+
+Two pull requests that each add lints merge without a conflict as long as each only adds files. For `clippy::some_lint`:
+
+1. `src/lints/some_lint.rs`: its name, its group in clippy and its gap (what it can't see), like the files beside it. `build.rs` lists
+   the directory and makes `Lint::SomeLint`, so no list, count or version number is edited: the cache's key has a hash of the sources.
+2. Its code. Lints that need a node and what is written around it go in a family, `src/syntax/families/<family>.rs` or
+   `<family>/mod.rs`, with two functions that `build.rs` calls: `check`, on each node of a file, and `may_matter`, on each token of a
+   macro's arguments, to say whether they are worth parsing. What needs more than that goes in the engine, and may conflict.
+3. `fixtures/seeded/some_lint.rs.txt`, with `//~ clippy::some_lint` where clippy fires. Leave `fixtures/violations.rs.txt` alone.
+4. `scripts/scoreboard.py fixtures --update`: writes `scoreboard/fixtures/some_lint.json`. It should change no other file. One that it
+   does change is a finding of the new lint in another fixture that nagz and clippy differ on: fix the lint.
+
+Put the measurements in the pull request, not in the README. The corpora's records (`scoreboard.py corpus --all --update`) are
+a pull request of their own, after the lints have merged. `tests/registry.rs` fails for a lint without a gap, a fixture or a record.
+
 ## Validate
 
 ```bash
-cargo fmt --check && cargo lint && cargo t
+scripts/fmt.sh --check && cargo lint && cargo t   # not `cargo fmt`: it doesn't see the files that build.rs lists
 # A change to src/doclinks/ too (the tests need `rustup component add rust-src`):
 cargo clippy --all-targets --features types -- -D warnings && cargo t --features types
 ```
@@ -42,8 +58,8 @@ template, so a bump is made there and copied out, never here.
 
 ## Map
 
-- `src/` — the tool: `lints.rs` (the ported lints), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments),
-  `syntax/` (the lints of clippy's early passes, one file per family; `syntax/mod.rs` runs them on each node of the one walk over a file), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
+- `src/` — the tool: `lints.rs` and `lints/` (the ported lints, a file each, which `build.rs` lists), `source.rs` (one file), `complexity.rs` (`type_complexity`'s score), `tokens.rs` (a macro call's arguments),
+  `syntax/` (the lints of clippy's early passes, one file per family, a new one in `syntax/families/`; `syntax/mod.rs` runs them on each node of the one walk over a file), `safety_doc.rs` and `duplicate_mod.rs` (the lints that need a whole crate: `crate_lints.rs` picks the packages,
   `outline.rs` is what they need of a file, `krate.rs` the crate's modules, `names.rs` what their names mean and what is exported, `cfg.rs` its predicates),
   `targets.rs` (a package's crates, as `Cargo.toml` and cargo's usual places give them), `tree.rs` (a tree of files, on every core, in two
   passes), `files.rs` (where the files come from: a directory, or `Memory` for a caller holding them), `modtree.rs` (what a file inherits from the `mod`s that reach it: allows and `cfg(test)`), `builds.rs` (which builds of a file count for its levels: the one owner of that rule),

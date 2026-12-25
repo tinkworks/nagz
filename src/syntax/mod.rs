@@ -3,12 +3,14 @@
 //! [`lint`] is called on each node of a file, so the tree is walked once for all of them. Each family is in its own
 //! file and is ported from the file of the same lint in clippy's source (1.100.1). clippy's early passes see code after
 //! macros are expanded. This sees what is written, and of macros the arguments of std's ([`arguments`]).
+//!
+//! A new family goes in `families/`, which `build.rs` lists ([`families`]), so that nothing here names it.
 
 pub(crate) mod arguments;
 mod empty_lines;
 mod expressions;
+mod families;
 mod formatting;
-mod idioms;
 mod items;
 mod literals;
 mod macro_calls;
@@ -21,9 +23,6 @@ use crate::{Config, Lint, source};
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::borrow::Cow;
 use std::rc::Rc;
-
-/// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
-pub(crate) use idioms::gap;
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;
@@ -66,7 +65,7 @@ pub(crate) fn lint(
 /// Run the lints on `node` itself. `outside` is the macro call whose arguments `node` is in.
 fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
-    idioms::check(node, config, outside, sink);
+    families::check(node, config, outside, sink);
     match node.kind() {
         K::SOURCE_FILE if outside.is_none() => single_imports::check(node, sink),
         K::LITERAL => literals::check(node, config, outside, sink),

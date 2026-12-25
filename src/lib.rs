@@ -31,11 +31,11 @@ mod tokens;
 mod tree;
 mod work;
 
-pub use cache::Cache;
+pub use cache::{Cache, FINGERPRINT};
 pub use change::{Added, Change, Located, items_at, lint_change, lint_located, subtract};
 pub use config::{Config, Level};
 pub use files::{Dir, Files, Memory};
-pub use lints::Lint;
+pub use lints::{Group, Lint};
 pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
 pub use syntax::arguments::StdNames;

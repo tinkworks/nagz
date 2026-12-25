@@ -1,0 +1,7 @@
+{
+  "clippy::mixed_case_hex_literals": {
+    "both": 6,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

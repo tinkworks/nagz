@@ -1,0 +1,7 @@
+{
+  "clippy::redundant_at_rest_pattern": {
+    "both": 5,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

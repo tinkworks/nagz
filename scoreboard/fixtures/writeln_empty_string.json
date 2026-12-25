@@ -1,0 +1,7 @@
+{
+  "clippy::writeln_empty_string": {
+    "both": 13,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

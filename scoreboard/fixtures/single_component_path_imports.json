@@ -1,0 +1,7 @@
+{
+  "clippy::single_component_path_imports": {
+    "both": 7,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

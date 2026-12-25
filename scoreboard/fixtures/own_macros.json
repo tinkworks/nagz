@@ -1,0 +1,7 @@
+{
+  "clippy::needless_range_loop": {
+    "both": 2,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "clippy::dbg_macro": {
+    "both": 1,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::needless_range_loop": {
+    "both": 7,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}

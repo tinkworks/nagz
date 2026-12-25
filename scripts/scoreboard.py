@@ -16,8 +16,8 @@ only clippy gives (false negatives). Writes DIR/<corpus>.json and DIR/<corpus>.m
 
 `fixtures` builds one crate of every fixtures/**/*.rs.txt, with every lint a fixture marks (`//~ lint`)
 at warn, checks that clippy fires exactly where the marks are. Findings of clippy's that no mark names are listed and counted too (so the fixtures are true), and with
---check compares with scoreboard/fixtures.json: a lint that was at parity (and fired) and no longer is fails the run.
---update writes that file.
+--check compares each fixture with its record, scoreboard/fixtures/NAME.json: a lint that nagz and clippy differ on more than it
+says, or agree on less, fails the run. --update writes the records.
 
 `corpus` runs on real repositories. Each is a file scoreboard/NAME.pin: its first line is the commit and the GitHub
 repository, and each line after it is one clippy run as `DIR: ARGS`, the workspace's directory and the arguments that
@@ -55,11 +55,15 @@ import argparse, json, os, pathlib, posixpath, re, shutil, subprocess, sys, temp
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 TOOLCHAIN = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+
+
+def ported():
+    """The lints nagz ports, by the name in each file of src/lints/."""
+    return {re.search(r'name: "([^"]+)"', f.read_text())[1] for f in (REPO / "src/lints").glob("*.rs")}
+
+
 # rustc lints beside clippy's that nagz ports.
-RUSTC_LINTS = {"unsafe_code"}
-# The fixtures whose module isn't `pub`: clippy doesn't look for `single_component_path_imports` in a `pub` one. A
-# `pub use` exports their items all the same, which `missing_safety_doc` needs.
-PRIVATE = {"single_component_path_imports", "violations"}
+RUSTC_LINTS = {name for name in ported() if not name.startswith("clippy::")}
 
 
 def env():
@@ -247,6 +251,38 @@ def beside_a_fixture(f):
     return any((REPO / p).with_name(p.name + ".rs.txt").is_file() for p in f.relative_to(REPO).parents if p.name)
 
 
+def fixture_of(path):
+    """The fixture a finding is in, by the name of its file in the crate: `src/x.rs`, `src/x/loaded.rs`, `src/bin/x.rs`, `x.toml`."""
+    return re.sub(r"^(src/)?(bin/)?(g\d+_)?", "", path).split("/")[0].removesuffix(".rs")
+
+
+def records(names, marks, clip, ngz):
+    """{fixture: {lint: counts}}, for the lints a fixture marks and any other that nagz and clippy differ on there. One that they
+    agree on unmarked isn't in it, so a fixture's record doesn't change when another pull request ports a lint."""
+    out = {}
+    for name in sorted({*names, *marks}):
+        here = table(*({x for x in found if fixture_of(x[0]) == name.replace("-", "_")} for found in (clip, ngz)))
+        marked = {lint for _, lint in marks.get(name, ())}
+        out[name] = {lint: {k: e[k] for k in ("both", "nagz_only", "clippy_only")}
+                     for lint, e in here.items() if lint in marked or e["nagz_only"] or e["clippy_only"]}
+    return {name: lints for name, lints in out.items() if lints}
+
+
+def regressions(want, got):
+    """What `got` has worse than the records `want`, both as `records` gives them."""
+    none, bad = {"both": 0, "nagz_only": 0, "clippy_only": 0}, []
+    for name in sorted({*want, *got}):
+        old, new = want.get(name, {}), got.get(name, {})
+        for lint in sorted({*old, *new}):
+            w, g = old.get(lint), new.get(lint, none)
+            if w is None and not (g["nagz_only"] or g["clippy_only"]):
+                bad.append(f"{name}: {lint} has no record: run with --update")
+            elif g["both"] < (w or none)["both"] or any(g[k] > (w or none)[k] for k in ("nagz_only", "clippy_only")):
+                was = f"was both={w['both']} nagz-only={w['nagz_only']} clippy-only={w['clippy_only']}" if w else "had no difference"
+                bad.append(f"{name}: {lint}: {was}, now both={g['both']} nagz-only={g['nagz_only']} clippy-only={g['clippy_only']}")
+    return bad
+
+
 def fixtures(args):
     # `x/` beside the fixture `x.rs.txt` holds the files that it loads: copied beside it, and no fixtures of their own.
     files = sorted(f for f in (REPO / "fixtures").rglob("*.rs.txt") if not beside_a_fixture(f))
@@ -257,6 +293,9 @@ def fixtures(args):
             if m:
                 marks.setdefault(f.name.removesuffix(".rs.txt"), set()).add((i - len(m[1]), m[2]))
     lints = sorted({m for ms in marks.values() for _, m in ms})
+    # A fixture with the line `//@ private` is in a module that isn't `pub`, with a `pub use` of its items: clippy looks for
+    # `single_component_path_imports` only there, and `missing_safety_doc` needs the items exported.
+    private = {f.name.removesuffix(".rs.txt").replace("-", "_") for f in files if "//@ private" in f.read_text().splitlines()}
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "src").mkdir()
@@ -268,7 +307,7 @@ def fixtures(args):
                 to = d / "src" / n / x.relative_to(loaded)
                 to.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(x, to.with_name(to.name.removesuffix(".txt") if to.name.endswith(".rs.txt") else to.name))
-        (d / "src/lib.rs").write_text("".join(f"mod {n};\npub use {n}::*;\n" if n in PRIVATE else f"pub mod {n};\n" for n in names))
+        (d / "src/lib.rs").write_text("".join(f"mod {n};\npub use {n}::*;\n" if n in private else f"pub mod {n};\n" for n in names))
         levels = "".join(f'{l.split("::")[1]} = "warn"\n' for l in lints if l.startswith("clippy::"))
         rustc = "".join(f'{l} = "warn"\n' for l in lints if not l.startswith("clippy::"))
         (d / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n[lints]\nworkspace = true\n[workspace]\n[workspace.lints.rust]\n{rustc}[workspace.lints.clippy]\n{levels}')
@@ -281,17 +320,15 @@ def fixtures(args):
         ngz = nagz(d, nagz_binary())
         result = table(clip, ngz)
     doc = write(pathlib.Path(args.out), "fixtures", "Fixtures", f"{len(files)} fixtures, {sum(map(len, marks.values()))} seeded findings", result)
-    base = REPO / "scoreboard/fixtures.json"
+    got, folder = records([f.name.removesuffix(".rs.txt") for f in files], marks, clip, ngz), REPO / "scoreboard/fixtures"
     if args.update:
-        base.write_text(json.dumps({k: {x: v[x] for x in ("both", "nagz_only", "clippy_only")} for k, v in doc["lints"].items()}, indent=2) + "\n")
+        folder.mkdir(exist_ok=True)
+        for old in folder.glob("*.json"):
+            old.unlink()
+        for name, lints in got.items():
+            (folder / f"{name}.json").write_text(json.dumps(lints, indent=2) + "\n")
     if args.check:
-        want = json.loads(base.read_text())
-        bad = []
-        for lint, e in want.items():
-            if e["nagz_only"] == 0 and e["clippy_only"] == 0 and e["both"] > 0:
-                got = doc["lints"].get(lint, {"both": 0, "nagz_only": 0, "clippy_only": 0})
-                if got["nagz_only"] or got["clippy_only"] or got["both"] < e["both"]:
-                    bad.append(f"{lint}: was at parity ({e['both']} both), now both={got['both']} nagz-only={got['nagz_only']} clippy-only={got['clippy_only']}")
+        bad = regressions({p.name.removesuffix(".json"): json.loads(p.read_text()) for p in folder.glob("*.json")}, got)
         if bad:
             sys.exit("parity regressed:\n  " + "\n  ".join(bad))
         print("no lint at parity regressed")
@@ -434,12 +471,6 @@ def corpus(args):
         sys.exit("failed:\n  " + "\n  ".join(bad))
     if args.check:
         print(f"no lint got worse on {', '.join(names)}")
-
-
-def ported():
-    """The lints nagz ports, by the names its src/lints.rs gives them."""
-    names = set(re.findall(r'=> "((?:clippy::)?[a-z_]+)"', (REPO / "src/lints.rs").read_text()))
-    return names | RUSTC_LINTS
 
 
 def git(repo, *args, check=True):

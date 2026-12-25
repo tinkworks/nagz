@@ -1,0 +1,7 @@
+{
+  "clippy::empty_line_after_outer_attr": {
+    "both": 20,
+    "nagz_only": 0,
+    "clippy_only": 0
+  }
+}
