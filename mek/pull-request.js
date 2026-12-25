@@ -12,6 +12,7 @@ await Promise.all([
   // The warnings of ci.yml's step `lock-rules`.
   lockRules({ warn: ["duplicate", "source"] }),
   // The nagz that mek's Cargo.toml pins, not this repository's. Advisory, so that its findings show and `mek`
-  // stays green: on 2026-12-25 that was 06c7d635, which has a finding on main that today's nagz doesn't (#44).
+  // stays green: on 2026-12-25 that was 06c7d635, which has a finding on main that today's nagz doesn't (#44), and
+  // mek counts as not checked the `include!` of a computed path in tests/doc-links-workspace/links/src/lib.rs.
   nagz({ advisory: true }),
 ]);
