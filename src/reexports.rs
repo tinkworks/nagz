@@ -12,7 +12,7 @@ use crate::files::{Files, lexical};
 use crate::krate::Crate;
 use crate::manifest::{self, dependency_tables};
 use crate::modtree::inside;
-use crate::outline::{Attrs, Item, Outline, Use, Vis};
+use crate::outline::{Attrs, Item, Mod, Outline, Use, Vis};
 use crate::syntax::scan::places;
 use crate::targets::targets;
 use std::cell::Cell;
@@ -205,19 +205,30 @@ pub(crate) fn hands_on_std(items: &[Item]) -> bool {
     })
 }
 
-/// All that [`exports`] asks of the `items` of a file, and not where they are.
-pub(crate) fn given(items: &[Item]) -> Vec<String> {
-    let one = |item: &Item| match item {
-        Item::Mod(m) => Some(format!("{} {:?} {:?} {:?} {:?}", m.name, m.vis, m.attrs, m.paths, m.items.as_deref().map(given))),
-        Item::Use(u) => Some(format!("{u:?}")),
-        Item::Trait { name, vis, attrs, .. } => Some(format!("{name} {vis:?} {:?}", attrs.cfg)),
-        Item::Fn { name, vis, cfg, .. } | Item::Type { name, vis, cfg, .. } | Item::Value { name, vis, cfg, .. } => {
-            Some(format!("{name} {vis:?} {cfg:?}"))
+/// All that [`exports`] asks of the `items` of a file, and not where they are: each with how many modules it is in, those of a
+/// module after it. One list, as a text of a module's that has the texts of what is in it doubles with each level.
+pub(crate) fn given(items: &[Item]) -> Vec<(usize, String)> {
+    fn add(items: &[Item], depth: usize, out: &mut Vec<(usize, String)>) {
+        for item in items {
+            let one = match item {
+                Item::Mod(m) => format!("{} {:?} {:?} {:?} {}", m.name, m.vis, m.attrs, m.paths, m.items.is_some()),
+                Item::Use(u) => format!("{u:?}"),
+                Item::Trait { name, vis, attrs, .. } => format!("{name} {vis:?} {:?}", attrs.cfg),
+                Item::Fn { name, vis, cfg, .. } | Item::Type { name, vis, cfg, .. } | Item::Value { name, vis, cfg, .. } => {
+                    format!("{name} {vis:?} {cfg:?}")
+                }
+                Item::Macro { mods, .. } => format!("! {mods:?}"),
+                _ => continue,
+            };
+            out.push((depth, one));
+            if let Item::Mod(Mod { items: Some(items), .. }) = item {
+                add(items, depth + 1, out);
+            }
         }
-        Item::Macro { mods, .. } => Some(format!("! {mods:?}")),
-        _ => None,
-    };
-    items.iter().filter_map(one).collect()
+    }
+    let mut out = Vec::new();
+    add(items, 0, &mut out);
+    out
 }
 
 /// The modules of std's that the paths in `text`, one or a file of them, start in.
@@ -618,7 +629,7 @@ impl Names<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Exports, MayHandOn, after_pub, exports, imports, may_name_a_module, modules_of};
+    use super::{Exports, MayHandOn, after_pub, exports, given, imports, may_name_a_module, modules_of};
     use crate::outline::outline;
     use crate::{Cache, Config, Files, Lint, Memory, lint_change, lint_files, lint_located, subtract};
     use std::collections::{BTreeMap, BTreeSet};
@@ -1026,6 +1037,32 @@ mod tests {
         }
         // From each of the six states without a finding to each of the four with one.
         assert_eq!(any, 24);
+    }
+
+    /// What two versions of a file give is compared in memory that grows with the file, not twofold with each module in another.
+    #[test]
+    fn a_change_to_a_library_with_deep_modules_is_seen() {
+        let nested = |inside: &str, times: usize| format!("{}{inside}{}\n", "pub mod a { ".repeat(times), " }".repeat(times));
+        let size = |times| given(&outline(&nested("pub fn f() {}", times), 2024).items).iter().map(|(_, one)| one.len()).sum::<usize>();
+        assert!(size(20) <= 3 * size(10), "{} then {}", size(10), size(20));
+        let lib = "clock-shim/src/lib.rs";
+        let own = "pub struct Instant;\nimpl Instant { pub fn now() {} }\n";
+        let before = tree(&[(lib, &format!("{}{own}", nested("pub fn f() {}", 100)))]);
+        let after = tree(&[(lib, &format!("{}pub use std::time::Instant;\n", nested("pub fn g() {}", 100)))]);
+        let change = lint_change(&before, &after, &[PathBuf::from(lib)], &Config::with_every_preview(), &mut Cache::default(), 1);
+        assert_eq!((change.unchecked, change.unchecked_base), (Vec::new(), Vec::new()));
+        let got = change.added.iter().filter(|a| a.at.finding.lint == Lint::DisallowedMethods);
+        assert_eq!(got.map(|a| a.at.path.as_str()).collect::<Vec<_>>(), ["gallery/src/lib.rs"]);
+    }
+
+    /// Where a module ends is a part of what a file gives.
+    #[test]
+    fn an_item_that_leaves_its_module_is_a_change() {
+        let of = |text: &str| given(&outline(text, 2024).items);
+        assert_ne!(of("mod a { mod b { } fn f() {} }"), of("mod a { mod b { fn f() {} } }"));
+        assert_ne!(of("mod a { } fn f() {}"), of("mod a { fn f() {} }"));
+        assert_ne!(of("mod a;"), of("mod a {}"));
+        assert_eq!(of("mod a { fn f() {} }"), of("\nmod a {\n    fn f() {}\n}"));
     }
 
     /// The module of the library's name hid it in another file of the package.

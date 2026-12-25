@@ -186,9 +186,16 @@ pub(crate) struct Outline {
     pub items: Vec<Item>,
 }
 
-/// How many modules and bodies may hold each other in an [`Outline`]: the cache's parser allows 128 levels of JSON, of
-/// which each takes three. A file with more is refused as one that nests too deep ([`nesting::refuse`]).
-const MOST_NESTED: usize = 32;
+/// How many modules and bodies may hold each other in an [`Outline`] that the cache keeps: its parser allows 128 levels of
+/// JSON, of which each takes three, and a set with one more is lost whole.
+const MOST_KEPT: usize = 32;
+
+impl Outline {
+    /// Whether the cache can read it back. One that it can't is made again by each run that needs it.
+    pub(crate) fn can_be_kept(&self) -> bool {
+        levels(&self.items) <= MOST_KEPT
+    }
+}
 
 /// How many levels of modules and bodies there are in `items`.
 fn levels(items: &[Item]) -> usize {
@@ -290,7 +297,7 @@ pub(crate) fn outline(text: &str, year: u16) -> Outline {
     nesting::tree_in(text, year).map_or_default(|file| outline_of(text, &file))
 }
 
-/// [`outline`] of a text that is parsed already: empty, and refused, when its modules and bodies nest deeper than [`MOST_NESTED`].
+/// [`outline`] of a text that is parsed already.
 pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let Some(attrs) = attrs_of(metas(file.syntax())) else { return Outline::default() };
     // Only an `impl` or a trait in a function's body can be a finding, so other files' bodies aren't read.
@@ -309,10 +316,6 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
     let mut items = Vec::new();
     for item in file.items() {
         reader.item(&item, &mut items);
-    }
-    if levels(&items) > MOST_NESTED {
-        nesting::refuse();
-        return Outline::default();
     }
     Outline { attrs, items }
 }
