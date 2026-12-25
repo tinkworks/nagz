@@ -744,6 +744,45 @@ random workspaces.
 Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats
 clippy only where nothing is built, and it isn't the check for every edit: each run reads the whole workspace again.
 
+### Which engine answers a lint
+
+For some lints clippy asks rustc for more than types: the value of a constant or an array's length, the MIR of a body, or a type's layout.
+`scoreboard/engines.toml` has a line for each of the 150 (#111): what clippy asks and in which file, and what answers it in nagz, now or
+once it is ported. A search of clippy's source at `rust-1.100.0` found them, and each was then read by hand:
+
+| engine | in clippy's default groups | in the others | |
+| --- | ---: | ---: | --- |
+| `syntax` | 3 | 2 | ported, from the text |
+| `types` | 12 | 7 | rust-analyzer's types are enough: the search found the name of a type or a walk over expressions |
+| `const` | 61 | 25 | `src/types/consts.rs`, which has no strings, arrays or null pointers yet: a lint that is about one says so in `why` |
+| `mir` | 10 | 1 | what a body does, step by step |
+| `const` and `mir` | 1 | 1 | |
+| `layout` | 11 | 8 | rust-analyzer's layouts, or rustc's own from a probe, as `spike/hir` does (#32) |
+| `const` and `layout` | 2 | 1 | |
+| `rustc` | 1 | 4 | not in nagz, below |
+| **all** | 101 | 49 | |
+
+**rust-analyzer's MIR has what clippy's lints on MIR ask for, but for four that stay with rustc.** `needless_borrows_for_generic_args` and `assigning_clones` use clippy's map of
+who may borrow a local, which is no borrow checker: it follows the assignments and calls of a body, and rust-analyzer's MIR has those. `readonly_write_lock`
+asks how a local is used, and `regex_creation_in_loops` whether a call is on a cycle. Seven more (`box_default`, `derivable_impls`, `manual_unwrap_or_default`,
+`mem_replace_with_default`, `or_fun_call`, `replace_box` and `unwrap_or_default`) ask what the type's `Default::default` calls: a body that is often in std,
+which rust-analyzer lowers too. That is from reading what `ra_ap_hir_ty` 0.0.372 makes of a few small functions and of the `default` of `Vec`, `String`
+and `Cell`, not from a comparison with clippy: none of these is ported yet. What isn't there has to be a gap of the lint: an `async` body isn't
+lowered at all, a closure is a body of its own, and a local that was moved out is dropped all the same.
+
+**What stays with rustc.** Each is in the table with its reason. Only `missing_const_for_thread_local` is on by default. A repository that
+wants them keeps clippy for them alone, on its main branch say:
+
+```bash
+cargo clippy --all-targets -- -A clippy::all -A clippy::pedantic -A clippy::nursery -A clippy::restriction -A clippy::cargo -W clippy::large_futures -W clippy::large_stack_frames -W clippy::missing_const_for_fn -W clippy::missing_const_for_thread_local -W clippy::redundant_clone
+```
+
+Leave out those that the repository doesn't turn on, and add `-D warnings` to fail on a finding. A level in the source still counts, as always. This
+is what won't be ported, of the 150. A lint that isn't ported yet needs clippy too: nagz names those that a manifest turns on ("Proven and preview").
+
+With a new toolchain, `python3 -I scripts/engines.py <rust-clippy checkout at its tag>` says which files of clippy's ask for more or for less than
+the table has, and which function of `clippy_utils` asks and is new to the script.
+
 ## Property tests
 
 `tests/props` runs [tear](https://github.com/anomalyco/tear) (`tear-pbt`, a dev-dependency pinned by commit: it isn't on

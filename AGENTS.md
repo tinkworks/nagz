@@ -100,6 +100,8 @@ template, so a bump is made there and copied out, never here.
 - `scripts/ci_failures.py` — what failed a repository's CI runs, by cause, with its minutes, and which of it a tool's output has (`spike/hir/README.md`).
 - `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README). `census.json` there says what each of
   clippy's lints needs and how often it fires on simee; `scripts/census.py` reads the first part from clippy's source.
+- `scoreboard/engines.toml` — what answers each lint for which clippy asks for a constant, MIR or a layout, and which stay with rustc (README, "Which engine
+  answers a lint"). `scripts/engines.py` compares it with clippy's source, `src/engines.rs` with nagz's lints and the README.
 - `mek/pull-request.js` — what mek checks on a pull request, beside `ci.yml` and required by nothing. It skips nothing by path, as `ci.yml` doesn't (`repo-rules.toml`).
 - `.github/workflows/release.yml`: releases main's newest green commit when dispatched; `green.yml` keeps the
   `green` branch on it.
