@@ -574,6 +574,71 @@ mod tests {
         assert_eq!(lines(Lint::ManualNonExhaustive, &plain, &Config::default()), [2]);
     }
 
+    /// A run for the builds here knows which of them has the name that hides the glob's: clippy 1.100.1 reports the struct where one
+    /// exports it, and the enum where one doesn't (`cargo clippy --all-targets`, on Linux, 2026-12-25).
+    #[test]
+    fn what_a_name_under_a_cfg_hides_is_known_in_the_builds_here() {
+        let (off, here) = if cfg!(windows) { ("unix", "windows") } else { ("windows", "unix") };
+        let mut config = Config::default();
+        config.only_built = true;
+        config.features.insert("on".into());
+        let of =
+            |lint: Lint, item: &str, rest: &str, config: &Config| lines(lint, &format!("mod inner {{\npub {item}\n}}\n{rest}\n"), config);
+        let exported = |rest: &str, config: &Config| of(Lint::ManualNonExhaustive, "struct E { pub a: u8, _p: () }", rest, config) == [2];
+        let private =
+            |rest: &str, config: &Config| of(Lint::EnumVariantNames, "enum E { FooAlpha, FooBeta, FooGamma }", rest, config) == [2];
+        let hides = |cfg: &str| format!("pub use inner::*;\n#[cfg({cfg})] struct E;");
+        for (cfg, some_exports, some_does_not) in [
+            (here, false, true),
+            (off, true, false),
+            ("feature = \"on\"", false, true),
+            ("feature = \"off\"", true, false),
+            // One of the two builds of a library has each of these.
+            ("test", true, true),
+            ("not(test)", true, true),
+            ("debug_assertions", false, false),
+        ] {
+            assert_eq!((exported(&hides(cfg), &config), private(&hides(cfg), &config)), (some_exports, some_does_not), "{cfg}");
+        }
+        // The glob itself may be off, and so may the file or module that hides or exports.
+        let glob = format!("#[cfg({off})] pub use inner::*;\n#[cfg({off})] struct E;");
+        assert_eq!((exported(&glob, &config), private(&glob, &config)), (false, true));
+        let by_file = format!("pub use inner::*;\n#[cfg({off})] pub use b::E;\nmod b {{ #![cfg({off})] pub struct E; }}");
+        assert_eq!((exported(&by_file, &config), private(&by_file, &config)), (true, false));
+        // What may not be there doesn't surely export: a glob or a module under a `cfg` that isn't known, as `has_x` where a build
+        // script may set it.
+        config.features.insert(crate::cfg::ANY_NAME.into());
+        for unknown in ["not(debug_assertions)", "has_x"] {
+            let hidden = format!("pub use super::inner::*; #[cfg({off})] struct E;");
+            for text in [
+                format!("#[cfg({unknown})] pub use inner::*;\n#[cfg({off})] struct E;"),
+                format!("#[cfg({unknown})] pub mod out {{ {hidden} }}"),
+                format!("mod out {{ {hidden} }}\n#[cfg({unknown})] pub use out::*;"),
+                // One build has the glob's, and the other one the module's: neither is sure.
+                format!("pub use inner::*;\n#[cfg({unknown})] struct E;\n#[cfg({unknown})] pub mod out {{ {hidden} }}"),
+            ] {
+                assert_eq!((exported(&text, &config), private(&text, &config)), (false, false), "{text}");
+            }
+            // Where a module that is there exports it too, it is sure.
+            let both = format!("#[cfg({unknown})] pub use inner::*;\n#[cfg({off})] struct E;\npub mod out {{ {hidden} }}");
+            assert_eq!((exported(&both, &config), private(&both, &config)), (true, false), "{both}");
+        }
+        config.features.remove(crate::cfg::ANY_NAME);
+        // What a macro may export stays unknown.
+        let by_macro = format!("{}\nm! {{ pub use inner::E; }}", hides(here));
+        assert_eq!((exported(&by_macro, &config), private(&by_macro, &config)), (false, false));
+        // With `check-cfg-off` the run is for no build.
+        assert_eq!((exported(&hides(off), &Config::default()), private(&hides(here), &Config::default())), (false, false));
+    }
+
+    /// Clippy reports an exported item too when `avoid-breaking-exported-api` is off, so there is nothing to know.
+    #[test]
+    fn whether_an_enum_is_exported_does_not_matter_with_the_option_off() {
+        let text = "mod inner {\n    pub enum E {\n        FooAlpha,\n        FooBeta,\n        FooGamma,\n    }\n}\npub use inner::*;\n#[cfg(debug_assertions)]\nstruct E;\n";
+        assert_eq!(lines(Lint::EnumVariantNames, text, &Config::default()), [0; 0]);
+        assert_eq!(lines(Lint::EnumVariantNames, text, &with("avoid-breaking-exported-api = false")), [2]);
+    }
+
     #[test]
     fn a_variant_that_only_tests_build_is_not_built() {
         let head = "pub enum E {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\n";
