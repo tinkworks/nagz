@@ -408,6 +408,25 @@ fn a_change_adds_what_the_full_runs_differ_by_when_an_unread_package_names_files
     }
 }
 
+/// Only a build script changes, whatever its name: what it sets decides what is under a `cfg` in files that don't change. Random
+/// edits of the whole workspace seldom do that alone.
+#[test]
+fn a_change_adds_what_the_full_runs_differ_by_when_only_a_build_script_changes() {
+    let (cases, seed) = cases_and_seed();
+    eprintln!("change test, build scripts: {cases} cases, PBT_SEED={seed}");
+    let (mut rng, config) = (Rng(seed), Config::with_every_preview());
+    let with_a_script: Vec<&str> = PACKAGES.iter().copied().filter(|text| text.contains("build = ")).chain([PACKAGES[0]]).collect();
+    for case in 0..cases {
+        let mut base = workspace(&mut rng);
+        base.insert(PathBuf::from("a/Cargo.toml"), rng.pick(&with_a_script).to_string());
+        base.entry(PathBuf::from(rng.pick(&["a/src/lib.rs", "a/src/x.rs", "a/tests/it.rs"]))).or_default().push_str(OLD);
+        let mut head = base.clone();
+        head.insert(PathBuf::from(rng.pick(SCRIPT_PATHS)), rng.pick(SCRIPTS).to_string());
+        let [scoped, full] = scoped_and_full(&config, &base, &head);
+        assert_eq!(scoped, full, "seed {seed}, case {case}\nbase {base:#?}\nhead {head:#?}");
+    }
+}
+
 /// Each of `cases` edits, linted as a change and by two full runs, with `skip` left out.
 fn changes_and_full_runs(cases: usize, seed: u64, skip: &[&str]) {
     // Shown when a lint panics too, where no assert message carries it: `PBT_SEED={seed}` replays the run.
