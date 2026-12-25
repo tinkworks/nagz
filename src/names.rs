@@ -293,9 +293,9 @@ const FUEL_PER_ITEM: usize = 16;
 
 /// What one build exports.
 struct Here {
-    /// Where all that may be in it is: what is exported although each name that may hide it does.
+    /// What is exported although each item that may not be in it hides what it can, and exports nothing.
     surely: HashSet<Place>,
-    /// Where only what is known to be in it hides.
+    /// What is exported where each of those exports what it can, and hides nothing.
     perhaps: HashSet<Place>,
     /// The items that it doesn't have.
     gone: HashSet<Place>,
@@ -322,10 +322,12 @@ pub(crate) struct Names<'c, 'a> {
     /// What a plain reading exports, where a name a module has hides what its globs give whatever its `cfg`: asked only of
     /// what `exported` has ([`Names::reach`]).
     plain: OnceCell<HashSet<Place>>,
-    /// The items that aren't there in the build that this reads the names of, and those that may not be, which hide nothing. Neither
-    /// has any but in a reading for [`Names::reach_in`].
+    /// The items that aren't there in the build that this reads the names of, and those that may not be. Neither has any but in a
+    /// reading for [`Names::reach_in`].
     gone: HashSet<Place>,
     unsure: HashSet<Place>,
+    /// Whether those in `unsure` hide and give nothing, for what is surely exported; else they give and hide nothing.
+    strict: bool,
     /// What the build here without `cfg(test)`, and the one with it, export ([`Names::reach_in`]).
     here: [OnceCell<Here>; 2],
     /// The words of the macros called in the place of items, in any module.
@@ -380,11 +382,12 @@ impl<'c, 'a> Names<'c, 'a> {
     /// The names of `krate`. Without `by_cfg` a name that a module has hides what its globs give whatever its `cfg`, as it
     /// did on main: what the tests compare with.
     fn reading(krate: &'c Crate<'a>, by_cfg: bool) -> Names<'c, 'a> {
-        Names::without(krate, by_cfg, HashSet::new(), HashSet::new())
+        Names::without(krate, by_cfg, HashSet::new(), HashSet::new(), false)
     }
 
-    /// [`Names::reading`] of a build that lacks the items `gone`, where those in `unsure` hide nothing.
-    fn without(krate: &'c Crate<'a>, by_cfg: bool, gone: HashSet<Place>, unsure: HashSet<Place>) -> Names<'c, 'a> {
+    /// [`Names::reading`] of a build that lacks the items `gone`, and may lack those in `unsure`: with `strict` they hide and give
+    /// nothing, else they give and hide nothing.
+    fn without(krate: &'c Crate<'a>, by_cfg: bool, gone: HashSet<Place>, unsure: HashSet<Place>, strict: bool) -> Names<'c, 'a> {
         let mut names = Names {
             by_cfg,
             krate,
@@ -398,6 +401,7 @@ impl<'c, 'a> Names<'c, 'a> {
             plain: OnceCell::new(),
             gone,
             unsure,
+            strict,
             here: Default::default(),
             macro_words: macro_words(krate),
             proofs: RefCell::default(),
@@ -419,6 +423,11 @@ impl<'c, 'a> Names<'c, 'a> {
         names.find_globs();
         names.exported = names.exports();
         names
+    }
+
+    /// Whether the item `i` of the module `m` gives its name to others, or, a glob, the names of its module.
+    fn gives(&self, m: usize, i: usize) -> bool {
+        !self.gone.contains(&(m, i)) && !(self.strict && self.unsure.contains(&(m, i)))
     }
 
     fn count(&self) {
@@ -491,8 +500,9 @@ impl<'c, 'a> Names<'c, 'a> {
                 }
             }
         }
-        let surely = Names::without(self.krate, false, gone.clone(), HashSet::new()).exported;
-        let perhaps = if unsure.is_empty() { surely.clone() } else { Names::without(self.krate, false, gone.clone(), unsure).exported };
+        let surely = Names::without(self.krate, false, gone.clone(), unsure.clone(), true).exported;
+        let perhaps =
+            if unsure.is_empty() { surely.clone() } else { Names::without(self.krate, false, gone.clone(), unsure, false).exported };
         Here { surely, perhaps, gone }
     }
 
@@ -527,7 +537,7 @@ impl<'c, 'a> Names<'c, 'a> {
             for (i, item) in module.items.iter().enumerate() {
                 if let Item::Use(u) = item
                     && u.name.is_none()
-                    && !self.gone.contains(&(m, i))
+                    && self.gives(m, i)
                 {
                     globs.push((m, i, u, false, self.plain(m, &u.path)));
                     self.globs[m].foreign += 1;
@@ -645,7 +655,7 @@ impl<'c, 'a> Names<'c, 'a> {
             self.count();
             let item = &self.krate.modules[m].items[i];
             let takes = match item {
-                _ if self.unsure.contains(&(m, i)) => false,
+                _ if !self.strict && self.unsure.contains(&(m, i)) => false,
                 // It names itself only through what it is looking for, and that is no answer.
                 Item::Use(_) if self.under_way(m, i) => false,
                 Item::Use(u) => self.import(m, i, u).takes(space),
@@ -728,7 +738,7 @@ impl<'c, 'a> Names<'c, 'a> {
             let usable = |vis: Vis| inside || vis > Vis::Private;
             for &i in self.index[m].get(name).into_iter().flatten() {
                 let item = &self.krate.modules[m].items[i];
-                if !named(item).is_some_and(|(_, vis)| usable(vis)) {
+                if !named(item).is_some_and(|(_, vis)| usable(vis)) || !self.gives(m, i) {
                     continue;
                 }
                 let this = || Way { place: (m, i), through: through.clone() };
@@ -1074,7 +1084,7 @@ impl<'c, 'a> Names<'c, 'a> {
         let modules = &self.krate.modules;
         let mut out = Vec::new();
         for (i, item) in modules[m].items.iter().enumerate() {
-            let Some((name, Vis::Public)) = named(item).filter(|_| !self.gone.contains(&(m, i))) else { continue };
+            let Some((name, Vis::Public)) = named(item).filter(|_| self.gives(m, i)) else { continue };
             let here = |place: Place, extra: &[String]| -> Cfgs {
                 let mut cfgs: BTreeSet<String> = cfg_of(&modules[place.0].items[place.1]).iter().cloned().collect();
                 cfgs.extend(modules[place.0].attrs.cfg.iter().chain(&modules[m].attrs.cfg).chain(cfg_of(item)).cloned());

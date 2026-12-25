@@ -602,6 +602,22 @@ mod tests {
         assert_eq!((exported(&glob, &config), private(&glob, &config)), (false, true));
         let by_file = format!("pub use inner::*;\n#[cfg({off})] pub use b::E;\nmod b {{ #![cfg({off})] pub struct E; }}");
         assert_eq!((exported(&by_file, &config), private(&by_file, &config)), (true, false));
+        // What may not be there doesn't surely export: a glob, an import or a module under a `cfg` that isn't known.
+        for unknown in ["not(debug_assertions)", "has_x"] {
+            let hidden = format!("pub use super::inner::*; #[cfg({off})] struct E;");
+            for text in [
+                format!("#[cfg({unknown})] pub use inner::*;\n#[cfg({off})] struct E;"),
+                format!("#[cfg({unknown})] pub mod out {{ {hidden} }}"),
+                format!("mod out {{ {hidden} }}\n#[cfg({unknown})] pub use out::*;"),
+                // One build has the glob's, and the other one the module's: neither is sure.
+                format!("pub use inner::*;\n#[cfg({unknown})] struct E;\n#[cfg({unknown})] pub mod out {{ {hidden} }}"),
+            ] {
+                assert_eq!((exported(&text, &config), private(&text, &config)), (false, false), "{text}");
+            }
+            // Where a module that is there exports it too, it is sure.
+            let both = format!("#[cfg({unknown})] pub use inner::*;\n#[cfg({off})] struct E;\npub mod out {{ {hidden} }}");
+            assert_eq!((exported(&both, &config), private(&both, &config)), (true, false), "{both}");
+        }
         // What a macro may export stays unknown.
         let by_macro = format!("{}\nm! {{ pub use inner::E; }}", hides(here));
         assert_eq!((exported(&by_macro, &config), private(&by_macro, &config)), (false, false));
