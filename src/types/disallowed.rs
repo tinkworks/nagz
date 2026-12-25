@@ -48,18 +48,21 @@ pub(super) struct List {
     paths: Vec<Arc<str>>,
     /// The names that they end in, and the others that a `use .. as` gives their items.
     pub(super) names: HashSet<String>,
+    /// What a file's `use .. as` makes of the last name of a path, with the names that it may be of.
+    renamed: HashMap<String, HashSet<String>>,
 }
 
 impl List {
     fn of<'a>(entries: impl Iterator<Item = &'a DisallowedPath>) -> List {
         let mut known: HashSet<&str> = HashSet::new();
         let paths: Vec<Arc<str>> = entries.map(|entry| entry.path.as_str()).filter(|path| known.insert(path)).map(Arc::from).collect();
-        List { names: paths.iter().map(|path| last(path).to_owned()).collect(), paths }
+        List { names: paths.iter().map(|path| last(path).to_owned()).collect(), paths, renamed: HashMap::new() }
     }
 
     /// The paths that end in `name`: what is listed of a name that has no answer.
     pub(super) fn ending_in(&self, name: &str) -> Paths {
-        self.paths.iter().filter(|path| last(path) == name).cloned().collect()
+        let of = self.renamed.get(name);
+        self.paths.iter().filter(|path| last(path) == name || of.is_some_and(|of| of.contains(last(path)))).cloned().collect()
     }
 }
 
@@ -91,6 +94,20 @@ impl Wanted {
         let methods = list(Lint::DisallowedMethods, |config| &config.disallowed_methods);
         let types = list(Lint::DisallowedTypes, |config| &config.disallowed_types);
         Wanted { lints, methods, types, ..Wanted::default() }
+    }
+
+    /// Counts the names that the `use .. as`s of a file with `text` give to listed types: one may be of something that rust-analyzer doesn't find.
+    pub(super) fn add_renamed(&mut self, text: &str) {
+        let is_listed = |word: &str| self.types.paths.iter().any(|path| last(path) == word);
+        if self.types.paths.is_empty() || !words(text).any(|word| word == "as") || !words(text).any(is_listed) {
+            return;
+        }
+        let Some(file) = crate::nesting::tree(text) else { return };
+        let names: HashSet<&str> = self.types.paths.iter().map(|path| last(path)).collect();
+        for (name, of) in crate::source::renamed(&file, &names) {
+            self.types.names.insert(name.clone());
+            self.types.renamed.entry(name).or_default().extend(of);
+        }
     }
 
     /// These for the lints that `keep` takes.

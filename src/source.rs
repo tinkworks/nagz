@@ -234,9 +234,8 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             out.unseen.push((lint, lines.position(text, name.text_range().start()).0, name));
         }
     }
-    for (lint, node, name) in listed_names(file, crates, lints, &seen) {
-        let bare = name.text().trim_start_matches("r#").to_owned();
-        if !of_lists(lint, &node, &tokens::Scope::default(), &|path| last_of(path) == bare).is_empty() {
+    for (lint, node, name, of) in listed_names(file, crates, lints, &seen) {
+        if !of_lists(lint, &node, &tokens::Scope::default(), &|path| of.iter().any(|of| last_of(path) == of)).is_empty() {
             out.unseen.push((lint, lines.position(text, name.text_range().start()).0, name));
         }
     }
@@ -310,29 +309,73 @@ fn entries_of<'a>(crates: &[Crates<'a>], lint: Lint, is_named: &dyn Fn(&str) -> 
     crates.iter().enumerate().filter_map(entry).collect()
 }
 
-/// The names in `file` that may be of something that one of `crates` lists for one of `lints`, each with the node that has its levels, but those `seen`.
+/// The names in `file` that may be of something that one of `crates` lists for one of `lints`, each with the node that has its levels and the last names of the
+/// paths that it may be of, but those `seen`.
 #[cfg(feature = "types")]
 fn listed_names(
     file: &SourceFile,
     crates: &[Crates<'_>],
     lints: &[Lint],
     seen: &BTreeSet<(Lint, TextSize)>,
-) -> Vec<(Lint, SyntaxNode, SyntaxToken)> {
+) -> Vec<(Lint, SyntaxNode, SyntaxToken, Vec<String>)> {
     let mut out = Vec::new();
     if lints.contains(&Lint::DisallowedMethods) {
-        out.extend(listed_calls(file, crates).into_iter().map(|(node, name)| (Lint::DisallowedMethods, node, name)));
+        out.extend(listed_calls(file, crates).into_iter().map(|(node, name)| {
+            let of = vec![bare(&name).to_owned()];
+            (Lint::DisallowedMethods, node, name, of)
+        }));
     }
     if lints.contains(&Lint::DisallowedTypes) {
-        out.extend(listed_types(file, crates).into_iter().map(|(node, name)| (Lint::DisallowedTypes, node, name)));
+        out.extend(listed_types(file, crates).into_iter().map(|(node, name, of)| (Lint::DisallowedTypes, node, name, of)));
     }
-    out.retain(|(lint, _, name)| !seen.contains(&(*lint, name.text_range().start())));
+    out.retain(|(lint, _, name, _)| !seen.contains(&(*lint, name.text_range().start())));
     out
 }
 
-/// The names in `file` that may be of what the `disallowed-types` of one of `crates` lists, by the last name of its path: of a type or a bound, of
+/// A name without its `r#`.
+#[cfg(feature = "types")]
+fn bare(name: &SyntaxToken) -> &str {
+    name.text().trim_start_matches("r#")
+}
+
+/// The names that a `use .. as` of `file` gives to something with one of `names`, or to another of these, each with those of `names` that it may be of. In
+/// whatever scope: what a name is of where it is used, only types say.
+#[cfg(feature = "types")]
+pub(crate) fn renamed(file: &SourceFile, names: &HashSet<&str>) -> BTreeMap<String, BTreeSet<String>> {
+    let given = |tree: ast::UseTree| {
+        let to = tree.rename()?.name()?.text().trim_start_matches("r#").to_owned();
+        let segment = tree.path()?.segment()?;
+        // The `self` of a `{ .. }` is what is before that.
+        let segment = if segment.self_token().is_some() {
+            tree.syntax().ancestors().skip(1).find_map(ast::UseTree::cast)?.path()?.segment()?
+        } else {
+            segment
+        };
+        Some((segment.name_ref()?.text().trim_start_matches("r#").to_owned(), to))
+    };
+    let all: Vec<(String, String)> = file.syntax().descendants().filter_map(ast::UseTree::cast).filter_map(given).collect();
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    loop {
+        let mut is_new = false;
+        for (from, to) in &all {
+            let mut of = out.get(from).cloned().unwrap_or_default();
+            of.extend(names.contains(from.as_str()).then(|| from.clone()));
+            for name in of {
+                is_new |= out.entry(to.clone()).or_default().insert(name);
+            }
+        }
+        if !is_new {
+            out.retain(|_, of| !of.is_empty());
+            return out;
+        }
+    }
+}
+
+/// The names in `file` that may be of what the `disallowed-types` of one of `crates` lists, by the last name of its path or what a `use .. as` makes of that, which
+/// each has beside it: of a type or a bound, of
 /// what is before the last name of a path, and of a `use` of one item. None in a macro's arguments: which are types there, only the macro knows.
 #[cfg(feature = "types")]
-fn listed_types(file: &SourceFile, crates: &[Crates<'_>]) -> Vec<(SyntaxNode, SyntaxToken)> {
+fn listed_types(file: &SourceFile, crates: &[Crates<'_>]) -> Vec<(SyntaxNode, SyntaxToken, Vec<String>)> {
     let names: HashSet<&str> = crates.iter().flat_map(|of| &of.config.disallowed_types).map(|d| last_of(&d.path)).collect();
     let is_type = |name: &SyntaxToken| {
         let path = name.parent()?.parent().and_then(ast::PathSegment::cast)?.syntax().parent().and_then(ast::Path::cast)?;
@@ -351,8 +394,13 @@ fn listed_types(file: &SourceFile, crates: &[Crates<'_>]) -> Vec<(SyntaxNode, Sy
         })
     };
     let tokens = file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
-    let listed = tokens.filter(|t| t.kind() == SyntaxKind::IDENT && names.contains(t.text().trim_start_matches("r#")));
-    listed.filter(|name| is_type(name).unwrap_or(false)).filter_map(|name| Some((name.parent()?, name))).collect()
+    let renamed = renamed(file, &names);
+    let listed = tokens.filter(|t| t.kind() == SyntaxKind::IDENT).filter_map(|name| {
+        let given = renamed.get(bare(&name)).into_iter().flatten().cloned();
+        let of: Vec<String> = names.get(bare(&name)).map(|name| (*name).to_owned()).into_iter().chain(given).collect();
+        (!of.is_empty()).then_some((name, of))
+    });
+    listed.filter(|(name, _)| is_type(name).unwrap_or(false)).filter_map(|(name, of)| Some((name.parent()?, name, of))).collect()
 }
 
 /// The names in `file` that may be of a call of what the `disallowed-methods` of one of `crates` lists, by the last name of its path: of a method,

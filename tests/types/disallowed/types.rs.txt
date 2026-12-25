@@ -336,3 +336,5 @@ impl From<Local> for Twice {
         Twice { a: None }
     }
 }
+pub fn in_a_pointer(#[allow(clippy::disallowed_types)] f: fn(char) -> Local) {}
+pub fn in_two(#[allow(clippy::disallowed_types)] f: fn(fn(char)), g: impl Fn(char)) {}

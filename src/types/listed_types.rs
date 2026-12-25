@@ -234,8 +234,11 @@ fn bare(name: &SyntaxToken) -> &str {
 /// The parameters of a function or a closure that have `node`: rustc has their types beside them, so an attribute on one has no say.
 fn parameters_around(node: &SyntaxNode) -> Option<TextRange> {
     let is_param = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::PARAM | SyntaxKind::SELF_PARAM);
+    // Those of a `fn(..)` type are in the type of another, maybe.
+    let is_of_code =
+        |n: &SyntaxNode| n.kind() == SyntaxKind::PARAM_LIST && n.parent().is_some_and(|of| of.kind() != SyntaxKind::FN_PTR_TYPE);
     // A block in a type has code of its own.
-    let around = node.ancestors().take_while(|n| !matches!(n.kind(), SyntaxKind::STMT_LIST | SyntaxKind::PARAM_LIST));
+    let around = node.ancestors().take_while(|n| n.kind() != SyntaxKind::STMT_LIST && !is_of_code(n));
     around.filter(is_param).last()?.parent().map(|all| all.text_range())
 }
 

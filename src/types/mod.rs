@@ -153,7 +153,11 @@ fn wanted(files: &[InCrates<'_>]) -> Wanted {
         })
     };
     let lints = TYPED.iter().chain(ADDED).copied().filter(|&lint| files.iter().any(|file| may(lint, file))).collect();
-    Wanted::new(lints, files.iter().flat_map(|file| &file.crates).map(|of| of.config))
+    let mut out = Wanted::new(lints, files.iter().flat_map(|file| &file.crates).map(|of| of.config));
+    for file in files {
+        out.add_renamed(file.text);
+    }
+    out
 }
 
 /// Whether `text` has the name of `lint`, one that it had before, or that of a group of it.

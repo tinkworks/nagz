@@ -1030,6 +1030,29 @@ fn a_disallowed_type_without_an_answer_is_said() {
     assert!(stderr(&out).contains("no lint on types is on"), "{}", stderr(&out));
 }
 
+/// A file that no loaded crate has is no clean answer either when a `use .. as` gives a listed type another name there, in a `{ .. }` too. A file
+/// that is loaded has an answer for a name that is of something else.
+#[test]
+fn a_renamed_type_in_a_package_that_is_no_member_is_said() {
+    let dir = Dir::new("disallowed-type-renamed");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    let on = "[workspace]\n\n[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_types\"]\n";
+    let other = "mod mine {\n    pub struct HashMap;\n}\nuse mine::{HashMap as Map};\npub fn f(_: Map) {}\n\
+                 pub mod more {\n    pub struct Map;\n    pub fn g(_: Map) {\n        use super::mine::{HashMap as Inner};\n        let _: Inner;\n    }\n}\n";
+    dir.write("Cargo.toml", &format!("{}{on}", head("one"))).write("src/lib.rs", other);
+    dir.write("clippy.toml", "disallowed-types = [\"std::collections::HashMap\"]\n");
+    let clean = dir.nagz(&["--types"]);
+    assert_eq!((clean.status.code(), nagz(&clean)), (Some(0), Findings::new()), "{}", stderr(&clean));
+    dir.write("tool/Cargo.toml", &head("tool"));
+    let lib = "use std::collections::{HashMap as Map};\nuse Map as Again;\npub fn f(_: Map<u8, u8>) {}\npub fn g(_: Again<u8, u8>) {}\n";
+    dir.write("tool/src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["2", "3", "4"], "{err}");
+}
+
 /// The repro of #110: the syntax has the call on a variable, and only the types the one on a field. The reason goes with both.
 #[test]
 fn a_disallowed_method_of_a_field_needs_types() {
