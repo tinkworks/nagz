@@ -615,6 +615,8 @@ def corpus(args):
 
 # The lints that only a run with --types answers: Lint::needs_types.
 NEEDS_TYPES = {
+    "clippy::await_holding_lock",
+    "clippy::await_holding_refcell_ref",
     "clippy::erasing_op",
     "clippy::identity_op",
     "clippy::iterator_step_by_zero",

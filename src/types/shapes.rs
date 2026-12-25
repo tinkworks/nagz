@@ -15,6 +15,10 @@ use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxElement, SyntaxKind as K, SyntaxN
 /// macro made may have no space between its words (`matcho{`), so a word is looked for in any other.
 pub(super) fn may_have(text: &str, lint: Lint) -> bool {
     match lint {
+        // A macro may have the `.await`.
+        Lint::AwaitHoldingLock | Lint::AwaitHoldingRefcellRef => {
+            text.contains("await") || (text.contains("async") && super::made::calls_a_macro(text))
+        }
         Lint::ManualMap => text.contains("match") || ["if", "let", "else"].iter().all(|word| text.contains(word)),
         Lint::ErasingOp | Lint::IdentityOp => {
             text.contains(|c: char| c.is_ascii_digit()) && text.contains(['+', '-', '*', '/', '%', '|', '^', '&', '<', '>'])
@@ -84,7 +88,19 @@ pub(crate) fn shapes(root: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, SyntaxToke
                     add(lint, token_of(&node), token_of(&node).map_or_else(TextSize::default, |t| t.text_range().start()));
                 }
             }
+            // What is held may be anywhere before it.
+            K::AWAIT_EXPR => {
+                let keyword = node.children_with_tokens().filter_map(NodeOrToken::into_token).find(|t| t.kind() == K::AWAIT_KW);
+                for lint in super::awaits::LINTS {
+                    add(lint, keyword.clone(), start_of(keyword.as_ref()));
+                }
+            }
             K::TOKEN_TREE if is_argument(&node) => {
+                for keyword in node.children_with_tokens().filter_map(NodeOrToken::into_token).filter(is_wait) {
+                    for lint in super::awaits::LINTS {
+                        add(lint, Some(keyword.clone()), start_of(Some(&keyword)));
+                    }
+                }
                 if node.parent().is_some_and(|n| n.kind() == K::MACRO_CALL) {
                     for (lint, at) in values_in_tokens(&node, lints) {
                         add(lint, node.token_at_offset(at).right_biased(), at);
@@ -109,6 +125,15 @@ pub(crate) fn shapes(root: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, SyntaxToke
         }
     }
     out
+}
+
+fn start_of(token: Option<&SyntaxToken>) -> TextSize {
+    token.map_or_else(TextSize::default, |t| t.text_range().start())
+}
+
+/// Whether `token`, in a macro's arguments, is the `await` of an `.await`.
+fn is_wait(token: &SyntaxToken) -> bool {
+    matches!(token.kind(), K::AWAIT_KW | K::IDENT) && token.text() == "await" && token.prev_token().is_some_and(|t| t.kind() == K::DOT)
 }
 
 /// What the syntax says of an operand.

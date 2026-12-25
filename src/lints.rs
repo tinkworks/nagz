@@ -11,6 +11,8 @@ pub enum Lint {
     AlmostCompleteRange,
     ApproxConstant,
     AwaitHoldingInvalidType,
+    AwaitHoldingLock,
+    AwaitHoldingRefcellRef,
     BlanketClippyRestrictionLints,
     BlockScrutinee,
     BlocksInConditions,
@@ -253,6 +255,8 @@ impl Lint {
         Lint::AlmostCompleteRange,
         Lint::ApproxConstant,
         Lint::AwaitHoldingInvalidType,
+        Lint::AwaitHoldingLock,
+        Lint::AwaitHoldingRefcellRef,
         Lint::BlanketClippyRestrictionLints,
         Lint::BlockScrutinee,
         Lint::BlocksInConditions,
@@ -489,6 +493,8 @@ impl Lint {
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
             Lint::ApproxConstant => "clippy::approx_constant",
             Lint::AwaitHoldingInvalidType => "clippy::await_holding_invalid_type",
+            Lint::AwaitHoldingLock => "clippy::await_holding_lock",
+            Lint::AwaitHoldingRefcellRef => "clippy::await_holding_refcell_ref",
             Lint::BlanketClippyRestrictionLints => "clippy::blanket_clippy_restriction_lints",
             Lint::BlockScrutinee => "clippy::block_scrutinee",
             Lint::BlocksInConditions => "clippy::blocks_in_conditions",
@@ -729,7 +735,9 @@ impl Lint {
     pub fn needs_types(self) -> bool {
         matches!(
             self,
-            Lint::ErasingOp
+            Lint::AwaitHoldingLock
+                | Lint::AwaitHoldingRefcellRef
+                | Lint::ErasingOp
                 | Lint::IdentityOp
                 | Lint::IteratorStepByZero
                 | Lint::ManualMap
@@ -840,6 +848,8 @@ impl Lint {
             | Lint::UselessAttribute => Level::Deny,
             Lint::AlmostCompleteRange
             | Lint::AwaitHoldingInvalidType
+            | Lint::AwaitHoldingLock
+            | Lint::AwaitHoldingRefcellRef
             | Lint::BlanketClippyRestrictionLints
             | Lint::BlockScrutinee
             | Lint::BlocksInConditions
@@ -1103,6 +1113,8 @@ impl Lint {
             | Lint::ZeroPtr => &["clippy::all", "clippy::style"],
             Lint::AlmostCompleteRange
             | Lint::AwaitHoldingInvalidType
+            | Lint::AwaitHoldingLock
+            | Lint::AwaitHoldingRefcellRef
             | Lint::BlanketClippyRestrictionLints
             | Lint::BlockScrutinee
             | Lint::CrateInMacroDef
@@ -1277,7 +1289,9 @@ impl Lint {
                  a macro named after tests is on and that isn't one; code under a `cfg` that nagz can't tell to be off here is reported",
                 in_arguments!()
             ),
-            Lint::ErasingOp
+            Lint::AwaitHoldingLock
+            | Lint::AwaitHoldingRefcellRef
+            | Lint::ErasingOp
             | Lint::IdentityOp
             | Lint::IteratorStepByZero
             | Lint::ManualMap

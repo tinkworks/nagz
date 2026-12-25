@@ -1,0 +1,774 @@
+//! Guards that a future may keep while it waits, compared with clippy in two editions.
+use std::cell::{Ref, RefCell, RefMut};
+use std::future::Future;
+use std::sync::{LockResult, Mutex, MutexGuard, RwLock};
+
+pub async fn wait() {}
+
+pub async fn give(_: u8) -> u8 {
+    0
+}
+
+pub fn make<'a>(m: &'a Mutex<u8>) -> MutexGuard<'a, u8> {
+    m.lock().unwrap()
+}
+
+pub fn use_it(_: &u8) {}
+
+pub fn eat(_: MutexGuard<'_, u8>) {}
+
+pub fn never() -> ! {
+    panic!()
+}
+
+pub async fn simple(m: &Mutex<u8>) {
+    let g = m.lock().unwrap();
+    wait().await;
+}
+
+pub async fn dropped(m: &Mutex<u8>) {
+    let g = m.lock().unwrap();
+    drop(g);
+    wait().await;
+}
+
+pub async fn used_then_dropped(m: &Mutex<u8>) {
+    let g = m.lock().unwrap();
+    use_it(&g);
+    drop(g);
+    wait().await;
+}
+
+pub async fn scoped(m: &Mutex<u8>) {
+    {
+        let mut g = m.lock().unwrap();
+        *g += 1;
+    }
+    wait().await;
+}
+
+pub async fn temp_stmt(m: &Mutex<u8>) {
+    *m.lock().unwrap() += 1;
+    wait().await;
+}
+
+pub async fn temp_arg(m: &Mutex<u8>) {
+    give(*m.lock().unwrap()).await;
+}
+
+pub async fn temp_let(m: &Mutex<u8>) {
+    let x = *m.lock().unwrap();
+    give(x).await;
+}
+
+pub async fn wild(m: &Mutex<u8>) {
+    let _ = m.lock().unwrap();
+    wait().await;
+}
+
+pub async fn wild_name(m: &Mutex<u8>) {
+    let _g = m.lock().unwrap();
+    wait().await;
+}
+
+pub async fn extended(m: &Mutex<u8>) {
+    let g = &*m.lock().unwrap();
+    wait().await;
+}
+
+pub async fn extended_ref(m: &Mutex<u8>) {
+    let ref g = m.lock().unwrap();
+    wait().await;
+}
+
+pub async fn extended_not(m: &Mutex<u8>) {
+    let g = m.lock().unwrap().clone();
+    wait().await;
+}
+
+pub async fn matched(m: &Mutex<u8>) {
+    match *m.lock().unwrap() {
+        0 => wait().await,
+        _ => {}
+    }
+}
+
+pub async fn matched_result(m: &Mutex<u8>) {
+    match m.lock() {
+        Ok(g) => wait().await,
+        Err(e) => wait().await,
+    }
+}
+
+pub async fn matched_result_drop(m: &Mutex<u8>) {
+    match m.lock() {
+        Ok(g) => {
+            drop(g);
+            wait().await
+        }
+        Err(e) => {
+            let g = e.into_inner();
+            wait().await
+        }
+    }
+}
+
+pub async fn if_let(m: &Mutex<u8>) {
+    if let Ok(g) = m.lock() {
+        wait().await;
+    } else {
+        wait().await;
+    }
+}
+
+pub async fn if_let_temp(m: &Mutex<Option<u8>>) {
+    if let Some(x) = *m.lock().unwrap() {
+        wait().await;
+    }
+}
+
+pub async fn if_let_temp_else(m: &Mutex<Option<u8>>) {
+    if let Some(x) = *m.lock().unwrap() {
+        use_it(&x);
+    } else {
+        wait().await;
+    }
+}
+
+pub async fn if_cond(m: &Mutex<u8>) {
+    if *m.lock().unwrap() == 0 {
+        wait().await;
+    } else {
+        wait().await
+    }
+}
+
+pub async fn while_cond(m: &Mutex<u8>) {
+    while *m.lock().unwrap() == 0 {
+        wait().await;
+    }
+}
+
+pub async fn while_let(m: &Mutex<Vec<u8>>) {
+    while let Some(x) = m.lock().unwrap().pop() {
+        give(x).await;
+    }
+}
+
+pub async fn for_head(m: &Mutex<Vec<u8>>) {
+    for x in m.lock().unwrap().iter() {
+        give(*x).await;
+    }
+}
+
+pub async fn for_body(m: &Mutex<Vec<u8>>, v: &[u8]) {
+    for x in v {
+        m.lock().unwrap().push(*x);
+        wait().await;
+    }
+}
+
+pub async fn for_body_guard(m: &Mutex<Vec<u8>>, v: &[u8]) {
+    for x in v {
+        wait().await;
+        let mut g = m.lock().unwrap();
+        g.push(*x);
+    }
+}
+
+pub async fn loop_carried(m: &Mutex<u8>) {
+    let mut g;
+    loop {
+        wait().await;
+        g = m.lock().unwrap();
+        if *g == 1 {
+            break;
+        }
+    }
+}
+
+pub async fn loop_not_carried(m: &Mutex<u8>) {
+    loop {
+        wait().await;
+        let g = m.lock().unwrap();
+        if *g == 1 {
+            break;
+        }
+    }
+    wait().await;
+}
+
+pub async fn reassigned(m: &Mutex<u8>) {
+    let mut g = m.lock().unwrap();
+    g = m.lock().unwrap();
+    drop(g);
+    wait().await;
+}
+
+pub async fn assigned_once(m: &Mutex<u8>) {
+    let g;
+    g = m.lock().unwrap();
+    drop(g);
+    wait().await;
+}
+
+pub async fn moved_into_fn(m: &Mutex<u8>) {
+    let g = make(m);
+    eat(g);
+    wait().await;
+}
+
+pub async fn moved_to_var(m: &Mutex<u8>) {
+    let g = make(m);
+    let h = g;
+    wait().await;
+}
+
+pub async fn moved_to_struct(m: &Mutex<u8>) {
+    let g = make(m);
+    let h = Some(g);
+    wait().await;
+}
+
+pub async fn in_tuple(m: &Mutex<u8>) {
+    let h = (make(m), 1);
+    wait().await;
+}
+
+pub async fn out_of_tuple(m: &Mutex<u8>) {
+    let (a, b) = (make(m), 1);
+    wait().await;
+}
+
+pub async fn operand(m: &Mutex<u8>) {
+    let x = (make(m), give(1).await);
+}
+
+pub async fn operand_arg(m: &Mutex<u8>) {
+    async fn f(_: MutexGuard<'_, u8>, _: u8) {}
+    f(make(m), give(1).await).await;
+}
+
+pub async fn operand_some(m: &Mutex<u8>) {
+    let x = (Some(make(m)), give(1).await);
+}
+
+pub async fn param(g: MutexGuard<'_, u8>) {
+    wait().await;
+}
+
+pub async fn param_unused(_: MutexGuard<'_, u8>) {
+    wait().await;
+}
+
+pub async fn param_mut(mut g: MutexGuard<'_, u8>) {
+    *g += 1;
+    drop(g);
+    wait().await;
+}
+
+pub async fn param_ref(g: &MutexGuard<'_, u8>) {
+    wait().await;
+}
+
+pub async fn param_tuple((g, _): (MutexGuard<'_, u8>, u8)) {
+    wait().await;
+}
+
+pub async fn param_pat(ref g: MutexGuard<'_, u8>) {
+    wait().await;
+}
+
+pub async fn no_wait(g: MutexGuard<'_, u8>) {}
+
+pub fn block(m: &Mutex<u8>) -> impl Future<Output = ()> + '_ {
+    async move {
+        let g = m.lock().unwrap();
+        wait().await;
+    }
+}
+
+pub fn block_captures<'a>(g: MutexGuard<'a, u8>) -> impl Future<Output = ()> + 'a {
+    async move {
+        let x = *g;
+        wait().await;
+    }
+}
+
+pub fn block_moves<'a>(g: MutexGuard<'a, u8>) -> impl Future<Output = ()> + 'a {
+    async move {
+        let h = g;
+        wait().await;
+    }
+}
+
+pub fn closure(m: &'static Mutex<u8>) {
+    let f = async || {
+        let g = m.lock().unwrap();
+        wait().await;
+    };
+    let h = async |g: MutexGuard<'static, u8>| {
+        wait().await;
+    };
+    let i = || async {
+        let g = make(m);
+        wait().await
+    };
+}
+
+pub async fn sync_closure(m: &Mutex<u8>) {
+    let f = || {
+        let g = m.lock().unwrap();
+    };
+    f();
+    wait().await;
+}
+
+pub async fn captured_ref(m: &Mutex<u8>) {
+    let g = make(m);
+    {
+        let f = || use_it(&g);
+        f();
+    }
+    drop(g);
+    wait().await;
+}
+
+pub async fn captured_move(m: &Mutex<u8>) {
+    let g = make(m);
+    let f = move || use_it(&g);
+    f();
+    wait().await;
+}
+
+pub async fn captured_move_block(m: &Mutex<u8>) {
+    let g = make(m);
+    let f = async move {
+        use_it(&g);
+        wait().await;
+    };
+    f.await;
+}
+
+pub async fn early(m: &Mutex<u8>, b: bool) {
+    let g = make(m);
+    if b {
+        return;
+    }
+    drop(g);
+    wait().await;
+}
+
+pub async fn one_branch(m: &Mutex<u8>, b: bool) {
+    let g = make(m);
+    if b {
+        drop(g);
+    }
+    wait().await;
+}
+
+pub async fn both_branches(m: &Mutex<u8>, b: bool) {
+    let g = make(m);
+    if b {
+        drop(g);
+    } else {
+        eat(g);
+    }
+    wait().await;
+}
+
+pub async fn diverges(m: &Mutex<u8>, b: bool) {
+    let g = make(m);
+    never();
+    wait().await;
+}
+
+pub async fn diverges_if(m: &Mutex<u8>, b: bool) {
+    let g = make(m);
+    if b {
+        panic!();
+    } else {
+        drop(g);
+    }
+    wait().await;
+}
+
+pub async fn returns_before(m: &Mutex<u8>) {
+    let g = make(m);
+    return;
+    wait().await;
+}
+
+pub async fn question(m: &Mutex<u8>) -> Result<(), std::io::Error> {
+    let g = m.lock().map_err(|_| std::io::Error::other("a"))?;
+    wait().await;
+    Ok(())
+}
+
+pub async fn question_drop(m: &Mutex<u8>) -> Result<(), std::io::Error> {
+    let g = m.lock().map_err(|_| std::io::Error::other("a"))?;
+    drop(g);
+    wait().await;
+    Ok(())
+}
+
+pub async fn let_else(m: &Mutex<u8>) {
+    let Ok(g) = m.lock() else {
+        wait().await;
+        return;
+    };
+    wait().await;
+}
+
+pub async fn let_else_temp(m: &Mutex<Option<u8>>) {
+    let Some(g) = *m.lock().unwrap() else {
+        wait().await;
+        return;
+    };
+    wait().await;
+}
+
+pub async fn let_else_ext(m: &Mutex<Option<u8>>) {
+    let Some(g) = &*m.lock().unwrap() else {
+        wait().await;
+        return;
+    };
+    wait().await;
+}
+
+pub async fn and_or(m: &Mutex<u8>) {
+    let x = *m.lock().unwrap() == 1 && give(1).await == 1;
+    let y = *m.lock().unwrap() == 1 || give(1).await == 1;
+}
+
+pub async fn and_rhs(m: &Mutex<u8>, b: bool) {
+    if b || (*m.lock().unwrap() == 1 && b) {
+        wait().await
+    }
+    if !(*m.lock().unwrap() == 1) {
+        wait().await
+    }
+}
+
+pub async fn binop(m: &Mutex<u8>) {
+    let x = *m.lock().unwrap() + give(1).await;
+    let b = *m.lock().unwrap() == give(1).await;
+}
+
+pub async fn compound(m: &Mutex<u8>) {
+    *m.lock().unwrap() += give(1).await;
+}
+
+pub async fn assign(m: &Mutex<u8>) {
+    *m.lock().unwrap() = give(1).await;
+}
+
+pub async fn index(m: &Mutex<Vec<u8>>) {
+    let x = m.lock().unwrap()[give(1).await as usize];
+}
+
+pub async fn tail(m: &Mutex<u8>) -> u8 {
+    *m.lock().unwrap()
+}
+
+pub async fn tail_wait(m: &Mutex<u8>) -> u8 {
+    give(*m.lock().unwrap()).await
+}
+
+pub async fn block_tail(m: &Mutex<u8>) {
+    let x = { *m.lock().unwrap() };
+    wait().await;
+    give({ *m.lock().unwrap() }).await;
+}
+
+pub async fn block_guard(m: &Mutex<u8>) {
+    let g = {
+        let h = make(m);
+        h
+    };
+    wait().await;
+}
+
+pub async fn if_guard(m: &Mutex<u8>, b: bool) {
+    let g = if b {
+        make(m)
+    } else {
+        wait().await;
+        make(m)
+    };
+}
+
+pub async fn if_ext(m: &Mutex<u8>, b: bool) {
+    let g = if b { &*make(m) } else { &1 };
+    wait().await;
+}
+
+pub async fn match_guard(m: &Mutex<u8>) {
+    match make(m) {
+        g if *g == 1 => wait().await,
+        _ => wait().await,
+    }
+}
+
+pub async fn match_guard2(m: &Mutex<u8>) {
+    let h = make(m);
+    match h {
+        g if give(*g).await == 1 => drop(g),
+        g => drop(g),
+    }
+    wait().await;
+}
+
+pub async fn match_move(m: &Mutex<u8>) {
+    let h = make(m);
+    match h {
+        g => drop(g),
+    }
+    wait().await;
+}
+
+pub async fn labeled(m: &Mutex<u8>, b: bool) {
+    'a: {
+        let g = make(m);
+        if b {
+            break 'a;
+        }
+        drop(g);
+        wait().await;
+    }
+    wait().await;
+}
+
+pub async fn labeled_value(m: &Mutex<u8>, b: bool) {
+    let g = 'a: {
+        if b {
+            break 'a make(m);
+        }
+        wait().await;
+        make(m)
+    };
+    wait().await;
+}
+
+pub async fn loop_value(m: &Mutex<u8>, b: bool) {
+    let g = loop {
+        if b {
+            break make(m);
+        }
+        wait().await;
+    };
+}
+
+pub async fn continues(m: &Mutex<u8>, b: bool) {
+    loop {
+        let g = make(m);
+        if b {
+            continue;
+        }
+        drop(g);
+        wait().await;
+    }
+}
+
+pub async fn refs(c: &RefCell<u8>) {
+    let r = c.borrow();
+    wait().await;
+}
+
+pub async fn refs_mut(c: &RefCell<u8>) {
+    let mut r = c.borrow_mut();
+    *r = 1;
+    wait().await;
+}
+
+pub async fn refs_map(c: &RefCell<(u8, u8)>) {
+    let r = Ref::map(c.borrow(), |x| &x.0);
+    wait().await;
+}
+
+pub async fn refs_temp(c: &RefCell<u8>) {
+    give(*c.borrow()).await;
+    let x = *c.borrow();
+    give(x).await;
+}
+
+pub async fn rw(l: &RwLock<u8>) {
+    let r = l.read().unwrap();
+    wait().await;
+    drop(r);
+    let w = l.write().unwrap();
+    wait().await;
+}
+
+pub async fn boxed(m: &Mutex<u8>) {
+    let g = Box::new(make(m));
+    wait().await;
+}
+
+pub async fn printed(m: &Mutex<u8>) {
+    println!("{} {}", *m.lock().unwrap(), give(1).await);
+    let s = format!("{}", m.lock().unwrap());
+    wait().await;
+}
+
+pub async fn string(m: &Mutex<u8>) {
+    let s = format!("{}", give(*make(m)).await);
+}
+
+pub async fn shadow(m: &Mutex<u8>) {
+    let g = make(m);
+    let g = 1;
+    wait().await;
+}
+
+pub async fn stmt_guard(m: &Mutex<u8>) {
+    make(m);
+    {
+        make(m)
+    };
+    wait().await;
+}
+
+pub async fn destructure(m: &Mutex<u8>) {
+    let mut g;
+    let mut x;
+    (g, x) = (make(m), 1);
+    wait().await;
+}
+
+pub async fn unused_assign(m: &Mutex<u8>) {
+    let g: MutexGuard<'_, u8>;
+    wait().await;
+    g = make(m);
+}
+
+pub async fn array(m: &Mutex<u8>) {
+    let g = [make(m)];
+    wait().await;
+    let [h] = g;
+    wait().await;
+}
+
+pub async fn nested(m: &Mutex<u8>) {
+    let g = make(m);
+    async { wait().await }.await;
+    drop(g);
+    let f = async {
+        let g = make(m);
+        wait().await;
+    };
+    f.await;
+}
+
+#[allow(clippy::await_holding_lock)]
+pub async fn allowed(m: &Mutex<u8>) {
+    let g = make(m);
+    wait().await;
+}
+
+pub async fn allowed_let(m: &Mutex<u8>) {
+    #[allow(clippy::await_holding_lock)]
+    let g = make(m);
+    wait().await;
+}
+
+pub async fn allowed_block(m: &Mutex<u8>) {
+    #[allow(clippy::await_holding_lock)]
+    async {
+        let g = make(m);
+        wait().await;
+    }
+    .await;
+    #[allow(clippy::await_holding_lock)]
+    {
+        async {
+            let g = make(m);
+            wait().await;
+        }
+        .await
+    }
+}
+
+#[expect(clippy::await_holding_lock)]
+pub async fn expected(m: &Mutex<u8>) {
+    let g = make(m);
+    wait().await;
+}
+
+macro_rules! hold {
+    ($m:expr) => {
+        let g = make($m);
+        wait().await;
+    };
+}
+
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+
+macro_rules! waits {
+    () => {
+        wait().await
+    };
+}
+
+macro_rules! lock {
+    ($m:expr) => {
+        $m.lock().unwrap()
+    };
+}
+
+pub async fn made(m: &Mutex<u8>) {
+    hold!(m);
+}
+
+pub async fn made_given(m: &Mutex<u8>) {
+    same!(let g = make(m); wait().await;);
+}
+
+pub async fn made_wait(m: &Mutex<u8>) {
+    let g = make(m);
+    waits!();
+}
+
+pub async fn made_lock(m: &Mutex<u8>) {
+    let g = lock!(m);
+    wait().await;
+}
+
+pub async fn made_temp(m: &Mutex<u8>) {
+    give(*lock!(m)).await;
+}
+
+pub struct S(Mutex<u8>);
+
+impl S {
+    pub async fn method(&self) {
+        let g = self.0.lock().unwrap();
+        wait().await;
+    }
+    async fn by_value(self) {
+        let g = self.0.lock().unwrap();
+        wait().await;
+    }
+}
+
+pub trait T {
+    async fn t(&self, m: &Mutex<u8>) {
+        let g = m.lock().unwrap();
+        wait().await;
+    }
+}
+// What only a macro tells: the `format!` of an older edition's crate has the scopes of std's.
+
+pub async fn std_macros(m: &Mutex<u8>, b: bool) {
+    let x = (match format!("{}", *m.lock().unwrap()).len() {
+        0 => give(1).await,
+        _ => 1,
+    });
+    give2(format_args!("{}", *m.lock().unwrap())).await;
+    let v = vec![*m.lock().unwrap(), give(1).await];
+    let f = std::pin::pin!(give(*m.lock().unwrap()));
+    f.await;
+    let g = std::pin::pin!(m.lock().unwrap());
+    wait().await;
+}
+async fn give2<T>(t: T) {}
