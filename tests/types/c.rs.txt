@@ -1,0 +1,256 @@
+//! What a remainder is by, and what a comparison of a first or last `char` is on: `tests/types.rs` compares nagz's answers with
+//! clippy's.
+#![allow(dead_code, unused, unconditional_panic, arithmetic_overflow, deprecated, clippy::all)]
+#![warn(clippy::chars_last_cmp, clippy::chars_next_cmp, clippy::modulo_one)]
+
+use std::borrow::Cow;
+
+pub const ONE: u32 = 1;
+pub const SIGNED: i32 = 1;
+pub const MINUS: i32 = -1;
+pub const ON: bool = true;
+pub const HALF: f32 = 0.5;
+pub const fn one() -> u32 {
+    1
+}
+pub const MADE: u32 = one();
+pub static HELD: u32 = 1;
+
+pub struct Limits {
+    pub small: u8,
+    pub count: u32,
+    pub inner: Inner,
+}
+
+pub struct Inner {
+    pub wide: u64,
+}
+
+pub const LIMITS: Limits = Limits { small: 2, count: 1, inner: Inner { wide: 1 } };
+
+pub mod low {
+    #![allow(non_upper_case_globals)]
+    pub const one: u16 = 1;
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! lit {
+    () => {
+        1
+    };
+}
+
+macro_rules! text {
+    () => {
+        "abc"
+    };
+}
+
+macro_rules! first_is_a {
+    ($s:expr) => {
+        $s.chars().next() == Some('a')
+    };
+}
+
+pub trait Numbers {
+    const GIVEN: u32;
+    const DEFAULT: u32 = 1;
+    fn own(x: u32) -> u32 {
+        x % Self::DEFAULT
+    }
+}
+
+pub struct Has;
+
+impl Numbers for Has {
+    const GIVEN: u32 = 1;
+}
+
+pub enum Kind {
+    One = 1,
+}
+
+pub struct Of<T>(T);
+
+impl<T> Of<T> {
+    const SIZE: usize = std::mem::size_of::<T>();
+    const PLAIN: u8 = 1;
+    fn all(z: usize, b: u8) {
+        z % Self::SIZE;
+        b % Self::PLAIN;
+        z % Of::<u8>::SIZE;
+    }
+}
+
+pub struct Ring<const N: usize>;
+
+impl<const N: usize> Ring<N> {
+    const CAP: usize = N;
+    const PLAIN: usize = 1;
+    fn at(i: usize) {
+        i % Self::CAP;
+        i % Self::PLAIN;
+        i % Ring::<1>::CAP;
+        i % Of::<[u8; N]>::SIZE;
+        i % Of::<Ring<N>>::SIZE;
+    }
+}
+
+pub fn generic<T: Numbers, const N: u32>(x: u32) {
+    x % T::GIVEN;
+    x % T::DEFAULT;
+    x % N;
+    x % Has::GIVEN;
+    x % Has::DEFAULT;
+}
+
+/// Only an unsigned 1 is one for clippy, unless it is a literal.
+pub fn signs(x: u32, y: i32) {
+    x % (2 - 1);
+    y % (2 - 1);
+    y % (1 - 2);
+    y % 1;
+    y % -1;
+    y % (-1);
+    y % !0;
+    x % !0;
+    x % ONE;
+    y % SIGNED;
+    y % MINUS;
+    y % -SIGNED;
+    y % -MINUS;
+    y % -(1 + 0);
+    y % (i32::MIN + i32::MAX);
+    y % (i32::max_value() - 2147483647 - 1);
+    y % (3 % 2);
+    y % i32::from(true);
+    5 % 1i8;
+}
+
+pub fn folded(x: u32, y: i32, z: usize) {
+    x % { 1 };
+    y % { 1 };
+    x % {
+        let one = 1;
+        one
+    };
+    x % unsafe { 1 };
+    x % const { 1 };
+    x % *&1;
+    x % MADE;
+    x % HELD;
+    x % one();
+    x % LIMITS.count;
+    x as u64 % LIMITS.inner.wide;
+    x as u8 % LIMITS.small;
+    x % (&LIMITS).count;
+    x % (ONE | 0);
+    x % (u32::MAX - 4294967294);
+    x % u32::MAX;
+    7u64 % (u64::MAX >> 63);
+    7u8 % (b'b' - b'a');
+    z % (1usize << 0);
+    z % usize::MIN.wrapping_add(1);
+    x % if ON { 1 } else { 3 };
+    x % if false && x > 2 { 3 } else { 1 };
+    x % if ON && x > 2 { 1 } else { 3 };
+    x % if 1.0 < 2.0 { 1 } else { 2 };
+    x % if HALF * 2.0 != 1.0 { 1 } else { 2 };
+    x % if -HALF <= 0.0 { 1 } else { 2 };
+    x % [1, 1][0];
+    x % (1, 2).0;
+    x % (1u32 as u32);
+    x % (Kind::One as u32);
+    x % 1u32.pow(0);
+    7u16 % low::one;
+    std::num::Wrapping(3) % std::num::Wrapping(1);
+    7.0 % 1.0;
+    const SIZE: usize = std::mem::size_of::<u8>();
+    z % SIZE;
+    z % std::mem::size_of::<u8>();
+    let lengths = [0u8; 5 % ONE as usize + 1];
+    let lengths = [0u8; 5 % SIZE];
+    let mut late = x;
+    late %= 1;
+    late %= ONE;
+}
+
+pub fn shadowed(x: u32) {
+    let one = x;
+    x % one;
+    {
+        use low::one;
+        x as u16 % one;
+    }
+    let by = |one: u32| x % one;
+}
+
+pub fn remainders_in_macros(x: u32) {
+    x % lit!();
+    same!(x % 1);
+    same!(x % ONE);
+    println!("{}", x % ONE);
+    assert_eq!(x % { 1 }, 0, "{}%", x % 2);
+    #[allow(clippy::modulo_one)]
+    let allowed = x % ONE;
+}
+
+pub struct Own;
+
+impl Own {
+    pub fn chars(&self) -> std::str::Chars<'static> {
+        "x".chars()
+    }
+}
+
+pub fn receivers(s: &str, t: String, u: Box<str>, v: Cow<'_, str>, w: &&String, own: Own, r: std::rc::Rc<str>) {
+    s.chars().next() == Some('a');
+    t.chars().last() != Some('a');
+    u.chars().next_back() == Some('a');
+    v.chars().next() == Some('a');
+    w.chars().next() == Some('a');
+    r.chars().next() == Some('a');
+    own.chars().next() == Some('a');
+    own.chars().last() == Some('a');
+    own.chars().next().unwrap() == 'a';
+    t[1..].chars().next() == Some('a');
+    s.trim().chars().last().unwrap() == 'a';
+    (s.chars()).next() == (Some('a'));
+    let all = |s: &String| s.as_str().chars().next() == Some('_');
+    [String::new()].iter().any(|s| s.chars().next() == Some('_'));
+}
+
+pub fn other_sides(s: &str) {
+    type Char = Option<char>;
+    Some('a') == s.chars().next();
+    s.chars().next() == Option::Some('a');
+    s.chars().next() == Char::Some('a');
+    s.chars().next() == Some('a').or(None);
+    s.chars().next() == None;
+    s.chars().next() == { Some('a') };
+    s.chars().next() == std::convert::identity(Some('a'));
+    s.char_indices().next() == Some((0, 'a'));
+    str::chars(s).next() == Some('a');
+    s.chars().next().unwrap() == s.chars().last().unwrap();
+}
+
+pub fn comparisons_in_macros(s: &str) {
+    first_is_a!(s);
+    text!().chars().next() == Some('a');
+    text!().chars().next().unwrap() == 'a';
+    same!(s).chars().next() == Some('a');
+    same!(s.chars()).next() == Some('a');
+    same!(s.chars().next()) == Some('a');
+    same!(s.chars().next() == Some('a'));
+    same!(s.chars().last().unwrap() == 'a');
+    s.chars().next() == Some(same!('a'));
+    s.chars().last() == same!(Some('a'));
+    s.chars().next() == same!(None);
+    s.chars().next().unwrap() == same!(b'a' as char);
+    assert!(s.chars().next_back() == Some('a'), "{}", s.chars().next() == Some('b'));
+    #[allow(clippy::chars_next_cmp)]
+    let allowed = s.chars().next() == Some('a');
+}

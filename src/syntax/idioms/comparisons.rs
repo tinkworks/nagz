@@ -17,16 +17,20 @@ pub(super) fn check(node: &SyntaxNode, _config: &Config, outside: Option<&Place<
     }
 }
 
-/// `x % 1` and `x % -1`. A constant that evaluates to either (`2 - 1`, a named one, `!0`) is clippy's too, by its type.
+pub(crate) const MODULO_ONE: &str = "any number modulo 1 will be 0";
+pub(crate) const MODULO_MINUS_ONE: &str = "any number modulo -1 will panic/overflow or result in 0";
+
+/// `x % 1` and `x % -1`. A constant that evaluates to either (`2 - 1`, a named one, `!0`) is clippy's too, by its type: `--types`
+/// has those (`src/types/consts.rs`).
 fn modulo_one(binary: &ast::BinExpr, sink: &mut Sink<'_>) {
     let Some(right) = binary.rhs().and_then(peel_parens) else { return };
     let one = |literal: &ast::Literal| {
         literal.token().kind() == SyntaxKind::INT_NUMBER && super::casts_and_ranges::int_value(literal.token().text()) == Some(1)
     };
     let message = match right {
-        ast::Expr::Literal(l) if one(&l) => "any number modulo 1 will be 0",
+        ast::Expr::Literal(l) if one(&l) => MODULO_ONE,
         ast::Expr::PrefixExpr(p) if p.op_kind() == Some(UnaryOp::Neg) => match p.expr().and_then(peel_parens) {
-            Some(ast::Expr::Literal(l)) if one(&l) => "any number modulo -1 will panic/overflow or result in 0",
+            Some(ast::Expr::Literal(l)) if one(&l) => MODULO_MINUS_ONE,
             _ => return,
         },
         _ => return,
@@ -67,8 +71,8 @@ fn is_null_call(expr: &ast::Expr, at: &SyntaxNode, outside: Option<&Place<'_>>) 
     std_path(&path, Ns::Value, at, outside, &is_null).is_some_and(|p| is_null(&p))
 }
 
-const STARTS_WITH: &str = "you should use the `starts_with` method";
-const ENDS_WITH: &str = "you should use the `ends_with` method";
+pub(crate) const STARTS_WITH: &str = "you should use the `starts_with` method";
+pub(crate) const ENDS_WITH: &str = "you should use the `ends_with` method";
 
 /// `s.chars().next() == Some(c)`, `s.chars().last() == Some(c)` and the same with `next_back`, and
 /// `s.chars().next().unwrap() == 'c'`. A comparison with `Some(c)` is clippy's only when the chain is a `str`'s, which
@@ -103,7 +107,8 @@ fn chars_lint(chain: &ast::Expr, other: &ast::Expr) -> Option<(Lint, &'static st
         .then(last)
 }
 
-/// The receiver of the first of `names`, when `expr` is those methods called one on the result of the one before.
+/// The receiver of the first of `names`, when `expr` is those methods called one on the result of the one before. Clippy leaves a
+/// chain alone that is on what a macro makes, as `format!` does.
 fn chain_receiver(expr: &ast::Expr, names: &[&str]) -> Option<ast::Expr> {
     let mut current = peel_parens(expr.clone())?;
     for name in names.iter().rev() {
@@ -113,6 +118,9 @@ fn chain_receiver(expr: &ast::Expr, names: &[&str]) -> Option<ast::Expr> {
         }
         let receiver = call.receiver()?;
         current = peel_parens(receiver)?;
+        if matches!(current, ast::Expr::MacroExpr(_)) {
+            return None;
+        }
     }
     Some(current)
 }

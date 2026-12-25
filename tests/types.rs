@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 2] = ["clippy::expect_used", "clippy::unwrap_used"];
+const LINTS: [&str; 5] =
+    ["clippy::chars_last_cmp", "clippy::chars_next_cmp", "clippy::expect_used", "clippy::modulo_one", "clippy::unwrap_used"];
 
 /// A directory under `CARGO_TARGET_TMPDIR`, removed on drop.
 struct Dir(PathBuf);
@@ -119,6 +120,49 @@ fn findings_are_clippys() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     // Without the types it is another answer: the workspace has what they are for.
     assert_ne!(nagz(&dir.nagz(&[])), clippys);
+}
+
+/// What a table of the root says to have the lints on remainders and comparisons on in nagz.
+const COMPARED: &str =
+    "[workspace.metadata.nagz]\npreview = [\"clippy::chars_last_cmp\", \"clippy::chars_next_cmp\", \"clippy::modulo_one\"]\n";
+
+/// A divisor that only its value says is 1 or -1, and a `str` that only its type says is one.
+#[test]
+fn remainders_and_comparisons_are_clippys() {
+    let dir = Dir::new("compared");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{COMPARED}")).write("src/lib.rs", include_str!("types/c.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(ours, clippys, "{}", stderr(&out));
+    assert!(clippys.len() > 60, "{}: {clippys:#?}", clippys.len());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // The syntax alone has fewer, and none that clippy hasn't.
+    let without = nagz(&dir.nagz(&[]));
+    assert!(without.len() < clippys.len() && without.keys().all(|f| clippys.contains_key(f)), "{without:#?}");
+}
+
+/// What the build with `cfg(test)` hasn't, and a constant that isn't there, have no answer; a divisor and a string that can't be what
+/// the lints are about need none.
+#[test]
+fn a_remainder_or_comparison_without_an_answer_is_said() {
+    let lib = "#![warn(clippy::chars_next_cmp, clippy::modulo_one)]\n\
+               pub fn no_value(x: u32) -> u32 {\n    x % missing::ONE\n}\n\
+               pub fn no_type() -> bool {\n    missing::text().chars().next() == Some('a')\n}\n\
+               #[cfg(not(test))]\npub fn off(x: u32, y: u32, s: &str) -> bool {\n    let one = x % y;\n    let two = x % 2 + y % x.pow(2);\n    \
+               x % crate::ONE;\n    s.chars().next() == None;\n    s.chars().next() == Some('a')\n}\n\
+               #[cfg(not(test))]\npub fn in_macro(x: u32, s: &str) {\n    println!(\"{}%\", x % 2);\n    println!(\"{}\", x % crate::ONE);\n    \
+               println!(\"{}\", s.chars().next() == Some('a'));\n}\n\
+               pub const ONE: u32 = 1;\npub struct A {\n    pub a: [u8; 1 % ONE as usize],\n    pub b: [u8; 1 % LENGTH],\n}\n\
+               pub const LENGTH: usize = 1;\n\
+               #[cfg(not(test))]\npub fn matched(x: u32) -> u32 {\n    match x {\n        ONE => 0,\n        x => x % ONE,\n    }\n}\n";
+    let dir = Dir::new("compared-gaps");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{COMPARED}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")).filter_map(|(_, l)| l.split(':').next()).collect();
+    assert_eq!(lines, ["3", "6", "12", "14", "19", "20", "25", "32"], "{err}");
+    assert!(out.stdout.is_empty(), "{:?}", nagz(&out));
 }
 
 /// An attribute that turns a lint on by the name that it had before asks for the types too: the syntax alone takes the `unwrap` of

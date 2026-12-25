@@ -1,5 +1,6 @@
-//! What the types of a workspace say of its calls of `unwrap`, `expect` and their `_err` forms, by the rules of clippy's
-//! `methods/unwrap_expect_used.rs` (1.100.0).
+//! What the types of a workspace say of its calls of `unwrap`, `expect` and their `_err` forms, of its comparisons of a string's
+//! first or last `char`, and of its remainders, by the rules of clippy's `methods/unwrap_expect_used.rs`,
+//! `methods/chars_cmp.rs`, `methods/chars_cmp_with_unwrap.rs` and `operators/modulo_one.rs` (1.100.0).
 //!
 //! Inference is the dear part, so a body gets there only when it may have something to find: its text has one of the names,
 //! and then so has its lowered code, at a place that is written in a file and not made by a macro.
@@ -7,43 +8,50 @@
 //! One database answers once here and nothing is edited, so the solver cache of rust-analyzer that loses a dependency
 //! (`spike/hir/README.md`, "rust-analyzer loses a dependency") changes no answer: that needs an edit.
 
+use super::consts::{self, Consts, Int, No};
 use crate::modtree::attr_text;
+use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
 use crate::{Lint, source};
 use ra_ap_hir as hir;
+use ra_ap_hir_def::expr_store::BodySourceMap;
 use ra_ap_hir_def::expr_store::{Body, ExpressionStore, StoreVisitor, path::Path as HirPath};
-use ra_ap_hir_def::hir::{Expr, ExprId, PatId};
+use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, PatId};
 use ra_ap_hir_def::nameres::diagnostics::DefDiagnosticKind;
 use ra_ap_hir_def::nameres::{DefMap, crate_def_map};
 use ra_ap_hir_def::signatures::FunctionSignature;
-use ra_ap_hir_def::{AdtId, AssocItemId, DefWithBodyId, EnumId, HasModule, Lookup, ModuleDefId};
+use ra_ap_hir_def::{AdtId, AssocItemId, CallableDefId, DefWithBodyId, EnumId, HasModule, Lookup, ModuleDefId};
 use ra_ap_hir_expand::{HirFileId, InFile};
 use ra_ap_hir_ty::InferenceResult;
+
 use ra_ap_hir_ty::method_resolution::CandidateId;
 use ra_ap_hir_ty::next_solver::{Ty, TyKind};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::Crate;
-use ra_ap_syntax::{AstNode, Edition, SyntaxNode, TextRange};
+use ra_ap_syntax::{AstNode, Edition, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// What the receiver's type makes of a call.
+/// What the types make of a call, a comparison or a remainder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
     /// A finding, with its message.
     Fires(&'static str),
-    /// The receiver is something else, or its other side can't be.
+    /// The receiver is something else, or its other side can't be, or the divisor is.
     Quiet,
-    /// rust-analyzer has no type for the receiver.
+    /// rust-analyzer has no type for the receiver, or no value for the divisor.
     Unknown,
 }
 
-/// One call of one of the names, written in a file.
+/// One call of one of the names, one comparison or one remainder, written in a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
     pub(crate) lint: Lint,
     pub(crate) range: TextRange,
+    /// What tells it from the others of its lint, and is found in a macro's arguments too: where a call ends, a remainder's `%`
+    /// starts or the name `chars` of a comparison does.
+    pub(crate) key: TextSize,
     pub(crate) verdict: Verdict,
     /// It runs only when a constant is computed.
     pub(crate) constant: bool,
@@ -62,7 +70,8 @@ pub(crate) fn named(name: &str) -> Option<(Lint, bool)> {
     }
 }
 
-/// Whether `text` may lead to a call of a name of one of `lints`: it has the name as a word, or includes a file.
+/// Whether `text` may lead to a site of one of `lints`: it has a name of its as a word, a `%` before what may be an expression, or
+/// includes a file.
 pub(crate) fn may_call(text: &str, lints: &[Lint]) -> bool {
     let word = |c: char| c == '_' || c.is_alphanumeric();
     let has = |name: &str| {
@@ -74,7 +83,17 @@ pub(crate) fn may_call(text: &str, lints: &[Lint]) -> bool {
     };
     (lints.contains(&Lint::UnwrapUsed) && has("unwrap"))
         || (lints.contains(&Lint::ExpectUsed) && has("expect"))
+        || (lints.iter().any(|l| matches!(l, Lint::CharsLastCmp | Lint::CharsNextCmp)) && has("chars"))
+        || (lints.contains(&Lint::ModuloOne) && has_remainder(text))
         || text.contains("include!")
+}
+
+/// Whether `text` has a `%` that may be a remainder's: not one at the end of a string, before a mark or in a `%=`.
+fn has_remainder(text: &str) -> bool {
+    text.split('%').skip(1).any(|rest| {
+        let next = rest.trim_start().chars().next();
+        next.is_some_and(|c| c == '_' || c.is_alphanumeric() || "({[<-!*&:/$".contains(c))
+    })
 }
 
 /// What one body gives.
@@ -299,65 +318,223 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
             out.gaps.push((file, range, "rust-analyzer can't expand this macro call".to_owned()));
         }
     }
-    let mut calls = Vec::new();
+    let mut asked = Vec::new();
     for (id, expr) in body.exprs() {
-        // The receiver, and the path that a call by path names.
-        let (name, receiver, callee) = match expr {
-            Expr::MethodCall { receiver, method_name, args, .. } => {
-                let name = method_name.as_str();
-                if args.len() != usize::from(name.starts_with("expect")) {
-                    continue;
-                }
-                (name, *receiver, None)
-            }
-            Expr::Call { callee, args } => match (&body[*callee], args.first()) {
-                (Expr::Path(path), Some(receiver)) => {
-                    let Some(name) = last_name(path) else { continue };
-                    (name, *receiver, Some(*callee))
-                }
-                _ => continue,
-            },
-            _ => continue,
-        };
-        let Some((lint, err)) = named(name).filter(|(lint, _)| lints.contains(lint)) else { continue };
-        // One that lowering made up has no syntax.
-        let Ok(source) = map.expr_syntax(id) else { continue };
-        let node = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(db)));
-        // Clippy looks at no expression that a macro's definition makes.
-        let Some((range, _)) = node.as_ref().original_file_range_opt(db).filter(|(_, context)| context.is_root()) else { continue };
-        calls.push(Call { id, lint, err, receiver, callee, file: range.file_id.file_id(db), range: range.range, attrs: attrs(db, node) });
+        let Some((lint, ask)) = ask(body, expr).filter(|(lint, _)| lints.contains(lint)) else { continue };
+        // One that lowering made up has no syntax. Clippy looks at no call and no comparison that a macro's definition makes; it
+        // looks at such a remainder, which `Lint::gap` has.
+        let Some((node, file, range)) = written_at(db, map, id) else { continue };
+        let Some(key) = key(db, map, &ask, &node, range) else { continue };
+        asked.push(Asked { id, lint, ask, file, range, key, attrs: attrs(db, node) });
     }
-    if calls.is_empty() {
+    if asked.is_empty() {
         return out;
     }
-    out.inferred = true;
-    let infer = InferenceResult::of(db, def);
     let runs = outside_constants(def, body);
-    for Call { id, lint, err, receiver, callee, file, range, attrs } in calls {
-        // By path, clippy asks for an associated function: a function `unwrap` of a module is another.
-        if let Some(callee) = callee
-            && !matches!(infer.assoc_resolutions_for_expr(callee), Some((CandidateId::FunctionId(f), _)) if FunctionSignature::of(db, f).name.as_str() == name_of(lint, err))
-        {
-            let verdict = if is_unknown(infer.expr_ty(callee)) { Verdict::Unknown } else { Verdict::Quiet };
-            out.sites.push((file, Site { lint, range, verdict, constant: !runs.contains(&id), attrs }));
-            continue;
-        }
-        let verdict = verdict(db, def, infer.expr_ty(receiver), lint, err);
-        out.sites.push((file, Site { lint, range, verdict, constant: !runs.contains(&id), attrs }));
+    // A remainder by a literal has its answer without types, and one by what can't be a constant.
+    let infer = asked.iter().any(|a| a.ask.needs_types(body)).then(|| InferenceResult::of(db, def));
+    out.inferred = infer.is_some();
+    for Asked { id, lint, ask, file, range, key, attrs } in asked {
+        let verdict = match ask {
+            Ask::Remainder { right } => remainder(body, right, infer.map(|infer| Consts { db, def, body, infer })),
+            Ask::Call { err, receiver, callee } => infer.map_or(Verdict::Unknown, |infer| match callee {
+                // By path, clippy asks for an associated function: a function `unwrap` of a module is another.
+                Some(callee)
+                    if !matches!(infer.assoc_resolutions_for_expr(callee), Some((CandidateId::FunctionId(f), _)) if FunctionSignature::of(db, f).name.as_str() == name_of(lint, err)) =>
+                {
+                    if is_unknown(infer.expr_ty(callee)) { Verdict::Unknown } else { Verdict::Quiet }
+                }
+                _ => verdict(db, def, infer.expr_ty(receiver), lint, err),
+            }),
+            Ask::Chars { chain, other } => {
+                // Clippy leaves a chain alone that is on what a macro makes.
+                let is_made = chain.receivers.iter().any(|r| written_at(db, map, *r).is_none());
+                match (other, infer) {
+                    (Other::Else, _) => Verdict::Quiet,
+                    _ if is_made => Verdict::Quiet,
+                    (Other::Char, _) => Verdict::Fires(chars_message(lint)),
+                    (Other::Call(callee), Some(infer)) => chars(db, def, infer, &chain, callee),
+                    (Other::Call(_), None) => Verdict::Unknown,
+                }
+            }
+        };
+        out.sites.push((file, Site { lint, range, key, verdict, constant: !runs.contains(&id), attrs }));
     }
     out
 }
 
-/// A call of one of the names, before its receiver has a type.
-struct Call {
+/// What a lint asks of the types, for one expression.
+enum Ask {
+    /// Is the receiver of this call an `Option` or a `Result`?
+    Call { err: bool, receiver: ExprId, callee: Option<ExprId> },
+    /// Is the divisor 1 or -1?
+    Remainder { right: ExprId },
+    /// Is this the first or the last `char` of a `str`?
+    Chars { chain: Chain, other: Other },
+}
+
+/// The other side of a comparison.
+#[derive(Clone, Copy)]
+enum Other {
+    /// A `char`, and the chain ends in an `unwrap`.
+    Char,
+    /// A call with one argument, of this, and the chain has no `unwrap`: `Some(..)` maybe.
+    Call(ExprId),
+    /// What the lints have nothing to say of, as a macro may make it.
+    Else,
+}
+
+impl Ask {
+    fn needs_types(&self, body: &Body) -> bool {
+        match self {
+            Ask::Call { .. } => true,
+            Ask::Remainder { right } => consts::literal(body, *right).is_none() && consts::may_fold(body, *right),
+            Ask::Chars { other, .. } => matches!(other, Other::Call(_)),
+        }
+    }
+}
+
+/// `s.chars().next()` and the like.
+struct Chain {
+    lint: Lint,
+    /// It ends in `unwrap()`.
+    unwrapped: bool,
+    /// The call of `chars`.
+    chars: ExprId,
+    /// What each of its methods is called on, `s` last.
+    receivers: Vec<ExprId>,
+}
+
+/// An expression that a lint asks something of.
+struct Asked {
     id: ExprId,
     lint: Lint,
-    err: bool,
-    receiver: ExprId,
-    callee: Option<ExprId>,
+    ask: Ask,
     file: FileId,
     range: TextRange,
+    key: TextSize,
     attrs: Vec<String>,
+}
+
+/// What is asked of `expr`, and for which lint.
+fn ask(body: &Body, expr: &Expr) -> Option<(Lint, Ask)> {
+    match expr {
+        Expr::MethodCall { receiver, method_name, args, .. } => {
+            let name = method_name.as_str();
+            let (lint, err) = named(name)?;
+            (args.len() == usize::from(name.starts_with("expect"))).then_some((lint, Ask::Call { err, receiver: *receiver, callee: None }))
+        }
+        Expr::Call { callee, args } => {
+            // The path that a call by path names.
+            let Expr::Path(path) = &body[*callee] else { return None };
+            let (lint, err) = named(last_name(path)?)?;
+            Some((lint, Ask::Call { err, receiver: *args.first()?, callee: Some(*callee) }))
+        }
+        Expr::BinaryOp { rhs, op: Some(BinaryOp::ArithOp(ArithOp::Rem)), .. } => Some((Lint::ModuloOne, Ask::Remainder { right: *rhs })),
+        Expr::BinaryOp { lhs, rhs, op: Some(BinaryOp::CmpOp(CmpOp::Eq { .. })) } => {
+            let sides = [(*lhs, *rhs), (*rhs, *lhs)];
+            let mut asks = sides.into_iter().filter_map(|(chain, other)| {
+                let chain = chars_chain(body, chain)?;
+                let other = match &body[other] {
+                    Expr::Literal(Literal::Char(_)) if chain.unwrapped => Other::Char,
+                    Expr::Call { callee, args } if !chain.unwrapped && args.len() == 1 => Other::Call(*callee),
+                    _ => Other::Else,
+                };
+                Some((chain.lint, Ask::Chars { chain, other }))
+            });
+            asks.next()
+        }
+        _ => None,
+    }
+}
+
+/// `expr` as the methods `chars`, one that gives an end, and maybe `unwrap`, by their names.
+fn chars_chain(body: &Body, expr: ExprId) -> Option<Chain> {
+    let method = |expr: ExprId| match &body[expr] {
+        Expr::MethodCall { receiver, method_name, .. } => Some((*receiver, method_name.as_str())),
+        _ => None,
+    };
+    let (mut end, mut receivers) = (expr, Vec::new());
+    let unwrapped = method(expr).filter(|(_, name)| *name == "unwrap");
+    if let Some((receiver, _)) = unwrapped {
+        receivers.push(receiver);
+        end = receiver;
+    }
+    let (chars, name) = method(end)?;
+    let lint = match name {
+        "next" => Lint::CharsNextCmp,
+        "last" | "next_back" => Lint::CharsLastCmp,
+        _ => return None,
+    };
+    let (string, _) = method(chars).filter(|(_, name)| *name == "chars")?;
+    receivers.extend([chars, string]);
+    Some(Chain { lint, unwrapped: unwrapped.is_some(), chars, receivers })
+}
+
+/// The syntax of `expr` and where it is written, unless a macro's definition makes it.
+fn written_at(db: &RootDatabase, map: &BodySourceMap, expr: ExprId) -> Option<(InFile<SyntaxNode>, FileId, TextRange)> {
+    let source = map.expr_syntax(expr).ok()?;
+    let node = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(db)));
+    let (range, _) = node.as_ref().original_file_range_opt(db).filter(|(_, context)| context.is_root())?;
+    Some((node, range.file_id.file_id(db), range.range))
+}
+
+/// See [`Site::key`].
+fn key(db: &RootDatabase, map: &BodySourceMap, ask: &Ask, node: &InFile<SyntaxNode>, range: TextRange) -> Option<TextSize> {
+    let start = |token: InFile<SyntaxToken>| Some(token.original_file_range_opt(db)?.range.start());
+    match ask {
+        Ask::Call { .. } => Some(range.end()),
+        Ask::Remainder { .. } => {
+            let percent = ast::BinExpr::cast(node.value.clone())?.op_token()?;
+            start(node.with_value(percent))
+        }
+        Ask::Chars { chain, .. } => {
+            let source = map.expr_syntax(chain.chars).ok()?;
+            let call = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(db)));
+            let name = ast::MethodCallExpr::cast(call.value.clone())?.name_ref()?.syntax().first_token()?;
+            start(call.with_value(name))
+        }
+    }
+}
+
+/// Clippy's `modulo_one`. Its patterns ask for an unsigned 1, which a literal is whatever its type: `x % (2 - 1)` is none for an
+/// `i32`.
+fn remainder(body: &Body, right: ExprId, consts: Option<Consts<'_>>) -> Verdict {
+    let value = match consts::literal(body, right) {
+        Some(literal) => Ok(literal),
+        None => match consts {
+            Some(consts) if consts::may_fold(body, right) => consts.int(right),
+            _ => Err(No::Constant),
+        },
+    };
+    match value {
+        Ok(Int::Unsigned(1)) => Verdict::Fires(MODULO_ONE),
+        Ok(Int::Signed(-1)) => Verdict::Fires(MODULO_MINUS_ONE),
+        Ok(_) | Err(No::Constant) => Verdict::Quiet,
+        Err(No::Answer) => Verdict::Unknown,
+    }
+}
+
+fn chars_message(lint: Lint) -> &'static str {
+    if lint == Lint::CharsNextCmp { STARTS_WITH } else { ENDS_WITH }
+}
+
+/// Clippy's `chars_cmp`: a comparison with `Some(..)` is of a `str`'s `chars`. One with a `char`, after an `unwrap`, is of any.
+fn chars(db: &RootDatabase, def: DefWithBodyId, infer: &InferenceResult, chain: &Chain, callee: ExprId) -> Verdict {
+    let Some(string) = chain.receivers.last() else { return Verdict::Quiet };
+    let callee = infer.expr_ty(callee);
+    let known = ra_ap_hir_def::lang_item::lang_items(db, def.krate(db));
+    match callee.inner().internee {
+        TyKind::FnDef(of, _) if matches!(of.0, CallableDefId::EnumVariantId(v) if Some(v) == known.OptionSome) => {}
+        _ if is_unknown(callee) => return Verdict::Unknown,
+        _ => return Verdict::Quiet,
+    }
+    let ty = infer.type_of_expr_with_adjust(*string).unwrap_or_else(|| infer.expr_ty(*string)).strip_references();
+    match ty.is_str() {
+        true => Verdict::Fires(chars_message(chain.lint)),
+        false if is_unknown(ty) => Verdict::Unknown,
+        false => Verdict::Quiet,
+    }
 }
 
 fn last_name(path: &HirPath) -> Option<&str> {
@@ -373,7 +550,7 @@ fn name_of(lint: Lint, err: bool) -> &'static str {
     }
 }
 
-fn is_unknown(ty: Ty<'_>) -> bool {
+pub(super) fn is_unknown(ty: Ty<'_>) -> bool {
     matches!(ty.inner().internee, TyKind::Error(_) | TyKind::Infer(_))
 }
 
@@ -470,6 +647,14 @@ mod tests {
         }
         for text in ["", "a.unwrap_or(1)", "a.unwrap_errs()", "my_unwrap()", "expected", "a.expect_none(b)"] {
             assert!(!may_call(text, &both), "{text}");
+        }
+        let others = [Lint::CharsLastCmp, Lint::ModuloOne];
+        for text in ["s.chars().last()", "a % 1", "a%b", "a %\n    -1", "a % /* one */ 1", "a % $b", "a % b'a'", "a %= 1; a % (1)"] {
+            assert!(may_call(text, &others), "{text}");
+            assert!(!may_call(text, &both), "{text}");
+        }
+        for text in ["a %= 1", "\"100%\"", "\"{}%, {}%.\"", "my_chars()", "a.unwrap()"] {
+            assert!(!may_call(text, &others), "{text}");
         }
         assert!(!may_call("a.unwrap()", &[Lint::ExpectUsed]) && !may_call("a.expect(b)", &[Lint::UnwrapUsed]));
     }
