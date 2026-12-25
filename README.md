@@ -577,9 +577,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   without `cfg(test)` has, a place in a macro's definition that nagz can't tell, a constant in a type (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
-  --all-targets`. And seven that clippy reports: what a macro's definition outside of the directory writes; what a definition writes
+  --all-targets`. And eight that clippy reports: what a macro's definition outside of the directory writes; what a definition writes
   that only a build without `cfg(test)` calls; a range's bound that is all a macro's call, with the parentheses in the macro (`five!()..9`);
-  a `null`, an `Empty`, a `stderr` or a `println` by the other name that a `use` gives it, in what only a build without `cfg(test)` gives a macro; a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
+  a `null`, an `Empty`, a `stderr` or a `println` by the other name that a `use` gives it, in what only a build without `cfg(test)` gives a macro; an
+  `explicit_write` whose result a block names (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
   either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a macro's arguments, under a `cfg` that `cfg(test)` turns off.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the two lints that need types too: in the scoreboard, whose runs are

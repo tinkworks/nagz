@@ -119,7 +119,9 @@ pub(super) fn expression(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxN
         if parens.file_id.macro_file().is_some_and(is_put_around) {
             continue;
         }
-        match place_of(&parens)? {
+        // Those that an outer macro's `$name:expr` got are the arguments of this one, and have no place: nobody wrote them.
+        let Some(outer) = place_of(&parens) else { continue };
+        match outer {
             outer if outer.0.0 == place.0.0 && outer.0.1.contains_range(place.0.1) => place = outer,
             _ => break,
         }
