@@ -88,7 +88,7 @@ template, so a bump is made there and copied out, never here.
   `targets`, the owner's speed targets (`tests/speed/targets.toml`) in instructions that valgrind counts, which CI's job `speed` runs.
 - `scripts/fidelity.sh` — real clippy against the marks of `fixtures/*.rs.txt` (not `levels.rs.txt`, one with a `clippy.toml` of its own, or the
   seeded ones, which `scoreboard.py fixtures` runs).
-- `spike/hir/` — the tier 3 spike (#3): four lints that need types on `ra_ap_hir`, and `--facts`, an index of their answers
+- `spike/hir/` — the tier 3 spike (#3): five lints that need types on `ra_ap_hir`, and `--facts`, an index of their answers
   that a change is checked with (#9, `src/engine/facts/`), its own workspace; results
   and the recommendation in its README. `--index` there is #9's table, with `large_enum_variant` on layouts that rustc gives (#32).
 - `scripts/offline_registry.py` — the lints of batch 12 against clippy on the crates of a local cargo registry (README, batch 12).

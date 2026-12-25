@@ -570,8 +570,26 @@ Not covered:
 ## An index of answers, kept up to date (#9)
 
 `--facts <index> build|check|update|verify` keeps what the engine said in a file, so that a change is checked without an engine
-(`src/engine/facts.rs`). It has four lints: the two above, and `clippy::clone_on_copy` and `clippy::large_enum_variant`, which
-the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't ported.
+(`src/engine/facts.rs`). It has five lints: the two above, and `clippy::clone_on_copy`, `clippy::large_enum_variant` and
+`clippy::needless_borrow`, which the warm engine has too. Those are the lints of #9's step 7, and `unwrap_used`.
+
+**`needless_borrow`** (`src/engine/needless_borrow.rs`) is clippy 1.100.1's `dereference.rs`: its states over a chain of `&` and
+`*`, by the adjustments that inference recorded, the type that the place is written with and, for a receiver, the traits in scope
+and the `impl`s that may give the call another method; and the `ref` in a pattern of what is a reference already. It is on the same
+places with the same messages as clippy on these:
+
+- `tests/needless_borrow.rs.txt`, whose marks `tests/facts.rs` asks real clippy about, and clippy's own `needless_borrow_pat.rs` and
+  `needless_borrow_false_positive_16200.rs`. On its `needless_borrow.rs` there is one finding more, the second gap below.
+- Published crates with findings nobody seeded, in what clippy built of them: 275 findings in 16 crates, none on one side only
+  (2026-12-25: bindgen 0.55.1, cbindgen 0.14.6, cssparser 0.27.2, csv 1.1.6, docopt 1.1.1, fancy-regex 0.19.2, fst 0.4.7, gimli
+  0.20.0, goblin 0.1.3, handlebars 3.5.5, ignore 0.4.16, lalrpop 0.19.6, rusoto_signature 0.46.0, syntect 4.5.0, tera 1.6.1, toml
+  0.5.8; `cargo clippy --all-targets -- --cap-lints warn -Aclippy::all -Wclippy::needless_borrow` against `--facts check`).
+
+What it misses or says too much of:
+
+- A borrow in an array's length that is part of a type (`let x: [u8; { (&y).len() }]`) isn't seen: that is another body for rust-analyzer.
+- An `impl` in a function's body for a type and a trait from outside of it isn't seen, so that a borrow that such an `impl` needs is reported.
+- Where `explicit_deref_methods` is on, clippy counts a `&` in `Deref::deref(&x)` as that lint's. This has it as a borrow of its own.
 
 - **A fact** is what the engine said of one item: the places where a lint fires, as tokens of the item, before any lint level;
   and the types, traits and functions that its inference met (`reads`) and the names that its bodies call once macros are expanded. Levels are read when it is checked, so an `allow` that
@@ -598,64 +616,66 @@ the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't p
 (`scripts/facts_replay.py <binary> <clone> <index> <first>..<last> 4`). "Differences" are between the updated index and a new one.
 Cloud container, 4 vCPU, 15 GB, 2026-12-25, rust 1.100.1, one run each.
 
-simee, 43f2b87..c8c3bbc, five commits with Rust and one without. The first index took 161 s and has 20 MB; `check` peaked at 0.38
-to 0.43 GB:
+simee, 43f2b87..c8c3bbc, five commits with Rust and one without. The first index took 109 s and has 20 MB; `check` peaked at 0.38
+to 0.41 GB:
 
 | commit | `.rs` files | items edited | unknown | `check` | `update` after loading | bodies inferred | differences |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| 322e877 | 13 | 197 | 41,852 of 92,962 (45.0%) | 4.54 s | 97.9 s | 36,811 | 0 |
-| 25b8406 | 1 | 11 | 45 of 92,973 (0.0%) | 1.99 s | 33.1 s | 33 | 0 |
-| 4d832c6 | 13 | 54 | 11,199 of 93,011 (12.0%) | 2.75 s | 56.0 s | 9,071 | 0 |
-| f0eeab2 | 0 | 0 | 0 of 93,011 (0.0%) | 1.58 s | 23.1 s | 0 | 0 |
-| 4e5dbd7 | 7 | 56 | 29,776 of 93,061 (32.0%) | 2.25 s | 88.4 s | 27,657 | 0 |
-| c8c3bbc | 2 | 4 | 4 of 93,063 (0.0%) | 1.68 s | 27.6 s | 4 | 0 |
+| 322e877 | 13 | 197 | 41,550 of 92,962 (44.7%) | 5.49 s | 90.0 s | 38,407 | 0 |
+| 25b8406 | 1 | 11 | 45 of 92,973 (0.0%) | 1.90 s | 25.0 s | 33 | 0 |
+| 4d832c6 | 13 | 54 | 7,952 of 93,011 (8.5%) | 3.01 s | 41.8 s | 6,712 | 0 |
+| f0eeab2 | 0 | 0 | 0 of 93,011 (0.0%) | 1.28 s | 20.8 s | 0 | 0 |
+| 4e5dbd7 | 7 | 56 | 35,828 of 93,061 (38.5%) | 3.58 s | 80.1 s | 34,450 | 0 |
+| c8c3bbc | 2 | 4 | 4 of 93,063 (0.0%) | 1.60 s | 24.4 s | 4 | 0 |
 
-nagz, 911acde..3e52294. The first index took 20 s and has 5 MB; `check` peaked at 0.09 GB. More than half of the items are of the
+nagz, 911acde..3e52294. The first index took 17 s and has 5 MB; `check` peaked at 0.09 GB. More than half of the items are of the
 vendored crates in `patched/`, which no crate of nagz's workspace has and no commit here changes, so the share of nagz's own is higher:
 
 | commit | `.rs` files | items edited | unknown | `check` | `update` after loading | bodies inferred | differences |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| 1ff91a6 | 3 | 6 | 10 of 23,115 (0.0%) | 0.28 s | 8.4 s | 9 | 0 |
-| 377c4bb | 5 | 7 | 17 of 23,116 (0.1%) | 0.47 s | 8.2 s | 15 | 0 |
-| 018361b | 14 | 80 | 3,595 of 23,169 (15.5%) | 0.68 s | 11.9 s | 2,596 | 0 |
-| 0381bdf | 4 | 17 | 3,935 of 23,184 (17.0%) | 0.35 s | 13.7 s | 2,742 | 0 |
-| d90e7ae | 3 | 20 | 4,137 of 23,190 (17.8%) | 0.38 s | 13.0 s | 3,432 | 0 |
-| 9e8e1f3 | 11 | 25 | 433 of 23,205 (1.9%) | 0.49 s | 8.5 s | 336 | 0 |
-| 39ebdee | 10 | 30 | 3,512 of 23,221 (15.1%) | 0.55 s | 11.9 s | 2,539 | 0 |
-| a1bade2 | 0 | 0 | 0 of 23,221 (0.0%) | 0.18 s | 7.1 s | 0 | 0 |
-| 83c263f | 17 | 190 | 4,084 of 23,381 (17.5%) | 0.97 s | 14.2 s | 2,879 | 0 |
-| 3e52294 | 13 | 65 | 3,924 of 23,411 (16.8%) | 0.63 s | 13.7 s | 2,935 | 0 |
+| 1ff91a6 | 3 | 6 | 10 of 23,115 (0.0%) | 0.31 s | 7.5 s | 9 | 0 |
+| 377c4bb | 5 | 7 | 17 of 23,116 (0.1%) | 0.41 s | 7.2 s | 15 | 0 |
+| 018361b | 14 | 80 | 3,574 of 23,169 (15.4%) | 0.65 s | 11.7 s | 2,588 | 0 |
+| 0381bdf | 4 | 17 | 3,953 of 23,184 (17.1%) | 0.40 s | 12.6 s | 2,739 | 0 |
+| d90e7ae | 3 | 20 | 4,090 of 23,190 (17.6%) | 0.37 s | 11.6 s | 3,411 | 0 |
+| 9e8e1f3 | 11 | 25 | 409 of 23,205 (1.8%) | 0.53 s | 8.8 s | 316 | 0 |
+| 39ebdee | 10 | 30 | 3,495 of 23,221 (15.1%) | 0.63 s | 11.5 s | 2,534 | 0 |
+| a1bade2 | 0 | 0 | 0 of 23,221 (0.0%) | 0.18 s | 6.5 s | 0 | 0 |
+| 83c263f | 17 | 190 | 4,078 of 23,381 (17.4%) | 0.95 s | 12.5 s | 2,873 | 0 |
+| 3e52294 | 13 | 65 | 3,860 of 23,411 (16.5%) | 0.69 s | 12.1 s | 2,904 | 0 |
 
 - **It is exact**: no fact, read or byte differs on any of the 16. An earlier build differed on simee in which packages see which: a
   new example is a crate more without a change of a manifest (`a_new_example_is_a_crate_that_an_update_sees`).
-- **`check` is not under a second on simee**: 1.6 s with nothing changed, 1.7 to 4.5 s with a commit. Reading the index and the files is
+- **`check` is not under a second on simee**: 1.3 s with nothing changed, 1.6 to 5.5 s with a commit. Reading the index and the files is
   most of the first. On nagz it is 0.2 to 1.0 s.
 - **How much stays known depends on the commit**: 55 to 100% on simee. An edited type or trait that much else holds takes its holders
-  along, whether or not their answers change.
-- **`update` takes 23 s and more, with nothing to infer too**: loading comes before it, and every crate's names are resolved again.
+  along, whether or not their answers change; so does a trait that gains a method, with who calls one of that name where the trait
+  can be in scope.
+- **`update` takes 21 s and more, with nothing to infer too**: loading comes before it, and every crate's names are resolved again.
 
 **Against clippy**, on simee at the pin seeded with `scripts/seed.py` and then `scripts/seed_items.py` (156 `.clone()`s of what is
-copied, and `enum-variant-size-threshold = 16`, as the pin has no finding of the two new lints). `check` with no engine against
-`cargo clippy --workspace --all-targets -- --cap-lints warn -Wclippy::unwrap_used`, by (file, line, lint)
+copied, 2,847 calls `f(&x)` as `f(&&x)`, and `enum-variant-size-threshold = 16`, as the pin has no finding of these three lints). `check` with no engine against
+`cargo clippy --workspace --all-targets -- --cap-lints warn -Wclippy::unwrap_used -Wclippy::needless_borrow`, by (file, line, lint)
 (`scripts/facts_compare.py`):
 
 | lint | both | index only | clippy only |
 |---|--:|--:|--:|
 | `clippy::large_enum_variant` | 207 | 0 | 1 |
 | `clippy::clone_on_copy` | 108 | 0 | 0 |
+| `clippy::needless_borrow` | 2,359 | 0 | 0 |
 | `unused_must_use` | 1,916 | 0 | 0 |
 | `clippy::unwrap_used` | 3,882 | 0 | 0 |
 
 The one missed has a field whose layout rust-analyzer can't compute (`aws-lc-rs`). The warm engine gives the same number of findings
-(6,409 with their columns and messages).
+(8,827 with their columns and messages) and the same table.
 
-| the four lints on that copy | time | peak RSS |
+| the five lints on that copy | time | peak RSS |
 |---|--:|--:|
-| the engine, first pass after loading (`--threads 4`) | 148 s | 6.3 GB |
-| `--facts build`, after loading | 135 s | 6.7 GB |
-| `--facts check`, nothing changed, 6,409 findings to place | 2.7 s | 0.6 GB |
+| the engine, first pass after loading (`--threads 4`) | 78 s | 6.3 GB |
+| `--facts build`, after loading | 171 s | 6.8 GB |
+| `--facts check`, nothing changed, 8,827 findings to place | 3.8 s | 0.6 GB |
 
-The engine and the index were timed at different loads, so the first two rows don't say that one is faster.
+The engine ran last, with everything in the page cache; the index has also to write down what each answer read.
 
 **What guards it** (`src/engine/facts/props.rs`, `tests/facts.rs`):
 
@@ -668,10 +688,19 @@ The engine and the index were timed at different loads, so the first two rows do
   imports, `impl`s, globs, paths, crates' names): one of these tests failed for each (2026-12-24, 60 runs of each random one).
   Leaks, variants and globs passed at first, and got a case of their own. Reviews then found rules that weren't there, first for
   projections and for a type's `const fn`s: each has a case that failed before it.
-- 11,349 random edits of the two workspaces found no difference (`NAGZ_HIR_RUNS=1500`, 2026-12-25).
+- 5,290 random edits of the two workspaces found no difference (`NAGZ_HIR_RUNS=700`, 2026-12-25); 11,349 before these rules.
 - `given.rs`, `taken.rs` and `calls.rs` there have what a signature or a size takes from an `impl`: its types, its constants and
   the `const fn`s that a length calls, one call in each function so that none hides another.
-- `the_lints_of_items_are_clippys` compares the marks of `tests/item_lints.rs.txt`, the index and real clippy.
+- `lends.rs` and `borrows.rs` have what `needless_borrow` takes from elsewhere: a parameter's, a field's or an alias's type, and
+  what a receiver's call could find instead. They showed rules that weren't there, which the other lints need too. A trait that gains or
+  loses a method reaches who calls that name where the trait can be in scope, whether or not it has read the trait: one with an
+  `impl` for every type can take part in the choice. So does a trait that a `pub use` brings in, and an import whose path leads
+  elsewhere now. And where such a caller returns an `impl Trait`, its own callers are reached. Each was taken out again and a test
+  failed (2026-12-25).
+- `the_lints_of_items_are_clippys` and `needless_borrow_is_clippys` compare the marks of `tests/item_lints.rs.txt` and
+  `tests/needless_borrow.rs.txt`, the index and real clippy.
+- `a_file_with_other_line_endings_has_its_findings_in_place`: lalrpop has files with `\r\n`, which rust-analyzer reads as `\n` and
+  the index didn't, so that its findings there were some lines off.
 
 **Known gaps:**
 
@@ -691,7 +720,7 @@ The engine and the index were timed at different loads, so the first two rows do
 - For what a change doesn't reach the index is as good as the engine, at a twentieth of the memory and with nothing kept warm.
 - For the change itself it says nothing: an edited body is always unknown, and new code is where new findings are. The warm engine
   answers those in 0.14 to 4.5 s (above). A cold one needs a load and its first queries, 23 s and more here.
-- So the index serves as the start of a cold run: `update` infers 0 to 60% of what a new index does. To get under a second on simee, it
+- So the index serves as the start of a cold run: `update` infers 0 to 62% of what a new index does. To get under a second on simee, it
   has to be read in place (#35) and the load has to go (#33).
 - #158's facts, which rustc writes during the build, need no load and no second type checker. The outlines and the edges here could
   say which of those a change leaves true before the next build.

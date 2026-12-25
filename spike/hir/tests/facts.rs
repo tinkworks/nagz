@@ -72,6 +72,17 @@ fn an_edit_leaves_the_facts_that_it_does_not_reach() {
     assert_eq!((code, found), (0, at(&["src/lib.rs:3", "src/lib.rs:4", "src/a.rs:2"])), "{said}");
 }
 
+/// rust-analyzer reads `\r\n` as `\n`, so its places are those of another text.
+#[test]
+fn a_file_with_other_line_endings_has_its_findings_in_place() {
+    let lib = format!("{}{LIB}", "// A line.\n".repeat(40)).replace('\n', "\r\n");
+    let dir = krate("endings", &[("src/lib.rs", &lib), ("src/a.rs", A)]);
+    let _ = std::fs::remove_file(dir.with_extension("index"));
+    assert_eq!(facts(&dir, "build").0, 0);
+    let (code, found, said) = facts(&dir, "check");
+    assert_eq!((code, found), (0, at(&["src/lib.rs:42", "src/lib.rs:43", "src/a.rs:2"])), "{said}");
+}
+
 fn is_refused(dir: &Path, why: &str) {
     let (code, found, said) = facts(dir, "check");
     assert_eq!((code, found.len()), (3, 0), "{said}");
@@ -184,11 +195,20 @@ fn a_new_example_is_a_crate_that_an_update_sees() {
     assert!(facts(&dir, "check").1.contains(&("examples/e.rs:1".to_owned(), "clippy::unwrap_used".to_owned())));
 }
 
-/// The marks of `item_lints.rs.txt`, the index and clippy, on the same file.
 #[test]
 fn the_lints_of_items_are_clippys() {
-    let text = include_str!("item_lints.rs.txt");
-    let dir = krate("items", &[("src/main.rs", text)]);
+    are_clippys("items", include_str!("item_lints.rs.txt"), &["clone_on_copy", "large_enum_variant"]);
+}
+
+#[test]
+fn needless_borrow_is_clippys() {
+    are_clippys("borrows", include_str!("needless_borrow.rs.txt"), &["needless_borrow"]);
+}
+
+/// The marks of a file, the index and clippy, on that file. The marks are of these lints alone.
+fn are_clippys(name: &str, text: &str, lints: &[&str]) {
+    let dir = krate(name, &[("src/main.rs", text)]);
+    let _ = std::fs::remove_file(dir.with_extension("index"));
     let mut marks = BTreeSet::new();
     for (n, line) in (1..).zip(text.lines()) {
         if let Some((before, lint)) = line.split_once("//~") {
@@ -203,11 +223,11 @@ fn the_lints_of_items_are_clippys() {
         assert_eq!((code, found.len()), (0, 0), "{said}");
         let found = facts(&dir, "check").1.into_iter();
         let lint = |l: String| l.trim_start_matches("clippy::").to_owned();
-        found.map(|(at, l)| (at.rsplit_once(':').expect("a line").1.parse::<usize>().expect("a line"), lint(l))).collect()
+        let found = found.map(|(at, l)| (at.rsplit_once(':').expect("a line").1.parse::<usize>().expect("a line"), lint(l)));
+        found.filter(|(_, l)| lints.contains(&l.as_str())).collect()
     };
-    assert_eq!(ours, marks);
     let mut clippy = Command::new("cargo");
-    clippy.args(["clippy", "--message-format=json", "--", "-Aclippy::all", "-Wclippy::clone_on_copy", "-Wclippy::large_enum_variant"]);
+    clippy.args(["clippy", "--message-format=json", "--", "-Aclippy::all"]).args(lints.iter().map(|l| format!("-Wclippy::{l}")));
     let out = clippy.current_dir(&dir).env("CARGO_TARGET_DIR", dir.join("target")).output().expect("cargo runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let mut theirs = BTreeSet::new();
@@ -223,7 +243,9 @@ fn the_lints_of_items_are_clippys() {
         let line = usize::try_from(primary["line_start"].as_u64().expect("a line")).expect("small");
         theirs.insert((line, code.trim_start_matches("clippy::").to_owned()));
     }
-    assert_eq!(theirs, marks);
+    let differ = |a: &BTreeSet<_>, b: &BTreeSet<_>| a.difference(b).cloned().collect::<Vec<(usize, String)>>();
+    assert_eq!((differ(&theirs, &marks), differ(&marks, &theirs)), (vec![], vec![]), "clippy's alone, then the marks' alone");
+    assert_eq!((differ(&ours, &marks), differ(&marks, &ours)), (vec![], vec![]), "the index's alone, then the marks' alone");
 }
 
 /// The declaration is as it was, and what the file held isn't there to be called clean.

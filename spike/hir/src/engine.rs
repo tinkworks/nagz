@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use hir_def::attrs::AttrFlags;
 use hir_def::expr_store::{Body, ExpressionStore, StoreVisitor, path::Path as HirPath};
-use hir_def::hir::{BinaryOp, BindingAnnotation, Expr, ExprId, Pat, PatId, Statement, UnaryOp};
+use hir_def::hir::{BinaryOp, BindingAnnotation, Expr, ExprId, ExprOrPatId, Pat, PatId, Statement, UnaryOp};
 use hir_def::nameres::diagnostics::DefDiagnosticKind;
 use hir_def::nameres::{DefMap, crate_def_map};
 use hir_def::resolver::{ResolveValueResult, ValueNs, resolver_for_scope};
@@ -43,6 +43,7 @@ use ra_ap_vfs::FileId;
 use ra_ap_vfs::file_set::FileSet;
 
 pub mod facts;
+mod needless_borrow;
 #[cfg(test)]
 mod props;
 
@@ -55,10 +56,11 @@ pub enum Lint {
     UnusedMustUse,
     CloneOnCopy,
     LargeEnumVariant,
+    NeedlessBorrow,
 }
 
 impl Lint {
-    const ALL: [Lint; 4] = [Lint::UnwrapUsed, Lint::UnusedMustUse, Lint::CloneOnCopy, Lint::LargeEnumVariant];
+    const ALL: [Lint; 5] = [Lint::UnwrapUsed, Lint::UnusedMustUse, Lint::CloneOnCopy, Lint::LargeEnumVariant, Lint::NeedlessBorrow];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -66,6 +68,7 @@ impl Lint {
             Lint::UnusedMustUse => "unused_must_use",
             Lint::CloneOnCopy => "clippy::clone_on_copy",
             Lint::LargeEnumVariant => "clippy::large_enum_variant",
+            Lint::NeedlessBorrow => "clippy::needless_borrow",
         }
     }
 
@@ -76,16 +79,19 @@ impl Lint {
             Lint::UnusedMustUse => &["unused"],
             Lint::CloneOnCopy => &["clippy::complexity", "clippy::all"],
             Lint::LargeEnumVariant => &["clippy::perf", "clippy::all"],
+            Lint::NeedlessBorrow => &["clippy::style", "clippy::all"],
         }
     }
 }
 
-/// An expression a lint fires on, before its position and the `allow`s around it are known.
+/// An expression or a pattern a lint fires on, before its position and the `allow`s around it are known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
-    expr: ExprId,
+    at: ExprOrPatId,
     lint: Lint,
     message: String,
+    /// What must be the user's own text too, not a macro's.
+    through: Vec<ExprOrPatId>,
 }
 
 /// What one body gives: its candidates, and the bodies and the enums of the items declared inside it.
@@ -155,16 +161,17 @@ pub fn candidates(db: &dyn HirDatabase, def: DefWithBodyId) -> BodyLint {
                         && let Some(what) = cx.must_use(*expr)
                     {
                         let message = format!("unused {what} that must be used");
-                        out.candidates.push(Candidate { expr: *expr, lint: Lint::UnusedMustUse, message });
+                        out.candidates.push(Candidate { at: (*expr).into(), lint: Lint::UnusedMustUse, message, through: Vec::new() });
                     }
                 }
             }
             _ => {}
         }
     }
+    cx.needless_borrows(&mut out.candidates);
     if out.candidates.iter().any(|c| c.lint == Lint::UnwrapUsed) {
         let runs = outside_constants(def, body);
-        out.candidates.retain(|c| c.lint != Lint::UnwrapUsed || runs.contains(&c.expr));
+        out.candidates.retain(|c| c.lint != Lint::UnwrapUsed || matches!(c.at, ExprOrPatId::ExprId(e) if runs.contains(&e)));
     }
     out
 }
@@ -260,7 +267,7 @@ impl<'db> Cx<'db> {
             return;
         };
         let message = format!("used `{}()` on {kind} value", signature.name.as_str());
-        out.push(Candidate { expr: at, lint: Lint::UnwrapUsed, message });
+        out.push(Candidate { at: at.into(), lint: Lint::UnwrapUsed, message, through: Vec::new() });
     }
 
     /// `clippy::clone_on_copy`: `x.clone()` or `Clone::clone(x)` of a `Copy` type.
@@ -286,10 +293,9 @@ impl<'db> Cx<'db> {
         if matches!(ty.kind(), TyKind::Error(_) | TyKind::Infer(_)) || self.keeps_a_clone(at) {
             return;
         }
-        let env = ParamEnvAndCrate { param_env: db.trait_environment(self.def.generic_def(db)), krate: self.def.krate(db) };
-        if hir_ty::traits::implements_trait_unique(ty, db, env, copy) {
+        if hir_ty::traits::implements_trait_unique(ty, db, self.env(), copy) {
             let message = "using `clone` on a type which implements the `Copy` trait".to_owned();
-            out.push(Candidate { expr: at, lint: Lint::CloneOnCopy, message });
+            out.push(Candidate { at: at.into(), lint: Lint::CloneOnCopy, message, through: Vec::new() });
         }
     }
 
@@ -628,10 +634,16 @@ pub fn spots(db: &dyn HirDatabase, def: DefWithBodyId) -> Vec<Spot> {
     }
     let (_, source_map) = Body::with_source_map(db, def);
     let mut out = Vec::new();
+    // Whether an expression or a pattern is written where it stands, in a file or in a macro's arguments.
+    let own = |at: ExprOrPatId| {
+        let Ok(source) = source_map.expr_or_pat_syntax(at) else { return false };
+        let node = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(db)));
+        node.as_ref().original_file_range_opt(db).is_some_and(|(_, context)| context.is_root())
+    };
     for c in found {
         // An expression lowering made up (a desugaring's) has no syntax: nothing the user wrote.
-        let Ok(source) = source_map.expr_syntax(c.expr) else { continue };
-        if in_derive(db, source.file_id) {
+        let Ok(source) = source_map.expr_or_pat_syntax(c.at) else { continue };
+        if in_derive(db, source.file_id) || !c.through.iter().all(|e| own(*e)) {
             continue;
         }
         let node = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(db)));
@@ -645,7 +657,16 @@ pub fn spots(db: &dyn HirDatabase, def: DefWithBodyId) -> Vec<Spot> {
                 _ => continue,
             },
         };
-        let text = after_attributes(node.value, range.range);
+        let mut text = after_attributes(node.value, range.range);
+        // rustc's span of an expression has the parentheses around it, but not those that a macro wrote.
+        for around in node.value.ancestors().skip(1).take_while(|n| n.kind() == SyntaxKind::PAREN_EXPR) {
+            match node.with_value(around).as_ref().original_file_range_opt(db) {
+                Some((wider, context)) if context.is_root() && wider.file_id == range.file_id && wider.range.contains_range(text) => {
+                    text = wider.range;
+                }
+                _ => break,
+            }
+        }
         out.push(Spot { file: range.file_id.file_id(db), text, lint: c.lint, message: c.message.clone() });
     }
     out
@@ -707,7 +728,7 @@ fn after_attributes(node: &SyntaxNode, range: TextRange) -> TextRange {
     }
 }
 
-/// Whether the code came out of a derive: no lint of these two looks there.
+/// Whether the code came out of a derive: no lint here looks there.
 fn in_derive(db: &dyn HirDatabase, mut file: hir_expand::HirFileId) -> bool {
     while let Some(call) = file.macro_file() {
         let loc = call.loc(db);
