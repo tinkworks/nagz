@@ -11,6 +11,11 @@ pub(super) mod print;
 pub(in crate::syntax) mod resolve;
 mod std_calls;
 
+#[cfg(feature = "types")]
+pub(crate) use casts_and_ranges::int_value;
+#[cfg(feature = "types")]
+pub(crate) use comparisons::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
+
 use super::arguments::{self, OwnMacros};
 use super::{Place, Sink, bare};
 use crate::source::own_attrs;
@@ -178,7 +183,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::CharsLastCmp | Lint::CharsNextCmp => {
             "`s.chars().next() == Some(c)` (and `last()` and `next_back()`) for any receiver but a string literal, which clippy takes for \
-             a `str` by its type; code that a macro writes or in the arguments of a macro that isn't std's"
+             a `str` by its type; a chain on a call of a macro that gives its argument back (`same!(s).chars()`); code in the arguments of a \
+             macro that isn't std's. With `--types` it is as clippy has it"
         }
         Lint::CmpNull => {
             "a name of a macro's `use` or of a glob of another crate; a `ptr::null` that a `use` renames, in the arguments of a macro; \
@@ -197,8 +203,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              crate; code that a macro writes or in the arguments of a macro that isn't std's"
         }
         Lint::ModuloOne => {
-            "a constant that is 1 or -1 and isn't a literal (`2 - 1`, `!0`, a named constant), which clippy evaluates with its type; \
-             code that a macro writes or in the arguments of a macro that isn't std's"
+            "a divisor that is an unsigned 1 or a -1 and isn't a literal (`2 - 1`, `!0`, a named constant), which clippy evaluates with \
+             its type, and code in the arguments of a macro that isn't std's, both of which `--types` finds; code that a macro writes, such \
+             as the body of a `macro_rules!`, with `--types` too"
         }
         Lint::UselessConcat => "a `concat!` in a `macro_rules!` body, and in the arguments of a macro that isn't std's",
         Lint::PrintLiteral
