@@ -2,24 +2,64 @@
 //! the one without. Most crates have nothing in the second that the first hasn't, so it is read only where the text may tell them apart.
 
 use super::bodies::files_of;
-use ra_ap_cfg::{CfgDiff, CfgExpr, CfgOptions};
+use crate::cfg::{NO_DEBUG_ASSERTIONS, PANIC_OF_PROFILE, UNKNOWN_IS_ON, asked_for, of_cfg};
+use crate::units::Built;
+use ra_ap_cfg::{CfgAtom, CfgDiff, CfgExpr, CfgOptions};
+use ra_ap_hir::Symbol;
 use ra_ap_hir_def::nameres::crate_def_map;
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::salsa::Setter;
 use ra_ap_ide_db::base_db::{Crate, SourceDatabase, TargetKind, all_crates};
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-/// Whether cargo has a build of `krate` without `cfg(test)`.
-fn has_one_without_test(db: &RootDatabase, krate: Crate) -> bool {
-    !matches!(krate.data(db).target_kind, TargetKind::Test | TargetKind::Bench)
+/// How a run with flags of cargo's has the crates of a database that it compiles. Without such flags there is none.
+pub(super) type Run = Option<HashMap<Crate, Built>>;
+
+/// Whether cargo has a build of `krate` without `cfg(test)`, beside the one that is read first.
+fn has_one_without_test(db: &RootDatabase, krate: Crate, run: &Run) -> bool {
+    match run {
+        None => !matches!(krate.data(db).target_kind, TargetKind::Test | TargetKind::Bench),
+        Some(run) => run.get(&krate).is_some_and(|built| built.tests && built.plain),
+    }
+}
+
+/// Gives `krate` the `cfg`s of the run that has it as `built` says: its features, and what the profile decides. The rest, which the target
+/// and the build script do, cargo and rustc have told rust-analyzer.
+///
+/// What nagz can't tell is off, and on where [`UNKNOWN_IS_ON`] is there: what is found in one of the two alone is an error then.
+pub(super) fn build_as(db: &mut RootDatabase, krate: Crate, built: &Built) {
+    let mut options = krate.cfg_options(db).clone();
+    let key = |key: &str, value: &str| CfgAtom::KeyValue { key: Symbol::intern(key), value: Symbol::intern(value) };
+    let has = |name: &str| built.on.contains(name);
+    let unknown_is_on = has(UNKNOWN_IS_ON);
+    let (mut on, mut off) = (Vec::new(), Vec::new());
+    for feature in options.get_cfg_values("feature").map(Symbol::as_str) {
+        let may_be_on = has(&asked_for("*")) || has(&asked_for(feature));
+        if !(has(feature) || (may_be_on && unknown_is_on)) {
+            off.push(key("feature", feature));
+        }
+    }
+    on.extend(built.on.iter().filter(|name| !name.contains(':')).map(|name| key("feature", name)));
+    let debug = if has(&of_cfg("debug_assertions")) { unknown_is_on } else { !has(NO_DEBUG_ASSERTIONS) };
+    if debug { &mut on } else { &mut off }.push(super::flag("debug_assertions"));
+    if built.tests { &mut on } else { &mut off }.push(super::flag("test"));
+    // Cargo gives a test no `panic` of a profile.
+    if unknown_is_on && (has(&of_cfg("panic")) || (has(PANIC_OF_PROFILE) && !built.tests)) {
+        off.push(key("panic", "unwind"));
+        on.push(key("panic", "abort"));
+    }
+    options.apply_diff(CfgDiff::new(on, off));
+    krate.set_cfg_options(db).to(options);
 }
 
 /// Those of `crates` that have, or depend on a crate of the workspace that has, something that only a build without `cfg(test)` has.
-pub(super) fn told_apart(db: &RootDatabase, crates: &[Crate]) -> Vec<Crate> {
+pub(super) fn told_apart(db: &RootDatabase, crates: &[Crate], run: &Run) -> Vec<Crate> {
     let is_told = |k: &Crate| {
         let files = || files_of(db, crate_def_map(db, *k));
-        k.data(db).origin.is_local() && has_one_without_test(db, *k) && files().iter().any(|f| tells_test_apart(db.file_text(*f).text(db)))
+        k.data(db).origin.is_local()
+            && has_one_without_test(db, *k, run)
+            && files().iter().any(|f| tells_test_apart(db.file_text(*f).text(db)))
     };
     let told: HashSet<Crate> = all_crates(db).iter().copied().filter(is_told).collect();
     let is_of_one = |k: &Crate| told.contains(k) || k.transitive_deps(db).iter().any(|of| told.contains(of));
@@ -28,9 +68,9 @@ pub(super) fn told_apart(db: &RootDatabase, crates: &[Crate]) -> Vec<Crate> {
 
 /// Takes `cfg(test)` from all crates but the tests themselves. For a database that has answered nothing yet: rust-analyzer's solver may keep
 /// an answer over an edit that changes it (`spike/hir/README.md`, "rust-analyzer loses a dependency").
-pub(super) fn take_test(db: &mut RootDatabase) {
+pub(super) fn take_test(db: &mut RootDatabase, run: &Run) {
     let ours: Vec<Crate> =
-        all_crates(db).iter().copied().filter(|k| k.data(db).origin.is_local() && has_one_without_test(db, *k)).collect();
+        all_crates(db).iter().copied().filter(|k| k.data(db).origin.is_local() && has_one_without_test(db, *k, run)).collect();
     for krate in ours {
         let options = without_test(krate.cfg_options(db));
         krate.set_cfg_options(db).to(options);
@@ -59,9 +99,9 @@ pub(crate) struct Options {
 }
 
 impl Options {
-    pub(super) fn of(db: &RootDatabase, krate: Crate) -> Options {
+    pub(super) fn of(db: &RootDatabase, krate: Crate, run: &Run) -> Options {
         let options = krate.cfg_options(db).clone();
-        Options { without_test: has_one_without_test(db, krate).then(|| without_test(&options)), options }
+        Options { without_test: has_one_without_test(db, krate, run).then(|| without_test(&options)), options }
     }
 
     /// The build that has what is under all of `cfgs`: the one with `cfg(test)` if it does.

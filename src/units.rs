@@ -920,6 +920,89 @@ impl Units {
     }
 }
 
+/// The crates of a run that one database of rust-analyzer's can hold, which has each crate once.
+#[cfg(feature = "types")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Part {
+    /// The triple, or `None` for this machine.
+    pub(crate) target: Option<String>,
+    /// The crates to read, by the directory of their package and their root.
+    pub(crate) read: BTreeMap<(PathBuf, PathBuf), Built>,
+    /// The other crates of the run, which these may need.
+    pub(crate) others: BTreeMap<(PathBuf, PathBuf), Built>,
+}
+
+#[cfg(feature = "types")]
+impl Part {
+    /// This, and where what isn't known is on, also the same with it off: code may be under a name or under its `not`.
+    fn in_each_way(self) -> Vec<Part> {
+        let mut off = self.clone();
+        for built in off.read.values_mut().chain(off.others.values_mut()) {
+            built.on.remove(cfg::UNKNOWN_IS_ON);
+        }
+        if off == self { vec![self] } else { vec![off, self] }
+    }
+}
+
+/// How a run has a crate.
+#[cfg(feature = "types")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Built {
+    /// Its features, with the names that [`crate::cfg`] reads.
+    pub(crate) on: Features,
+    /// In a build with `cfg(test)`, and in one without.
+    pub(crate) tests: bool,
+    pub(crate) plain: bool,
+}
+
+#[cfg(feature = "types")]
+impl Built {
+    /// Whether what a profile, a flag or something outside of the tree may set isn't known, of what rust-analyzer isn't told by cargo.
+    fn is_unsure(&self) -> bool {
+        let by_profile = !self.tests && self.on.contains(cfg::PANIC_OF_PROFILE);
+        by_profile
+            || ["debug_assertions", "panic"].iter().any(|name| self.on.contains(&of_cfg(name)))
+            || self.on.iter().any(|name| cfg::is_asked_for(name))
+    }
+
+    /// Leaves out [`cfg::UNKNOWN_IS_ON`] where nothing hangs on it: two builds that are the same are read once.
+    fn keep_what_counts(&mut self) {
+        if !self.is_unsure() {
+            self.on.remove(cfg::UNKNOWN_IS_ON);
+        }
+    }
+}
+
+#[cfg(feature = "types")]
+impl Units {
+    /// These in parts: more than one where some crates are for another target than others, or a crate is there twice, for the target and
+    /// for this machine, with other features.
+    pub(crate) fn parts(&self) -> Vec<Part> {
+        let mut parts: [BTreeMap<(PathBuf, PathBuf), Built>; 2] = Default::default();
+        for (dir, crates) in &self.crates {
+            for target in crates.iter().filter(|target| target.builds != Builds::Never) {
+                let on = if target.host { &self.on_host } else { &self.on };
+                let built = parts[usize::from(target.host)].entry((dir.clone(), target.root.clone())).or_default();
+                built.on.extend(on.get(dir).into_iter().flatten().cloned());
+                built.tests |= matches!(target.builds, Builds::Test | Builds::Both);
+                built.plain |= !matches!(target.builds, Builds::Test);
+            }
+        }
+        parts.iter_mut().flat_map(BTreeMap::values_mut).for_each(Built::keep_what_counts);
+        let [mut other, mut host] = parts;
+        if self.target.is_none() && host.keys().all(|key| !other.contains_key(key)) {
+            other.append(&mut host);
+        }
+        let of = |target: Option<&String>, read: &BTreeMap<_, _>, others: &BTreeMap<_, _>| Part {
+            target: target.cloned(),
+            read: read.clone(),
+            others: others.clone(),
+        };
+        let both = [of(self.target.as_ref(), &other, &host), of(None, &host, &other)];
+        both.into_iter().filter(|part| !part.read.is_empty()).flat_map(Part::in_each_way).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

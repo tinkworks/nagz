@@ -356,8 +356,8 @@ nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --
   `panic` where a flag or, outside of a test's build, a profile sets it. `required-features` that name a feature of a package outside of the tree are one too, unless a
   manifest here asks for that feature.
 - Refused (exit 2), as with cargo: a package, feature, binary or profile that isn't there. Also refused: flags that compile no file, a target that rustc doesn't have
-  built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base`, `--types`, `--fix` and
-  `--check-cfg-off` beside these flags.
+  built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base`, `--fix` and
+  `--check-cfg-off` beside these flags. `--types` goes with them ("Types").
 - Not seen: what a package outside of the directory asks of one inside it, but for a `[patch]`, whose packages' features aren't known then. Nor is
   a finding whose code and whose level hang on the same unknown name: an `unwrap()` under `#[cfg(has_x)]` in a package that
   allows the lint where `not(has_x)`.
@@ -693,15 +693,21 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   `write!` have only what is all from the arguments, as in clippy: a `print!("a\n")` in a definition has none, nor has one that the
   definition puts right in an expression of its own, such as `drop($e)`.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
-  `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
+  `target`, and runs them. Without flags of cargo's, rust-analyzer then reads the workspace with its default features, for this machine's target, with
   `cfg(test)`. A crate whose text may tell the build without it apart, by a `not(test)` say, is read a second time without it, and so
   are those that depend on it (`src/types/builds.rs`). It infers the types of a body only when a call of one of the names is in it, a comparison, a divisor or another
   constant that needs them, or a `match` or `if let` with the shape of a `map`.
+- **With cargo's flags or `--config-set`**, each configuration is asked for its types: rust-analyzer gets the target, and for each crate of the workspace
+  the features, the profile's `debug_assertions` and the builds that the run has ("One configuration, or several"); a crate that the run doesn't
+  compile isn't read. Another target needs no `std` of its own, only the source. Build scripts and proc macros are built for the whole workspace, also where `-p` names
+  one package. What nagz can't tell of a build stays an error: a finding under a name that a build script sets is one, though
+  rust-analyzer ran the script. A package outside of the workspace has the features that all members together ask of it. Each
+  configuration and target is loaded for itself, and one more time where a `cfg` that matters to the types isn't known.
 - **What has no answer is an error** (exit code 4, with the file and line): a receiver, an operand or an `Option` without a type, a divisor or a bound whose
   constant rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, a place in a macro's
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
-- **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
+- **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target than those of the run, as with `cargo clippy
   --all-targets`. And four that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
   or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`); an `explicit_write` whose result a block names
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; and a call in a file that a build script
@@ -743,6 +749,7 @@ and a `PBT_REPLAY=tpbt2_...` line.
 - **With cargo's flags, against clippy** (`configured`, #105): random workspaces of up to four packages, with each `resolver`, optional, dev-, build and
   target dependencies, features that turn on others, proc macros, build scripts and `required-features`, linted with random flags by both. Each piece of code is
   under a `cfg` and has one finding. What cargo refuses, nagz refuses, and two sets of flags in one run say what each says alone.
+  With the `types` feature the same is compared for `--types` too.
 - **The files that clippy reads** (`targets`): packages with random `auto*` keys, editions, `[[..]]` tables, build scripts and files in
   the usual places, each file with one finding: nagz and clippy must report the same files. Then files that are no target and that
   `mod`s and macros load in 8 ways, one from another: nagz must report each that clippy does, and none that nothing names.

@@ -213,6 +213,12 @@ pub(crate) fn asked_for(name: &str) -> String {
     format!("cfg:asked={name}")
 }
 
+/// Whether `name` is one of [`asked_for`]'s.
+#[cfg(feature = "types")]
+pub(crate) fn is_asked_for(name: &str) -> bool {
+    name.starts_with("cfg:asked=")
+}
+
 /// In a package's features, says that cargo's configuration has clippy build for the target `name`.
 pub(crate) fn built_for(name: &str) -> String {
     format!("{TARGET}{name}")
