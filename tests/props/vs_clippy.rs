@@ -821,11 +821,9 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         let missing: Vec<_> = all.iter().filter(|f| f.0 == "src/lib.rs" && !with.contains(f)).collect();
         assert!(missing.len() * 3 < all.len(), "{cfg}: {} of {} missing: {missing:?}", missing.len(), all.len());
     }
-    // What a build script turns on has every finding.
-    // With `docsrs` or another tool's name for `has_x`, a few lints more say nothing, as they take such a name for one that is never on:
-    // the setting changes nothing there either.
-    let script = "fn main() {\n    println!(\"cargo::rustc-cfg=feature=\\\"extra\\\"\");\n    println!(\"cargo::rustc-cfg=has_x\");\n}\n";
-    for cfg in ["feature = \"extra\"", "has_x,"] {
+    // What a build script turns on has every finding, `docsrs` too, which is off without one.
+    let script = "fn main() {\n    println!(\"cargo::rustc-cfg=feature=\\\"extra\\\"\");\n    println!(\"cargo::rustc-cfg=has_x\");\n    println!(\"cargo::rustc-cfg=docsrs\");\n}\n";
+    for cfg in ["feature = \"extra\"", "has_x,", "docsrs"] {
         let lib = every_snippet(&format!("#[cfg({cfg})]\n")).0;
         let files = [("Cargo.toml", manifest.clone()), ("clippy.toml", String::new()), ("build.rs", script.into()), ("src/lib.rs", lib)];
         let files = files.map(|(path, text)| (path.to_string(), text)).into_iter().collect();
@@ -838,7 +836,9 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         // What nagz can't tell of a target's `cfg` it can't tell of this one, whatever the setting.
         let gap = KNOWN.iter().find(|k| k.tag == "cfg-target").expect("an entry");
         let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !gap.lints.contains(&lint.as_str())).collect();
-        assert!(new.is_empty(), "{cfg} with a build script: {new:?}");
+        // This one waits for the whole crate, so it takes another tool's name for off all the same (README, `any(test, has_x)`; #197).
+        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe"] } else { &[] };
+        assert_eq!(new, silent, "{cfg} with a build script");
         assert!(of_lib(&found).len() * 2 > all.len(), "{cfg}: {}", of_lib(&found).len());
     }
     // Clippy's build has `debug_assertions` or hasn't, by a profile that nagz doesn't read.

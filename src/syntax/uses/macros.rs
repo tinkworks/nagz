@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 pub(crate) struct Token<'a> {
     pub(super) kind: TokenKind,
     pub(super) text: &'a str,
+    /// Where it starts.
+    pub(super) at: usize,
 }
 
 pub(crate) fn tokens(text: &str) -> Vec<Token<'_>> {
@@ -21,7 +23,7 @@ pub(crate) fn tokens(text: &str) -> Vec<Token<'_>> {
     let all = tokenize(text, FrontmatterAllowed::No).map(|token| {
         let start = at;
         at = at.saturating_add(token.len as usize);
-        Token { kind: token.kind, text: text.get(start..at).unwrap_or_default() }
+        Token { kind: token.kind, text: text.get(start..at).unwrap_or_default(), at: start }
     });
     all.filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. })).collect()
 }

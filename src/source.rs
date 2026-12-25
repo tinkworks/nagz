@@ -1088,6 +1088,11 @@ pub(crate) fn is_test_attr(attr: &str) -> bool {
     }
 }
 
+/// Is the attribute `#[test]`, or one such as `#[tokio::test]` that writes it: is what it is on in a test build alone?
+pub(crate) fn is_test(attr: &str) -> bool {
+    attr_name(attr) == "test"
+}
+
 /// Does the attribute keep what it is on out of every build but a test's?
 pub(crate) fn needs_test(attr: &str) -> bool {
     let cfg = attr.strip_prefix("cfg(").and_then(|rest| rest.strip_suffix(')'));
