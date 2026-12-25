@@ -563,16 +563,16 @@ impl Elsewhere {
 }
 
 /// How a file is had that no crate is seen to have: as the modules that [`Guessed`] takes it for, by itself, or both, unless it is
-/// idle. `package` is its package's configuration, with the attributes of the crate's root and without: a guess has those.
-fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Config, &'a Config)) -> Vec<Crates<'a>> {
+/// idle. `package` is its package's configuration, with the attributes of the crate's root and without: a guess has those. One that a
+/// `mod` in a macro's tokens loads ([`ModTree::by_macros`]) has the levels on it.
+fn alone_as<'a>(path: &Path, root: &Path, (tree, guessed): (&ModTree, &Guessed), package: (&'a Config, &'a Config)) -> Vec<Crates<'a>> {
     let above = unreached(path.strip_prefix(root).unwrap_or(path));
     let views = guessed.views(path);
     let by_itself = (views.is_empty() || guessed.is_open(path)).then(|| {
-        let above = above.clone();
-        let view = View {
-            above,
+        let view = |attrs: Vec<String>, of_mod: Option<usize>| View {
+            above: Inherited { attrs, ..above.clone() },
             builds: Builds::Plain,
-            of_mod: None,
+            of_mod,
             private: true,
             open: false,
             hidden: false,
@@ -581,7 +581,9 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
             unsure: true,
             elsewhere: false,
         };
-        Crates { config: package.0, views: vec![view], seen: false }
+        let by_macro = tree.by_macros().get(path);
+        let views = by_macro.map(|mods| mods.iter().map(|levels| view(levels.clone(), Some(0))).collect());
+        Crates { config: package.0, views: views.unwrap_or_else(|| vec![view(Vec::new(), None)]), seen: false }
     });
     let mut out: Vec<View> = Vec::new();
     for (_, view) in views {
@@ -681,7 +683,7 @@ pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, 
         let text = std::str::from_utf8(&read.as_ref()?.bytes).ok()?;
         let mut crates = crates_of(tree.views(path), &packages, &in_tree);
         if crates.is_empty() {
-            crates.extend(alone_as(path, source.root(), &guessed, (&packages.configs[*at], &in_tree[*at])));
+            crates.extend(alone_as(path, source.root(), (&tree, &guessed), (&packages.configs[*at], &in_tree[*at])));
         }
         Some(InCrates { path: path.strip_prefix(source.root()).unwrap_or(path), text, crates, under: tree.under(path) })
     });
@@ -1159,7 +1161,7 @@ pub(crate) fn lint_scoped(
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
     let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, cache, threads, &in_scope);
-    let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
+    let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains_key(path);
     let (idle, guessed) = unseen_in(&packages, (&tree, &summaries), &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
     let set_aside = set_aside(&packages.skip, &files, &packages, &summaries);
@@ -1182,7 +1184,7 @@ pub(crate) fn lint_scoped(
             let mut crates = crates_of(tree.views(path), &packages, &in_tree);
             let in_crates = !crates.is_empty();
             if !in_crates {
-                crates.extend(alone_as(path, root, &guessed, (&configs[*at], &in_tree[*at])));
+                crates.extend(alone_as(path, root, (&tree, &guessed), (&configs[*at], &in_tree[*at])));
             }
             Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }
         })
@@ -1226,7 +1228,7 @@ pub(crate) fn lint_scoped(
     let mut report = without_findings(source, &packages, &tree, &cut, &set_aside);
     keep_summaries(&read, cache);
     // Without any crate, every file is linted by itself.
-    let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains(&files[i].0);
+    let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains_key(&files[i].0);
     for (i, answer) in done.into_iter().enumerate() {
         let Some(answer) = answer else { continue };
         report.files += 1;

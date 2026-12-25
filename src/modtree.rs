@@ -471,8 +471,8 @@ pub struct Summary {
     #[serde(default)]
     pub cfgs: Vec<String>,
     pub mods: Vec<ModDecl>,
-    /// The `mod name;`s written among the tokens of the macros called or defined where items are, as `cfg_if!` has them. Only
-    /// where each is counts: nobody knows what the macro makes of it, so no attribute is handed down through one.
+    /// The `mod name;`s written among the tokens of the macros called or defined where items are, as `cfg_if!` has them. Where
+    /// each is counts, and the levels written on it: nobody knows what the macro makes of the rest, so nothing else is handed down.
     ///
     /// It has no `serde(default)`: a build that doesn't know the field writes a cache back without it, and such a cache must not
     /// answer that there are none.
@@ -692,14 +692,16 @@ fn in_tokens(tree: Option<ast::TokenTree>, inline: &[(String, Option<String>)], 
                     braces.push(true);
                 } else if tokens.next_if(|t| t.text() == ";").is_some() {
                     let (inline, inline_paths) = around_it(&inline);
+                    let (path, cfg_paths) = (path_attr(&texts), cfg_paths(&texts));
+                    let levels: Vec<String> = texts.into_iter().filter(|text| sets_a_level(text)).collect();
                     out.push(ModDecl {
                         inline,
                         inline_paths,
                         name,
-                        path: path_attr(&texts),
-                        cfg_paths: cfg_paths(&texts),
-                        above: Inherited::default(),
-                        own: 0,
+                        path,
+                        cfg_paths,
+                        own: levels.len(),
+                        above: Inherited { attrs: levels, ..Inherited::default() },
                         public: false,
                         macro_use: false,
                         cfgs: Vec::new(),
@@ -722,6 +724,12 @@ fn in_tokens(tree: Option<ast::TokenTree>, inline: &[(String, Option<String>)], 
             _ => {}
         }
     }
+}
+
+/// The attributes on `decl` itself that set a level.
+fn levels_on(decl: &ModDecl) -> Vec<String> {
+    let attrs = &decl.above.attrs;
+    attrs[attrs.len().saturating_sub(decl.own)..].iter().filter(|text| sets_a_level(text)).cloned().collect()
 }
 
 /// The files that `decl` loads, in the builds where a `cfg_attr` gives it a path and in the others, each with whether its
@@ -884,7 +892,7 @@ pub(crate) struct ModTree {
     /// The files that a build may have, by package, walked as such.
     built: HashSet<(PathBuf, usize)>,
     /// See [`ModTree::by_macros`].
-    by_macros: HashSet<PathBuf>,
+    by_macros: HashMap<PathBuf, BTreeSet<Vec<String>>>,
     /// The files whose views are [`View::elsewhere`].
     pub(crate) elsewhere: HashSet<PathBuf>,
     /// See [`ModTree::under`].
@@ -975,17 +983,24 @@ impl ModTree {
             let Some(summary) = summaries.get(&file) else { continue };
             // The walk followed the others of a crate's file.
             let plain: &[ModDecl] = if self.files.contains_key(&file) { &[] } else { &summary.mods };
-            for (child, below) in plain.iter().chain(&summary.in_macros).flat_map(|decl| may_load(&file, mod_rs, decl, files)) {
-                if self.files.contains_key(&child) || !seen.insert((child.clone(), below)) {
+            for (decl, (child, below)) in plain
+                .iter()
+                .chain(&summary.in_macros)
+                .flat_map(|decl| may_load(&file, mod_rs, decl, files).into_iter().map(move |to| (decl, to)))
+            {
+                if self.files.contains_key(&child) {
                     continue;
                 }
+                let new = seen.insert((child.clone(), below));
                 // A link to a directory above it gives a file no end of paths.
-                if depth >= DEEPEST {
+                if new && depth >= DEEPEST {
                     self.cut.insert(child);
                     continue;
                 }
-                self.by_macros.insert(child.clone());
-                todo.push((child, below, depth + 1));
+                self.by_macros.entry(child.clone()).or_default().insert(levels_on(decl));
+                if new {
+                    todo.push((child, below, depth + 1));
+                }
             }
         }
     }
@@ -1024,8 +1039,9 @@ impl ModTree {
     }
 
     /// The files that a `mod` among the tokens of a macro names, with those that they load: a crate may have them, and nobody
-    /// knows what they inherit. None of them has [`ModTree::views`].
-    pub(crate) fn by_macros(&self) -> &HashSet<PathBuf> {
+    /// knows what they inherit but the levels on the `mod` itself, which are here once for each that differs. None of them has
+    /// [`ModTree::views`].
+    pub(crate) fn by_macros(&self) -> &HashMap<PathBuf, BTreeSet<Vec<String>>> {
         &self.by_macros
     }
 
@@ -1070,7 +1086,7 @@ impl ModTree {
     /// The files that a crate has, or may have by a `cfg_attr` or a macro, with those that these load.
     pub(crate) fn reached(&self, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> HashSet<PathBuf> {
         let perhaps = self.perhaps.iter().filter(|p| !self.files.contains_key(*p)).flat_map(|p| files_below(p, summaries, files));
-        self.files.keys().chain(&self.by_macros).cloned().chain(perhaps).collect()
+        self.files.keys().chain(self.by_macros.keys()).cloned().chain(perhaps).collect()
     }
 
     /// The files whose answer, or that of the files below them, lacks a crate's.
@@ -1328,6 +1344,18 @@ mod tests {
         assert_eq!(got, ["/a ", "in_it/b p/x.rs", "in_it/c ", "/type w.rs", "out/e/f ", "/g "]);
         assert_eq!(summary.in_macros[4].inline_paths, [None, Some("d".to_string())]);
         assert_eq!(summary.mods.iter().map(shown).collect::<Vec<_>>(), ["/last "]);
+    }
+
+    /// Only the levels on the `mod` itself: not its other attributes, nor those of a module that the tokens open around it.
+    #[test]
+    fn a_module_in_a_macro_s_tokens_has_the_levels_on_it() {
+        let text = "#![warn(clippy::todo)]\nm! { #[cfg(test)] #[allow(clippy::todo)] #[doc = \"x\"] #[path = \"b.rs\"] pub mod a;\n\
+                    #[deny(clippy::todo)] mod o { #[cfg_attr(test, warn(clippy::todo))] mod c; mod d; } }\n";
+        let summary = summarize(text);
+        let got: Vec<(&str, &[String])> = summary.in_macros.iter().map(|m| (m.name.as_str(), m.above.attrs.as_slice())).collect();
+        let (allow, warn) = (["allow(clippy::todo)".to_string()], ["cfg_attr(test,warn(clippy::todo))".to_string()]);
+        assert_eq!(got, [("a", &allow[..]), ("c", &warn[..]), ("d", &[][..])]);
+        assert!(summary.in_macros.iter().all(|m| m.own == m.above.attrs.len() && !m.above.test));
     }
 
     #[test]

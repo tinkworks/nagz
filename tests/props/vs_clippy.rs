@@ -516,6 +516,59 @@ fn a_lint_that_runs_before_a_file_is_expanded_has_the_levels_of_its_mod_and_the_
     }
 }
 
+/// #42: a file whose `mod` is among the tokens of a macro's call has the levels on that `mod`. Those of the crate reach the lints that
+/// run on an expanded crate, and not the ones that run before.
+#[test]
+fn a_file_that_a_macros_mod_loads_has_the_levels_on_the_mod() {
+    let code = "#[cfg(all())]\npub fn f() -> u8 {\n    return 1;\n}\n";
+    let both = "clippy::non_minimal_cfg, clippy::needless_return";
+    for (base, other) in [("allow", "warn"), ("warn", "allow")] {
+        for on_crate in [true, false] {
+            let root = if on_crate { format!("#![{other}({both})]\n") } else { String::new() };
+            let lib = format!(
+                "{root}macro_rules! m {{ ($($t:tt)*) => {{ $($t)* }}; }}\n\
+                 m! {{ pub mod bare; #[{other}({both})] pub mod set; #[cfg_attr(all(), {other}({both}))] pub mod given; }}\n\
+                 m! {{ #[{base}({both})] pub mod back; #[{other}(clippy::non_minimal_cfg)] pub mod o {{ pub mod inside; }} pub mod outer; }}\n\
+                 m! {{ #[path = \"twice.rs\"] pub mod one; #[{other}({both})] #[path = \"twice.rs\"] pub mod two; }}\n"
+            );
+            let manifest = format!(
+                "{MANIFEST_2021}[lints.clippy]\nnon_minimal_cfg = \"{base}\"\nneedless_return = \"{base}\"\nduplicate_mod = \"allow\"\n[workspace]\n"
+            );
+            let mut files = vec![
+                ("Cargo.toml".to_string(), manifest),
+                ("src/lib.rs".to_string(), lib),
+                ("src/outer.rs".to_string(), format!("#[{other}({both})]\npub mod set;\npub mod bare;\n")),
+            ];
+            let loaded = ["bare", "set", "given", "back", "o/inside", "outer/set", "outer/bare", "twice"];
+            files.extend(loaded.map(|name| (format!("src/{name}.rs"), code.to_string())));
+            let what = format!("{base}, and {other} on the `mod`s{}", if on_crate { " and the crate" } else { "" });
+            let (theirs, ours) = compare(&files.into_iter().collect()).unwrap_or_else(|e| panic!("{what}: it doesn't compile:\n{e}"));
+            assert_eq!(ours, theirs, "{what}");
+            // The lint that runs before looks no further than the `mod`.
+            let early: BTreeSet<&str> = theirs.iter().filter(|f| f.2 == "clippy::non_minimal_cfg").map(|f| f.0.as_str()).collect();
+            let want: &[&str] = if other == "warn" {
+                &["src/given.rs", "src/outer/set.rs", "src/set.rs", "src/twice.rs"]
+            } else {
+                &["src/back.rs", "src/bare.rs", "src/o/inside.rs", "src/outer/bare.rs", "src/twice.rs"]
+            };
+            assert_eq!(early, want.iter().copied().collect(), "{what}");
+        }
+    }
+}
+
+/// #42: seed 72 at 300 cases. rustc takes a primitive's name that a `use` gives to a module for the primitive.
+#[test]
+fn a_primitive_keeps_its_name_beside_a_module_that_a_use_calls_so() {
+    let lib = "pub mod a {\n    use std::fmt as u8;\n    pub fn f<'a>(x: &'a u8) -> &'a u8 {\n        x\n    }\n    \
+               pub fn g() -> u8::Result {\n        Ok(())\n    }\n}\npub mod b {\n    use std::ffi::c_int;\n    \
+               pub fn f<'a>(x: &'a str, _: c_int) -> &'a str {\n        x\n    }\n}\n";
+    let manifest = format!("{MANIFEST_2021}[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib.to_string())].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    assert_eq!(theirs.iter().filter(|f| f.2 == "clippy::needless_lifetimes").count(), 2, "{theirs:?}");
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {

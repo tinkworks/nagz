@@ -885,7 +885,9 @@ fn levels(
             let allows = |test: bool| inner.allowing.is_none_or(|aside| config.allows(aside, test, &cfgs, attrs.iter().copied()));
             builds.into_iter().filter(|&test| allows(test)).collect()
         };
-        levels.extend(config.levels_at(lint, &builds, &cfgs, &attrs));
+        // Of a file that a macro's `mod` loads, the levels of the crate's root are in the configuration, and are further out too.
+        let bare = (early && view.of_mod.is_some() && !config.crate_levels().is_empty()).then(|| config.without_crate_root());
+        levels.extend(bare.as_ref().unwrap_or(config).levels_at(lint, &builds, &cfgs, &attrs));
     }
     levels
 }
