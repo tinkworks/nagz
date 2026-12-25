@@ -239,3 +239,24 @@ fn a_module_whose_file_goes_is_not_clean() {
     assert!(code == 3 && said.contains("the file of `mod a;` at src/lib.rs:1"), "{said}");
     assert_eq!(std::fs::read(dir.with_extension("index")).expect("an index"), index);
 }
+
+/// rust-analyzer follows a link to a directory and the walk of the files doesn't: what is there has no fact.
+#[test]
+fn code_under_a_linked_directory_is_not_clean() {
+    let dir = krate("linked", &[("src/lib.rs", "mod a;\n")]);
+    let _ = std::fs::remove_file(dir.with_extension("index"));
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).expect("a directory");
+    std::fs::write(real.join("mod.rs"), "pub fn f() { Some(1u8).unwrap(); }\n").expect("a file");
+    std::fs::rename(&real, dir.with_extension("real"))
+        .or_else(|_| {
+            std::fs::remove_dir_all(dir.with_extension("real"))?;
+            std::fs::rename(&real, dir.with_extension("real"))
+        })
+        .expect("the same file system");
+    std::os::unix::fs::symlink(dir.with_extension("real"), dir.join("src/a")).expect("a link");
+    let (code, _, said) = facts(&dir, "build");
+    assert_eq!(code, 3, "{said}");
+    assert!(said.contains("src/a/mod.rs") && said.contains("not saved"), "{said}");
+    is_refused(&dir, "No such file");
+}

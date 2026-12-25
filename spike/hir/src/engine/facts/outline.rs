@@ -100,7 +100,7 @@ pub struct Unit {
     pub through: Vec<String>,
     /// Whether it is a `const fn`: its value can be a type's size.
     pub constant: bool,
-    /// The names after a dot in the body: methods and fields, which no path finds.
+    /// The names after a dot, in the signature's constants too: methods and fields, which no path finds.
     pub dotted: Vec<String>,
 }
 
@@ -415,7 +415,7 @@ impl Walk<'_> {
             self_type: parts.self_type,
             mentions: names(&sig, Word::Path),
             body_mentions: names(&body, Word::Path),
-            dotted: names(&body, Word::Dotted),
+            dotted: names(sig.iter().chain(&body), Word::Dotted),
         });
     }
 

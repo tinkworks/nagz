@@ -439,7 +439,7 @@ Not covered:
 the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't ported.
 
 - **A fact** is what the engine said of one item: the places where a lint fires, as tokens of the item, before any lint level;
-  and the types, traits and functions that its inference met (`reads`). Levels are read when it is checked, so an `allow` that
+  and the types, traits and functions that its inference met (`reads`) and the names that its bodies call once macros are expanded. Levels are read when it is checked, so an `allow` that
   comes or goes needs no engine.
 - **Beside the facts** the index has the outline of every file, from its syntax alone (`facts/outline.rs`): each item with a
   fingerprint of its signature and one of its body, the names that it defines and those that it mentions.
@@ -453,7 +453,7 @@ the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't p
 - **Fail closed.** The key has the spike's own binary, the toolchain, the flags, every `Cargo.toml`, `Cargo.lock`, `.cargo/`,
   `clippy.toml`, what is beside a build script, cargo's configuration and manifests above the root and in `CARGO_HOME`, and the
   sources of path dependencies outside of the root. An index of a workspace
-  that wasn't read whole (a missing module, an `include!` that can't be expanded, a crate that rust-analyzer panics on) isn't saved. With another key, a missing or damaged file, or a change that no edge records (inner attributes, a
+  that wasn't read whole (a missing module, an `include!` that can't be expanded, a crate that rust-analyzer panics on, code under a link to a directory) isn't saved. With another key, a missing or damaged file, or a change that no edge records (inner attributes, a
   build script's or a procedural macro's source, a module that another file now loads or whose file is gone, a `pub use ..::*`, a call among the items
   of a macro from outside the workspace), `check` says why, reports nothing and exits with 3.
 
@@ -538,7 +538,7 @@ The engine and the index were timed at different loads, so the first two rows do
 
 **Known gaps:**
 
-- What a build script reads outside of its package or from the environment, and what a procedural macro reads, isn't in the key.
+- What a build script reads outside of its package, from the environment or in the `.rs` files of its own package, and what a procedural macro reads, isn't in the key.
 - A file that cargo's configuration names by `include` isn't in the key, nor a file outside of a path dependency's directory that
   it loads.
 - A `macro_rules!` that moves above or below its use, where two have its name, isn't seen as a change.

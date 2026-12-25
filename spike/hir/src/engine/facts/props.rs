@@ -211,6 +211,13 @@ pub struct Granted;
 macro_rules! grant { ($t:ty) => { impl core::ops::Deref for Granted { type Target = $t; fn deref(&self) -> &$t { loop {} } } } }
 pub(crate) use grant;
 pub fn granted() -> <Granted as core::ops::Deref>::Target { loop {} }
+pub struct Gains;
+impl Gains { pub fn had(&self) {} @gains@ }
+pub trait Falls { fn gain(&self) -> u8 { 0 } }
+impl Falls for Gains {}
+macro_rules! call { ($e:expr) => { $e.gain() } }
+macro_rules! call_by { ($e:expr) => { $crate::given::call!($e) } }
+pub(crate) use {call, call_by};
 pub fn beside() -> <Stand as Project>::Out { loop {} }
 ",
     ),
@@ -249,6 +256,12 @@ fn g() { taken::first(); }
 fn h() { taken::counted(); }
 fn i() { given::beside(); }
 fn j() { given::granted(); }
+use given::{Falls, Gains};
+static K: u8 = { let _c = || { Gains.gain(); }; 1 };
+fn l() { let x = given::call!(Gains); x.clone(); }
+fn m() { let x = given::call_by!(Gains); x.clone(); }
+struct N;
+impl N { const N: u8 = { let _c = || { Gains.gain(); }; 1 }; }
 ",
     ),
     (
@@ -309,7 +322,7 @@ mod picks { use low::Choice::*; pub fn two() { let Two = 1u8; Two.clone(); } }
     ),
 ];
 
-const PARTS: [(&str, &[&str]); 43] = [
+const PARTS: [(&str, &[&str]); 44] = [
     (
         "low_mods",
         &[
@@ -424,6 +437,8 @@ const PARTS: [(&str, &[&str]); 43] = [
             "project!(Result<u8, u8>);",
         ],
     ),
+    // A method that an `impl` gains, where a trait's was found.
+    ("gains", &["", "pub fn gain(&self) -> Result<u8, u8> { Ok(1) }"]),
     ("granted", &["u8", "Result<u8, u8>"]),
     ("zero", &["1", "0"]),
     ("rank", &["1", "0"]),
@@ -547,8 +562,14 @@ fn the_shapes_have_findings_that_edits_elsewhere_change() {
     assert!(picked(&[]) && !picked(&[("variant", 1)]));
     // Each line of `calls.rs` has a finding, or not, by an edit of `given.rs`; so has each enum of `taken.rs`.
     let at = |edits: &[(&str, usize)], place: &str| found(edits).iter().any(|f| f.starts_with(&format!("/low/{place}:")));
-    let calls =
-        [("project", 1, [2, 3, 4, 10].as_slice()), ("zero", 1, &[5]), ("rank", 1, &[6, 7, 8]), ("count", 2, &[9]), ("granted", 1, &[11])];
+    let calls = [
+        ("project", 1, [2, 3, 4, 10].as_slice()),
+        ("zero", 1, &[5]),
+        ("rank", 1, &[6, 7, 8]),
+        ("count", 2, &[9]),
+        ("granted", 1, &[11]),
+        ("gains", 1, &[13, 14, 15, 17]),
+    ];
     for (part, to, lines) in calls {
         for line in lines {
             let place = format!("calls.rs:{line}");

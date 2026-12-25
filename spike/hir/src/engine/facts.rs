@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use hir_def::expr_store::Body;
+use hir_def::hir::Expr;
 use hir_def::nameres::crate_def_map;
 use hir_def::{AdtId, DefWithBodyId, EnumId, FunctionId, HasModule, ItemContainerId, Lookup, ModuleDefId, TraitId};
 use hir_ty::InferenceResult;
@@ -61,6 +63,9 @@ pub struct Fact {
     pub sites: Vec<Site>,
     /// The units that its answer came from and its text need not name: the number of a file among the index's, and the unit's.
     pub reads: Vec<(u32, u32)>,
+    /// The functions that its bodies call by a method's name or at the end of a path, once macros are expanded, and that its text
+    /// doesn't say: a macro of any crate wrote them. Which function one means can change with what an `impl` gains.
+    pub calls: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -136,11 +141,13 @@ struct Asked {
     unit: u32,
     sites: Vec<Site>,
     reads: Vec<(u32, u32)>,
+    calls: Vec<String>,
     known: bool,
 }
 
 /// What a body or an enum needs to become part of a fact.
 struct Cx<'a> {
+    files: &'a Files,
     names: &'a HashMap<FileId, String>,
     places: &'a HashMap<&'a str, Places>,
     numbers: &'a HashMap<&'a str, u32>,
@@ -162,8 +169,18 @@ impl<'a> Cx<'a> {
     }
 
     /// A body's sites, its nested items', and the units its inference met.
-    fn body(&self, db: &RootDatabase, root: &str, def: DefWithBodyId, sites: &mut Vec<Site>, reads: &mut HashSet<ItemId>) {
+    fn body(&self, db: &RootDatabase, root: &str, def: DefWithBodyId, sites: &mut Vec<Site>, met: &mut Met) {
         self.sites(root, spots(db, def), sites);
+        let reads = &mut met.items;
+        for (_, expr) in Body::of(db, def).exprs() {
+            match expr {
+                Expr::MethodCall { method_name, .. } => _ = met.calls.insert(method_name.as_str().to_owned()),
+                Expr::Path(path) if path.segments().len() > 1 => {
+                    met.calls.extend(path.segments().last().map(|s| s.name.as_str().to_owned()));
+                }
+                _ => {}
+            }
+        }
         let infer = InferenceResult::of(db, def);
         let tys = infer.expression_types().map(|(_, t)| t).chain(infer.pattern_types().map(|(_, t)| t));
         let tys = tys.chain(infer.binding_types().map(|(_, t)| t));
@@ -184,7 +201,7 @@ impl<'a> Cx<'a> {
         }
         let inner = candidates(db, def);
         inner.enums.iter().for_each(|&e| self.sites(root, enum_spots(db, e), sites));
-        inner.nested.iter().for_each(|&def| self.body(db, root, def, sites, reads));
+        inner.nested.iter().for_each(|&def| self.body(db, root, def, sites, met));
     }
 
     fn function(&self, db: &RootDatabase, f: FunctionId, reads: &mut HashSet<ItemId>) {
@@ -229,11 +246,25 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Those of the names that the unit's text doesn't have where it can call them.
+    fn unsaid(&self, calls: HashSet<String>, (file, unit): (&str, u32)) -> Vec<String> {
+        let unit = &self.files[file].units[unit as usize];
+        let said: HashSet<&String> = unit.dotted.iter().chain(&unit.body_mentions).collect();
+        calls.into_iter().filter(|c| !said.contains(c)).collect()
+    }
+
     fn reads(&self, db: &RootDatabase, items: HashSet<ItemId>, not: (&str, u32)) -> Vec<(u32, u32)> {
         let units = items.into_iter().filter_map(|i| self.unit(i.written(db))).filter(|(f, u, _)| (*f, *u) != not);
         let units: BTreeSet<(u32, u32)> = units.map(|(file, unit, _)| (self.numbers[file], unit)).collect();
         units.into_iter().collect()
     }
+}
+
+/// What a body met.
+#[derive(Default)]
+struct Met {
+    items: HashSet<ItemId>,
+    calls: HashSet<String>,
 }
 
 /// An item that a fact can come from.
@@ -289,7 +320,7 @@ impl Engine {
         let numbers: HashMap<&str, u32> = now.files.keys().map(String::as_str).zip(0..).collect();
         let places = places(now);
         let ours: HashSet<Crate> = self.crates().into_iter().collect();
-        let cx = Cx { names: &self.names, places: &places, numbers: &numbers, ours: &ours };
+        let cx = Cx { files: &now.files, names: &self.names, places: &places, numbers: &numbers, ours: &ours };
         let wants = |file: &str, unit: u32| wanted.is_none_or(|red| red.has(file, unit));
         let names = &self.names;
         let root = |db: &RootDatabase, krate: Crate| names[&krate.data(db).root_file_id].as_str();
@@ -298,22 +329,23 @@ impl Engine {
         let (enums, no_enums) = self.each(&self.crates(), |db, krate, out| out.extend(crate_enums(db, krate).iter().map(|&e| (krate, e))));
         let of_body = |db: &RootDatabase, (krate, def): (Crate, DefWithBodyId), out: &mut Vec<Asked>| {
             let Some((file, unit, _)) = cx.unit(body_written(db, def)).filter(|(f, u, _)| wants(f, *u)) else { return };
-            let (mut sites, mut reads) = (Vec::new(), HashSet::new());
-            cx.body(db, root(db, krate), def, &mut sites, &mut reads);
-            out.push(Asked { file: file.to_owned(), unit, sites, reads: cx.reads(db, reads, (file, unit)), known: true });
+            let (mut sites, mut met) = (Vec::new(), Met::default());
+            cx.body(db, root(db, krate), def, &mut sites, &mut met);
+            let calls = cx.unsaid(met.calls, (file, unit));
+            out.push(Asked { file: file.to_owned(), unit, sites, reads: cx.reads(db, met.items, (file, unit)), calls, known: true });
         };
         let of_enum = |db: &RootDatabase, (krate, id): (Crate, EnumId), out: &mut Vec<Asked>| {
             let Some((file, unit, _)) = cx.unit(ItemId::Adt(id.into()).written(db)).filter(|(f, u, _)| wants(f, *u)) else { return };
             let mut sites = Vec::new();
             cx.sites(root(db, krate), enum_spots(db, id), &mut sites);
-            out.push(Asked { file: file.to_owned(), unit, sites, reads: Vec::new(), known: true });
+            out.push(Asked { file: file.to_owned(), unit, sites, reads: Vec::new(), calls: Vec::new(), known: true });
         };
         let (mut asked, no_body) = self.each(&bodies, of_body);
         let (large, no_enum) = self.each(&enums, of_enum);
         asked.extend(large);
         let unknown = |at: Option<(&str, u32, u32)>| {
             let (file, unit, _) = at?;
-            Some(Asked { file: file.to_owned(), unit, sites: Vec::new(), reads: Vec::new(), known: false })
+            Some(Asked { file: file.to_owned(), unit, sites: Vec::new(), reads: Vec::new(), calls: Vec::new(), known: false })
         };
         // What rust-analyzer panicked on: where it is written, if it can say that.
         let place = |f: &(dyn Fn(&RootDatabase) -> (FileId, TextSize) + Sync)| self.on_a_thread(f).ok();
@@ -328,6 +360,9 @@ impl Engine {
         for ((_, e), why) in no_enum {
             give_up(place(&|db| ItemId::Adt(e.into()).written(db)).and_then(|at| unknown(cx.unit(at))), format!("the enum {e:?}: {why}"));
         }
+        // What rust-analyzer has and the walk doesn't: under a link to a directory, or in a hidden one.
+        let unseen: BTreeSet<&String> = self.names.values().filter(|name| !now.files.contains_key(*name)).collect();
+        missing.extend(unseen.into_iter().map(|name| format!("{name}: it is under a link or in a hidden directory")));
         missing.extend(self.unread());
 
         let blank = |o: &Arc<Outline>| vec![Fact { known: true, ..Fact::default() }; o.units.len()];
@@ -337,12 +372,15 @@ impl Engine {
             fact.known &= a.known;
             fact.sites.extend(a.sites);
             fact.reads.extend(a.reads);
+            fact.calls.extend(a.calls);
         }
         for fact in facts.values_mut().flatten() {
             fact.sites.sort();
             fact.sites.dedup();
             fact.reads.sort_unstable();
             fact.reads.dedup();
+            fact.calls.sort();
+            fact.calls.dedup();
         }
         (facts, missing)
     }
@@ -463,7 +501,8 @@ pub fn update(engine: &mut Engine, old: &Index, now: &Now, red: &Red) -> (Index,
             reads.sort_unstable();
             let mut sites: Vec<_> = fact.sites.iter().filter_map(site).collect();
             sites.sort();
-            facts.get_mut(path).expect("a file of now")[unit as usize] = Fact { known: fact.known, sites, reads };
+            facts.get_mut(path).expect("a file of now")[unit as usize] =
+                Fact { known: fact.known, sites, reads, calls: fact.calls.clone() };
         }
     }
     let index = Index {

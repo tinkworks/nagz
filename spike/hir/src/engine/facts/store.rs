@@ -94,6 +94,7 @@ impl<'a> Writer<'a> {
             self.number(file.into());
             self.number(unit.into());
         }
+        self.strings(f.calls.iter());
     }
 }
 
@@ -251,7 +252,12 @@ impl<'a> Reader<'a> {
                 message: r.string()?,
             })
         };
-        Ok(Fact { known: self.byte()? != 0, sites: self.list(site)?, reads: self.list(|r| Ok((r.small()?, r.small()?)))? })
+        Ok(Fact {
+            known: self.byte()? != 0,
+            sites: self.list(site)?,
+            reads: self.list(|r| Ok((r.small()?, r.small()?)))?,
+            calls: self.strings()?,
+        })
     }
 }
 

@@ -562,6 +562,7 @@ pub fn red(old: &Index, new: &Files, includes: &BTreeMap<String, u128>) -> Red {
     // A fact's reads, as units of now. One that is gone leaves the fact unknown.
     let mut reads: HashMap<Id, Vec<Id>> = HashMap::new();
     let mut gone: HashSet<Id> = HashSet::new();
+    let mut calls: HashMap<Id, &[String]> = HashMap::new();
     let old_paths: Vec<&str> = old.files.keys().map(String::as_str).collect();
     let now = |file: &str, unit: usize| -> Option<Id> {
         let unit = now_at.get(file).map_or(Some(unit), |found| found[unit])?;
@@ -573,6 +574,7 @@ pub fn red(old: &Index, new: &Files, includes: &BTreeMap<String, u128>) -> Red {
             if !fact.known {
                 gone.insert(id);
             }
+            calls.insert(id, &fact.calls);
             for &(file, unit) in &fact.reads {
                 match now(old_paths[file as usize], unit as usize) {
                     Some(read) => reads.entry(id).or_default().push(read),
@@ -586,7 +588,7 @@ pub fn red(old: &Index, new: &Files, includes: &BTreeMap<String, u128>) -> Red {
             read.iter().for_each(|&r| graph.leaks.entry(r).or_default().push(id));
         }
     }
-    follow(&graph, &old.external_traits, edits, &reads, gone)
+    follow(&graph, &old.external_traits, edits, &reads, &calls, gone)
 }
 
 /// The facts that the index itself doesn't have.
@@ -707,6 +709,7 @@ fn follow<'a>(
     external: &BTreeSet<String>,
     mut edits: Edits<'a>,
     reads: &HashMap<Id, Vec<Id>>,
+    said: &HashMap<Id, &[String]>,
     gone: HashSet<Id>,
 ) -> Red {
     let mut red: HashSet<Id> = gone;
@@ -734,7 +737,10 @@ fn follow<'a>(
     }
 
     // A method that comes or goes can only be found on its type or trait, by a body that reaches that.
-    let calls_it = |unit: &Unit, names: &BTreeSet<&str>| unit.dotted.iter().chain(&unit.body_mentions).any(|n| names.contains(n.as_str()));
+    let written = |id: Id| said.get(&id).copied().unwrap_or_default();
+    let calls_it = |id: Id, unit: &Unit, names: &BTreeSet<&str>| {
+        unit.dotted.iter().chain(&unit.body_mentions).chain(written(id)).any(|n| names.contains(n.as_str()))
+    };
     let mut found: Vec<Id> = Vec::new();
     // A file that is gone is seen as those of its package are.
     let packages: HashMap<&str, &BTreeSet<usize>> = graph.paths.iter().copied().zip(&graph.package).collect();
@@ -743,7 +749,7 @@ fn follow<'a>(
         path == ANYWHERE || graph.packages_see(&graph.package[by.0], &to)
     };
     for ((owners, path, inside), names) in &edits.methods {
-        if !graph.all().any(|(_, u)| calls_it(u, names) || u.leaks) {
+        if !graph.all().any(|(id, u)| calls_it(id, u, names) || u.leaks) {
             continue;
         }
         let of = graph.whose(path, inside, owners).into_iter();
@@ -759,7 +765,7 @@ fn follow<'a>(
         }
         let knows = |by: Id, n: &'a String| known.get(n.as_str()).into_iter().flatten().any(|&id| graph.means(by, n, id));
         for (id, unit) in
-            graph.all().filter(|(_, u)| calls_it(u, names) || (u.leaks && names.iter().any(|n| u.mentions.iter().any(|m| m == n))))
+            graph.all().filter(|(id, u)| calls_it(*id, u, names) || (u.leaks && names.iter().any(|n| u.mentions.iter().any(|m| m == n))))
         {
             if !sees(id, path) {
                 continue;
@@ -770,7 +776,7 @@ fn follow<'a>(
             }
         }
     }
-    found.extend(graph.all().filter(|(_, u)| !methods.is_empty() && calls_it(u, &methods)).map(|(id, _)| id));
+    found.extend(graph.all().filter(|(id, u)| !methods.is_empty() && calls_it(*id, u, &methods)).map(|(id, _)| id));
 
     for (name, paths) in &edits.names {
         for &id in graph.mentions.get(name).into_iter().flatten() {
@@ -804,7 +810,7 @@ fn follow<'a>(
             if named(&unit.mentions) {
                 seed(&mut edits.seeds, id, natural(unit.kind));
             }
-            let method = calls_it(unit, &gives) || (external.contains(last) && !unit.dotted.is_empty());
+            let method = calls_it(id, unit, &gives) || (external.contains(last) && !(unit.dotted.is_empty() && written(id).is_empty()));
             if named(&unit.body_mentions) || method {
                 found.push(id);
             }
@@ -842,7 +848,7 @@ fn follow<'a>(
             || reached.contains_key(&id)
             || reads.get(&id).into_iter().flatten().any(|r| reached.contains_key(r))
             || unit.body_mentions.iter().any(|n| means(id, n))
-            || calls_it(unit, &of_traits)
+            || calls_it(id, unit, &of_traits)
         {
             red.insert(id);
         }
