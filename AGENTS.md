@@ -66,6 +66,8 @@ template, so a bump is made there and copied out, never here.
   `idle.rs` (the files in cargo's usual places that the manifest makes no target, and what only they load: not linted),
   `config.rs` (levels from `Cargo.toml`), `conf.rs` (which `clippy.toml` a package gets, above the root too), `manifest.rs` (what cargo and clippy refuse or warn about in `Cargo.toml` and `clippy.toml`), `nesting.rs` (the only place that parses a file to lint: the limit on nesting), `cache.rs` (the cache's sets and which go), `cache_file.rs` (the file of `--cache`: its lock and its replacement), `change.rs` (a change against its base: what it reaches, what it adds), `dependents.rs` (the packages that it reaches through macros alone), `reexports.rs` (what of std's a library of the tree hands on by a `pub use`, for `disallowed_methods`) and
   `git.rs` (a commit's tree and the working tree as `Files`); `main.rs` is the CLI.
+- `src/suggest/` — what a finding suggests, for the lints in its `LINTS`: clippy's help and edits, worked out from the place of a finding that is reported.
+  `src/fix.rs` is `--fix` (README, "Suggestions and `--fix`").
 - `src/doclinks/` — `--doc-links` (README, "Doc links"), only with the `types` feature: `load.rs` (the workspace as a doc build
   sees it, or an error), `profile.rs` (which crates have `debug_assertions`), `items.rs` (whose docs rustdoc reads), `bodies.rs` (the impls in
   bodies, which are among them), `tree.rs` (where in the docs each item is, hidden ones shown by a `use` too), `uses.rs`
