@@ -37,6 +37,12 @@ struct Known {
 /// entry whose difference is gone fails the test, so the list can only shrink.
 const KNOWN: &[Known] = &[
     Known {
+        tag: "clippy::macro_metavars_in_unsafe",
+        lints: &["unsafe_code"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: an `unsafe` block that a macro expands to",
+    },
+    Known {
         tag: "safety:macro-writes-fn",
         lints: &["clippy::missing_safety_doc", "unsafe_code"],
         way: Way::NagzSilent,
@@ -262,6 +268,10 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
     let unwrap = format!("{MANIFEST_2021}[lints.clippy]\nunwrap_used = \"warn\"\n[workspace]\n");
     let lib = |text: &str| vec![("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")), ("src/lib.rs", text.to_string())];
     vec![
+        (
+            "clippy::macro_metavars_in_unsafe",
+            lib("#![warn(unsafe_code)]\nmacro_rules! m {\n    ($x:expr) => {\n        unsafe { $x + 1 }\n    };\n}\npub fn f() -> u8 {\n    m!(1)\n}\n"),
+        ),
         ("safety:macro-writes-fn", lib("macro_rules! m {\n    () => {\n        pub unsafe fn g() {}\n    };\n}\nm!();\n")),
         (
             "unwrap:user-type",
@@ -768,6 +778,7 @@ type Expected = &'static [(&'static str, u32, &'static str)];
 
 #[rustfmt::skip]
 const EXPECTED: &[(&str, Expected, Expected)] = &[
+    ("clippy::macro_metavars_in_unsafe", &[("src/lib.rs", 4, "unsafe_code")], &[]),
     ("safety:macro-writes-fn", &[("src/lib.rs", 3, "clippy::missing_safety_doc")], &[]),
     ("unwrap:user-type", &[], &[("src/lib.rs", 8, "clippy::unwrap_used")]),
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),

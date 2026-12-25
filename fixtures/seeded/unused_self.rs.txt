@@ -1,0 +1,61 @@
+// A `pub` method that doesn't use its `self`: clippy spares one that the crate exports, by its type.
+#![allow(dead_code, unused, clippy::all, clippy::pedantic, clippy::restriction, clippy::nursery)]
+#![warn(clippy::unused_self)]
+
+pub struct Exported;
+
+impl Exported {
+    pub fn spared(&self) {}
+    pub(crate) fn of_the_crate(&self) {} //~ clippy::unused_self
+}
+
+pub mod public {
+    pub struct Exported;
+
+    impl Exported {
+        pub fn spared(&self) {}
+    }
+}
+
+mod private {
+    pub struct Hidden;
+
+    impl Hidden {
+        pub fn found(&self) {} //~ clippy::unused_self
+        pub fn uses_it(&self) -> &Self {
+            self
+        }
+    }
+
+    pub struct HandedOn;
+
+    impl HandedOn {
+        pub fn spared(&self) {}
+    }
+
+    pub struct Renamed;
+
+    impl Renamed {
+        pub fn spared(&self) {}
+    }
+}
+
+pub use private::HandedOn;
+pub use private::Renamed as Other;
+
+// What the `impl` names is of another module, and not the private type of the same name.
+mod other {
+    struct Exported;
+}
+
+impl private::Hidden {
+    pub fn from_the_root(&self) {} //~ clippy::unused_self
+}
+
+fn body() {
+    pub struct Local;
+
+    impl Local {
+        pub fn found(&self) {} //~ clippy::unused_self
+    }
+}

@@ -1310,11 +1310,13 @@ fn write_items(tree: &mut Tree, file: &str, place: &Place, items: &[Item]) {
     }
 }
 
-/// Whether a module among `items`, at any depth, may load a file: a file two modules load can't hold one.
-fn loads_files(items: &[Item]) -> bool {
+/// Whether `items` have, at any depth, what a file that two modules load can't hold: a module that may load a file, or a macro
+/// that the crate exports, whose name it would have twice.
+fn is_loaded_once(items: &[Item]) -> bool {
     items.iter().any(|i| match i {
-        Item::Mod(k) => matches!(k.form, Form::File | Form::DirMod | Form::Twice) || loads_files(&k.items),
-        _ => false,
+        Item::Mod(k) => matches!(k.form, Form::File | Form::DirMod | Form::Twice) || is_loaded_once(&k.items),
+        Item::Piece(p) => matches!(p.kind, Kind::Snippet(ix) if snippets::snippet(ix).1.contains("#[macro_export]")),
+        Item::Import { .. } => false,
     })
 }
 
@@ -1349,7 +1351,7 @@ fn write_mod(
 ) {
     let vis = if c.public { "pub " } else { "" };
     let mut form = c.form;
-    // `Twice` loads again the first file module beside it that holds no file modules.
+    // `Twice` loads again the first file module beside it that may be loaded twice.
     if form == Form::Twice {
         match (again.first(), place.dir.as_deref(), place.path_dir.as_deref()) {
             (Some(target), Some(dir), Some(path_dir)) => {
@@ -1387,7 +1389,7 @@ fn write_mod(
         // Loaded again by a sibling, under that sibling's attributes.
         child_tags.push("loaded-twice");
     }
-    if twice_cfg && form == Form::File && !loads_files(&c.items) {
+    if twice_cfg && form == Form::File && !is_loaded_once(&c.items) {
         // The sibling loads again what the file loads by a `#[path]` too.
         child_tags.push("twice-cfg");
     }
@@ -1415,8 +1417,8 @@ fn write_mod(
             };
             tree.push(file, format!("{vis}mod {name};"), &tags);
             let inner = Place { dir: child_dir, path_dir: Some(child_path_dir), tags: child_tags, edition: place.edition };
-            // A file module that two others load can't hold modules of its own: they would sit in two places.
-            if form == Form::File && !loads_files(&c.items) {
+            // A file module that two others load can't hold modules of its own, which would sit in two places, or an exported macro.
+            if form == Form::File && !is_loaded_once(&c.items) {
                 again.push(NAMES[usize::from(c.name) % NAMES.len()]);
             }
             attr_lines(tree, &path, &c.inner, true, &inner.tags);
