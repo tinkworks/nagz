@@ -685,6 +685,22 @@ fn a_gap_that_a_glob_makes_names_it() {
     assert_eq!(of_globs.lints.iter().filter(silent).collect::<Vec<_>>(), Vec::<&&str>::new());
 }
 
+/// #42: seed 420001 at 250 cases. `checked_conversions` goes by the names of the types, and only std's module of the one whose `MAX` is
+/// read hides it.
+#[test]
+fn a_checked_cast_is_found_beside_a_module_with_the_name_of_an_integer() {
+    let code = "pub fn f(x: u32) -> bool {\n    x <= i32::MAX as u32\n}\npub fn g() -> i32 {\n    i32::max_value()\n}\n";
+    let uses = ["std::fmt as u8", "std::fmt as i32", "std::u32", "std::i32", "std::{i32, u32}"];
+    let modules = uses.iter().enumerate().map(|(n, of)| format!("pub mod m{n} {{\nuse {of};\n{code}}}\n"));
+    let lib = format!("#![allow(unused_imports)]\n{}", modules.collect::<String>());
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\nchecked_conversions = \"warn\"\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let found = |lint: &str| theirs.iter().filter(|f| f.2 == lint).count();
+    assert_eq!((found("clippy::checked_conversions"), found("clippy::legacy_numeric_constants") > 0), (3, true), "{theirs:?}");
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {
