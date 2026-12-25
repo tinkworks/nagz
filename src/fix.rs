@@ -32,19 +32,29 @@ pub fn fix_tree(root: &Path, base: &Config, cache: &mut Cache, threads: usize) -
     let mut fixes = Fixes::default();
     let mut report = lint_tree(root, base, cache, threads);
     for _ in 0..Fixes::ROUNDS {
-        let mut wrote = false;
+        // Every text is made before one is written: two paths may lead to one file, by a link, and the edits are to the text that was linted.
+        let mut texts = Vec::new();
         for (path, suggestions) in to_apply(&report) {
-            let (count, broken) = fix_file(&root.join(&path), &suggestions).unwrap_or_else(|why| {
-                fixes.refused.insert(path.clone(), why);
-                (0, 0)
-            });
+            match fixed_text(&root.join(&path), &suggestions) {
+                Ok(fixed) => texts.push((path, fixed)),
+                Err(why) => drop(fixes.refused.insert(path, why)),
+            }
+        }
+        let mut wrote = false;
+        for (path, Fixed { text, count, broken }) in texts {
             if broken > 0 {
                 let edits = if broken == 1 { "an edit" } else { "edits" };
                 fixes.refused.insert(path.clone(), format!("it wouldn't parse after {edits} that clippy suggests ({broken})"));
             }
-            if count > 0 {
-                *fixes.fixed.entry(path).or_default() += count;
-                wrote = true;
+            if count == 0 {
+                continue;
+            }
+            match std::fs::write(root.join(&path), text) {
+                Ok(()) => {
+                    *fixes.fixed.entry(path).or_default() += count;
+                    wrote = true;
+                }
+                Err(e) => drop(fixes.refused.insert(path, format!("it can't be written: {e}"))),
             }
         }
         if !wrote {
@@ -68,30 +78,35 @@ fn to_apply(report: &Report) -> BTreeMap<String, Vec<Suggestion>> {
     out
 }
 
-/// Apply `suggestions` to the file at `path`: how many of them, and how many it wouldn't parse after.
-fn fix_file(path: &Path, suggestions: &[Suggestion]) -> Result<(usize, usize), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("it can't be read: {e}"))?;
-    let (mut fixed, mut count) = apply(&text, suggestions);
+/// The text of a file after its edits.
+struct Fixed {
+    text: String,
+    /// How many suggestions are applied in it.
+    count: usize,
+    /// How many it wouldn't parse after, which aren't.
+    broken: usize,
+}
+
+/// The text of the file at `path` with `suggestions` applied.
+fn fixed_text(path: &Path, suggestions: &[Suggestion]) -> Result<Fixed, String> {
+    let before = std::fs::read_to_string(path).map_err(|e| format!("it can't be read: {e}"))?;
+    let (text, count) = apply(&before, suggestions);
     if count == 0 {
-        return Ok((0, 0));
+        return Ok(Fixed { text, count, broken: 0 });
     }
     // The package's edition isn't at hand, and any that the file is fine in tells.
     let edition = [Edition::Edition2024, Edition::Edition2021, Edition::Edition2018, Edition::Edition2015];
-    let edition = edition.into_iter().find(|&edition| parses(&text, edition)).ok_or("it doesn't parse")?;
-    let mut broken = 0;
-    if !parses(&fixed, edition) {
-        let alone = |s: &&Suggestion| parses(&apply(&text, std::slice::from_ref(*s)).0, edition);
-        let good: Vec<Suggestion> = suggestions.iter().filter(alone).cloned().collect();
-        broken = suggestions.len() - good.len();
-        (fixed, count) = apply(&text, &good);
-        if !parses(&fixed, edition) {
-            return Err("it wouldn't parse after the edits that clippy suggests".into());
-        }
+    let edition = edition.into_iter().find(|&edition| parses(&before, edition)).ok_or("it doesn't parse")?;
+    if parses(&text, edition) {
+        return Ok(Fixed { text, count, broken: 0 });
     }
-    if count > 0 {
-        std::fs::write(path, fixed).map_err(|e| format!("it can't be written: {e}"))?;
+    let alone = |s: &&Suggestion| parses(&apply(&before, std::slice::from_ref(*s)).0, edition);
+    let good: Vec<Suggestion> = suggestions.iter().filter(alone).cloned().collect();
+    let (text, count) = apply(&before, &good);
+    if !parses(&text, edition) {
+        return Err("it wouldn't parse after the edits that clippy suggests".into());
     }
-    Ok((count, broken))
+    Ok(Fixed { text, count, broken: suggestions.len() - good.len() })
 }
 
 pub(crate) fn parses(text: &str, edition: Edition) -> bool {

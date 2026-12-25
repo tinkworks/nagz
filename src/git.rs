@@ -68,7 +68,8 @@ pub fn changed_since(dir: &Path, commit: &str) -> Result<Vec<PathBuf>, GitError>
 /// # Errors
 /// When git can't answer.
 pub fn dirty(dir: &Path) -> Result<Vec<String>, GitError> {
-    let out = git(dir, &["--no-optional-locks", "status", "--porcelain", "--no-renames", "--", "."])?;
+    // `status.showUntrackedFiles` may hide what git has no copy of.
+    let out = git(dir, &["--no-optional-locks", "status", "--porcelain", "--no-renames", "--untracked-files=normal", "--", "."])?;
     // Two letters and a space, then the path.
     Ok(String::from_utf8_lossy(&out).lines().filter_map(|line| line.get(3..)).map(str::to_string).collect())
 }

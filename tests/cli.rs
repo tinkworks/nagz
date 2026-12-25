@@ -2990,6 +2990,43 @@ fn fix_refuses_a_tree_that_git_could_not_give_back() {
     assert_ne!(std::fs::read_to_string(d.0.join("src/lib.rs")).unwrap(), before);
 }
 
+/// `status.showUntrackedFiles` hides a file that git has no copy of.
+#[test]
+fn fix_refuses_an_untracked_file_that_git_is_told_to_hide() {
+    let d = to_fix();
+    d.git(&["config", "status.showUntrackedFiles", "no"]);
+    d.write("src/new.rs", "");
+    let out = d.nagz(&FIX);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("src/new.rs"), "{err}");
+}
+
+/// The edits for the second path are to the text before the first was written.
+#[cfg(unix)]
+#[test]
+fn fix_edits_a_file_that_two_paths_lead_to_once() {
+    let text = "pub fn a() -> u8 { return 1; }\npub const X: [u8; 9] = [10, 11, 12u8, 13, 14, 15, 16, 17, 18];\n";
+    let fixed = "pub fn a() -> u8 { 1}\npub const X: [u8; 9] = [10, 11, 12_u8, 13, 14, 15, 16, 17, 18];\n";
+    for hard in [false, true] {
+        let d = Dir::new();
+        let levels = "needless_return = \"warn\"\nunseparated_literal_suffix = \"warn\"\n";
+        d.write("Cargo.toml", &format!("[package]\nname = \"p\"\nedition = \"2024\"\n[lints.clippy]\n{levels}"));
+        d.write("src/lib.rs", "pub mod a;\npub mod b;\n");
+        d.write("src/a.rs", text);
+        let (a, b) = (d.0.join("src/a.rs"), d.0.join("src/b.rs"));
+        if hard {
+            std::fs::hard_link(&a, &b).unwrap();
+        } else {
+            std::os::unix::fs::symlink("a.rs", &b).unwrap();
+        }
+        d.git(&["init", "-q"]);
+        let out = d.nagz(&["--fix", "--preview", "all", "--allow-dirty"]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!((out.status.code(), std::fs::read_to_string(&a).unwrap().as_str()), (Some(0), fixed), "hard: {hard}: {err}");
+    }
+}
+
 /// The hashes that clippy counts for this string are too few (`r####"a""# "####` as `r#"a""# "#`).
 #[test]
 fn fix_leaves_out_an_edit_that_would_not_parse_and_says_so() {
