@@ -459,6 +459,7 @@ pub(super) fn may_write(definition: &SyntaxNode, lints: &[Lint]) -> bool {
     has_a_part(definition, &lints)
         || (super::awaits::LINTS.iter().any(|lint| has(*lint)) && text.contains("await"))
         || (has(Lint::ModuloOne) && text.contains('%'))
+        || (has(super::bounds::LINT) && text.contains('['))
         || ((has(Lint::NeedlessParensOnRangeLiterals) || has(Lint::ReversedEmptyRanges)) && text.contains(".."))
 }
 

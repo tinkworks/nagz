@@ -8,7 +8,8 @@ use ra_ap_hir_def::hir::type_ref::TypeRef;
 use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, LogicOp, Ordering, UnaryOp};
 use ra_ap_hir_def::resolver::{HasResolver, TypeNs, ValueNs};
 use ra_ap_hir_def::{AdtId, ConstId, ExpressionStoreOwnerId, HasModule, ItemContainerId, Lookup, VariantId};
-use ra_ap_hir_ty::db::HirDatabase;
+use ra_ap_hir_ty::consteval::try_const_usize;
+use ra_ap_hir_ty::db::{GeneralConstId, HirDatabase};
 use ra_ap_hir_ty::method_resolution::{CandidateId, lookup_impl_const};
 use ra_ap_hir_ty::next_solver::infer::DbInternerInferExt;
 use ra_ap_hir_ty::next_solver::{Const, ConstKind, DbInterner, GenericArgs, Ty, TyKind, TypingMode};
@@ -480,6 +481,16 @@ fn is_generic_const(of: Const<'_>) -> bool {
         ConstKind::Unevaluated(of) => has_generic(of.args),
         _ => false,
     }
+}
+
+/// The length of an array, as rustc has it for a type: none that a parameter is in.
+pub(super) fn length<'db>(db: &'db RootDatabase, of: Const<'db>) -> Result<u128> {
+    // rust-analyzer would take the default of a trait's own constant for its value.
+    let is_named = matches!(of.inner().internee, ConstKind::Unevaluated(named) if matches!(named.def.0, GeneralConstId::ConstId(_)));
+    if is_named && is_generic_const(of) {
+        return Err(No::Constant);
+    }
+    try_const_usize(db, of).ok_or(if is_generic_const(of) { No::Constant } else { No::Answer })
 }
 
 fn has_generic(args: GenericArgs<'_>) -> bool {

@@ -657,6 +657,7 @@ NEEDS_TYPES = {
     "clippy::identity_op",
     "clippy::iterator_step_by_zero",
     "clippy::manual_map",
+    "clippy::out_of_bounds_indexing",
     "clippy::reversed_empty_ranges",
     "clippy::unneeded_struct_pattern",
 }

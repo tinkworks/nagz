@@ -484,7 +484,7 @@ fn place(of: &Of<'_>, node: &InFile<SyntaxNode>, token: &SyntaxToken, is_path: b
 }
 
 /// `at`, with the `$` when it starts at a `$crate`: rust-analyzer has only the name.
-fn with_dollar(db: &RootDatabase, at: At) -> At {
+pub(super) fn with_dollar(db: &RootDatabase, at: At) -> At {
     let text = db.file_text(at.0).text(db);
     let (before, after) = (text.get(..at.1.start().into()), text.get(at.1.start().into()..));
     let is_one = before.is_some_and(|t| t.ends_with('$')) && after.is_some_and(|t| t.starts_with("crate"));
