@@ -48,7 +48,7 @@ cast_slice_different_sizes = { group = "correctness", files = ["casts/cast_slice
 chunks_exact_to_as_chunks = { group = "style", files = ["methods/chunks_exact_to_as_chunks.rs"], asks = ["const"], engine = ["types"], why = "which functions are `const`, and no value" }
 cloned_ref_to_slice_refs = { group = "perf", files = ["cloned_ref_to_slice_refs.rs"], asks = ["const"], engine = ["types"], why = "which functions are `const`, and no value" }
 collapsible_match = { group = "style", files = ["matches/collapsible_match.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
-const_is_empty = { group = "suspicious", files = ["methods/is_empty.rs"], asks = ["const"], engine = ["const"], why = "whether a string or an array is empty: nagz's folding has neither yet" }
+const_is_empty = { group = "suspicious", files = ["methods/is_empty.rs"], asks = ["const"], engine = ["const"], why = "whether a string or an array is empty" }
 declare_interior_mutable_const = { group = "suspicious", files = ["non_copy_const.rs"], asks = ["const", "mir", "layout"], engine = ["const"], why = "the value of a constant, down to which variant it is; the `mir` is the type of that value" }
 default_union_representation = { group = "restriction", files = ["default_union_representation.rs"], asks = ["layout"], engine = ["layout"] }
 derivable_impls = { group = "complexity", files = ["derivable_impls.rs"], asks = ["mir"], engine = ["mir"], why = "whether a call does what the type's `Default::default` does, by the body of that function, often one of std's" }
@@ -72,7 +72,7 @@ imprecise_flops = { group = "nursery", files = ["floating_point_arithmetic/expm1
 index_refutable_slice = { group = "pedantic", files = ["index_refutable_slice.rs"], asks = ["const"], engine = ["const"] }
 indexing_slicing = { group = "restriction", files = ["indexing_slicing.rs"], asks = ["const"], engine = ["syntax"] }
 ineffective_bit_mask = { group = "correctness", files = ["operators/bit_mask.rs"], asks = ["const"], engine = ["const"] }
-invalid_regex = { group = "correctness", files = ["regex.rs"], asks = ["const"], engine = ["const"], why = "the text of a string: nagz's folding has no strings yet" }
+invalid_regex = { group = "correctness", files = ["regex.rs"], asks = ["const"], engine = ["const"], why = "the text of a string" }
 invalid_upcast_comparisons = { group = "pedantic", files = ["operators/invalid_upcast_comparisons.rs"], asks = ["const", "layout"], engine = ["const"], why = "the layout is the width of an integer, which its type says" }
 ip_constant = { group = "pedantic", files = ["methods/ip_constant.rs"], asks = ["const"], engine = ["const"] }
 is_digit_ascii_radix = { group = "style", files = ["methods/is_digit_ascii_radix.rs"], asks = ["const"], engine = ["const"] }
@@ -107,7 +107,7 @@ manual_rotate = { group = "style", files = ["manual_rotate.rs"], asks = ["const"
 manual_saturating_arithmetic = { group = "style", files = ["methods/manual_saturating_arithmetic.rs"], asks = ["layout"], engine = ["types"], why = "the width of an integer, which its type says" }
 manual_slice_fill = { group = "style", files = ["loops/manual_slice_fill.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
 manual_split_once = { group = "complexity", files = ["methods/mod.rs", "methods/str_splitn.rs"], asks = ["const"], engine = ["const"] }
-manual_strip = { group = "complexity", files = ["manual_strip.rs"], asks = ["const"], engine = ["const"], why = "the length of a string: nagz's folding has no strings yet" }
+manual_strip = { group = "complexity", files = ["manual_strip.rs"], asks = ["const"], engine = ["const"], why = "the length of a string" }
 manual_unwrap_or = { group = "complexity", files = ["matches/manual_unwrap_or.rs"], asks = ["const"], engine = ["const"] }
 manual_unwrap_or_default = { group = "suspicious", files = ["matches/manual_unwrap_or.rs"], asks = ["mir"], engine = ["mir"], why = "whether a call does what the type's `Default::default` does, by the body of that function, often one of std's" }
 map_clone = { group = "style", files = ["methods/map_clone.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
@@ -153,7 +153,7 @@ trailing_empty_array = { group = "nursery", files = ["trailing_empty_array.rs"],
 transmute_null_to_fn = { group = "correctness", files = ["transmute/transmute_null_to_fn.rs"], asks = ["const"], engine = ["const"], why = "a null pointer: nagz's folding has no pointers yet" }
 transmute_undefined_repr = { group = "nursery", files = ["transmute/transmute_undefined_repr.rs"], asks = ["layout"], engine = ["layout"] }
 transmuting_null = { group = "correctness", files = ["transmute/transmuting_null.rs"], asks = ["const"], engine = ["const"], why = "a null pointer: nagz's folding has no pointers yet" }
-trivial_regex = { group = "nursery", files = ["regex.rs"], asks = ["const"], engine = ["const"], why = "the text of a string: nagz's folding has no strings yet" }
+trivial_regex = { group = "nursery", files = ["regex.rs"], asks = ["const"], engine = ["const"], why = "the text of a string" }
 trivially_copy_pass_by_ref = { group = "pedantic", files = ["pass_by_ref_or_value.rs"], asks = ["layout"], engine = ["layout"] }
 tuple_array_conversions = { group = "nursery", files = ["tuple_array_conversions.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
 unchecked_time_subtraction = { group = "pedantic", files = ["time_subtraction.rs"], asks = ["const"], engine = ["const"] }

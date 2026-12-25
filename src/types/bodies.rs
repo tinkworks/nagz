@@ -16,7 +16,7 @@ use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{awaits, bounds, constants, manual_map, stores, struct_pattern};
+use super::{awaits, bounds, comparisons, constants, manual_map, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
@@ -506,7 +506,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     let of = made::Of { db, def, body, map, spans };
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
-    for values in [constants::read(&of, lints), bounds::read(&of, lints)] {
+    for values in [constants::read(&of, lints), bounds::read(&of, lints), comparisons::read(&of, lints)] {
         seen.extend(out.add_values(values));
     }
     disallowed::read(&of, items, lints, &mut out);
@@ -556,9 +556,10 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     let runs = outside_constants(stores::function(def).is_none(), def, body);
     // Clippy's `is_inside_const_context` has a `const fn` too.
     let runs_after = LazyCell::new(|| outside_constants(stores::is_const(db, def), def, body));
+    let asks_for_both = |lint: Lint| matches!(lint, bounds::LINT | Lint::ManualRangeContains);
     for made::Seen { lint, expr, node, message, since, place } in seen {
         let (file, call) = in_file(db, node.file_id, node.value.text_range());
-        let constant = expr.is_some_and(|expr| !(if lint == bounds::LINT { &*runs_after } else { &runs }).contains(&expr));
+        let constant = expr.is_some_and(|expr| !(if asks_for_both(lint) { &*runs_after } else { &runs }).contains(&expr));
         out.made.push((file, Made { lint, at: place, message, since, call, constant, attrs: attrs(db, node), paths: Paths::default() }));
     }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.

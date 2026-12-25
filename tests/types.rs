@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 29] = [
+const LINTS: [&str; 33] = [
+    "clippy::absurd_extreme_comparisons",
     "clippy::approx_constant",
     "clippy::await_holding_lock",
     "clippy::await_holding_refcell_ref",
+    "clippy::bad_bit_mask",
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
@@ -18,9 +20,11 @@ const LINTS: [&str; 29] = [
     "clippy::expect_used",
     "clippy::explicit_write",
     "clippy::identity_op",
+    "clippy::ineffective_bit_mask",
     "clippy::iterator_step_by_zero",
     "clippy::manual_c_str_literals",
     "clippy::manual_map",
+    "clippy::manual_range_contains",
     "clippy::modulo_one",
     "clippy::needless_parens_on_range_literals",
     "clippy::out_of_bounds_indexing",
@@ -350,6 +354,69 @@ fn an_index_without_an_answer_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, BTreeSet::from(["2", "5", "9", "14", "15"]), "{err}");
+}
+
+/// The lints on what is compared with a constant, on in nagz.
+const COMPARISONS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::absurd_extreme_comparisons\", \"clippy::bad_bit_mask\", \
+                           \"clippy::ineffective_bit_mask\", \"clippy::manual_range_contains\"]\n";
+
+/// Their seeded fixtures, constants of each kind, and what macros of this crate, of another and of a proc macro make of a comparison.
+#[test]
+fn the_lints_on_comparisons_are_clippys() {
+    let marked = [
+        ("absurd_extreme_comparisons", include_str!("../fixtures/seeded/absurd_extreme_comparisons.rs.txt")),
+        ("bad_bit_mask", include_str!("../fixtures/seeded/bad_bit_mask.rs.txt")),
+        ("ineffective_bit_mask", include_str!("../fixtures/seeded/ineffective_bit_mask.rs.txt")),
+        ("manual_range_contains", include_str!("../fixtures/seeded/manual_range_contains.rs.txt")),
+    ];
+    let dir = Dir::new("comparisons");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"far\", \"one\", \"pm\"]\nresolver = \"3\"\n\n{COMPARISONS}"));
+    member("far", "");
+    member("one", "[dependencies]\nfar.path = \"../far\"\npm.path = \"../pm\"\n");
+    member("pm", "[lib]\nproc-macro = true\n");
+    let mut lib = "#![allow(unused, clippy::all)]\n#![warn(clippy::absurd_extreme_comparisons, clippy::bad_bit_mask)]\n\
+                   #![warn(clippy::ineffective_bit_mask, clippy::manual_range_contains)]\npub mod edge;\npub mod macros;\n"
+        .to_owned();
+    for (name, text) in marked {
+        dir.write(&format!("one/src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("one/src/lib.rs", &lib)
+        .write("one/src/edge.rs", include_str!("types/comparisons.rs.txt"))
+        .write("one/src/macros.rs", include_str!("types/made/comparisons.rs.txt"))
+        .write("far/src/lib.rs", include_str!("types/comparisons_far.rs.txt"))
+        .write("pm/src/lib.rs", include_str!("types/bounds_macros.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("one/src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+        assert!(marks(&file, text).len() > 10, "{file}");
+    }
+    assert!(lines_of(&ours, "one/src/edge.rs").len() > 100 && lines_of(&ours, "one/src/macros.rs").len() > 30, "{ours:#?}");
+}
+
+/// A comparison of what has no type, with what has no value, and in arguments that no macro takes.
+#[test]
+fn a_comparison_without_an_answer_is_said() {
+    let lib = "pub fn no_type(v: missing::V) {\n    let _ = v < 0;\n    let _ = v & 1 == 2;\n    let _ = v > 0;\n}\n\n\
+               pub fn no_value(x: u8) {\n    let _ = x < missing::LOW;\n    let _ = x >= 1 && x < missing::HIGH;\n    \
+               let _ = x & missing::MASK == 2;\n    let _ = x < missing::low();\n}\n\n\
+               pub fn no_macro(x: u8, y: u8) {\n    missing!(x < 0);\n    missing!(x >= 1 && x < 9);\n    missing!(x & 1 == 2);\n    \
+               missing!(x < y, x & 1 == 1, x >= 1 && y < 9);\n}\n";
+    let dir = Dir::new("comparisons-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{COMPARISONS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["2", "3", "8", "9", "10", "15", "16", "17"]), "{err}");
 }
 
 /// The lints on what a future keeps, which only types answer, on in nagz.

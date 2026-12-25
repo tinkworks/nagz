@@ -644,6 +644,7 @@ times are from before that change.
 `--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_methods`, `clippy::modulo_one`,
 `clippy::chars_next_cmp`, `clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`,
 `clippy::identity_op`, `clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::out_of_bounds_indexing`,
+`clippy::absurd_extreme_comparisons`, `clippy::bad_bit_mask`, `clippy::ineffective_bit_mask`, `clippy::manual_range_contains`,
 `clippy::await_holding_lock` and `clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
 the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
@@ -657,12 +658,13 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 `clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
 `clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All 29 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 33 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
-- **Nine have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
+- **Thirteen have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
   `unneeded_struct_pattern` for what a path names in any crate, and `erasing_op`, `identity_op`, `iterator_step_by_zero` and
   `reversed_empty_ranges` for the value of a constant and the types beside it (`src/types/constants.rs`), `out_of_bounds_indexing`
-  for an array's length too (`src/types/bounds.rs`), and `await_holding_lock` and `await_holding_refcell_ref` for what a future keeps while it waits (`src/types/awaits/`). A run without `--types`
+  for an array's length too (`src/types/bounds.rs`), `absurd_extreme_comparisons`, `bad_bit_mask`, `ineffective_bit_mask` and `manual_range_contains` for
+  the value that something is compared with (`src/types/comparisons.rs`), and `await_holding_lock` and `await_holding_refcell_ref` for what a future keeps while it waits (`src/types/awaits/`). A run without `--types`
   checks none of them. When one is on, it says so in a `note:`, and when a manifest or the command line has it by its name at deny, the exit code is 4.
 - **What changes:** without types nagz goes by the syntax. It reports another type's `unwrap` as if it were std's, and it misses
   an `expect` whose argument it can't see to be a message, such as `x.expect(msg::MSG)`, and a call by path through another
@@ -675,6 +677,9 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 - **`out_of_bounds_indexing`:** the array's length has to be known, so nothing is said of a `[u8; N]` whose `N` is a parameter. As in clippy, an end
   of a range is reported where it is, in a macro's definition too, `a[const { 9 }]` is left to rustc, `$a[9]` with an `$a:ident` has no finding,
   and `suppress-restriction-lint-in-const` keeps it out of constants and `const fn`s.
+- **`manual_range_contains`:** both bounds need a value, of any type that clippy orders: numbers, `char`s and strings that are written out, a named `&str`,
+  and tuples and arrays of these. As in clippy, a named `char` has none, `x < 0.0 || x > 1.0` is left alone for its NaN, and so is what is in a constant or
+  a `const fn`. `absurd_extreme_comparisons` looks at nothing that a macro's definition writes, and the two on masks at nothing that another crate's does.
 - **`disallowed_methods`:** each path of a `clippy.toml` is looked up as clippy does it (`src/types/disallowed.rs`), and compared with the
   function that a call or a path names. So a call on a field, a return value or a closure's argument counts (`self.start.elapsed()`), and so
   does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
@@ -686,8 +691,8 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   borrowed and then given to `drop` is a finding, as for clippy: rustc keeps its place. The levels are those of the `async` body, so an
   `#[allow]` on the `let` changes nothing. A value without a type that is kept is an error.
 - **What macros make:** clippy looks at the code after expansion, so it reports the `3.14159` in the body of a `macro_rules!` that is
-  called, and the one in the arguments of a macro that isn't std's. So do `modulo_one`, `reversed_empty_ranges`, `out_of_bounds_indexing` and the
-  fourteen lints above with `--types`: where the definition has the code, in another crate too (`zero_ptr` only in the same crate, as clippy; by its whole path when it is
+  called, and the one in the arguments of a macro that isn't std's. So do `modulo_one`, `reversed_empty_ranges`, `out_of_bounds_indexing`, `manual_range_contains`,
+  `bad_bit_mask`, `ineffective_bit_mask` and the fourteen lints above with `--types`: where the definition has the code, in another crate too (`zero_ptr` only in the same crate, as clippy; by its whole path when it is
   outside of the directory), and at the levels of the call. Of `$x % 1` the definition has the `%`, so it is reported there, at its `$x`: `src/types/spans.rs` ports rustc's
   rules for that. A definition that no build calls has no finding, for clippy either. `manual_c_str_literals` and the six on `print!` and
   `write!` have only what is all from the arguments, as in clippy: a `print!("a\n")` in a definition has none, nor has one that the
@@ -707,7 +712,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
 
-`tests/types.rs` compares it with clippy, on the fixtures of the nine lints that need types too: in the scoreboard, whose runs are
+`tests/types.rs` compares it with clippy, on the fixtures of the thirteen lints that need types too: in the scoreboard, whose runs are
 without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an
 M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
 `-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way
@@ -732,7 +737,7 @@ once it is ported. A search of clippy's source at `rust-1.100.0` found them, and
 | --- | ---: | ---: | --- |
 | `syntax` | 3 | 2 | ported, from the text |
 | `types` | 12 | 7 | rust-analyzer's types are enough: the search found the name of a type or a walk over expressions |
-| `const` | 61 | 25 | `src/types/consts.rs`, which has no strings, arrays or null pointers yet: a lint that is about one says so in `why` |
+| `const` | 61 | 25 | `src/types/consts.rs`, which has no null pointers yet: a lint that is about one says so in `why` |
 | `mir` | 10 | 1 | what a body does, step by step |
 | `const` and `mir` | 1 | 1 | |
 | `layout` | 11 | 8 | rust-analyzer's layouts, or rustc's own from a probe, as `spike/hir` does (#32) |
