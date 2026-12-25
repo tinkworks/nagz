@@ -65,20 +65,21 @@ use std::sync::LazyLock;
 #[cfg(feature = "types")]
 pub(crate) use arguments::printed;
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
-pub(crate) use idioms::gap;
+pub(crate) use flow::peel_blocks_with_stmt;
 #[cfg(feature = "types")]
 pub(crate) use idioms::{
     C_STR_LITERALS, CMP_NULL, CONCAT, ENDS_WITH, FROM_BYTES, FROM_PTR, MANUALLY, MODULO_MINUS_ONE, MODULO_ONE, PARENS, STARTS_WITH,
     int_value, is_nul_terminated, is_parenthesized_bound, is_useless_as, is_zero_cast, known_constants, may_lose_parens, msrv_has,
     parenthesized, peel_parens, zero_to,
 };
+pub(crate) use idioms::{gap, is_null_call};
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;
 
 /// The macro call that a tree of arguments is from, and where that call is.
 #[derive(Clone, Copy)]
-struct Place<'a> {
+pub(crate) struct Place<'a> {
     call: &'a SyntaxNode,
     /// The call around that one, when it is in arguments too.
     outside: Option<&'a Place<'a>>,

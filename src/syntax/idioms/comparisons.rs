@@ -51,7 +51,7 @@ fn cmp_null(binary: &ast::BinExpr, outside: Option<&Place<'_>>, sink: &mut Sink<
 }
 
 /// `ptr::null()` and `ptr::null_mut()`, as std's.
-fn is_null_call(expr: &ast::Expr, at: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+pub(crate) fn is_null_call(expr: &ast::Expr, at: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     let ast::Expr::CallExpr(call) = expr else { return false };
     if call.arg_list().is_none_or(|l| l.args().next().is_some()) {
         return false;

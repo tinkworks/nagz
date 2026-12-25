@@ -5,9 +5,14 @@
 //! nothing. [`LINTS`] names the lints that have one here. A finding of theirs in a macro's arguments has none where the arguments
 //! are only tokens to nagz, and neither has one whose edit needs what the file doesn't say: no edit is a guess.
 
+mod branches;
 mod control;
 mod expressions;
+mod lifetimes;
+mod operators;
 mod prints;
+mod sugg;
+mod texts;
 mod tokens;
 
 use crate::source::head_start;
@@ -70,22 +75,49 @@ impl Suggestion {
 /// The lints whose findings have a suggestion.
 pub(crate) const LINTS: &[Lint] = &[
     Lint::AllowAttributes,
+    Lint::BlocksInConditions,
+    Lint::ByteCharSlices,
+    Lint::CharsLastCmp,
+    Lint::CharsNextCmp,
+    Lint::CheckedConversions,
+    Lint::CmpNull,
     Lint::CollapsibleElseIf,
     Lint::CollapsibleIf,
     Lint::CrateInMacroDef,
+    Lint::DbgMacro,
+    Lint::DefaultInsteadOfIterEmpty,
     Lint::DeprecatedCfgAttr,
     Lint::DeprecatedClippyCfgAttr,
+    Lint::DoubleComparisons,
     Lint::DoubleParens,
+    Lint::ElidableLifetimeNames,
+    Lint::FourForwardSlashes,
+    Lint::IfNotElse,
+    Lint::IneffectiveOpenOptions,
+    Lint::InitNumberedFields,
     Lint::InlineFnWithoutBody,
+    Lint::IntPlusOne,
+    Lint::InvisibleCharacters,
+    Lint::LegacyNumericConstants,
     Lint::LetWithTypeUnderscore,
+    Lint::ManualAssert,
+    Lint::ManualRangePatterns,
+    Lint::ManualTake,
+    Lint::MapUnwrapOr,
+    Lint::MustUseUnit,
     Lint::NeedlessArbitrarySelfType,
+    Lint::NeedlessBool,
+    Lint::NeedlessBoolAssign,
+    Lint::NeedlessBorrowedReference,
     Lint::NeedlessElse,
     Lint::NeedlessIfs,
+    Lint::NeedlessLifetimes,
     Lint::NeedlessParensOnRangeLiterals,
     Lint::NeedlessPubSelf,
     Lint::NeedlessRawStringHashes,
     Lint::NeedlessRawStrings,
     Lint::NeedlessReturn,
+    Lint::NonAsciiLiteral,
     Lint::Precedence,
     Lint::PrecedenceBits,
     Lint::PrintWithNewline,
@@ -97,11 +129,18 @@ pub(crate) const LINTS: &[Lint] = &[
     Lint::RedundantPattern,
     Lint::RedundantStaticLifetimes,
     Lint::SeparatedLiteralSuffix,
+    Lint::SingleComponentPathImports,
+    Lint::ToplevelRefArg,
+    Lint::UnicodeNotNfc,
+    Lint::UnnecessaryClippyCfg,
+    Lint::UnnecessaryLiteralBound,
     Lint::UnneededWildcardPattern,
     Lint::UnseparatedLiteralSuffix,
     Lint::UnusedUnit,
+    Lint::UselessConcat,
     Lint::WriteWithNewline,
     Lint::WritelnEmptyString,
+    Lint::ZeroPtr,
 ];
 
 impl Lint {
@@ -117,23 +156,50 @@ struct At<'a> {
     text: &'a str,
     node: &'a SyntaxNode,
     start: TextSize,
+    /// What is said of it.
+    said: &'a str,
     config: &'a Config,
 }
 
-/// The suggestion of the finding of `lint` on `node`, reported at `start` in the file `text`.
-pub(crate) fn of(lint: Lint, text: &str, node: &SyntaxNode, start: TextSize, config: &Config) -> Option<Suggestion> {
-    let at = At { text, node, start, config };
+/// The suggestion of the finding of `lint` on a node, reported at `start` in the file `text`, which says `said`.
+pub(crate) fn of(lint: Lint, text: &str, (node, start): (&SyntaxNode, TextSize), said: &str, config: &Config) -> Option<Suggestion> {
+    let at = At { text, node, start, said, config };
     let mut out = match lint {
         Lint::AllowAttributes => tokens::allow_attribute(&at),
+        Lint::BlocksInConditions => branches::block_condition(&at),
+        Lint::ByteCharSlices => operators::byte_string(&at),
+        Lint::CharsLastCmp => operators::chars(&at, "ends_with"),
+        Lint::CharsNextCmp => operators::chars(&at, "starts_with"),
+        Lint::CheckedConversions => operators::try_from(&at),
+        Lint::CmpNull => operators::is_null(&at),
         Lint::CollapsibleElseIf => control::collapsible_else_if(&at),
         Lint::CollapsibleIf => control::collapsible_if(&at),
         Lint::CrateInMacroDef => tokens::crate_in_macro(&at),
+        Lint::DbgMacro => operators::without_dbg(&at),
+        Lint::DefaultInsteadOfIterEmpty => operators::empty_iterator(&at),
         Lint::DeprecatedCfgAttr => tokens::rustfmt_skip(&at),
         Lint::DeprecatedClippyCfgAttr => tokens::cargo_clippy_feature(&at),
+        Lint::DoubleComparisons => operators::double_comparison(&at),
         Lint::DoubleParens => expressions::without_parens(&at, "remove them"),
+        Lint::ElidableLifetimeNames | Lint::NeedlessLifetimes => lifetimes::elided(&at),
+        Lint::FourForwardSlashes => texts::doc_comments(&at),
+        Lint::IfNotElse => branches::swapped(&at),
+        Lint::IneffectiveOpenOptions => operators::write_option(&at),
+        Lint::InitNumberedFields => operators::tuple_struct(&at),
         Lint::InlineFnWithoutBody => tokens::inline_attribute(&at),
+        Lint::IntPlusOne => operators::plus_one(&at),
+        Lint::InvisibleCharacters => texts::invisible(&at),
+        Lint::LegacyNumericConstants => operators::associated_constant(&at),
         Lint::LetWithTypeUnderscore => expressions::underscore_type(&at),
+        Lint::ManualAssert => branches::assert(&at),
+        Lint::ManualRangePatterns => operators::range_pattern(&at),
+        Lint::ManualTake => branches::take(&at),
+        Lint::MapUnwrapOr => operators::map_or(&at),
+        Lint::MustUseUnit => texts::must_use(&at),
         Lint::NeedlessArbitrarySelfType => expressions::self_type(&at),
+        Lint::NeedlessBool => branches::needless_bool(&at),
+        Lint::NeedlessBoolAssign => branches::needless_bool_assign(&at),
+        Lint::NeedlessBorrowedReference => operators::borrowed_reference(&at),
         Lint::NeedlessElse => control::needless_else(&at),
         Lint::NeedlessIfs => control::needless_ifs(&at),
         Lint::NeedlessParensOnRangeLiterals => expressions::without_parens(&at, "try"),
@@ -141,6 +207,7 @@ pub(crate) fn of(lint: Lint, text: &str, node: &SyntaxNode, start: TextSize, con
         Lint::NeedlessRawStringHashes => tokens::raw_string_hashes(&at),
         Lint::NeedlessRawStrings => tokens::raw_string(&at),
         Lint::NeedlessReturn => control::needless_return(&at),
+        Lint::NonAsciiLiteral => texts::non_ascii(&at),
         Lint::Precedence | Lint::PrecedenceBits => expressions::precedence(&at),
         Lint::PrintWithNewline | Lint::WriteWithNewline => prints::with_newline(&at),
         Lint::PrintlnEmptyString | Lint::WritelnEmptyString => prints::empty_string(&at),
@@ -150,10 +217,20 @@ pub(crate) fn of(lint: Lint, text: &str, node: &SyntaxNode, start: TextSize, con
         Lint::RedundantFieldNames => expressions::field_name(&at),
         Lint::RedundantStaticLifetimes => expressions::static_lifetime(&at),
         Lint::SeparatedLiteralSuffix | Lint::UnseparatedLiteralSuffix => tokens::literal_suffix(&at),
+        Lint::SingleComponentPathImports => texts::import(&at),
+        Lint::ToplevelRefArg => operators::ref_binding(&at),
+        Lint::UnicodeNotNfc => texts::composed(&at),
+        Lint::UnnecessaryClippyCfg => texts::clippy_cfg(&at),
+        Lint::UnnecessaryLiteralBound => texts::static_str(&at),
         Lint::UnneededWildcardPattern => expressions::wildcards(&at),
         Lint::UnusedUnit => control::unused_unit(&at),
+        Lint::UselessConcat => texts::concat(&at),
+        Lint::ZeroPtr => operators::null_pointer(&at),
         _ => None,
     }?;
+    if let [one] = out.edits.as_mut_slice() {
+        at.with_line_end(one);
+    }
     out.edits.sort_by_key(|e| (e.start, e.end));
     Some(out)
 }
@@ -178,6 +255,26 @@ impl At<'_> {
     /// What the file has in `range`.
     fn source(&self, range: TextRange) -> &str {
         &self.text[range]
+    }
+
+    /// As rustc does: what goes from the start of a line to its end goes with the end of the line.
+    fn with_line_end(&self, one: &mut Edit) {
+        let (before, after) = (&self.text[..one.start as usize], &self.text[one.end as usize..]);
+        if one.text.is_empty() && one.start < one.end && (before.is_empty() || before.ends_with('\n')) {
+            let end = ["\n", "\r\n"].into_iter().find(|end| after.starts_with(end));
+            one.end += end.map_or(0, |end| u32::from(TextSize::of(end)));
+        }
+    }
+
+    /// The crate that std's items are in here.
+    fn std(&self) -> &'static str {
+        if self.config.no_std { "core" } else { "std" }
+    }
+
+    /// How far the line of `at` is indented.
+    fn indent(&self, at: TextSize) -> usize {
+        let line = &self.text[self.text[..usize::from(at)].rfind('\n').map_or(0, |n| n + 1)..];
+        line.find(|c: char| !c.is_whitespace()).unwrap_or(0)
     }
 
     /// Clippy's `with_leading_whitespace`: `range` and the space before it, but not the end of a line comment, which would
@@ -216,6 +313,11 @@ fn ends_open(line: &str) -> bool {
         ),
         _ => false,
     }
+}
+
+/// From `start` to `end`; in a file that ends too early, the end of a thing may be before what should be in it.
+fn span(start: TextSize, end: TextSize) -> Option<TextRange> {
+    (start <= end).then(|| TextRange::new(start, end))
 }
 
 fn edit(range: TextRange, text: impl Into<String>) -> Edit {
