@@ -61,13 +61,15 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-/// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
-pub(crate) use idioms::gap;
 /// What the types say in the same words.
 #[cfg(feature = "types")]
+pub(crate) use arguments::printed;
+/// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
+pub(crate) use idioms::gap;
+#[cfg(feature = "types")]
 pub(crate) use idioms::{
-    CMP_NULL, ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, PARENS, STARTS_WITH, int_value, is_parenthesized_bound, is_zero_cast,
-    known_constants, msrv_has, parenthesized, zero_to,
+    C_STR_LITERALS, CMP_NULL, CONCAT, ENDS_WITH, FROM_BYTES, FROM_PTR, MANUALLY, MODULO_MINUS_ONE, MODULO_ONE, PARENS, STARTS_WITH,
+    int_value, is_nul_terminated, is_parenthesized_bound, is_useless_as, is_zero_cast, known_constants, msrv_has, parenthesized, zero_to,
 };
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.

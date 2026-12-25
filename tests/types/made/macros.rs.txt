@@ -1,0 +1,12 @@
+//! The macros that `crates.rs.txt` and `old_edition.rs.txt` call.
+#![allow(clippy::all)]
+#[macro_export]
+macro_rules! say { () => { print!("a\n") }; ($($t:tt)*) => { $($t)* }; }
+#[macro_export]
+macro_rules! err { ($s:literal) => { { use std::io::Write; writeln!(std::io::stderr(), $s).unwrap() } }; }
+#[macro_export]
+macro_rules! text { () => { concat!("a") }; }
+#[macro_export]
+macro_rules! log { ($($t:tt)*) => { println!($($t)*) }; }
+#[macro_export]
+macro_rules! user { ($n:ident, $($b:tt)*) => { pub fn $n() { $($b)* } }; }

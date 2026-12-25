@@ -1,0 +1,212 @@
+//! `useless_concat`, which clippy reads off the text of a call wherever it is written, and `manual_c_str_literals`, of which it has
+//! the calls that are all from a macro's arguments. `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::manual_c_str_literals, clippy::useless_concat)]
+
+use std::ffi::CStr;
+use std::ffi::CStr as Text;
+type Alias = CStr;
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! expr {
+    ($e:expr) => {
+        $e
+    };
+}
+macro_rules! one {
+    () => {
+        concat!("a")
+    };
+    (none) => {
+        concat!()
+    };
+    (two) => {
+        concat!("a", "b")
+    };
+    (comma) => {
+        concat!("a",)
+    };
+    (number) => {
+        concat!(1)
+    };
+    (brace) => {
+        concat! { "a" }
+    };
+    (path) => {
+        std::concat!("a")
+    };
+    (let) => {
+        let x = concat!("in a let");
+    };
+    ($l:literal) => {
+        concat!($l)
+    };
+    (nested $($t:tt)*) => {
+        same!(concat!("nested"))
+    };
+    (name $m:ident) => {
+        $m!("a")
+    };
+    (all $m:ident $b:tt $a:tt) => {
+        $m $b $a
+    };
+    (arguments $a:tt) => {
+        concat! $a
+    };
+}
+macro_rules! item { ($n:ident) => { pub const $n: &str = concat!("item"); }; }
+macro_rules! lit {
+    () => {
+        "a\0"
+    };
+    (b) => {
+        b"a\0"
+    };
+    ($l:literal) => {
+        $l
+    };
+}
+macro_rules! c {
+    () => {
+        b"a\0".as_ptr()
+    };
+    (f) => {
+        CStr::from_bytes_with_nul(b"a\0")
+    };
+    ($e:expr) => {
+        CStr::from_bytes_with_nul($e)
+    };
+    (ptr $e:expr) => {
+        $e.as_ptr()
+    };
+    (ptrt $e:tt) => {
+        $e.as_ptr()
+    };
+    (cast $e:expr) => {
+        $e.cast::<i8>()
+    };
+    (from $e:expr) => {
+        unsafe { CStr::from_ptr($e) }
+    };
+    (unwrap $e:expr) => {
+        $e.unwrap()
+    };
+    (ty $t:ty) => {
+        <$t>::from_bytes_with_nul(b"a\0")
+    };
+}
+
+pub fn concats() {
+    one!();
+    one!(none);
+    one!(two);
+    one!(comma);
+    one!(number);
+    one!(brace);
+    one!(path);
+    one!(let);
+    one!("a");
+    one!(nested);
+    one!(name concat);
+    one!(all concat ! ("a"));
+    one!(arguments ("a"));
+    same!(concat!("a"));
+    same!(concat!("a", "b"));
+    same!(concat!("a", true));
+    same!(concat!());
+    same!(std::concat!("a"));
+    same!(concat!(concat!("a")));
+    same!(concat!(stringify!(a)));
+    expr!(concat!("a"));
+    same!(drop(concat!("a")));
+    same!(println!("{}", concat!("a")));
+    same!(println!(concat!("a")));
+    println!("{}", one!());
+    println!("{:?}", one!());
+    println!(concat!("a", one!()));
+    same!(println!("{:?}", concat!("a")));
+    same!(println!("{}", (concat!("a"), 1).0));
+    same!(format!("{}", concat!("a")));
+    same!(env!(concat!("PATH")));
+    same!(assert!(true, "{}", concat!("a")));
+    let x: &str = one!();
+    match "a" {
+        one!() => {}
+        concat!("a") => {}
+        _ => {}
+    }
+    same!(match "a" { concat!("a") => {} _ => {} });
+}
+item!(ITEM);
+same! { pub const GIVEN: &str = concat!("a"); }
+
+pub fn strings() {
+    same!(b"a\0".as_ptr());
+    same!("a\0".as_ptr());
+    same!(b"a\0".as_ptr().cast::<i8>());
+    same!(b"a\0".as_ptr() as *const i8);
+    same!(CStr::from_bytes_with_nul(b"a\0"));
+    same!(CStr::from_bytes_with_nul(b"a\0").unwrap());
+    same!(CStr::from_bytes_with_nul(b"a\0").expect("a"));
+    same!(unsafe { CStr::from_bytes_with_nul_unchecked(b"a\0") });
+    same!(unsafe { CStr::from_ptr(b"a\0".as_ptr().cast()) });
+    same!(unsafe { CStr::from_ptr("a\0".as_ptr().cast()) });
+    same!(unsafe { CStr::from_ptr(b"a\0".as_ptr() as *const _) });
+    same!(std::ffi::CStr::from_bytes_with_nul(b"a\0"));
+    same!(<CStr>::from_bytes_with_nul(b"a\0"));
+    same!(Text::from_bytes_with_nul(b"a\0"));
+    same!(Alias::from_bytes_with_nul(b"a\0"));
+    same!(b"a".as_ptr());
+    same!(br"a\0".as_ptr());
+    same!("a\u{0}".as_ptr());
+    same!("a\x00".as_ptr());
+    same!((b"a\0").as_ptr());
+    same!(CStr::from_bytes_with_nul((b"a\0")));
+    same!(CStr::from_bytes_until_nul(b"a\0"));
+    expr!(b"a\0".as_ptr());
+    drop(expr!(b"a\0".as_ptr()));
+    drop(expr!(CStr::from_bytes_with_nul(b"a\0")));
+}
+
+pub fn strings_of_macros() {
+    c!();
+    c!(f);
+    c!(b"a\0");
+    c!(ptr b"a\0");
+    c!(ptrt b"a\0");
+    c!(cast b"a\0".as_ptr());
+    c!(from b"a\0".as_ptr().cast());
+    c!(from b"a\0".as_ptr().cast::<i8>());
+    c!(unwrap CStr::from_bytes_with_nul(b"a\0"));
+    c!(ty CStr);
+    lit!().as_ptr();
+    lit!(b).as_ptr();
+    lit!("a\0").as_ptr();
+    expr!(b"b\0").as_ptr();
+    same!(b"c\0").as_ptr();
+    same!(lit!().as_ptr());
+    CStr::from_bytes_with_nul(lit!(b));
+    CStr::from_bytes_with_nul(same!(b"d\0"));
+    CStr::from_bytes_with_nul(expr!(b"d\0"));
+    unsafe { CStr::from_ptr(lit!(b).as_ptr().cast()) };
+    unsafe { CStr::from_ptr(same!(b"e\0").as_ptr().cast()) };
+    unsafe { CStr::from_ptr(same!(b"f\0".as_ptr()).cast()) };
+    unsafe { CStr::from_ptr(same!(b"f\0".as_ptr().cast())) };
+    unsafe { CStr::from_ptr(c!().cast()) };
+    c!(f).unwrap();
+    same!(CStr::from_bytes_with_nul(b"g\0")).unwrap();
+    expr!(CStr::from_bytes_with_nul(b"g\0")).unwrap();
+}
+
+#[clippy::msrv = "1.76"]
+pub fn old() {
+    same!(b"a\0".as_ptr());
+    same!(concat!("a"));
+}
+pub fn levels() {
+    #[allow(clippy::manual_c_str_literals, clippy::useless_concat)]
+    {
+        same!(b"a\0".as_ptr());
+        one!();
+        same!(concat!("a"));
+    }
+}

@@ -9,6 +9,7 @@
 //! - `bodies`: which calls, comparisons and remainders there are, and what the types say of each; and the walk over the bodies;
 //! - `consts`: the value of a divisor, as clippy computes it;
 //! - `made`: the lints on what macros make;
+//! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
 //! - `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is.
@@ -16,6 +17,7 @@
 //! What rust-analyzer can't answer is no clean answer: it is in [`Report::untyped`], and nagz exits with 4.
 
 pub(crate) mod bodies;
+mod calls;
 mod consts;
 pub(crate) mod load;
 pub(crate) mod made;
@@ -40,7 +42,7 @@ use ra_ap_ide_db::base_db::{Crate, SourceDatabase, TargetKind, all_crates};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, ast};
 use ra_ap_vfs::{FileId, Vfs};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -135,8 +137,8 @@ fn names(text: &str, lint: Lint) -> bool {
     now.chain(crate::old_names::old_names(lint.name())).any(|name| text.contains(name))
 }
 
-/// Findings by their file, their start and end, their lint and their level.
-type ByPlace = BTreeMap<(FileId, TextSize, TextSize, Lint, Level), Cow<'static, str>>;
+/// Findings by their file, their start and end, their lint, their level and what they say.
+type ByPlace = BTreeSet<(FileId, TextSize, TextSize, Lint, Level, Cow<'static, str>)>;
 
 /// A workspace, and what its types say.
 struct Tier {
@@ -214,7 +216,7 @@ impl Tier {
             answer.filter(|_| !too_deep).map(Ok)
         });
         let mut untyped: BTreeSet<(String, u32, String)> = BTreeSet::new();
-        let mut made = BTreeMap::new();
+        let mut made = ByPlace::new();
         for ((file, path), answer) in files.iter().zip(shown).zip(done) {
             let (found, in_macros, unknown, unseen) = match answer {
                 None => continue,
@@ -226,9 +228,7 @@ impl Tier {
             };
             findings.extend(found.into_iter().map(|f| (path.clone(), f)));
             // Each once, however many calls make it. Two that end apart are two.
-            made.extend(
-                in_macros.into_iter().map(|((file, at), lint, level, message)| ((file, at.start(), at.end(), lint, level), message)),
-            );
+            made.extend(in_macros.into_iter().map(|((file, at), lint, level, message)| (file, at.start(), at.end(), lint, level, message)));
             for (lint, line) in unknown {
                 untyped.insert((path.clone(), line, format!("rust-analyzer has no type or no value for what `{}` is about", lint.name())));
             }
@@ -259,7 +259,7 @@ impl Tier {
         let known: BTreeSet<_> = known.iter().filter(|(_, f)| ADDED.contains(&f.lint)).map(|(path, f)| place(path, f)).collect();
         let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
         let mut out = Vec::new();
-        for ((file, start, _, lint, level), message) in made {
+        for (file, start, _, lint, level, message) in made {
             let Some(path) = paths.get(&file) else { continue };
             let text = self.db.file_text(file).text(&self.db);
             let (line, column) = lines.entry(file).or_insert_with(|| LineIndex::new(text)).position(text, start);

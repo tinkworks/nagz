@@ -1,0 +1,38 @@
+//! A crate in edition 2018, which has no `c".."`. `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(
+    clippy::explicit_write,
+    clippy::manual_c_str_literals,
+    clippy::print_literal,
+    clippy::print_with_newline,
+    clippy::println_empty_string,
+    clippy::useless_concat,
+    clippy::write_literal,
+    clippy::write_with_newline,
+    clippy::writeln_empty_string
+)]
+pub fn f() {
+    let _ = a::say!(b"a\0".as_ptr());
+    a::say!(print!("a\n"));
+    a::say!(println!("{}", async_("a")));
+    a::say!(println!("{}", "a"));
+    #[allow(clippy::explicit_write)]
+    a::err!("b");
+    #[allow(clippy::useless_concat)]
+    let _ = a::text!();
+}
+fn async_(a: &str) -> &str { a }
+pub fn unseen(o: Option<u8>) {
+    let _ = a::say!(vec![{ println!(""); 1 }, 2]);
+    let _ = a::say!(format!("{}", { println!(""); 1 }));
+    let _ = a::say!(assert!(matches!(o, Some(_)), "{}", { println!(""); 1 }));
+    let x = a::say!([(); { 3 }]);
+    a::say!(#[cfg(any())] { println!("") });
+    let _ = a::say!(o.map(|_| println!("")));
+    let _ = a::say!(o.map(|_| print!("a\n")).unwrap_or_else(|| { print!("b\n") }));
+    a::say!(match o { Some(1) => println!(""), Some(_) if { println!(""); true } => {} _ => { println!("") } });
+    a::say!(fn inner() { println!("") });
+    a::say!(const X: () = { fn y() { println!("") } };);
+    a::say!(std::print!("a\n"));
+    a::say!(::std::print!("a\n"));
+}

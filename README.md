@@ -545,10 +545,12 @@ library source: `rustup component add rust-src`.
 nagz [root] --types        # with every other option but --base, --skip and --doc-links; `skip` in nagz's table counts
 ```
 
-For five more it adds what macros make to what the syntax gives: `clippy::approx_constant`, `clippy::cmp_null`,
-`clippy::default_instead_of_iter_empty`, `clippy::needless_parens_on_range_literals` and `clippy::zero_ptr`.
+For fourteen more it adds what macros make to what the syntax gives: `clippy::approx_constant`, `clippy::cmp_null`,
+`clippy::default_instead_of_iter_empty`, `clippy::explicit_write`, `clippy::manual_c_str_literals`,
+`clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
+`clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All twelve lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 21 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
 - **`manual_map` and `unneeded_struct_pattern` have an answer here alone:** the first asks for the types of both sides and for what a
   closure would capture, the second for what a path names in any crate. A run without `--types` checks neither. When one is on, it
@@ -560,10 +562,12 @@ For five more it adds what macros make to what the syntax gives: `clippy::approx
   for `x % ONE` or `x % (2 - 1)`, which it misses: `src/types/consts.rs` folds what clippy folds, and rust-analyzer has the value
   of a named constant. These three see the arguments of any macro too.
 - **What macros make:** clippy looks at the code after expansion, so it reports the `3.14159` in the body of a `macro_rules!` that is
-  called, and the one in the arguments of a macro that isn't std's. So do `modulo_one` and the five lints above with `--types`:
+  called, and the one in the arguments of a macro that isn't std's. So do `modulo_one` and the fourteen lints above with `--types`:
   where the definition has the code, in another crate of the workspace too (`zero_ptr` only in the same crate, as clippy), and at the
   levels of the call. Of `$x % 1` the definition has the `%`, so it is reported there, at its `$x`: `src/types/spans.rs` ports rustc's
-  rules for that. A definition that no build calls has no finding, for clippy either.
+  rules for that. A definition that no build calls has no finding, for clippy either. `manual_c_str_literals` and the six on `print!` and
+  `write!` have only what is all from the arguments, as in clippy: a `print!("a\n")` in a definition has none, nor has one that the
+  definition puts right in an expression of its own, such as `drop($e)`.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
   `cfg(test)`. It infers the types of a body only when a call of one of the names is in it, a comparison or a divisor that needs
@@ -575,7 +579,7 @@ For five more it adds what macros make to what the syntax gives: `clippy::approx
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
   --all-targets`. And seven that clippy reports: what a macro's definition outside of the directory writes; what a definition writes
   that only a build without `cfg(test)` calls; a range's bound that is all a macro's call, with the parentheses in the macro (`five!()..9`);
-  a `null` or an `Empty` by the other name that a `use` gives it, in what only a build without `cfg(test)` gives a macro; a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
+  a `null`, an `Empty`, a `stderr` or a `println` by the other name that a `use` gives it, in what only a build without `cfg(test)` gives a macro; a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
   either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a macro's arguments, under a `cfg` that `cfg(test)` turns off.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the two lints that need types too: in the scoreboard, whose runs are

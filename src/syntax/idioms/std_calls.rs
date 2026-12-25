@@ -6,7 +6,7 @@ use super::{Place, Sink, msrv_allows, peel_parens};
 use crate::tokens::expr_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, AstToken, HasArgList, IsString};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// Run the lints of this file on a call `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
@@ -22,7 +22,7 @@ pub(super) fn check_method(node: &SyntaxNode, config: &Config, outside: Option<&
 }
 
 /// The Rust that has `c".."` literals.
-const C_STR_LITERALS: u32 = 77;
+pub(crate) const C_STR_LITERALS: u32 = 77;
 
 /// Can the crate use a `c".."` literal: it is in edition 2021 or later, and its `msrv` is Rust 1.77 or later?
 fn allows_c_str(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config) -> bool {
@@ -33,26 +33,23 @@ fn allows_c_str(node: &SyntaxNode, outside: Option<&Place<'_>>, config: &Config)
 /// nul that a `c".."` literal doesn't write: its token, and whether it is a byte string.
 fn nul_terminated(expr: &ast::Expr, byte_string_only: bool) -> Option<ast::Literal> {
     let ast::Expr::Literal(literal) = peel_parens(expr.clone())? else { return None };
-    let token = literal.token();
-    let (text, content) = match token.kind() {
-        SyntaxKind::BYTE_STRING => {
-            let string = ast::ByteString::cast(token)?;
-            if string.is_raw() {
-                return None;
-            }
-            (string.text_without_quotes().to_string(), unescape(&string)?)
-        }
-        SyntaxKind::STRING if !byte_string_only => {
-            let string = ast::String::cast(token)?;
-            if string.is_raw() {
-                return None;
-            }
-            (string.text_without_quotes().to_string(), unescape(&string)?)
-        }
-        _ => return None,
+    is_nul_terminated(literal.token(), byte_string_only).then_some(literal)
+}
+
+/// Whether the literal `token` is what [`nul_terminated`] looks for.
+pub(crate) fn is_nul_terminated(token: SyntaxToken, byte_string_only: bool) -> bool {
+    fn read<S: IsString>(string: &S) -> Option<(String, String)> {
+        (!string.is_raw()).then(|| Some((string.text_without_quotes().to_string(), unescape(string)?)))?
+    }
+    let read = match token.kind() {
+        SyntaxKind::BYTE_STRING => ast::ByteString::cast(token).and_then(|s| read(&s)),
+        SyntaxKind::STRING if !byte_string_only => ast::String::cast(token).and_then(|s| read(&s)),
+        _ => None,
     };
     // The nul is written as itself, `\x00` or `\0`: another way (`\u{0}`) leaves nothing to suggest.
-    (content.ends_with('\0') && (text.ends_with('\0') || text.ends_with("\\x00") || text.ends_with("\\0"))).then_some(literal)
+    read.is_some_and(|(text, content)| {
+        content.ends_with('\0') && (text.ends_with('\0') || text.ends_with("\\x00") || text.ends_with("\\0"))
+    })
 }
 
 /// What the escapes of a string stand for, or none when one is wrong.
@@ -123,7 +120,9 @@ fn c_str_function_name(func: &ast::Expr, node: &SyntaxNode, outside: Option<&Pla
     found.filter(|p| wanted(p)).map(|_| name)
 }
 
-const MANUALLY: &str = "manually constructing a nul-terminated string";
+pub(crate) const MANUALLY: &str = "manually constructing a nul-terminated string";
+pub(crate) const FROM_BYTES: &str = "calling `CStr::new` with a byte string literal";
+pub(crate) const FROM_PTR: &str = "calling `CStr::from_ptr` with a byte string literal";
 
 /// `b"a\0".as_ptr()`, `"a\0".as_ptr()` and either with `.cast()` or `as *const _`: a call that `CStr`'s function around
 /// it would have reported.
@@ -175,7 +174,7 @@ fn c_str_function(call: &ast::CallExpr, config: &Config, outside: Option<&Place<
                 .and_then(ast::MethodCallExpr::cast)
                 .filter(|m| m.name_ref().is_some_and(|n| matches!(n.text(), "unwrap" | "expect")));
             let at = parent.as_ref().map_or(node, |p| p.syntax());
-            sink(Lint::ManualCStrLiterals, node, expr_start(at), "calling `CStr::new` with a byte string literal".into());
+            sink(Lint::ManualCStrLiterals, node, expr_start(at), FROM_BYTES.into());
         }
         "from_ptr" => {
             let Some(ast::Expr::MethodCallExpr(as_ptr)) = peel_casts(argument) else { return };
@@ -183,7 +182,7 @@ fn c_str_function(call: &ast::CallExpr, config: &Config, outside: Option<&Place<
                 return;
             }
             if as_ptr.receiver().and_then(|r| nul_terminated(&r, true)).is_some() {
-                sink(Lint::ManualCStrLiterals, node, expr_start(node), "calling `CStr::from_ptr` with a byte string literal".into());
+                sink(Lint::ManualCStrLiterals, node, expr_start(node), FROM_PTR.into());
             }
         }
         _ => {}

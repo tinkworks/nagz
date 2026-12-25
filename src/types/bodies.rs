@@ -12,6 +12,7 @@
 use super::consts::{self, Consts, Int, No};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
+use super::spans::{Spans, expression, has_parens};
 use super::{manual_map, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
@@ -161,9 +162,10 @@ pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &[Lint], threads:
             }
         }
     }
+    let spans = Spans::default();
     while !todo.is_empty() {
         let mut nested = Vec::new();
-        for (def, found) in todo.iter().zip(each(db, &todo, threads, |db, def| body(db, *def, lints))) {
+        for (def, found) in todo.iter().zip(each(db, &todo, threads, |db, def| body(db, *def, lints, &spans))) {
             match found {
                 Ok(found) => {
                     out.inferred += usize::from(found.inferred);
@@ -368,7 +370,7 @@ fn bodies_of(db: &RootDatabase, map: &DefMap, out: &mut Vec<DefWithBodyId>) {
 }
 
 /// Reads one body.
-fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
+fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint], spans: &Spans) -> Found {
     let (body, map) = Body::with_source_map(db, def);
     let mut out = Found::default();
     for (_, scope) in body.blocks(db) {
@@ -382,7 +384,7 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
             out.gaps.push((file, range, "rust-analyzer can't expand this macro call".to_owned()));
         }
     }
-    let of = made::Of { db, def, body, map };
+    let of = made::Of { db, def, body, map, spans };
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
     let mut asked = Vec::new();
@@ -402,6 +404,9 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint]) -> Found {
         }
         let Some((node, file, range)) = written else { continue };
         let Some(key) = key(db, map, &ask, &node, range) else { continue };
+        // The parentheses around it are a part of it.
+        let around = if has_parens(db, &node) { expression(db, spans, &node) } else { None };
+        let range = around.filter(|((of, _), _)| *of == file).map_or(range, |((_, around), _)| around.cover(range));
         asked.push(Asked { id, lint, ask, file, range, key, attrs: attrs(db, node) });
     }
     if lints.contains(&Lint::UnneededStructPattern) {
