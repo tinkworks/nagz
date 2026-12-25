@@ -2,14 +2,13 @@
 //!
 //! `unused_async` asks: a use of a function as a value counts in the builds that have it.
 
-use crate::source::{cfg_attr, own_attrs, predicate};
+use crate::source::{cfg_attr, is_test, own_attrs, predicate};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxNode, SyntaxToken, TextRange, WalkEvent};
 
 /// `attribute`, as [`crate::modtree::attr_text`] gives it, if it may leave out what it is on: `cfg(test)` for a `#[test]`, which has
 /// code in a test build alone (`#[tokio::test]` writes one).
 fn condition(attribute: String) -> Option<String> {
-    let path = attribute.split(['(', '=', '[', '{']).next().unwrap_or_default();
-    if path.rsplit("::").next() == Some("test") {
+    if is_test(&attribute) {
         return Some("cfg(test)".into());
     }
     may_give_a_cfg(&attribute).then_some(attribute)
