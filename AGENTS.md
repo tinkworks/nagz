@@ -28,7 +28,7 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
   (README, "Proven and preview"): its own pull request.
 - A lint pull request shows what its lints cost: the work table that CI prints in the run's summary (the test `speed`), and
   the table of `scripts/speed.py table` with main's release build as `--before`. A lint is called through
-  `work::metered`, has its line in `tests/speed/record.toml` and stays in the budget there, or says `why` (README, "Speed").
+  `work::metered`, has its name in one line of `tests/speed/record.toml` and stays in the budget there, or says `why` (README, "Speed").
   A lint looks at the node it is called on before anything else; it never walks the file.
   A family of `src/syntax/` says in `wants` which kinds of node it is for, and has a line in `FAMILIES`, with `of` its lints: it isn't run when none of them is on. What it needs of a whole
   file it reads once, with `walk::nodes`, not with `descendants` (README, "Speed").

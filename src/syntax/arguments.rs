@@ -795,6 +795,17 @@ mod tests {
         }
     }
 
+    /// The one known difference from the walk: `²` is a number to `char::is_alphanumeric` and no part of a name to the lexer, so
+    /// the scan takes `²use` for one word and passes over the `use` that the walk finds. rustc refuses such a file.
+    #[test]
+    fn a_keyword_after_a_superscript_is_passed_over() {
+        for text in ["²use a::b;", "²macro_rules! b { () => {} }", "²macro b() {}"] {
+            let file = SourceFile::parse(text, Edition::Edition2024).tree();
+            assert_eq!(Found::of(text, file.syntax()), Found::default(), "{text}");
+            assert!(found_by_a_walk(file.syntax()).names.contains_key("b"), "{text}");
+        }
+    }
+
     #[test]
     fn a_place_in_arguments_is_the_file_s() {
         assert_eq!(places(Lint::ZeroPrefixedLiteral, "fn f() {\n  assert_eq!(a,\n   01, \"é\", 02); }"), [(3, 4), (3, 13)]);

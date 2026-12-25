@@ -1,97 +1,98 @@
 # What the speed test counts on tests/speed/corpus, by meter (src/speed.rs, README "Speed"). `budget`: the allocations
-# that a lint may have and need no `why`, near the median lint's when it was set.
+# that a lint may have and need no `why`, near the median lint's when it was set. `lints`: the lints whose work a meter counts,
+# each in one line; `also`: lints of other lines that have a part in it.
 budget = 1000
 
 [meters]
-almost_complete_range = { allocations = 54, calls = 5, lints = 1 }
-approx_constant = { allocations = 418, calls = 418, lints = 1, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-attributes = { allocations = 6306, calls = 7570, lints = 11 }
-await_holding_invalid_type = { allocations = 0, calls = 566, lints = 1 }
-bindings = { allocations = 6107, calls = 1330, lints = 3, why = "over the budget when it was set (2026-12-21): 3 lints of #56 read the parameters of each function and closure (a map of their names) and each binding against the disallowed names" }
-bit_masks = { allocations = 780, calls = 279, lints = 1 }
-branches = { allocations = 5112, calls = 810, lints = 2, why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
-builtin_type_shadow = { allocations = 4, calls = 3, lints = 1 }
-casts_and_ranges = { allocations = 50, calls = 9, lints = 2 }
-collapsible_else_if = { allocations = 606, calls = 92, lints = 1 }
-comparisons = { allocations = 1326, calls = 187, lints = 4 }
-crate_lints = { allocations = 26677, calls = 8, lints = 2, why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate; also 0.7% more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21); also 1.9% more for the `impl`s of `Display` and `From` in the outlines (#43, 2026-12-23)" }
-disallowed_fields = { allocations = 0, calls = 233, lints = 1 }
-disallowed_macros = { allocations = 0, calls = 93, lints = 1 }
-disallowed_methods = { allocations = 0, calls = 2739, lints = 1 }
-disallowed_types = { allocations = 0, calls = 3330, lints = 1 }
-doc_breaks = { allocations = 366, calls = 166, lints = 1 }
-doc_markdown = { allocations = 8279, calls = 6144, lints = 7, why = "over the budget when it was set (2026-12-21): joins the doc comments of each documented item and reads them as Markdown" }
-docs = { allocations = 705, calls = 331, lints = 5 }
-empty_lines = { allocations = 2236, calls = 234, lints = 2, why = "over the budget when it was set (2026-12-20): looks at the tokens before each item for blank lines and comments; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-excessive_bools = { allocations = 2774, calls = 152, lints = 2, why = "over the budget when it was set (2026-12-20): counts the `bool`s in the fields of each struct and the parameters of each function; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-excessive_nesting = { allocations = 0, calls = 7, lints = 1 }
-exit = { allocations = 0, calls = 375, lints = 1 }
-explicit_write = { allocations = 2706, calls = 902, lints = 1, why = "over the budget when it was set (2026-12-20): builds the text of each method call on a writer to compare it with `write!`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-exports = { allocations = 18838, calls = 386, lints = 7, why = "over the budget when it was set (2026-12-21): 7 lints of #56 keep candidates in each file's outline, with the attributes between the item and the finding and the words of the macros called in the place of items, and the crate's pass reads its names to tell which are exported; also the candidates of `from_over_into` and the two `inherent_to_string` lints, and the `impl`s that take them away (#43, 2026-12-23)" }
-expressions = { allocations = 5178, calls = 1561, lints = 7, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-flow = { allocations = 16670, calls = 2562, lints = 19 }
-formatting = { allocations = 1201, calls = 319, lints = 5 }
-functions = { allocations = 3712, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
-if_not_else = { allocations = 252, calls = 92, lints = 1 }
-impls = { allocations = 7016, calls = 152, lints = 11, why = "over the budget when it was set (2026-12-23): 11 lints of #43 compare the name of the trait of each `impl` with 8 names, and resolve the types in the heads that match" }
-imports = { allocations = 4847, calls = 39, lints = 3, why = "over the budget when it was set (2026-12-21): resolves the path of each glob `use` against the file's modules, enums and std's table, and the names the file uses" }
-indices = { allocations = 10945, calls = 48, lints = 2, why = "over the budget when it was set (2026-12-23): the first index of a file reads the names and types that the file defines, once for each file, and each index then looks for the type of its base" }
-invisible_characters = { allocations = 418, calls = 418, lints = 1, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-item_lints = { allocations = 1154, calls = 723, lints = 5, why = "over the budget when it was set (2026-12-21): reads the signature, fields and types of each item for `Box`, `LinkedList`, numbered fields, `no_mangle` and underscore fields" }
-items_after_statements = { allocations = 1008, calls = 389, lints = 1, why = "over the budget when it was set (2026-12-20): looks at the items among the statements of each block that has one; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-items_after_test_module = { allocations = 313, calls = 31, lints = 1, why = "with the lints on panics (#103) on, the arguments of a macro of std's that have an index are read too (2026-12-23)" }
-let_with_type_underscore = { allocations = 610, calls = 275, lints = 1 }
-lifetimes = { allocations = 17504, calls = 165, lints = 3, why = "over the budget when it was set (2026-12-21): reads the lifetimes of each function, `impl` and bound against what the signature names, which elision rules decide" }
-lint_groups_priority = { allocations = 5, calls = 1, lints = 1 }
-literals = { allocations = 419, calls = 418, lints = 8, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-macro_arguments = { allocations = 2127, calls = 90, lints = 0 }
-macro_definitions = { allocations = 38, calls = 1, lints = 1 }
-macro_metavars = { allocations = 0, calls = 1, lints = 1 }
-manual_assert = { allocations = 1241, calls = 92, lints = 1, why = "over the budget when it was set (2026-12-20): reads the condition, the branches and the macro call of each `if` that has a `panic!` alone" }
-missing_enforced_import_renames = { allocations = 0, calls = 113, lints = 1 }
-multiple_bound_locations = { allocations = 1250, calls = 133, lints = 1, why = "over the budget when it was set (2026-12-20): reads the generics and the where clause of each function; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-mut_from_ref = { allocations = 2651, calls = 133, lints = 1, why = "over the budget when it was set (2026-12-21): walks the return type of each function for `&mut`, then its parameters and its body for `unsafe`" }
-names_scan = { allocations = 32, calls = 7, lints = 0 }
-needless_arbitrary_self_type = { allocations = 89, calls = 45, lints = 1, why = "one allocation more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21)" }
-needless_bool = { allocations = 4178, calls = 458, lints = 1, why = "over the budget when it was set (2026-12-20): looks at both branches of each `if` and each guard" }
-needless_pub_self = { allocations = 700, calls = 234, lints = 1, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-needless_range_loop = { allocations = 330, calls = 38, lints = 1 }
-needless_return = { allocations = 1703, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): looks into the last statement of each function, through its blocks and branches" }
-non_expressive_names = { allocations = 29074, calls = 133, lints = 2, why = "over the budget when it was set (2026-12-21): collects the bindings of each function body and compares their names" }
-nonstandard_macro_braces = { allocations = 92, calls = 90, lints = 1 }
-numbers = { allocations = 9963, calls = 2438, lints = 4, why = "over the budget when it was set (2026-12-21): compares the two sides of each binary expression, and looks at the paths of calls and constants for the legacy ones" }
-only_used_in_recursion = { allocations = 7557, calls = 120, lints = 2, why = "over the budget when it was set (2026-12-23): follows each use of a parameter in the bodies of the functions that name themselves; the others cost nothing" }
-option_types = { allocations = 11373, calls = 374, lints = 2, why = "over the budget when it was set (2026-12-20): `option_option` and `ref_option_ref` look at the types of each signature, field, `const` and `static`, for an `Option` in an `Option` and a `&Option<&T>`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-options = { allocations = 148, calls = 14, lints = 5, why = "`map_unwrap_or` looks at `unwrap_or_default` too, which this corpus calls more than `unwrap_or` (#44, 2026-12-24)" }
-own_macros = { allocations = 2179, calls = 5, lints = 0 }
-panic_any = { allocations = 2011, calls = 377, lints = 0 }
-panic_in_result_fn = { allocations = 3192, calls = 134, lints = 1, why = "over the budget when it was set (2026-12-23): walks the body of each function that returns a `Result` and has a word such as `assert`, and parses the macro arguments that have one" }
-patterns = { allocations = 2366, calls = 1026, lints = 3, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-pedantic_attributes = { allocations = 1856, calls = 214, lints = 5 }
-pointers_in_nomem_asm_block = { allocations = 0, calls = 90, lints = 1 }
-print = { allocations = 34, calls = 2, lints = 6 }
-raw_strings = { allocations = 418, calls = 418, lints = 2, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-redundant_field_names = { allocations = 365, calls = 105, lints = 1 }
-redundant_static_lifetimes = { allocations = 30, calls = 5, lints = 1 }
-renamed_std_macros = { allocations = 0, calls = 90, lints = 0 }
-rest = { allocations = 44912, calls = 1, lints = 0, why = "batch 1 of #61: the walk of a file reads its names once, and bounds each function by its tokens; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21); batch 22 of #61 looks at types, `use`s, fields and `let`s too, so more nodes are visited (2026-12-23)" }
-restrictions = { allocations = 4658, calls = 768, lints = 11 }
-single_imports = { allocations = 1706, calls = 7, lints = 1, why = "over the budget when it was set (2026-12-20): reads each `use` of the file against the names it uses" }
-size_of_functions = { allocations = 526, calls = 269, lints = 2 }
-std_calls = { allocations = 8271, calls = 1277, lints = 2, why = "over the budget when it was set (2026-12-20): resolves the path of each call against the file's imports and bindings; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-std_macro_arguments = { allocations = 9852, calls = 9272, lints = 0, why = "batch 1 of #61: `unwrap_or`, `open` and `set_readonly` in the arguments of std's macros are parsed too, for `map_unwrap_or`, the open-options lints and `permissions_set_readonly_false`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21); batch 22 of #61 looks at types, `use`s, fields and `let`s too, so more nodes are visited (2026-12-23)" }
-std_macros = { allocations = 361, calls = 90, lints = 7 }
-struct_field_names = { allocations = 1360, calls = 19, lints = 1, why = "over the budget when it was set (2026-12-20): reads the name of each field of each struct against the others' and the struct's" }
-tabs_in_doc_comments = { allocations = 493, calls = 166, lints = 1 }
-trait_impls = { allocations = 153, calls = 18, lints = 5 }
-type_complexity = { allocations = 11331, calls = 382, lints = 1, why = "over the budget when it was set (2026-12-20): scores every type in a signature, field, `let` and closure" }
-underscores = { allocations = 2385, calls = 687, lints = 1, why = "over the budget when it was set (2026-12-20): collects the names in each pattern; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-undocumented_unsafe_blocks = { allocations = 476, calls = 407, lints = 1 }
-unicode = { allocations = 418, calls = 418, lints = 2, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-unnecessary_literal_bound = { allocations = 1961, calls = 133, lints = 1, why = "over the budget when it was set (2026-12-20): reads the returns of each method that returns `&str`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
-unsafe_code = { allocations = 1734, calls = 9272, lints = 1, why = "over the budget when it was set (2026-12-20): looks at the attributes of each item; batch 22 of #61 looks at types, `use`s, fields and `let`s too, so more nodes are visited (2026-12-23)" }
-unsafe_removed_from_name = { allocations = 755, calls = 39, lints = 1 }
-unused_async = { allocations = 1157, calls = 120, lints = 2, why = "over the budget when it was set (2026-12-20): reads the body of each `async fn` for an `.await`, and the file's names once" }
-unused_self = { allocations = 3519, calls = 120, lints = 1, why = "over the budget when it was set (2026-12-20): looks for `self` in the body of each method that takes it" }
-unwrap_and_bytes = { allocations = 6691, calls = 1430, lints = 3, why = "over the budget when it was set (2026-12-20): reads the receiver and the arguments of each method call" }
-useless_concat = { allocations = 0, calls = 93, lints = 1, why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+almost_complete_range = { allocations = 54, calls = 5, lints = ["clippy::almost_complete_range"] }
+approx_constant = { allocations = 418, calls = 418, lints = ["clippy::approx_constant"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+attributes = { allocations = 6306, calls = 7570, lints = ["clippy::blanket_clippy_restriction_lints", "clippy::deprecated_cfg_attr", "clippy::deprecated_clippy_cfg_attr", "clippy::deprecated_semver", "clippy::duplicated_attributes", "clippy::inline_fn_without_body", "clippy::mixed_attributes_style", "clippy::non_minimal_cfg", "clippy::repr_packed_without_abi", "clippy::unnecessary_clippy_cfg", "clippy::useless_attribute"], also = ["clippy::doc_suspicious_footnotes", "clippy::four_forward_slashes", "clippy::needless_doctest_main", "clippy::suspicious_doc_comments", "clippy::test_attr_in_doctest"] }
+await_holding_invalid_type = { allocations = 0, calls = 566, lints = ["clippy::await_holding_invalid_type"] }
+bindings = { allocations = 6107, calls = 1330, lints = ["clippy::disallowed_names", "clippy::duplicate_underscore_argument", "clippy::toplevel_ref_arg"], why = "over the budget when it was set (2026-12-21): 3 lints of #56 read the parameters of each function and closure (a map of their names) and each binding against the disallowed names" }
+bit_masks = { allocations = 780, calls = 279, lints = ["clippy::decimal_bitwise_operands"] }
+branches = { allocations = 5112, calls = 810, lints = ["clippy::same_functions_in_if_condition", "clippy::unnested_or_patterns"], why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
+builtin_type_shadow = { allocations = 4, calls = 3, lints = ["clippy::builtin_type_shadow"] }
+casts_and_ranges = { allocations = 50, calls = 9, lints = ["clippy::needless_parens_on_range_literals", "clippy::zero_ptr"] }
+collapsible_else_if = { allocations = 606, calls = 92, lints = ["clippy::collapsible_else_if"] }
+comparisons = { allocations = 1326, calls = 187, lints = ["clippy::chars_last_cmp", "clippy::chars_next_cmp", "clippy::cmp_null", "clippy::modulo_one"] }
+crate_lints = { allocations = 27276, calls = 8, lints = ["clippy::duplicate_mod", "clippy::missing_safety_doc"], why = "over the budget when it was set (2026-12-20): the outline of every file (its items, docs and modules), which missing_safety_doc and duplicate_mod read crate by crate; also 0.7% more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21); also 1.9% more for the `impl`s of `Display` and `From` in the outlines (#43, 2026-12-23); also 2.2% more for what its workers do outside of a meter, which was in `rest` (#67, 2026-12-25)" }
+disallowed_fields = { allocations = 0, calls = 233, lints = ["clippy::disallowed_fields"] }
+disallowed_macros = { allocations = 0, calls = 93, lints = ["clippy::disallowed_macros"] }
+disallowed_methods = { allocations = 0, calls = 2739, lints = ["clippy::disallowed_methods"] }
+disallowed_types = { allocations = 0, calls = 3330, lints = ["clippy::disallowed_types"] }
+doc_breaks = { allocations = 366, calls = 166, lints = ["clippy::doc_comment_double_space_linebreaks"] }
+doc_markdown = { allocations = 8279, calls = 6144, lints = ["clippy::doc_broken_link", "clippy::doc_lazy_continuation", "clippy::doc_link_with_quotes", "clippy::doc_markdown", "clippy::doc_nested_refdefs", "clippy::doc_overindented_list_items", "clippy::empty_docs"], why = "over the budget when it was set (2026-12-21): joins the doc comments of each documented item and reads them as Markdown" }
+docs = { allocations = 705, calls = 331, lints = ["clippy::doc_suspicious_footnotes", "clippy::four_forward_slashes", "clippy::needless_doctest_main", "clippy::suspicious_doc_comments", "clippy::test_attr_in_doctest"] }
+empty_lines = { allocations = 2236, calls = 234, lints = ["clippy::empty_line_after_doc_comments", "clippy::empty_line_after_outer_attr"], why = "over the budget when it was set (2026-12-20): looks at the tokens before each item for blank lines and comments; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+excessive_bools = { allocations = 2774, calls = 152, lints = ["clippy::fn_params_excessive_bools", "clippy::struct_excessive_bools"], why = "over the budget when it was set (2026-12-20): counts the `bool`s in the fields of each struct and the parameters of each function; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+excessive_nesting = { allocations = 0, calls = 30, lints = ["clippy::excessive_nesting"], why = "its calls on the blocks in macros' arguments counted for `flow` (#67, 2026-12-25)" }
+exit = { allocations = 0, calls = 375, lints = ["clippy::exit"] }
+explicit_write = { allocations = 2706, calls = 902, lints = ["clippy::explicit_write"], why = "over the budget when it was set (2026-12-20): builds the text of each method call on a writer to compare it with `write!`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+exports = { allocations = 18838, calls = 386, lints = ["clippy::box_collection", "clippy::enum_variant_names", "clippy::extra_unused_type_parameters", "clippy::from_over_into", "clippy::inherent_to_string", "clippy::inherent_to_string_shadow_display", "clippy::main_recursion", "clippy::manual_non_exhaustive", "clippy::module_inception", "clippy::upper_case_acronyms"], why = "over the budget when it was set (2026-12-21): 7 lints of #56 keep candidates in each file's outline, with the attributes between the item and the finding and the words of the macros called in the place of items, and the crate's pass reads its names to tell which are exported; also the candidates of `from_over_into` and the two `inherent_to_string` lints, and the `impl`s that take them away (#43, 2026-12-23)" }
+expressions = { allocations = 5178, calls = 1561, lints = ["clippy::double_parens", "clippy::int_plus_one", "clippy::multi_assignments", "clippy::needless_else", "clippy::option_env_unwrap", "clippy::precedence", "clippy::precedence_bits"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+flow = { allocations = 16670, calls = 2562, lints = ["clippy::block_scrutinee", "clippy::blocks_in_conditions", "clippy::collapsible_if", "clippy::empty_loop", "clippy::if_same_then_else", "clippy::infallible_destructuring_match", "clippy::manual_noop_waker", "clippy::manual_range_patterns", "clippy::manual_take", "clippy::match_single_binding", "clippy::misrefactored_assign_op", "clippy::needless_bool_assign", "clippy::needless_borrowed_reference", "clippy::needless_ifs", "clippy::reserve_after_initialization", "clippy::self_assignment", "clippy::single_element_loop", "clippy::some_filter", "clippy::unused_unit"] }
+formatting = { allocations = 1201, calls = 319, lints = ["clippy::possible_missing_comma", "clippy::possible_missing_else", "clippy::suspicious_assignment_formatting", "clippy::suspicious_else_formatting", "clippy::suspicious_unary_op_formatting"] }
+functions = { allocations = 3712, calls = 120, lints = ["clippy::too_many_arguments"], also = ["unsafe_code"], why = "over the budget when it was set (2026-12-20): counts the parameters of each function" }
+if_not_else = { allocations = 252, calls = 92, lints = ["clippy::if_not_else"] }
+impls = { allocations = 7016, calls = 152, lints = ["clippy::derive_ord_xor_partial_ord", "clippy::derived_hash_with_manual_eq", "clippy::impl_hash_borrow_with_str_and_bytes", "clippy::infallible_try_from", "clippy::manual_async_fn", "clippy::must_use_unit", "clippy::new_ret_no_self", "clippy::self_named_constructors"], why = "over the budget when it was set (2026-12-23): 11 lints of #43 compare the name of the trait of each `impl` with 8 names, and resolve the types in the heads that match" }
+imports = { allocations = 4847, calls = 39, lints = ["clippy::enum_glob_use", "clippy::macro_use_imports", "clippy::wildcard_imports"], why = "over the budget when it was set (2026-12-21): resolves the path of each glob `use` against the file's modules, enums and std's table, and the names the file uses" }
+indices = { allocations = 10945, calls = 48, lints = ["clippy::indexing_slicing", "clippy::string_slice"], why = "over the budget when it was set (2026-12-23): the first index of a file reads the names and types that the file defines, once for each file, and each index then looks for the type of its base" }
+invisible_characters = { allocations = 418, calls = 418, lints = ["clippy::invisible_characters"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+item_lints = { allocations = 1154, calls = 723, lints = ["clippy::borrowed_box", "clippy::init_numbered_fields", "clippy::linkedlist", "clippy::no_mangle_with_rust_abi", "clippy::pub_underscore_fields"], why = "over the budget when it was set (2026-12-21): reads the signature, fields and types of each item for `Box`, `LinkedList`, numbered fields, `no_mangle` and underscore fields" }
+items_after_statements = { allocations = 1008, calls = 389, lints = ["clippy::items_after_statements"], why = "over the budget when it was set (2026-12-20): looks at the items among the statements of each block that has one; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+items_after_test_module = { allocations = 313, calls = 31, lints = ["clippy::items_after_test_module"], why = "with the lints on panics (#103) on, the arguments of a macro of std's that have an index are read too (2026-12-23)" }
+let_with_type_underscore = { allocations = 610, calls = 275, lints = ["clippy::let_with_type_underscore"] }
+lifetimes = { allocations = 17504, calls = 165, lints = ["clippy::elidable_lifetime_names", "clippy::extra_unused_lifetimes", "clippy::needless_lifetimes"], why = "over the budget when it was set (2026-12-21): reads the lifetimes of each function, `impl` and bound against what the signature names, which elision rules decide" }
+lint_groups_priority = { allocations = 5, calls = 1, lints = ["clippy::lint_groups_priority"] }
+literals = { allocations = 419, calls = 418, lints = ["clippy::inconsistent_digit_grouping", "clippy::large_digit_groups", "clippy::mistyped_literal_suffixes", "clippy::mixed_case_hex_literals", "clippy::octal_escapes", "clippy::unreadable_literal", "clippy::unusual_byte_groupings", "clippy::zero_prefixed_literal"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+macro_arguments = { allocations = 2127, calls = 90, lints = [], also = ["clippy::byte_char_slices", "clippy::dbg_macro", "clippy::expect_used", "clippy::panic", "clippy::todo", "clippy::unimplemented", "clippy::unreachable", "clippy::unwrap_used"] }
+macro_definitions = { allocations = 38, calls = 1, lints = ["clippy::crate_in_macro_def"], also = ["clippy::nonstandard_macro_braces"] }
+macro_metavars = { allocations = 0, calls = 1, lints = ["clippy::macro_metavars_in_unsafe"] }
+manual_assert = { allocations = 1241, calls = 92, lints = ["clippy::manual_assert"], why = "over the budget when it was set (2026-12-20): reads the condition, the branches and the macro call of each `if` that has a `panic!` alone" }
+missing_enforced_import_renames = { allocations = 0, calls = 113, lints = ["clippy::missing_enforced_import_renames"] }
+multiple_bound_locations = { allocations = 1250, calls = 133, lints = ["clippy::multiple_bound_locations"], why = "over the budget when it was set (2026-12-20): reads the generics and the where clause of each function; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+mut_from_ref = { allocations = 2651, calls = 133, lints = ["clippy::mut_from_ref"], why = "over the budget when it was set (2026-12-21): walks the return type of each function for `&mut`, then its parameters and its body for `unsafe`" }
+names_scan = { allocations = 32, calls = 7, lints = [] }
+needless_arbitrary_self_type = { allocations = 89, calls = 45, lints = ["clippy::needless_arbitrary_self_type"], why = "one allocation more with the lints of batch 12 and of batch 1 of #61 together (2026-12-21)" }
+needless_bool = { allocations = 4178, calls = 458, lints = ["clippy::needless_bool"], why = "over the budget when it was set (2026-12-20): looks at both branches of each `if` and each guard" }
+needless_pub_self = { allocations = 700, calls = 234, lints = ["clippy::needless_pub_self"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+needless_range_loop = { allocations = 330, calls = 38, lints = ["clippy::needless_range_loop"] }
+needless_return = { allocations = 1703, calls = 120, lints = ["clippy::needless_return"], why = "over the budget when it was set (2026-12-20): looks into the last statement of each function, through its blocks and branches" }
+non_expressive_names = { allocations = 29074, calls = 133, lints = ["clippy::many_single_char_names", "clippy::similar_names"], why = "over the budget when it was set (2026-12-21): collects the bindings of each function body and compares their names" }
+nonstandard_macro_braces = { allocations = 92, calls = 90, lints = ["clippy::nonstandard_macro_braces"] }
+numbers = { allocations = 9963, calls = 2438, lints = ["clippy::checked_conversions", "clippy::double_comparisons", "clippy::legacy_numeric_constants", "clippy::verbose_bit_mask"], why = "over the budget when it was set (2026-12-21): compares the two sides of each binary expression, and looks at the paths of calls and constants for the legacy ones" }
+only_used_in_recursion = { allocations = 7557, calls = 120, lints = ["clippy::only_used_in_recursion", "clippy::self_only_used_in_recursion"], why = "over the budget when it was set (2026-12-23): follows each use of a parameter in the bodies of the functions that name themselves; the others cost nothing" }
+option_types = { allocations = 11373, calls = 374, lints = ["clippy::option_option", "clippy::ref_option_ref"], why = "over the budget when it was set (2026-12-20): `option_option` and `ref_option_ref` look at the types of each signature, field, `const` and `static`, for an `Option` in an `Option` and a `&Option<&T>`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+options = { allocations = 148, calls = 14, lints = ["clippy::ineffective_open_options", "clippy::map_unwrap_or", "clippy::nonsensical_open_options", "clippy::permissions_set_readonly_false", "clippy::suspicious_open_options"], why = "`map_unwrap_or` looks at `unwrap_or_default` too, which this corpus calls more than `unwrap_or` (#44, 2026-12-24)" }
+own_macros = { allocations = 2179, calls = 5, lints = [] }
+panic_any = { allocations = 2011, calls = 377, lints = [], also = ["clippy::panic"] }
+panic_in_result_fn = { allocations = 3192, calls = 134, lints = ["clippy::panic_in_result_fn"], why = "over the budget when it was set (2026-12-23): walks the body of each function that returns a `Result` and has a word such as `assert`, and parses the macro arguments that have one" }
+patterns = { allocations = 2366, calls = 1026, lints = ["clippy::redundant_at_rest_pattern", "clippy::redundant_pattern", "clippy::unneeded_wildcard_pattern"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+pedantic_attributes = { allocations = 1856, calls = 214, lints = ["clippy::allow_attributes", "clippy::allow_attributes_without_reason", "clippy::ignore_without_reason", "clippy::inline_always", "clippy::should_panic_without_expect"] }
+pointers_in_nomem_asm_block = { allocations = 0, calls = 90, lints = ["clippy::pointers_in_nomem_asm_block"] }
+print = { allocations = 34, calls = 2, lints = ["clippy::print_literal", "clippy::print_with_newline", "clippy::println_empty_string", "clippy::write_literal", "clippy::write_with_newline", "clippy::writeln_empty_string"], also = ["clippy::explicit_write", "clippy::print_stderr", "clippy::print_stdout"] }
+raw_strings = { allocations = 418, calls = 418, lints = ["clippy::needless_raw_string_hashes", "clippy::needless_raw_strings"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+redundant_field_names = { allocations = 365, calls = 105, lints = ["clippy::redundant_field_names"] }
+redundant_static_lifetimes = { allocations = 30, calls = 5, lints = ["clippy::redundant_static_lifetimes"] }
+renamed_std_macros = { allocations = 0, calls = 90, lints = [] }
+rest = { allocations = 44577, calls = 1, lints = [], why = "batch 1 of #61: the walk of a file reads its names once, and bounds each function by its tokens; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21); batch 22 of #61 looks at types, `use`s, fields and `let`s too, so more nodes are visited (2026-12-23)" }
+restrictions = { allocations = 4658, calls = 768, lints = ["clippy::else_if_without_else", "clippy::field_scoped_visibility_modifiers", "clippy::partial_pub_fields", "clippy::pub_use", "clippy::pub_with_shorthand", "clippy::pub_without_shorthand", "clippy::separated_literal_suffix", "clippy::single_char_lifetime_names", "clippy::unnecessary_self_imports", "clippy::unneeded_field_pattern", "clippy::unseparated_literal_suffix"] }
+single_imports = { allocations = 1706, calls = 7, lints = ["clippy::single_component_path_imports"], why = "over the budget when it was set (2026-12-20): reads each `use` of the file against the names it uses" }
+size_of_functions = { allocations = 526, calls = 269, lints = ["clippy::cognitive_complexity", "clippy::too_many_lines"] }
+std_calls = { allocations = 8271, calls = 1277, lints = ["clippy::default_instead_of_iter_empty", "clippy::manual_c_str_literals"], why = "over the budget when it was set (2026-12-20): resolves the path of each call against the file's imports and bindings; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+std_macro_arguments = { allocations = 9852, calls = 9272, lints = [], why = "batch 1 of #61: `unwrap_or`, `open` and `set_readonly` in the arguments of std's macros are parsed too, for `map_unwrap_or`, the open-options lints and `permissions_set_readonly_false`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21); batch 22 of #61 looks at types, `use`s, fields and `let`s too, so more nodes are visited (2026-12-23)" }
+std_macros = { allocations = 428, calls = 90, lints = ["clippy::dbg_macro", "clippy::panic", "clippy::print_stderr", "clippy::print_stdout", "clippy::todo", "clippy::unimplemented", "clippy::unreachable"], why = "the levels of its findings count here and no longer in `rest` (#67, 2026-12-25)" }
+struct_field_names = { allocations = 1360, calls = 19, lints = ["clippy::struct_field_names"], why = "over the budget when it was set (2026-12-20): reads the name of each field of each struct against the others' and the struct's" }
+tabs_in_doc_comments = { allocations = 493, calls = 166, lints = ["clippy::tabs_in_doc_comments"] }
+trait_impls = { allocations = 153, calls = 18, lints = ["clippy::partialeq_ne_impl", "clippy::serde_api_misuse", "clippy::suspicious_arithmetic_impl", "clippy::suspicious_op_assign_impl", "clippy::to_string_trait_impl"] }
+type_complexity = { allocations = 11331, calls = 382, lints = ["clippy::type_complexity"], why = "over the budget when it was set (2026-12-20): scores every type in a signature, field, `let` and closure" }
+underscores = { allocations = 2385, calls = 687, lints = ["clippy::just_underscores_and_digits"], why = "over the budget when it was set (2026-12-20): collects the names in each pattern; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+undocumented_unsafe_blocks = { allocations = 476, calls = 407, lints = ["clippy::undocumented_unsafe_blocks"] }
+unicode = { allocations = 418, calls = 418, lints = ["clippy::non_ascii_literal", "clippy::unicode_not_nfc"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+unnecessary_literal_bound = { allocations = 1961, calls = 133, lints = ["clippy::unnecessary_literal_bound"], why = "over the budget when it was set (2026-12-20): reads the returns of each method that returns `&str`; also the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
+unsafe_code = { allocations = 1734, calls = 9272, lints = ["unsafe_code"], why = "over the budget when it was set (2026-12-20): looks at the attributes of each item; batch 22 of #61 looks at types, `use`s, fields and `let`s too, so more nodes are visited (2026-12-23)" }
+unsafe_removed_from_name = { allocations = 755, calls = 39, lints = ["clippy::unsafe_removed_from_name"] }
+unused_async = { allocations = 1157, calls = 120, lints = ["clippy::unused_async", "clippy::unused_async_trait_impl"], why = "over the budget when it was set (2026-12-20): reads the body of each `async fn` for an `.await`, and the file's names once" }
+unused_self = { allocations = 3519, calls = 120, lints = ["clippy::unused_self"], why = "over the budget when it was set (2026-12-20): looks for `self` in the body of each method that takes it" }
+unwrap_and_bytes = { allocations = 6691, calls = 1430, lints = ["clippy::byte_char_slices", "clippy::expect_used", "clippy::unwrap_used"], why = "over the budget when it was set (2026-12-20): reads the receiver and the arguments of each method call" }
+useless_concat = { allocations = 0, calls = 93, lints = ["clippy::useless_concat"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }

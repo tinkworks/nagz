@@ -22,15 +22,21 @@ pub(crate) fn counted<I: Iterator>(items: I) -> impl Iterator<Item = I::Item> {
 }
 
 /// Run `check`, one lint's or that of a few that look together, so that the speed guard can say what `name` costs
-/// (`src/speed.rs`). Every call of a lint goes through here.
+/// (`src/speed.rs`). Every call of a lint goes through here, and what it finds is reported in `check` ([`found`]).
 #[cfg(not(test))]
 #[inline]
 pub(crate) fn metered<R>(_name: &'static str, check: impl FnOnce() -> R) -> R {
     check()
 }
 
+/// `lint` has a finding, before its level is asked, so that the speed guard can say which meter was open: that of the lint, or
+/// what the lint costs would count for something else.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn found(_lint: crate::Lint) {}
+
 #[cfg(test)]
-pub(crate) use crate::speed::metered;
+pub(crate) use crate::speed::{found, metered};
 
 /// Run `run` on a worker that the thread `counting` says counts, so that the speed guard can add what it counted
 /// there to that thread's counts ([`carried`]): its counter is per thread.

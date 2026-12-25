@@ -279,10 +279,8 @@ pub(crate) fn check<'w>(
     let of_variants = std::cell::OnceCell::new();
     // With the files beside the crate's too, as a macro of another package may load them.
     let more_values = std::cell::OnceCell::new();
-    let more_values = || {
-        more_values
-            .get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true, true), texts, wanted()))
-    };
+    let more = || crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true, true), texts, wanted());
+    let more_values = || more_values.get_or_init(more);
     let implemented = std::cell::OnceCell::new();
     let implemented = || implemented.get_or_init(|| Implementations::of(krate, tree, texts, config.edition)).as_ref();
     for (m, module) in krate.modules.iter().enumerate() {
@@ -364,6 +362,7 @@ pub(crate) fn check<'w>(
                 }
             }
             let At { line, column } = p.at;
+            crate::work::found(p.lint);
             out.extend(
                 levels
                     .into_iter()
