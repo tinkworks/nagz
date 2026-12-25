@@ -243,12 +243,12 @@ Each lint is in one of two states (the owner's decision, #136):
 - **preview**: ported, and not shown to be. It reports nothing, even when `[lints]`, an attribute, `-W` or `--force-warn` names
   it, until the codebase turns it on. A lint is in preview until `PROVEN` in `src/proven.rs` has it.
 
-Today no lint is proven, so all 225 are in preview, with the two that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
+Today no lint is proven, so all 231 are in preview, with the eight that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
 
 ```toml
 [workspace.metadata.nagz]                  # [package.metadata.nagz] when the root is one package
 preview = ["clippy::todo"]                 # checked, though in preview; ["all"] for all of them, also those that come later
-off = ["clippy::await_holding_lock"]       # left to clippy: nagz doesn't check it, and doesn't say so
+off = ["clippy::large_futures"]            # left to clippy: nagz doesn't check it, and doesn't say so
 check-cfg-off = true                       # also what is in code that clippy's build here leaves out ("Code that is switched off")
 skip = ["bench"]                           # not the files in there that no crate is seen to load ("Leave files out")
 ```
@@ -499,7 +499,7 @@ commit of each of the 24 and on each repository's main, as `nagz . -D warnings` 
 
   | repositories | in the table |
   |---|---|
-  | mek, pgmem, pgmig, spectra, erk, tot, reseetz | `off = ["clippy::await_holding_lock"]`, which they deny and nagz doesn't port |
+  | mek, pgmem, pgmig, spectra, erk, tot, reseetz | `off = ["clippy::await_holding_lock"]`, which they deny and only `--types` checks |
   | rust-build | the same and `clippy::multiple_unsafe_ops_per_block` |
   | brrrlift | `skip = ["patches/checks"]` |
   | rok | `skip = ["bench"]` |
@@ -648,7 +648,8 @@ times are from before that change.
 
 `--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::modulo_one`, `clippy::chars_next_cmp`,
 `clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`, `clippy::identity_op`,
-`clippy::iterator_step_by_zero` and `clippy::reversed_empty_ranges` with the types of the workspace, in a build with
+`clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::await_holding_lock` and
+`clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
 the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
 
@@ -661,11 +662,12 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 `clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
 `clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All 25 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 27 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
-- **Six have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
+- **Eight have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
   `unneeded_struct_pattern` for what a path names in any crate, and `erasing_op`, `identity_op`, `iterator_step_by_zero` and
-  `reversed_empty_ranges` for the value of a constant and the types beside it (`src/types/constants.rs`). A run without `--types`
+  `reversed_empty_ranges` for the value of a constant and the types beside it (`src/types/constants.rs`), and `await_holding_lock`
+  and `await_holding_refcell_ref` for what a future keeps while it waits (`src/types/awaits/`). A run without `--types`
   checks none of them. When one is on, it says so in a `note:`, and when a manifest or the command line has it by its name at deny, the exit code is 4.
 - **What changes:** without types nagz goes by the syntax. It reports another type's `unwrap` as if it were std's, and it misses
   an `expect` whose argument it can't see to be a message, such as `x.expect(msg::MSG)`, and a call by path through another
@@ -675,6 +677,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   of a named constant. These three see the arguments of any macro too.
 - **Which values count:** `identity_op` and `erasing_op` take a value from the expression alone, as clippy does: `x + (1 - 1)` and
   `x & u8::MAX` are findings, `x + ZERO` and `x + zero!()` aren't. The other two take that of a named constant too.
+- **What a future keeps:** clippy asks rustc, and rust-analyzer lowers no `.await`. So nagz follows the guards in an `async` body by
+  rustc's rules: how long each temporary lives, in the edition of the code that has it, and what moves or borrows a guard. A guard that was
+  borrowed and then given to `drop` is a finding, as for clippy: rustc keeps its place. The levels are those of the `async` body, so an
+  `#[allow]` on the `let` changes nothing. A value without a type that is kept is an error.
 - **What macros make:** clippy looks at the code after expansion, so it reports the `3.14159` in the body of a `macro_rules!` that is
   called, and the one in the arguments of a macro that isn't std's. So do `modulo_one`, `reversed_empty_ranges` and the fourteen lints above with `--types`:
   where the definition has the code, in another crate too (`zero_ptr` only in the same crate, as clippy; by its whole path when it is
@@ -696,7 +702,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
 
-`tests/types.rs` compares it with clippy, on the fixtures of the six lints that need types too: in the scoreboard, whose runs are
+`tests/types.rs` compares it with clippy, on the fixtures of the eight lints that need types too: in the scoreboard, whose runs are
 without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an
 M-series Mac with other work on it, 2 threads or jobs for each, 2026-12-23, with
 `-W clippy::unwrap_used -W clippy::expect_used`, every finding was one of `cargo clippy --all-targets`'s and the other way

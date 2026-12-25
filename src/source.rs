@@ -143,17 +143,21 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         asked.flat_map(|(at, _)| levels(lint, node, &attrs.of(node), scope, (crates, at), &macros)).collect::<BTreeSet<Level>>()
     };
     for site in asked {
-        let node = match file.syntax().covering_element(site.range) {
+        let node_at = |range| match file.syntax().covering_element(range) {
             NodeOrToken::Node(node) => Some(node),
             NodeOrToken::Token(token) => token.parent(),
         };
-        let Some(node) = node else { continue };
+        let Some(node) = node_at(site.range) else { continue };
         // What is in a macro's arguments has no node of its own: it is where the call is.
         let call = around_macros(&node);
-        let exact = call.is_some() || matches!(site.lint, Lint::ReversedEmptyRanges | Lint::UnneededStructPattern);
+        let exact = call.is_some() || site.within.is_some() || matches!(site.lint, Lint::ReversedEmptyRanges | Lint::UnneededStructPattern);
         let start = if exact { site.range.start() } else { tokens::expr_start(&node) };
         let (line, column) = lines.position(text, start);
-        let node = call.unwrap_or(node);
+        let node = match site.within {
+            Some(within) => node_at(within).map(|node| around_macros(&node).unwrap_or(node)),
+            None => call.or(Some(node)),
+        };
+        let Some(node) = node else { continue };
         let attrs = Rc::new(site.attrs.clone());
         let scope = tokens::Scope { attrs, constant: site.constant, allowing: site.allowing, ..tokens::Scope::default() };
         let found = at_levels(site.lint, &node, &scope);
