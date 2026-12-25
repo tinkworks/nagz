@@ -159,12 +159,14 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::NeedlessLifetimes | Lint::ElidableLifetimeNames => {
             "clippy reads resolved lifetimes, nagz the text: a path that may hide a lifetime parameter (`Ref<u8>` is `Ref<'_, u8>`) is known \
              only from the file's own types and traits, its `use`s and std's well-known names, and nagz says nothing where that decides \
-             (a type of another file or crate); nor does it where a `macro_rules!` of the file writes a lifetime, on an item under a macro \
+             (a type of another file or crate); nor does it for a name that a glob of another file \
+             of the crate may give (`use super::*`), or where a `macro_rules!` of the file writes a lifetime, on an item under a macro \
              attribute, or with a `use<..>` bound. What a macro writes isn't seen, so it lints no function that one writes, where clippy does"
         }
         Lint::ExtraUnusedLifetimes => {
             "clippy reads resolved lifetimes, nagz the text: a lifetime that code a macro writes may use is known for the `macro_rules!` \
-             of the file only, and an `impl` that holds a call of another macro is left alone; nothing is said of an item under a macro \
+             of the file only, and an `impl` that holds a call of another macro is left alone; so is a name that a glob of another \
+             file of the crate may give (`use super::*`); nothing is said of an item under a macro \
              attribute, and nagz doesn't look into expansions, so it lints no function that a macro writes, where clippy does"
         }
         _ => "",

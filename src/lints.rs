@@ -1206,7 +1206,7 @@ impl Lint {
             Lint::DbgMacro | Lint::Todo => concat!(
                 "a macro of that name that comes from another crate by `#[macro_use]` is taken for std's; a call of std's \
                  is missed in a package where a file gives the name to a macro that others may call; in another macro's arguments, a call \
-                 that the macro drops or rewrites; with `allow-dbg-in-tests`, a function that another file's macro makes a `#[test]` of; \
+                 that the macro drops or rewrites, or puts whole in an expression of its own where it isn't std's (clippy finds a `dbg!` there); with `allow-dbg-in-tests`, a function that another file's macro makes a `#[test]` of; \
                  a macro that `use std::dbg as d` renames, in the arguments of `assert!`, `vec!` and the like, and where the file has the name more than once, has a glob import of another crate's, or is in a package where another file has a `macro_rules!`; `use std as s; s::println!()`, and a rename that another module than the `use`'s calls",
                 in_arguments!()
             ),

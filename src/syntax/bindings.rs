@@ -4,7 +4,7 @@
 //! `toplevel_ref_arg.rs`. They look at what is written, so none of them sees a pattern in a macro's arguments.
 
 use super::{Place, Sink, bare};
-use crate::source::{head_start, own_attrs};
+use crate::source::head_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
@@ -24,11 +24,11 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     match node.kind() {
         SyntaxKind::FN => {
             duplicate_underscore_argument(node, config, sink);
-            ref_parameters(node, config, sink);
+            ref_parameters(node, sink);
         }
         SyntaxKind::CLOSURE_EXPR => duplicate_underscore_argument(node, config, sink),
         SyntaxKind::IDENT_PAT => disallowed_names(node, config, sink),
-        SyntaxKind::LET_STMT => ref_let(node, config, sink),
+        SyntaxKind::LET_STMT => ref_let(node, sink),
         _ => {}
     }
 }
@@ -134,50 +134,16 @@ fn disallowed_names(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     sink(Lint::DisallowedNames, node, name.syntax().text_range().start(), format!("use of a disallowed/placeholder name `{text}`").into());
 }
 
-/// Is the lint `ref_patterns`, which `toplevel_ref_arg` leaves its sites to, at a level other than allow around `node`?
-/// `expect` is a level of its own to clippy, and not allow.
-fn ref_patterns_on(node: &SyntaxNode, config: &Config) -> bool {
-    let mut on = config.items.ref_patterns_on;
-    let root_attrs = config.crate_levels().iter().cloned();
-    let chain: Vec<SyntaxNode> = node.ancestors().collect();
-    let attrs = chain.iter().rev().flat_map(own_attrs);
-    for text in root_attrs.chain(attrs) {
-        on = ref_patterns_after(&text, on);
-    }
-    on
-}
-
-/// Whether `ref_patterns` is on after the attribute `text`.
-fn ref_patterns_after(text: &str, before: bool) -> bool {
-    if let Some((when, attrs)) = crate::source::cfg_attr(text) {
-        // A predicate that isn't settled holds in no build that is looked at.
-        let holds = crate::cfg::holds(when, false) == Some(true);
-        return attrs.into_iter().filter(|_| holds).fold(before, |on, a| ref_patterns_after(a, on));
-    }
-    let Some((word, args)) = text.split_once('(') else { return before };
-    let on = match word {
-        "allow" => false,
-        "expect" | "warn" | "deny" | "forbid" => true,
-        _ => return before,
-    };
-    let names = args.trim_end_matches(')').split(',').map(str::trim);
-    if names.filter(|n| !n.starts_with("reason")).any(|n| matches!(n, "clippy::ref_patterns" | "clippy::restriction")) {
-        on
-    } else {
-        before
-    }
-}
-
 /// `fn f(ref x: u8)`: a function that has a body, and not a closure. In an `async fn` the parameter is a `let` of the
 /// function's body, which is the other message and has no `ref a @ b`.
-fn ref_parameters(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+fn ref_parameters(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(f) = ast::Fn::cast(node.clone()) else { return };
     if f.body().is_none() {
         return;
     }
     for param in f.param_list().iter().flat_map(ast::ParamList::params) {
         let Some(ast::Pat::IdentPat(pat)) = param.pat() else { continue };
-        if pat.ref_token().is_none() || ref_patterns_on(param.syntax(), config) {
+        if pat.ref_token().is_none() {
             continue;
         }
         if f.async_token().is_none() {
@@ -192,10 +158,10 @@ const IN_PARAMETER: &str = "`ref` directly on a function parameter does not prev
 const IN_LET: &str = "`ref` on an entire `let` pattern is discouraged, take a reference with `&` instead";
 
 /// `let ref x = y;`
-fn ref_let(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+fn ref_let(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(stmt) = ast::LetStmt::cast(node.clone()) else { return };
     let Some(ast::Pat::IdentPat(pat)) = stmt.pat() else { return };
-    if pat.ref_token().is_some() && pat.pat().is_none() && stmt.initializer().is_some() && !ref_patterns_on(node, config) {
+    if pat.ref_token().is_some() && pat.pat().is_none() && stmt.initializer().is_some() {
         sink(Lint::ToplevelRefArg, node, head_start(pat.syntax()), IN_LET.into());
     }
 }

@@ -157,12 +157,6 @@ const KNOWN: &[Known] = &[
         note: "Lint::gap: code under a `cfg` that the target decides (`unix`, `windows`, `target_*`) isn't reported, as nagz can't know the target",
     },
     Known {
-        tag: "restriction-raised",
-        lints: &["clippy::toplevel_ref_arg"],
-        way: Way::NagzExtra,
-        note: "Lint::gap: clippy leaves a pattern to `ref_patterns` where that is on, which the attributes of a file above may do",
-    },
-    Known {
         tag: "import",
         lints: &["clippy::wildcard_imports", "clippy::enum_glob_use"],
         way: Way::NagzSilent,
@@ -350,14 +344,6 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             vec![
                 ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\nborrowed_box = \"warn\"\n[workspace]\n")),
                 ("src/lib.rs", "#[cfg(unix)]\npub fn f(x: &Box<u8>) -> u8 {\n    **x\n}\n".into()),
-            ],
-        ),
-        (
-            "restriction-raised",
-            vec![
-                ("Cargo.toml", format!("{MANIFEST_2021}[workspace]\n")),
-                ("src/lib.rs", "#![warn(clippy::ref_patterns)]\npub mod a;\n".into()),
-                ("src/a.rs", "pub fn f(ref a: u8) -> u8 {\n    *a\n}\n".into()),
             ],
         ),
         (
@@ -569,6 +555,152 @@ fn a_primitive_keeps_its_name_beside_a_module_that_a_use_calls_so() {
     assert_eq!(theirs.iter().filter(|f| f.2 == "clippy::needless_lifetimes").count(), 2, "{theirs:?}");
 }
 
+/// #42: seed 81042 of the weekly run. clippy leaves a pattern to `ref_patterns` where that isn't allowed, and what is above a file
+/// says so as much as what is in it.
+#[test]
+fn a_pattern_is_left_to_ref_patterns_by_the_levels_above_its_file() {
+    let code = "pub fn f(ref a: u8) -> u8 {\n    *a\n}\npub fn g() -> u8 {\n    let ref x = 1;\n    *x\n}\n";
+    let (own, group) = ("clippy::ref_patterns", "clippy::restriction");
+    // The manifest's level, the root's attributes, those on the `mod`, and whether `toplevel_ref_arg` has the two.
+    for (manifest, root, on_mod, found) in [
+        ("", String::new(), String::new(), true),
+        ("", format!("#![warn({own})]"), String::new(), false),
+        ("", String::new(), format!("#[expect({own})]"), false),
+        ("", format!("#![warn({group})]"), format!("#[allow({own})]"), true),
+        ("", format!("#![cfg_attr(any(unix, windows), warn({own}))]"), String::new(), false),
+        ("", format!("#![cfg_attr(all(unix, windows), warn({own}))]"), String::new(), true),
+        ("", String::new(), format!("#[cfg_attr(test, warn({own}))]"), true),
+        ("ref_patterns = \"warn\"\n", String::new(), String::new(), false),
+        ("ref_patterns = \"warn\"\n", String::new(), format!("#[allow({group})]"), true),
+        ("restriction = \"warn\"\n", String::new(), format!("#[allow({group})]"), true),
+        ("restriction = \"warn\"\n", format!("#![allow({own})]"), format!("#[deny({own})]"), false),
+    ] {
+        let files = [
+            ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\n{manifest}[workspace]\n")),
+            ("src/lib.rs", format!("{root}\n{on_mod}\npub mod a;\n")),
+            ("src/a.rs", code.to_string()),
+        ];
+        let what = format!("{manifest}{root}{on_mod}");
+        let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{what}: it doesn't compile:\n{e}"));
+        let of_it = |all: &BTreeSet<Found>| all.iter().filter(|f| f.2 == "clippy::toplevel_ref_arg").cloned().collect::<BTreeSet<_>>();
+        assert_eq!(of_it(&ours), of_it(&theirs), "{what}");
+        assert_eq!(of_it(&theirs).len(), if found { 2 } else { 0 }, "{what}: {theirs:?}");
+    }
+}
+
+/// #42: `core::todo!()` is the crate's own macro where the module has a `core` of the crate's, and std's in the others.
+#[test]
+fn a_macro_in_the_crate_s_own_core_is_not_std_s() {
+    let names = ["unimplemented", "todo", "panic", "print_stdout", "panic_in_result_fn", "disallowed_macros"];
+    let lints: String = names.map(|l| format!("{l} = \"warn\"\n")).concat();
+    let calls = |core: &str| {
+        format!(
+            "pub fn a() {{\n    {core}::todo!();\n}}\npub fn b() {{\n    let _ = vec![Some({core}::unimplemented!())];\n}}\n\
+             pub fn c() -> Result<(), u8> {{\n    let _ = vec![Some({core}::panic!(\"c\"))];\n    Ok(())\n}}\n\
+             pub fn d() -> Result<(), u8> {{\n    {core}::panic!(\"d\");\n}}\npub fn e() {{\n    let _ = {core}::matches!(1, 1);\n}}\n"
+        )
+    };
+    let own = "macro_rules! mine {\n    (\"d\") => {\n        return Ok(())\n    };\n    ($($t:tt)*) => {\n        ()\n    };\n}\n\
+               pub(crate) use {mine as matches, mine as panic, mine as println, mine as todo, mine as unimplemented};\n";
+    let files = [
+        ("Cargo.toml", format!("{MANIFEST_2021}[lints.clippy]\n{lints}[workspace]\n")),
+        ("clippy.toml", "disallowed-macros = [\"core::matches\"]\n".to_string()),
+        // The root has it, and an inline module of it doesn't.
+        (
+            "src/lib.rs",
+            format!(
+                "pub mod core;\npub mod by_use;\npub mod renamed;\npub mod std_s;\npub mod no_std_s;\n{}pub mod inner {{\n{}}}\n",
+                calls("core"),
+                calls("core")
+            ),
+        ),
+        ("src/core.rs", format!("{own}{}", calls("core"))),
+        ("src/by_use.rs", format!("use crate::core;\n{}", calls("core"))),
+        (
+            "src/renamed.rs",
+            "use crate::core as std;\npub fn f() {\n    std::println!(\"a\");\n    ::std::println!(\"a\");\n}\n".to_string(),
+        ),
+        ("src/std_s.rs", format!("use core;\nextern crate core as alloc;\n{}{}", calls("core").replace("d()", "f()"), "pub fn d() {}\n")),
+        ("src/no_std_s.rs", calls("::core")),
+    ];
+    let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of_them = |all: &BTreeSet<Found>| {
+        all.iter().filter(|f| names.iter().any(|n| f.2.strip_prefix("clippy::") == Some(n))).cloned().collect::<BTreeSet<_>>()
+    };
+    assert_eq!(of_them(&ours), of_them(&theirs));
+    let count = |file: &str| of_them(&theirs).iter().filter(|f| f.0 == file).count();
+    assert_eq!((count("src/by_use.rs"), count("src/renamed.rs")), (0, 1), "{theirs:?}");
+    assert!(count("src/lib.rs") >= 5 && count("src/core.rs") >= 5 && count("src/std_s.rs") >= 5, "{theirs:?}");
+}
+
+/// clippy finds no panic that a macro of std's is given as a whole value: the macro's own code is around it. It finds one in an
+/// expression there, and a `dbg!` anywhere.
+#[test]
+fn a_panic_that_is_a_macro_s_whole_value_is_not_found() {
+    let whole = ["vec![@]", "vec![1, @]", "vec![(@)]", "dbg!(@)", "matches!(@, 1)", "format!(\"{:?}\", @)", "format!(\"{x:?}\", x = @)"];
+    let part = ["@", "vec![Some::<u8>(@)]", "vec![&@]", "vec![{ @ }]", "matches!(Some::<u8>(@), None)", "format!(\"{:?}\", Some::<u8>(@))"];
+    let calls = [
+        ("todo!()", "clippy::todo"),
+        ("unimplemented!()", "clippy::unimplemented"),
+        ("unreachable!()", "clippy::unreachable"),
+        ("panic!(\"a\")", "clippy::panic"),
+        ("dbg!(1)", "clippy::dbg_macro"),
+    ];
+    let mut lines = vec!["#![allow(unused, unreachable_code)]".to_string()];
+    let mut want = BTreeSet::new();
+    let forms = whole.iter().map(|form| (form, false)).chain(part.iter().map(|form| (form, true)));
+    for (form, found) in forms {
+        for (call, lint) in calls {
+            lines.push(format!("pub fn f{}() {{ let _ = {}; }}", lines.len(), form.replace('@', call)));
+            if found || lint == "clippy::dbg_macro" || form.starts_with("dbg!") {
+                let lint = if found { lint } else { "clippy::dbg_macro" };
+                want.insert(("src/lib.rs".to_string(), u32::try_from(lines.len()).expect("a small number"), lint.to_string()));
+            }
+        }
+    }
+    let result = "clippy::panic_in_result_fn";
+    for (value, found) in [("vec![assert!(true)]", false), ("vec![{ assert!(true); 1 }]", true)] {
+        lines.push(format!("pub fn f{}() -> Result<(), u8> {{ let _ = {value}; Ok(()) }}", lines.len()));
+        if found {
+            want.insert(("src/lib.rs".to_string(), u32::try_from(lines.len()).expect("a small number"), result.to_string()));
+        }
+    }
+    let names: Vec<&str> = calls.iter().map(|(_, lint)| *lint).chain([result]).collect();
+    let levels: String = names.iter().map(|l| format!("{} = \"warn\"\n", l.trim_start_matches("clippy::"))).collect();
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\n{levels}[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lines.join("\n") + "\n")].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    let of_them = |all: &BTreeSet<Found>| all.iter().filter(|f| names.contains(&f.2.as_str())).cloned().collect::<BTreeSet<_>>();
+    assert_eq!(of_them(&theirs), want);
+    assert_eq!(of_them(&ours), want);
+}
+
+/// A lint that says nothing for a glob of the crate's own says so.
+#[test]
+fn a_gap_that_a_glob_makes_names_it() {
+    let of_globs = KNOWN.iter().find(|k| k.tag == "glob-in-module").expect("an entry");
+    let silent = |lint: &&&str| !Lint::ALL.iter().any(|l| l.name() == **lint && l.gap().contains("glob"));
+    assert_eq!(of_globs.lints.iter().filter(silent).collect::<Vec<_>>(), Vec::<&&str>::new());
+}
+
+/// #42: seed 420001 at 250 cases. `checked_conversions` goes by the names of the types, and only std's module of the one whose `MAX` is
+/// read hides it.
+#[test]
+fn a_checked_cast_is_found_beside_a_module_with_the_name_of_an_integer() {
+    let code = "pub fn f(x: u32) -> bool {\n    x <= i32::MAX as u32\n}\npub fn g() -> i32 {\n    i32::max_value()\n}\n";
+    let uses = ["std::fmt as u8", "std::fmt as i32", "std::u32", "std::i32", "std::{i32, u32}"];
+    let modules = uses.iter().enumerate().map(|(n, of)| format!("pub mod m{n} {{\nuse {of};\n{code}}}\n"));
+    let lib = format!("#![allow(unused_imports)]\n{}", modules.collect::<String>());
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\nchecked_conversions = \"warn\"\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let found = |lint: &str| theirs.iter().filter(|f| f.2 == lint).count();
+    assert_eq!((found("clippy::checked_conversions"), found("clippy::legacy_numeric_constants") > 0), (3, true), "{theirs:?}");
+}
+
 /// #42: seed 3 at 300 cases. No build of an example has `cfg(test)`, so rustc never loads the file; a library's has.
 #[test]
 fn a_file_that_only_a_test_build_would_load_is_left_alone_in_a_target_that_has_none() {
@@ -608,7 +740,6 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
     ("cfg-target", &[("src/lib.rs", 2, "clippy::borrowed_box")], &[]),
-    ("restriction-raised", &[], &[("src/a.rs", 1, "clippy::toplevel_ref_arg")]),
     ("import", &[("src/lib.rs", 2, "clippy::wildcard_imports")], &[]),
     ("twice-cfg", &[("src/lib.rs", 1, "clippy::duplicate_mod")], &[]),
 ];
