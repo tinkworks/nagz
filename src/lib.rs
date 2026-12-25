@@ -22,6 +22,7 @@ pub mod doclinks;
 mod duplicate_mod;
 mod expansion;
 mod files;
+mod fix;
 mod gaps;
 mod gated;
 mod generated;
@@ -56,6 +57,7 @@ mod source;
 #[cfg(test)]
 mod speed;
 mod std_names;
+mod suggest;
 mod syntax;
 mod targets;
 mod texts;
@@ -72,10 +74,12 @@ pub use change::{Added, Change, Located, items_at, lint_change, lint_located, su
 pub use conf::{CONF_DIR, Outside, conf_dir};
 pub use config::{Config, Level};
 pub use files::{Dir, Files, Listing, Memory};
+pub use fix::{Fixes, fix_tree};
 pub use lints::Lint;
 pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use preview::{Checked, NotChecked, State};
 pub use rustflags::{Rustflags, from_env as rustflags_from_env, read as read_rustflags};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
+pub use suggest::{Applicability, Edit, Suggestion};
 pub use syntax::arguments::StdNames;
 pub use tree::{Report, Skip, lint_files, lint_tree};

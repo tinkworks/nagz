@@ -410,11 +410,9 @@ pub(crate) fn check<'w>(
             }
             let At { line, column } = p.at;
             crate::work::found(p.lint);
-            out.extend(
-                levels
-                    .into_iter()
-                    .map(|level| (module.file.to_path_buf(), Finding { lint: p.lint, level, line, column, message: p.message.clone() })),
-            );
+            out.extend(levels.into_iter().map(|level| {
+                (module.file.to_path_buf(), Finding { lint: p.lint, level, line, column, message: p.message.clone(), suggestion: None })
+            }));
         }
     }
 }

@@ -1,7 +1,7 @@
 //! A finding as `--message-format` prints it: clippy's text, rustc's JSON diagnostic on one line, or `file:line:col: level: text`.
 
-use crate::{Finding, Level};
-use serde_json::json;
+use crate::{Finding, Level, Suggestion};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// The values of cargo's `--message-format` that nagz reads.
@@ -26,21 +26,25 @@ impl Format {
     }
 }
 
-/// The text of a finding as it is printed by default; `note` is what follows its lint's name in the `= note:` line.
+/// The text of a finding as it is printed by default; `note` is what follows its lint's name in the `= note:` line. What clippy
+/// suggests is in a `= help:` line after that.
 #[must_use]
 pub fn human(path: &str, f: &Finding, note: &str) -> String {
-    format!("{}: {}\n  --> {path}:{}:{}\n  = note: `{}`{note}\n", f.level.word(), f.message, f.line, f.column, f.lint.name())
+    let help = f.suggestion.as_ref().map_or_else(String::new, |s| format!("  = help: {}\n", s.line()));
+    format!("{}: {}\n  --> {path}:{}:{}\n  = note: `{}`{note}\n{help}", f.level.word(), f.message, f.line, f.column, f.lint.name())
 }
 
 /// One line for `f` in `format`, which isn't [`Format::Human`]. `root` is where `path` is read from, for the byte offsets of `json`.
 ///
-/// The span ends where it starts: a finding keeps no end yet.
+/// The span ends where it starts: a finding keeps no end yet. The edits of a suggestion are the spans of a child, as rustc has them.
 #[must_use]
 pub fn line(format: Format, root: &Path, path: &str, f: &Finding, note: &str) -> String {
     if format == Format::Short {
         return format!("{path}:{}:{}: {}: {}", f.line, f.column, f.level.word(), f.message);
     }
-    let byte = std::fs::read_to_string(root.join(path)).ok().and_then(|text| byte_offset(&text, f.line, f.column));
+    let text = std::fs::read_to_string(root.join(path)).ok();
+    let byte = text.as_deref().and_then(|text| byte_offset(text, f.line, f.column));
+    let children: Vec<Value> = f.suggestion.iter().zip(&text).map(|(s, text)| child(s, path, text)).collect();
     let level = if f.level >= Level::Deny { "error" } else { "warning" };
     json!({
         "$message_type": "diagnostic",
@@ -62,10 +66,52 @@ pub fn line(format: Format, root: &Path, path: &str, f: &Finding, note: &str) ->
             "suggestion_applicability": null,
             "expansion": null,
         }],
-        "children": [],
+        "children": children,
         "rendered": human(path, f, note),
     })
     .to_string()
+}
+
+/// `suggestion` as the child of a diagnostic on `path`, which has `text`: what rustfix reads.
+fn child(suggestion: &Suggestion, path: &str, text: &str) -> Value {
+    let spans = suggestion.edits.iter().map(|edit| {
+        let (start, end) = (place(text, edit.start as usize), place(text, edit.end as usize));
+        json!({
+            "file_name": path,
+            "byte_start": edit.start,
+            "byte_end": edit.end,
+            "line_start": start.0,
+            "line_end": end.0,
+            "column_start": start.1,
+            "column_end": end.1,
+            "is_primary": true,
+            "text": lines(text, start, end),
+            "label": null,
+            "suggested_replacement": edit.text,
+            "suggestion_applicability": suggestion.applicability.name(),
+            "expansion": null,
+        })
+    });
+    let spans: Vec<Value> = spans.collect();
+    json!({ "message": suggestion.help, "code": null, "level": "help", "spans": spans, "children": [], "rendered": null })
+}
+
+/// The lines of `text` from `start` to `end`, each with the columns that are in between.
+fn lines(text: &str, start: (usize, usize), end: (usize, usize)) -> Vec<Value> {
+    let within = text.lines().enumerate().skip(start.0 - 1).take(end.0 + 1 - start.0);
+    let line = |(at, line): (usize, &str)| {
+        let first = if at + 1 == start.0 { start.1 } else { 1 };
+        let last = if at + 1 == end.0 { end.1 } else { line.chars().count() + 1 };
+        json!({ "text": line, "highlight_start": first, "highlight_end": last })
+    };
+    within.map(line).collect()
+}
+
+/// The 1-based line and column, in characters, of the byte `at` of `text`.
+fn place(text: &str, at: usize) -> (usize, usize) {
+    let before = text.get(..at).unwrap_or(text);
+    let line = before.rfind('\n').map_or(0, |n| n + 1);
+    (before.matches('\n').count() + 1, before[line..].chars().count() + 1)
 }
 
 /// The byte of `text` at a 1-based `line` and `column` in characters.

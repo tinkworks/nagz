@@ -201,3 +201,18 @@ fn a_call_of_std_s_macro_is_found_where_the_definition_leaves_it_alone() {
         assert_eq!(found(&[lint], &text).len(), count, "{text}");
     }
 }
+
+/// `--fix` edits by the places of a suggestion, and those of an expansion aren't the file's.
+#[test]
+fn nothing_is_suggested_for_what_a_macro_writes() {
+    let code = "#[allow(unused)] fn f() -> u8 { let _ = r#\"a\"#; return 01; }";
+    let mut config = Config::default();
+    for &lint in Lint::ALL {
+        config.set(lint, Level::Warn);
+    }
+    let suggested = |text: &str| lint_source(text, &config).iter().filter(|f| f.suggestion.is_some()).count();
+    assert!(suggested(code) >= 3);
+    let written = format!("macro_rules! m {{ () => {{ {code} }}; }}\nm!();\n");
+    assert!(lint_source(&written, &config).len() >= 3);
+    assert_eq!(suggested(&written), 0);
+}

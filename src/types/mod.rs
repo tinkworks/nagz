@@ -338,7 +338,10 @@ impl Tier {
             let Some(path) = paths.get(&file).copied().or_else(|| self.outside.get(&file)) else { continue };
             let Some(text) = self.texts.get(&file) else { continue };
             let (line, column) = lines.entry(file).or_insert_with(|| LineIndex::new(text)).position(text, start);
-            let finding = (path.to_string_lossy().into_owned(), Finding { lint, level, line, column, message: message.into_owned() });
+            let finding = (
+                path.to_string_lossy().into_owned(),
+                Finding { lint, level, line, column, message: message.into_owned(), suggestion: None },
+            );
             if !known.contains(&place(&finding.0, &finding.1)) {
                 out.push(finding);
             }

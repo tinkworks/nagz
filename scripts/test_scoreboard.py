@@ -31,6 +31,28 @@ class ForeignSettings(unittest.TestCase):
         compare.assert_not_called()
 
 
+class Suggestions(unittest.TestCase):
+    @staticmethod
+    def finding(line, *edits, lint="clippy::a"):
+        span = {"file_name": "src/lib.rs", "line_start": line, "column_start": 1, "is_primary": True, "suggested_replacement": None}
+        spans = [{"byte_start": a, "byte_end": b, "suggested_replacement": t, "suggestion_applicability": "MachineApplicable"} for a, b, t in edits]
+        children = [{"message": "try", "spans": spans}, {"message": "a note", "spans": []}]
+        return {"code": {"code": lint}, "spans": [span], "children": children}
+
+    def test_edits_are_read_from_cargo_and_from_nagz_in_any_order(self):
+        plain = sb.suggestions([self.finding(3, (4, 5, "b"), (1, 2, ""))])
+        wrapped = sb.suggestions([{"reason": "compiler-message", "message": self.finding(3, (1, 2, ""), (4, 5, "b"))}, {"reason": "build-finished"}])
+        self.assertEqual(plain, wrapped)
+        self.assertEqual(plain, {("src/lib.rs", 3, 1, "clippy::a"): [("try", [(1, 2, "", "MachineApplicable"), (4, 5, "b", "MachineApplicable")])]})
+
+    def test_another_edit_is_wrong_and_none_is_missing_only_for_a_lint_with_some(self):
+        theirs = sb.suggestions([self.finding(n, (n, n, "x")) for n in (1, 2, 3)] + [self.finding(4, (4, 4, "x"), lint="clippy::b")])
+        ours = sb.suggestions([self.finding(1, (1, 1, "x")), self.finding(2, (2, 2, "y")), self.finding(3), self.finding(4, lint="clippy::b")])
+        wrong, missing = sb.compare_suggestions(theirs, ours)
+        self.assertEqual(wrong, {("src/lib.rs", 2, 1, "clippy::a")})
+        self.assertEqual(missing, {("src/lib.rs", 3, 1, "clippy::a")})
+
+
 class Compiled(unittest.TestCase):
     def test_what_clippy_read_is_the_files_of_the_dep_info_and_the_manifest(self):
         with tempfile.TemporaryDirectory() as d:
