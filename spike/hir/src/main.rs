@@ -7,6 +7,10 @@
 //! (`--body`) or by a new function. After an edit `--with` a text the findings are printed again, after a line `== `
 //! and the file. What rust-analyzer panics on is named on stderr, and the exit code is then 3.
 //!
+//! `--facts <index> build|check|update|verify` keeps the answers in a file (tinkworks/nagz#9, `engine/facts.rs`): makes the
+//! index, checks the workspace as it is now with it and no engine, brings it up to date, or does that and compares it with a
+//! new one.
+//!
 //! `--doc-links [--private-items]` and `--index [--layouts <directory>]` are two other experiments, in `doclinks.rs` and
 //! `index.rs`. `--index` checks `clippy::large_enum_variant` too (`large_enum.rs`), with the sizes of std's types that rustc
 //! gave once for the toolchain (`layouts.rs`): they are kept in the directory, `nagz-hir` in cargo's target directory by default.
@@ -51,6 +55,7 @@ fn live_bytes() -> usize {
 mod doclinks;
 mod engine;
 mod errors;
+mod facts_run;
 mod index;
 mod large_enum;
 mod layouts;
@@ -62,6 +67,7 @@ struct Args {
     doc_links: bool,
     private_items: bool,
     index: bool,
+    facts: Option<(PathBuf, Facts)>,
     errors: bool,
     target: Option<String>,
     no_default_features: bool,
@@ -80,6 +86,14 @@ struct Args {
     seed: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Facts {
+    Build,
+    Check,
+    Update,
+    Verify,
+}
+
 struct Edit {
     file: PathBuf,
     how: How,
@@ -94,7 +108,7 @@ enum How {
 fn args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
     let root = args.next().ok_or(
-        "usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S] [--types K] [--slack MB | --no-prune]]",
+        "usage: nagz-hir-spike <root> [--threads N] [--edit <file> [--with <file> | --body]].. [--times N] [--random N [--seed S] [--types K] [--slack MB | --no-prune]] [--facts <index> build|check|update|verify]",
     )?;
     let root = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?;
     let mut out = Args {
@@ -104,6 +118,7 @@ fn args() -> Result<Args, String> {
         doc_links: false,
         private_items: false,
         index: false,
+        facts: None,
         errors: false,
         target: None,
         no_default_features: false,
@@ -136,6 +151,17 @@ fn args() -> Result<Args, String> {
             "--doc-links" => out.doc_links = true,
             "--private-items" => out.private_items = true,
             "--index" => out.index = true,
+            "--facts" => {
+                let (file, what) = (value()?, value()?);
+                let what = match what.as_str() {
+                    "build" => Facts::Build,
+                    "check" => Facts::Check,
+                    "update" => Facts::Update,
+                    "verify" => Facts::Verify,
+                    _ => return Err(format!("--facts {file} {what}: build, check, update or verify")),
+                };
+                out.facts = Some((file.into(), what));
+            }
             "--errors" => out.errors = true,
             "--target" => out.target = Some(value()?),
             "--no-default-features" => out.no_default_features = true,
@@ -148,6 +174,10 @@ fn args() -> Result<Args, String> {
             "--layouts" => out.layouts = Some(value()?.into()),
             _ => return Err(format!("unknown argument {arg}")),
         }
+    }
+    if out.facts.is_some() && (out.errors || out.doc_links || out.index || out.random > 0 || !out.edits.is_empty() || out.layouts.is_some())
+    {
+        return Err("--facts takes no --errors, --doc-links, --index, --layouts, --random or --edit".into());
     }
     let build = out.target.is_some() || out.no_default_features || out.cargo_config.is_some() || !out.cfgs.is_empty();
     if !out.errors && (build || !out.overlays.is_empty()) {
@@ -171,10 +201,19 @@ fn main() {
         std::process::exit(2);
     });
     let root = args.root.clone();
+    let start = Instant::now();
+    let conf = ["clippy.toml", ".clippy.toml"].iter().find_map(|name| std::fs::read_to_string(root.join(name)).ok());
+    engine::enum_variant_size(&conf.unwrap_or_default());
+    let mut facts = args.facts.as_ref().map(|(file, what)| facts_run::Run::new(&root, file, *what));
+    // `check` has no use for an engine, nor has an index that is up to date.
+    if let Some(run) = &mut facts
+        && let Some(code) = run.without_engine()
+    {
+        std::process::exit(code);
+    }
     // `--doc-links`: rustdoc's crates, as `cargo doc --workspace` builds them: libraries and binaries, no tests, no
     // `cfg(test)`.
     let doc_links = args.doc_links;
-    let start = Instant::now();
     let cargo = CargoConfig {
         all_targets: !doc_links,
         set_test: !doc_links,
@@ -207,6 +246,7 @@ fn main() {
     not_linted.extend(failed);
     // A crate root rust-analyzer can't read isn't a crate for it: no file of the vfs, so the loop below never sees it.
     let roots = crate_roots(&workspace);
+    let outside = outside(&workspace, &root);
     let layouts = args.layouts.clone().unwrap_or_else(|| target_directory(&workspace, &root).join("nagz-hir"));
     workspace.set_build_scripts(scripts);
     let not_built = not_built(&workspace);
@@ -279,6 +319,10 @@ fn main() {
             print(&found);
         });
         return;
+    }
+    if let Some(run) = facts {
+        let engine = engine_of(&args, db, &vfs, &files);
+        std::process::exit(run.with_engine(engine, &not_linted, &outside));
     }
     if !lint(&args, db, &vfs, &files, &not_linted) {
         eprintln!("nagz-hir: not everything was linted");
@@ -394,13 +438,17 @@ fn large_enums(sema: &Semantics<'_, RootDatabase>, vfs: &Vfs, root: &Path, files
     );
 }
 
-/// Returns whether everything could be linted, each time.
-fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId], not_linted: &[String]) -> bool {
+fn engine_of(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId]) -> Engine {
     let name = |&f: &FileId| {
         let path = vfs.file_path(f).to_string();
         (f, Path::new(&path).strip_prefix(&args.root).expect("under the root").display().to_string())
     };
-    let mut engine = Engine::new(db, files.iter().map(name), args.threads);
+    Engine::new(db, files.iter().map(name), args.threads)
+}
+
+/// Returns whether everything could be linted, each time.
+fn lint(args: &Args, db: RootDatabase, vfs: &Vfs, files: &[FileId], not_linted: &[String]) -> bool {
+    let mut engine = engine_of(args, db, vfs, files);
     engine.prune_over(args.slack);
     let t = Instant::now();
     let found = engine.check();
@@ -580,6 +628,14 @@ fn target_directory(workspace: &ProjectWorkspace, root: &Path) -> PathBuf {
         ProjectWorkspaceKind::Cargo { cargo, .. } => AsRef::<Path>::as_ref(cargo.target_directory()).to_owned(),
         _ => root.join("target"),
     }
+}
+
+/// The directories of the packages that aren't under the root and come by a path, not from a registry or a git repository.
+fn outside(workspace: &ProjectWorkspace, root: &Path) -> Vec<PathBuf> {
+    let ProjectWorkspaceKind::Cargo { cargo, .. } = &workspace.kind else { return Vec::new() };
+    let local = cargo.packages().filter(|&p| cargo[p].is_local);
+    let dirs = local.filter_map(|p| Path::new(cargo[p].manifest.as_str()).parent().map(Path::to_owned));
+    dirs.filter(|dir| !dir.starts_with(root)).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// The root file of each target of the workspace's own packages.

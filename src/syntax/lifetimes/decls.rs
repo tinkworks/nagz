@@ -420,7 +420,10 @@ fn std_name(path: &[String]) -> Option<bool> {
     if name == "Display" && path.len() >= 2 && path[path.len() - 2] != "fmt" {
         return None;
     }
-    if WITHOUT.contains(&name) || is_primitive(name) { Some(false) } else { WITH.contains(&name).then_some(true) }
+    // What std has in lower case is a primitive, a C type, a module or no type at all, and rustc takes a primitive's name that a `use`
+    // gives to one of the last two (`use std::fmt as u8;`) for the primitive.
+    let lower = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+    if WITHOUT.contains(&name) || lower { Some(false) } else { WITH.contains(&name).then_some(true) }
 }
 
 fn is_primitive(name: &str) -> bool {

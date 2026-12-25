@@ -381,6 +381,12 @@ mod tests {
         assert!(!needless("use std::str::Chars; fn f<'x>(x: &'x u8, y: Chars) -> &'x u8 { x }"));
         assert!(needless("use std::str::Chars; fn f<'x>(x: &'x u8, y: Chars<'_>) {}"));
         assert!(needless("fn f<'x>(x: &'x u8, y: std::collections::HashMap<u8, u8>) -> &'x u8 { x }"));
+        // A module or a function that a `use` gives a primitive's name leaves the primitive, and a C type has no lifetime.
+        assert!(needless("use std::fmt as u8; fn f<'a>(x: &'a u8) -> &'a u8 { x }"));
+        assert!(needless("use std::mem::swap as u8; fn f<'x>(x: &'x str, y: u8) -> &'x str { x }"));
+        assert!(needless("use std::ffi::c_int; fn f<'x>(x: &'x u8, y: c_int) -> &'x u8 { x }"));
+        assert!(!needless("use std::fmt::Formatter as u8; fn f<'x>(x: &'x str, y: &mut u8) -> &'x str { x }"));
+        assert!(!needless("use other::fmt as u8; fn f<'x>(x: &'x str, y: u8) -> &'x str { x }"));
         // A name that shadows the prelude's.
         assert!(!needless("struct Vec<'a>(&'a u8); fn f<'x>(x: &'x u8, y: Vec) -> &'x u8 { x }"));
     }

@@ -1,0 +1,132 @@
+//! `clone_on_copy` and `large_enum_variant`: a mark is where real clippy fires (`tests/facts.rs` asks it).
+#![allow(dead_code, unused_must_use, unused_variables)]
+
+mod items {
+    #[derive(Clone, Copy)]
+    pub struct Small(pub u8);
+    #[derive(Clone)]
+    pub struct Owned(pub u8);
+    #[derive(Clone, Copy)]
+    pub struct Of<T>(pub T);
+    pub trait Pick {
+        type Out: Clone;
+        fn pick(&self) -> Self::Out;
+    }
+    impl Pick for Small {
+        type Out = u16;
+        fn pick(&self) -> u16 {
+            1
+        }
+    }
+    impl Pick for Owned {
+        type Out = String;
+        fn pick(&self) -> String {
+            String::new()
+        }
+    }
+}
+use items::{Of, Owned, Pick, Small};
+
+struct Own;
+impl Own {
+    fn clone(&self) -> u8 {
+        1
+    }
+}
+
+fn copies(s: &Small, o: &Owned, own: &Own, c: Of<u8>, d: Of<String>) {
+    let _a = s.clone(); //~ clone_on_copy
+    let _a = o.clone();
+    let _a = own.clone();
+    let _a = c.clone(); //~ clone_on_copy
+    let _a = d.clone();
+    let _a = s.pick().clone(); //~ clone_on_copy
+    let _a = o.pick().clone();
+    let _a = Clone::clone(s); //~ clone_on_copy
+    let _a = Clone::clone(&s.0); //~ clone_on_copy
+    let _a = Small::clone(s); //~ clone_on_copy
+    let _a = <Small as Clone>::clone(s); //~ clone_on_copy
+    let _a = Clone::clone(o);
+    let _a = Clone::clone(&s); //~ clone_on_copy
+    let _a = (&&s.0).clone();
+    let _a = Some(s.0).as_ref().map(Clone::clone);
+    let _a = &s.clone();
+    let ref _a = s.clone();
+    let _a = s.0.clone().count_ones(); //~ clone_on_copy
+    let _a = s.0.clone().to_string();
+    let _a = Some(s.0).clone().map(|x| x.clone()); //~ clone_on_copy
+    //~^ clone_on_copy
+    let _a = vec![s.0.clone()]; //~ clone_on_copy
+    #[allow(clippy::clone_on_copy)]
+    let _a = s.clone();
+}
+
+fn generic<T: Copy, U: Clone>(t: &T, u: &U) {
+    let _a = t.clone(); //~ clone_on_copy
+    let _a = u.clone();
+}
+
+/// The place is the enum's, after its docs and attributes.
+#[derive(Clone)]
+enum Large {
+    //~^ large_enum_variant
+    A(u8),
+    B([u8; 300]),
+}
+
+enum Even {
+    A([u8; 299]),
+    B([u8; 300]),
+}
+
+enum One {
+    A([u8; 300]),
+}
+
+type Block = [u64; items_len()];
+const fn items_len() -> usize {
+    40
+}
+
+enum ByConstant {
+    //~^ large_enum_variant
+    A(Block),
+    B,
+}
+
+enum Boxed {
+    A(Box<Block>),
+    B,
+}
+
+/// 200 bytes more is not too much, 201 is.
+enum Bound {
+    A([u8; 200]),
+    B,
+}
+
+enum Over {
+    //~^ large_enum_variant
+    A { a: [u8; 200], b: u8 },
+    B,
+}
+
+enum Generic<T> {
+    //~^ large_enum_variant
+    A(T),
+    B(Option<(T, [u8; 300])>),
+}
+
+#[allow(clippy::large_enum_variant)]
+enum Allowed {
+    A([u8; 300]),
+    B,
+}
+
+fn main() {
+    enum Inside {
+        //~^ large_enum_variant
+        A([u8; 300]),
+        B,
+    }
+}
