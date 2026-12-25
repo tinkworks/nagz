@@ -10,7 +10,7 @@
 //! or a file that doesn't read back whole, there are no facts and the reason is said.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -283,7 +283,9 @@ fn body_written(db: &RootDatabase, def: DefWithBodyId) -> (FileId, TextSize) {
 
 impl Engine {
     /// The facts of the units that `wanted` says, or of all, from what the engine infers.
-    fn facts(&self, now: &Now, wanted: Option<&Red>) -> BTreeMap<String, Vec<Fact>> {
+    ///
+    /// Beside them, what the engine couldn't look at and no unit stands for.
+    fn facts(&mut self, now: &Now, wanted: Option<&Red>) -> (BTreeMap<String, Vec<Fact>>, Vec<String>) {
         let numbers: HashMap<&str, u32> = now.files.keys().map(String::as_str).zip(0..).collect();
         let places = places(now);
         let ours: HashSet<Crate> = self.crates().into_iter().collect();
@@ -291,8 +293,9 @@ impl Engine {
         let wants = |file: &str, unit: u32| wanted.is_none_or(|red| red.has(file, unit));
         let names = &self.names;
         let root = |db: &RootDatabase, krate: Crate| names[&krate.data(db).root_file_id].as_str();
-        let (bodies, _) = self.each(&self.crates(), |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
-        let (enums, _) = self.each(&self.crates(), |db, krate, out| out.extend(crate_enums(db, krate).iter().map(|&e| (krate, e))));
+        let (bodies, no_map) =
+            self.each(&self.crates(), |db, krate, out| out.extend(crate_bodies(db, krate).iter().map(|&def| (krate, def))));
+        let (enums, no_enums) = self.each(&self.crates(), |db, krate, out| out.extend(crate_enums(db, krate).iter().map(|&e| (krate, e))));
         let of_body = |db: &RootDatabase, (krate, def): (Crate, DefWithBodyId), out: &mut Vec<Asked>| {
             let Some((file, unit, _)) = cx.unit(body_written(db, def)).filter(|(f, u, _)| wants(f, *u)) else { return };
             let (mut sites, mut reads) = (Vec::new(), HashSet::new());
@@ -314,8 +317,18 @@ impl Engine {
         };
         // What rust-analyzer panicked on: where it is written, if it can say that.
         let place = |f: &(dyn Fn(&RootDatabase) -> (FileId, TextSize) + Sync)| self.on_a_thread(f).ok();
-        asked.extend(no_body.into_iter().filter_map(|((_, def), _)| unknown(cx.unit(place(&|db| body_written(db, def))?))));
-        asked.extend(no_enum.into_iter().filter_map(|((_, e), _)| unknown(cx.unit(place(&|db| ItemId::Adt(e.into()).written(db))?))));
+        let mut missing = self.no_crates(no_map.into_iter().chain(no_enums));
+        let mut give_up = |at: Option<Asked>, what: String| match at {
+            Some(at) => asked.push(at),
+            None => missing.push(what),
+        };
+        for ((_, def), why) in no_body {
+            give_up(place(&|db| body_written(db, def)).and_then(|at| unknown(cx.unit(at))), format!("the body {def:?}: {why}"));
+        }
+        for ((_, e), why) in no_enum {
+            give_up(place(&|db| ItemId::Adt(e.into()).written(db)).and_then(|at| unknown(cx.unit(at))), format!("the enum {e:?}: {why}"));
+        }
+        missing.extend(self.unread());
 
         let blank = |o: &Arc<Outline>| vec![Fact { known: true, ..Fact::default() }; o.units.len()];
         let mut facts: BTreeMap<String, Vec<Fact>> = now.files.iter().map(|(path, o)| (path.clone(), blank(o))).collect();
@@ -331,7 +344,7 @@ impl Engine {
             fact.reads.sort_unstable();
             fact.reads.dedup();
         }
-        facts
+        (facts, missing)
     }
 
     /// The sources whose code runs while the workspace compiles.
@@ -413,22 +426,25 @@ fn places(now: &Now) -> HashMap<&str, Places> {
     })
 }
 
-/// A whole index of the workspace that `engine` holds, whose text is `now`'s.
-pub fn build(engine: &Engine, now: &Now) -> Index {
-    Index {
+/// A whole index of the workspace that `engine` holds, whose text is `now`'s, and what the engine couldn't look at: with any of
+/// that the index calls more clean than is known, and must not be kept.
+pub fn build(engine: &mut Engine, now: &Now) -> (Index, Vec<String>) {
+    let (facts, missing) = engine.facts(now, None);
+    let index = Index {
         key: now.key.clone(),
         always: engine.run_at_compile_time(),
         external_traits: engine.external_traits(),
         packages: engine.packages(&now.packages),
         includes: now.includes.clone(),
         files: now.files.clone(),
-        facts: engine.facts(now, None),
-    }
+        facts,
+    };
+    (index, missing)
 }
 
-/// The index of `now` from an older one: only the red facts are inferred.
-pub fn update(engine: &Engine, old: &Index, now: &Now, red: &Red) -> Index {
-    let mut facts = engine.facts(now, Some(red));
+/// The index of `now` from an older one: only the red facts are inferred. With what [`build`] gives beside it.
+pub fn update(engine: &mut Engine, old: &Index, now: &Now, red: &Red) -> (Index, Vec<String>) {
+    let (mut facts, missing) = engine.facts(now, Some(red));
     let old_paths: Vec<&String> = old.files.keys().collect();
     let numbers: HashMap<&str, u32> = now.files.keys().map(String::as_str).zip(0..).collect();
     // Where each unit of the old index is now.
@@ -450,7 +466,7 @@ pub fn update(engine: &Engine, old: &Index, now: &Now, red: &Red) -> Index {
             facts.get_mut(path).expect("a file of now")[unit as usize] = Fact { known: fact.known, sites, reads };
         }
     }
-    Index {
+    let index = Index {
         key: now.key.clone(),
         always: engine.run_at_compile_time(),
         external_traits: old.external_traits.clone(),
@@ -458,7 +474,8 @@ pub fn update(engine: &Engine, old: &Index, now: &Now, red: &Red) -> Index {
         includes: now.includes.clone(),
         files: now.files.clone(),
         facts,
-    }
+    };
+    (index, missing)
 }
 
 fn moves(was: &Outline, now: &Outline) -> Vec<Option<u32>> {
@@ -637,6 +654,9 @@ pub fn walk(root: &Path) -> Result<(Texts, Vec<String>), String> {
 /// All that an answer depends on beside the sources, each part by its name so that a refusal can say which it is.
 pub fn key(root: &Path, texts: &Texts, others: &[String]) -> Result<BTreeMap<String, String>, String> {
     let mut key = BTreeMap::new();
+    // Another build can lint otherwise, or have another rust-analyzer.
+    let program = std::env::current_exe().and_then(std::fs::read).map_err(|e| format!("this program: {e}"))?;
+    key.insert("build of this program".to_owned(), format!("{:x}", hash([program])));
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let version = std::process::Command::new(&rustc).arg("-vV").current_dir(root).output();
     let version = version.map_err(|e| format!("{}: {e}", rustc.display()))?;
@@ -644,8 +664,22 @@ pub fn key(root: &Path, texts: &Texts, others: &[String]) -> Result<BTreeMap<Str
         return Err(format!("{} -vV failed: {}", rustc.display(), String::from_utf8_lossy(&version.stderr).trim()));
     }
     key.insert("the toolchain".to_owned(), String::from_utf8_lossy(&version.stdout).into_owned());
-    for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_TARGET", "RUSTC_BOOTSTRAP"] {
-        key.insert(name.to_owned(), std::env::var(name).unwrap_or_default());
+    // `CARGO_TARGET_<triple>_RUSTFLAGS` among them.
+    let sets = |name: &str| {
+        name.ends_with("RUSTFLAGS") || name.starts_with("CARGO_BUILD_") || name.starts_with("CARGO_PROFILE_") || name == "RUSTC_BOOTSTRAP"
+    };
+    let variables = std::env::vars_os().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()));
+    key.extend(variables.filter(|(name, value)| sets(name) && !value.is_empty()));
+    // What cargo reads above the root and in its home.
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(std::env::home_dir()?.join(".cargo")));
+    let above =
+        root.ancestors().skip(1).flat_map(|d| ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", ".cargo/config"].map(|f| d.join(f)));
+    for path in above.chain(home.into_iter().flat_map(|h| ["config.toml", "config"].map(|f| h.join(f)))) {
+        match std::fs::read(&path) {
+            Ok(bytes) => _ = key.insert(path.display().to_string(), format!("{:x}", hash([bytes]))),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
     }
     // A package with a build script: what the script reads isn't known, so all of its files but the sources count.
     let scripts: Vec<&str> = texts.keys().filter_map(|p| p.strip_suffix("build.rs")).filter(|d| d.is_empty() || d.ends_with('/')).collect();
@@ -662,6 +696,30 @@ pub fn key(root: &Path, texts: &Texts, others: &[String]) -> Result<BTreeMap<Str
         key.insert(path.clone(), format!("{:x}", hash([bytes])));
     }
     Ok(key)
+}
+
+/// How the key names the sources of a path dependency that is outside the root.
+const OUTSIDE: &str = "source in ";
+
+/// Puts the packages in these directories into a key: their sources aren't among the workspace's, and a fact can come from
+/// them. All of them count, and their manifests.
+pub fn outside<'d>(key: &mut BTreeMap<String, String>, dirs: impl IntoIterator<Item = &'d Path>) -> Result<(), String> {
+    for dir in dirs {
+        let (texts, others) = walk(dir)?;
+        let manifests = others
+            .iter()
+            .filter(|p| p.ends_with("Cargo.toml"))
+            .map(|p| Ok((p, std::fs::read_to_string(dir.join(p)).map_err(|e| format!("{p}: {e}"))?)));
+        let manifests = manifests.collect::<Result<Vec<_>, String>>()?;
+        let all = texts.iter().chain(manifests.iter().map(|(p, t)| (*p, t)));
+        key.insert(format!("{OUTSIDE}{}", dir.display()), format!("{:x}", hash(all.flat_map(|(p, t)| [p, t]))));
+    }
+    Ok(())
+}
+
+/// The directories of [`outside`] that a key has.
+pub fn outside_of(key: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    key.keys().filter_map(|k| k.strip_prefix(OUTSIDE)).map(PathBuf::from).collect()
 }
 
 /// Why an index can't be used here, if it can't.

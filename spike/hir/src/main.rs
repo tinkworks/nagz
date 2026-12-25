@@ -197,6 +197,7 @@ fn main() {
     not_linted.extend(failed);
     // A crate root rust-analyzer can't read isn't a crate for it: no file of the vfs, so the loop below never sees it.
     let roots = crate_roots(&workspace);
+    let outside = outside(&workspace, &root);
     let layouts = args.layouts.clone().unwrap_or_else(|| target_directory(&workspace, &root).join("nagz-hir"));
     workspace.set_build_scripts(scripts);
     let (db, vfs, _proc) = load_workspace(workspace, &cargo.extra_env, &load).unwrap_or_else(|e| found(&root.display(), &e));
@@ -260,7 +261,7 @@ fn main() {
     }
     if let Some(run) = facts {
         let engine = engine_of(&args, db, &vfs, &files);
-        std::process::exit(run.with_engine(engine, &not_linted));
+        std::process::exit(run.with_engine(engine, &not_linted, &outside));
     }
     if !lint(&args, db, &vfs, &files, &not_linted) {
         eprintln!("nagz-hir: not everything was linted");
@@ -492,6 +493,14 @@ fn target_directory(workspace: &ProjectWorkspace, root: &Path) -> PathBuf {
         ProjectWorkspaceKind::Cargo { cargo, .. } => AsRef::<Path>::as_ref(cargo.target_directory()).to_owned(),
         _ => root.join("target"),
     }
+}
+
+/// The directories of the packages that aren't under the root and come by a path, not from a registry or a git repository.
+fn outside(workspace: &ProjectWorkspace, root: &Path) -> Vec<PathBuf> {
+    let ProjectWorkspaceKind::Cargo { cargo, .. } = &workspace.kind else { return Vec::new() };
+    let local = cargo.packages().filter(|&p| cargo[p].is_local);
+    let dirs = local.filter_map(|p| Path::new(cargo[p].manifest.as_str()).parent().map(Path::to_owned));
+    dirs.filter(|dir| !dir.starts_with(root)).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// The root file of each target of the workspace's own packages.

@@ -55,13 +55,13 @@ impl<'a> Writer<'a> {
         self.count(o.units.len());
         for u in &o.units {
             self.out.push(u.kind as u8);
-            self.out.push(u8::from(u.leaks) | u8::from(u.private) << 1 | u8::from(u.loose) << 2);
+            self.out.push(u8::from(u.leaks) | u8::from(u.private) << 1 | u8::from(u.loose) << 2 | u8::from(u.constant) << 3);
             self.string(&u.key);
             self.number(u.start.into());
             self.print(u.sig);
             self.print(u.body);
             self.string(&u.inside);
-            for names in [&u.defines, &u.owners, &u.self_type, &u.mentions, &u.body_mentions, &u.dotted, &u.bare, &u.rooted] {
+            for names in [&u.defines, &u.owners, &u.self_type, &u.mentions, &u.body_mentions, &u.dotted, &u.bare, &u.rooted, &u.through] {
                 self.strings(names.iter());
             }
         }
@@ -212,6 +212,7 @@ impl<'a> Reader<'a> {
             leaks: flags & 1 != 0,
             private: flags & 2 != 0,
             loose: flags & 4 != 0,
+            constant: flags & 8 != 0,
             key: self.string()?,
             start: self.small()?,
             sig: self.print()?,
@@ -225,6 +226,7 @@ impl<'a> Reader<'a> {
             dotted: self.strings()?,
             bare: self.strings()?,
             rooted: self.strings()?,
+            through: self.strings()?,
         })
     }
 

@@ -26,7 +26,7 @@ fn now(texts: &Texts, old: Option<&Index>) -> Now {
 /// Brings `old` up to `now` in every way there is and compares each with a new index. Returns the new index and how many
 /// facts were kept.
 fn agrees(old: &Index, now: &Now, engine: &mut super::Engine) -> Result<(Index, usize), String> {
-    let new = build(engine, now);
+    let (new, _) = build(engine, now);
     let findings = engine.check();
     let whole = check(&new, now, &Red::default());
     if whole != findings {
@@ -38,7 +38,7 @@ fn agrees(old: &Index, now: &Now, engine: &mut super::Engine) -> Result<(Index, 
     if red.all.is_some() {
         return Ok((new, 0));
     }
-    let updated = update(engine, old, now, &red);
+    let (updated, _) = update(engine, old, now, &red);
     for (path, facts) in &new.facts {
         for ((unit, new), had) in now.files[path].units.iter().zip(facts).zip(&updated.facts[path]) {
             if new != had {
@@ -68,7 +68,7 @@ struct Seen {
 fn edits_agree(start: &Choices, edits: &[(usize, usize)]) -> Result<Seen, String> {
     let mut choices = start.clone();
     let texts = texts_of(&choices);
-    let first = build(&engine(&render(&choices), 1), &now(&texts, None));
+    let (first, _) = build(&mut engine(&render(&choices), 1), &now(&texts, None));
     let read = store::read(&store::write(&first)).map_err(|e| format!("an index doesn't read back: {e}"))?;
     if read != first {
         return Err("an index reads back as another".into());
@@ -149,6 +149,15 @@ pub enum Choice { One, @variant@ }
 pub fn giver() -> Gives { Gives }
 pub trait Leak { fn leak(&self) -> Option<u8> { None } }
 impl<T: Send> Leak for T {}
+pub trait Has { type Out; const SIZE: usize; }
+impl Has for Gives { type Out = @out@; const SIZE: usize = @size@; }
+pub type Projected = <Gives as Has>::Out;
+pub fn projects() -> <Gives as Has>::Out { loop {} }
+pub fn projects_by_alias() -> Projected { loop {} }
+impl Gives { pub const fn long() -> usize { @long@ } }
+pub enum ByMethod { A([u8; Gives::long()]), B }
+pub enum ByConst { A([u8; <Gives as Has>::SIZE]), B }
+pub fn sized() -> [Given; Gives::long()] { loop {} }
 fn through_a_method() -> impl Sized { giver().give() }
 pub fn seen() { through_a_method().leak().unwrap(); }
 ",
@@ -204,6 +213,7 @@ use low::kinds::{self, Alias, Inner, Small};
 use low::deep::Reach;
 @top_use@
 fn main() { let s = Small::new(); let t = s.clone(); t.reach(); t.own(); low::pick(); help(); }
+fn far() { low::projects(); low::projects_by_alias(); low::projects().clone(); low::sized().clone(); }
 fn uses(a: &Alias, i: &Inner) { a.clone(); i.reach().clone(); i.at.clone(); }
 @top_items@
 mod nested { @nested_use@ pub fn go(s: &low::kinds::Small) { s.reach(); s.own(); help(); } }
@@ -228,7 +238,7 @@ mod picks { use low::Choice::*; pub fn two() { let Two = 1u8; Two.clone(); } }
     ),
 ];
 
-const PARTS: [(&str, &[&str]); 33] = [
+const PARTS: [(&str, &[&str]); 36] = [
     (
         "low_mods",
         &[
@@ -326,6 +336,10 @@ const PARTS: [(&str, &[&str]); 33] = [
     ("more", &["", "pub fn help() -> Option<u8> { None }", "impl super::Holder for u8 {}", "pub struct Small;"]),
     // A file that isn't there is empty here, and its declaration goes with it: `files_at`.
     // What `through_a_method` hides, which its own text doesn't say.
+    // What a signature elsewhere says by a projection, and what an enum's size comes from.
+    ("out", &["u8", "Result<u8, u8>", "Stuck", "kinds::Alias"]),
+    ("size", &["1", "1000", "Gives::long()"]),
+    ("long", &["10", "1000", "kinds::LEN", "<Gives as Has>::SIZE + 1"]),
     // Brought in by a glob, it is what a pattern of its name means.
     ("variant", &["", "Two", "Three"]),
     ("gives", &["u8", "Stuck", "Option<Stuck>"]),
@@ -364,8 +378,8 @@ fn loaded(files: &[(&'static str, &'static str, String)]) -> (Texts, impl std::o
 
 fn shapes_agree(start: &Choices, edits: &[(usize, usize)]) -> Result<Seen, String> {
     let mut choices = start.clone();
-    let (texts, engine) = loaded(&files_at(&choices));
-    let first = build(&engine, &now(&texts, None));
+    let (texts, mut engine) = loaded(&files_at(&choices));
+    let (first, _) = build(&mut engine, &now(&texts, None));
     drop(engine);
     let (mut last, mut seen) = (first.clone(), Seen::default());
     for (n, &(slot, to)) in edits.iter().enumerate() {

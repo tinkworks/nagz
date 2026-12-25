@@ -8,7 +8,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility};
 use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 
-/// 128 bits of SipHash with fixed keys: two runs of one binary agree, and the index's key names the binary's version.
+/// 128 bits of SipHash with fixed keys: two runs of one binary agree, and the index's key has the binary.
 pub fn hash(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> u128 {
     let (mut a, mut b) = (DefaultHasher::new(), DefaultHasher::new());
     1u8.hash(&mut b);
@@ -95,6 +95,11 @@ pub struct Unit {
     pub rooted: Vec<String>,
     /// Whether its names can be read elsewhere, or be more than its paths say: a macro's, a string's, an import in a body.
     pub loose: bool,
+    /// What comes right before a name in the paths of the signature: `S` for `S::Out`, nothing for `<S as T>::Out`. Where it is a
+    /// type, the signature says what an `impl` of it does.
+    pub through: Vec<String>,
+    /// Whether it is a `const fn`: its value can be a type's size.
+    pub constant: bool,
     /// The names after a dot in the body: methods and fields, which no path finds.
     pub dotted: Vec<String>,
 }
@@ -282,6 +287,12 @@ fn paths<'t>(tokens: impl IntoIterator<Item = &'t SyntaxToken>) -> (BTreeSet<Str
     (bare, rooted)
 }
 
+/// See [`Unit::through`].
+fn through(rooted: &BTreeSet<String>) -> Vec<String> {
+    let before = rooted.iter().filter_map(|r| r.split_once(' ')).map(|(before, _)| before.rsplit("::").next().unwrap_or_default());
+    before.map(str::to_owned).collect::<BTreeSet<_>>().into_iter().collect()
+}
+
 /// The parameters that an item declares: types and constants.
 fn generics(node: &SyntaxNode) -> BTreeSet<String> {
     let lists = node.children().filter_map(ast::GenericParamList::cast);
@@ -359,6 +370,7 @@ struct Parts {
     body: Option<SyntaxNode>,
     leaks: bool,
     private: bool,
+    constant: bool,
     /// More of its identity than its name.
     header: String,
 }
@@ -385,6 +397,8 @@ impl Walk<'_> {
         bare.retain(|n| !own.contains(n) || in_body.contains(n));
         let globs = node.descendants().filter_map(ast::UseTree::cast).any(|t| t.star_token().is_some());
         self.out.units.push(Unit {
+            through: through(&paths(&sig).1),
+            constant: parts.constant,
             loose: matches!(kind, Kind::MacroRules | Kind::Opaque) || (globs && kind != Kind::Glob),
             bare: bare.into_iter().collect(),
             rooted: rooted.into_iter().collect(),
@@ -424,6 +438,7 @@ impl Walk<'_> {
         parts.body = f.body().map(|b| b.syntax().clone());
         let hidden = f.ret_type().is_some_and(|r| r.syntax().descendants().any(|n| ast::ImplTraitType::can_cast(n.kind())));
         parts.leaks = hidden || f.async_token().is_some() || f.const_token().is_some();
+        parts.constant = f.const_token().is_some();
         self.add(kind, f.syntax(), around, parts);
     }
 
@@ -493,6 +508,7 @@ impl Walk<'_> {
         let unit = self.out.units.last_mut().expect("just added");
         unit.sig = hash([around.attributes.to_le_bytes(), fingerprint(seen.iter().cloned()).to_le_bytes()]);
         unit.mentions = names(&seen, Word::Path);
+        unit.through = through(&paths(&seen).1);
         let around =
             Around { inside: around.inside.clone(), attributes: hash([around.attributes.to_le_bytes(), attributes(t).to_le_bytes()]) };
         for item in items {
@@ -525,6 +541,7 @@ impl Walk<'_> {
         let unit = self.out.units.last_mut().expect("just added");
         unit.sig = hash([around.attributes.to_le_bytes(), fingerprint(own.iter().cloned()).to_le_bytes()]);
         unit.mentions = names(&own, Word::Path);
+        unit.through = through(&paths(&own).1);
         let bounds = i.syntax().children().filter(|n| ast::GenericParamList::can_cast(n.kind()) || ast::WhereClause::can_cast(n.kind()));
         let inner = own.iter().filter(|t| t.text_range().start() >= list).cloned();
         unit.body_mentions = names(&bounds.flat_map(|n| tokens(&n).collect::<Vec<_>>()).chain(inner).collect::<Vec<_>>(), Word::Path);

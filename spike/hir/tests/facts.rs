@@ -125,6 +125,52 @@ fn a_change_that_no_edge_records_leaves_nothing_known() {
     is_refused(&dir, "other inner attributes");
 }
 
+/// What the engine couldn't lint has no fact, and an index that says it is clean isn't saved.
+#[test]
+fn an_index_of_what_was_not_read_is_not_saved() {
+    let missing = "pub fn f() { Some(1u8).unwrap(); }\nmod gone;\n";
+    let include = "pub fn f() { Some(1u8).unwrap(); }\ninclude!(\"gone.rs\");\n";
+    for (name, lib, why) in [("no-module", missing, "the file of `mod gone;`"), ("no-include", include, "the `include!` at src/lib.rs:2")] {
+        let dir = krate(name, &[("src/lib.rs", lib)]);
+        let _ = std::fs::remove_file(dir.with_extension("index"));
+        let (code, _, said) = facts(&dir, "build");
+        assert_eq!(code, 3, "{name}: {said}");
+        assert!(said.contains("not linted: ") && said.contains(why) && said.contains("not saved"), "{name}: {said}");
+        is_refused(&dir, "No such file");
+    }
+}
+
+/// A crate beside the workspace that it depends on by a path: its sources aren't among the workspace's.
+#[test]
+fn an_edit_of_a_path_dependency_outside_is_another_key() {
+    let dep = krate("outside-dep", &[("src/lib.rs", "pub fn make() -> Option<u8> { None }\n")]);
+    let dir = krate("outside", &[("src/lib.rs", "pub fn f() { dep::make().unwrap(); }\n")]);
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("a manifest");
+    let depends = format!("{manifest}\n[dependencies]\ndep = {{ package = \"outside-dep\", path = {:?} }}\n", dep.display().to_string());
+    std::fs::write(dir.join("Cargo.toml"), depends).expect("a manifest");
+    let (code, _, said) = facts(&dir, "build");
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(facts(&dir, "check").0, 0);
+    std::fs::write(dep.join("src/lib.rs"), "pub struct S; impl S { pub fn unwrap(&self) {} } pub fn make() -> S { S }\n").expect("a file");
+    is_refused(&dir, "facts-outside-dep");
+}
+
+/// cargo reads the configuration of the directories above too.
+#[test]
+fn a_configuration_above_is_part_of_the_key() {
+    let above = Path::new(env!("CARGO_TARGET_TMPDIR")).join("facts-above");
+    let _ = std::fs::remove_dir_all(&above);
+    std::fs::create_dir_all(&above).expect("a directory");
+    let made = built("below");
+    let dir = above.join("below");
+    std::fs::rename(&made, &dir).expect("the same file system");
+    assert_eq!(facts(&dir, "build").0, 0);
+    assert_eq!(facts(&dir, "check").0, 0);
+    std::fs::create_dir_all(above.join(".cargo")).expect("a directory");
+    std::fs::write(above.join(".cargo/config.toml"), "[build]\nrustflags = [\"--cfg=x\"]\n").expect("a file");
+    is_refused(&dir, "config.toml");
+}
+
 /// cargo finds an example by its place, so the package has a crate more and its manifest is the same.
 #[test]
 fn a_new_example_is_a_crate_that_an_update_sees() {

@@ -29,9 +29,15 @@ impl Run {
     pub fn new(root: &Path, file: &Path, what: Facts) -> Run {
         let start = Instant::now();
         let (texts, others) = facts::walk(root).unwrap_or_else(|e| crate::fail(&e));
-        let key = facts::key(root, &texts, &others).unwrap_or_else(|e| crate::fail(&e));
+        let mut key = facts::key(root, &texts, &others).unwrap_or_else(|e| crate::fail(&e));
         say(&format!("{} files read in {:.3} s", texts.len(), start.elapsed().as_secs_f64()));
         let had = if what == Facts::Build { Err("a new one is made".to_owned()) } else { load(file) };
+        // The same manifests have the same path dependencies: the index knows where.
+        let had = had.and_then(|old| {
+            let dirs = facts::outside_of(&old.key);
+            facts::outside(&mut key, dirs.iter().map(PathBuf::as_path))?;
+            Ok(old)
+        });
         let mut now = Now::new(key, texts, had.as_ref().ok(), |path| std::fs::read(root.join(path)).ok());
         now.packages = others
             .iter()
@@ -98,9 +104,14 @@ impl Run {
 
     /// The engine read the files after [`Run::new`] did, and cargo writes a lockfile that wasn't there: the index is of what
     /// both saw, or there is none.
-    fn as_loaded(&mut self) -> Result<(), String> {
+    fn as_loaded(&mut self, outside: &[PathBuf]) -> Result<(), String> {
         let (texts, others) = facts::walk(&self.root)?;
         let mut key = facts::key(&self.root, &texts, &others)?;
+        facts::outside(&mut key, outside.iter().map(PathBuf::as_path))?;
+        if self.old.is_err() {
+            // Nothing has said yet where they are.
+            facts::outside(&mut self.now.key, outside.iter().map(PathBuf::as_path))?;
+        }
         let lock = "Cargo.lock";
         if !self.now.key.contains_key(lock)
             && let Some(written) = key.remove(lock)
@@ -111,24 +122,24 @@ impl Run {
         if texts == self.now.texts && key == self.now.key { Ok(()) } else { Err("the workspace changed while it was read".into()) }
     }
 
-    pub fn with_engine(mut self, engine: Engine, not_linted: &[String]) -> i32 {
+    pub fn with_engine(mut self, mut engine: Engine, not_linted: &[String], outside: &[PathBuf]) -> i32 {
         not_linted.iter().for_each(|what| eprintln!("nagz-hir: not linted: {what}"));
-        if let Err(why) = self.as_loaded() {
+        if let Err(why) = self.as_loaded(outside) {
             say(&format!("not saved: {why}"));
             return 3;
         }
         let t = Instant::now();
-        let index = match &self.old {
-            Ok((old, red)) if red.all.is_none() => facts::update(&engine, old, &self.now, red),
+        let (index, missing) = match &self.old {
+            Ok((old, red)) if red.all.is_none() => facts::update(&mut engine, old, &self.now, red),
             Ok((_, red)) => {
                 say(&format!("built anew: {}", red.all.as_deref().unwrap_or_default()));
-                facts::build(&engine, &self.now)
+                facts::build(&mut engine, &self.now)
             }
             Err(why) => {
                 if self.what != Facts::Build {
                     say(&format!("built anew: {why}"));
                 }
-                facts::build(&engine, &self.now)
+                facts::build(&mut engine, &self.now)
             }
         };
         let bytes = store::write(&index);
@@ -141,15 +152,16 @@ impl Run {
         let mut code = 0;
         if self.what == Facts::Verify {
             let t = Instant::now();
-            let new = facts::build(&engine, &self.now);
+            let (new, _) = facts::build(&mut engine, &self.now);
             let differ = differences(&index, &new);
             differ.iter().for_each(|d| eprintln!("nagz-hir: verify: {d}"));
             say(&format!("verified in {:.2} s: {} differences", t.elapsed().as_secs_f64(), differ.len()));
             code = i32::from(!differ.is_empty() || store::write(&new) != bytes);
         }
-        // What wasn't read isn't in the fingerprints either, so such an index could be used where it isn't true.
-        if !not_linted.is_empty() {
-            say("not saved: not everything could be read");
+        missing.iter().for_each(|what| eprintln!("nagz-hir: not linted: {what}"));
+        // Such an index would call clean what nothing looked at.
+        if !not_linted.is_empty() || !missing.is_empty() {
+            say("not saved: not everything could be linted");
             return 3;
         }
         if code == 0 {

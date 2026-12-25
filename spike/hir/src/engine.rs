@@ -829,25 +829,14 @@ impl Engine {
         let (large, no_size) = self.each(&enums, |db, id, out| out.extend_from_slice(enum_findings(db, id)));
         placed.extend(large);
         let mut failed = Vec::new();
-        for (krate, why) in no_map {
-            let root = krate.data(&self.db).root_file_id;
-            let root = self.names.get(&root).cloned().unwrap_or_default();
-            failed.push(format!("the crate at {root}: {why}"));
-        }
+        failed.extend(self.no_crates(no_map));
         for ((_, def), why) in no_lint {
             let place = self.on_a_thread(|db| written(db, def)).ok().flatten();
             let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
             failed.push(format!("the body at {}: {why}", place.unwrap_or_else(|| format!("{def:?}"))));
         }
         failed.extend(no_size.into_iter().map(|(id, why)| format!("the enum {id:?}: {why}")));
-        for krate in self.crates() {
-            for (place, module) in self.on_a_thread(|db| unread_modules(db, krate)).unwrap_or_default() {
-                let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
-                let place = place.unwrap_or_else(|| "a module".to_owned());
-                failed.push(format!("the file of `mod {module};` at {place} is missing, can't be read or isn't UTF-8"));
-            }
-        }
-        failed.extend(self.unexpanded_includes());
+        failed.extend(self.unread());
         failed.sort();
         failed.dedup();
         self.failed = failed;
@@ -858,6 +847,28 @@ impl Engine {
         }
         let name = |p: Placed| Some((self.names.get(&p.file)?.clone(), p.line, p.col, p.lint.name(), p.message));
         placed.into_iter().filter_map(name).collect()
+    }
+
+    /// The crates that rust-analyzer panicked on, and why.
+    fn no_crates(&self, failed: impl IntoIterator<Item = (Crate, String)>) -> Vec<String> {
+        let root = |krate: Crate| self.names.get(&krate.data(&self.db).root_file_id).cloned().unwrap_or_default();
+        failed.into_iter().map(|(krate, why)| format!("the crate at {}: {why}", root(krate))).collect()
+    }
+
+    /// The files that a `mod` or an `include!` of the workspace names and rust-analyzer hasn't read: what is in them isn't linted.
+    fn unread(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        for krate in self.crates() {
+            for (place, module) in self.on_a_thread(|db| unread_modules(db, krate)).unwrap_or_default() {
+                let place = place.and_then(|(file, line)| Some(format!("{}:{line}", self.names.get(&file)?)));
+                let place = place.unwrap_or_else(|| "a module".to_owned());
+                out.push(format!("the file of `mod {module};` at {place} is missing, can't be read or isn't UTF-8"));
+            }
+        }
+        out.extend(self.unexpanded_includes());
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// What the last [`Engine::check`] couldn't lint, because rust-analyzer panicked on it. Its findings aren't known.

@@ -52,7 +52,8 @@ impl Red {
 ///
 /// Another field in a type (`Shape`) matters to who holds one: other types, constants, and the bodies whose inference met it,
 /// which their facts say ([`super::Fact::reads`]). It doesn't matter to a signature that only names it, nor to an `impl` that
-/// has it in its header. Where a name means something else (`Meaning`: an alias, a trait, an item of that name that comes or
+/// has it in its header, unless the signature or the `impl` says something through a type (`<S as T>::Out`, `S::LEN`): that
+/// can be another type once an `impl` is another. Where a name means something else (`Meaning`: an alias, a trait, an item of that name that comes or
 /// goes) every signature with the name says something else too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reach {
@@ -369,6 +370,7 @@ impl<'a> Graph<'a> {
                 // The value can be a size, or what a constant function makes of one.
                 (_, Kind::Const) => todo.push((by, Reach::Meaning)),
                 (Reach::Meaning, kind) => todo.push((by, natural(kind))),
+                (Reach::Shape, kind) if self.projects(unit) => todo.push((by, natural(kind))),
                 (Reach::Shape, Kind::Fn | Kind::Assoc | Kind::Trait) => {}
                 (Reach::Shape, Kind::Impl) if !unit.body_mentions.iter().any(|n| n == name) => {}
                 (Reach::Shape, _) => todo.push((by, Reach::Shape)),
@@ -399,9 +401,24 @@ impl<'a> Graph<'a> {
                 let of = if how == Reach::Meaning { self.owners(id) } else { self.holders(id) };
                 todo.extend(of.into_iter().map(|id| (id, Reach::Shape)));
             }
+            // `S::len()` is a length where `S` is named.
+            if unit.kind == Kind::Assoc && unit.constant {
+                todo.extend(self.owners(id).into_iter().map(|id| (id, Reach::Shape)));
+            }
             todo.extend(self.leaks.get(&id).into_iter().flatten().map(|&by| (by, natural(self.unit(by).kind))));
         }
         reached
+    }
+
+    /// Whether a unit's signature says something through a type, an alias or a trait: a projection, or a constant of one.
+    fn projects(&self, unit: &Unit) -> bool {
+        let is_type = |name: &String| {
+            let of = self.defines.get(name.as_str()).into_iter().flatten().map(|&id| self.unit(id).kind);
+            // An import of a module says nothing; one of a type does, under whatever name.
+            let upper = name.starts_with(|c: char| c.is_uppercase());
+            of.into_iter().any(|kind| matches!(kind, Kind::Adt | Kind::Alias | Kind::Trait | Kind::Opaque) || (kind == Kind::Use && upper))
+        };
+        unit.through.iter().any(|name| name.is_empty() || name == "Self" || is_type(name))
     }
 
     /// The workspace's types and traits that the header of an `impl` names: a change of the `impl` is one of theirs.

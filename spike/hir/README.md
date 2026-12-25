@@ -445,12 +445,15 @@ the warm engine has now too. `needless_borrow`, the last of #9's step 7, isn't p
   fingerprint of its signature and one of its body, the names that it defines and those that it mentions.
 - **`check`** reads the files, parses those whose text changed, and follows the change from the items that differ
   (`facts/change.rs`). Names aren't resolved there: one leads to every item that it may mean, those of its file, of its imports
-  and globs, and of the packages that what comes before it in a path can lead to. Another field in a type leads to who holds one, not to every signature that names it. What it reaches is unknown: it is
+  and globs, and of the packages that what comes before it in a path can lead to. Another field in a type leads to who holds one, not to every signature that names it, unless
+  that says something through a type (`<S as T>::Out`, `S::LEN`). What it reaches is unknown: it is
   named on stderr, nothing is said of it and the exit code is 3. The rest is reported at its place now.
 - **`update`** loads the workspace, infers only the unknown items and keeps the rest. **`verify`** does that, builds a new index
   too and compares them, reads and bytes included.
-- **Fail closed.** The key has the toolchain, the flags, every `Cargo.toml`, `Cargo.lock`, `.cargo/`, `clippy.toml` and what
-  is beside a build script. With another key, a missing or damaged file, or a change that no edge records (inner attributes, a
+- **Fail closed.** The key has the spike's own binary, the toolchain, the flags, every `Cargo.toml`, `Cargo.lock`, `.cargo/`,
+  `clippy.toml`, what is beside a build script, cargo's configuration and manifests above the root and in `CARGO_HOME`, and the
+  sources of path dependencies outside of the root. An index of a workspace
+  that wasn't read whole (a missing module, an `include!` that can't be expanded, a crate that rust-analyzer panics on) isn't saved. With another key, a missing or damaged file, or a change that no edge records (inner attributes, a
   build script's or a procedural macro's source, a module that another file now loads, a `pub use ..::*`, a call among the items
   of a macro from outside the workspace), `check` says why, reports nothing and exits with 3.
 
@@ -532,6 +535,8 @@ The engine and the index were timed at different loads, so the first two rows do
 **Known gaps:**
 
 - What a build script reads outside of its package or from the environment, and what a procedural macro reads, isn't in the key.
+- A file that cargo's configuration names by `include` isn't in the key, nor a file outside of a path dependency's directory that
+  it loads.
 - A `macro_rules!` that moves above or below its use, where two have its name, isn't seen as a change.
 - `large_enum_variant` misses an enum with a type whose layout rust-analyzer can't compute, as the warm engine does. `--index`
   has them from rustc (#32, above), and the facts could take them from there.
