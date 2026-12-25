@@ -75,6 +75,8 @@ pub(crate) enum Gate {
     ByMacro(String),
     /// A loop that calls these macros, a finding of its file's: it is none when one of them may jump ([`crate::syntax::flow`]).
     Jumps(Vec<Call>),
+    /// A macro, by its name, and whether other crates may call it: what a call of the crate's writes decides ([`crate::metavars`]).
+    Expands { name: String, public: bool },
 }
 
 /// A macro that is called.
@@ -111,6 +113,8 @@ pub(crate) enum Via {
     ByMacro(String),
     /// A loop, by the macros that it calls.
     Jumps(Vec<Call>),
+    /// A macro, as in [`Gate`].
+    Expands { name: String, public: bool },
 }
 
 /// A finding that waits for the exports.
@@ -207,7 +211,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         let waits = match &c.via {
             Via::Item => exportable,
             Via::Method(_) => exportable_method(&c.node),
-            Via::Unnamed(_) | Via::Lacks(_) | Via::ByMacro(_) | Via::Jumps(_) => true,
+            Via::Unnamed(_) | Via::Lacks(_) | Via::ByMacro(_) | Via::Jumps(_) | Via::Expands { .. } => true,
             Via::Never | Via::Entry(_) => false,
         };
         if crate::syntax::impls::has(c.lint) && !crate::syntax::impls::is_built(&c.node, config) {
@@ -281,7 +285,8 @@ pub(crate) fn check<'w>(
     for (m, module) in krate.modules.iter().enumerate() {
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
-            if !p.when.holds(config) {
+            // Those of a macro are for `metavars::check`.
+            if !p.when.holds(config) || matches!(p.gate, Gate::Expands { .. }) {
                 continue;
             }
             let mut levels = levels_of(krate, config, p.lint, module, &p.attrs);
@@ -320,7 +325,8 @@ pub(crate) fn check<'w>(
             let reach = match &p.gate {
                 Gate::Item { back } => names().reach(m, i - back),
                 Gate::Type(of) => names().reach_of(&names().types(m, of)),
-                Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) | Gate::Lacks(_) | Gate::ByMacro(_) | Gate::Jumps(_) => Reach::Private,
+                // Nothing exports it.
+                _ => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
                 && crate::item_names::is_built(krate, enumeration, variant, without_tests(), texts)
@@ -359,6 +365,7 @@ pub(crate) fn check<'w>(
                 }
             }
             let At { line, column } = p.at;
+            crate::work::found(p.lint);
             out.extend(
                 levels
                     .into_iter()
@@ -494,13 +501,20 @@ fn levels_in(
     own: &Attrs,
     counts: &dyn Fn(bool) -> bool,
 ) -> BTreeSet<crate::Level> {
+    let mut builds = builds_of(krate, config, module, own);
+    builds.retain(|&test| counts(test));
+    let module = &module.attrs;
+    let cfgs: Vec<&str> = module.cfg.iter().chain(&own.cfg).map(String::as_str).collect();
+    let levels: Vec<&str> = module.levels.iter().chain(&own.levels).map(String::as_str).collect();
+    config.levels_at(lint, &builds, &cfgs, &levels)
+}
+
+/// The builds of the crate that have a node with the attributes `own` in `module`, each by whether it has `cfg(test)`.
+pub(crate) fn builds_of(krate: &Crate<'_>, config: &Config, module: &Module<'_>, own: &Attrs) -> Vec<bool> {
     let (builds, above) = krate.may_have(module);
     let module = &module.attrs;
     let only_tests = module.test || own.test;
     let cfgs: Vec<&str> = module.cfg.iter().chain(&own.cfg).map(String::as_str).collect();
     let having = crate::builds::Having::of(krate.builds, only_tests, cfgs.iter().copied(), &config.features);
-    let levels: Vec<&str> = module.levels.iter().chain(&own.levels).map(String::as_str).collect();
-    let mut builds = config.not_left_out(builds, having.count(having.any()), &cfgs[above..]);
-    builds.retain(|&test| counts(test));
-    config.levels_at(lint, &builds, &cfgs, &levels)
+    config.not_left_out(builds, having.count(having.any()), &cfgs[above..])
 }

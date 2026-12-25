@@ -705,7 +705,9 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         // What nagz can't tell of a target's `cfg` it can't tell of this one, whatever the setting.
         let gap = KNOWN.iter().find(|k| k.tag == "cfg-target").expect("an entry");
         let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !gap.lints.contains(&lint.as_str())).collect();
-        assert!(new.is_empty(), "{cfg} with a build script: {new:?}");
+        // This one waits for the whole crate, so it takes another tool's name for off all the same (README, `any(test, has_x)`; #197).
+        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe"] } else { &[] };
+        assert_eq!(new, silent, "{cfg} with a build script");
         assert!(of_lib(&found).len() * 2 > all.len(), "{cfg}: {}", of_lib(&found).len());
     }
     // Clippy's build has `debug_assertions` or hasn't, by a profile that nagz doesn't read.

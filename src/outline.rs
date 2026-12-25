@@ -301,6 +301,7 @@ pub(crate) fn outline_of(text: &str, file: &SourceFile) -> Outline {
         bodies: may_need_safety_docs(text),
         calls_main,
         has_async: text.contains("async"),
+        has_unsafe: text.contains("unsafe"),
         paths: given_paths(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         keys: given_keys(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
         loops: over_one(text).filter_map(|at| u32::try_from(at).ok()).map(TextSize::from).collect(),
@@ -410,6 +411,17 @@ fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
     Some(out)
 }
 
+/// What the attributes of `node` and of what it is in say, up to its file; `None` when one takes it out of every build. `said` keeps what
+/// each node says, as a long body has many children to look for an attribute among.
+pub(crate) fn attrs_between(node: &SyntaxNode, said: &mut HashMap<SyntaxNode, Option<Attrs>>) -> Option<Attrs> {
+    let mut around: Vec<SyntaxNode> = node.ancestors().filter(|a| a.kind() != SyntaxKind::SOURCE_FILE).collect();
+    around.reverse();
+    around.into_iter().try_fold(Attrs::default(), |all, node| {
+        let own = said.entry(node).or_insert_with_key(|node| attrs_of(metas(node)));
+        Some(all.then(own.as_ref()?))
+    })
+}
+
 fn vis(item: &impl HasVisibility) -> Vis {
     match item.visibility().map(|v| v.kind()) {
         Some(VisibilityKind::Pub) => Vis::Public,
@@ -501,6 +513,8 @@ struct Reader<'a> {
     calls_main: bool,
     /// Whether the file may have an `async fn`, which `unused_async` may leave to the crate.
     has_async: bool,
+    /// The file has the word `unsafe`.
+    has_unsafe: bool,
     /// Where the file may give a module's file by its path.
     paths: Vec<TextSize>,
     /// Where it has an attribute whose key a macro's call gives.
@@ -628,6 +642,9 @@ impl Reader<'_> {
         if self.has_async {
             crate::syntax::uses::unused_async::candidates(node, &mut candidates);
         }
+        if self.has_unsafe {
+            crate::metavars::candidates(node, &mut candidates);
+        }
         // Those of a module's items are theirs.
         if node.kind() != SyntaxKind::MODULE && !those_in(&self.loops, node).is_empty() {
             loops::candidates(node, &mut candidates);
@@ -644,6 +661,7 @@ impl Reader<'_> {
                 Via::Lacks(what) => Gate::Lacks(what.clone()),
                 Via::ByMacro(name) => Gate::ByMacro(name.clone()),
                 Via::Jumps(calls) => Gate::Jumps(calls.clone()),
+                Via::Expands { name, public } => Gate::Expands { name: name.clone(), public: *public },
                 // What nothing exports waits for its traits, if it has any.
                 _ if !c.traits.is_empty() || !c.hides.is_empty() => Gate::Never,
                 _ => continue,

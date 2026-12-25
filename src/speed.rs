@@ -7,33 +7,36 @@
 
 use allocation_counter::{measure, opt_out};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What isn't in a [`metered`]: reading, parsing, the module tree, the walk and the levels.
 const REST: &str = "rest";
 
 /// What a meter counted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Work {
     pub(crate) allocations: u64,
     pub(crate) calls: u64,
+    /// The lints that found something while it was the innermost.
+    pub(crate) found: BTreeSet<&'static str>,
 }
 
 thread_local! {
     static COUNTS: RefCell<BTreeMap<&'static str, Work>> = const { RefCell::new(BTreeMap::new()) };
     /// The allocations in the meters that the one that is open has in it.
     static INNER: Cell<u64> = const { Cell::new(0) };
-    static ON: Cell<bool> = const { Cell::new(false) };
+    /// The innermost meter that is open; none on a thread that doesn't count.
+    static OPEN: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 /// [`crate::work::metered`]: the work of `check` counts for `name`, without that of the meters in it.
 pub(crate) fn metered<R>(name: &'static str, check: impl FnOnce() -> R) -> R {
-    if !ON.get() {
-        return check();
-    }
+    let Some(outer) = OPEN.get() else { return check() };
+    OPEN.set(Some(name));
     let around = INNER.replace(0);
     let mut out = None;
     let all = measure(|| out = Some(check())).count_total;
+    OPEN.set(Some(outer));
     let own = all - INNER.replace(around + all);
     opt_out(|| {
         COUNTS.with_borrow_mut(|counts| {
@@ -45,21 +48,31 @@ pub(crate) fn metered<R>(name: &'static str, check: impl FnOnce() -> R) -> R {
     out.expect("it ran")
 }
 
-/// [`crate::work::counting`]: whether this thread counts.
-pub(crate) fn counting() -> bool {
-    ON.get()
+/// [`crate::work::found`]: `lint` found something, in the meter that is open.
+pub(crate) fn found(lint: crate::Lint) {
+    if let Some(name) = OPEN.get() {
+        opt_out(|| {
+            COUNTS.with_borrow_mut(|counts| {
+                counts.entry(name).or_default().found.insert(lint.name());
+            });
+        });
+    }
 }
 
-/// [`crate::work::carry`]: on a worker of a thread that counts, the work of `run` there, rest included.
-pub(crate) fn carry<R>(counting: bool, run: impl FnOnce() -> R) -> (R, BTreeMap<&'static str, Work>) {
-    if !counting {
-        return (run(), BTreeMap::new());
-    }
+/// [`crate::work::counting`]: the meter that is open, on a thread that counts.
+pub(crate) fn counting() -> Option<&'static str> {
+    OPEN.get()
+}
+
+/// [`crate::work::carry`]: on a worker of a thread that counts, the work of `run` there. What no meter there has is of the one
+/// that was open where the worker was started.
+pub(crate) fn carry<R>(counting: Option<&'static str>, run: impl FnOnce() -> R) -> (R, BTreeMap<&'static str, Work>) {
+    let Some(open) = counting else { return (run(), BTreeMap::new()) };
     let mut out = None;
-    let mut counted = counts(|| out = Some(run()));
-    // The worker's rest is the rest of the call that started it.
-    if let Some(rest) = counted.get_mut(REST) {
-        rest.calls = rest.calls.saturating_sub(1);
+    let mut counted = counts_in(open, || out = Some(run()));
+    // It is no call of its own, but a part of the one that started it.
+    if let Some(work) = counted.get_mut(open) {
+        work.calls = work.calls.saturating_sub(1);
     }
     (out.expect("it ran"), counted)
 }
@@ -72,6 +85,7 @@ pub(crate) fn carried(counted: BTreeMap<&'static str, Work>) {
                 let work = counts.entry(name).or_default();
                 work.allocations += more.allocations;
                 work.calls += more.calls;
+                work.found.extend(more.found);
             }
         });
     });
@@ -79,10 +93,15 @@ pub(crate) fn carried(counted: BTreeMap<&'static str, Work>) {
 
 /// The work of `run` on this thread and on the workers it starts, by meter.
 fn counts(run: impl FnOnce()) -> BTreeMap<&'static str, Work> {
+    counts_in(REST, run)
+}
+
+/// [`counts`], with `open` as the meter of what isn't in another.
+fn counts_in(open: &'static str, run: impl FnOnce()) -> BTreeMap<&'static str, Work> {
     COUNTS.take();
-    ON.set(true);
-    metered(REST, run);
-    ON.set(false);
+    OPEN.set(Some(open));
+    metered(open, run);
+    OPEN.set(None);
     INNER.set(0);
     COUNTS.take()
 }
@@ -99,6 +118,10 @@ mod tests {
     /// How much more than its numbers a meter may count: what the standard library does differently on another system.
     const SLACK_PERCENT: u64 = 2;
 
+    /// The ported lints that no fixture has a finding of: `macro_use_imports` needs the macros of another crate, and nagz says
+    /// nothing without them.
+    const NEVER_FOUND: &[Lint] = &[Lint::MacroUseImports];
+
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Record {
@@ -112,8 +135,11 @@ mod tests {
     struct Entry {
         allocations: u64,
         calls: u64,
-        /// How many lints the meter has.
-        lints: u64,
+        /// The lints whose work it is. Each lint is in one line.
+        lints: Vec<String>,
+        /// Lints of other lines that have a part here, or whose findings pass through.
+        #[serde(default)]
+        also: Vec<String>,
         why: Option<String>,
     }
 
@@ -140,20 +166,34 @@ mod tests {
         Memory::new(files)
     }
 
-    /// The work of a run on `files`, after one run that sets up what a process sets up once.
-    fn cost(files: &dyn Files) -> Counted {
+    /// Every lint on.
+    fn every_lint() -> Config {
         let mut config = Config::with_every_preview();
         // At allow, these look at nothing.
         for lint in crate::syntax::scan::ON_DEMAND {
             config.set_on_command_line(lint.name(), crate::Level::Warn);
         }
+        config
+    }
+
+    /// The work of a run on `files`, after one run that sets up what a process sets up once.
+    fn cost(files: &dyn Files) -> Counted {
+        let config = every_lint();
         let run = || drop(lint_files(files, &config, &mut Cache::default(), 1));
         run();
         counts(run)
     }
 
+    /// The most that a meter with a line of `n` may count.
     fn most(n: u64) -> u64 {
         n + n * SLACK_PERCENT / 100
+    }
+
+    /// The most allocations that the meter of `entry` may count. One with no lint has less slack than a new lint's budget, however
+    /// much it counts: the work of a lint that no meter is around would hide there.
+    fn most_allocations(entry: &Entry, budget: u64) -> u64 {
+        let most = most(entry.allocations);
+        if entry.lints.is_empty() { most.min(entry.allocations + budget / 2) } else { most }
     }
 
     /// What is wrong with `counted`, by `record`.
@@ -164,13 +204,15 @@ mod tests {
                 out.push(format!("{name} has no line: {work:?}"));
                 continue;
             };
-            for (what, now, then) in [("allocations", work.allocations, entry.allocations), ("calls", work.calls, entry.calls)] {
-                if now > most(then) {
-                    out.push(format!("{name} has {now} {what}, more than its {then} and {SLACK_PERCENT}%"));
+            let allocations = (work.allocations, entry.allocations, most_allocations(entry, record.budget));
+            for (what, (now, then, most)) in [("allocations", allocations), ("calls", (work.calls, entry.calls, most(entry.calls)))] {
+                if now > most {
+                    out.push(format!("{name} has {now} {what}, more than its {then} and the slack, {most}"));
                 }
             }
-            if entry.lints > 0 && entry.allocations > record.budget * entry.lints && entry.why.as_ref().is_none_or(String::is_empty) {
-                let (n, lints, budget) = (entry.allocations, entry.lints, record.budget);
+            let lints = entry.lints.len() as u64;
+            if lints > 0 && entry.allocations > record.budget * lints && entry.why.as_ref().is_none_or(String::is_empty) {
+                let (n, budget) = (entry.allocations, record.budget);
                 out.push(format!("{name} may have {n} allocations for {lints} lints: more than {budget} each needs a `why`"));
             }
         }
@@ -178,6 +220,38 @@ mod tests {
         out.extend(
             gone.map(|name| format!("{name} has a line and counts nothing: the corpus has none of what it looks at, or it is gone")),
         );
+        out
+    }
+
+    /// What is wrong with the lints of the lines, each of `all` in one, and with where they `found` something: in the meter of
+    /// their line, or in one that says `also`.
+    fn misplaced(found: &Counted, record: &Record, all: &BTreeSet<&str>) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut of: BTreeMap<&str, &str> = BTreeMap::new();
+        for (meter, entry) in &record.meters {
+            for lint in &entry.lints {
+                if let Some(other) = of.insert(lint, meter) {
+                    out.push(format!("{lint} is in the line of {other} and in that of {meter}: a lint has one meter"));
+                }
+            }
+        }
+        out.extend(all.iter().filter(|lint| !of.contains_key(*lint)).map(|lint| format!("{lint} is in no line")));
+        out.extend(of.keys().filter(|lint| !all.contains(*lint)).map(|lint| format!("{lint} has a line and is no lint of the syntax")));
+        for (meter, work) in found {
+            let entry = record.meters.get(*meter);
+            let has = |lint: &str| entry.is_some_and(|e| e.lints.iter().chain(&e.also).any(|l| l == lint));
+            out.extend(work.found.iter().filter(|lint| !has(lint)).map(|lint| {
+                let own = of.get(lint).unwrap_or(&"a line of its own");
+                format!("{lint} found something in the meter {meter}, which doesn't have it: call it through `metered`, in {own}")
+            }));
+        }
+        for (meter, entry) in &record.meters {
+            let finds = |lint: &&String| found.get(meter.as_str()).is_some_and(|w| w.found.contains(lint.as_str()));
+            let silent = |lint: &&String| !finds(lint) && !NEVER_FOUND.iter().any(|l| l.name() == lint.as_str());
+            out.extend(entry.lints.iter().chain(&entry.also).filter(silent).map(|lint| {
+                format!("{lint} is in the line of {meter} and finds nothing there in the fixtures: it is another's, or has no fixture")
+            }));
+        }
         out
     }
 
@@ -191,15 +265,15 @@ mod tests {
         rows.sort_by_key(|(name, w)| (std::cmp::Reverse(w.allocations), **name));
         for (name, w) in rows {
             let entry = record.meters.get(*name);
-            let lints = entry.map_or(0, |e| e.lints);
+            let lints = entry.map_or(0, |e| e.lints.len() as u64);
             let each = w.allocations.checked_div(lints).map_or(String::new(), |n| n.to_string());
             let recorded = entry.map_or("none".into(), |e| e.allocations.to_string());
             let (n, calls) = (w.allocations, w.calls);
             writeln!(out, "| {name} | {lints} | {n} | {each} | {:.2}% | {recorded} | {calls} |", share(n)).unwrap();
         }
-        let linting = |name: &&str| record.meters.get(*name).is_some_and(|e| e.lints > 0);
+        let linting = |name: &&str| record.meters.get(*name).is_some_and(|e| !e.lints.is_empty());
         let of_lints: u64 = counted.iter().filter(|(name, _)| linting(name)).map(|(_, w)| w.allocations).sum();
-        let lints: u64 = record.meters.values().map(|e| e.lints).sum();
+        let lints = record.meters.values().map(|e| e.lints.len() as u64).sum::<u64>();
         let each = of_lints / lints.max(1);
         let budget = record.budget;
         writeln!(
@@ -211,7 +285,7 @@ mod tests {
         out
     }
 
-    /// `text` with the numbers of `counted`: a new meter gets a line with no lint, for its author to say how many it has.
+    /// `text` with the numbers of `counted`: a new meter gets a line with no lint, for its author to say which it has.
     fn updated(text: &str, record: &Record, counted: &Counted) -> String {
         let head = &text[..text.find("[meters]").expect("the record has `[meters]`")];
         let mut out = format!("{head}[meters]\n");
@@ -219,8 +293,11 @@ mod tests {
             let old = record.meters.get(*name);
             let why =
                 old.and_then(|e| e.why.as_ref()).map_or(String::new(), |why| format!(", why = {}", serde_json::Value::from(why.as_str())));
-            let (n, calls, lints) = (w.allocations, w.calls, old.map_or(0, |e| e.lints));
-            writeln!(out, "{name} = {{ allocations = {n}, calls = {calls}, lints = {lints}{why} }}").unwrap();
+            let names = |names: &[String]| format!("[{}]", names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "));
+            let lints = names(old.map_or(&[], |e| &e.lints));
+            let also = old.filter(|e| !e.also.is_empty()).map_or(String::new(), |e| format!(", also = {}", names(&e.also)));
+            let (n, calls) = (w.allocations, w.calls);
+            writeln!(out, "{name} = {{ allocations = {n}, calls = {calls}, lints = {lints}{also}{why} }}").unwrap();
         }
         out
     }
@@ -241,16 +318,101 @@ mod tests {
             return;
         }
         println!("{}", table(&counted, &record));
-        let mut wrong = judge(&counted, &record);
-        let lints: u64 = record.meters.values().map(|e| e.lints).sum();
-        // Those that need types have no part in the walk over the syntax.
-        let here = Lint::ALL.iter().filter(|lint| !lint.needs_types()).count();
-        if lints != here as u64 {
-            wrong.push(format!("the meters have {lints} lints and nagz has {here}"));
-        }
+        let wrong = judge(&counted, &record);
         let help = "Make it look at less. If it must cost that, `NAGZ_SPEED_UPDATE=1 cargo t no_meter_counts` writes the numbers to \
                     tests/speed/record.toml, and a `why` there says why (README, \"Speed\")";
         assert!(wrong.is_empty(), "{}\n{help}", wrong.join("\n"));
+    }
+
+    /// The paths of the files under `dir`, in it and below it.
+    fn files_below(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { files_below(&path, out) } else { out.push(path) }
+        }
+    }
+
+    /// The crates of the fixtures as the scoreboard makes them: one of each `x.rs.txt`, with the options in `x.clippy.toml` and the
+    /// files in `x/`, and one of each `x.toml.txt`, a manifest.
+    fn fixtures() -> Vec<Memory> {
+        let mut all = Vec::new();
+        files_below(&at("fixtures"), &mut all);
+        all.sort();
+        let read = |path: &Path| std::fs::read(path).unwrap();
+        let mut out = Vec::new();
+        for path in &all {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if name.ends_with(".toml.txt") {
+                out.push(Memory::new([(PathBuf::from("Cargo.toml"), read(path)), (PathBuf::from("src/lib.rs"), Vec::new())]));
+                continue;
+            }
+            let Some(name) = name.strip_suffix(".rs.txt") else { continue };
+            let text = read(path);
+            let edition = if path.parent().unwrap().ends_with("edition-2021") { 2021 } else { 2024 };
+            let root = if text.starts_with(b"// bin: ") { "src/main.rs" } else { "src/lib.rs" };
+            let manifest = format!("[package]\nname = \"fixture\"\nedition = \"{edition}\"\n");
+            let mut files = vec![(PathBuf::from("Cargo.toml"), manifest.into_bytes()), (root.into(), text)];
+            let options = path.with_file_name(format!("{name}.clippy.toml"));
+            if options.is_file() {
+                files.push(("clippy.toml".into(), read(&options)));
+            }
+            let beside = path.with_file_name(name);
+            for loaded in all.iter().filter(|p| p.starts_with(&beside)) {
+                let to = loaded.strip_prefix(path.parent().unwrap()).unwrap().to_str().unwrap();
+                files.push((Path::new("src").join(to.strip_suffix(".txt").unwrap_or(to)), read(loaded)));
+            }
+            out.push(Memory::new(files));
+        }
+        out
+    }
+
+    /// A lint that is called without `metered`, or in the meter of others that don't name it, has its findings there.
+    #[test]
+    fn every_lint_finds_in_its_own_meter() {
+        let record: Record = toml::from_str(&std::fs::read_to_string(at("tests/speed/record.toml")).unwrap()).unwrap();
+        let config = every_lint();
+        let crates = fixtures();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut found = Counted::new();
+            while let Some(files) = crates.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                for (name, work) in counts(|| drop(lint_files(files, &config, &mut Cache::default(), 1))) {
+                    found.entry(name).or_default().found.extend(work.found);
+                }
+            }
+            found
+        };
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut found = Counted::new();
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+            for (name, work) in workers.into_iter().flat_map(|w| w.join().unwrap()) {
+                found.entry(name).or_default().found.extend(work.found);
+            }
+        });
+        // Those that need types have no part in the walk over the syntax.
+        let all: BTreeSet<&str> = Lint::ALL.iter().filter(|lint| !lint.needs_types()).map(|lint| lint.name()).collect();
+        let wrong = misplaced(&found, &record, &all);
+        assert!(wrong.is_empty(), "{}\nThe lines are in tests/speed/record.toml (README, \"Speed\")", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_lint_has_one_meter_and_finds_in_it() {
+        let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let line = |lints: &[&str], also: &[&str]| Entry { allocations: 1, calls: 1, lints: names(lints), also: names(also), why: None };
+        let wrong = |lines: &[(&str, Entry)], found: &[(&'static str, &[&'static str])]| {
+            let record = Record { budget: 100, meters: lines.iter().map(|(name, e)| ((*name).to_string(), e.clone())).collect() };
+            let found = found.iter().map(|(name, lints)| (*name, Work { found: lints.iter().copied().collect(), ..Work::default() }));
+            misplaced(&found.collect(), &record, &BTreeSet::from(["a", "b"])).len()
+        };
+        let right = [("one", line(&["a"], &[])), ("two", line(&["b"], &["a"])), ("rest", line(&[], &[]))];
+        assert_eq!(wrong(&right, &[("one", &["a"]), ("two", &["a", "b"])]), 0);
+        assert_eq!(wrong(&right, &[("one", &["a"]), ("two", &["a", "b"]), ("rest", &["a"])]), 1, "without a meter");
+        assert_eq!(wrong(&right, &[("one", &["a", "b"]), ("two", &["a", "b"])]), 1, "in another's meter");
+        assert_eq!(wrong(&right, &[("one", &["a"]), ("two", &["b"])]), 1, "an `also` that isn't so");
+        assert_eq!(wrong(&right[..1], &[("one", &["a"])]), 1, "a lint without a line");
+        let twice = [("one", line(&["a"], &[])), ("two", line(&["a", "b"], &[]))];
+        assert_eq!(wrong(&twice, &[("one", &["a"]), ("two", &["a", "b"])]), 1, "a lint with two");
     }
 
     #[test]
@@ -318,18 +480,24 @@ mod tests {
                 boxes(2);
             });
         });
-        let work = |allocations, calls| Work { allocations, calls };
+        let work = |allocations, calls| Work { allocations, calls, ..Work::default() };
         assert_eq!(counted, BTreeMap::from([("rest", work(3, 1)), ("outer", work(7, 1)), ("inner", work(8, 2))]));
     }
 
     #[test]
     fn a_rise_a_new_meter_and_a_costly_lint_need_a_line() {
-        let entry = |allocations, lints, why: Option<&str>| Entry { allocations, calls: 10, lints, why: why.map(String::from) };
+        let entry = |allocations, lints: usize, why: Option<&str>| Entry {
+            allocations,
+            calls: 10,
+            lints: (0..lints).map(|i| i.to_string()).collect(),
+            also: Vec::new(),
+            why: why.map(String::from),
+        };
         let record = |entries: &[(&str, Entry)]| Record {
             budget: 100,
             meters: entries.iter().map(|(name, e)| ((*name).to_string(), e.clone())).collect(),
         };
-        let work = |allocations, calls| Work { allocations, calls };
+        let work = |allocations, calls| Work { allocations, calls, ..Work::default() };
         let one = |w: Work, e: Entry| judge(&BTreeMap::from([("a", w)]), &record(&[("a", e)])).len();
         assert_eq!(one(work(102, 10), entry(100, 1, None)), 0, "the slack");
         assert_eq!(one(work(103, 10), entry(100, 1, None)), 1, "a rise");
@@ -340,6 +508,9 @@ mod tests {
         assert_eq!(one(work(150, 10), entry(150, 1, Some("it parses"))), 0, "with a reason");
         assert_eq!(one(work(150, 10), entry(150, 2, None)), 0, "two lints");
         assert_eq!(one(work(150, 10), entry(150, 0, None)), 0, "no lint");
+        // 2% of these is more than the budget of a new lint, which could hide there without a meter.
+        assert_eq!(one(work(10_050, 10), entry(10_000, 0, None)), 0, "the slack of what no lint has");
+        assert_eq!(one(work(10_051, 10), entry(10_000, 0, None)), 1, "a new lint's work in what no lint has");
         assert_eq!(judge(&BTreeMap::from([("a", work(1, 1))]), &record(&[])).len(), 1, "a new meter");
         assert_eq!(judge(&BTreeMap::new(), &record(&[("a", entry(1, 1, None))])).len(), 1, "a meter that is gone");
     }

@@ -77,6 +77,7 @@ fn check_build(krate: &Crate<'_>, config: &Config, root: &Path, test: bool, out:
             }
             let At { line, column } = first.at;
             let message = format!("file is loaded as a module multiple times: `{shown}`");
+            crate::work::found(Lint::DuplicateMod);
             out.push((first.from.clone(), Finding { lint: Lint::DuplicateMod, level, line, column, message }));
         }
     }

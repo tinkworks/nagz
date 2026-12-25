@@ -312,6 +312,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
                 &cfgs,
                 &levels,
             );
+            crate::work::found(Lint::MissingSafetyDoc);
             let found = !levels.is_empty() && looked_at() && u.docs.missing(module.file, read);
             let At { line, column } = u.at;
             let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into() };

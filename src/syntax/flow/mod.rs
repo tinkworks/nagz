@@ -66,7 +66,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         }
         K::STMT_LIST => {
             if let Some(place) = outside {
-                nesting::in_arguments(node, place, config, sink);
+                crate::work::metered("excessive_nesting", || nesting::in_arguments(node, place, config, sink));
             }
             assignments::reserve_after_initialization(node, sink);
             units::final_unit(node, sink);

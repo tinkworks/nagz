@@ -409,6 +409,7 @@ fn lint_for(
     let mut out = Vec::new();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
+        crate::work::found(lint);
         if inner.constant && is_allowed_in_consts(lint, config) {
             return;
         }
@@ -430,24 +431,17 @@ fn lint_for(
         match node.kind() {
             SyntaxKind::MACRO_CALL => {
                 if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                    let std = metered("std_macros", || std_macro(&call)).filter(|_| !own.defines(&call));
-                    if let Some((lint, message)) = std.or_else(|| metered("renamed_std_macros", || own.alias(&call).and_then(std_named))) {
-                        let scope = if lint == Lint::Panic { &tokens::Scope::outside(&node) } else { &outside };
-                        report(lint, &node, head_start(&node), message.into(), scope);
-                    }
-                    let found = metered("macro_arguments", || tokens::macro_arguments(&call, &names)).into_iter();
-                    for found in found.filter(|f| !is_own_macro(f.lint, own)) {
-                        report(found.lint, &node, found.start, found.message.into(), &found.scope);
-                    }
+                    on_macro_call(&call, own, &names, &mut report);
                 }
             }
             SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::CALL_EXPR | SyntaxKind::REF_EXPR | SyntaxKind::ARRAY_EXPR => {
-                if let Some((lint, message)) =
-                    metered("unwrap_and_bytes", || ast::Expr::cast(node.clone()).and_then(|e| expression(&e, None, &names)))
-                {
-                    let scope = if matches!(lint, Lint::ExpectUsed | Lint::UnwrapUsed) { &tokens::Scope::outside(&node) } else { &outside };
-                    report(lint, &node, tokens::expr_start(&node), message.into(), scope);
-                }
+                metered("unwrap_and_bytes", || {
+                    if let Some((lint, message)) = ast::Expr::cast(node.clone()).and_then(|e| expression(&e, None, &names)) {
+                        let on_panics = matches!(lint, Lint::ExpectUsed | Lint::UnwrapUsed);
+                        let scope = if on_panics { &tokens::Scope::outside(&node) } else { &outside };
+                        report(lint, &node, tokens::expr_start(&node), message.into(), scope);
+                    }
+                });
             }
             SyntaxKind::CLOSURE_EXPR => {
                 if let Some(c) = ast::ClosureExpr::cast(node.clone()) {
@@ -486,9 +480,11 @@ fn lint_for(
             }
             _ => {}
         }
-        if let Some((start, message)) = metered("unsafe_code", || unsafe_code(&node, own)) {
-            report(Lint::UnsafeCode, &node, start, message, &outside);
-        }
+        metered("unsafe_code", || {
+            if let Some((start, message)) = unsafe_code(&node, own) {
+                report(Lint::UnsafeCode, &node, start, message, &outside);
+            }
+        });
         metered("std_macro_arguments", || crate::syntax::lint(&node, config, own, &mut report));
     }
     // `restriction` on the command line is a finding of each crate, which clippy gives no place but the first of its root.
@@ -505,6 +501,29 @@ fn lint_for(
     }
     crate::syntax::shadows::drop_shadowed(&mut out, &config.on);
     out
+}
+
+/// What the lints on a call of one of std's macros say of `call`, and those that read the tokens of its arguments.
+fn on_macro_call(
+    call: &ast::MacroCall,
+    own: &OwnMacros<'_>,
+    names: &tokens::Names,
+    report: &mut dyn FnMut(Lint, &SyntaxNode, TextSize, String, &tokens::Scope),
+) {
+    metered("std_macros", || {
+        let std = std_macro(call).filter(|_| !own.defines(call));
+        let std = std.or_else(|| metered("renamed_std_macros", || own.alias(call).and_then(std_named)));
+        if let Some((lint, message)) = std {
+            let scope = if lint == Lint::Panic { &tokens::Scope::outside(call.syntax()) } else { &tokens::Scope::default() };
+            report(lint, call.syntax(), head_start(call.syntax()), message.into(), scope);
+        }
+    });
+    metered("macro_arguments", || {
+        let found = tokens::macro_arguments(call, names).into_iter();
+        for found in found.filter(|f| !is_own_macro(f.lint, own)) {
+            report(found.lint, call.syntax(), found.start, found.message.into(), &found.scope);
+        }
+    });
 }
 
 /// What `unwrap_used`, `expect_used` or `byte_char_slices` says of `e` itself. `call` is the macro call that `e` is an argument of,

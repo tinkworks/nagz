@@ -1,11 +1,11 @@
 {
   "clippy::allow_attributes": {
-    "both": 428,
+    "both": 431,
     "nagz_only": 0,
     "clippy_only": 14
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 608,
+    "both": 614,
     "nagz_only": 0,
     "clippy_only": 16
   },
@@ -441,6 +441,11 @@
   },
   "clippy::lint_groups_priority": {
     "both": 10,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::macro_metavars_in_unsafe": {
+    "both": 33,
     "nagz_only": 0,
     "clippy_only": 0
   },

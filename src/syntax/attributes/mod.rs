@@ -70,7 +70,10 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, report: &mut dyn FnMut(&
 fn of_list(list: &list::List, node: &SyntaxNode, config: &Config) -> Vec<Found> {
     use SyntaxKind as K;
     let mut found: Vec<Found> = Vec::new();
-    let mut collect = |lint: Lint, _: &SyntaxNode, at: TextSize, message: Cow<'static, str>| found.push((lint, at, message));
+    let mut collect = |lint: Lint, _: &SyntaxNode, at: TextSize, message: Cow<'static, str>| {
+        crate::work::found(lint);
+        found.push((lint, at, message));
+    };
     let is_item = is_item(node);
     if is_item {
         metered("docs", || docs::four_slashes(node, list, &mut collect));
