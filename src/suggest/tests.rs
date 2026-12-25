@@ -261,6 +261,10 @@ fn no_edit_changes_what_binds() {
         (Lint::BlocksInConditions, "let res = 1; if { let q = x; q > 1 } { g(res) }"),
         (Lint::NeedlessBoolAssign, "let c = if a { x = true } else { x = false };"),
         (Lint::MatchSingleBinding, "let a = match b { _ => c + d } * 2;"),
+        (Lint::MatchSingleBinding, "let a = b && match c { _ => d || e };"),
+        (Lint::MatchSingleBinding, "let a = match b { _ => (c || d) } && e;"),
+        (Lint::MatchSingleBinding, "if let true = match a { _ => b || c } {}"),
+        (Lint::MatchSingleBinding, "let a = 1..match b { _ => c..d };"),
         // Clippy's isn't Rust, or a value would go.
         (Lint::InfallibleDestructuringMatch, "let mut a = match b { W(mut c) => c };"),
         (Lint::InfallibleDestructuringMatch, "let a = match b { W(c, ..) => c };"),
@@ -277,11 +281,48 @@ fn no_edit_changes_what_binds() {
         // rustc's printer has its own spaces in these, and clippy writes no name for the field.
         (Lint::UnnestedOrPatterns, "if let A::<u8, u8>(1) | A::<u8, u8>(2) = c {}"),
         (Lint::UnnestedOrPatterns, "if let S { a } | S { a: 1 } = c {}"),
+        // Clippy drops the parentheses of a range, which isn't Rust there.
+        (Lint::UnnestedOrPatterns, "if let Some(&(1..=2)) | Some(&(4..=5)) = c {}"),
+        (Lint::UnnestedOrPatterns, "if let (&mut (1..=2), 1) | (&mut (1..=2), 2) = c {}"),
+        (Lint::UnnestedOrPatterns, "if let [(1..), 0] | [(1..), 2] = c {}"),
+        (Lint::UnnestedOrPatterns, "if let [a @ (1..), 0] | [a @ (1..), 2] = c {}"),
     ];
     for (lint, text) in cases {
         let text = format!("fn f() {{ {text} }}\n");
         assert_eq!(suggested(lint, &text, &only(lint)), (Vec::new(), 1), "{lint:?} in {text}");
     }
+}
+
+/// Clippy writes no `;` after a call in a `macro_rules!`: `println! { "a" } g()` would be `println!( "a" ) g()`.
+#[test]
+fn a_call_in_braces_in_a_macro_is_only_changed_before_a_semicolon() {
+    let lint = Lint::NonstandardMacroBraces;
+    let of = |body: &str| format!("macro_rules! m {{ ($a:expr) => {{ {body} }} }}\n");
+    for body in ["println! { \"{}\", $a } g();", "println! { \"{}\", $a }", "vec! { $a }"] {
+        assert_eq!(suggested(lint, &of(body), &only(lint)), (Vec::new(), 1), "{body}");
+    }
+    for (before, after) in [("println! { \"{}\", $a } /* b */ ; g();", "println!( \"{}\", $a ) /* b */ ; g();"), ("vec! ($a)", "vec![$a]")]
+    {
+        assert_eq!(fixed(lint, &of(before)).0, of(after));
+    }
+}
+
+/// Before edition 2021, `[a].into_iter()` gives a `&a`, and clippy writes `let x = a`.
+#[test]
+fn an_array_by_value_is_written_as_a_let_from_edition_2021() {
+    let lint = Lint::SingleElementLoop;
+    let in_edition = |edition| {
+        let mut config = only(lint);
+        config.flow.edition = edition;
+        config
+    };
+    let text = "fn f() { for x in [a].into_iter() { g(x); } }\n";
+    for edition in [2015, 2018] {
+        assert_eq!(suggested(lint, text, &in_edition(edition)), (Vec::new(), 1), "{edition}");
+        let by_reference = text.replace("into_iter", "iter");
+        assert_eq!(fixed_with(lint, &by_reference, &in_edition(edition)).0, "fn f() { {\nlet x = &a; g(x); } }\n");
+    }
+    assert_eq!(fixed_with(lint, text, &in_edition(2021)).0, "fn f() { {\nlet x = a; g(x); } }\n");
 }
 
 /// Each was compared with what clippy 1.100.1 suggests, as every fixture is (`scripts/scoreboard.py fixtures`).

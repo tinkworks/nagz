@@ -103,6 +103,20 @@ pub(super) fn nested(node: &SyntaxNode) -> Option<(TextRange, String)> {
     (out.chars().count() <= 78).then(|| (pat.syntax().text_range(), out))
 }
 
+/// A range that had parentheses, or may have had them: clippy writes `&(1..=2)` as `&1..=2`, which isn't Rust.
+fn range(pat: &Pat) -> Option<&SyntaxNode> {
+    match pat {
+        Pat::Leaf(_, Some(node)) if node.kind() == SyntaxKind::RANGE_PAT => Some(node),
+        _ => None,
+    }
+}
+
+/// `1..` is no pattern of a slice without its parentheses, nor is `a @ 1..`.
+fn is_open_range(pat: &Pat) -> bool {
+    let pat = if let Pat::Binding { sub, .. } = pat { sub } else { pat };
+    range(pat).and_then(SyntaxNode::last_token).is_some_and(|t| t.kind() == SyntaxKind::DOT2)
+}
+
 /// Write `pat` as rustc's `pprust` does.
 fn print(pat: &Pat, out: &mut String) -> Option<()> {
     fn all(pats: &[Pat], between: &str, out: &mut String) -> Option<()> {
@@ -153,6 +167,7 @@ fn print(pat: &Pat, out: &mut String) -> Option<()> {
             out.push_str(" @ ");
             under(sub, false, out)?;
         }
+        Pat::Ref(inner, _) if range(inner).is_some() => return None,
         Pat::Ref(inner, mutable) => {
             out.push_str(if *mutable { "&mut " } else { "&" });
             under(inner, !mutable, out)?;
@@ -162,6 +177,7 @@ fn print(pat: &Pat, out: &mut String) -> Option<()> {
             all(pats, ", ", out)?;
             out.push_str(if pats.len() == 1 { ",)" } else { ")" });
         }
+        Pat::Slice(pats) if pats.iter().any(is_open_range) => return None,
         Pat::Slice(pats) => {
             out.push('[');
             all(pats, ", ", out)?;

@@ -186,9 +186,12 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
   before the module, or last, may not end where the item does;
 - `manual_c_str_literals` on a literal in parentheses or with a nul in the middle, which clippy writes as no literal of Rust's;
 - `nonstandard_macro_braces` on a call in braces that a block ends in, other than `print!` and its kin: clippy ends it with a `;`, and the value would go;
+  and on one in braces in a `macro_rules!` with no `;` after it, where clippy writes none;
 - `print_literal` and `write_literal` when a width or a precision is an argument by its index (`{:1$}`), which may be another's after the edit;
 - `single_element_loop` on `&mut [a]` or `[a].iter_mut()`: the array has a copy of the variable `a`, and clippy's `let x = &mut a` changes `a` itself;
-- `unnested_or_patterns` where rustc's printer would write what isn't touched in another way: a macro, generic arguments, or more than 78 characters.
+  and on `[a].into_iter()` before edition 2021, where it gives a `&a` and clippy writes `let x = a`;
+- `unnested_or_patterns` on a range that needs its parentheses, after a `&` or, as `1..`, in a slice: clippy drops them;
+  and where rustc's printer would write what isn't touched in another way: a macro, generic arguments, or more than 78 characters.
 
 Some lints whose edits clippy marks as machine-applicable have none here at all: `enum_glob_use` and `wildcard_imports` (the names that the file uses
 of the glob), `from_over_into` (its help has the path of the type in the crate), and `missing_enforced_import_renames`, whose edit leaves every use of

@@ -48,6 +48,8 @@ pub(super) fn single_element(at: &At<'_>) -> Option<Suggestion> {
             let prefix = match call.name_ref()?.text() {
                 "iter" => "&",
                 "iter_mut" => "&mut ",
+                // It gives a reference there, and clippy's edit the value.
+                _ if at.config.flow.edition < 2021 => return None,
                 _ => "",
             };
             Some((one(call.receiver()?)?, prefix))
@@ -143,7 +145,14 @@ pub(super) fn single_binding(at: &At<'_>) -> Option<Suggestion> {
     if at.said.ends_with("by its body itself") {
         // Without the `match` around it, what is beside it may take a part of the body.
         let is_whole = matches!(Sugg::of(at, &value)?, Sugg::Plain(_)) && !body.starts_with('{');
-        if outer != *at.node || (binding(&outer) != Binding::Loose && !is_whole) {
+        // A `&&`, a `||`, a `let` or a `..` binds loosely, and a body such as `a || b` no tighter.
+        let is_operand = match parent.kind() {
+            SyntaxKind::BIN_EXPR => {
+                ast::BinExpr::cast(parent.clone()).is_some_and(|b| matches!(b.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+            }
+            kind => matches!(kind, SyntaxKind::LET_EXPR | SyntaxKind::RANGE_EXPR),
+        };
+        if outer != *at.node || ((is_operand || binding(&outer) != Binding::Loose) && !is_whole) {
             return None;
         }
         return sure("consider using the match body instead", vec![edit(range, body)]);

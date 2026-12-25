@@ -146,10 +146,19 @@ pub(super) fn macro_braces(at: &At<'_>) -> Option<Suggestion> {
         let mut after = std::iter::successors(name.next_sibling_or_token(), ra_ap_syntax::SyntaxElement::next_sibling_or_token);
         after.find_map(|e| ast::TokenTree::cast(e.into_node()?))
     };
-    let tree = trees?.syntax().text_range();
+    let tree = trees?;
+    let after = std::iter::successors(tree.syntax().next_sibling_or_token(), ra_ap_syntax::SyntaxElement::next_sibling_or_token)
+        .find(|e| !e.kind().is_trivia())
+        .map(|e| e.kind());
+    let tree = tree.syntax().text_range();
     // A call that is a statement by its braces needs a semicolon without them; and what a block or a file ends in would be another thing with one.
     let mut end = "";
-    if call.is_some() && at.source(tree).starts_with('{') {
+    let is_braced = at.source(tree).starts_with('{');
+    // Whether one in a `macro_rules!` is a statement or a value is up to where that is called.
+    if call.is_none() && is_braced && after != Some(SyntaxKind::SEMICOLON) {
+        return None;
+    }
+    if call.is_some() && is_braced {
         let around = at.node.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR)?.parent()?;
         let is_unit = matches!(name_of(at.said)?, "print" | "println" | "eprint" | "eprintln");
         let is_last = around.kind() == SyntaxKind::STMT_LIST;
