@@ -83,6 +83,22 @@ pub fn line(format: Format, root: &Path, path: &str, f: &Finding, note: &str) ->
     .to_string()
 }
 
+/// [`line`] for a finding that the runs `of` have, of more than one.
+#[must_use]
+pub fn line_of(format: Format, root: &Path, path: &str, f: &Finding, of: &str) -> String {
+    let text = line(format, root, path, f, &format!(", in {of}"));
+    if format != Format::Json {
+        return format!("{text} (in {of})");
+    }
+    let mut json: Value = serde_json::from_str(&text).unwrap_or_default();
+    // After what clippy suggests, which is a child too.
+    if let Some(children) = json["children"].as_array_mut() {
+        children
+            .push(json!({ "message": format!("in {of}"), "code": null, "level": "note", "spans": [], "children": [], "rendered": null }));
+    }
+    json.to_string()
+}
+
 /// `suggestion` as the child of a diagnostic on `path`, which has `text`: what rustfix reads.
 fn child(suggestion: &Suggestion, path: &str, text: &str) -> Value {
     let spans = suggestion.edits.iter().map(|edit| {
@@ -141,7 +157,9 @@ fn byte_offset(text: &str, line: u32, column: u32) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::byte_offset;
+    use super::{Format, byte_offset, line_of};
+    use crate::{Applicability, Edit, Finding, Level, Lint, Suggestion};
+    use std::path::Path;
 
     #[test]
     fn offsets_count_characters_in_a_line() {
@@ -150,5 +168,18 @@ mod tests {
         assert_eq!(byte_offset(text, 2, 4), Some(7));
         assert_eq!(byte_offset(text, 3, 1), Some(9));
         assert_eq!(byte_offset(text, 9, 1), None);
+    }
+
+    #[test]
+    fn the_configurations_come_after_what_clippy_suggests() {
+        let edits = vec![Edit { start: 0, end: 3, text: String::new() }];
+        let suggestion = Suggestion { help: "remove it".into(), applicability: Applicability::MachineApplicable, edits };
+        let (lint, level) = (Lint::NeedlessReturn, Level::Warn);
+        let found = Finding { lint, level, line: 1, column: 1, message: "unneeded".into(), suggestion: Some(suggestion) };
+        let text = line_of(Format::Json, Path::new(env!("CARGO_MANIFEST_DIR")), "src/diagnostic.rs", &found, "all, wasm");
+        let json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let children = json["children"].as_array().expect("a list");
+        let said: Vec<_> = children.iter().map(|c| (c["level"].as_str(), c["message"].as_str())).collect();
+        assert_eq!(said, [(Some("help"), Some("remove it")), (Some("note"), Some("in all, wasm"))]);
     }
 }

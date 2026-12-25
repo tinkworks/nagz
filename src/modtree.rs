@@ -14,7 +14,7 @@ use crate::needed::any_in;
 use crate::nesting;
 use crate::source::{cfg_attr, is_test_attr, needs_test, predicate};
 use crate::syntax::arguments::{self, StdNames};
-use crate::targets::{Builds, targets};
+use crate::targets::{self, Builds};
 use crate::work::step;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
@@ -973,6 +973,14 @@ pub(crate) const MOST_VIEWS: usize = 256;
 /// How many files a file may be in: real module trees are far shallower.
 const DEEPEST: usize = 64;
 
+/// What decides the `cfg`s of a crate in a run with flags of cargo's.
+#[derive(Debug)]
+struct Exact {
+    on: Features,
+    triple: Option<String>,
+    builds: Builds,
+}
+
 /// For each file that a target's crate has, what it inherits, once for each way that differs.
 #[derive(Debug, Default)]
 pub(crate) struct ModTree {
@@ -994,6 +1002,8 @@ pub(crate) struct ModTree {
     built: HashSet<(PathBuf, usize)>,
     /// See [`ModTree::by_macros`].
     by_macros: HashMap<PathBuf, BTreeSet<Vec<String>>>,
+    /// The crate that is walked, in a run with flags of cargo's.
+    exact: Option<Exact>,
     /// The files whose views are [`View::elsewhere`].
     pub(crate) elsewhere: HashSet<PathBuf>,
     /// See [`ModTree::under`].
@@ -1013,7 +1023,13 @@ impl ModTree {
     ) -> ModTree {
         let mut tree = ModTree::default();
         for (at, (package, on)) in packages.into_iter().enumerate() {
-            for target in targets(package, files) {
+            for target in targets::built(package, files) {
+                let of_host = files.units().filter(|_| target.host).map(|units| units.features_on_host(package));
+                let on = of_host.as_ref().unwrap_or(on);
+                tree.exact = files.units().map(|units| {
+                    let triple = units.target().filter(|_| !target.host).cloned();
+                    Exact { on: on.clone(), triple, builds: target.builds }
+                });
                 let attrs = if target.is_built(on) { Vec::new() } else { vec![format!("cfg({NEVER})")] };
                 // Clippy looks at the path that cargo gives rustc, which starts at the workspace's root.
                 let test_code = target.root.strip_prefix(files.root()).is_ok_and(|p| p.starts_with("tests"));
@@ -1058,6 +1074,11 @@ impl ModTree {
             return;
         }
         all.follow_links(files);
+        // A run with flags of cargo's knows which crate has a file: that one may load any says nothing then.
+        if files.units().is_some() {
+            all.any = false;
+            made.clear();
+        }
         let may_be = |file: &Path, views: &[(usize, View)]| all.any || all.name(file) || views.iter().any(|(p, _)| made.contains(p));
         let mut todo: Vec<PathBuf> = self.files.iter().filter(|(file, views)| may_be(file, views)).map(|(file, _)| file.clone()).collect();
         self.elsewhere.extend(todo.iter().cloned());
@@ -1315,6 +1336,14 @@ impl ModTree {
         }
         let names: Vec<String> = places.iter().map(|p| format!("`{}`", p.strip_prefix(files.root()).unwrap_or(p).display())).collect();
         let names = names.join(" or ");
+        let refused = || format!("rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
+        if let Some(Exact { on, triple, builds }) = &self.exact {
+            let has = |test: bool| cfgs.iter().all(|cfg| crate::cfg::holds_here(cfg, test, on, triple.as_deref()) == Some(true));
+            if builds.all().iter().any(|&test| has(test)) {
+                self.missing.insert((file.to_path_buf(), refused()));
+            }
+            return;
+        }
         match crate::cfg::targets_with(cfgs.iter().map(String::as_str)) {
             Targets::None => {}
             Targets::Some(count, first) => {
@@ -1326,8 +1355,7 @@ impl ModTree {
                 self.lacking.insert((file.to_path_buf(), why));
             }
             Targets::All => {
-                let why = format!("rustc refuses its crate: there is no file for `mod {}`, {names}", decl.name);
-                self.missing.insert((file.to_path_buf(), why));
+                self.missing.insert((file.to_path_buf(), refused()));
             }
         }
     }
