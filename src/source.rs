@@ -486,8 +486,9 @@ fn lint_for(
         if inner.constant && is_allowed_in_consts(lint, config) {
             return;
         }
-        let shadowed = shadow.over(lint, start).map(|shadow| tokens::Scope { shadow: Some(shadow), ..inner.clone() });
-        let levels = levels(lint, node, &attrs.of(node), shadowed.as_ref().unwrap_or(inner), (crates, at), &macros);
+        let (shadow, head) = (shadow.over(lint, start), attrs_above(node, start));
+        let more = (shadow.is_some() || head.is_some()).then(|| tokens::Scope { shadow, head, ..inner.clone() });
+        let levels = levels(lint, node, &attrs.of(node), more.as_ref().unwrap_or(inner), (crates, at), &macros);
         if levels.is_empty() {
             return;
         }
@@ -570,7 +571,8 @@ fn lint_for(
             .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
             .collect();
         let root = file.syntax();
-        for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, (&roots, at), &macros) {
+        let first = tokens::Scope { head: attrs_above(root, TextSize::from(0)), ..tokens::Scope::default() };
+        for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &first, (&roots, at), &macros) {
             let message = "`clippy::restriction` is not meant to be enabled as a group".to_string();
             out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message, suggestion: None });
         }
@@ -1001,8 +1003,37 @@ fn levels(
         // Of a file that a macro's `mod` loads, the levels of the crate's root are in the configuration, and are further out too.
         let bare = (early && view.of_mod.is_some() && !config.crate_levels().is_empty()).then(|| config.without_crate_root());
         levels.extend(bare.as_ref().unwrap_or(config).levels_at(lint, &builds, &cfgs, &attrs));
+        if let Some(head) = inner.head.filter(|_| !early && view.of_mod.is_none()) {
+            let builds = view.builds.all().iter().filter(|&&test| !(skips_test_builds && test));
+            let builds = builds.filter(|&&test| !config.leaves_out(test, above.iter().map(String::as_str)));
+            levels.extend(builds.flat_map(|&test| levels_in_a_head(lint, config, test, (above, &own[..*of_file]), head)));
+        }
     }
     levels
+}
+
+/// The levels of a `lint` in the head of a crate's root, with `head` of its attributes `own` above it, in a build that one of those further down
+/// leaves the crate out of. rustc takes the items away then, and the attributes from that `cfg` on: clippy still has those above it
+/// (`expand_cfg_false` in rustc's `rustc_expand/src/expand.rs`), and no level that a later one sets.
+fn levels_in_a_head(lint: Lint, config: &Config, test: bool, (above, own): (&[String], &[String]), head: usize) -> BTreeSet<Level> {
+    let cut = own.iter().position(|a| config.leaves_out(test, std::iter::once(a.as_str())));
+    let Some(kept) = cut.filter(|&cut| cut >= head).map(|cut| &own[..cut]) else { return BTreeSet::new() };
+    let attrs: Vec<&str> = above.iter().chain(kept).map(String::as_str).collect();
+    let cfgs: Vec<&str> = attrs.iter().filter_map(|a| predicate(a)).collect();
+    // The levels of the root's own attributes are in the configuration too, those after the `cfg` as well.
+    config.without_crate_root().levels_at(lint, &[test], &cfgs, &attrs)
+}
+
+/// How many `#![..]`s of the file have to stay for what a lint says of `node` at `start` to be there, if that is in the head of the file: those above it, and `node` when
+/// it is one. `None` too where none of those further down may leave the file out of a build.
+fn attrs_above(node: &SyntaxNode, start: TextSize) -> Option<usize> {
+    let file = if node.kind() == SyntaxKind::ATTR { node.parent()? } else { node.clone() };
+    if file.kind() != SyntaxKind::SOURCE_FILE {
+        return None;
+    }
+    let (above, below): (Vec<ast::Attr>, Vec<ast::Attr>) = own_attr_nodes(&file).partition(|a| a.syntax().text_range().end() <= start);
+    let own = usize::from(node.kind() == SyntaxKind::ATTR);
+    below.iter().skip(own).any(|a| attr_text(a).starts_with("cfg")).then_some(above.len() + own)
 }
 
 /// What is in a `cfg(..)`, as [`attr_text`] gives it.

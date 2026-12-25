@@ -67,6 +67,66 @@ class Compiled(unittest.TestCase):
             sb.compiled(pathlib.Path(d), "")
 
 
+class CorpusRuns(unittest.TestCase):
+    """nagz is run once for each clippy run of a corpus, with the same flags, and compared with that run alone (#105)."""
+    LINT = "clippy::unwrap_used"
+
+    def compare(self, theirs, ours):
+        """The entry of LINT at the corpus's own levels, and the arguments nagz got, for a corpus of two runs: the lines of `src/lib.rs`
+        that each of the two reports in each run."""
+        runs = [(".", ["--lib"]), ("desktop", ["--all-features"])]
+        found = lambda lines: {("src/lib.rs", n, self.LINT) for n in lines}
+        with tempfile.TemporaryDirectory() as d:
+            args = argparse.Namespace(checkouts=d, jobs=1, out=d)
+            with (mock.patch.object(sb, "read_pin", return_value=("a" * 40, "o/r", runs)), mock.patch.object(sb, "checkout"),
+                  mock.patch.object(sb, "ported", return_value={self.LINT}), mock.patch.object(sb, "version", return_value="host: h"),
+                  mock.patch.object(sb, "run_clippy_in", side_effect=[("", found(x)) for x in theirs * 2]),
+                  mock.patch.object(sb, "nagz", side_effect=[found(x) for x in ours * 2]) as nagz, contextlib.redirect_stdout(io.StringIO())):
+                result = sb.compare("r", args, "nagz")
+        return result["levels"][self.LINT], [call.args[2] for call in nagz.call_args_list]
+
+    def test_nagz_gets_the_flags_of_each_run(self):
+        _, flags = self.compare([[1], [1]], [[1], [1]])
+        force = ["--force-warn", self.LINT]
+        self.assertEqual(flags, [["--lib"], ["--all-features"], ["--lib", *force], ["--all-features", *force]])
+
+    def test_the_paths_of_a_run_are_from_the_repository_s_root(self):
+        entry, _ = self.compare([[1], [1]], [[1], []])
+        self.assertEqual((entry["both"], entry["clippy_only_at"]), (1, ["desktop/src/lib.rs:1"]))
+
+    def test_a_finding_that_only_another_run_of_clippy_s_has_is_a_false_one(self):
+        x, y = ("a.rs", 1, self.LINT), ("a.rs", 2, self.LINT)
+        entry = lambda *pairs: sb.table(*sb.joined(pairs))[self.LINT]
+        extra = entry(({x, y}, {x, y}), ({y}, {x, y}))
+        self.assertEqual((extra["both"], extra["nagz_only_at"], extra["clippy_only"]), (1, ["a.rs:1"], 0))
+        missed = entry(({x, y}, {x, y}), ({x, y}, {y}))
+        self.assertEqual((missed["both"], missed["nagz_only"], missed["clippy_only_at"]), (1, 0, ["a.rs:1"]))
+
+
+class CorpusRecord(unittest.TestCase):
+    """`corpus --check` against a record: what nagz names as unchecked is neither a silent miss nor agreed."""
+    LINT = "clippy::a"
+
+    def got(self, both, clippy_only=(), unchecked=(), nagz_only=()):
+        entry = {"both": both, "nagz_only_at": list(nagz_only), "clippy_only_at": [*clippy_only, *unchecked], "unchecked_at": list(unchecked)}
+        with mock.patch.object(sb, "ported", return_value={self.LINT}):
+            return sb.recorded({"levels": {}, "force-warn": {self.LINT: entry}})
+
+    def test_the_same_result_is_not_worse(self):
+        self.assertEqual(sb.worse(self.got(2, ["m:1"], ["u:1"], ["n:1"]), self.got(2, ["m:1"], ["u:1"], ["n:1"])), [])
+
+    def test_a_finding_that_becomes_unchecked_is_worse(self):
+        self.assertEqual(sb.worse(self.got(2), self.got(1, unchecked=["u:1"])),
+                         ["force-warn clippy::a: 1 newly unchecked: u:1", "force-warn clippy::a: 2 findings agreed, now 1"])
+
+    def test_a_record_from_before_nagz_took_flags_says_nothing_of_the_unchecked(self):
+        old = self.got(2, ["m:1"])
+        del old["unchecked"]
+        self.assertEqual(sb.worse(old, self.got(1, ["m:1"], ["u:1"])), [])
+        self.assertEqual(sb.worse(old, self.got(1, ["m:1"])), ["force-warn clippy::a: 2 findings agreed, now 1"])
+        self.assertEqual(sb.worse(old, self.got(2, ["m:1", "m:2"])), ["force-warn clippy::a: 1 new clippy only: m:2"])
+
+
 class TargetDirectory(unittest.TestCase):
     def test_follows_cargo_target_dir(self):
         # The directory needn't exist: cargo metadata only reports it.
@@ -227,9 +287,20 @@ class OnlyLints(unittest.TestCase):
         self.assertFalse(sb.only_lints(4, "nagz: files=1\n"))
         self.assertFalse(sb.only_lints(2, self.LINTS))
 
+    def test_a_cfg_that_nagz_cannot_evaluate_is_kept_apart_where_it_is_asked_for(self):
+        error = "error: src/a.rs wasn't checked: whether `clippy::x` is there depends, for line 3, 14, on a `cfg` that nagz can't evaluate: a name\n"
+        self.assertFalse(sb.only_lints(4, error))
+        undecided = set()
+        self.assertTrue(sb.only_lints(4, self.LINTS + error, undecided))
+        self.assertEqual(undecided, {("src/a.rs", 3, "clippy::x"), ("src/a.rs", 14, "clippy::x")})
+        self.assertFalse(sb.only_lints(4, error + "error: src/b.rs wasn't checked: it can't be read\n", set()))
+
     def test_the_words_are_nagz_s(self):
         text = (sb.REPO / "src/preview.rs").read_text()
         self.assertIn("it has these lints at deny, and nagz didn't check them", text)
+        text = (sb.REPO / "src/tree.rs").read_text()
+        self.assertIn("whether `{lint}` is there depends, for line {lines}, {UNDECIDED}", text)
+        self.assertIn("on a `cfg` that nagz can't evaluate", text)
 
     def test_nagz_checks_the_lints_in_preview(self):
         done = mock.Mock(returncode=4, stdout="", stderr=self.LINTS)

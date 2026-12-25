@@ -36,6 +36,8 @@ struct Package {
     targets: u8,
     /// The feature that the binary, the test and the example need.
     needs: Option<usize>,
+    /// It has a test whose docs are above two `cfg`s for the whole of it, by their places in [`CFGS`].
+    head: Option<u8>,
 }
 
 const TARGETS: [&str; 6] = ["src/main.rs", "src/bin/other.rs", "tests/t.rs", "examples/e.rs", "benches/b.rs", "build.rs"];
@@ -51,24 +53,25 @@ struct Workspace {
     flags: Vec<Vec<(u8, u8)>>,
 }
 
+const CFGS: &[&str] = &[
+    "all()",
+    "feature = \"f\"",
+    "not(feature = \"f\")",
+    "feature = \"g\"",
+    "test",
+    "not(test)",
+    "all(test, not(feature = \"g\"))",
+    "target_os = \"linux\"",
+    "not(target_os = \"linux\")",
+    "windows",
+    "debug_assertions",
+    "any(windows, feature = \"g\")",
+];
+
 /// Code with a finding in each build that has it.
 fn code(names: &[&str]) -> String {
     let mut out = String::from("#![allow(dead_code, unexpected_cfgs)]\n#![cfg_attr(feature = \"g\", deny(clippy::todo))]\n");
-    let cfgs = [
-        "all()",
-        "feature = \"f\"",
-        "not(feature = \"f\")",
-        "feature = \"g\"",
-        "test",
-        "not(test)",
-        "all(test, not(feature = \"g\"))",
-        "target_os = \"linux\"",
-        "not(target_os = \"linux\")",
-        "windows",
-        "debug_assertions",
-        "any(windows, feature = \"g\")",
-    ];
-    for (i, cfg) in cfgs.iter().enumerate() {
+    for (i, cfg) in CFGS.iter().enumerate() {
         out += &format!("#[cfg({cfg})]\nfn f{i}(o: Option<u8>) -> u8 {{\n    o.unwrap()\n}}\n");
     }
     out += "#[cfg_attr(feature = \"f\", allow(clippy::unwrap_used))]\nfn g(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n";
@@ -93,7 +96,7 @@ impl Workspace {
     fn manifest(&self, at: usize) -> String {
         let package = &self.packages[at];
         let mut out = format!("[package]\nname = \"p{at}\"\nversion = \"0.0.0\"\nedition = \"2021\"\nautobins = true\n");
-        out += "[lints.clippy]\nunwrap_used = \"warn\"\n";
+        out += "[lints.clippy]\nunwrap_used = \"warn\"\ndoc_markdown = \"warn\"\n";
         if package.proc_macro {
             out += "[lib]\nproc-macro = true\n";
         }
@@ -161,6 +164,11 @@ impl Workspace {
             files.insert(format!("{dir}src/lib.rs"), code(&["#[cfg(feature = \"g\")]\nmod m;", "#[cfg(windows)]\nmod w;"]));
             files.insert(format!("{dir}src/m.rs"), "#[cfg(not(test))]\nfn m(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n".into());
             files.insert(format!("{dir}src/w.rs"), "fn w(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n".into());
+            if let Some([first, second]) = package.head.map(|at| [at % 16, at / 16].map(|at| CFGS[usize::from(at) % CFGS.len()])) {
+                // The first `cfg` that is off leaves the docs above it, and no level that is set below it.
+                let head = format!("//! a_b\n#![cfg({first})]\n//! a_b\n#![cfg({second})]\n//! a_b\n#![allow(clippy::doc_markdown)]\n");
+                files.insert(format!("{dir}tests/head.rs"), head + "fn main() {}\n");
+            }
             for (i, target) in TARGETS.iter().enumerate().filter(|(i, _)| package.targets >> i & 1 == 1) {
                 let _ = i;
                 files.insert(format!("{dir}{target}"), code(&["fn main() {}"]));
@@ -218,13 +226,14 @@ fn workspace() -> Gen<Workspace> {
         asks,
     });
     let feature = gens::frequency([(1, gens::constant(None)), (3, gens::vec(small(11), 0..=2).map(Some))]);
-    let package = gens::tuple((gens::vec(dependency, 0..=3), gens::vec(feature, 3..=3), small(4), small(63), maybe(1)));
-    let package = package.map(|(dependencies, features, proc_macro, targets, needs)| Package {
+    let package = gens::tuple((gens::vec(dependency, 0..=3), gens::vec(feature, 3..=3), small(4), small(63), maybe(1), maybe(191)));
+    let package = package.map(|(dependencies, features, proc_macro, targets, needs, head)| Package {
         dependencies,
         features,
         proc_macro: proc_macro == 4,
         targets,
         needs: needs.map(usize::from),
+        head,
     });
     let flags = gens::vec(gens::vec(gens::tuple((small(16), small(31))), 0..=4), 2..=2);
     gens::tuple((gens::vec(package, 1..=4), small(2), small(1).map(|b| b == 1), maybe(15), flags)).map(
@@ -255,7 +264,7 @@ fn marks(found: BTreeSet<Found>) -> BTreeSet<Found> {
     found
         .into_iter()
         .map(|(path, line, lint)| (path, line, lint.trim_start_matches("clippy::").to_string()))
-        .filter(|(.., lint)| lint == "unwrap_used")
+        .filter(|(.., lint)| lint == "unwrap_used" || lint == "doc_markdown")
         .collect()
 }
 
