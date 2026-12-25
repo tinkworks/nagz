@@ -85,7 +85,8 @@ template, so a bump is made there and copied out, never here.
 - `scripts/speed.py` — times of two builds side by side, for a pull request; and the check that the record only rises with a reason.
 - `scripts/fidelity.sh` — real clippy against the marks of `fixtures/*.rs.txt` (not `levels.rs.txt`, one with a `clippy.toml` of its own, or the
   seeded ones, which `scoreboard.py fixtures` runs).
-- `spike/hir/` — the tier 3 spike (#3): `unwrap_used` and `unused_must_use` on `ra_ap_hir`, its own workspace; results
+- `spike/hir/` — the tier 3 spike (#3): four lints that need types on `ra_ap_hir`, and `--facts`, an index of their answers
+  that a change is checked with (#9, `src/engine/facts/`), its own workspace; results
   and the recommendation in its README. `--index` there is #9's table, with `large_enum_variant` on layouts that rustc gives (#32).
 - `scripts/offline_registry.py` — the lints of batch 12 against clippy on the crates of a local cargo registry (README, batch 12).
 - `scripts/registry.py` — nagz against clippy on the most downloaded crates of crates.io, for some lints (README, batch 1); `classify` says which
