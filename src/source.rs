@@ -119,8 +119,8 @@ pub(crate) fn lint_syntax(text: &str, file: &SourceFile, crates: &[Crates<'_>], 
     once
 }
 
-/// What the types say of the calls at `sites` in one file, at the levels that the crates which have it give there, and which
-/// calls for `lints` in its text have no site.
+/// What the types say of the calls, comparisons and remainders at `sites` in one file, at the levels that the crates which have it
+/// give there, and which of them for `lints` in its text have no site.
 #[cfg(feature = "types")]
 pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], lints: &[Lint], sites: &[Site]) -> Typed {
     let lines = LineIndex::new(text);
@@ -154,10 +154,9 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             }
         }
     }
-    // A call ends where it does however it starts, in a macro's arguments too.
-    let seen: BTreeSet<(Lint, TextSize)> = sites.iter().map(|s| (s.lint, s.range.end())).collect();
-    for (lint, name, end) in calls(file).filter(|(lint, ..)| lints.contains(lint)) {
-        if seen.contains(&(lint, end)) {
+    let seen: BTreeSet<(Lint, TextSize)> = sites.iter().map(|s| (s.lint, s.key)).collect();
+    for (lint, name, key) in candidates(file).filter(|(lint, ..)| lints.contains(lint)) {
+        if seen.contains(&(lint, key)) {
             continue;
         }
         let Some(within) = name.parent() else { continue };
@@ -171,58 +170,208 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     out
 }
 
-/// The calls in `file` that may be of a method of [`named`], by a method or by a path, each with its name and its end. In a
-/// macro's arguments they are what looks like one; what a macro's definition or an attribute has is none.
+/// What in `file` may be a site of a lint of the types: its lint, a token of it and its [`Site::key`]. In a macro's arguments it is
+/// what looks like one; what a macro's definition or an attribute has is none.
 #[cfg(feature = "types")]
-fn calls(file: &SourceFile) -> impl Iterator<Item = (Lint, SyntaxToken, TextSize)> {
-    use SyntaxKind as K;
-    let names = file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| t.kind() == K::IDENT);
-    names.filter_map(|name| {
-        let (lint, _) = named(name.text().trim_start_matches("r#"))?;
-        let parent = name.parent()?;
-        let takes_one = |args: &ast::ArgList| args.args().next().is_some();
-        let end = if parent.kind() == K::TOKEN_TREE {
-            let above = || parent.ancestors().map(|n| n.kind());
-            if !above().any(|k| k == K::MACRO_CALL) || above().any(|k| matches!(k, K::MACRO_RULES | K::MACRO_DEF | K::ATTR)) {
-                return None;
+fn candidates(file: &SourceFile) -> impl Iterator<Item = (Lint, SyntaxToken, TextSize)> {
+    let tokens = file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
+    tokens.filter_map(|token| {
+        let start = token.text_range().start();
+        match token.kind() {
+            SyntaxKind::PERCENT => is_remainder(&token).then_some((Lint::ModuloOne, token, start)),
+            SyntaxKind::IDENT if token.text() == "chars" => Some((compared_chars(&token)?, token, start)),
+            SyntaxKind::IDENT => {
+                let (lint, end) = named_call(&token)?;
+                Some((lint, token, end))
             }
-            let near = |mut e: Option<SyntaxElement>, next: fn(&SyntaxElement) -> Option<SyntaxElement>| {
-                while e.as_ref().is_some_and(|e| e.kind().is_trivia()) {
-                    e = e.as_ref().and_then(next);
-                }
-                e
-            };
-            let before = near(name.prev_sibling_or_token(), SyntaxElement::prev_sibling_or_token)?;
-            let after = near(name.next_sibling_or_token(), SyntaxElement::next_sibling_or_token)?;
-            // `::` is two tokens there.
-            if !matches!(before.kind(), K::DOT | K::COLON | K::COLON2) {
-                return None;
-            }
-            let args =
-                after.into_node().filter(|n| n.kind() == K::TOKEN_TREE && n.first_token().is_some_and(|t| t.kind() == K::L_PAREN))?;
-            args.text_range().end()
-        } else {
-            let of = parent.parent()?;
-            if let Some(call) = ast::MethodCallExpr::cast(of.clone()) {
-                let args = call.arg_list()?;
-                if args.args().count() != usize::from(name.text().contains("expect")) {
-                    return None;
-                }
-                call.syntax().text_range().end()
-            } else {
-                // The last name of the path that is called.
-                let path = ast::PathSegment::cast(of)?.syntax().parent()?;
-                let callee = path.parent().and_then(ast::PathExpr::cast)?;
-                let call = callee.syntax().ancestors().skip(1).find(|n| n.kind() != K::PAREN_EXPR).and_then(ast::CallExpr::cast)?;
-                let is_callee = call.expr().is_some_and(|e| e.syntax().text_range().contains_range(callee.syntax().text_range()));
-                if !is_callee || !call.arg_list().as_ref().is_some_and(takes_one) {
-                    return None;
-                }
-                call.syntax().text_range().end()
-            }
-        };
-        Some((lint, name, end))
+            _ => None,
+        }
     })
+}
+
+/// Whether the tree of tokens `tree` is of a macro's arguments.
+#[cfg(feature = "types")]
+fn is_in_arguments(tree: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    let above = || tree.ancestors().map(|n| n.kind());
+    above().any(|k| k == K::MACRO_CALL) && !above().any(|k| matches!(k, K::MACRO_RULES | K::MACRO_DEF | K::ATTR))
+}
+
+/// The first of `e` and those after it, by `next`, that isn't a space or a comment.
+#[cfg(feature = "types")]
+fn past_trivia(mut e: Option<SyntaxElement>, next: fn(&SyntaxElement) -> Option<SyntaxElement>) -> Option<SyntaxElement> {
+    while e.as_ref().is_some_and(|e| e.kind().is_trivia()) {
+        e = e.as_ref().and_then(next);
+    }
+    e
+}
+
+/// The lint and the end of the call that `name` is of, if it may be of a method of [`named`], by a method or by a path.
+#[cfg(feature = "types")]
+fn named_call(name: &SyntaxToken) -> Option<(Lint, TextSize)> {
+    use SyntaxKind as K;
+    let (lint, _) = named(name.text().trim_start_matches("r#"))?;
+    let parent = name.parent()?;
+    let takes_one = |args: &ast::ArgList| args.args().next().is_some();
+    if parent.kind() == K::TOKEN_TREE {
+        if !is_in_arguments(&parent) {
+            return None;
+        }
+        let before = past_trivia(name.prev_sibling_or_token(), SyntaxElement::prev_sibling_or_token)?;
+        let after = past_trivia(name.next_sibling_or_token(), SyntaxElement::next_sibling_or_token)?;
+        // `::` is two tokens there.
+        if !matches!(before.kind(), K::DOT | K::COLON | K::COLON2) {
+            return None;
+        }
+        let args = after.into_node().filter(is_parenthesized)?;
+        return Some((lint, args.text_range().end()));
+    }
+    let of = parent.parent()?;
+    if let Some(call) = ast::MethodCallExpr::cast(of.clone()) {
+        let args = call.arg_list()?;
+        return (args.args().count() == usize::from(name.text().contains("expect"))).then(|| (lint, call.syntax().text_range().end()));
+    }
+    // The last name of the path that is called.
+    let path = ast::PathSegment::cast(of)?.syntax().parent()?;
+    let callee = path.parent().and_then(ast::PathExpr::cast)?;
+    let call = callee.syntax().ancestors().skip(1).find(|n| n.kind() != K::PAREN_EXPR).and_then(ast::CallExpr::cast)?;
+    let is_callee = call.expr().is_some_and(|e| e.syntax().text_range().contains_range(callee.syntax().text_range()));
+    (is_callee && call.arg_list().as_ref().is_some_and(takes_one)).then(|| (lint, call.syntax().text_range().end()))
+}
+
+/// Whether `tree` is tokens in `( )`.
+#[cfg(feature = "types")]
+fn is_parenthesized(tree: &SyntaxNode) -> bool {
+    tree.kind() == SyntaxKind::TOKEN_TREE && tree.first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN)
+}
+
+/// Whether `percent` may be the remainder of a division by 1 or -1.
+#[cfg(feature = "types")]
+fn is_remainder(percent: &SyntaxToken) -> bool {
+    use SyntaxKind as K;
+    let Some(parent) = percent.parent() else { return false };
+    if parent.kind() != K::TOKEN_TREE {
+        return ast::BinExpr::cast(parent).and_then(|b| b.rhs()).is_some_and(|right| may_be_one(&right));
+    }
+    let before = past_trivia(percent.prev_sibling_or_token(), SyntaxElement::prev_sibling_or_token);
+    let after = past_trivia(percent.next_sibling_or_token(), SyntaxElement::next_sibling_or_token);
+    // Not a format's `%x`, and not `%=`.
+    let ends = |k: K| matches!(k, K::IDENT | K::INT_NUMBER | K::SELF_KW | K::TOKEN_TREE | K::QUESTION);
+    let starts = |e: &SyntaxElement| match e {
+        NodeOrToken::Node(_) => true,
+        NodeOrToken::Token(t) if t.kind() == K::INT_NUMBER => is_one(t.text()),
+        NodeOrToken::Token(t) => !matches!(t.kind(), K::EQ | K::FLOAT_NUMBER | K::R_PAREN | K::R_BRACK | K::R_CURLY | K::COMMA),
+    };
+    before.is_some_and(|e| ends(e.kind())) && after.as_ref().is_some_and(starts) && is_in_arguments(&parent)
+}
+
+#[cfg(feature = "types")]
+fn is_one(digits: &str) -> bool {
+    crate::syntax::int_value(digits) == Some(1)
+}
+
+/// Whether `divisor` may be a constant that is 1 or -1, by its syntax: what clippy has no value for isn't.
+#[cfg(feature = "types")]
+fn may_be_one(divisor: &ast::Expr) -> bool {
+    match divisor {
+        ast::Expr::Literal(l) => is_one(l.token().text()),
+        ast::Expr::PrefixExpr(p) if p.op_kind() == Some(ast::UnaryOp::Neg) => p.expr().is_some_and(|e| may_be_one(&e)),
+        ast::Expr::ParenExpr(p) => p.expr().is_some_and(|e| may_be_one(&e)),
+        other => may_have_value(other),
+    }
+}
+
+/// Whether clippy may have a value for `expr`, by its syntax. A name that its function binds is no constant's.
+#[cfg(feature = "types")]
+fn may_have_value(expr: &ast::Expr) -> bool {
+    let all = |of: [Option<ast::Expr>; 2]| of.iter().all(|e| e.as_ref().is_some_and(may_have_value));
+    match expr {
+        ast::Expr::Literal(_) | ast::Expr::MacroExpr(_) | ast::Expr::IfExpr(_) => true,
+        ast::Expr::PathExpr(p) => !p.path().is_some_and(|path| is_bound(&path)),
+        ast::Expr::PrefixExpr(p) => p.expr().is_some_and(|e| may_have_value(&e)),
+        ast::Expr::ParenExpr(p) => p.expr().is_some_and(|e| may_have_value(&e)),
+        ast::Expr::RefExpr(r) => r.expr().is_some_and(|e| may_have_value(&e)),
+        ast::Expr::FieldExpr(f) => f.expr().is_some_and(|e| may_have_value(&e)),
+        ast::Expr::BinExpr(b) => all([b.lhs(), b.rhs()]),
+        ast::Expr::BlockExpr(b) => b.stmt_list().is_some_and(|l| l.statements().next().is_none() && l.tail_expr().is_some()),
+        ast::Expr::CallExpr(c) => {
+            let is_max =
+                |e: ast::Expr| matches!(e, ast::Expr::PathExpr(p) if p.syntax().last_token().is_some_and(|t| t.text() == "max_value"));
+            c.expr().is_some_and(is_max)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `path` is `self`, or one name that a pattern in the function around it binds. A pattern that is a constant's name looks
+/// the same, so a name without a small letter counts as none that is bound.
+#[cfg(feature = "types")]
+fn is_bound(path: &ast::Path) -> bool {
+    let text = path.syntax().text().to_string();
+    if path.qualifier().is_some() || !text.contains(char::is_lowercase) {
+        return false;
+    }
+    let Some(function) = path.syntax().ancestors().filter_map(ast::Fn::cast).last() else { return false };
+    let mut names = function.syntax().descendants().filter_map(ast::IdentPat::cast).filter_map(|p| p.name());
+    text == "self" || names.any(|name| name.text() == text)
+}
+
+/// The lint of the comparison that a call of `chars` is in: `s.chars().next() == ..` or one with `last` or `next_back`, with an
+/// `unwrap` after it or not.
+#[cfg(feature = "types")]
+fn compared_chars(name: &SyntaxToken) -> Option<Lint> {
+    use SyntaxKind as K;
+    let of = |method: &str| match method {
+        "next" => Some(Lint::CharsNextCmp),
+        "last" | "next_back" => Some(Lint::CharsLastCmp),
+        _ => None,
+    };
+    let parent = name.parent()?;
+    if parent.kind() == K::TOKEN_TREE {
+        // `( ) . next ( )`, somewhere beside a `==` or a `!=`, which are two tokens there.
+        let mut next = Some(NodeOrToken::Token(name.clone()));
+        let mut step = || {
+            next = past_trivia(next.as_ref()?.next_sibling_or_token(), SyntaxElement::next_sibling_or_token);
+            next.clone()
+        };
+        step()?.into_node().filter(is_parenthesized)?;
+        step().filter(|e| e.kind() == K::DOT)?;
+        let lint = of(step()?.into_token()?.text())?;
+        step()?.into_node().filter(is_parenthesized)?;
+        let compares = |e: SyntaxElement| {
+            matches!(e.kind(), K::EQ2 | K::NEQ)
+                || (matches!(e.kind(), K::EQ | K::BANG) && e.next_sibling_or_token().is_some_and(|e| e.kind() == K::EQ))
+        };
+        return (parent.children_with_tokens().any(compares) && is_in_arguments(&parent)).then_some(lint);
+    }
+    // The expression around `e`, and `e` with its parentheses.
+    let around = |e: &SyntaxNode| {
+        let whole = e.ancestors().take_while(|n| *n == *e || n.kind() == K::PAREN_EXPR).last()?;
+        Some((whole.parent()?, whole))
+    };
+    let method = |(call, receiver): (SyntaxNode, SyntaxNode)| {
+        let call = ast::MethodCallExpr::cast(call)?;
+        (call.receiver()?.syntax() == &receiver).then_some(call)
+    };
+    let end = method(around(ast::MethodCallExpr::cast(parent.parent()?)?.syntax())?)?;
+    let lint = of(end.name_ref()?.text())?;
+    let unwrapped = around(end.syntax()).and_then(method).filter(|call| call.name_ref().is_some_and(|n| n.text() == "unwrap"));
+    let (compared, side) = around(unwrapped.as_ref().unwrap_or(&end).syntax())?;
+    let compared = ast::BinExpr::cast(compared)?;
+    if !matches!(compared.op_kind(), Some(ast::BinaryOp::CmpOp(ast::CmpOp::Eq { .. }))) {
+        return None;
+    }
+    let mut other = [compared.lhs()?, compared.rhs()?].into_iter().find(|e| *e.syntax() != side)?;
+    while let ast::Expr::ParenExpr(p) = &other {
+        other = p.expr()?;
+    }
+    let may = match other {
+        ast::Expr::MacroExpr(_) => true,
+        ast::Expr::Literal(l) => unwrapped.is_some() && l.token().kind() == K::CHAR,
+        ast::Expr::CallExpr(c) => unwrapped.is_none() && c.arg_list().is_some_and(|args| args.args().count() == 1),
+        _ => false,
+    };
+    may.then_some(lint)
 }
 
 /// What [`lint_typed`] gives.
@@ -230,9 +379,9 @@ fn calls(file: &SourceFile) -> impl Iterator<Item = (Lint, SyntaxToken, TextSize
 #[derive(Default)]
 pub(crate) struct Typed {
     pub(crate) findings: Vec<Finding>,
-    /// The calls whose receiver has no type and that aren't allowed, by lint and line.
+    /// The sites whose receiver has no type, or whose divisor has no value, and that aren't allowed, by lint and line.
     pub(crate) unknown: Vec<(Lint, u32)>,
-    /// The calls that no site is for and that aren't allowed, by lint, line and name.
+    /// The calls, comparisons and remainders that no site is for and that aren't allowed, by lint, line and token.
     pub(crate) unseen: Vec<(Lint, u32, SyntaxToken)>,
 }
 

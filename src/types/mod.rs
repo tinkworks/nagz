@@ -6,11 +6,13 @@
 //! tier's for the lints in [`TYPED`], at the same levels. Without one of them on, no workspace is loaded.
 //!
 //! - `load`: the workspace in rust-analyzer's database;
-//! - `bodies`: which calls there are, and what their receivers are.
+//! - `bodies`: which calls, comparisons and remainders there are, and what the types say of each;
+//! - `consts`: the value of a divisor, as clippy computes it.
 //!
 //! What rust-analyzer can't answer is no clean answer: it is in [`Report::untyped`], and nagz exits with 4.
 
 pub(crate) mod bodies;
+mod consts;
 pub(crate) mod load;
 
 use crate::builds::NEVER;
@@ -32,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The lints that types answer.
-pub const TYPED: &[Lint] = &[Lint::ExpectUsed, Lint::UnwrapUsed];
+pub const TYPED: &[Lint] = &[Lint::CharsLastCmp, Lint::CharsNextCmp, Lint::ExpectUsed, Lint::ModuloOne, Lint::UnwrapUsed];
 
 /// Why nothing was checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,7 +193,7 @@ impl Tier {
             };
             findings.extend(found.into_iter().map(|f| (path.clone(), f)));
             for (lint, line) in unknown {
-                untyped.insert((path.clone(), line, format!("rust-analyzer has no type for what `{}` is about", lint.name())));
+                untyped.insert((path.clone(), line, format!("rust-analyzer has no type or no value for what `{}` is about", lint.name())));
             }
             for (lint, line, above) in unseen {
                 if let Some(why) = self.why_unseen(file, &above) {

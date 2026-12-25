@@ -48,6 +48,17 @@ pub fn macros(s: &str) {
     dbg!("a".chars().next() == Some('a')); //~ clippy::chars_next_cmp
 }
 
+macro_rules! text {
+    () => { "abc" };
+}
+pub fn made_by_macros(s: &str) {
+    let a = format!("{s}").chars().next().unwrap() == 'a';
+    let b = 'a' == (text!()).chars().next().unwrap();
+    let c = text!().chars().next() == Some('a');
+    let d = concat!("a", "b").chars().next().unwrap() != 'a';
+    let e = s.replace("a", &format!("{s}")).chars().next().unwrap() == 'a'; //~ clippy::chars_next_cmp
+}
+
 #[allow(clippy::chars_next_cmp)]
 pub fn allowed(s: &str) { let a = s.chars().next().unwrap() == 'a'; }
 

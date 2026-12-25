@@ -60,12 +60,12 @@
     "clippy_only": 0
   },
   "clippy::chars_last_cmp": {
-    "both": 27,
+    "both": 28,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::chars_next_cmp": {
-    "both": 22,
+    "both": 23,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -490,7 +490,7 @@
     "clippy_only": 0
   },
   "clippy::many_single_char_names": {
-    "both": 250,
+    "both": 252,
     "nagz_only": 0,
     "clippy_only": 0
   },
