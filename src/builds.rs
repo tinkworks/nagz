@@ -34,9 +34,9 @@
 //! - A target whose `required-features` aren't all on isn't built: every build of it says No. One that needs a feature of a
 //!   dependency from outside of the tree, `tokio/net`, is taken for built when the package has that dependency.
 
-use crate::cfg::{self, ANY_NAME, asked_for, built_for, of_cfg, unsure_of};
+use crate::cfg::{self, ANY_NAME, OLD_CLIPPY, asked_for, built_for, of_cfg, unsure_of};
 use crate::conf::CARGO;
-use crate::files::{Files, lexical};
+use crate::files::{Files, lexical, normalize};
 use crate::manifest;
 use crate::modtree::inside;
 use crate::needed::{Members, Whole, listed};
@@ -57,9 +57,9 @@ pub(crate) const NEVER: &str = "any()";
 /// Whether a build with or without `cfg(test)`, as `test` says, has or may have what is under the predicate `cfg`: Yes or
 /// Perhaps.
 pub(crate) fn may_have(cfg: &str, test: bool, on: &Features) -> bool {
-    match cfg::holds(cfg, test) {
+    match cfg::holds_in(cfg, test, on) {
         Some(holds) => holds,
-        None if cfg::holds(cfg, !test) == Some(true) => cfg::holds_with(cfg, test, on) != Some(false),
+        None if cfg::holds_in(cfg, !test, on) == Some(true) => cfg::holds_with(cfg, test, on) != Some(false),
         None => true,
     }
 }
@@ -243,8 +243,18 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
     let twice: BTreeSet<&str> = named.filter(|(_, name)| !names.insert(*name)).map(|(_, name)| name).collect();
     for (dir, doc) in docs.iter().filter(|(_, doc)| doc.contains_key("package")) {
         let mut names = configured.clone();
-        if scripts(doc).iter().any(|path| files.has(&dir.join(path))) {
+        for script in scripts(doc).iter().map(|path| normalize(&dir.join(path), files)).filter(|path| files.has(path)) {
             names.insert(ANY_NAME.to_string());
+            // Another tool's name is off all the same, unless the script has it.
+            let text = files.text(&script).unwrap_or_default();
+            names.extend(cfg::of_tools_in(&text).map(of_cfg));
+            names.extend(text.contains(OLD_CLIPPY).then(|| asked_for(OLD_CLIPPY)));
+        }
+        // An optional dependency is a feature too.
+        if doc.get("features").is_some_and(|f| f.get(OLD_CLIPPY).is_some())
+            || manifest::dependency_tables(doc).any(|(_, key, _)| key == OLD_CLIPPY)
+        {
+            names.insert(cfg::declared(OLD_CLIPPY));
         }
         if is_proc_macro(doc) {
             names.insert(of_cfg("proc_macro"));
@@ -529,6 +539,8 @@ mod tests {
             assert_eq!((may(&cfg, &[]), may(&cfg, &[ANY_NAME]), may(&cfg, &[&of_cfg(name)])), ((false, true), (true, true), (true, true)));
         }
         assert_eq!(may("any(test,fuzzing)", &[ANY_NAME]), (false, true));
+        assert_eq!(may("any(test,fuzzing)", &[ANY_NAME, "cfg:fuzzing"]), (true, true));
+        assert_eq!((may("docsrs", &[ANY_NAME]), may("docsrs", &[ANY_NAME, "cfg:docsrs"])), ((false, false), (true, true)));
     }
 
     /// Each cell of the table above.
@@ -745,6 +757,14 @@ mod tests {
             ("", "a/build.rs", "", &[ANY_NAME]),
             ("build = false\n", "a/build.rs", "", &[]),
             ("build = \"b/s.rs\"\n", "a/b/s.rs", "", &[ANY_NAME]),
+            // Another tool's name counts when the script has it, but for telling cargo that there is one.
+            ("", "a/build.rs", "fn main() { println!(\"cargo::rustc-cfg=docsrs\"); }\n", &[ANY_NAME, "cfg:docsrs"]),
+            ("", "a/build.rs", "fn main() { println!(\"cargo::rustc-check-cfg=cfg(docsrs, loom)\"); }\n", &[ANY_NAME]),
+            ("", "a/build.rs", "fn main() { set(\"docsrs_x\"); }\n", &[ANY_NAME]),
+            // The feature that clippy once set: where the package has it, or its script may.
+            ("[features]\ncargo-clippy = []\n", "a/x.rs", "", &["cfg:declared=cargo-clippy"]),
+            ("[dependencies]\ncargo-clippy = { version = \"1\", optional = true }\n", "a/x.rs", "", &["cfg:declared=cargo-clippy"]),
+            ("", "a/build.rs", "fn main() { set(\"cargo-clippy\"); }\n", &[ANY_NAME, "cfg:asked=cargo-clippy"]),
             ("[lib]\nproc-macro = true\n", "a/x.rs", "", &["cfg:proc_macro"]),
             ("[lib]\ncrate-type = [\"proc-macro\"]\n", "a/x.rs", "", &["cfg:proc_macro"]),
             ("[lib]\ncrate-type = [\"cdylib\"]\n", "a/x.rs", "", &[]),

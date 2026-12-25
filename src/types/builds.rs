@@ -1,0 +1,173 @@
+//! The two builds of a crate that `cargo clippy --all-targets` looks at: the one with `cfg(test)`, which rust-analyzer has loaded, and
+//! the one without. Most crates have nothing in the second that the first hasn't, so it is read only where the text may tell them apart.
+
+use super::bodies::files_of;
+use ra_ap_cfg::{CfgDiff, CfgExpr, CfgOptions};
+use ra_ap_hir_def::nameres::crate_def_map;
+use ra_ap_ide_db::RootDatabase;
+use ra_ap_ide_db::base_db::salsa::Setter;
+use ra_ap_ide_db::base_db::{Crate, SourceDatabase, TargetKind, all_crates};
+use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
+use std::collections::HashSet;
+
+/// Whether cargo has a build of `krate` without `cfg(test)`.
+fn has_one_without_test(db: &RootDatabase, krate: Crate) -> bool {
+    !matches!(krate.data(db).target_kind, TargetKind::Test | TargetKind::Bench)
+}
+
+/// Those of `crates` that have, or depend on a crate of the workspace that has, something that only a build without `cfg(test)` has.
+pub(super) fn told_apart(db: &RootDatabase, crates: &[Crate]) -> Vec<Crate> {
+    let is_told = |k: &Crate| {
+        let files = || files_of(db, crate_def_map(db, *k));
+        k.data(db).origin.is_local() && has_one_without_test(db, *k) && files().iter().any(|f| tells_test_apart(db.file_text(*f).text(db)))
+    };
+    let told: HashSet<Crate> = all_crates(db).iter().copied().filter(is_told).collect();
+    let is_of_one = |k: &Crate| told.contains(k) || k.transitive_deps(db).iter().any(|of| told.contains(of));
+    crates.iter().copied().filter(is_of_one).collect()
+}
+
+/// Takes `cfg(test)` from all crates but the tests themselves. For a database that has answered nothing yet: rust-analyzer's solver may keep
+/// an answer over an edit that changes it (`spike/hir/README.md`, "rust-analyzer loses a dependency").
+pub(super) fn take_test(db: &mut RootDatabase) {
+    let ours: Vec<Crate> =
+        all_crates(db).iter().copied().filter(|k| k.data(db).origin.is_local() && has_one_without_test(db, *k)).collect();
+    for krate in ours {
+        let options = without_test(krate.cfg_options(db));
+        krate.set_cfg_options(db).to(options);
+    }
+}
+
+fn without_test(options: &CfgOptions) -> CfgOptions {
+    let mut options = options.clone();
+    options.apply_diff(CfgDiff::new(Vec::new(), vec![super::flag("test")]));
+    options
+}
+
+/// Which build has some code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum With {
+    Test,
+    NoTest,
+}
+
+/// The `cfg`s of a crate, which outlive the database.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Options {
+    options: CfgOptions,
+    /// Those of its build without `cfg(test)`, if cargo has one.
+    without_test: Option<CfgOptions>,
+}
+
+impl Options {
+    pub(super) fn of(db: &RootDatabase, krate: Crate) -> Options {
+        let options = krate.cfg_options(db).clone();
+        Options { without_test: has_one_without_test(db, krate).then(|| without_test(&options)), options }
+    }
+
+    /// The build that has what is under all of `cfgs`: the one with `cfg(test)` if it does.
+    pub(super) fn may_have(&self, cfgs: &[CfgExpr]) -> Option<With> {
+        let has = |options: &CfgOptions| cfgs.iter().all(|cfg| options.check(cfg) != Some(false));
+        if has(&self.options) {
+            return Some(With::Test);
+        }
+        self.without_test.as_ref().is_some_and(has).then_some(With::NoTest)
+    }
+}
+
+/// Whether `text` may have code that a build with `cfg(test)` leaves out: a `not(test)`, the other arm of a `cfg_if!` or a `cfg_select!`,
+/// a macro that one with `cfg(test)` takes the place of, or a module that `cfg(test)` gives another file.
+fn tells_test_apart(text: &str) -> bool {
+    // Most texts have none of these.
+    if !text.contains("test") || !["not", "cfg_if", "cfg_select", "cfg_attr", "macro_rules"].iter().any(|word| text.contains(word)) {
+        return false;
+    }
+    let text = &code_of(text);
+    let names_test = |within: &str| words(within).any(|word| word == "test");
+    let mut nots = groups(text, "not");
+    let mut cfgs = groups(text, "cfg");
+    let mut attrs = groups(text, "cfg_attr");
+    let is_a_macro = |rest: &str| {
+        let rest = rest.trim_start_matches(|c: char| c == ']' || c.is_whitespace());
+        // Other attributes may be between them.
+        rest.lines().map(str::trim_start).find(|line| !line.starts_with("#[")).is_some_and(|line| line.starts_with("macro_rules"))
+    };
+    nots.any(|(within, _)| names_test(within))
+        || ["cfg_if", "cfg_select"].iter().any(|name| words(text).any(|word| word == *name))
+        || attrs.any(|(within, _)| names_test(within) && words(within).any(|word| word == "path"))
+        || cfgs.any(|(within, rest)| names_test(within) && is_a_macro(rest))
+}
+
+/// `text` with a space for each string and comment: a test may have a crate's text in one.
+fn code_of(text: &str) -> String {
+    let mut at = 0;
+    let parts = tokenize(text, FrontmatterAllowed::Yes).map(|token| {
+        let start = at;
+        at += token.len as usize;
+        match token.kind {
+            TokenKind::Literal { .. } | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. } => " ",
+            _ => &text[start..at],
+        }
+    });
+    parts.collect()
+}
+
+fn is_part_of_a_word(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c| !is_part_of_a_word(c))
+}
+
+/// What is in the parentheses after each word `name` in `text`, and what is after them.
+fn groups<'a>(text: &'a str, name: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    text.match_indices(name).filter_map(move |(at, name)| {
+        let within = text[at + name.len()..].trim_start().strip_prefix('(')?;
+        if text[..at].ends_with(is_part_of_a_word) {
+            return None;
+        }
+        let mut depth = 1usize;
+        let end = within.find(|c| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        Some((&within[..end], &within[end + 1..]))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_tells_the_builds_apart_only_by_what_the_other_has() {
+        for text in [
+            "#[cfg(not(test))]\nfn f() {}",
+            "#[cfg(all(unix, not(any(test, feature = \"a\"))))] fn f() {}",
+            "#[cfg(not( test ))]",
+            "#![cfg_attr(not(test), no_std)]",
+            "cfg_if! { if #[cfg(test)] { a!() } else { b!() } }",
+            "cfg_select! { test => {} _ => { a!() } }",
+            "#[cfg_attr(test, path = \"fake.rs\")]\nmod real;",
+            "#[cfg(test)]\n#[macro_use]\nmacro_rules! m { () => {} }",
+            "#[cfg(test)] macro_rules! m { () => {} }",
+        ] {
+            assert!(tells_test_apart(text), "{text}");
+        }
+        for text in [
+            "",
+            "#[cfg(test)]\nmod tests { #[test]\nfn f() {} }",
+            "#[cfg(not(unix))]\nfn f() {}\n#[cfg(test)]\nmod tests;",
+            "#[cfg_attr(test, allow(unused))]\nfn f() {}",
+            "fn f() { cannot(test); not(attest) }",
+            "#[cfg(not(test",
+            "/// Not `#[cfg(not(test))]`.\nfn f() { g(\"#[cfg(not(test))]\", r#\"cfg_if! { test }\"#) } // cfg_if!",
+        ] {
+            assert!(!tells_test_apart(text), "{text}");
+        }
+    }
+}

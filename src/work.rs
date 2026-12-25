@@ -22,15 +22,21 @@ pub(crate) fn counted<I: Iterator>(items: I) -> impl Iterator<Item = I::Item> {
 }
 
 /// Run `check`, one lint's or that of a few that look together, so that the speed guard can say what `name` costs
-/// (`src/speed.rs`). Every call of a lint goes through here.
+/// (`src/speed.rs`). Every call of a lint goes through here, and what it finds is reported in `check` ([`found`]).
 #[cfg(not(test))]
 #[inline]
 pub(crate) fn metered<R>(_name: &'static str, check: impl FnOnce() -> R) -> R {
     check()
 }
 
+/// `lint` has a finding, before its level is asked, so that the speed guard can say which meter was open: that of the lint, or
+/// what the lint costs would count for something else.
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn found(_lint: crate::Lint) {}
+
 #[cfg(test)]
-pub(crate) use crate::speed::metered;
+pub(crate) use crate::speed::{found, metered};
 
 /// Run `run` on a worker that the thread `counting` says counts, so that the speed guard can add what it counted
 /// there to that thread's counts ([`carried`]): its counter is per thread.
@@ -80,7 +86,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 21] = [
+        let inputs: &[(&str, Input)] = &[
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -145,7 +151,7 @@ mod tests {
             let layer = |i: usize| format!("use n{}::a as n{i};\n", i - 1).repeat(n);
             format!("{}struct S {{ b: Box<n7> }}\n", layers(layer))
         };
-        let inputs: [(&str, Input); 3] = [("globs", globs), ("globs of the module around", supers), ("imports", imports)];
+        let inputs: &[(&str, Input)] = &[("globs", globs), ("globs of the module around", supers), ("imports", imports)];
         for (name, input) in inputs {
             let [small, large] = [2, 4].map(|n| {
                 let text = input(n);

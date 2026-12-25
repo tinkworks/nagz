@@ -4,7 +4,7 @@
 //!     all:
 
 // region:all
-#![feature(no_core, lang_items)]
+#![feature(no_core, lang_items, decl_macro)]
 pub mod marker {
     #[lang = "sized"]
     pub trait Sized {}
@@ -24,6 +24,50 @@ pub mod marker {
             loop {}
         }
     }
+    impl Copy for u16 {}
+    impl Clone for u16 {
+        fn clone(&self) -> u16 {
+            loop {}
+        }
+    }
+    impl Copy for u64 {}
+    impl Clone for u64 {
+        fn clone(&self) -> u64 {
+            loop {}
+        }
+    }
+    impl Copy for usize {}
+    impl Clone for usize {
+        fn clone(&self) -> usize {
+            loop {}
+        }
+    }
+    impl<T: Copy> Copy for crate::option::Option<T> {}
+    impl<T: Clone> Clone for crate::option::Option<T> {
+        fn clone(&self) -> Self {
+            loop {}
+        }
+    }
+    #[rustc_builtin_macro]
+    pub macro Copy($item:item) {}
+    #[rustc_builtin_macro]
+    pub macro Clone($item:item) {}
+}
+pub mod ops {
+    #[lang = "deref"]
+    pub trait Deref {
+        #[lang = "deref_target"]
+        type Target: ?Sized;
+        fn deref(&self) -> &Self::Target;
+    }
+}
+pub mod fmt {
+    pub trait Debug {
+        fn reach(&self) -> crate::option::Option<u16> {
+            loop {}
+        }
+    }
+    impl<T: ?Sized> Debug for T {}
 }
 pub mod option {
     #[lang = "Option"]
@@ -92,12 +136,15 @@ mod macros {
     #[rustc_builtin_macro]
     #[macro_export]
     macro_rules! stringify {}
+    #[rustc_builtin_macro]
+    pub macro derive($item:item) {}
 }
 pub mod prelude {
     pub mod v1 {
         pub use crate::{
             concat, include, include_str,
             iter::Iterator,
+            macros::derive,
             marker::{Clone, Copy, Send, Sized},
             option::Option::{self, None, Some},
             result::Result::{self, Err, Ok},

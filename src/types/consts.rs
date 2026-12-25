@@ -2,11 +2,11 @@
 //! (1.100.0), which folds a few kinds of expression and asks the compiler for the named constants. What clippy doesn't fold
 //! has no value here either (a cast, a call, an element of an array), however constant it is.
 
-use ra_ap_hir_def::expr_store::Body;
+use ra_ap_hir_def::expr_store::ExpressionStore;
 use ra_ap_hir_def::expr_store::path::Path as HirPath;
 use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, LogicOp, Ordering, UnaryOp};
 use ra_ap_hir_def::resolver::{HasResolver, ValueNs};
-use ra_ap_hir_def::{AdtId, ConstId, DefWithBodyId, HasModule, ItemContainerId, Lookup, VariantId};
+use ra_ap_hir_def::{AdtId, ConstId, ExpressionStoreOwnerId, HasModule, ItemContainerId, Lookup, VariantId};
 use ra_ap_hir_ty::db::HirDatabase;
 use ra_ap_hir_ty::method_resolution::{CandidateId, lookup_impl_const};
 use ra_ap_hir_ty::next_solver::infer::DbInternerInferExt;
@@ -49,13 +49,13 @@ type Result<T> = std::result::Result<T, No>;
 /// What a body's constants are read with.
 pub(crate) struct Consts<'db> {
     pub(crate) db: &'db RootDatabase,
-    pub(crate) def: DefWithBodyId,
-    pub(crate) body: &'db Body,
+    pub(crate) def: ExpressionStoreOwnerId,
+    pub(crate) body: &'db ExpressionStore,
     pub(crate) infer: &'db InferenceResult<'db>,
 }
 
 /// Clippy's `eval_int` for what needs no type: an integer literal, and one with a `-` before it.
-pub(crate) fn literal(body: &Body, expr: ExprId) -> Option<Int> {
+pub(crate) fn literal(body: &ExpressionStore, expr: ExprId) -> Option<Int> {
     let digits = |expr: ExprId| match body[expr] {
         Expr::Literal(Literal::Int(n, _)) => Some(n.cast_unsigned()),
         Expr::Literal(Literal::Uint(n, _)) => Some(n),
@@ -68,7 +68,7 @@ pub(crate) fn literal(body: &Body, expr: ExprId) -> Option<Int> {
 }
 
 /// Whether `expr` is of a kind that clippy folds, so that its value needs types.
-pub(crate) fn may_fold(body: &Body, expr: ExprId) -> bool {
+pub(crate) fn may_fold(body: &ExpressionStore, expr: ExprId) -> bool {
     match &body[expr] {
         Expr::Missing | Expr::Path(_) | Expr::If { .. } | Expr::Const(_) | Expr::Field { .. } | Expr::Literal(_) => true,
         Expr::UnaryOp { expr, .. } | Expr::Ref { expr, .. } => may_fold(body, *expr),

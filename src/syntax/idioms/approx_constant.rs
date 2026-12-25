@@ -41,15 +41,19 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&super::
     if node.ancestors().any(|n| n.kind() == SyntaxKind::ATTR) {
         return;
     }
-    let Some((symbol, module)) = float(token.text()) else { return };
-    let Ok(value) = symbol.parse::<f64>() else { return };
-    for (constant, name, digits, since) in KNOWN {
-        if is_approx(constant, &symbol, value, digits) && (since == 0 || msrv_allows(node, outside, config, since)) {
-            let message = format!("approximate value of `{module}::consts::{name}` found");
-            sink(Lint::ApproxConstant, node, token.text_range().start(), message.into());
-            return;
-        }
+    if let Some((message, _)) = known(token.text()).find(|&(_, since)| since == 0 || msrv_allows(node, outside, config, since)) {
+        sink(Lint::ApproxConstant, node, token.text_range().start(), message.into());
     }
+}
+
+/// What clippy says of a literal that is written `text`, for each constant that it is near, and the minor version of Rust 1 that
+/// has it.
+pub(crate) fn known(text: &str) -> impl Iterator<Item = (String, u32)> + use<> {
+    let read = float(text).and_then(|(symbol, module)| Some((symbol.parse::<f64>().ok()?, symbol, module)));
+    read.into_iter().flat_map(|(value, symbol, module)| {
+        let near = KNOWN.into_iter().filter(move |&(constant, _, digits, _)| is_approx(constant, &symbol, value, digits));
+        near.map(move |(_, name, _, since)| (format!("approximate value of `{module}::consts::{name}` found"), since))
+    })
 }
 
 /// Is `text`, a number, a constant that some version of Rust has?

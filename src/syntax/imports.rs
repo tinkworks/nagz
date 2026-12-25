@@ -12,7 +12,7 @@ use super::{Place, Sink, any_token, bare};
 use crate::work;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasName, HasVisibility};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, WalkEvent};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, WalkEvent};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -32,7 +32,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<
     }
     let Some(top) = item.use_tree() else { return };
     let globs = globs(&top);
-    let Some(scope) = node.parent().filter(|_| !globs.is_empty()) else { return };
+    let Some(scope) = node.parent().filter(|_| !globs.is_empty() && !is_for_tests(node)) else { return };
     let memo = &memo_of(node, config.edition >= 2018);
     // The names that the item itself looks up, which don't use its globs.
     let own = OnceCell::new();
@@ -52,12 +52,18 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, _outside: Option<&Place<
         }
         let (lint, message) = match classify(&cur) {
             Known::Enum => (Lint::EnumGlobUse, "usage of wildcard import for enum variants"),
+            Known::Module if imports_as_an_underscore(&cur, &scope, node, memo) => continue,
             Known::Module => (Lint::WildcardImports, "usage of wildcard import"),
             Known::No => continue,
         };
         // Where the path starts: for `use a::{*, b}` the star.
         sink(lint, node, tree.syntax().text_range().start(), message.into());
     }
+}
+
+/// Is `node` under a `#[cfg(test)]`? clippy skips the one build that has it, so what the glob gives needn't be looked for.
+fn is_for_tests(node: &SyntaxNode) -> bool {
+    node.ancestors().any(|n| crate::source::own_attrs(&n).any(|a| crate::source::predicate(&a) == Some("test")))
 }
 
 /// Every `*` of a tree.
@@ -105,8 +111,10 @@ fn is_exempt(path: &[String], allowed: &HashSet<String>) -> bool {
 enum Cur {
     /// A module of this file, with its items: a file, or the body of a `mod`.
     Scope(SyntaxNode),
-    /// A module whose items aren't known: another file's, or the crate's root.
+    /// A module whose items aren't known: another file's.
     Opaque,
+    /// A path from the crate's root, which the file can't tell to be its own.
+    Crate(Vec<String>),
     /// A path in `std` or `core`, below the crate.
     Std(String),
     /// An enum, which is a node of this file.
@@ -144,6 +152,8 @@ struct Memo {
     given: Kept<(SyntaxNode, SyntaxNode), Rc<Vec<String>>>,
     /// [`calls_a_method`].
     methods: Kept<SyntaxNode, bool>,
+    /// [`underscored`].
+    underscored: Kept<SyntaxNode, Names>,
 }
 
 /// The names that a glob gives.
@@ -202,6 +212,7 @@ fn memo_of(node: &SyntaxNode, modern: bool) -> Rc<Memo> {
             wanted: Kept::default(),
             given: Kept::default(),
             methods: Kept::default(),
+            underscored: Kept::default(),
         };
         Rc::clone(memos.of.entry(root).or_insert_with(|| Rc::new(new())))
     })
@@ -230,7 +241,8 @@ fn classify(cur: &Cur) -> Known {
         Cur::Enum(_) => Known::Enum,
         Cur::Std(path) if STD_ENUMS.contains(&path.as_str()) => Known::Enum,
         Cur::Std(path) if STD_MODULES.contains(&path.as_str()) => Known::Module,
-        Cur::Std(_) | Cur::Unknown => Known::No,
+        Cur::Crate(path) if path.is_empty() => Known::Module,
+        Cur::Crate(_) | Cur::Std(_) | Cur::Unknown => Known::No,
     }
 }
 
@@ -262,7 +274,7 @@ fn resolve(path: &[String], global: bool, at: &SyntaxNode, memo: &Memo, depth: u
         return Cur::Unknown;
     }
     let start = match first.as_str() {
-        "crate" => Cur::Opaque,
+        "crate" => Cur::Crate(Vec::new()),
         "self" => module_of(at).map_or(Cur::Unknown, Cur::Scope),
         "super" => module_of(at).map_or(Cur::Unknown, |m| parent_of(&m)),
         name if global || !memo.modern => std_root(name),
@@ -290,10 +302,31 @@ fn advance(cur: Cur, segment: &str, memo: &Memo, depth: u8) -> Cur {
         Cur::Scope(module) if segment == "super" => parent_of(&module),
         Cur::Scope(module) => look(&module, segment, memo, depth).unwrap_or(Cur::Unknown),
         Cur::Opaque if segment == "super" => Cur::Opaque,
+        Cur::Crate(mut path) if segment != "super" => {
+            path.push(segment.to_string());
+            Cur::Crate(path)
+        }
         Cur::Std(path) if path.is_empty() => Cur::Std(segment.to_string()),
         Cur::Std(path) => Cur::Std(format!("{path}::{segment}")),
-        Cur::Opaque | Cur::Enum(_) | Cur::Unknown => Cur::Unknown,
+        Cur::Opaque | Cur::Crate(_) | Cur::Enum(_) | Cur::Unknown => Cur::Unknown,
     }
+}
+
+/// The module of this file that a path before a name leads to, from `at`, where the file is taken to be the crate's root.
+fn leads_to(path: &[String], global: bool, at: &SyntaxNode, memo: &Memo) -> Option<SyntaxNode> {
+    let mut cur = resolve(path, global, at, memo, DEEPEST);
+    // An import on the way may start at the crate again.
+    for _ in 0..DEEPEST {
+        match cur {
+            Cur::Scope(module) => return Some(module),
+            Cur::Crate(rest) => {
+                let file = at.ancestors().last().filter(|root| root.kind() == SyntaxKind::SOURCE_FILE)?;
+                cur = rest.iter().fold(Cur::Scope(file), |cur, segment| advance(cur, segment, memo, DEEPEST));
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// What `name` is in `scope`, if the scope has it: it is known only if there is one meaning.
@@ -375,6 +408,43 @@ fn gives_an_underscore(cur: &Cur, from: &SyntaxNode, memo: &Memo, depth: u8) -> 
     })
 }
 
+/// Does code in `scope` import a name that a glob there of `cur` gives as `_`, for a method call? Where an outer module has the glob, `use
+/// super::T as _;` uses it by the name `_`, which clippy says nothing of.
+fn imports_as_an_underscore(cur: &Cur, scope: &SyntaxNode, glob: &SyntaxNode, memo: &Memo) -> bool {
+    let names = memo.underscored.get(scope.clone(), || Rc::new(underscored(scope, memo)));
+    !names.is_empty() && provided(cur, glob, memo, DEEPEST).is_some_and(|given| names.iter().any(|name| given.contains(name)))
+}
+
+/// The names of `scope` that no item of it declares and that a `use .. as _;` in it imports, where a method is called.
+fn underscored(scope: &SyntaxNode, memo: &Memo) -> HashSet<String> {
+    let mut out = HashSet::new();
+    // `as _`, whatever is between the two.
+    let mut after_as = false;
+    let as_underscore = |kind, _: &str| {
+        let found = after_as && kind == SyntaxKind::UNDERSCORE as u16;
+        after_as = kind == SyntaxKind::AS_KW as u16 || (after_as && kind == SyntaxKind::WHITESPACE as u16);
+        found
+    };
+    if !any_token(scope, as_underscore) {
+        return out;
+    }
+    let item_of = |token: &SyntaxToken| {
+        // The last name of the path alone: those before it are used by their own.
+        let path = token.parent_ancestors().nth(2).and_then(ast::Path::cast)?;
+        let tree = ast::UseTree::cast(path.syntax().parent()?)?;
+        tree.rename()?.underscore_token()?;
+        tree.syntax().ancestors().find(|n| n.kind() == SyntaxKind::USE)?.parent()
+    };
+    let calls = |token: &SyntaxToken| item_of(token).is_some_and(|user| calls_a_method(&user, memo));
+    each_name(scope, None, memo, &calls, &mut |name| {
+        out.insert(name.to_string());
+        false
+    });
+    let own = declared(scope);
+    out.retain(|name| !own.contains(name));
+    out
+}
+
 /// Is there a method call, or what may be one, in `scope`?
 fn calls_a_method(scope: &SyntaxNode, memo: &Memo) -> bool {
     memo.methods.get(scope.clone(), || any_token(scope, |kind, _| kind == SyntaxKind::DOT as u16))
@@ -392,7 +462,7 @@ fn provided(cur: &Cur, from: &SyntaxNode, memo: &Memo, depth: u8) -> Option<Name
             memo.provided.get((body.clone(), inside, depth), || module_names(body, inside, memo, depth))
         }
         Cur::Std(path) => STD_VARIANTS.iter().find(|(p, _)| p == path).map(|(_, v)| Rc::new(v.iter().map(ToString::to_string).collect())),
-        Cur::Scope(_) | Cur::Opaque | Cur::Unknown => None,
+        Cur::Scope(_) | Cur::Opaque | Cur::Crate(_) | Cur::Unknown => None,
     }
 }
 
@@ -490,10 +560,11 @@ fn is_used(cur: &Cur, scope: &SyntaxNode, glob: &SyntaxNode, own: &OnceCell<Hash
     // Most scopes have one glob, and most globs are used soon after: only a scope that is asked about again is read to its end.
     if memo.asked.borrow_mut().insert(scope.clone()) {
         let own = declared(scope);
-        return each_name(scope, Some(glob), &mut |name| given.contains(name) && !own.contains(name));
+        let wanted = |token: &SyntaxToken| given.contains(bare(token.text())) && !own.contains(bare(token.text()));
+        return each_name(scope, Some(glob), memo, &wanted, &mut |_| true);
     }
     let wanted = memo.wanted.get(scope.clone(), || {
-        let mut names = looked_up(scope);
+        let mut names = looked_up(scope, memo);
         for name in declared(scope) {
             names.remove(&name);
         }
@@ -510,13 +581,13 @@ fn is_used(cur: &Cur, scope: &SyntaxNode, glob: &SyntaxNode, own: &OnceCell<Hash
         Cur::Scope(node) | Cur::Enum(node) => memo.given.get((scope.clone(), node.clone()), || Rc::new(both())),
         _ => Rc::new(both()),
     };
-    both.iter().any(|name| wanted.get(name) > own.get_or_init(|| looked_up(glob)).get(name))
+    both.iter().any(|name| wanted.get(name) > own.get_or_init(|| looked_up(glob, memo)).get(name))
 }
 
 /// The names that `node` looks up outside code that a `cfg` may leave out, each with how often.
-fn looked_up(node: &SyntaxNode) -> HashMap<String, usize> {
+fn looked_up(node: &SyntaxNode, memo: &Memo) -> HashMap<String, usize> {
     let mut out = HashMap::new();
-    each_name(node, None, &mut |name| {
+    each_name(node, None, memo, &|_| true, &mut |name| {
         *out.entry(name.to_string()).or_default() += 1;
         false
     });
@@ -567,9 +638,142 @@ impl Inner {
     }
 }
 
-/// Call `found` on each name that `node` looks up, outside `skipped` and code that a `cfg` may leave out, until it says yes: did it?
-fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn FnMut(&str) -> bool) -> bool {
+/// The variables and generic parameters of the code that is being walked, which hide what a glob outside of it gives.
+#[derive(Default)]
+struct Locals {
+    /// The nodes around that may have some, from the outermost in.
+    around: Vec<Around>,
+    /// How many of those that the code can name now have each name: variables, `const` parameters, and types.
+    variables: HashMap<String, usize>,
+    constants: HashMap<String, usize>,
+    types: HashMap<String, usize>,
+}
+
+/// A node with names of its own.
+struct Around {
+    node: SyntaxNode,
+    /// The variables that its patterns bind.
+    binds: Vec<String>,
+    /// Whether the code that is walked now can name them: not in the value of the `let` that binds them.
+    seen: bool,
+    generics: Vec<(String, SyntaxKind)>,
+}
+
+impl Locals {
+    fn enter(&mut self, node: &SyntaxNode) {
+        use SyntaxKind as K;
+        let kind = node.kind();
+        // What a loop or a branch binds, its body can name.
+        if kind == K::BLOCK_EXPR
+            && let Some(top) = self.around.last_mut().filter(|top| !top.seen && top.node.kind() == K::FOR_EXPR)
+            && top.node.last_child().as_ref() == Some(node)
+        {
+            top.seen = true;
+            count(&mut self.variables, &top.binds);
+        }
+        // An item in a function can't name the function's variables: rustc has an error for one of their names, so they stay.
+        let item = ast::Item::can_cast(kind) && !matches!(kind, K::USE | K::MACRO_CALL | K::MACRO_RULES);
+        let seen = item || matches!(kind, K::STMT_LIST | K::CLOSURE_EXPR | K::MATCH_ARM | K::IF_EXPR | K::WHILE_EXPR);
+        if seen || matches!(kind, K::LET_STMT | K::LET_EXPR | K::FOR_EXPR) {
+            self.around.push(Around { node: node.clone(), binds: Vec::new(), seen, generics: Vec::new() });
+        }
+    }
+
+    /// Take in the variable or generic parameter that `token` is the name of, if it is one's.
+    fn declare(&mut self, token: &SyntaxToken) {
+        let Some(of) = token.parent().filter(|n| n.kind() == SyntaxKind::NAME).and_then(|n| n.parent()) else { return };
+        let Some(top) = self.around.last_mut() else { return };
+        let (kind, name) = (of.kind(), || vec![bare(token.text()).to_string()]);
+        match kind {
+            SyntaxKind::IDENT_PAT if ast::IdentPat::cast(of).is_some_and(|pattern| is_a_variable(&pattern, token.text())) => {
+                let name = name();
+                if top.seen {
+                    count(&mut self.variables, &name);
+                }
+                top.binds.extend(name);
+            }
+            SyntaxKind::TYPE_PARAM | SyntaxKind::CONST_PARAM => {
+                let name = name();
+                count(if kind == SyntaxKind::TYPE_PARAM { &mut self.types } else { &mut self.constants }, &name);
+                top.generics.extend(name.into_iter().map(|name| (name, kind)));
+            }
+            _ => {}
+        }
+    }
+
+    fn leave(&mut self, node: &SyntaxNode) {
+        // The branch of an `if` can name what its condition binds, and the `else` can't.
+        if let Some(top) = self.around.last_mut().filter(|top| top.node.kind() == SyntaxKind::IF_EXPR && !top.binds.is_empty())
+            && ast::IfExpr::cast(top.node.clone()).and_then(|i| i.then_branch()).is_some_and(|then| then.syntax() == node)
+        {
+            uncount(&mut self.variables, &std::mem::take(&mut top.binds));
+        }
+        let Some(gone) = self.around.pop_if(|top| top.node == *node) else { return };
+        for (name, kind) in &gone.generics {
+            let of = if *kind == SyntaxKind::TYPE_PARAM { &mut self.types } else { &mut self.constants };
+            uncount(of, std::slice::from_ref(name));
+        }
+        if matches!(node.kind(), SyntaxKind::LET_STMT | SyntaxKind::LET_EXPR) {
+            // What comes after it in the block, the condition or the branch can name them.
+            if let Some(top) = self.around.last_mut().filter(|top| top.seen) {
+                count(&mut self.variables, &gone.binds);
+                top.binds.extend(gone.binds);
+            }
+        } else if gone.seen {
+            uncount(&mut self.variables, &gone.binds);
+        }
+    }
+
+    /// Whether the name that `path` starts with is one of them.
+    fn hide(&self, path: &ast::Path, name: &str) -> bool {
+        let has = |of: &HashMap<String, usize>| of.contains_key(name);
+        if self.variables.is_empty() && self.constants.is_empty() && self.types.is_empty() {
+            return false;
+        }
+        // A value is looked up among the values, and a type or what is before a `::` among the types.
+        match path.syntax().parent().map(|p| p.kind()) {
+            Some(SyntaxKind::PATH_EXPR) => has(&self.variables) || has(&self.constants),
+            Some(SyntaxKind::PATH_TYPE | SyntaxKind::PATH) => has(&self.types) || has(&self.constants),
+            _ => false,
+        }
+    }
+}
+
+fn count(of: &mut HashMap<String, usize>, names: &[String]) {
+    for name in names {
+        *of.entry(name.clone()).or_default() += 1;
+    }
+}
+
+fn uncount(of: &mut HashMap<String, usize>, names: &[String]) {
+    for name in names {
+        if let Some(n) = of.get_mut(name) {
+            *n -= 1;
+            if *n == 0 {
+                of.remove(name);
+            }
+        }
+    }
+}
+
+/// Does the pattern bind a variable, whatever is in scope? `x` may be a constant's, a unit struct's or a variant's name too: it is taken
+/// for one when it is written like one, as rustc's own lints ask.
+fn is_a_variable(pattern: &ast::IdentPat, name: &str) -> bool {
+    let plain = || pattern.ref_token().is_none() && pattern.mut_token().is_none() && pattern.at_token().is_none();
+    !bare(name).starts_with(char::is_uppercase) || !plain()
+}
+
+/// Call `found` on each name that `node` looks up and `wanted` says yes to, outside `skipped` and code that a `cfg` may leave out or that
+/// only tests have, until it says yes: did it?
+fn each_name(
+    node: &SyntaxNode,
+    skipped: Option<&SyntaxNode>,
+    memo: &Memo,
+    wanted: &dyn Fn(&SyntaxToken) -> bool,
+    found: &mut dyn FnMut(&str) -> bool,
+) -> bool {
     let mut inner = Inner::default();
+    let mut locals = Locals::default();
     // The names of a `use` are looked up in the scope that has it.
     let scope = if node.kind() == SyntaxKind::USE { node.parent() } else { None };
     let scope = scope.as_ref().unwrap_or(node);
@@ -578,16 +782,26 @@ fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn Fn
         work::step(1);
         match event {
             WalkEvent::Enter(NodeOrToken::Node(n))
-                if skipped == Some(&n) || crate::source::own_attrs(&n).any(|a| crate::source::predicate(&a).is_some()) =>
+                if skipped == Some(&n)
+                    || crate::source::own_attrs(&n).any(|a| crate::source::predicate(&a).is_some() || crate::source::is_test(&a)) =>
             {
                 walk.skip_subtree();
             }
-            WalkEvent::Enter(NodeOrToken::Node(n)) if n != *node => inner.enter(&n),
-            WalkEvent::Leave(NodeOrToken::Node(n)) => inner.leave(&n),
-            WalkEvent::Enter(NodeOrToken::Token(t))
-                if t.kind() == SyntaxKind::IDENT && looks_up(&t, &inner, scope) && found(bare(t.text())) =>
-            {
-                return true;
+            WalkEvent::Enter(NodeOrToken::Node(n)) => {
+                if n != *node {
+                    inner.enter(&n);
+                }
+                locals.enter(&n);
+            }
+            WalkEvent::Leave(NodeOrToken::Node(n)) => {
+                inner.leave(&n);
+                locals.leave(&n);
+            }
+            WalkEvent::Enter(NodeOrToken::Token(t)) if t.kind() == SyntaxKind::IDENT && wanted(&t) => {
+                locals.declare(&t);
+                if looks_up(&t, &inner, &locals, scope, memo) && found(bare(t.text())) {
+                    return true;
+                }
             }
             _ => {}
         }
@@ -596,22 +810,29 @@ fn each_name(node: &SyntaxNode, skipped: Option<&SyntaxNode>, found: &mut dyn Fn
 }
 
 /// Is `token` a name that may be looked up in `scope`, the one that is read: the start of a path, a pattern, or what comes after `super::`
-/// and the like, and no declaration?
-fn looks_up(token: &ra_ap_syntax::SyntaxToken, inner: &Inner, scope: &SyntaxNode) -> bool {
+/// and the like or after the scope's own name, and no declaration?
+fn looks_up(token: &SyntaxToken, inner: &Inner, locals: &Locals, scope: &SyntaxNode, memo: &Memo) -> bool {
     let Some(parent) = token.parent() else { return false };
     let name = bare(token.text());
     match parent.kind() {
         SyntaxKind::NAME_REF => {
             let path = parent.parent().filter(|p| p.kind() == SyntaxKind::PATH_SEGMENT).and_then(|p| ast::Path::cast(p.parent()?));
             path.is_some_and(|path| match before(&path) {
-                Before::Nothing => inner.lets_out(name),
+                Before::Nothing => inner.lets_out(name) && !locals.hide(&path, name),
                 Before::Supers(ups) => inner.leads_out(ups, name, scope),
                 // The file can't tell whether it is the crate's root: it is taken to be.
                 Before::Crate => scope.kind() == SyntaxKind::SOURCE_FILE,
-                Before::AName => false,
+                Before::AName => {
+                    is_module(scope) && {
+                        let (before, global) = names_before(&path);
+                        leads_to(&before, global, path.syntax(), memo).as_ref() == Some(scope)
+                    }
+                }
             })
         }
-        SyntaxKind::NAME => parent.parent().is_some_and(|p| p.kind() == SyntaxKind::IDENT_PAT) && inner.lets_out(name),
+        SyntaxKind::NAME => {
+            parent.parent().and_then(ast::IdentPat::cast).is_some_and(|pattern| !is_a_variable(&pattern, name)) && inner.lets_out(name)
+        }
         _ => false,
     }
 }
@@ -645,6 +866,19 @@ fn before(path: &ast::Path) -> Before {
     ups.map_or(Before::Nothing, Before::Supers)
 }
 
+/// The names before the last one of a path, those of the `use` trees around it first, and whether they start with `::`.
+fn names_before(path: &ast::Path) -> (Vec<String>, bool) {
+    let whole = path.syntax().ancestors().take_while(|n| n.kind() == SyntaxKind::PATH).last();
+    let tree = whole.as_ref().and_then(|n| ast::UseTree::cast(n.parent()?));
+    let mut chain: Vec<ast::UseTree> =
+        tree.iter().flat_map(|tree| tree.syntax().ancestors().skip(1).filter_map(ast::UseTree::cast)).collect();
+    chain.reverse();
+    let mut out: Vec<String> = chain.iter().filter_map(ast::UseTree::path).flat_map(|p| names(&p)).collect();
+    out.extend(path.qualifier().iter().flat_map(names));
+    let first = whole.as_ref().and_then(SyntaxNode::first_token).is_some_and(|t| t.text().starts_with(':'));
+    (out, chain.first().map_or(first, is_global))
+}
+
 /// The name that each import of a `use` tree gives, with what it is.
 fn leaves_of(tree: &ast::UseTree, above: &[String], global: bool, out: &mut Vec<(String, Import)>) {
     let mut path = above.to_vec();
@@ -658,7 +892,8 @@ fn leaves_of(tree: &ast::UseTree, above: &[String], global: bool, out: &mut Vec<
         }
         return;
     }
-    if path.last().is_some_and(|l| l == "self") {
+    // `use self as up;` names the module itself.
+    if path.len() > 1 && path.last().is_some_and(|l| l == "self") {
         path.pop();
     }
     let name = match tree.rename() {
@@ -799,16 +1034,17 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::WildcardImports => {
             "reports a glob only of a `mod` of the same file (by `self`, `super` or a name) whose names it knows, when one of them is \
              used: a glob of std, another crate or another file says nothing, as does a `pub(crate)` use, a name that only a `cfg`, a \
-             macro or a glob it can't see gives or that is used only in a macro's tokens, a use in code that only the build with \
-             `cfg(test)` has (clippy skips that build), and a glob of a module that has a `use .. as _;` when the scope has a method \
-             call, which clippy counts as a use of `_` and then leaves; it reports the second of two globs that give a name too, of \
+             macro or a glob it can't see gives or that is used only in a macro's tokens, through another glob or by a pattern that has a constant's lowercase name, a use in code that \
+             only the build with `cfg(test)` has (clippy skips that build), and a glob of a module that has a `use .. as _;`, or of a trait \
+             that one names through the glob, when the code there has a method call, which clippy counts as a use of `_` and then leaves; it reports the second of two globs that give a name too, of \
              which rustc uses the first alone, and one that nothing uses when an inner module with a glob looks up a name that it gives and \
-             that a scope between the two declares, when a block has the name of its own, or when `crate::` is before the name in a file that isn't the crate's root"
+             that a scope between the two declares, when a block has the name of its own, when a variable that is written like a constant has \
+             it, or when `crate::` is before the name in a file that isn't the crate's root"
         }
         Lint::EnumGlobUse => {
             "reports only a glob of an enum of the same file, or of one in a table of std's, when one of its variants is used: a path \
              into another file or crate says nothing, nor does a variant that only a macro's tokens or a `cfg` may use, which isn't counted as used; it \
-             reports one that nothing uses when an inner module with a glob looks up a name that it gives and that a scope between the two declares, when a block has the name of its own, or when `crate::` is before the name in a file that isn't the crate's root"
+             reports one that nothing uses when an inner module with a glob looks up a name that it gives and that a scope between the two declares, when a block has the name of its own, when a variable that is written like a variant has it, or when `crate::` is before the name in a file that isn't the crate's root"
         }
         _ => {
             "never reports: it needs the macros of an external crate's module, and that no other macro, `println!` too, is used \
@@ -976,6 +1212,89 @@ mod tests {
         assert_eq!(places(WILD, &module("h(); 1u8.m();", "use self::T as _;")), NONE);
         assert_eq!(places(WILD, &module("h();", "use self::T as _;")), [(6, 13)]);
         assert_eq!(places(WILD, &module("h(); 1u8.m();", "use self::T;")), [(6, 13)]);
+    }
+
+    /// clippy 1.100.1 (2026-12-24): a trait that the glob gives and another module imports `as _` is used by the name `_`.
+    #[test]
+    fn a_glob_whose_trait_another_import_has_as_an_underscore_is_left() {
+        let root = |inner: &str| {
+            format!(
+                "mod a {{ pub fn h() {{}} pub trait T {{ fn m(&self) {{}} }} impl T for u8 {{}} }}\nuse a::*;\nmod n {{ {inner} }}\nfn g() {{ h(); }}\n"
+            )
+        };
+        let call = "fn f(x: u8) { x.m(); }";
+        for by in ["use super::T as _;", "use crate::T as _;", "use super::{T as _};"] {
+            assert_eq!(places(WILD, &root(&format!("{by} {call}"))), NONE, "{by}");
+        }
+        // Not through the glob, without a method call, or by a name of its own.
+        for inner in [&format!("use super::a::T as _; {call}"), "use super::T as _;", &format!("use super::T; {call}")] {
+            assert_eq!(places(WILD, &root(inner)), [(2, 5)], "{inner}");
+        }
+    }
+
+    /// clippy 1.100.1 (2026-12-24): what a variable or a generic parameter names isn't the glob's.
+    #[test]
+    fn a_variable_or_a_generic_of_the_same_name_does_not_use_the_glob() {
+        let root = |code: &str| format!("mod a {{ pub fn v() -> u8 {{ 1 }} pub struct S; pub const K: u8 = 1; }}\nuse a::*;\n{code}\n");
+        for code in [
+            "fn g(v: u8) -> u8 { v }",
+            "fn g() -> u8 { let v = 1; v }",
+            "fn g() { let c = |v: u8| v; c(1); }",
+            "fn g(o: Option<u8>) -> u8 { let Some(v) = o else { return 0 }; v }",
+            "fn g(o: Option<u8>) -> u8 { if let Some(v) = o && v > 1 { v } else { 0 } }",
+            "fn g(o: Option<u8>) { while let Some(v) = o { drop(v); } }",
+            "fn g(o: Option<u8>) -> u8 { match o { Some(v) if v > 1 => v, _ => 0 } }",
+            "fn g() { for v in 0..3 { drop(v); } }",
+            "fn g<S>(s: S) -> S { s }",
+            "struct W<S>(S);",
+            "fn g<const K: usize>() -> usize { K }",
+        ] {
+            assert_eq!(places(WILD, &root(code)), NONE, "{code}");
+        }
+        for code in [
+            "fn g() { let v = v(); }",
+            "fn g() -> u8 { { let v = 1; } v() }",
+            "fn g(o: Option<u8>) -> u8 { let Some(v) = o else { return v() }; v }",
+            "fn g(o: Option<u8>) -> u8 { if let Some(v) = o { v } else { v() } }",
+            "fn g(o: Option<u8>) -> u8 { match o { Some(v) => v, None => v() } }",
+            "fn g() { for v in 0..v() { drop(v); } }",
+            "fn g<S>(s: S) {} fn h(s: S) {}",
+            "fn g(x: u8) -> bool { match x { K => true, _ => false } }",
+        ] {
+            assert_eq!(places(WILD, &root(code)), [(2, 5)], "{code}");
+        }
+    }
+
+    /// clippy 1.100.1 (2026-12-24): the build without tests, the one that it looks at, has no `#[test]` function.
+    #[test]
+    fn a_test_function_does_not_use_a_glob() {
+        let text = "mod a { pub fn f() {} }\nuse a::*;\n#[test]\nfn t() { f(); }\n";
+        assert_eq!(places(WILD, text), NONE);
+        assert_eq!(places(WILD, &format!("{text}fn g() {{ f(); }}\n")), [(2, 5)]);
+    }
+
+    /// clippy 1.100.1 (2026-12-24): a path that leads back to the module uses its glob, whatever names it goes by.
+    #[test]
+    fn a_path_through_the_name_of_a_module_uses_its_glob() {
+        let named = |path: &str| {
+            format!(
+                "mod a {{ pub fn f() {{}} }}\nmod o {{ pub fn f() {{}} }}\nmod m {{ use super::a::*; mod n {{ fn z() {{ {path}(); }} }} }}\n"
+            )
+        };
+        for path in ["super::super::m::f", "crate::m::f", "super::f"] {
+            assert_eq!(places(WILD, &named(path)), [(3, 13)], "{path}");
+        }
+        for path in ["super::super::o::f", "crate::o::f", "crate::a::f"] {
+            assert_eq!(places(WILD, &named(path)), NONE, "{path}");
+        }
+        let renamed = |import: &str| {
+            format!("mod a {{ pub fn f() {{}} }}\nmod o {{ pub fn f() {{}} }}\nuse a::*;\nmod n {{ {import} fn z() {{ up::f(); }} }}\n")
+        };
+        for import in ["use super as up;", "use crate as up;", "use super::{self as up};"] {
+            assert_eq!(places(WILD, &renamed(import)), [(3, 5)], "{import}");
+        }
+        assert_eq!(places(WILD, &renamed("use super::o as up;")), NONE);
+        assert_eq!(places(WILD, "mod a { pub fn f() {} }\nuse a::*;\nuse self as up;\nmod n { fn z() { super::up::f(); } }\n"), [(2, 5)]);
     }
 
     #[test]

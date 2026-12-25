@@ -15,7 +15,7 @@ use crate::source::predicate;
 use crate::targets::{Target, targets};
 use crate::texts::{Texts, Wanted};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, nesting, safety_doc};
+use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, metavars, nesting, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -255,6 +255,7 @@ fn lint_crate<'w>(
         gated::check(krate, config, texts, tree, wanted, &mut duplicates, &mut by_macro);
         item_names::module_inception(krate, config, &mut duplicates);
     });
+    crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));
     (sites, duplicates, by_macro)
 }
 
@@ -410,18 +411,27 @@ pub(crate) mod tests {
 
     /// `lint`'s findings in a package of `files`, as `path:line`, on every machine: also in code that a `cfg` leaves out here.
     pub(crate) fn found(files: &[(&str, &str)], lint: Lint) -> Vec<String> {
-        found_with_links(files, &[], lint)
+        found_in(files, &[], lint, true)
+    }
+
+    /// [`found`] on this machine alone, as a run without `--check-cfg-off` has it.
+    pub(crate) fn found_here(files: &[(&str, &str)], lint: Lint) -> Vec<String> {
+        found_in(files, &[], lint, false)
     }
 
     /// [`found`] in a tree that has symbolic links too: the path of each and what it says.
     pub(crate) fn found_with_links(files: &[(&str, &str)], links: &[(&str, &str)], lint: Lint) -> Vec<String> {
+        found_in(files, links, lint, true)
+    }
+
+    fn found_in(files: &[(&str, &str)], links: &[(&str, &str)], lint: Lint, check_cfg_off: bool) -> Vec<String> {
         let manifest = ("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n");
         let all = files.iter().chain(if files.iter().any(|f| f.0 == "Cargo.toml") { None } else { Some(&manifest) });
         let links = links.iter().map(|(p, to)| (PathBuf::from(p), PathBuf::from(to)));
         let memory = Memory::with_links(all.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())), links);
         let mut cache = Cache::default();
         let mut config = Config::with_every_preview();
-        config.check_cfg_off = true;
+        config.check_cfg_off = check_cfg_off;
         let first = lint_files(&memory, &config, &mut cache, 2);
         // From the cache, which went through its bytes, the answer is the same.
         let again = lint_files(&memory, &config, &mut Cache::from_bytes(&cache.to_bytes()), 1);

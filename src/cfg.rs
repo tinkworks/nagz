@@ -70,6 +70,24 @@ fn settled(atom: &str) -> Option<bool> {
     }
 }
 
+/// The feature that clippy once set in every package, and that nothing does now.
+pub(crate) const OLD_CLIPPY: &str = "cargo-clippy";
+
+/// In a package's features, says that the package has one named `name`, on or off.
+pub(crate) fn declared(name: &str) -> String {
+    format!("cfg:declared={name}")
+}
+
+/// [`settled`] in a package with the features `on`: the name of another tool isn't, where they say that something here may set it.
+/// [`OLD_CLIPPY`] is off in a package that doesn't declare it: no flag of cargo's turns such a feature on.
+fn settled_in(atom: &str, on: &BTreeSet<String>) -> Option<bool> {
+    if key(atom) == "feature" && value_of(atom) == OLD_CLIPPY {
+        let may_be_on = [OLD_CLIPPY.to_string(), declared(OLD_CLIPPY), asked_for(OLD_CLIPPY)].iter().any(|name| on.contains(name));
+        return if may_be_on { None } else { Some(false) };
+    }
+    settled(atom).filter(|&is_on| is_on || !on.contains(&of_cfg(atom)))
+}
+
 /// Whether `atom` is a name, or a name and its value, as rustc has them. What this can't read isn't known to be on or off.
 pub(crate) fn is_read(atom: &str) -> bool {
     let name = atom.split_once('=').map_or(atom, |(name, _)| name);
@@ -103,8 +121,23 @@ pub(crate) fn holds(text: &str, test: bool) -> Option<bool> {
     eval(&parse(&read(text)), &|atom| if atom == "test" { Some(test) } else { settled(atom) })
 }
 
+/// [`holds`] in a package with the features `on`.
+pub(crate) fn holds_in(text: &str, test: bool, on: &BTreeSet<String>) -> Option<bool> {
+    eval(&parse(&read(text)), &|atom| if atom == "test" { Some(test) } else { settled_in(atom, on) })
+}
+
 /// Names that a fuzzer, a tool for coverage, a model checker or an editor sets, and no build of clippy's.
 const OF_TOOLS: &[&str] = &["coverage", "coverage_nightly", "fuzzing", "rust_analyzer", "shuttle", "tarpaulin"];
+
+/// The names of other tools that a build script with this text may set itself, such as `docsrs` on a nightly compiler: each that it has on
+/// a line that does more than tell cargo which names there are. Those that rustc keeps for itself (`doc`, `miri`) aren't among them.
+pub(crate) fn of_tools_in(script: &str) -> impl Iterator<Item = &'static str> {
+    let is_name = |c: char| c == '_' || c.is_alphanumeric();
+    OF_TOOLS.iter().chain(&["docsrs", "kani", "loom"]).copied().filter(move |name| {
+        let mut lines = script.lines().filter(|line| line.contains(name) && !line.contains("check-cfg"));
+        lines.any(|line| line.split(|c| !is_name(c)).any(|word| word == *name))
+    })
+}
 
 /// [`holds`] when the features `on` are the ones that are on. What a target decides is still `None`, and so is a name that
 /// something nagz doesn't read may set, as `on` says ([`crate::builds::enabled`]). Any other name is off.
@@ -140,8 +173,9 @@ pub(crate) fn on_hosts<'a>(texts: impl IntoIterator<Item = &'a str>, on: &BTreeS
             _ if table.keys.contains(key(atom)) => Some(names.contains(atom)),
             Some(_) => None,
             None if !is_read(atom) => None,
+            None if on.contains(&of_cfg(atom)) => None,
             None if atom == "test" || OF_TOOLS.contains(&atom) => Some(false),
-            None => settled(atom).or(if on.contains(&of_cfg(atom)) || on.contains(ANY_NAME) { None } else { Some(false) }),
+            None => settled(atom).or(if on.contains(ANY_NAME) { None } else { Some(false) }),
         };
         eval(&all, &value)
     });
@@ -295,6 +329,11 @@ pub(crate) fn surely_built<'a>(predicates: impl Iterator<Item = &'a String> + Cl
 /// Whether the predicate holds under clippy, when that is the same for every target and feature.
 pub(crate) fn known(text: &str) -> Option<bool> {
     eval(&parse(&read(text)), &settled)
+}
+
+/// [`known`] in a package with the features `on`.
+pub(crate) fn known_in(text: &str, on: &BTreeSet<String>) -> Option<bool> {
+    eval(&parse(&read(text)), &|atom| settled_in(atom, on))
 }
 
 fn atoms<'a>(cfg: &Cfg<'a>, out: &mut BTreeSet<&'a str>) {
@@ -759,6 +798,25 @@ mod tests {
         assert_eq!(known("any()"), Some(false));
         assert_eq!(known("all(unix,clippy)"), None);
         assert_eq!(known("feature=\"a,b(\""), None);
+    }
+
+    /// Clippy 1.100.1 sets no feature: `cargo-clippy` is one like any other, and off for good in a package that has none of the name.
+    #[test]
+    fn the_feature_that_clippy_once_set_is_off_where_no_package_declares_it() {
+        let none = BTreeSet::new();
+        for (text, want) in [
+            ("feature=\"cargo-clippy\"", Some(false)),
+            ("feature=r\"cargo-clippy\"", Some(false)),
+            ("not(feature=\"cargo-clippy\")", Some(true)),
+            ("any(clippy,feature=\"cargo-clippy\")", Some(true)),
+            ("feature=\"cargo-clippy-x\"", None),
+            ("foo=\"cargo-clippy\"", None),
+        ] {
+            assert_eq!((holds_in(text, false, &none), known_in(text, &none)), (want, want), "{text}");
+        }
+        for name in [OLD_CLIPPY.to_string(), declared(OLD_CLIPPY), asked_for(OLD_CLIPPY)] {
+            assert_eq!(known_in("feature=\"cargo-clippy\"", &BTreeSet::from([name])), None);
+        }
     }
 
     #[test]

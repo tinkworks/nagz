@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 62;
+const ALGORITHM: u32 = 72;
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -302,12 +302,21 @@ impl Cache {
     /// [`Cache::key`] from the file's [`Cache::bytes_key`], so a file is hashed once.
     #[must_use]
     pub fn key_from(config: &Config, bytes_key: &str) -> String {
+        Cache::key_under(&Cache::config_key(config), bytes_key)
+    }
+
+    /// The part of [`Cache::key_from`] that is the same for every file under `config`. Its text is tens of kilobytes, so a
+    /// run asks for it once for each configuration.
+    pub(crate) fn config_key(config: &Config) -> String {
         // A `cfg_attr` for a target sets a level where clippy runs.
         let here = [std::env::consts::OS, std::env::consts::ARCH];
-        let mut key = hex(format!("{here:?}{config:?}").as_bytes(), &[]);
-        let of_file = hex(format!("nagz {ALGORITHM} {}\n{key}\n{bytes_key}", env!("CARGO_PKG_VERSION")).as_bytes(), &[]);
-        key.truncate(LEVELS);
-        key + &of_file
+        hex(format!("{here:?}{config:?}").as_bytes(), &[])
+    }
+
+    /// [`Cache::key_from`] from the [`Cache::config_key`] of the configuration.
+    pub(crate) fn key_under(config_key: &str, bytes_key: &str) -> String {
+        let of_file = hex(format!("nagz {ALGORITHM} {}\n{config_key}\n{bytes_key}", env!("CARGO_PKG_VERSION")).as_bytes(), &[]);
+        config_key[..LEVELS].to_owned() + &of_file
     }
 
     /// The findings kept under `key`.
@@ -351,8 +360,11 @@ impl Cache {
         self.outlines.get(key).map(Kept::touch)
     }
 
-    /// Keep a file's outline under `key`.
+    /// Keep a file's outline under `key`, unless it nests too deep to be read back.
     pub(crate) fn insert_outline(&mut self, key: String, outline: Outline) {
+        if !outline.can_be_kept() {
+            return;
+        }
         self.added = true;
         self.outlines.insert(key, Kept::new(outline));
     }
@@ -543,7 +555,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::{ALGORITHM, Cache, HEADER, Limits};
-    use crate::outline::Outline;
+    use crate::outline::{Outline, outline};
     use crate::summarize;
     use crate::syntax::uses::mentions::Scan;
     use std::time::{Duration, SystemTime};
@@ -555,7 +567,7 @@ mod tests {
         let text =
             "#![cfg(unix)]\n#[cfg_attr(unix, path = \"v\")]\nmod a {\n    #[cfg(test)]\n    mod b;\n}\n#[path = \"c.rs\"]\npub mod c;\n";
         let summary = serde_json::to_string(&summarize(text)).expect("a summary serializes");
-        assert_eq!((ALGORITHM, summary.as_str()), (62, PINNED), "raise ALGORITHM, then pin the new summary");
+        assert_eq!((ALGORITHM, summary.as_str()), (72, PINNED), "raise ALGORITHM, then pin the new summary");
     }
 
     /// The day `n` of the tests' clock.
@@ -628,6 +640,24 @@ mod tests {
 
     type Make = fn(&mut Cache);
     type Ask = fn(&Cache) -> bool;
+
+    /// An outline that the parser of JSON has no levels for isn't kept: it would lose what is in its set beside it.
+    #[test]
+    fn an_outline_of_any_depth_leaves_its_set_readable() {
+        let ways = [("pub mod a { ", "pub unsafe fn f() {}", 32), ("fn f() { ", "impl A { pub unsafe fn f() {} }", 16)];
+        for (opens, inside, most) in ways {
+            for times in 1..=60 {
+                let text = format!("{}{inside}{}", opens.repeat(times), "}".repeat(times));
+                let deep = outline(&text, 2024);
+                let mut cache = Cache::default();
+                cache.insert_outline("beside".into(), Outline::default());
+                cache.insert_outline("deep".into(), deep.clone());
+                let read = Cache::from_bytes(&cache.to_bytes());
+                assert!(read.outline("beside").is_some(), "{opens} {times} times");
+                assert!(read.outline("deep") == (times <= most).then_some(&deep), "{opens} {times} times");
+            }
+        }
+    }
 
     /// What a run used stays although it is over the limit, so the next run has no reason to write it again.
     #[test]
@@ -780,8 +810,8 @@ mod tests {
     }
 
     const PINNED: &str = concat!(
-        r#"{"inner":{"attrs":["cfg(unix)"],"test":false,"test_code":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false,"hidden":false},"#,
-        r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false,"hidden":false},"#,
-        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false},"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"made":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"loaders":{"paths":[],"names":[],"made":false,"any":false},"has_rules":false}"#,
+        r#"{"inner":{"attrs":["cfg(unix)"],"test":false,"test_code":false},"cfgs":["unix"],"mods":[{"inline":["a"],"inline_paths":["v"],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"own":0,"public":false,"macro_use":false,"cfgs":["unix","test"],"open":false,"hidden":false},"#,
+        r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true},"own":0,"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false,"hidden":false},"#,
+        r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false},"own":0,"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"made":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"loaders":{"paths":[],"names":[],"made":false,"any":false},"has_rules":false}"#,
     );
 }

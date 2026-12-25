@@ -1,0 +1,42 @@
+//! The bounds of a range that are all a macro makes.
+macro_rules! five { () => { (5) }; }
+macro_rules! deep { () => { ((5)) }; }
+macro_rules! bare { () => { 5 }; }
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! expr { ($e:expr) => { $e }; }
+macro_rules! around { ($e:expr) => { ($e) }; }
+macro_rules! outer { () => { five!() }; }
+macro_rules! range { () => { five!()..9 }; }
+macro_rules! whole { ($e:expr) => { $e..9 }; }
+macro_rules! toks { ($($t:tt)*) => { $($t)*..9 }; }
+macro_rules! twice { ($e:expr) => { ($e)..($e) }; }
+pub fn f() {
+    let _ = five!()..9;
+    let _ = 0..five!();
+    let _ = five!()..five!();
+    let _ = deep!()..9;
+    let _ = (five!())..9;
+    let _ = bare!()..9;
+    let _ = (bare!())..9;
+    let _ = same!((5))..9;
+    let _ = expr!((5))..9;
+    let _ = around!(5)..9;
+    let _ = around!((5))..9;
+    let _ = outer!()..9;
+    let _ = range!();
+    let _ = whole!((5));
+    let _ = whole!(five!());
+    let _ = toks!((5));
+    let _ = toks!(five!());
+    let _ = same!(five!()..9);
+    let _ = five!()..=9;
+    let _ = ..five!();
+    let _ = five!()..;
+    let _ = twice!(5);
+    let _ = same!(five!())..9;
+    let _ = same! { (5) }..9;
+}
+#[allow(clippy::needless_parens_on_range_literals)]
+pub fn allowed() {
+    let _ = five!()..9;
+}

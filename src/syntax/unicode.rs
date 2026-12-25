@@ -31,7 +31,7 @@ pub(super) fn check(node: &SyntaxNode, outside: Option<&Place<'_>>, sink: &mut S
     let text = token.text();
     let start = token.text_range().start();
     sink(Lint::NonAsciiLiteral, node, start, "literal non-ASCII character detected".into());
-    if text.chars().zip(text.nfc()).any(|(a, b)| a != b) && !super::shadows::is_expected(node, outside, Lint::NonAsciiLiteral) {
+    if text.chars().zip(text.nfc()).any(|(a, b)| a != b) {
         sink(Lint::UnicodeNotNfc, node, start, "non-NFC Unicode sequence detected".into());
     }
 }
@@ -48,7 +48,7 @@ pub(super) fn dbg_call(call: &SyntaxNode, own: &arguments::OwnMacros, sink: &mut
     let start = head_start(call);
     sink(Lint::NonAsciiLiteral, call, start, "literal non-ASCII character detected".into());
     let text = call.text().to_string();
-    if text.chars().zip(text.nfc()).any(|(a, b)| a != b) && !super::shadows::is_expected(call, None, Lint::NonAsciiLiteral) {
+    if text.chars().zip(text.nfc()).any(|(a, b)| a != b) {
         sink(Lint::UnicodeNotNfc, call, start, "non-NFC Unicode sequence detected".into());
     }
 }
@@ -83,6 +83,52 @@ mod tests {
         assert_eq!(lints(&config), [Lint::UnicodeNotNfc]);
         config.set(Lint::NonAsciiLiteral, Level::Warn);
         assert_eq!(lints(&config), [Lint::NonAsciiLiteral]);
+    }
+
+    /// The places are clippy 1.100.1's (2026-12-25).
+    #[test]
+    fn a_dbg_in_another_macro_s_arguments_makes_a_literal_of_its_own_text() {
+        let mut config = Config::default();
+        config.set(Lint::NonAsciiLiteral, Level::Warn);
+        let at = |body: &str| lint_source(&format!("fn f() {{ {body}; }}\n"), &config).iter().map(|f| f.column).collect::<Vec<_>>();
+        assert_eq!(at("assert!({ dbg!(\"\u{e9}\"); true })"), [20, 25]);
+        assert_eq!(at("assert!({ dbg!(1 /* \u{e9} */); true })"), [20]);
+        assert_eq!(at("vec![dbg!(\u{e9})]"), [15]);
+        assert_eq!(at("dbg!(dbg!(\"\u{e9}\"))"), [10, 15, 20]);
+        assert_eq!(at("assert!(vec![dbg!(1 /* \u{e9} */)].len() == 1)"), [23]);
+        // Beside the `dbg!`, and in a macro that isn't std's.
+        assert_eq!(at("assert!({ dbg!(1); /* \u{e9} */ true })"), [0; 0]);
+        assert_eq!(at("assert!(my::dbg!(1 /* \u{e9} */))"), [0; 0]);
+        assert_eq!(lint_source("macro_rules! dbg { () => {} }\nfn f() { vec![dbg!(1 /* \u{e9} */)]; }\n", &config), []);
+    }
+
+    /// Each as clippy 1.100.1 has it in a run with `--all-targets` (2026-12-25).
+    #[test]
+    fn unicode_not_nfc_looks_in_each_build_that_allows_non_ascii_literal() {
+        const ALLOW: &str = "allow(clippy::non_ascii_literal)";
+        const EXPECT: &str = "expect(clippy::non_ascii_literal)";
+        const WARN: &str = "warn(clippy::non_ascii_literal)";
+        let mut config = Config::default();
+        config.set(Lint::UnicodeNotNfc, Level::Warn);
+        for (attrs, found) in [
+            (format!("#[{EXPECT}]"), false),
+            (format!("#[{EXPECT}] #[{ALLOW}]"), true),
+            (format!("#[{ALLOW}] #[{EXPECT}]"), false),
+            (format!("#[{EXPECT}] #[cfg_attr(test, {ALLOW})]"), true),
+            (format!("#[{EXPECT}] #[cfg_attr(not(test), {ALLOW})]"), true),
+            (format!("#[cfg_attr(test, {ALLOW})] #[{EXPECT}]"), false),
+            (format!("#[{EXPECT}] #[cfg_attr(docsrs, {ALLOW})]"), false),
+            (format!("#[{EXPECT}] #[cfg_attr(test, allow(clippy::restriction))]"), true),
+            (format!("#[cfg_attr(all(), {EXPECT})]"), false),
+            (format!("#[cfg_attr(test, {EXPECT})]"), true),
+            (format!("#[cfg_attr(test, {WARN})]"), true),
+            (format!("#[cfg(test)] #[cfg_attr(test, {EXPECT})]"), false),
+            (format!("#[cfg(not(test))] #[{EXPECT}] #[cfg_attr(test, {ALLOW})]"), false),
+        ] {
+            let text = format!("{attrs}\nfn f() {{ g(\"e\u{301}\"); vec![\"e\u{301}\"]; }}\n");
+            let count = lint_source(&text, &config).iter().filter(|f| f.lint == Lint::UnicodeNotNfc).count();
+            assert_eq!(count, if found { 2 } else { 0 }, "{attrs}");
+        }
     }
 
     #[test]

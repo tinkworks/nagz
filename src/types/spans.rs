@@ -1,0 +1,536 @@
+//! Where rustc says that an expression is which a macro makes: a port of what `Span::to` (`rustc_span/src/lib.rs`) and the parser
+//! (`interpolated_or_expr_span` and its callers in `rustc_parse/src/parser/expr.rs`) of 1.100.1 make of the spans of its tokens.
+//!
+//! A token of the definition is there. One of the arguments is where it is written, and rustc knows the `$name` that it came by, and
+//! takes that when it joins it with something of the definition. So `$x % 1` starts at `$x`, and `$x.$f % 1` at `$f` for a
+//! `$f:ident` and at the `%` for two `:tt`s. rust-analyzer doesn't keep the `$name`: it is read off the definition, between the
+//! tokens around it that the definition wrote.
+
+use ra_ap_hir_expand::{HirFileId, InFile, MacroCallId, MacroDefId, resolve_span};
+use ra_ap_ide_db::RootDatabase;
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
+use ra_ap_vfs::FileId;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+/// A file and a place in it.
+pub(crate) type At = (FileId, TextRange);
+
+/// How a macro takes an argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// `tt`: the token as it is.
+    Token,
+    /// `ident` and `lifetime`: a token that stands where the `$name` does.
+    Name,
+    /// The others: tokens in delimiters that aren't seen, which stand where the `$name` does.
+    Group,
+}
+
+/// The `$name` that a token of the arguments came by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Variable {
+    Of {
+        kind: Kind,
+        at: TextRange,
+        is_path: bool,
+    },
+    /// A `$($name)*` of single tokens: rustc doesn't keep the name of those.
+    Untold,
+    /// This can't tell which.
+    Unknown,
+}
+
+/// A rustc `Span`: of the definition, or of the arguments.
+#[derive(Clone, Copy, Debug)]
+enum Span {
+    Definition(TextRange),
+    /// With the place of the `$name` that is all of it.
+    Argument(TextRange, Option<TextRange>),
+}
+
+impl Span {
+    /// `Span::to`.
+    fn to(self, end: Span) -> Span {
+        let (from, to) = match (self, end) {
+            (Span::Argument(a, of), Span::Argument(b, _)) => return Span::Argument(a.cover(b), of.filter(|_| a == b)),
+            (Span::Definition(a), Span::Definition(b)) => (Some(a), Some(b)),
+            (Span::Definition(a), Span::Argument(_, b)) => (Some(a), b),
+            (Span::Argument(_, a), Span::Definition(b)) => (a, Some(b)),
+        };
+        // One that can't be where the other is leaves the definition's.
+        let (from, to) = (from.or(to), to.or(from));
+        from.zip(to).map_or(self, |(from, to)| Span::Definition(from.cover(to)))
+    }
+}
+
+/// What was worked out of the expansions that were asked for, on any thread: many bodies may be of one.
+#[derive(Default)]
+pub(super) struct Spans(Mutex<HashMap<MacroCallId, Arc<OnceLock<Arc<Writers>>>>>);
+
+/// Who wrote the tokens of an expansion.
+#[derive(Default)]
+struct Writers {
+    /// The `$name` that each token of the arguments came by, by where it starts, for those that can be told.
+    variables: HashMap<TextSize, Variable>,
+    /// The file that has the first token of the definition's.
+    definition: Option<FileId>,
+}
+
+/// One macro call's expansion.
+pub(super) struct Expansion<'a> {
+    pub(super) db: &'a RootDatabase,
+    pub(super) spans: &'a Spans,
+    pub(super) call: MacroCallId,
+}
+
+/// The tokens of `node` but spaces and comments.
+pub(super) fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> + use<> {
+    node.descendants_with_tokens().filter_map(NodeOrToken::into_token).filter(|t| !t.kind().is_trivia())
+}
+
+fn solid(token: &SyntaxToken, step: fn(&SyntaxToken) -> Option<SyntaxToken>) -> impl Iterator<Item = SyntaxToken> + use<> {
+    std::iter::successors(step(token), step).filter(|t| !t.kind().is_trivia())
+}
+
+/// The parentheses around the expression `node`, innermost first, through the calls of macros that make it.
+fn parens_around(db: &RootDatabase, node: &InFile<SyntaxNode>) -> impl Iterator<Item = InFile<SyntaxNode>> {
+    use SyntaxKind as K;
+    let around = node.as_ref().ancestors_with_macros(db).skip(1);
+    let around = around.take_while(|n| matches!(n.kind(), K::PAREN_EXPR | K::MACRO_EXPR | K::MACRO_CALL | K::MACRO_STMTS));
+    around.filter(|n| n.kind() == K::PAREN_EXPR)
+}
+
+/// Whether [`expression`] may say more of `node` than where its own tokens are.
+pub(super) fn has_parens(db: &RootDatabase, node: &InFile<SyntaxNode>) -> bool {
+    parens_around(db, node).next().is_some()
+}
+
+/// Where rustc says that the expression `node` is, and whether a definition has it. The parentheses around it are a part of it when they are
+/// around it where it is written: not a definition's around a `$name`. None when this can't tell.
+pub(super) fn expression(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> Option<(At, bool)> {
+    let place_of = |node: &InFile<SyntaxNode>| match node.file_id.macro_file() {
+        Some(call) => Expansion { db, spans, call }.place(&node.value),
+        None => Some(((node.file_id.original_file(db).file_id(db), node.value.text_range()), false)),
+    };
+    let mut place = place_of(node)?;
+    for parens in parens_around(db, node) {
+        let is_put_around = |call| parens.value.first_token().is_some_and(|t| Expansion { db, spans, call }.is_put_around(&t));
+        if parens.file_id.macro_file().is_some_and(is_put_around) {
+            continue;
+        }
+        // Those that an outer macro's `$name:expr` got are the arguments of this one, and have no place: nobody wrote them.
+        let Some(outer) = place_of(&parens) else { continue };
+        match outer {
+            outer if outer.0.0 == place.0.0 && outer.0.1.contains_range(place.0.1) => place = outer,
+            _ => break,
+        }
+    }
+    Some(place)
+}
+
+impl Expansion<'_> {
+    /// Where `token` is written.
+    pub(super) fn written(&self, token: &SyntaxToken) -> At {
+        let range = resolve_span(self.db, self.call.expansion_span_map(self.db).span_at(token.text_range().start()));
+        (range.file_id.file_id(self.db), range.range)
+    }
+
+    /// The macro whose definition wrote `token`: none for what a file has.
+    fn writer(&self, token: &SyntaxToken) -> Option<MacroCallId> {
+        self.call.expansion_span_map(self.db).span_at(token.text_range().start()).ctx.outer_expn(self.db).map(MacroCallId::from)
+    }
+
+    /// Whether rustc has `node` in a file and not in what a macro makes, by its ends: it is from the arguments of the outermost call, and no
+    /// definition puts it together.
+    pub(super) fn is_given(&self, node: &SyntaxNode) -> bool {
+        let is_a_file_s = |token: Option<SyntaxToken>| token.is_some_and(|t| self.writer(&t).is_none());
+        if !is_a_file_s(tokens(node).next()) || !is_a_file_s(tokens(node).last()) {
+            return false;
+        }
+        // The braces of a block are of one token tree, and most of what is asked here is one.
+        node.kind() == SyntaxKind::STMT_LIST || !matches!(self.span(node), Some(Span::Definition(_)))
+    }
+
+    /// Where rustc has the ends of `part`, an argument of the call of a std macro that has `beside` too: in the definition that wrote
+    /// `beside`, for what that has a `$name` for, but not when one that isn't a name is all of `part`.
+    pub(super) fn ends_beside(&self, part: &SyntaxNode, beside: &SyntaxToken) -> Option<(At, At)> {
+        let (first, last) = (tokens(part).next()?, tokens(part).last()?);
+        let written = (self.written(&first), self.written(&last));
+        let Some(call) = self.writer(beside) else { return Some(written) };
+        let by = Expansion { db: self.db, spans: self.spans, call };
+        let root = HirFileId::from(call).parse_or_expand(self.db);
+        // A token is where it is written, whatever number of calls it went through.
+        let there = |token: &SyntaxToken| tokens(&root).find(|t| t.kind() == token.kind() && by.written(t) == self.written(token));
+        let (Some(from), Some(to)) = (there(&first), there(&last)) else { return Some(written) };
+        let file = by.definition_file()?;
+        let all: Vec<_> = tokens(part).filter_map(|t| there(&t)).collect();
+        // `$e.0` is put together by the definition, whatever `$e` is.
+        let is_mixed = all.iter().any(|t| by.is_by_definition(t));
+        let names: Vec<_> = all.iter().map(|t| by.variable(t)).collect();
+        let is_one = !is_mixed
+            && names.windows(2).all(|pair| pair[0] == pair[1])
+            && matches!(names.first(), Some(Variable::Of { kind: Kind::Group, .. }));
+        let end = |token: &SyntaxToken, written: At| match by.variable(token) {
+            Variable::Of { kind, at, .. } if !is_one && (is_mixed || kind != Kind::Token) && !by.is_by_definition(token) => (file, at),
+            _ => written,
+        };
+        Some((end(&from, written.0), end(&to, written.1)))
+    }
+
+    /// The macros that wrote `token`, innermost first: rustc's `macro_backtrace`.
+    pub(super) fn writers(&self, token: &SyntaxToken) -> Vec<MacroDefId> {
+        let mut out = Vec::new();
+        let mut context = self.call.expansion_span_map(self.db).span_at(token.text_range().start()).ctx;
+        while let Some(call) = context.outer_expn(self.db) {
+            let of = MacroCallId::from(call).loc(self.db);
+            out.push(of.def);
+            context = of.ctxt;
+        }
+        out
+    }
+
+    /// Whether the definition wrote `token`, and not the arguments.
+    pub(super) fn is_by_definition(&self, token: &SyntaxToken) -> bool {
+        self.writer(token) == Some(self.call) && !self.is_put_around(token)
+    }
+
+    /// Whether `token` is a parenthesis that nobody wrote: rust-analyzer puts them around the `x + 1` of a `$name:expr`, and says that
+    /// they are where the definition has the name.
+    fn is_put_around(&self, token: &SyntaxToken) -> bool {
+        matches!(token.kind(), SyntaxKind::L_PAREN | SyntaxKind::R_PAREN)
+            && self.writer(token) == Some(self.call)
+            && self.in_definition(token, false).is_some_and(|t| t.kind() != token.kind())
+    }
+
+    /// The tokens of `node` that somebody wrote.
+    fn written_tokens(&self, node: &SyntaxNode) -> Vec<SyntaxToken> {
+        tokens(node).filter(|t| !self.is_put_around(t)).collect()
+    }
+
+    /// Where all of the tokens of `node` are written, if that is one place.
+    pub(super) fn written_whole(&self, node: &SyntaxNode) -> Option<At> {
+        let all = self.written_tokens(node);
+        let (first, last) = (all.first()?, all.last()?);
+        let writer = self.writer(first);
+        let ((file, from), (other, to)) = (self.written(first), self.written(last));
+        let is_one = file == other && from.start() <= to.end() && all.iter().all(|t| self.writer(t) == writer);
+        is_one.then(|| (file, from.cover(to)))
+    }
+
+    /// Where rustc says that the expression `node` is, and whether the definition has it. None when this can't tell.
+    pub(super) fn place(&self, node: &SyntaxNode) -> Option<(At, bool)> {
+        if !tokens(node).any(|t| self.is_by_definition(&t)) {
+            // All from the arguments. A `$name` or two may be all that the definition has of it.
+            let variables: Vec<_> = tokens(node).map(|t| self.variable(&t)).collect();
+            let is_one = variables.windows(2).all(|v| v[0] == v[1]) || variables.contains(&Variable::Unknown);
+            if is_one {
+                return Some((self.written_whole(node)?, false));
+            }
+        }
+        match self.span(node)? {
+            Span::Definition(range) => {
+                let of = self.definition_file()?;
+                Some(((of, range), true))
+            }
+            Span::Argument(..) => Some((self.written_whole(node)?, false)),
+        }
+    }
+
+    /// Whether the type `ty` in `<$t>::f()` is a `$t:ty`, or something else that has another place than the definition.
+    pub(super) fn is_type_argument(&self, ty: &SyntaxNode) -> bool {
+        let is_path = |t| matches!(self.variable(&t), Variable::Of { is_path: true, .. });
+        !tokens(ty).any(|t| self.is_by_definition(&t) || is_path(t))
+    }
+
+    /// The file of the definition.
+    fn definition_file(&self) -> Option<FileId> {
+        self.written_by_all().definition.or_else(|| Some(self.arm()?.1))
+    }
+
+    /// The span of a token, as the parser has it: that of one in a `$name:expr` is the `$name`'s.
+    fn token(&self, token: &SyntaxToken) -> Option<Span> {
+        let (_, range) = self.written(token);
+        if self.is_by_definition(token) {
+            return Some(Span::Definition(range));
+        }
+        match self.variable(token) {
+            Variable::Of { kind: Kind::Token, at, .. } => Some(Span::Argument(range, Some(at))),
+            Variable::Of { at, .. } => Some(Span::Definition(at)),
+            Variable::Untold => Some(Span::Argument(range, None)),
+            Variable::Unknown => None,
+        }
+    }
+
+    /// `interpolated_or_expr_span`: an expression that ends in a `$name` starts what goes on from it there.
+    fn interpolated(&self, node: &SyntaxNode) -> Option<Span> {
+        let last = tokens(node).last()?;
+        if !self.is_by_definition(&last)
+            && let Variable::Of { kind: Kind::Name | Kind::Group, at, .. } = self.variable(&last)
+        {
+            return Some(Span::Definition(at));
+        }
+        self.span(node)
+    }
+
+    fn span(&self, node: &SyntaxNode) -> Option<Span> {
+        let (first, last) = (tokens(node).next()?, tokens(node).last()?);
+        if !self.is_by_definition(&first)
+            && let of @ Variable::Of { kind: Kind::Group, at, .. } = self.variable(&first)
+            && tokens(node).all(|t| !self.is_by_definition(&t) && self.variable(&t) == of)
+        {
+            let all = self.written_tokens(node);
+            return Some(Span::Argument(self.written(all.first()?).1.cover(self.written(all.last()?).1), Some(at)));
+        }
+        let ends = || match (self.token(&first)?, self.token(&last)?) {
+            // A `( .. )` that is a `$name:tt` is one token tree.
+            (Span::Argument(a, of), Span::Argument(b, other)) if of == other && first.kind() == SyntaxKind::L_PAREN => {
+                Some(Span::Argument(a.cover(b), of))
+            }
+            (first, last) => Some(first.to(last)),
+        };
+        let from = |base: Option<ast::Expr>, end: &SyntaxToken| Some(self.interpolated(base?.syntax())?.to(self.token(end)?));
+        // `mk_expr_sp`.
+        let operator = |left: Option<ast::Expr>, operator: Option<SyntaxToken>, right: &SyntaxNode| {
+            Some(self.interpolated(left?.syntax())?.to(self.token(&operator?)?).to(self.span(right)?))
+        };
+        match ast::Expr::cast(node.clone()) {
+            Some(ast::Expr::BinExpr(e)) => operator(e.lhs(), e.op_token(), e.rhs()?.syntax()),
+            Some(ast::Expr::CastExpr(e)) => operator(e.expr(), e.as_token(), e.ty()?.syntax()),
+            Some(ast::Expr::PrefixExpr(e)) => Some(self.token(&first)?.to(self.interpolated(e.expr()?.syntax())?)),
+            Some(ast::Expr::RefExpr(e)) => Some(self.token(&first)?.to(self.interpolated(e.expr()?.syntax())?)),
+            Some(ast::Expr::FieldExpr(e)) => from(e.expr(), &last),
+            Some(ast::Expr::MethodCallExpr(e)) => from(e.receiver(), &last),
+            Some(ast::Expr::CallExpr(e)) => from(e.expr(), &last),
+            Some(ast::Expr::IndexExpr(e)) => from(e.base(), &last),
+            Some(ast::Expr::TryExpr(e)) => from(e.expr(), &last),
+            Some(ast::Expr::AwaitExpr(e)) => from(e.expr(), &last),
+            _ => ends(),
+        }
+    }
+
+    /// The token of the definition that `token` is a copy of, or the last of them: a `==` is two there.
+    fn in_definition(&self, token: &SyntaxToken, last: bool) -> Option<SyntaxToken> {
+        let range = resolve_span(self.db, self.call.expansion_span_map(self.db).span_at(token.text_range().start()));
+        let mut at = HirFileId::from(range.file_id).parse_or_expand(self.db).token_at_offset(range.range.start()).right_biased()?;
+        let end = at.text_range().start() + token.text_range().len();
+        while last && at.text_range().end() < end {
+            at = at.next_token()?;
+        }
+        Some(at)
+    }
+
+    /// What the arm that made this has between its delimiters, and its file, when the definition is written in one.
+    fn arm(&self) -> Option<(SyntaxNode, FileId)> {
+        let ra_ap_hir_expand::MacroDefKind::Declarative(id, _) = self.call.loc(self.db).def.kind else { return None };
+        let node = id.to_node(self.db);
+        let file = id.file_id.file_id()?.file_id(self.db);
+        let arm = self.call.expansion_span_map(self.db).matched_arm?;
+        let ast::Macro::MacroRules(rules) = node else { return None };
+        let arms = rules.token_tree()?.syntax().children().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE);
+        Some((arms.skip(1).step_by(2).nth(usize::try_from(arm).ok()?)?, file))
+    }
+
+    /// The `$name` that `token`, one of the arguments', came by.
+    fn variable(&self, token: &SyntaxToken) -> Variable {
+        self.written_by_all().variables.get(&token.text_range().start()).cloned().unwrap_or(Variable::Unknown)
+    }
+
+    /// Who wrote each token of the expansion: worked out for all of them at once, since one takes what is around it up to the definition's.
+    fn written_by_all(&self) -> Arc<Writers> {
+        let mut all = self.spans.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let of = Arc::clone(all.entry(self.call).or_default());
+        drop(all);
+        Arc::clone(of.get_or_init(|| Arc::new(self.find_writers())))
+    }
+
+    fn find_writers(&self) -> Writers {
+        let root = HirFileId::from(self.call).parse_or_expand(self.db);
+        let mut out = Writers::default();
+        // The tokens of the arguments since the last that the definition wrote, and that one.
+        let (mut run, mut start) = (Vec::new(), None);
+        for token in tokens(&root) {
+            if !self.is_by_definition(&token) {
+                run.push(token);
+                continue;
+            }
+            if out.definition.is_none() {
+                out.definition = Some(self.written(&token).0);
+            }
+            self.find_variables(&run, start.as_ref(), Some(&token), &mut out.variables);
+            run.clear();
+            start = Some(token);
+        }
+        self.find_variables(&run, start.as_ref(), None, &mut out.variables);
+        out
+    }
+
+    /// Puts in `out` the `$name` of each of `run`, the tokens of the arguments between `start` and `end`, which the definition wrote.
+    fn find_variables(
+        &self,
+        run: &[SyntaxToken],
+        start: Option<&SyntaxToken>,
+        end: Option<&SyntaxToken>,
+        out: &mut HashMap<TextSize, Variable>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let Some(names) = self.names_between(start, end) else { return };
+        let mut add = |token: &SyntaxToken, name: &Variable| {
+            out.insert(token.text_range().start(), name.clone());
+        };
+        if let [(name, _)] = names.as_slice() {
+            for token in run {
+                add(token, name);
+            }
+            return;
+        }
+        // Each is one token tree but one, at most: those before and after that one are counted from the ends.
+        let trees = trees_of(run);
+        let Some(count) = trees.last().map(|last| last + 1) else { return };
+        let long: Vec<usize> = (0..names.len()).filter(|&i| names[i].1).collect();
+        let have_one_each = names.len() == count && names.iter().all(|(name, _)| matches!(name, Variable::Of { .. }));
+        for (token, tree) in run.iter().zip(trees) {
+            let at = match long.as_slice() {
+                // Each has a token tree, but for a `$($name)*`.
+                _ if have_one_each => Some(tree),
+                [long] if tree < *long => Some(tree),
+                [long] if tree + names.len() > count + long => (tree + names.len()).checked_sub(count),
+                [long] => Some(*long),
+                _ => None,
+            };
+            if let Some((name, _)) = at.and_then(|at| names.get(at)) {
+                add(token, name);
+            }
+        }
+    }
+
+    /// The variables that the definition has between `start` and `end`, two tokens of it in the expansion, or from or to an end of the arm.
+    fn names_between(&self, start: Option<&SyntaxToken>, end: Option<&SyntaxToken>) -> Option<Vec<(Variable, bool)>> {
+        let (start, end) = match (start, end) {
+            (Some(start), Some(end)) => (self.in_definition(start, true)?, self.in_definition(end, false)?),
+            (Some(start), None) => {
+                let start = self.in_definition(start, true)?;
+                let body = arm_around(&start)?;
+                (start, body.last_token()?)
+            }
+            (None, Some(end)) => {
+                let end = self.in_definition(end, false)?;
+                (arm_around(&end)?.first_token()?, end)
+            }
+            (None, None) => {
+                let body = self.arm()?.0;
+                (body.first_token()?, body.last_token()?)
+            }
+        };
+        let until = |from: &SyntaxToken| solid(from, SyntaxToken::next_token).take_while(|t| *t != end).collect::<Vec<_>>();
+        let between = if start.text_range().start() < end.text_range().start() {
+            until(&start)
+        } else {
+            // Another round of a `$( .. ),*`: what is before `end` in it is there again.
+            let is_repetition = |tree: &SyntaxNode| {
+                tree.kind() == SyntaxKind::TOKEN_TREE
+                    && tree
+                        .first_token()
+                        .and_then(|t| solid(&t, SyntaxToken::prev_token).next())
+                        .is_some_and(|t| t.kind() == SyntaxKind::DOLLAR)
+            };
+            until(&end.parent_ancestors().find(is_repetition)?.first_token()?)
+        };
+        names_of(&between)
+    }
+}
+
+/// The variables among `tokens`, which are all that is between two others in an arm's body, and whether each may stand for more than
+/// one token tree. None when there is something else.
+fn names_of(tokens: &[SyntaxToken]) -> Option<Vec<(Variable, bool)>> {
+    use SyntaxKind as K;
+    let is_end = |t: Option<&SyntaxToken>| t.is_some_and(|t| matches!(t.kind(), K::STAR | K::PLUS | K::QUESTION));
+    let mut out = Vec::new();
+    // What a separator that the first token is after leaves of its `$( .. ),*`.
+    let mut at = usize::from(is_end(tokens.first()));
+    while let Some(token) = tokens.get(at) {
+        let next = tokens.get(at + 1);
+        match (token.kind(), next.map(SyntaxToken::kind)) {
+            (K::DOLLAR, Some(K::L_PAREN)) => {
+                if let [dollar, name, close, end, ..] = tokens.get(at + 2..)?
+                    && dollar.kind() == K::DOLLAR
+                    && close.kind() == K::R_PAREN
+                    && is_end(Some(end))
+                {
+                    // `$($name)*`: one place for them all, and rustc keeps none.
+                    let is_token = matches!(variable_of(dollar, name)?, Variable::Of { kind: Kind::Token, .. });
+                    out.push((if is_token { Variable::Untold } else { Variable::Unknown }, true));
+                    at += 6;
+                } else {
+                    at += 2;
+                }
+            }
+            (K::DOLLAR, Some(_)) => {
+                let name = variable_of(token, next?)?;
+                let is_long = matches!(name, Variable::Of { kind: Kind::Group, .. });
+                out.push((name, is_long));
+                at += 2;
+            }
+            (K::R_PAREN, _) if is_end(next) => at += 2,
+            (K::R_PAREN, None) => at += 1,
+            (K::R_PAREN, _) if is_end(tokens.get(at + 2)) => at += 3,
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Which token tree of `tokens` each of them is in, from 0.
+fn trees_of(tokens: &[SyntaxToken]) -> Vec<usize> {
+    use SyntaxKind as K;
+    let (mut depth, mut tree) = (0usize, 0);
+    let mut out = Vec::new();
+    for token in tokens {
+        if matches!(token.kind(), K::R_PAREN | K::R_BRACK | K::R_CURLY) {
+            depth = depth.saturating_sub(1);
+        }
+        out.push(tree);
+        if matches!(token.kind(), K::L_PAREN | K::L_BRACK | K::L_CURLY) {
+            depth += 1;
+        }
+        if depth == 0 {
+            tree += 1;
+        }
+    }
+    out
+}
+
+/// The `{ .. }` of the arm of a `macro_rules!` that `token` is in.
+fn arm_around(token: &SyntaxToken) -> Option<SyntaxNode> {
+    let trees: Vec<SyntaxNode> = token.parent_ancestors().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE).collect();
+    // The outermost is of all the arms, unless a macro writes this one: then it is further in.
+    trees.into_iter().rev().find(|tree| {
+        let arrow: Vec<SyntaxKind> =
+            tree.first_token().iter().flat_map(|t| solid(t, SyntaxToken::prev_token).take(2)).map(|t| t.kind()).collect();
+        matches!(arrow.as_slice(), [SyntaxKind::FAT_ARROW, _] | [SyntaxKind::R_ANGLE, SyntaxKind::EQ]) && has_variables(tree)
+    })
+}
+
+/// Whether the matcher before the arm's body `body` is there.
+fn has_variables(body: &SyntaxNode) -> bool {
+    body.prev_sibling().is_some_and(|matcher| matcher.kind() == SyntaxKind::TOKEN_TREE)
+}
+
+/// What `$name` in an arm is, by the arm's matcher.
+fn variable_of(dollar: &SyntaxToken, name: &SyntaxToken) -> Option<Variable> {
+    let matcher = arm_around(dollar)?.prev_sibling()?;
+    let all: Vec<SyntaxToken> = tokens(&matcher).collect();
+    let kind = all.windows(4).find_map(|w| {
+        (w[0].kind() == SyntaxKind::DOLLAR && w[1].text() == name.text() && w[2].kind() == SyntaxKind::COLON)
+            .then(|| w[3].text().to_owned())
+    })?;
+    let is_path = kind == "path";
+    let kind = match kind.as_str() {
+        "tt" => Kind::Token,
+        "ident" | "lifetime" => Kind::Name,
+        _ => Kind::Group,
+    };
+    Some(Variable::Of { kind, at: dollar.text_range().cover(name.text_range()), is_path })
+}

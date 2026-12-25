@@ -67,12 +67,6 @@ pub(crate) fn watch<R>(work: impl FnOnce() -> R) -> (R, bool) {
     (answer, REFUSED.replace(before))
 }
 
-/// Refuse the text being worked on, which [`watch`] then hears of: a later step can't take how deep it nests, as with an
-/// outline that the cache couldn't read back.
-pub(crate) fn refuse() {
-    REFUSED.set(true);
-}
-
 /// Start `work` on a thread of `scope` that has room to parse most files where it is, or, when the system has no such
 /// stack to give, on a usual one.
 pub(crate) fn worker<'s, R: Send + 's>(
@@ -226,6 +220,7 @@ mod tests {
     use crate::source::{Crates, lint_syntax};
     use crate::targets::Builds;
     use crate::{Config, Inherited, Level, Lint, StdNames, items_at, lint_source, summarize};
+    use std::collections::BTreeMap;
 
     /// Whether `text` is refused, after every lint and every other walk on it, on a thread with three quarters of the stack
     /// that one has by default.
@@ -241,7 +236,7 @@ mod tests {
                     let view = View {
                         above: Inherited::default(),
                         builds: Builds::Both,
-                        of_root: None,
+                        of_mod: None,
                         private: true,
                         open: false,
                         hidden: false,
@@ -249,6 +244,7 @@ mod tests {
                         host: false,
                         unsure: false,
                         elsewhere: false,
+                        below: BTreeMap::new(),
                     };
                     // Some lints are for an older edition, and one is off without a threshold.
                     for edition in [2024, 2021] {

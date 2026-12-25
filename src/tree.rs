@@ -7,7 +7,7 @@ use crate::generated::{Guessed, guess};
 use crate::idle::{Text, idle};
 use crate::macros::{library, rust_files_in};
 use crate::manifest::{self, Lints};
-use crate::modtree::{Inherited, ModTree, Summary, View, inside, summarize};
+use crate::modtree::{Inherited, ModTree, Summary, View, inside, leveled, may_say_of_its_mod, summarize};
 use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline, outline_of};
 use crate::preview::{Asked, Checked, LintSet, Switches};
@@ -20,6 +20,7 @@ use crate::work::metered;
 use crate::{Cache, Config, Finding, Lint, crate_lints, nesting, reexports};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -563,16 +564,16 @@ impl Elsewhere {
 }
 
 /// How a file is had that no crate is seen to have: as the modules that [`Guessed`] takes it for, by itself, or both, unless it is
-/// idle. `package` is its package's configuration, with the attributes of the crate's root and without: a guess has those.
-fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Config, &'a Config)) -> Vec<Crates<'a>> {
+/// idle. `package` is its package's configuration, with the attributes of the crate's root and without: a guess has those. One that a
+/// `mod` in a macro's tokens loads ([`ModTree::by_macros`]) has the levels on it.
+fn alone_as<'a>(path: &Path, root: &Path, (tree, guessed): (&ModTree, &Guessed), package: (&'a Config, &'a Config)) -> Vec<Crates<'a>> {
     let above = unreached(path.strip_prefix(root).unwrap_or(path));
     let views = guessed.views(path);
     let by_itself = (views.is_empty() || guessed.is_open(path)).then(|| {
-        let above = above.clone();
-        let view = View {
-            above,
+        let view = |attrs: Vec<String>, of_mod: Option<usize>| View {
+            above: Inherited { attrs, ..above.clone() },
             builds: Builds::Plain,
-            of_root: None,
+            of_mod,
             private: true,
             open: false,
             hidden: false,
@@ -580,8 +581,11 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
             host: false,
             unsure: true,
             elsewhere: false,
+            below: BTreeMap::new(),
         };
-        Crates { config: package.0, views: vec![view], seen: false }
+        let by_macro = tree.by_macros().get(path);
+        let views = by_macro.map(|mods| mods.iter().map(|levels| view(levels.clone(), Some(0))).collect());
+        Crates { config: package.0, views: views.unwrap_or_else(|| vec![view(Vec::new(), None)]), seen: false }
     });
     let mut out: Vec<View> = Vec::new();
     for (_, view) in views {
@@ -678,13 +682,15 @@ pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, 
     let set_aside = set_aside(&packages.skip, &files, &packages, &summaries);
     let in_tree: Vec<Config> = packages.configs.iter().map(Config::without_crate_root).collect();
     let guessed = Guessed::default();
+    let leveled = leveled(&summaries);
     let linted = files.iter().zip(&read).filter(|((path, _), _)| !set_aside.contains(path));
     let all = linted.filter_map(|((path, at), read)| {
         let text = std::str::from_utf8(&read.as_ref()?.bytes).ok()?;
         let mut crates = crates_of(tree.views(path), &packages, &in_tree);
         if crates.is_empty() {
-            crates.extend(alone_as(path, source.root(), &guessed, (&packages.configs[*at], &in_tree[*at])));
+            crates.extend(alone_as(path, source.root(), (&tree, &guessed), (&packages.configs[*at], &in_tree[*at])));
         }
+        look_below(&mut crates, path, (&summaries, &leveled), source);
         Some(InCrates { path: path.strip_prefix(source.root()).unwrap_or(path), text, crates, under: tree.under(path) })
     });
     then(&all.collect::<Vec<_>>(), &packages.skip)
@@ -1058,9 +1064,10 @@ pub(crate) fn by_reexports(
 /// Put the summaries that are new in `cache`.
 fn keep_summaries(read: &[Option<Read>], cache: &mut Cache) {
     for r in read.iter().flatten() {
-        // A file that declares no `mod name;` keeps no summary: the scan answers it without a parse.
+        // A file that the scan answers without a parse keeps no summary.
         let Summary { mods, in_macros, made, macros, loaders, .. } = &r.summary;
-        if r.new && !(mods.is_empty() && in_macros.is_empty() && made.is_empty() && macros.is_empty() && loaders.is_empty()) {
+        let says = !(mods.is_empty() && in_macros.is_empty() && made.is_empty() && macros.is_empty() && loaders.is_empty());
+        if r.new && (says || std::str::from_utf8(&r.bytes).is_ok_and(may_say_of_its_mod)) {
             cache.insert_summary(r.key.clone(), r.summary.clone());
         }
     }
@@ -1161,7 +1168,7 @@ pub(crate) fn lint_scoped(
     let in_scope = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p) || s.read.iter().any(|d| p.starts_with(d)));
     let asked = |p: &PathBuf| scope.is_none_or(|s| s.all || s.lint.contains(p));
     let Walked { packages, files, read, mut summaries, tree } = walk_crates(source, base, cache, threads, &in_scope);
-    let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains(path);
+    let forgotten = |path: &Path| source.is_optional(path) && tree.views(path).is_empty() && !tree.by_macros().contains_key(path);
     let (idle, guessed) = unseen_in(&packages, (&tree, &summaries), &texts(&files, &read), threads);
     summaries.retain(|path, _| !forgotten(path) && !idle.contains(path));
     let set_aside = set_aside(&packages.skip, &files, &packages, &summaries);
@@ -1176,7 +1183,7 @@ pub(crate) fn lint_scoped(
         elsewhere = Elsewhere::new(&files, &read, &names, configs, &guessed, (&idle, &set_aside));
         elsewhere.off = files.iter().filter(|(p, _)| linted(p)).any(|(p, _)| is_off_above(&crates_of(tree.views(p), &packages, &in_tree)));
     }
-    let work: Vec<Work<'_>> = files
+    let mut work: Vec<Work<'_>> = files
         .iter()
         .zip(&read)
         .zip(names)
@@ -1184,20 +1191,18 @@ pub(crate) fn lint_scoped(
             let mut crates = crates_of(tree.views(path), &packages, &in_tree);
             let in_crates = !crates.is_empty();
             if !in_crates {
-                crates.extend(alone_as(path, root, &guessed, (&configs[*at], &in_tree[*at])));
+                crates.extend(alone_as(path, root, (&tree, &guessed), (&configs[*at], &in_tree[*at])));
             }
             Work { read: read.as_ref(), crates, in_crates, macros, lint: linted(path) }
         })
         .collect();
-    let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
-    let mut done: Vec<Option<Result<Answer, Unchecked>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, &*cache)));
-    let mut outlines = HashMap::new();
-    for (answer, r) in done.iter_mut().zip(&read) {
-        let outline = answer.as_mut().and_then(|a| a.as_mut().ok()).and_then(|a| a.outline.take());
-        if let (Some(outline), Some(r)) = (outline, r) {
-            outlines.insert(r.key.as_str(), outline);
-        }
+    let leveled = leveled(&summaries);
+    for (w, (path, _)) in work.iter_mut().zip(&files).filter(|(w, _)| w.lint) {
+        look_below(&mut w.crates, path, (&summaries, &leveled), source);
     }
+    let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
+    let mut done = lint_all(&work, cache, threads);
+    let outlines = take_outlines(&mut done, &read);
     let package_levels: Vec<crate_lints::Package<'_>> =
         packages.dirs.iter().filter_map(|d| Some((d.as_path(), &configs[packages.by_dir.get(d).copied()??]))).collect();
     let sources: Vec<crate_lints::Source<'_>> = files
@@ -1228,7 +1233,7 @@ pub(crate) fn lint_scoped(
     let mut report = without_findings(source, &packages, &tree, &cut, &set_aside);
     keep_summaries(&read, cache);
     // Without any crate, every file is linted by itself.
-    let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains(&files[i].0);
+    let used = |i: usize| in_crates[i] || tree.is_empty() || tree.by_macros().contains_key(&files[i].0);
     for (i, answer) in done.into_iter().enumerate() {
         let Some(answer) = answer else { continue };
         report.files += 1;
@@ -1368,6 +1373,26 @@ fn crates_of<'a>(views: &[(usize, View)], packages: &Packages<'_>, configs: &'a 
     crates
 }
 
+/// The outlines made with the answers, by the key of their file.
+fn take_outlines<'a>(done: &mut [Option<Result<Answer, Unchecked>>], read: &'a [Option<Read>]) -> HashMap<&'a str, Outline> {
+    let mut outlines = HashMap::new();
+    for (answer, r) in done.iter_mut().zip(read) {
+        let outline = answer.as_mut().and_then(|a| a.as_mut().ok()).and_then(|a| a.outline.take());
+        if let (Some(outline), Some(r)) = (outline, r) {
+            outlines.insert(r.key.as_str(), outline);
+        }
+    }
+    outlines
+}
+
+/// Give each view of `path` in `crates` what the files of its `mod`s say of those.
+fn look_below(crates: &mut [Crates<'_>], path: &Path, known: (&HashMap<PathBuf, Summary>, &HashSet<&OsStr>), files: &dyn Files) {
+    let Some(summary) = known.0.get(path).filter(|s| !s.mods.is_empty()) else { return };
+    for view in crates.iter_mut().flat_map(|c| &mut c.views) {
+        view.look_below(path, summary, known, files);
+    }
+}
+
 /// Whether `dir`, a directory that couldn't be listed, may hold a file of a crate: one that a `mod` looks for there, a
 /// target, or a package of the workspace.
 fn may_hold_a_crate_s(dir: &Path, packages: &Packages<'_>, tree: &ModTree) -> bool {
@@ -1400,14 +1425,24 @@ enum Unchecked {
     TooDeep,
 }
 
-/// One file's findings, from the cache when it knows them.
-fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
+/// The answer of each file that is linted. The files of a package share a configuration, whose part of their keys is made once.
+fn lint_all(work: &[Work<'_>], known: &Cache, threads: usize) -> Vec<Option<Result<Answer, Unchecked>>> {
+    let mut keys = HashMap::new();
+    for Crates { config, .. } in work.iter().filter(|w| w.lint).flat_map(|w| &w.crates) {
+        keys.entry(std::ptr::from_ref(*config).addr()).or_insert_with(|| Cache::config_key(config));
+    }
+    on_threads(work, threads, |w| w.lint.then(|| lint_one(w, &keys, known)))
+}
+
+/// One file's findings, from the cache when it knows them. `keys` has the [`Cache::config_key`] of each
+/// configuration, by its address.
+fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Result<Answer, Unchecked> {
     let Read { bytes, key: bytes_key, .. } = work.read.ok_or(Unchecked::Unreadable)?;
     // What a file inherits (its test-ness, the allows above it) in each crate that has it is part of the answer, so
     // of the key, and so is each crate's configuration.
     let mut key = String::new();
     for Crates { config, views, seen } in &work.crates {
-        let _ = write!(key, "{}{views:?}{seen}", Cache::key_from(config, bytes_key));
+        let _ = write!(key, "{}{views:?}{seen}", Cache::key_under(&keys[&std::ptr::from_ref(*config).addr()], bytes_key));
     }
     if !work.macros.is_empty() {
         let _ = write!(key, "{:?}", work.macros);

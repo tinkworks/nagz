@@ -1,0 +1,736 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, unsafe_code, clippy::all, clippy::undocumented_unsafe_blocks)]
+#![warn(clippy::macro_metavars_in_unsafe)]
+
+pub struct MmuS {
+    a: i32,
+}
+
+fn mmu_id(a: i32) -> i32 {
+    a
+}
+
+fn mmu_two(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn mmu_const<const N: i32>() -> i32 {
+    N
+}
+
+fn mmu_call(f: impl Fn() -> i32) -> i32 {
+    f()
+}
+
+unsafe fn mmu_unsafe() -> i32 {
+    1
+}
+
+#[macro_export]
+macro_rules! mmu_plain {
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_plain() {
+    let _ = mmu_plain!(1);
+}
+
+// Bound outside of the block.
+#[macro_export]
+macro_rules! mmu_bound_outside {
+    ($x:expr) => {
+        {
+            let a = $x;
+            unsafe { mmu_id(a) }
+        }
+    };
+}
+
+fn mmu_call_bound_outside() {
+    let _ = mmu_bound_outside!(1);
+}
+
+// Written outside of the block too, where its caller needs an `unsafe` of its own.
+#[macro_export]
+macro_rules! mmu_also_outside {
+    ($x:expr) => {
+        {
+            if false {
+                $x;
+            }
+            unsafe { mmu_id($x) }
+        }
+    };
+}
+
+fn mmu_call_also_outside() {
+    let _ = mmu_also_outside!(1);
+}
+
+// Each block that writes it is one.
+#[macro_export]
+macro_rules! mmu_two_blocks {
+    ($x:expr) => {
+        {
+            unsafe { mmu_id($x) }; //~ clippy::macro_metavars_in_unsafe
+            unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+        }
+    };
+}
+
+fn mmu_call_two_blocks() {
+    let _ = mmu_two_blocks!(1);
+}
+
+// `$x` is outside too, `$y` isn't.
+#[macro_export]
+macro_rules! mmu_one_of_two {
+    ($x:expr, $y:expr) => {
+        {
+            $x;
+            unsafe { mmu_id($x) };
+            unsafe { mmu_two($x, $y) } //~ clippy::macro_metavars_in_unsafe
+        }
+    };
+}
+
+fn mmu_call_one_of_two() {
+    let _ = mmu_one_of_two!(1, 2);
+}
+
+// A block with nothing of the call's.
+#[macro_export]
+macro_rules! mmu_no_argument {
+    ($x:expr) => {
+        {
+            let a = $x;
+            unsafe { mmu_id(a) };
+            unsafe { mmu_id(2) }
+        }
+    };
+}
+
+fn mmu_call_no_argument() {
+    let _ = mmu_no_argument!(1);
+}
+
+// The innermost block.
+#[macro_export]
+macro_rules! mmu_nested {
+    ($x:expr) => {
+        unsafe {
+            let a = 1;
+            unsafe { mmu_id($x + a) } //~ clippy::macro_metavars_in_unsafe
+        }
+    };
+}
+
+fn mmu_call_nested() {
+    let _ = mmu_nested!(1);
+}
+
+#[macro_export]
+macro_rules! mmu_repeated {
+    ($($x:expr),* $(,)?) => {
+        unsafe { //~ clippy::macro_metavars_in_unsafe
+            $(mmu_id($x);)*
+        }
+    };
+}
+
+fn mmu_call_repeated() {
+    mmu_repeated!(1, 2,);
+}
+
+// The only call gives it nothing.
+#[macro_export]
+macro_rules! mmu_repeated_never {
+    ($($x:expr),*) => {
+        unsafe {
+            $(mmu_id($x);)*
+            mmu_id(0)
+        }
+    };
+}
+
+fn mmu_call_repeated_never() {
+    mmu_repeated_never!();
+}
+
+// The rule that a call matches is the one that counts.
+#[macro_export]
+macro_rules! mmu_two_rules {
+    (@safe $x:expr) => {
+        $x
+    };
+    ($x:expr) => {
+        unsafe { mmu_id($x) }
+    };
+}
+
+fn mmu_call_two_rules() {
+    let _ = mmu_two_rules!(@safe 1);
+}
+
+#[macro_export]
+macro_rules! mmu_two_rules_both {
+    (@safe $x:expr) => {
+        $x
+    };
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_two_rules_both() {
+    let _ = mmu_two_rules_both!(@safe 1);
+    let _ = mmu_two_rules_both!(1);
+}
+
+// No call, no finding.
+#[macro_export]
+macro_rules! mmu_never_called {
+    ($x:expr) => {
+        unsafe { mmu_id($x) }
+    };
+}
+
+#[macro_export]
+macro_rules! mmu_tokens {
+    ($($x:tt)*) => {
+        unsafe { $($x)* } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_tokens() {
+    let _ = mmu_tokens!(mmu_id(1));
+}
+
+#[macro_export]
+macro_rules! mmu_tokens_outside {
+    ($($x:tt)*) => {
+        {
+            let _a = $($x)*;
+            unsafe { $($x)* }
+        }
+    };
+}
+
+fn mmu_call_tokens_outside() {
+    let _ = mmu_tokens_outside!(1 + 2);
+}
+
+#[macro_export]
+macro_rules! mmu_literal {
+    ($x:literal) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_literal() {
+    let _ = mmu_literal!(-1);
+}
+
+// clippy takes a name for the macro's own.
+#[macro_export]
+macro_rules! mmu_name {
+    ($x:ident) => {
+        unsafe { mmu_id($x) }
+    };
+}
+
+fn mmu_call_name() {
+    let v = 1;
+    let _ = mmu_name!(v);
+}
+
+// So it does with a type, a path, a method's name and a pattern.
+#[macro_export]
+macro_rules! mmu_names {
+    ($t:ty, $f:path, $m:ident, $p:pat) => {
+        unsafe {
+            let a = size_of::<$t>() as i32;
+            match $f(a) {
+                $p => a.$m(),
+                _ => a,
+            }
+        }
+    };
+}
+
+fn mmu_call_names() {
+    let _ = mmu_names!(u8, mmu_id, abs, 1);
+}
+
+#[macro_export]
+macro_rules! mmu_block {
+    ($x:block) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_block() {
+    let _ = mmu_block!({ 1 });
+}
+
+#[macro_export]
+macro_rules! mmu_statement {
+    ($x:stmt) => {
+        unsafe { //~ clippy::macro_metavars_in_unsafe
+            $x;
+        }
+    };
+}
+
+fn mmu_call_statement() {
+    mmu_statement!(let _z = 1);
+}
+
+// A closure is a body of its own.
+#[macro_export]
+macro_rules! mmu_closure_inside {
+    ($x:expr) => {
+        unsafe { mmu_call(|| $x) }
+    };
+}
+
+fn mmu_call_closure_inside() {
+    let _ = mmu_closure_inside!(1);
+}
+
+#[macro_export]
+macro_rules! mmu_closure_outside {
+    ($x:expr) => {
+        (|| unsafe { mmu_id($x) })() //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_closure_outside() {
+    let _ = mmu_closure_outside!(1);
+}
+
+// std's macros evaluate it where they are.
+#[macro_export]
+macro_rules! mmu_std_inside {
+    ($x:expr) => {
+        unsafe { //~ clippy::macro_metavars_in_unsafe
+            assert!($x > 0);
+        }
+    };
+}
+
+fn mmu_call_std_inside() {
+    let v = 1;
+    mmu_std_inside!(v);
+}
+
+#[macro_export]
+macro_rules! mmu_std_outside {
+    ($x:expr) => {
+        {
+            debug_assert!($x > 0);
+            unsafe { mmu_id($x) }
+        }
+    };
+}
+
+fn mmu_call_std_outside() {
+    let v = 1;
+    let _ = mmu_std_outside!(v);
+}
+
+#[macro_export]
+macro_rules! mmu_matches_inside {
+    ($x:expr) => {
+        unsafe { mmu_id(matches!($x, 1) as i32) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_matches_inside() {
+    let v = 1;
+    let _ = mmu_matches_inside!(v);
+}
+
+// As a statement, all that the macro writes is in one of its own.
+#[macro_export]
+macro_rules! mmu_in_a_statement {
+    ($x:expr) => {
+        $x + unsafe { mmu_id($x) }
+    };
+}
+
+fn mmu_call_in_a_statement() {
+    mmu_in_a_statement!(1);
+}
+
+// As a part of the caller's, what is outside of a statement isn't seen.
+#[macro_export]
+macro_rules! mmu_in_an_expression {
+    ($x:expr) => {
+        $x + unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_in_an_expression() {
+    let _ = mmu_in_an_expression!(1);
+}
+
+#[macro_export]
+macro_rules! mmu_in_a_closure {
+    ($x:expr) => {
+        $x + unsafe { mmu_id($x) }
+    };
+}
+
+fn mmu_call_in_a_closure() {
+    let _ = || mmu_in_a_closure!(1);
+}
+
+#[macro_export]
+macro_rules! mmu_in_an_assertion {
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_in_an_assertion() {
+    assert_eq!(mmu_in_an_assertion!(1), 1);
+}
+
+#[macro_export]
+macro_rules! mmu_argument_with_commas {
+    ($a:expr, $b:expr) => {
+        unsafe { mmu_two($a, $b) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_argument_with_commas() {
+    let _ = mmu_argument_with_commas!(std::cmp::max::<i32>(1, 2), 3);
+}
+
+#[macro_export]
+macro_rules! mmu_argument_closure {
+    ($f:expr, $b:expr) => {
+        {
+            let f = $f;
+            unsafe { mmu_two(f(1, 2), $b) } //~ clippy::macro_metavars_in_unsafe
+        }
+    };
+}
+
+fn mmu_call_argument_closure() {
+    let _ = mmu_argument_closure!(|x: i32, y: i32| x + y, 3);
+}
+
+// A caller that writes its own is told the same.
+#[macro_export]
+macro_rules! mmu_argument_unsafe {
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_argument_unsafe() {
+    let _ = mmu_argument_unsafe!(unsafe { mmu_unsafe() });
+}
+
+// The `unsafe` is the caller's.
+#[macro_export]
+macro_rules! mmu_callers_block {
+    ($($x:tt)*) => {
+        { $($x)* }
+    };
+}
+
+fn mmu_call_callers_block() {
+    let _ = mmu_callers_block!(unsafe { mmu_unsafe() });
+}
+
+#[macro_export]
+macro_rules! mmu_deref {
+    ($x:expr) => {
+        unsafe { //~ clippy::macro_metavars_in_unsafe
+            *$x = 1;
+        }
+    };
+}
+
+fn mmu_call_deref() {
+    let mut q = 1;
+    mmu_deref!(&mut q);
+}
+
+#[macro_export]
+macro_rules! mmu_control_flow {
+    ($x:expr, $y:expr) => {
+        unsafe { //~ clippy::macro_metavars_in_unsafe
+            if $x > 1 && mmu_id(1) > 0 {
+                for i in 0..$y {
+                    mmu_id(i);
+                }
+            }
+        }
+    };
+}
+
+fn mmu_call_control_flow() {
+    let v = 1;
+    mmu_control_flow!(v, 2);
+}
+
+#[macro_export]
+macro_rules! mmu_struct_literal {
+    ($x:expr) => {
+        unsafe { mmu_id(MmuS { a: $x }.a) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_struct_literal() {
+    let _ = mmu_struct_literal!(1);
+}
+
+// A constant of a type or an array's length is no part of the body.
+#[macro_export]
+macro_rules! mmu_const_argument {
+    ($x:literal) => {
+        unsafe { mmu_const::<$x>() }
+    };
+}
+
+fn mmu_call_const_argument() {
+    let _ = mmu_const_argument!(1);
+}
+
+#[macro_export]
+macro_rules! mmu_in_a_const {
+    ($x:expr) => {
+        unsafe { *&$x } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_in_a_const() {
+    const Q: i32 = mmu_in_a_const!(1);
+    let _ = Q;
+}
+
+#[macro_export]
+macro_rules! mmu_by_crate_path {
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_by_crate_path() {
+    let _ = crate::mmu_by_crate_path!(1);
+}
+
+// No other crate can call it.
+macro_rules! mmu_private {
+    ($x:expr) => {
+        unsafe { mmu_id($x) }
+    };
+}
+
+fn mmu_call_private() {
+    let _ = mmu_private!(1);
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! mmu_hidden {
+    ($x:expr) => {
+        unsafe { mmu_id($x) }
+    };
+}
+
+fn mmu_call_hidden() {
+    let _ = mmu_hidden!(1);
+}
+
+// The level is that of the call.
+#[macro_export]
+macro_rules! mmu_allowed_at_the_call {
+    ($x:expr) => {
+        unsafe { mmu_id($x) }
+    };
+}
+
+#[allow(clippy::macro_metavars_in_unsafe)]
+fn mmu_call_allowed_at_the_call() {
+    let _ = mmu_allowed_at_the_call!(1);
+}
+
+#[allow(clippy::macro_metavars_in_unsafe)]
+#[macro_export]
+macro_rules! mmu_allowed_at_the_macro {
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_allowed_at_the_macro() {
+    let _ = mmu_allowed_at_the_macro!(1);
+}
+
+// The first call's.
+#[macro_export]
+macro_rules! mmu_allowed_second {
+    ($x:expr) => {
+        unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+fn mmu_call_allowed_second() {
+    let _ = mmu_allowed_second!(1);
+    #[allow(clippy::macro_metavars_in_unsafe)]
+    let _ = mmu_allowed_second!(2);
+}
+
+#[macro_export]
+macro_rules! mmu_allowed_first {
+    ($x:expr) => {
+        unsafe { mmu_id($x) }
+    };
+}
+
+fn mmu_call_allowed_first() {
+    {
+        #![allow(clippy::macro_metavars_in_unsafe)]
+        let _ = mmu_allowed_first!(1);
+    }
+    let _ = mmu_allowed_first!(2);
+}
+
+pub mod mmu_inner {
+    // By another module.
+    #[macro_export]
+    macro_rules! mmu_in_a_module {
+        ($x:expr) => {
+            unsafe { std::convert::identity($x) } //~ clippy::macro_metavars_in_unsafe
+        };
+    }
+}
+
+fn mmu_call_in_a_module() {
+    let _ = crate::mmu_in_a_module!(1);
+}
+
+// A macro that writes items: each function is a body of its own.
+#[macro_export]
+macro_rules! mmu_function {
+    ($(#[$m:meta])* $v:vis fn $n:ident, $x:expr) => {
+        $(#[$m])*
+        $v fn $n() -> i32 {
+            unsafe { mmu_id($x) } //~ clippy::macro_metavars_in_unsafe
+        }
+    };
+}
+
+mmu_function!(#[inline] pub fn mmu_written, 1);
+
+#[macro_export]
+macro_rules! mmu_methods {
+    ($($n:ident = $x:expr),*) => {
+        $(
+            fn $n(&self) -> i32 {
+                let a = self.a;
+                unsafe { mmu_two(a, $x) } //~ clippy::macro_metavars_in_unsafe
+            }
+        )*
+    };
+}
+
+impl MmuS {
+    mmu_methods!(one = 1, two = 2);
+}
+
+#[macro_export]
+macro_rules! mmu_function_outside {
+    ($n:ident, $m:ident, $x:expr) => {
+        fn $n() -> i32 {
+            $x
+        }
+        fn $m() -> i32 {
+            unsafe { mmu_id($x) }
+        }
+    };
+}
+
+mmu_function_outside!(mmu_outside, mmu_inside, 1);
+
+#[macro_export]
+macro_rules! mmu_constant {
+    ($n:ident, $x:expr) => {
+        const $n: i32 = unsafe { *&$x }; //~ clippy::macro_metavars_in_unsafe
+    };
+}
+
+mmu_constant!(MMU_CONSTANT, 1);
+
+// The length of an array is a body of its own, so the argument is outside of the block too.
+#[macro_export]
+macro_rules! mmu_length {
+    ($x:expr) => {{
+        let a: [i32; $x + 1] = [0; 2];
+        unsafe { mmu_two(a[0], $x) }
+    }};
+}
+
+// So is what is between the braces of a generic argument, and the type in a function's head.
+#[macro_export]
+macro_rules! mmu_generic {
+    ($x:expr) => {{
+        mmu_const::<{ $x + 1 }>();
+        unsafe { mmu_id($x) }
+    }};
+}
+
+#[macro_export]
+macro_rules! mmu_signature {
+    ($x:expr) => {{
+        fn len(a: [u8; $x + 1]) -> usize {
+            a.len()
+        }
+        unsafe { mmu_id($x) }
+    }};
+}
+
+#[macro_export]
+macro_rules! mmu_foreign {
+    ($x:expr) => {{
+        unsafe extern "C" {
+            fn mmu_foreign_function(a: *const [u8; $x + 1]);
+        }
+        unsafe { mmu_id($x) }
+    }};
+}
+
+#[macro_export]
+macro_rules! mmu_foreign_static {
+    ($x:expr) => {{
+        unsafe extern "C" {
+            static MMU_FOREIGN: [u8; $x + 1];
+        }
+        unsafe { mmu_id($x) }
+    }};
+}
+
+// The argument alone isn't.
+#[macro_export]
+macro_rules! mmu_length_alone {
+    ($x:expr) => {{
+        let a: [i32; $x] = [0; 1];
+        unsafe { mmu_two(a[0], $x) } //~ clippy::macro_metavars_in_unsafe
+    }};
+}
+
+fn mmu_call_lengths() {
+    let _ = mmu_length!(1);
+    let _ = mmu_generic!(1);
+    let _ = mmu_signature!(1);
+    let _ = mmu_foreign!(1);
+    let _ = mmu_foreign_static!(1);
+    let _ = mmu_length_alone!(1);
+}

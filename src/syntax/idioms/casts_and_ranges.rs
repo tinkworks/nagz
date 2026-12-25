@@ -45,28 +45,35 @@ pub(super) fn is_int_suffix(suffix: &str) -> bool {
 
 /// `0 as *const _` and `0 as *mut T`.
 fn zero_ptr(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    let Some(cast) = ast::CastExpr::cast(node.clone()) else { return };
-    let Some(ast::Type::PtrType(to)) = cast.ty() else { return };
-    let Some(ast::Expr::Literal(from)) = cast.expr().and_then(peel_parens) else { return };
-    let token = from.token();
-    if token.kind() != SyntaxKind::INT_NUMBER || int_value(token.text()) != Some(0) {
-        return;
-    }
+    let Some(message) = ast::CastExpr::cast(node.clone()).and_then(|cast| zero_cast(&cast)) else { return };
     // Constants could not call `ptr::null` before 1.24.
     if in_const(node, outside) && !msrv_allows(node, outside, config, 24) {
         return;
     }
-    let message = if to.mut_token().is_some() { "`0 as *mut _` detected" } else { "`0 as *const _` detected" };
     sink(Lint::ZeroPtr, node, expr_start(node), message.into());
 }
 
+/// What clippy says of `cast`, if it is a literal 0's to a pointer.
+fn zero_cast(cast: &ast::CastExpr) -> Option<&'static str> {
+    let ast::Expr::Literal(from) = cast.expr().and_then(peel_parens)? else { return None };
+    let token = from.token();
+    let is_zero = token.kind() == SyntaxKind::INT_NUMBER && int_value(token.text()) == Some(0);
+    if is_zero { zero_to(&cast.ty()?) } else { None }
+}
+
+/// What clippy says of a cast of a 0 to `ty`, if that is a pointer.
+pub(crate) fn zero_to(ty: &ast::Type) -> Option<&'static str> {
+    let ast::Type::PtrType(to) = ty else { return None };
+    Some(if to.mut_token().is_some() { "`0 as *mut _` detected" } else { "`0 as *const _` detected" })
+}
+
 /// Is `token`, in a macro's arguments, a `0` that a cast follows (`0 as`, `(0) as`)?
-pub(super) fn is_zero_cast(token: &SyntaxToken) -> bool {
+pub(crate) fn is_zero_cast(token: &SyntaxToken) -> bool {
     int_value(token.text()) == Some(0) && super::next_but(token, &[SyntaxKind::R_PAREN]) == Some(SyntaxKind::AS_KW)
 }
 
 /// Is `token` a literal alone in parentheses with a range's `..` or `..=` before or after them?
-pub(super) fn is_parenthesized_bound(token: &SyntaxToken) -> bool {
+pub(crate) fn is_parenthesized_bound(token: &SyntaxToken) -> bool {
     let solid = |next: bool| {
         let near = |t: &SyntaxToken| if next { t.next_token() } else { t.prev_token() };
         std::iter::successors(near(token), near).map(|t| t.kind()).find(|k| !k.is_trivia())
@@ -90,22 +97,31 @@ pub(super) fn is_parenthesized_bound(token: &SyntaxToken) -> bool {
     }
 }
 
-const PARENS: &str = "needless parenthesis on range literals can be removed";
+pub(crate) const PARENS: &str = "needless parenthesis on range literals can be removed";
 
 /// A literal, or a range's, in parentheses.
 fn needless_parens(node: &SyntaxNode, sink: &mut Sink<'_>) {
     let Some(range) = ast::RangeExpr::cast(node.clone()) else { return };
-    for (operand, is_start) in [(range.start(), true), (range.end(), false)] {
-        let Some(operand @ ast::Expr::ParenExpr(_)) = operand else { continue };
-        let Some(ast::Expr::Literal(literal)) = peel_parens(operand.clone()) else { continue };
-        // A float with no suffix at the start of a range: `(1.0)..` may be there to keep `1.` from being read as `1.0`.
-        let token = literal.token();
-        let suffixed = ["f16", "f32", "f64", "f128"].iter().any(|s| token.text().ends_with(s));
-        if is_start && token.kind() == SyntaxKind::FLOAT_NUMBER && !suffixed {
-            continue;
-        }
+    for (operand, _) in parenthesized(&range) {
         sink(Lint::NeedlessParensOnRangeLiterals, node, expr_start(operand.syntax()), PARENS.into());
     }
+}
+
+/// The bounds of `range` that are a literal in parentheses, each with the literal.
+pub(crate) fn parenthesized(range: &ast::RangeExpr) -> impl Iterator<Item = (ast::Expr, ast::Literal)> + use<> {
+    [(range.start(), true), (range.end(), false)].into_iter().filter_map(|(operand, is_start)| {
+        let operand = operand.filter(|e| matches!(e, ast::Expr::ParenExpr(_)))?;
+        let ast::Expr::Literal(literal) = peel_parens(operand.clone())? else { return None };
+        may_lose_parens(&literal, is_start).then_some((operand, literal))
+    })
+}
+
+/// Whether the parentheses around `literal`, a range's bound, do nothing. A float with no suffix at the start of a range: `(1.0)..` may be
+/// there to keep `1.` from being read as `1.0`.
+pub(crate) fn may_lose_parens(literal: &ast::Literal, is_start: bool) -> bool {
+    let token = literal.token();
+    let suffixed = ["f16", "f32", "f64", "f128"].iter().any(|s| token.text().ends_with(s));
+    !is_start || token.kind() != SyntaxKind::FLOAT_NUMBER || suffixed
 }
 
 #[cfg(test)]

@@ -20,8 +20,8 @@ use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName, HasVisibility, V
 use ra_ap_syntax::{AstNode, AstToken, Edition, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
 /// What a file inherits from the modules above it.
@@ -246,6 +246,8 @@ pub struct ModDecl {
     pub cfg_paths: Vec<(String, String)>,
     /// The kept attributes of the inline modules around it and of the declaration itself.
     pub above: Inherited,
+    /// How many of the last in `above` are the declaration's own.
+    pub own: usize,
     /// It is `pub`, or an inline module around it is.
     pub public: bool,
     /// It or an inline module around it has a `#[macro_use]`: the file's macros reach what follows it.
@@ -464,13 +466,14 @@ fn includes(text: &str) -> impl Iterator<Item = usize> {
 /// gives to its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Summary {
+    /// What the file's own `#![..]`s hand down to its modules, and say of its `mod` in another file.
     pub inner: Inherited,
     /// The predicates of the file's own `#![cfg(..)]`s.
     #[serde(default)]
     pub cfgs: Vec<String>,
     pub mods: Vec<ModDecl>,
-    /// The `mod name;`s written among the tokens of the macros called or defined where items are, as `cfg_if!` has them. Only
-    /// where each is counts: nobody knows what the macro makes of it, so no attribute is handed down through one.
+    /// The `mod name;`s written among the tokens of the macros called or defined where items are, as `cfg_if!` has them. Where
+    /// each is counts, and the levels written on it: nobody knows what the macro makes of the rest, so nothing else is handed down.
     ///
     /// It has no `serde(default)`: a build that doesn't know the field writes a cache back without it, and such a cache must not
     /// answer that there are none.
@@ -485,8 +488,33 @@ pub struct Summary {
     pub has_rules: bool,
 }
 
-/// The [`Summary`] of a file's text. A file with no `mod name;` and no macro of one of std's names needs no parse. One that
-/// nests too deep to be parsed ([`Report::too_deep`](crate::Report::too_deep)) has an empty summary, whatever it declares.
+/// Whether `text` may have a `#![..]` that sets a level or leaves the file out of a build. A scan that may say yes for nothing. It
+/// ends at the first item, as each look at a whole text counts.
+pub(crate) fn may_say_of_its_mod(text: &str) -> bool {
+    let words = ["allow", "cfg", "deny", "expect", "forbid", "warn"];
+    let says = |attr: &str| words.iter().any(|word| attr.trim_start().starts_with(word));
+    let mut rest = text.trim_start_matches('\u{feff}');
+    if rest.starts_with("#!/") {
+        rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
+    }
+    loop {
+        rest = rest.trim_start();
+        if rest.starts_with("//") {
+            rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
+        } else if rest.starts_with("/*") || rest.starts_with("#!") {
+            // Where one of these ends isn't worth finding out: few files have one here.
+            return rest.match_indices("#!").any(|(at, start)| {
+                let after = rest[at + start.len()..].trim_start();
+                after.strip_prefix('[').is_some_and(says)
+            });
+        } else {
+            return false;
+        }
+    }
+}
+
+/// The [`Summary`] of a file's text. A file with no `mod name;`, no `#![..]` that sets a level and no macro of one of std's names needs no
+/// parse. One that nests too deep to be parsed ([`Report::too_deep`](crate::Report::too_deep)) has an empty summary, whatever it declares.
 #[must_use]
 pub fn summarize(text: &str) -> Summary {
     let (modules, macros) = (declares_file_module(text), arguments::may_rename_std(text));
@@ -495,14 +523,15 @@ pub fn summarize(text: &str) -> Summary {
     let include = text.contains("include");
     let made = include && text.contains("OUT_DIR");
     let includes = include && includes(text).next().is_some();
+    let inner = may_say_of_its_mod(text);
     // `use std::include as inc;` has any `inc!` load a file.
     let any = (has_rules && names_a_module(text)) || (include && renames_include(text));
     let mut summary = Summary { has_rules, loaders: Loaders { any, ..Loaders::default() }, ..Summary::default() };
-    if !modules && !macros && !made && !includes {
+    if !modules && !macros && !made && !includes && !inner {
         return summary;
     }
     let Some(source) = nesting::tree(text) else { return summary };
-    if modules || made {
+    if modules || made || inner {
         let texts: Vec<String> = source.attrs().map(|a| attr_text(&a)).collect();
         kept_texts(&texts, &mut summary.inner);
         summary.cfgs = cfgs_of(&texts);
@@ -577,6 +606,7 @@ fn collect(
         let macro_use = around[1] || texts.iter().any(|t| t.contains("macro_use"));
         let mut here = above.clone();
         kept_texts(&texts, &mut here);
+        let own = here.attrs.len() - above.attrs.len();
         let mut on = cfgs.to_vec();
         on.extend(cfgs_of(&texts));
         if let Some(list) = module.item_list() {
@@ -607,6 +637,7 @@ fn collect(
                 path: path_attr(&texts),
                 cfg_paths: cfg_paths(&texts),
                 above: here,
+                own,
                 public,
                 macro_use,
                 cfgs: on,
@@ -635,6 +666,8 @@ fn made_by_a_script(call: &ast::MacroCall, inline: &[(String, Option<String>)], 
         path: None,
         cfg_paths: Vec::new(),
         above,
+        // Those of the `mod` that loads what it includes are in what the build script wrote.
+        own: 0,
         public: false,
         macro_use: false,
         cfgs: cfgs.iter().cloned().chain(cfgs_of(&texts)).collect(),
@@ -686,13 +719,16 @@ fn in_tokens(tree: Option<ast::TokenTree>, inline: &[(String, Option<String>)], 
                     braces.push(true);
                 } else if tokens.next_if(|t| t.text() == ";").is_some() {
                     let (inline, inline_paths) = around_it(&inline);
+                    let (path, cfg_paths) = (path_attr(&texts), cfg_paths(&texts));
+                    let levels: Vec<String> = texts.into_iter().filter(|text| sets_a_level(text)).collect();
                     out.push(ModDecl {
                         inline,
                         inline_paths,
                         name,
-                        path: path_attr(&texts),
-                        cfg_paths: cfg_paths(&texts),
-                        above: Inherited::default(),
+                        path,
+                        cfg_paths,
+                        own: levels.len(),
+                        above: Inherited { attrs: levels, ..Inherited::default() },
                         public: false,
                         macro_use: false,
                         cfgs: Vec::new(),
@@ -715,6 +751,12 @@ fn in_tokens(tree: Option<ast::TokenTree>, inline: &[(String, Option<String>)], 
             _ => {}
         }
     }
+}
+
+/// The attributes on `decl` itself that set a level.
+fn levels_on(decl: &ModDecl) -> Vec<String> {
+    let attrs = &decl.above.attrs;
+    attrs[attrs.len().saturating_sub(decl.own)..].iter().filter(|text| sets_a_level(text)).cloned().collect()
 }
 
 /// The files that `decl` loads, in the builds where a `cfg_attr` gives it a path and in the others, each with whether its
@@ -802,8 +844,8 @@ pub(crate) fn modules_beside(decl: &ModDecl, child: &Path) -> bool {
 pub(crate) struct View {
     pub(crate) above: Inherited,
     pub(crate) builds: Builds,
-    /// How many of the first in `above` are the crate root's; `None` for the root itself.
-    pub(crate) of_root: Option<usize>,
+    /// Where the attributes of the `mod` that loads it start in `above`; `None` for a crate's root.
+    pub(crate) of_mod: Option<usize>,
     /// No module above it is `pub` and its crate is of edition 2018 or later: where clippy looks for
     /// `single_component_path_imports`.
     pub(crate) private: bool,
@@ -822,9 +864,82 @@ pub(crate) struct View {
     /// Something that isn't followed may load the file too, or one that loads it ([`Loaders`]): what `above` leaves out of a build,
     /// that build may still have.
     pub(crate) elsewhere: bool,
+    /// The levels that the `#![..]`s of the files that its `mod name;`s load set, by the names of the inline modules around the `mod` and
+    /// its own. They hold for the `mod` too, after the attributes on it: rustc has one list of both. Filled for a file that is linted, by
+    /// [`View::look_below`].
+    pub(crate) below: BTreeMap<Vec<String>, Vec<String>>,
+}
+
+/// The names by which a `mod` with no `#[path]` may find one of the files that set a level by a `#![..]`.
+pub(crate) fn leveled(summaries: &HashMap<PathBuf, Summary>) -> HashSet<&OsStr> {
+    let set = summaries.iter().filter(|(_, s)| s.inner.attrs.iter().any(|text| predicate(text).is_none()));
+    set.filter_map(|(path, _)| {
+        let stem = path.file_stem()?;
+        if stem == "mod" { path.parent()?.file_name() } else { Some(stem) }
+    })
+    .collect()
 }
 
 impl View {
+    /// Fill [`View::below`] for `file`, which has this `summary`. `leveled` are the [`leveled`] of `summaries`.
+    pub(crate) fn look_below(
+        &mut self,
+        file: &Path,
+        summary: &Summary,
+        (summaries, leveled): (&HashMap<PathBuf, Summary>, &HashSet<&OsStr>),
+        files: &dyn Files,
+    ) {
+        let mut below: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
+        let mut unclear: Vec<Vec<String>> = Vec::new();
+        for decl in &summary.mods {
+            let set_in = |decl: &ModDecl| {
+                // Looking for a file costs, and few set a level.
+                if decl.path.is_none() && !leveled.contains(OsStr::new(&decl.name)) {
+                    return Vec::new();
+                }
+                let of_child = loads(file, self.mod_rs, decl, files).and_then(|child| summaries.get(&child));
+                let attrs = of_child.into_iter().flat_map(|s| &s.inner.attrs);
+                attrs.filter(|text| predicate(text).is_none()).cloned().collect::<Vec<String>>()
+            };
+            let mut levels = Vec::new();
+            for (path, cfg) in &decl.cfg_paths {
+                let given = set_in(&ModDecl { path: Some(path.clone()), ..decl.clone() });
+                levels.extend(given.into_iter().map(|text| format!("cfg_attr({cfg},{text})")));
+            }
+            let plain = set_in(decl);
+            if decl.cfg_paths.is_empty() {
+                levels.extend(plain);
+            } else {
+                let given: Vec<&str> = decl.cfg_paths.iter().map(|(_, cfg)| cfg.as_str()).collect();
+                levels.extend(plain.into_iter().map(|text| format!("cfg_attr(not(any({})),{text})", given.join(","))));
+            }
+            let names: Vec<String> = decl.inline.iter().chain([&decl.name]).cloned().collect();
+            if below.get(&names).is_some_and(|others| *others != levels) {
+                unclear.push(names);
+            } else {
+                below.insert(names, levels);
+            }
+        }
+        // Of two `mod`s with one name, each under a `cfg`, a finding doesn't say which it is on.
+        for names in unclear {
+            below.remove(&names);
+        }
+        below.retain(|_, levels| !levels.is_empty());
+        self.below = below;
+    }
+
+    /// The levels that the file of the module in which `node` is sets, when that is a `mod name;`.
+    pub(crate) fn levels_below(&self, node: &SyntaxNode) -> &[String] {
+        if self.below.is_empty() {
+            return &[];
+        }
+        let mut modules = node.ancestors().filter_map(ast::Module::cast);
+        let Some(module) = modules.next().filter(|m| m.item_list().is_none()) else { return &[] };
+        let mut names: Vec<String> = [module].into_iter().chain(modules).filter_map(|m| module_name(&m)).collect();
+        names.reverse();
+        self.below.get(&names).map_or(&[], Vec::as_slice)
+    }
+
     /// How a file is had that the `include!` `decl` of [`Summary::made`] loads, in a file with this `summary` that is had as `self`.
     /// Whether the build script's `mod` is `pub` isn't known.
     pub(crate) fn of_included(&self, summary: &Summary, decl: &ModDecl) -> View {
@@ -834,11 +949,11 @@ impl View {
             above.test |= more.test;
             above.test_code |= more.test_code;
         }
-        let of_root = self.of_root.or(Some(self.above.attrs.len() + summary.inner.attrs.len()));
+        let of_mod = Some(above.attrs.len() - decl.own);
         View {
             above,
             builds: self.builds,
-            of_root,
+            of_mod,
             private: true,
             open: false,
             hidden: false,
@@ -846,6 +961,7 @@ impl View {
             host: self.host,
             unsure: true,
             elsewhere: false,
+            below: BTreeMap::new(),
         }
     }
 }
@@ -877,7 +993,7 @@ pub(crate) struct ModTree {
     /// The files that a build may have, by package, walked as such.
     built: HashSet<(PathBuf, usize)>,
     /// See [`ModTree::by_macros`].
-    by_macros: HashSet<PathBuf>,
+    by_macros: HashMap<PathBuf, BTreeSet<Vec<String>>>,
     /// The files whose views are [`View::elsewhere`].
     pub(crate) elsewhere: HashSet<PathBuf>,
     /// See [`ModTree::under`].
@@ -905,7 +1021,7 @@ impl ModTree {
                 let view = View {
                     above: start,
                     builds: target.builds,
-                    of_root: None,
+                    of_mod: None,
                     private: !target.edition_2015,
                     open: true,
                     hidden: false,
@@ -913,6 +1029,7 @@ impl ModTree {
                     host: target.host,
                     unsure: false,
                     elsewhere: false,
+                    below: BTreeMap::new(),
                 };
                 // A target with `required-features` is built with them: `--all-features` does. Its files are judged so.
                 let mut conds: Vec<String> = target.needs.iter().map(|f| format!("feature={f:?}")).collect();
@@ -968,17 +1085,24 @@ impl ModTree {
             let Some(summary) = summaries.get(&file) else { continue };
             // The walk followed the others of a crate's file.
             let plain: &[ModDecl] = if self.files.contains_key(&file) { &[] } else { &summary.mods };
-            for (child, below) in plain.iter().chain(&summary.in_macros).flat_map(|decl| may_load(&file, mod_rs, decl, files)) {
-                if self.files.contains_key(&child) || !seen.insert((child.clone(), below)) {
+            for (decl, (child, below)) in plain
+                .iter()
+                .chain(&summary.in_macros)
+                .flat_map(|decl| may_load(&file, mod_rs, decl, files).into_iter().map(move |to| (decl, to)))
+            {
+                if self.files.contains_key(&child) {
                     continue;
                 }
+                let new = seen.insert((child.clone(), below));
                 // A link to a directory above it gives a file no end of paths.
-                if depth >= DEEPEST {
+                if new && depth >= DEEPEST {
                     self.cut.insert(child);
                     continue;
                 }
-                self.by_macros.insert(child.clone());
-                todo.push((child, below, depth + 1));
+                self.by_macros.entry(child.clone()).or_default().insert(levels_on(decl));
+                if new {
+                    todo.push((child, below, depth + 1));
+                }
             }
         }
     }
@@ -1017,8 +1141,9 @@ impl ModTree {
     }
 
     /// The files that a `mod` among the tokens of a macro names, with those that they load: a crate may have them, and nobody
-    /// knows what they inherit. None of them has [`ModTree::views`].
-    pub(crate) fn by_macros(&self) -> &HashSet<PathBuf> {
+    /// knows what they inherit but the levels on the `mod` itself, which are here once for each that differs. None of them has
+    /// [`ModTree::views`].
+    pub(crate) fn by_macros(&self) -> &HashMap<PathBuf, BTreeSet<Vec<String>>> {
         &self.by_macros
     }
 
@@ -1063,7 +1188,7 @@ impl ModTree {
     /// The files that a crate has, or may have by a `cfg_attr` or a macro, with those that these load.
     pub(crate) fn reached(&self, summaries: &HashMap<PathBuf, Summary>, files: &dyn Files) -> HashSet<PathBuf> {
         let perhaps = self.perhaps.iter().filter(|p| !self.files.contains_key(*p)).flat_map(|p| files_below(p, summaries, files));
-        self.files.keys().chain(&self.by_macros).cloned().chain(perhaps).collect()
+        self.files.keys().chain(self.by_macros.keys()).cloned().chain(perhaps).collect()
     }
 
     /// The files whose answer, or that of the files below them, lacks a crate's.
@@ -1109,9 +1234,8 @@ impl ModTree {
             let tests: &[bool] = if test { &[true] } else { &[false, true] };
             tests.iter().any(|&test| summary.cfgs.iter().chain(cfgs).all(|cfg| may_have(cfg, test, on)))
         };
-        let View { above: mut here, builds, of_root, private, open, mod_rs, host, unsure, .. } = view;
+        let View { above: mut here, builds, private, open, mod_rs, host, unsure, .. } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
-        let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
         here.test_code |= summary.inner.test_code;
         around.push(file.to_path_buf());
@@ -1133,7 +1257,7 @@ impl ModTree {
             let below = |above: Inherited, mod_rs: bool, unsaid: bool| View {
                 above,
                 builds,
-                of_root,
+                of_mod: Some(here.attrs.len() + decl.above.attrs.len() - decl.own),
                 private: private && !decl.public,
                 open: open && decl.open,
                 hidden: decl.hidden,
@@ -1141,6 +1265,7 @@ impl ModTree {
                 host,
                 unsure: unsure || unsaid || has_an_unsaid_cfg(decl, &here),
                 elsewhere: false,
+                below: BTreeMap::new(),
             };
             for (path, cfg) in &decl.cfg_paths {
                 let one = ModDecl { path: Some(path.clone()), ..decl.clone() };
@@ -1211,6 +1336,7 @@ impl ModTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Memory;
     use ra_ap_syntax::SourceFile;
 
     fn attrs_of(text: &str) -> Inherited {
@@ -1324,8 +1450,64 @@ mod tests {
         assert_eq!(summary.mods.iter().map(shown).collect::<Vec<_>>(), ["/last "]);
     }
 
+    /// Only the levels on the `mod` itself: not its other attributes, nor those of a module that the tokens open around it.
+    #[test]
+    fn a_module_in_a_macro_s_tokens_has_the_levels_on_it() {
+        let text = "#![warn(clippy::todo)]\nm! { #[cfg(test)] #[allow(clippy::todo)] #[doc = \"x\"] #[path = \"b.rs\"] pub mod a;\n\
+                    #[deny(clippy::todo)] mod o { #[cfg_attr(test, warn(clippy::todo))] mod c; mod d; } }\n";
+        let summary = summarize(text);
+        let got: Vec<(&str, &[String])> = summary.in_macros.iter().map(|m| (m.name.as_str(), m.above.attrs.as_slice())).collect();
+        let (allow, warn) = (["allow(clippy::todo)".to_string()], ["cfg_attr(test,warn(clippy::todo))".to_string()]);
+        assert_eq!(got, [("a", &allow[..]), ("c", &warn[..]), ("d", &[][..])]);
+        assert!(summary.in_macros.iter().all(|m| m.own == m.above.attrs.len() && !m.above.test));
+    }
+
     #[test]
     fn nothing_kept_is_empty() {
         assert!(attrs_of("#![doc = \"x\"]\n").is_empty());
+    }
+
+    /// A file with no `mod` has a summary for what it says of its own.
+    #[test]
+    fn a_file_s_levels_are_in_its_summary_and_what_sets_none_needs_no_parse() {
+        assert_eq!(summarize("#![allow(clippy::todo)]\nfn f() {}\n").inner.attrs, ["allow(clippy::todo)"]);
+        for text in ["//! a\n\n#![ cfg_attr(test, allow(x))]\n", "/* a */ #![deny(x)]", "\u{feff}#!/bin/x\n#! [no_std]\n#![warn(x)]\n"] {
+            assert!(may_say_of_its_mod(text), "{text}");
+        }
+        for text in
+            ["#![no_std]\n#![doc = \"a\"]\n#[allow(x)]\nfn f() {}\n", "// #![allow(x)]\nfn f() {}\n", "mod a {\n    #![allow(x)]\n}\n", ""]
+        {
+            assert!(!may_say_of_its_mod(text), "{text}");
+        }
+    }
+
+    /// Two `mod`s of one name, each under a `cfg`: what their files say counts only when it is the same.
+    #[test]
+    fn of_two_modules_with_one_name_no_file_s_levels_are_taken_unless_they_agree() {
+        let allow = "#![allow(clippy::todo)]\n";
+        let below = |b: &str| {
+            let lib = "#[cfg(unix)]\nmod a;\n#[cfg(windows)]\n#[path = \"b.rs\"]\nmod a;\nmod c;\n";
+            let files = [("lib.rs", lib), ("a.rs", allow), ("b.rs", b), ("c.rs", allow)];
+            let summaries: HashMap<PathBuf, Summary> = files.iter().map(|(p, t)| (PathBuf::from(p), summarize(t))).collect();
+            let memory = Memory::new(files.map(|(p, t)| (PathBuf::from(p), t.as_bytes().to_vec())));
+            let root = Path::new("lib.rs");
+            let mut view = View {
+                above: Inherited::default(),
+                builds: Builds::Both,
+                of_mod: None,
+                private: true,
+                open: false,
+                hidden: false,
+                mod_rs: true,
+                host: false,
+                unsure: false,
+                elsewhere: false,
+                below: BTreeMap::new(),
+            };
+            view.look_below(root, &summaries[root], (&summaries, &leveled(&summaries)), &memory);
+            view.below.into_keys().map(|names| names.join("::")).collect::<Vec<_>>()
+        };
+        assert_eq!(below(""), ["c"]);
+        assert_eq!(below(allow), ["a", "c"]);
     }
 }

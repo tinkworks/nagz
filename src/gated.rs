@@ -15,6 +15,7 @@ use crate::names::{Names, Reach};
 use crate::outline::{At, Attrs, Item, Use};
 use crate::syntax::impls::{Renamed, Written, names_of};
 use crate::syntax::uses::mentions::Scan;
+use crate::syntax::uses::unused_async::Values;
 use crate::texts::{Texts, Wanted};
 use crate::{Config, Finding, Lint};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
@@ -22,7 +23,7 @@ use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -74,6 +75,8 @@ pub(crate) enum Gate {
     ByMacro(String),
     /// A loop that calls these macros, a finding of its file's: it is none when one of them may jump ([`crate::syntax::flow`]).
     Jumps(Vec<Call>),
+    /// A macro, by its name, and whether other crates may call it: what a call of the crate's writes decides ([`crate::metavars`]).
+    Expands { name: String, public: bool },
 }
 
 /// A macro that is called.
@@ -110,6 +113,8 @@ pub(crate) enum Via {
     ByMacro(String),
     /// A loop, by the macros that it calls.
     Jumps(Vec<Call>),
+    /// A macro, as in [`Gate`].
+    Expands { name: String, public: bool },
 }
 
 /// A finding that waits for the exports.
@@ -206,7 +211,7 @@ pub(crate) fn direct(item: &SyntaxNode, config: &Config, sink: &mut dyn FnMut(Li
         let waits = match &c.via {
             Via::Item => exportable,
             Via::Method(_) => exportable_method(&c.node),
-            Via::Unnamed(_) | Via::Lacks(_) | Via::ByMacro(_) | Via::Jumps(_) => true,
+            Via::Unnamed(_) | Via::Lacks(_) | Via::ByMacro(_) | Via::Jumps(_) | Via::Expands { .. } => true,
             Via::Never | Via::Entry(_) => false,
         };
         if crate::syntax::impls::has(c.lint) && !crate::syntax::impls::is_built(&c.node, config) {
@@ -265,29 +270,26 @@ pub(crate) fn check<'w>(
     let names = || names.get_or_init(|| Names::new(krate));
     let without_tests = std::cell::OnceCell::new();
     let without_tests = || without_tests.get_or_init(|| tree.hidden(krate, false, false)).as_ref();
+    let named = |beside| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true, beside), texts, wanted());
     let values = std::cell::OnceCell::new();
-    let values = || {
-        values.get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true, false), texts, wanted()))
-    };
+    let values = || values.get_or_init(|| named(false));
     let macros = std::cell::OnceCell::new();
     let macros = || macros.get_or_init(|| macros_of(krate, texts, tree, true, wanted(), &|path| texts.scan(path, wanted())));
     // For the variants of the crate that nothing may build, all at once.
     let of_variants = std::cell::OnceCell::new();
     // With the files beside the crate's too, as a macro of another package may load them.
     let more_values = std::cell::OnceCell::new();
-    let more_values = || {
-        more_values
-            .get_or_init(|| crate::syntax::uses::unused_async::named_as_values(krate, tree.hidden(krate, true, true), texts, wanted()))
-    };
+    let more_values = || more_values.get_or_init(|| named(true));
     let implemented = std::cell::OnceCell::new();
     let implemented = || implemented.get_or_init(|| Implementations::of(krate, tree, texts, config.edition)).as_ref();
     for (m, module) in krate.modules.iter().enumerate() {
         for (i, item) in module.items.iter().enumerate() {
             let Item::Gated(p) = item else { continue };
-            if !p.when.holds(config) {
+            // Those of a macro are for `metavars::check`.
+            if !p.when.holds(config) || matches!(p.gate, Gate::Expands { .. }) {
                 continue;
             }
-            let levels = levels_of(krate, config, p.lint, module, &p.attrs);
+            let mut levels = levels_of(krate, config, p.lint, module, &p.attrs);
             if levels.is_empty() {
                 continue;
             }
@@ -301,13 +303,17 @@ pub(crate) fn check<'w>(
             {
                 continue;
             }
-            // A name that some file may use as a value, or a crate whose files can't all be read, keeps it from being a finding.
-            if let Gate::Unnamed(name) = &p.gate
-                && (values().as_ref().is_none_or(|v| v.contains(name))
-                    || macros().may_use(name, texts)
-                    || (macros().load_beside(texts) && more_values().as_ref().is_none_or(|v| v.contains(name))))
-            {
-                continue;
+            // A name that some file may use as a value, or a crate whose files can't all be read, keeps it from being a finding, in each
+            // build that may have the use.
+            if let Gate::Unnamed(name) = &p.gate {
+                let Some(values) = values() else { continue };
+                if values.has(name) {
+                    levels = levels_in(krate, config, p.lint, module, &p.attrs, &|test| !values.has_in(name, test, config));
+                }
+                let beside = || macros().load_beside(texts) && more_values().as_ref().is_none_or(|v| v.has(name));
+                if levels.is_empty() || macros().may_use(name, texts) || beside() {
+                    continue;
+                }
             }
             if let Gate::Lacks(what) = &p.gate
                 && (!surely_built(&module.attrs, &p.attrs, config)
@@ -319,7 +325,8 @@ pub(crate) fn check<'w>(
             let reach = match &p.gate {
                 Gate::Item { back } => names().reach(m, i - back),
                 Gate::Type(of) => names().reach_of(&names().types(m, of)),
-                Gate::Never | Gate::Entry(_) | Gate::Unnamed(_) | Gate::Lacks(_) | Gate::ByMacro(_) | Gate::Jumps(_) => Reach::Private,
+                // Nothing exports it.
+                _ => Reach::Private,
             };
             if let Some((enumeration, variant)) = &p.unbuilt
                 && crate::item_names::is_built(krate, enumeration, variant, without_tests(), texts)
@@ -358,6 +365,7 @@ pub(crate) fn check<'w>(
                 }
             }
             let At { line, column } = p.at;
+            crate::work::found(p.lint);
             out.extend(
                 levels
                     .into_iter()
@@ -374,12 +382,12 @@ fn taken_back<'m>(
     path: &Path,
     texts: &Texts<'_>,
     macros: &dyn Fn() -> &'m Macros,
-    values: &dyn Fn() -> &'m Option<HashSet<String>>,
+    values: &dyn Fn() -> &'m Option<Values>,
 ) -> Option<bool> {
     match &p.gate {
         Gate::ByMacro(name) => {
             let macros = macros();
-            let beside = || macros.load_beside(texts) && values().as_ref().is_none_or(|v| v.contains(name));
+            let beside = || macros.load_beside(texts) && values().as_ref().is_none_or(|v| v.has(name));
             Some(macros.may_use_in(path, name, texts) || beside())
         }
         Gate::Jumps(calls) => Some(macros().may_jump(path, calls)),
@@ -481,11 +489,32 @@ pub(crate) fn unnamed(krate: &Crate<'_>, config: &Config) -> BTreeSet<String> {
 /// The levels a lint is reported at for a node with the attributes `own` in `module`, in the builds of the crate
 /// that have it.
 pub(crate) fn levels_of(krate: &Crate<'_>, config: &Config, lint: Lint, module: &Module<'_>, own: &Attrs) -> BTreeSet<crate::Level> {
+    levels_in(krate, config, lint, module, own, &|_| true)
+}
+
+/// [`levels_of`] in the builds that `counts` says yes to, by whether they have `cfg(test)`.
+fn levels_in(
+    krate: &Crate<'_>,
+    config: &Config,
+    lint: Lint,
+    module: &Module<'_>,
+    own: &Attrs,
+    counts: &dyn Fn(bool) -> bool,
+) -> BTreeSet<crate::Level> {
+    let mut builds = builds_of(krate, config, module, own);
+    builds.retain(|&test| counts(test));
+    let module = &module.attrs;
+    let cfgs: Vec<&str> = module.cfg.iter().chain(&own.cfg).map(String::as_str).collect();
+    let levels: Vec<&str> = module.levels.iter().chain(&own.levels).map(String::as_str).collect();
+    config.levels_at(lint, &builds, &cfgs, &levels)
+}
+
+/// The builds of the crate that have a node with the attributes `own` in `module`, each by whether it has `cfg(test)`.
+pub(crate) fn builds_of(krate: &Crate<'_>, config: &Config, module: &Module<'_>, own: &Attrs) -> Vec<bool> {
     let (builds, above) = krate.may_have(module);
     let module = &module.attrs;
     let only_tests = module.test || own.test;
     let cfgs: Vec<&str> = module.cfg.iter().chain(&own.cfg).map(String::as_str).collect();
     let having = crate::builds::Having::of(krate.builds, only_tests, cfgs.iter().copied(), &config.features);
-    let levels: Vec<&str> = module.levels.iter().chain(&own.levels).map(String::as_str).collect();
-    config.levels_at(lint, &config.not_left_out(builds, having.count(having.any()), &cfgs[above..]), &cfgs, &levels)
+    config.not_left_out(builds, having.count(having.any()), &cfgs[above..])
 }

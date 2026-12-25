@@ -88,7 +88,7 @@ pub(super) fn name_and_tree(call: &SyntaxNode) -> Option<(SyntaxToken, SyntaxNod
 pub(super) fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
     let Some(path) = call.path() else { return false };
     if let Some(q) = path.qualifier() {
-        return matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core");
+        return matches!(q.to_string().as_str(), "std" | "core" | "alloc" | "::std" | "::core") && !own.defines(call);
     }
     let is_try = || path.segment().and_then(|s| s.name_ref()).is_some_and(|n| bare(n.text()) == "try");
     !own.defines(call) || (own.year < 2018 && is_try())
@@ -124,7 +124,9 @@ pub(crate) fn may_rename_a_lint_s_macro(text: &str) -> bool {
             return false;
         }
         let before = text[..at].trim_end();
-        if before.ends_with("*/") {
+        // A comment of a line ends with it.
+        let after_a_line = || text[before.len()..at].contains('\n') && before.lines().next_back().is_some_and(|line| line.contains("//"));
+        if before.ends_with("*/") || after_a_line() {
             return true;
         }
         let word = before.rsplit(|c: char| !in_word(c)).next().unwrap_or("");
@@ -197,6 +199,8 @@ pub(crate) struct OwnMacros<'a> {
     globs: OnceCell<bool>,
     /// See [`OwnMacros::listed`].
     listed: OnceCell<HashSet<String>>,
+    /// The names of std's crates that the file gives to something else, each with the module that has it so ([`module_at`]).
+    hidden: OnceCell<Vec<(&'static str, Option<TextSize>)>>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -222,6 +226,7 @@ impl<'a> OwnMacros<'a> {
             renames: OnceCell::new(),
             globs: OnceCell::new(),
             listed: OnceCell::new(),
+            hidden: OnceCell::new(),
         }
     }
 
@@ -233,10 +238,34 @@ impl<'a> OwnMacros<'a> {
         self.package.open.contains(name) || self.found().names.contains_key(name)
     }
 
-    /// Is `call` by a name alone, one that the file gives?
+    /// Is `call` by a name alone, one that the file gives, or by a path into a module of the crate's own that is named as one of
+    /// std's crates is?
     pub(crate) fn defines(&self, call: &ast::MacroCall) -> bool {
-        let Some(path) = call.path().filter(|p| p.qualifier().is_none()) else { return false };
+        let Some(path) = call.path() else { return false };
+        if let Some(of) = path.qualifier() {
+            let at = call.syntax().ancestors().last().filter(|root| *root == self.file).map(|_| path.syntax().text_range().start());
+            return self.hides(&of.to_string(), at);
+        }
         path.segment().and_then(|s| s.name_ref()).is_some_and(|n| self.has(bare(n.text())))
+    }
+
+    /// [`OwnMacros::defines`] for a call in a macro's arguments, of the macro `name`, whose path is at `at` in the file.
+    pub(crate) fn defines_at(&self, name: &str, at: TextSize) -> bool {
+        let path = self.text.get(usize::from(at)..).and_then(|text| text.split('!').next()).unwrap_or_default();
+        match path.split_once("::") {
+            Some((first, _)) => self.hides(first.trim(), Some(at)),
+            None => self.has(name),
+        }
+    }
+
+    /// Is `name`, one of std's crates, something else in the module around `at`, or without a place anywhere in the file?
+    fn hides(&self, name: &str, at: Option<TextSize>) -> bool {
+        if !STD.contains(&name) {
+            return false;
+        }
+        let hidden = self.hidden.get_or_init(|| STD.iter().flat_map(|name| hidden(self.text, &self.file, name)).collect());
+        let mut modules = hidden.iter().filter(|(n, _)| *n == name).map(|(_, module)| *module).peekable();
+        modules.peek().is_some() && at.is_none_or(|at| modules.any(|module| module == module_at(&self.file, at)))
     }
 
     /// The std macro that `call`, by a name alone, is an import of std's under another name (`use std::println as p;`).
@@ -288,6 +317,53 @@ impl<'a> OwnMacros<'a> {
         let words = function(node).and_then(|f| self.found().local.get(&f));
         words.is_some_and(|words| names.iter().any(|n| words.contains(*n)))
     }
+}
+
+/// The names of std's crates.
+const STD: [&str; 3] = ["std", "core", "alloc"];
+
+/// The modules of `file` where `name`, one of std's crates, is a module of the crate's own or what a `use` brings from elsewhere.
+fn hidden(text: &str, file: &SyntaxNode, name: &'static str) -> impl Iterator<Item = (&'static str, Option<TextSize>)> {
+    let named = |token: SyntaxToken| {
+        let at = token.parent()?;
+        let node = at.parent()?;
+        let gives = match node.kind() {
+            SyntaxKind::MODULE => true,
+            SyntaxKind::RENAME => {
+                let tree = node.parent().and_then(ast::UseTree::cast)?;
+                !tree.path().is_some_and(|p| is_a_crate_of_std(&p)) || is_in_a_path(&tree)
+            }
+            SyntaxKind::PATH_SEGMENT => {
+                let path = node.parent().and_then(ast::Path::cast)?;
+                let tree = path.syntax().parent().and_then(ast::UseTree::cast)?;
+                let is_last = tree.rename().is_none() && tree.use_tree_list().is_none() && tree.star_token().is_none();
+                is_last && (path.qualifier().is_some() || is_in_a_path(&tree))
+            }
+            _ => false,
+        };
+        gives.then(|| (name, node.parent().and_then(|around| module_around(&around))))
+    };
+    tokens_of(text, file, name).filter_map(named).collect::<Vec<_>>().into_iter()
+}
+
+fn is_a_crate_of_std(path: &ast::Path) -> bool {
+    path.qualifier().is_none() && path.segment().and_then(|s| s.name_ref()).is_some_and(|n| STD.contains(&n.text()))
+}
+
+/// Is `tree` in the braces of a `use a::{..}`?
+fn is_in_a_path(tree: &ast::UseTree) -> bool {
+    tree.syntax().ancestors().skip(1).filter_map(ast::UseTree::cast).any(|around| around.path().is_some())
+}
+
+/// Where the innermost inline module around `at` in `file` starts.
+fn module_at(file: &SyntaxNode, at: TextSize) -> Option<TextSize> {
+    let element = file.covering_element(TextRange::empty(at));
+    module_around(&element.as_node().cloned().or_else(|| element.parent())?)
+}
+
+/// Where the innermost inline module that `node` is in, or is, starts.
+fn module_around(node: &SyntaxNode) -> Option<TextSize> {
+    node.ancestors().find(|n| n.kind() == SyntaxKind::MODULE).map(|m| m.text_range().start())
 }
 
 /// Where the outermost function around `node` starts.
@@ -510,6 +586,13 @@ pub(super) fn check(
         if node.kind() == SyntaxKind::MACRO_CALL
             && let Some((name, tree)) = name_and_tree(&node)
         {
+            if name.text() == "dbg" {
+                super::dbg_call(&node, own, &mut |lint, at, start, message| {
+                    if let Some(start) = in_file(start) {
+                        sink(lint, start, message, attrs(at));
+                    }
+                });
+            }
             check(&node, &name, &tree, config, own, Some(&place), &mut |lint, start, message, inner| {
                 if let Some(start) = in_file(start) {
                     let mut above = attrs(&node);
@@ -519,6 +602,33 @@ pub(super) fn check(
             });
         }
     }
+}
+
+/// What the lints on the format string of `print!`, `write!` and their kin find in `text`, a whole call of the one that std has as `name`,
+/// and where in it.
+#[cfg(feature = "types")]
+pub(crate) fn printed(text: &str, name: &str, year: u16) -> Vec<(Lint, TextSize, Cow<'static, str>)> {
+    const BEFORE: &str = "fn f(){";
+    let mut out = Vec::new();
+    let mut read = || {
+        super::idioms::print::format_index(name)?;
+        let takes = takes(name)?;
+        let file = nesting::parse(&format!("{BEFORE}{text};}}"), nesting::edition(year))?.syntax_node();
+        let call = file.descendants().find(|n| n.kind() == SyntaxKind::MACRO_CALL)?;
+        let (_, tree) = name_and_tree(&call)?;
+        let (root, shift) = parse(&tree, takes, year)?;
+        let format = if let Takes::Values(format) = takes { format } else { None };
+        let place = Place { call: &call, outside: None, format, depth: 0 };
+        let wrapper = root.descendants().filter(|n| is_wrapper(n, Some(&place))).find_map(ast::CallExpr::cast)?;
+        let opens = tree.text_range().start();
+        let in_file = |at: TextSize| Some(opens + at.checked_sub(shift)?);
+        super::idioms::print::check(&call, name, &wrapper, &place, &in_file, &mut |lint, start, message| {
+            out.extend(start.checked_sub(TextSize::of(BEFORE)).map(|start| (lint, start, message)));
+        });
+        Some(())
+    };
+    read();
+    out
 }
 
 /// The attributes on `node` and what is around it, outermost first.
@@ -597,6 +707,8 @@ fn may_find(tree: &SyntaxNode) -> bool {
     // The token before, and the one before that is no space.
     let (mut last, mut solid) = (K::EOF, K::EOF);
     let mut new_line = false;
+    // A `dbg!` makes a literal of the text of its arguments, comments and names too.
+    let mut dbg = false;
     let restricted = super::restrictions::is_on();
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
         let (kind, text) = (token.kind(), token.text());
@@ -651,7 +763,8 @@ fn may_find(tree: &SyntaxNode) -> bool {
                 super::idioms::may_matter(&token)
             }
         };
-        let found = found || (restricted && super::restrictions::may_matter(kind, text, last, solid));
+        dbg |= kind == K::IDENT && text == "dbg";
+        let found = found || (dbg && !text.is_ascii()) || (restricted && super::restrictions::may_matter(kind, text, last, solid));
         if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
             return true;
         }
@@ -758,11 +871,24 @@ mod tests {
 
     #[test]
     fn a_rename_of_a_lint_s_macro_is_found_in_the_text() {
-        for text in ["use std::println as p;", "use std::{dbg as d, todo};", "use std::eprint\n    as e;", "use std::r#todo /* t */ as t;"]
-        {
+        for text in [
+            "use std::println as p;",
+            "use std::{dbg as d, todo};",
+            "use std::eprint\n    as e;",
+            "use std::r#todo /* t */ as t;",
+            "use std::println // c\n as p;",
+            "use std::println\n // c\n // d\n as p;",
+        ] {
             assert!(super::may_rename_a_lint_s_macro(text), "{text}");
         }
-        for text in ["let x = 1 as u8;", "use std::vec as v;", "use std::println;", "fn has() {} // println has"] {
+        for text in [
+            "let x = 1 as u8;",
+            "use std::vec as v;",
+            "use std::println;",
+            "fn has() {} // println has",
+            "// a\n// as b",
+            "f() // a as b\n",
+        ] {
             assert!(!super::may_rename_a_lint_s_macro(text), "{text}");
         }
     }
@@ -792,6 +918,17 @@ mod tests {
         for text in texts {
             let file = SourceFile::parse(&text, Edition::Edition2024).tree();
             assert_eq!(Found::of(&text, file.syntax()), found_by_a_walk(file.syntax()), "{text}");
+        }
+    }
+
+    /// The one known difference from the walk: `²` is a number to `char::is_alphanumeric` and no part of a name to the lexer, so
+    /// the scan takes `²use` for one word and passes over the `use` that the walk finds. rustc refuses such a file.
+    #[test]
+    fn a_keyword_after_a_superscript_is_passed_over() {
+        for text in ["²use a::b;", "²macro_rules! b { () => {} }", "²macro b() {}"] {
+            let file = SourceFile::parse(text, Edition::Edition2024).tree();
+            assert_eq!(Found::of(text, file.syntax()), Found::default(), "{text}");
+            assert!(found_by_a_walk(file.syntax()).names.contains_key("b"), "{text}");
         }
     }
 

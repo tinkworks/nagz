@@ -235,24 +235,37 @@ pub struct Config {
     asides: BTreeMap<Aside, Set>,
 }
 
-/// A lint of clippy's that nagz doesn't port, and that another waits for: clippy has a finding of the other only where this
-/// one is allowed. Both are in `complexity`, and warn by default.
+/// A lint of clippy's that nagz doesn't port, or not for this, and that another waits for: clippy has a finding of the other only
+/// where this one is allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Aside {
     MatchAsRef,
     OptionMapUnitFn,
+    RefPatterns,
 }
 
 impl Aside {
-    const DEFAULT: Set = Set { level: Level::Warn, by_group: false };
+    const ALL: [Aside; 3] = [Aside::MatchAsRef, Aside::OptionMapUnitFn, Aside::RefPatterns];
+
+    /// Its level where nothing sets one, by its group.
+    fn default_level(self) -> Set {
+        let level = if self == Aside::RefPatterns { Level::Allow } else { Level::Warn };
+        Set { level, by_group: false }
+    }
+
+    /// The one that `lint` waits for wherever it is.
+    pub(crate) fn before(lint: Lint) -> Option<Aside> {
+        (lint == Lint::ToplevelRefArg).then_some(Aside::RefPatterns)
+    }
 
     /// [`names`] for this.
     fn named(self, name: &str) -> Option<bool> {
-        let own = match self {
-            Aside::MatchAsRef => "clippy::match_as_ref",
-            Aside::OptionMapUnitFn => "clippy::option_map_unit_fn",
+        let (own, groups): (_, &[_]) = match self {
+            Aside::MatchAsRef => ("clippy::match_as_ref", &["clippy::all", "clippy::complexity"]),
+            Aside::OptionMapUnitFn => ("clippy::option_map_unit_fn", &["clippy::all", "clippy::complexity"]),
+            Aside::RefPatterns => ("clippy::ref_patterns", &["clippy::restriction"]),
         };
-        if name == own { Some(false) } else { matches!(name, "clippy::all" | "clippy::complexity").then_some(true) }
+        if name == own { Some(false) } else { groups.contains(&name).then_some(true) }
     }
 }
 
@@ -383,9 +396,11 @@ impl Rustflags {
     }
 }
 
-/// Whether the attribute `text`, as [`crate::modtree::attr_text`] gives it, sets the level of a ported lint in some build.
+/// Whether the attribute `text`, as [`crate::modtree::attr_text`] gives it, sets the level of a ported lint in some build, or that of
+/// one that a ported lint waits for.
 pub(crate) fn sets_a_level(text: &str) -> bool {
-    let known = |name: &str| (name == WARNINGS || Lint::ALL.iter().any(|&l| names(l, name).is_some())).then_some(false);
+    let waited_for = |name: &str| Aside::ALL.iter().any(|aside| aside.named(name).is_some());
+    let known = |name: &str| (name == WARNINGS || waited_for(name) || Lint::ALL.iter().any(|&l| names(l, name).is_some())).then_some(false);
     crate::source::text_level(text, &|when| [false, true].iter().any(|&test| cfg::holds(when, test) != Some(false)), &known).is_some()
 }
 
@@ -670,10 +685,18 @@ impl Config {
     /// Whether clippy has `aside` at allow, where [`Config::level_if_on`] says the level of a ported lint. An `expect` keeps
     /// quiet what it names, but it is no `allow`: clippy's `is_lint_allowed` says no of it. Any other level says that here, and
     /// one that `warnings` doesn't change.
-    #[cfg(feature = "types")]
     pub(crate) fn allows<'a>(&self, aside: Aside, test: bool, cfgs: &[&str], attrs: impl Iterator<Item = &'a str>) -> bool {
-        let own = self.asides.get(&aside).copied().unwrap_or(Aside::DEFAULT);
+        let own = self.asides.get(&aside).copied().unwrap_or(aside.default_level());
         self.level_from(own, Level::Deny, &|name| aside.named(name), test, cfgs, attrs) == Level::Allow
+    }
+
+    /// [`Config::allows`] for a lint that nagz has, checked or not.
+    pub(crate) fn allows_lint<'a>(&self, lint: Lint, test: bool, cfgs: &[&str], attrs: impl Iterator<Item = &'a str>) -> bool {
+        if self.force_warn.contains(&lint) {
+            return false;
+        }
+        let own = self.levels.get(&lint).copied().unwrap_or(Set { level: Level::Allow, by_group: false });
+        self.level_from(own, Level::Deny, &|name| names(lint, name), test, cfgs, attrs) == Level::Allow
     }
 
     /// The level that `own`, a manifest's, comes to by the command line and by `attrs`; `expect`
@@ -710,12 +733,9 @@ impl Config {
     }
 
     /// The levels that `lint` is reported at: [`Config::level_at`] in each of the `builds`, which have the code and say
-    /// whether they have `cfg(test)`. clippy prints a finding for each. One that is off has levels only where it hides
-    /// another's findings, which [`crate::syntax::shadows::drop_shadowed`] then drops with its own. So has one that isn't
-    /// printed ([`Config::is_silent`]), and its level is then `allow`, which is there for nothing else.
+    /// whether they have `cfg(test)`. clippy prints a finding for each, but for what it keeps to itself ([`Config::is_silent`]).
     pub(crate) fn levels_at(&self, lint: Lint, builds: &[bool], cfgs: &[&str], attrs: &[&str]) -> BTreeSet<Level> {
-        let hides = crate::syntax::shadows::hides_one_of(lint, &self.on);
-        if !self.on.has(lint) && !hides {
+        if !self.on.has(lint) {
             return BTreeSet::new();
         }
         let mut texts = self.crate_levels.iter().map(String::as_str).chain(attrs.iter().copied());
@@ -723,8 +743,7 @@ impl Config {
         let differ = texts.any(|t| t.starts_with("cfg_attr("));
         let builds = if differ { builds } else { &builds[..builds.len().min(1)] };
         let levels = builds.iter().map(|&test| self.level_if_on(lint, test, cfgs, attrs.iter().copied()));
-        let levels = levels.filter(|&l| l != Level::Allow);
-        levels.map(|l| if self.is_silent(lint, l) { Level::Allow } else { l }).filter(|&l| l != Level::Allow || hides).collect()
+        levels.filter(|&l| l != Level::Allow && !self.is_silent(lint, l)).collect()
     }
 
     /// Apply a `clippy.toml`: the options that the ported lints read, which are the fields of [`Config`] named after
@@ -861,7 +880,6 @@ impl Config {
                 self.warnings = level;
                 self.no_warnings = level == Level::Allow;
             }
-            self.items.note_manifest_level(name, level);
             if name == "clippy::restriction" && level > Level::Allow {
                 self.restriction_on_command_line = true;
             }
@@ -871,9 +889,9 @@ impl Config {
                     self.levels.entry(lint).and_modify(|held| *held = after_flag(*held, next)).or_insert(next);
                 }
             }
-            for aside in [Aside::MatchAsRef, Aside::OptionMapUnitFn] {
+            for aside in Aside::ALL {
                 if let Some(by_group) = aside.named(name) {
-                    let own = self.asides.entry(aside).or_insert(Aside::DEFAULT);
+                    let own = self.asides.entry(aside).or_insert(aside.default_level());
                     *own = after_flag(*own, Set { level, by_group });
                 }
             }

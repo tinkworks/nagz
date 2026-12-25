@@ -6,17 +6,17 @@
 
 use super::bodies::Verdict;
 use ra_ap_hir_def::attrs::AttrFlags;
-use ra_ap_hir_def::expr_store::Body;
+use ra_ap_hir_def::expr_store::{Body, ExpressionStore};
 use ra_ap_hir_def::hir::{Expr, ExprId, Pat, PatId, Statement};
 use ra_ap_hir_def::item_tree::FieldsShape;
 use ra_ap_hir_def::resolver::{HasResolver, Resolver, TypeNs};
-use ra_ap_hir_def::{DefWithBodyId, HasModule, VariantId};
+use ra_ap_hir_def::{ExpressionStoreOwnerId, HasModule, VariantId};
 use ra_ap_ide_db::RootDatabase;
 
 const MESSAGE: &str = "struct pattern is not needed for a unit variant";
 
 /// The patterns of `body` with braces and no field in them, each with its answer.
-pub(super) fn patterns(db: &RootDatabase, def: DefWithBodyId, body: &Body) -> Vec<(PatId, Verdict)> {
+pub(super) fn patterns(db: &RootDatabase, def: ExpressionStoreOwnerId, body: &ExpressionStore) -> Vec<(PatId, Verdict)> {
     if !body.pats().any(|(_, pat)| is_bare(pat)) {
         return Vec::new();
     }
@@ -32,7 +32,10 @@ pub(super) fn patterns(db: &RootDatabase, def: DefWithBodyId, body: &Body) -> Ve
             }
         });
     };
-    body.params.iter().for_each(|param| look(param.formal, body.root_expr()));
+    if let ExpressionStoreOwnerId::Body(def) = def {
+        let whole = Body::of(db, def);
+        whole.params.iter().for_each(|param| look(param.formal, whole.root_expr()));
+    }
     for (id, expr) in body.exprs() {
         match expr {
             Expr::Let { pat, expr } => look(*pat, *expr),
@@ -56,7 +59,7 @@ fn is_bare(pat: &Pat) -> bool {
     matches!(pat, Pat::Record { args, .. } if args.is_empty())
 }
 
-fn verdict(db: &RootDatabase, def: DefWithBodyId, resolver: &Resolver<'_>, pat: &Pat) -> Verdict {
+fn verdict(db: &RootDatabase, def: ExpressionStoreOwnerId, resolver: &Resolver<'_>, pat: &Pat) -> Verdict {
     let Pat::Record { path, .. } = pat else { return Verdict::Quiet };
     let variant = match resolver.resolve_path_in_type_ns(db, path) {
         None => return Verdict::Unknown,

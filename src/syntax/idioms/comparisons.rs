@@ -17,6 +17,7 @@ pub(super) fn check(node: &SyntaxNode, _config: &Config, outside: Option<&Place<
     }
 }
 
+pub(crate) const CMP_NULL: &str = "comparing with null is better expressed by the `.is_null()` method";
 pub(crate) const MODULO_ONE: &str = "any number modulo 1 will be 0";
 pub(crate) const MODULO_MINUS_ONE: &str = "any number modulo -1 will panic/overflow or result in 0";
 
@@ -45,12 +46,7 @@ fn cmp_null(binary: &ast::BinExpr, outside: Option<&Place<'_>>, sink: &mut Sink<
     if is_null(&left) == is_null(&right) {
         return false;
     }
-    sink(
-        Lint::CmpNull,
-        binary.syntax(),
-        expr_start(binary.syntax()),
-        "comparing with null is better expressed by the `.is_null()` method".into(),
-    );
+    sink(Lint::CmpNull, binary.syntax(), expr_start(binary.syntax()), CMP_NULL.into());
     true
 }
 
