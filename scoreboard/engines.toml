@@ -16,7 +16,8 @@
 #   why     where the rest doesn't say it
 #
 # Not here: a lint that only compares two expressions, for which clippy folds constants too (`SpanlessEq`; nagz has that in
-# src/syntax/flow/spanless.rs), and one that only looks for a literal.
+# src/syntax/flow/spanless.rs), one that only looks for a literal, and one
+# that has a helper of clippy's say how a body uses a place, which reads no MIR.
 #
 # `python3 -I scripts/engines.py <rust-clippy checkout at the tag below>` compares this with clippy's source: a place that asks and has
 # no lint here, or the other way around, is an error. src/engines.rs compares it with nagz's lints and the README.
@@ -36,6 +37,7 @@ await_holding_refcell_ref = { group = "suspicious", files = ["await_holding_inva
 bad_bit_mask = { group = "correctness", files = ["operators/bit_mask.rs"], asks = ["const"], engine = ["const"] }
 borrow_deref_ref = { group = "complexity", files = ["borrow_deref_ref.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
 borrow_interior_mutable_const = { group = "style", files = ["non_copy_const.rs"], asks = ["const", "mir", "layout"], engine = ["const"], why = "the value of a constant, down to which variant it is; the `mir` is the type of that value" }
+box_default = { group = "style", files = ["box_default.rs"], asks = ["mir"], engine = ["mir"], why = "whether a call does what the type's `Default::default` does, by the body of that function, often one of std's" }
 boxed_local = { group = "perf", files = ["escape.rs"], asks = ["mir", "layout"], engine = ["layout"], why = "the size of what is boxed; how a body uses a place: clippy walks its expressions for that, not its MIR" }
 cast_enum_truncation = { group = "suspicious", files = ["casts/cast_possible_truncation.rs", "casts/utils.rs"], asks = ["const"], engine = ["const"], why = "the discriminants of an enum" }
 cast_nan_to_int = { group = "suspicious", files = ["casts/cast_nan_to_int.rs"], asks = ["const"], engine = ["const"] }
@@ -49,6 +51,7 @@ collapsible_match = { group = "style", files = ["matches/collapsible_match.rs"],
 const_is_empty = { group = "suspicious", files = ["methods/is_empty.rs"], asks = ["const"], engine = ["const"], why = "whether a string or an array is empty: nagz's folding has neither yet" }
 declare_interior_mutable_const = { group = "suspicious", files = ["non_copy_const.rs"], asks = ["const", "mir", "layout"], engine = ["const"], why = "the value of a constant, down to which variant it is; the `mir` is the type of that value" }
 default_union_representation = { group = "restriction", files = ["default_union_representation.rs"], asks = ["layout"], engine = ["layout"] }
+derivable_impls = { group = "complexity", files = ["derivable_impls.rs"], asks = ["mir"], engine = ["mir"], why = "whether a call does what the type's `Default::default` does, by the body of that function, often one of std's" }
 duration_suboptimal_units = { group = "pedantic", files = ["duration_suboptimal_units.rs"], asks = ["const"], engine = ["const"] }
 duration_subsec = { group = "complexity", files = ["operators/duration_subsec.rs"], asks = ["const"], engine = ["const"] }
 eager_transmute = { group = "correctness", files = ["transmute/eager_transmute.rs"], asks = ["layout"], engine = ["layout"], why = "which values a type never has" }
@@ -106,10 +109,11 @@ manual_slice_fill = { group = "style", files = ["loops/manual_slice_fill.rs"], a
 manual_split_once = { group = "complexity", files = ["methods/mod.rs", "methods/str_splitn.rs"], asks = ["const"], engine = ["const"] }
 manual_strip = { group = "complexity", files = ["manual_strip.rs"], asks = ["const"], engine = ["const"], why = "the length of a string: nagz's folding has no strings yet" }
 manual_unwrap_or = { group = "complexity", files = ["matches/manual_unwrap_or.rs"], asks = ["const"], engine = ["const"] }
-manual_unwrap_or_default = { group = "suspicious", files = ["matches/manual_unwrap_or.rs"], asks = ["const"], engine = ["types"], why = "the constant is for `manual_unwrap_or`, from the same file" }
+manual_unwrap_or_default = { group = "suspicious", files = ["matches/manual_unwrap_or.rs"], asks = ["mir"], engine = ["mir"], why = "whether a call does what the type's `Default::default` does, by the body of that function, often one of std's" }
 map_clone = { group = "style", files = ["methods/map_clone.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
 map_with_unused_argument_over_ranges = { group = "restriction", files = ["methods/map_with_unused_argument_over_ranges.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
 match_overlapping_arm = { group = "style", files = ["matches/overlapping_arms.rs"], asks = ["const"], engine = ["const"] }
+mem_replace_with_default = { group = "style", files = ["mem_replace.rs"], asks = ["mir"], engine = ["mir"], why = "whether a call does what the type's `Default::default` does, by the body of that function, often one of std's" }
 min_max = { group = "correctness", files = ["minmax.rs"], asks = ["const"], engine = ["const"] }
 missing_const_for_fn = { group = "nursery", files = ["missing_const_for_fn.rs"], asks = ["mir"], engine = ["rustc"], why = "clippy judges each statement of rustc's finished MIR by rustc's rules for a `const fn`: rust-analyzer has no such rules, and its MIR drops what was moved out too" }
 missing_const_for_thread_local = { group = "perf", files = ["missing_const_for_thread_local.rs"], asks = ["mir"], engine = ["rustc"], why = "clippy judges each statement of rustc's finished MIR by rustc's rules for a `const fn`: rust-analyzer has no such rules, and its MIR drops what was moved out too" }
@@ -126,7 +130,7 @@ needless_range_loop = { group = "style", files = ["loops/needless_range_loop.rs"
 needless_splitn = { group = "complexity", files = ["methods/mod.rs", "methods/str_splitn.rs"], asks = ["const"], engine = ["const"] }
 obfuscated_if_else = { group = "style", files = ["methods/obfuscated_if_else.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
 option_if_let_else = { group = "nursery", files = ["option_if_let_else.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
-or_fun_call = { group = "nursery", files = ["methods/or_fun_call.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+or_fun_call = { group = "nursery", files = ["methods/or_fun_call.rs"], asks = ["const", "mir"], engine = ["const", "mir"], why = "whether an expression is cheap and can't panic, and that it is no finding of `unwrap_or_default`" }
 out_of_bounds_indexing = { group = "correctness", files = ["indexing_slicing.rs"], asks = ["const"], engine = ["const"] }
 panicking_unwrap = { group = "correctness", files = ["unwrap.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
 read_zero_byte_vec = { group = "nursery", files = ["read_zero_byte_vec.rs"], asks = ["const"], engine = ["const"] }
@@ -136,7 +140,7 @@ redundant_comparisons = { group = "correctness", files = ["operators/const_compa
 regex_creation_in_loops = { group = "perf", files = ["regex.rs"], asks = ["const", "mir"], engine = ["const", "mir"], why = "the text of a string, and whether the call is on a cycle of the control flow" }
 repeat_once = { group = "complexity", files = ["methods/repeat_once.rs"], asks = ["const"], engine = ["const"] }
 repeat_vec_with_capacity = { group = "suspicious", files = ["repeat_vec_with_capacity.rs"], asks = ["const"], engine = ["const"] }
-replace_box = { group = "perf", files = ["replace_box.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+replace_box = { group = "perf", files = ["replace_box.rs"], asks = ["mir"], engine = ["mir"], why = "whether a call does what the type's `Default::default` does, by the body of that function, often one of std's; the rest is how a body uses a place: clippy walks its expressions for that, not its MIR" }
 reserve_after_initialization = { group = "complexity", files = ["reserve_after_initialization.rs"], asks = ["const"], engine = ["syntax"] }
 result_large_err = { group = "perf", files = ["functions/result.rs"], asks = ["layout"], engine = ["layout"] }
 reversed_empty_ranges = { group = "correctness", files = ["ranges.rs"], asks = ["const"], engine = ["const"] }
@@ -162,7 +166,7 @@ unnecessary_min_or_max = { group = "complexity", files = ["methods/unnecessary_m
 unnecessary_to_owned = { group = "perf", files = ["methods/unnecessary_to_owned.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
 unnecessary_unwrap = { group = "complexity", files = ["unwrap.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
 unsound_collection_transmute = { group = "correctness", files = ["transmute/utils.rs"], asks = ["layout"], engine = ["layout"] }
-unwrap_or_default = { group = "style", files = ["methods/or_fun_call.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+unwrap_or_default = { group = "style", files = ["methods/or_fun_call.rs"], asks = ["mir"], engine = ["mir"], why = "whether a call does what the type's `Default::default` does, by the body of that function, often one of std's" }
 useless_vec = { group = "perf", files = ["useless_vec.rs"], asks = ["const", "layout"], engine = ["const", "layout"] }
 vec_box = { group = "complexity", files = ["types/vec_box.rs"], asks = ["layout"], engine = ["layout"] }
 vec_init_then_push = { group = "perf", files = ["vec_init_then_push.rs"], asks = ["const"], engine = ["const"] }

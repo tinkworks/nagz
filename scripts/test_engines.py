@@ -37,6 +37,14 @@ class Engines(unittest.TestCase):
             "gone: nothing in methods/step_zero.rs asks for const",
         ])
 
+    def test_a_helper_that_nobody_has_read_is_a_difference(self):
+        asks = "pub fn {}(cx: &LateContext<'_>) -> bool {{\n    let body = cx.tcx.instance_mir(def);\n    body.is_some()\n}}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            text = asks.format("is_default_equivalent_call") + "fn next() {\n    0\n}\n" + asks.format("a_new_one")
+            pathlib.Path(tmp, "lib.rs").write_text(text)
+            wrong = list(engines.unknown_helpers(pathlib.Path(tmp)))
+        self.assertEqual(wrong, ["lib.rs: `a_new_one` asks rustc (instance_mir(), and scripts/engines.py doesn't know it"])
+
     def test_what_is_no_checkout_of_the_tag_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(engines.main([tmp]), 2)

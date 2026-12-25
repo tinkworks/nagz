@@ -11,9 +11,20 @@ TABLE = pathlib.Path(__file__).resolve().parent.parent / "scoreboard/engines.tom
 ASKS = {
     "const": r"ConstEvalCtxt|\bconst_eval_\w+|try_to_target_usize|is_zero_integer_const|\binteger_const\(|\beval_int\(|switch_to_(?:eager|lazy)_eval"
              r"|get_vec_init_kind|get_discriminant_value|read_explicit_enum_value|\bInteriorMut::|is_const_evaluatable|is_const_param_evaluatable",
-    "mir": r"rustc_middle::mir|clippy_utils::mir|optimized_mir|mir_for_ctfe|mir_coroutine_witnesses|is_min_const_fn|ExprUseVisitor",
+    "mir": r"rustc_middle::mir|clippy_utils::mir|optimized_mir|mir_for_ctfe|mir_coroutine_witnesses|is_min_const_fn|ExprUseVisitor"
+           r"|is_default_equivalent|instance_mir",
     "layout": r"layout_of|\.layout\b|approx_ty_size|AdtVariantInfo|is_uninit_value_valid_for_ty",
 }
+# What asks rustc itself, wherever it is, and the functions of clippy_utils that do. One that isn't here is a difference: read who calls
+# it, and add the name that the lints use to ASKS, unless it is one of `QUIET`, which the head of the table explains.
+QUERY = re.compile(r"\b(?:\w+_mir|mir_\w+_witnesses|mir_for_ctfe|const_eval_(?:poly|resolve)|layout_of|try_to_target_usize)\(|ConstEvalCtxt::")
+FUNCTION = re.compile(r"^( *)(?:pub(?:\([^)]*\))? )?(?:const )?(?:unsafe )?fn (\w+)", re.M)
+HELPERS = {
+    "approx_ty_size", "enclosing_mir", "eval_int", "eval_is_empty", "expr", "expr_eagerness", "expr_local", "fetch_path", "get_vec_init_kind",
+    "integer_const", "interior_mut_ty_chain_inner", "is_default_equivalent_call", "is_uninit_value_valid_for_ty",
+    "is_uninit_value_valid_for_ty_fallback", "mir_to_const", "read_explicit_enum_value",
+}
+QUIET = {"eq_expr", "hash_expr"}
 DECLARED = re.compile(r"declare_clippy_lint!\s*\{(.*?)\n\}", re.S)
 HEAD = re.compile(r"^\s*pub\s+([A-Z0-9_]+)\s*,\s*([a-z_]+)\s*,", re.M)
 
@@ -30,6 +41,17 @@ def read(source):
             if head := HEAD.search(declared[1]):
                 groups[head[1].lower()] = head[2]
     return asks, groups
+
+
+def unknown_helpers(utils):
+    """The functions of clippy_utils that ask rustc and that nobody has read, a line for each."""
+    for path in sorted(utils.rglob("*.rs")):
+        text = path.read_text(encoding="utf-8")
+        for function in FUNCTION.finditer(text):
+            end = re.compile(rf"^{function[1]}\}}", re.M).search(text, function.end())
+            asked = QUERY.search(text, function.start(), end.start() if end else len(text))
+            if asked and function[2] not in HELPERS | QUIET:
+                yield f"{path.relative_to(utils).as_posix()}: `{function[2]}` asks rustc ({asked[0]}), and scripts/engines.py doesn't know it"
 
 
 def differences(lints, asks, groups):
@@ -64,7 +86,7 @@ def main(args):
     if not asks or not groups:
         print(f"{root}: no lint in clippy_lints/src", file=sys.stderr)
         return 2
-    wrong = list(differences(table["lints"], asks, groups))
+    wrong = [*unknown_helpers(root / "clippy_utils/src"), *differences(table["lints"], asks, groups)]
     print("\n".join(wrong) or f"{len(table['lints'])} lints in {len(asks)} files: as in {table['clippy']}")
     return 1 if wrong else 0
 
