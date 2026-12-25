@@ -246,6 +246,8 @@ pub struct ModDecl {
     pub cfg_paths: Vec<(String, String)>,
     /// The kept attributes of the inline modules around it and of the declaration itself.
     pub above: Inherited,
+    /// How many of the last in `above` are the declaration's own.
+    pub own: usize,
     /// It is `pub`, or an inline module around it is.
     pub public: bool,
     /// It or an inline module around it has a `#[macro_use]`: the file's macros reach what follows it.
@@ -577,6 +579,7 @@ fn collect(
         let macro_use = around[1] || texts.iter().any(|t| t.contains("macro_use"));
         let mut here = above.clone();
         kept_texts(&texts, &mut here);
+        let own = here.attrs.len() - above.attrs.len();
         let mut on = cfgs.to_vec();
         on.extend(cfgs_of(&texts));
         if let Some(list) = module.item_list() {
@@ -607,6 +610,7 @@ fn collect(
                 path: path_attr(&texts),
                 cfg_paths: cfg_paths(&texts),
                 above: here,
+                own,
                 public,
                 macro_use,
                 cfgs: on,
@@ -635,6 +639,8 @@ fn made_by_a_script(call: &ast::MacroCall, inline: &[(String, Option<String>)], 
         path: None,
         cfg_paths: Vec::new(),
         above,
+        // Those of the `mod` that loads what it includes are in what the build script wrote.
+        own: 0,
         public: false,
         macro_use: false,
         cfgs: cfgs.iter().cloned().chain(cfgs_of(&texts)).collect(),
@@ -693,6 +699,7 @@ fn in_tokens(tree: Option<ast::TokenTree>, inline: &[(String, Option<String>)], 
                         path: path_attr(&texts),
                         cfg_paths: cfg_paths(&texts),
                         above: Inherited::default(),
+                        own: 0,
                         public: false,
                         macro_use: false,
                         cfgs: Vec::new(),
@@ -802,8 +809,8 @@ pub(crate) fn modules_beside(decl: &ModDecl, child: &Path) -> bool {
 pub(crate) struct View {
     pub(crate) above: Inherited,
     pub(crate) builds: Builds,
-    /// How many of the first in `above` are the crate root's; `None` for the root itself.
-    pub(crate) of_root: Option<usize>,
+    /// Where the attributes of the `mod` that loads it start in `above`; `None` for a crate's root.
+    pub(crate) of_mod: Option<usize>,
     /// No module above it is `pub` and its crate is of edition 2018 or later: where clippy looks for
     /// `single_component_path_imports`.
     pub(crate) private: bool,
@@ -834,11 +841,11 @@ impl View {
             above.test |= more.test;
             above.test_code |= more.test_code;
         }
-        let of_root = self.of_root.or(Some(self.above.attrs.len() + summary.inner.attrs.len()));
+        let of_mod = Some(above.attrs.len() - decl.own);
         View {
             above,
             builds: self.builds,
-            of_root,
+            of_mod,
             private: true,
             open: false,
             hidden: false,
@@ -905,7 +912,7 @@ impl ModTree {
                 let view = View {
                     above: start,
                     builds: target.builds,
-                    of_root: None,
+                    of_mod: None,
                     private: !target.edition_2015,
                     open: true,
                     hidden: false,
@@ -1109,9 +1116,8 @@ impl ModTree {
             let tests: &[bool] = if test { &[true] } else { &[false, true] };
             tests.iter().any(|&test| summary.cfgs.iter().chain(cfgs).all(|cfg| may_have(cfg, test, on)))
         };
-        let View { above: mut here, builds, of_root, private, open, mod_rs, host, unsure, .. } = view;
+        let View { above: mut here, builds, private, open, mod_rs, host, unsure, .. } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
-        let of_root = of_root.or(Some(here.attrs.len()));
         here.test |= summary.inner.test;
         here.test_code |= summary.inner.test_code;
         around.push(file.to_path_buf());
@@ -1133,7 +1139,7 @@ impl ModTree {
             let below = |above: Inherited, mod_rs: bool, unsaid: bool| View {
                 above,
                 builds,
-                of_root,
+                of_mod: Some(here.attrs.len() + decl.above.attrs.len() - decl.own),
                 private: private && !decl.public,
                 open: open && decl.open,
                 hidden: decl.hidden,
