@@ -62,7 +62,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let view = View {
         above: above.clone(),
         builds: Builds::Both,
-        of_root: None,
+        of_mod: None,
         private: true,
         open: true,
         hidden: false,
@@ -495,7 +495,7 @@ fn lint_for(
     if config.restriction_on_command_line {
         let roots: Vec<Crates<'_>> = crates
             .iter()
-            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_root.is_none()).cloned().collect(), seen: c.seen })
+            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
             .collect();
         let root = file.syntax();
         for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, (&roots, at), &macros) {
@@ -790,9 +790,9 @@ fn levels(
 ) -> BTreeSet<Level> {
     let Above { attrs: own, of_file, test, test_code } = around;
     let config = crates[at].config;
-    // clippy looks for this one before macros are expanded: a call still has its attributes, and a `cfg_attr` that
-    // isn't the crate's is not yet what it gives.
-    let early = lint == Lint::NonstandardMacroBraces;
+    // clippy looks for these before it expands the file: a call still has its attributes, a `cfg_attr` in the file is not
+    // yet what it gives unless it is the crate's, and no `cfg` in the file has taken anything out of a build.
+    let early = BEFORE_CFG.contains(&lint);
     let call = if early { call_attrs(node) } else { Vec::new() };
     let in_tests_allowed = match lint {
         Lint::UnwrapUsed => config.allow_unwrap_in_tests,
@@ -810,8 +810,8 @@ fn levels(
     // clippy skips a crate that is built for tests: not its code, but the builds that have `cfg(test)`.
     let skips_test_builds = matches!(lint, Lint::WildcardImports | Lint::EnumGlobUse);
     let inner_test = inner.attrs.iter().any(|a| needs_test(a));
-    let only_tests = |view: &View| view.above.test || inner_test || *test;
-    let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter_map(|a| predicate(a)).collect();
+    let only_tests = |view: &View| view.above.test || (!early && (inner_test || *test));
+    let cfgs: Vec<&str> = own.iter().chain(inner.attrs.iter()).filter(|_| !early).filter_map(|a| predicate(a)).collect();
     let having = |of: &Crates<'_>, view: &View| {
         let above = view.above.attrs.iter().filter_map(|a| predicate(a));
         Having::of(view.builds, only_tests(view), above.chain(cfgs.iter().copied()), &of.config.features)
@@ -822,8 +822,10 @@ fn levels(
         let known = of.config.only_built && of.seen && !view.unsure && !view.elsewhere;
         let above = || view.above.attrs.iter().filter(|_| known).map(String::as_str);
         let here = || own.iter().chain(inner.attrs.iter()).map(String::as_str);
-        if BEFORE_CFG.contains(&lint) {
-            return known && view.builds.all().iter().all(|&build| of.config.leaves_out(build, above()));
+        if early {
+            // A `#[cfg(test)]` on a `mod` above is in `test` alone.
+            let lacks = |build: bool| (view.above.test && !build) || of.config.leaves_out(build, above());
+            return known && view.builds.all().iter().all(|&build| lacks(build));
         }
         (known && !view.builds.all().contains(&test)) || of.config.leaves_out(test, above().chain(here()))
     };
@@ -870,9 +872,12 @@ fn levels(
             if skips_test_builds { vec![false; usize::from(having.has_a_build_without_test())] } else { builds.to_vec() };
         let builds: Vec<bool> = builds.into_iter().filter(|&test| !left_out(&crates[at], view, test)).collect();
         let above = &view.above.attrs;
-        let of_crate = view.of_root.unwrap_or(above.len() + of_file);
+        // What clippy has when it loads a file is the `mod` that loads it, expanded, and the file as it is written. A crate's
+        // own attributes are expanded too.
+        let of_mod = view.of_mod.unwrap_or(0);
+        let expanded = above.len() + if view.of_mod.is_none() { *of_file } else { 0 };
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
-        let attrs = attrs.filter(|(i, a)| !early || *i < of_crate || !a.starts_with("cfg_attr("));
+        let attrs = attrs.filter(|(i, a)| !early || (*i >= of_mod && (*i < expanded || !a.starts_with("cfg_attr("))));
         let attrs: Vec<&str> = attrs.map(|(_, a)| a).collect();
         let cfgs: Vec<&str> = above.iter().filter_map(|a| predicate(a)).chain(cfgs.iter().copied()).collect();
         #[cfg(feature = "types")]

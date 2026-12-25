@@ -1198,9 +1198,6 @@ fn with_cfg(tags: &[&'static str], attrs: &[Attr]) -> Vec<&'static str> {
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(p, ..) if *p != Pred::Test)) {
         tags.push("cfg-attr-other");
     }
-    if attrs.iter().any(|a| matches!(a, Attr::Conditional(..))) {
-        tags.push("cfg-attr-on-item");
-    }
     if attrs.iter().any(|a| matches!(a, Attr::Conditional(Pred::Test, Level::Warn | Level::Deny, _))) {
         tags.push("cfg-attr-test-raises");
     }
@@ -1220,7 +1217,7 @@ impl Kind {
     /// [`Kind::tag`], and what else it is: a method that takes `&self` in a `pub` type of the crate's own.
     fn tags(self) -> impl Iterator<Item = &'static str> {
         let snippet = matches!(self, Kind::Snippet(ix) if snippets::snippet(ix).1.contains("(&self) -> "));
-        [self.tag()].into_iter().chain((snippet || self == Kind::UnwrapUserType).then_some("self:pub-method"))
+        [self.tag()].into_iter().chain((snippet || matches!(self, Kind::UnwrapUserType | Kind::SafetyMethod)).then_some("self:pub-method"))
     }
 }
 

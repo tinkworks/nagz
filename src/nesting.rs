@@ -241,7 +241,7 @@ mod tests {
                     let view = View {
                         above: Inherited::default(),
                         builds: Builds::Both,
-                        of_root: None,
+                        of_mod: None,
                         private: true,
                         open: false,
                         hidden: false,
