@@ -1502,7 +1502,13 @@ Times are for people to read. A pull request that ports lints or changes the eng
 scripts/speed.py table --before <main's target/release/nagz> --after target/release/nagz --large <checkout> --small <checkout>
 ```
 
-It checks the lints in preview too; `--default` measures what a codebase without a table gets.
+It checks the lints in preview too; `--default` measures what a codebase without a table gets. Each run is written as a
+[perf-report](https://github.com/tinkworks/perf-report) report, and `perf-report compare --within 5` says of the time and the peak memory of each kind
+of run on each workspace whether it is FASTER, SLOWER or has NO REAL DIFFERENCE. CAN'T TELL is no pass: too few runs (these 16
+metrics take 6 of each build at least, and `--reps` is 10 if not given, 20 at most) or more noise than 5%, and the script exits 3. Processor time and, on
+macOS, instructions are medians below it, until perf-report compares counts (tinkworks/perf-report#6). `--out DIR` keeps the reports. The script
+builds perf-report once, from the commit it pins, as there is no release yet (tinkworks/perf-report#4). The tables below are from before it did so: their medians say nothing about noise. On Linux their
+peak memory of a small workspace is the script's own, not nagz's: it was counted as the program's until this was fixed.
 
 Measured on 2026-12-20, Apple M3 Max, 16 cores, load 11 to 17, 85 lints, release builds, `scripts/speed.py table` (10 runs of
 each build in turn; medians; instructions from `/usr/bin/time -l`), main at 58646e2 before and this change after:

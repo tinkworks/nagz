@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """What a change costs nagz: the table a pull request shows, and the check of the speed record (README, "Speed").
 
-    scripts/speed.py table --before NAGZ --after NAGZ --large DIR --small DIR [--reps N] [--threads N] [--default]
+    scripts/speed.py table --before NAGZ --after NAGZ --large DIR --small DIR [--reps N] [--threads N] [--default] [--out DIR]
     scripts/speed.py record --base REV
     scripts/speed.py targets --nagz NAGZ
 
 `table` runs two release builds of nagz on the commits that two git checkouts have, in turn, so that what else the
-machine does meets both. It prints Markdown: per workspace the time without a cache, with every file in it, and with one
-file changed (`--base HEAD`), each as the median of N runs with the fastest and the slowest, then processor time, the
-most memory held and, on macOS, the instructions. It copies the commit to a temporary directory below cargo's target
-directory and writes nowhere else. Times decide nothing in CI: the test `speed` counts work instead.
+machine does meets both. Per workspace it takes the time and the most memory held without a cache, with every file in it,
+and with one file changed (`--base HEAD`), and writes each run as a report of tinkworks/perf-report, whose `compare` says of
+each metric FASTER, SLOWER, NO REAL DIFFERENCE or, with too few runs or too much noise, CAN'T TELL. It prints that as
+Markdown, and below it what perf-report doesn't compare: the medians of processor time and, on macOS, of instructions.
+It copies the commit to a temporary directory below cargo's target directory, where perf-report is built too, once, from
+the commit pinned here; the reports go with it, or stay in the new directory `--out`. Times decide nothing in CI: the test `speed` counts work instead.
 Both check the lints in preview too, or with `--default` only those that a user of the workspaces gets.
-It exits 1 when the two print different findings.
+It exits 1 when the two print different findings, 2 when there is no comparison, and 3 when perf-report can't tell for some metric.
 
 `record` fails when tests/speed/record.toml has a higher number than at REV and no new `why` says why.
 
@@ -19,12 +21,16 @@ It exits 1 when the two print different findings.
 instructions with valgrind's cachegrind, so that the speed of the machine doesn't matter, and exits 1 when a run needs
 more than its target allows. It exits 2 when it couldn't measure. Linux on x86-64 only: elsewhere the counts differ.
 """
-import argparse, concurrent.futures, os, pathlib, platform, re, shutil, statistics, subprocess, sys, tempfile, time, tomllib
+import argparse, concurrent.futures, ctypes, json, os, pathlib, platform, re, shutil, statistics, subprocess, sys, tempfile, time, tomllib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 RECORD = "tests/speed/record.toml"
 TARGETS = REPO / "tests/speed/targets.toml"
 MAC = sys.platform == "darwin"
+# By its commit, which no one can change, until it has a release that ci/tools.txt can pin (tinkworks/perf-report#4).
+PERF_REPORT = "543d9ce44c506094a7afecc7841134d0758c420b"
+MAX_RUNS = 20  # What perf-report compares at most, of each build.
+WITHIN = 5  # Percent: where the runs can't show that a metric moved by no more than this, the answer is CAN'T TELL.
 
 
 def git(at, *args):
@@ -33,20 +39,40 @@ def git(at, *args):
     return subprocess.run(["git", "-C", str(at), *args], check=True, capture_output=True, text=True, env=env).stdout
 
 
+def reaped(command, out, err):
+    """Run a command, and give its exit status and what it used."""
+    if MAC:
+        child = subprocess.Popen(["/usr/bin/time", "-l", *command], stdout=out, stderr=err)
+        _, status, usage = os.wait4(child.pid, 0)
+        child.returncode = os.waitstatus_to_exitcode(status)
+        return child.returncode, usage
+    # Linux counts the memory of the process that starts a program as the program's own peak, and this one holds more than nagz
+    # does on a small workspace. So a shell, which holds little, starts it and ends, and this process, which takes over what its
+    # descendants leave (PR_SET_CHILD_SUBREAPER), waits for it. The shell says its number on the pipe that it has as standard input.
+    if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
+    number, says = os.pipe()
+    try:
+        subprocess.run(["/bin/sh", "-c", '"$@" & echo $! >&0', "sh", *command], stdin=says, stdout=out, stderr=err, check=True)
+        pid = int(os.read(number, 32))
+    finally:
+        os.close(number), os.close(says)
+    _, status, usage = os.wait4(pid, 0)
+    return os.waitstatus_to_exitcode(status), usage
+
+
 def run(command):
     """One run: its output, and wall ms, processor ms, peak MB and, on macOS, millions of instructions."""
     started = time.perf_counter()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        child = subprocess.Popen((["/usr/bin/time", "-l"] if MAC else []) + command, stdout=out, stderr=err)
-        _, status, usage = os.wait4(child.pid, 0)
+        code, usage = reaped(command, out, err)
         wall = (time.perf_counter() - started) * 1000
-        child.returncode = os.waitstatus_to_exitcode(status)
         out.seek(0), err.seek(0)
         text, notes = out.read(), err.read().decode()
     # 4 with these errors alone: every file was checked, and not every lint that the workspace has at deny.
     lints = all("nagz didn't check them" in e or "no lint is on" in e for e in notes.splitlines() if e.startswith("error: "))
-    if child.returncode not in (0, 1) and not (child.returncode == 4 and lints):
-        sys.exit(f"{' '.join(command)}: exit {child.returncode}\n{notes}")
+    if code not in (0, 1) and not (code == 4 and lints):
+        sys.exit(f"{' '.join(command)}: exit {code}\n{notes}")
     numbers = {"wall": wall, "cpu": (usage.ru_utime + usage.ru_stime) * 1000, "peak": usage.ru_maxrss / 1024}
     if MAC:
         numbers["peak"] = int(re.search(r"(\d+)\s+peak memory footprint", notes)[1]) / 2**20
@@ -69,61 +95,126 @@ def edit(checkout):
 
 
 def machine():
+    """The machine, as a report of perf-report names its kind."""
     if MAC:
         cpu, memory = (subprocess.check_output(["sysctl", "-n", k], text=True).strip() for k in ("machdep.cpu.brand_string", "hw.memsize"))
     else:
         cpu = re.search(r"model name\s*: (.*)", pathlib.Path("/proc/cpuinfo").read_text())
         cpu = cpu[1] if cpu else platform.machine()
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    return f"{cpu}, {os.cpu_count()} cores, {int(memory) / 2**30:.0f} GB, {platform.system()} {platform.release()}"
+    arch = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
+    return {"os": "macos" if MAC else sys.platform, "arch": arch, "cpu": cpu, "cpus": os.cpu_count(), "memory_gib": round(int(memory) / 2**30)}
 
 
-def table(args):
-    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
-    target.mkdir(exist_ok=True)
-    load = os.getloadavg()[0]
-    rows, same = [], True
-    with tempfile.TemporaryDirectory(prefix="speed-", dir=target) as tmp:
-        tmp = pathlib.Path(tmp)
-        builds = {"before": args.before, "after": args.after}
-        lints = {name: [] if args.default else every_lint(nagz) for name, nagz in builds.items()}
-        for size in ("large", "small"):
-            checkout = tmp / size
-            git(".", "clone", "-q", "--shared", str(pathlib.Path(getattr(args, size)).resolve()), str(checkout))
-            caches = {}
-            for name, nagz in builds.items():
-                caches[name] = str(tmp / f"{size}-{name}.json")
-                run([nagz, str(checkout), *lints[name], "--cache", caches[name]])
-            count = len(git(checkout, "ls-files", "*.rs").splitlines())
-            for what, threads in [("no cache", args.threads), ("no cache", 1), ("cached", args.threads), ("one file changed", args.threads)]:
-                if what == "one file changed":
-                    edit(checkout)
-                extra = {"cached": lambda n: ["--cache", caches[n]], "one file changed": lambda _: ["--base", "HEAD"]}.get(what, lambda _: [])
-                runs, printed = {n: [] for n in builds}, {}
-                for _ in range(args.reps):
-                    for name, nagz in builds.items():
-                        printed[name], numbers = run([nagz, str(checkout), "--threads", str(threads), *lints[name], *extra(name)])
-                        runs[name].append(numbers)
-                same &= printed["before"] == printed["after"]
-                rows.append((f"{size} ({count} files), {what}, {threads} thread{'s' * (threads > 1)}", runs))
-    keys = [("wall", "time, ms"), ("cpu", "processor, ms"), ("peak", "peak, MB")] + [("instructions", "instructions, M")] * MAC
-    print("| | build | " + " | ".join(title for _, title in keys) + " |\n|---|---|" + "---|" * len(keys))
+class NoComparison(Exception):
+    """perf-report couldn't be built, or gave no answer."""
+
+
+def perf_report(target):
+    """The program of the pinned perf-report, built below cargo's target directory when it isn't there."""
+    root = target.resolve() / "tools" / f"perf-report-{PERF_REPORT}"
+    program = root / "bin" / "perf-report"
+    if not program.exists():
+        r = subprocess.run(["cargo", "install", "--quiet", "--locked", "--git", "https://github.com/tinkworks/perf-report", "--rev", PERF_REPORT, "--root", str(root), "perf-report"],
+                           capture_output=True, text=True)
+        if r.returncode or not program.exists():
+            raise NoComparison(f"can't build perf-report at {PERF_REPORT}: exit {r.returncode}\n{r.stderr}")
+    return str(program)
+
+
+def reports(rows, kind, to):
+    """Write one report for each run of each build: `rows` has a label and, by build, the numbers of its runs. Gives the files by build."""
+    files = {}
+    for name in ("before", "after"):
+        files[name] = []
+        for i in range(len(rows[0][1][name])):
+            metrics = [{"name": f"{label}: {title}", "value": runs[name][i][key], "unit": unit, "better": "lower"}
+                       for label, runs in rows for key, title, unit in (("wall", "time", "ms"), ("peak", "peak memory", "MB"))]
+            file = to / f"{name}-{i + 1}.json"
+            file.write_text(json.dumps({"version": 1, "machine": kind, "metrics": metrics}, indent=1) + "\n")
+            files[name].append(str(file))
+    return files
+
+
+def compared(program, files):
+    """What perf-report says of the two builds, and of how many metrics it can't tell."""
+    r = subprocess.run([program, "compare", "--within", str(WITHIN), "--main", *files["before"], "--change", *files["after"]], capture_output=True, text=True)
+    unsure = re.search(r"^\d+ faster, .*\b(\d+) can't tell, (\d+) not compared$", r.stdout, re.M)
+    if r.returncode or not unsure:
+        raise NoComparison(f"perf-report compare: exit {r.returncode}\n{r.stdout}{r.stderr}")
+    return r.stdout.rstrip(), int(unsure[1]) + int(unsure[2])
+
+
+def medians(rows):
+    """The Markdown table of what perf-report doesn't compare yet: counts are tinkworks/perf-report#6."""
+    keys = [("cpu", "processor, ms")] + [("instructions", "instructions, M")] * MAC
+    lines = ["| | build | " + " | ".join(title for _, title in keys) + " |", "|---|---|" + "---|" * len(keys)]
     for label, runs in rows:
-        for name in builds:
+        for name in runs:
             cells = []
             for key, _ in keys:
                 values = [r[key] for r in runs[name]]
                 middle = statistics.median(values)
                 digits = 1 if middle < 100 else 0
-                cell = f"{middle:.{digits}f} ({min(values):.{digits}f} to {max(values):.{digits}f})"
-                if name == "after":
-                    cell += f", {(middle / statistics.median(r[key] for r in runs['before']) - 1) * 100:+.1f}%"
-                cells.append(cell)
-            print(f"| {label if name == 'before' else ''} | {name} | " + " | ".join(cells) + " |")
-    print(f"\nMedian of {args.reps} runs of each build in turn (fastest to slowest) on {time.strftime('%Y-%m-%d')}: {machine()}; "
+                cells.append(f"{middle:.{digits}f} ({min(values):.{digits}f} to {max(values):.{digits}f})")
+            lines.append(f"| {label if name == 'before' else ''} | {name} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def table(args):
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        program = perf_report(target)  # First: a build takes the machine that the runs are timed on.
+        if args.out:
+            pathlib.Path(args.out).mkdir(parents=True)  # A new one: reports of another comparison would mix with these.
+        with tempfile.TemporaryDirectory(prefix="speed-", dir=target) as tmp:
+            return timed(args, program, pathlib.Path(tmp))
+    except (NoComparison, OSError) as e:
+        print(f"speed.py table has no comparison: {e}", file=sys.stderr)
+        return 2
+
+
+def timed(args, program, tmp):
+    load = os.getloadavg()[0]
+    rows, same = [], True
+    builds = {"before": args.before, "after": args.after}
+    lints = {name: [] if args.default else every_lint(nagz) for name, nagz in builds.items()}
+    for size in ("large", "small"):
+        checkout = tmp / size
+        git(".", "clone", "-q", "--shared", str(pathlib.Path(getattr(args, size)).resolve()), str(checkout))
+        caches = {}
+        for name, nagz in builds.items():
+            caches[name] = str(tmp / f"{size}-{name}.json")
+            run([nagz, str(checkout), *lints[name], "--cache", caches[name]])
+        count = len(git(checkout, "ls-files", "*.rs").splitlines())
+        # Each once: with `--threads 1` two of them are one.
+        for what, threads in dict.fromkeys([("no cache", args.threads), ("no cache", 1), ("cached", args.threads), ("one file changed", args.threads)]):
+            if what == "one file changed":
+                edit(checkout)
+            extra = {"cached": lambda n: ["--cache", caches[n]], "one file changed": lambda _: ["--base", "HEAD"]}.get(what, lambda _: [])
+            runs, printed = {n: [] for n in builds}, {}
+            for _ in range(args.reps):
+                for name, nagz in builds.items():
+                    printed[name], numbers = run([nagz, str(checkout), "--threads", str(threads), *lints[name], *extra(name)])
+                    runs[name].append(numbers)
+            same &= printed["before"] == printed["after"]
+            rows.append((f"{size} ({count} files), {what}, {threads} thread{'s' * (threads > 1)}", runs))
+    said, unsure = compared(program, reports(rows, machine(), pathlib.Path(args.out) if args.out else tmp))
+    print(f"```text\n{said}\n```\n\n{medians(rows)}")
+    print(f"\n`perf-report compare --within {WITHIN}` at {PERF_REPORT[:7]}, main is the build before and the change the one after; below it, the median (fastest to slowest). "
+          f"{args.reps} runs of each build in turn on {time.strftime('%Y-%m-%d')}, {platform.system()} {platform.release()}; "
           f"load {load:.1f} before, {os.getloadavg()[0]:.1f} after. Commands: `nagz DIR --threads N{'' if args.default else ' --preview all'}`, with `--cache FILE` and with `--base HEAD`. "
           f"Findings: {'the same' if same else '**different**'}.")
-    return 0 if same else 1
+    if unsure:
+        print(f"perf-report can't tell for {unsure} of the metrics: that is no pass", file=sys.stderr)
+    return 1 if not same else 3 if unsure else 0
+
+
+def runs_of_each(text):
+    if not 1 <= int(text) <= MAX_RUNS:
+        raise argparse.ArgumentTypeError(f"{text}: perf-report compares 1 to {MAX_RUNS} runs of each build")
+    return int(text)
 
 
 def lints_of(entry):
@@ -298,9 +389,10 @@ def main():
     t = commands.add_parser("table")
     for option in ("--before", "--after", "--large", "--small"):
         t.add_argument(option, required=True)
-    t.add_argument("--reps", type=int, default=10)
+    t.add_argument("--reps", type=runs_of_each, default=10)
     t.add_argument("--threads", type=int, default=4)
     t.add_argument("--default", action="store_true")
+    t.add_argument("--out")
     commands.add_parser("record").add_argument("--base", required=True)
     g = commands.add_parser("targets")
     g.add_argument("--nagz", required=True)
