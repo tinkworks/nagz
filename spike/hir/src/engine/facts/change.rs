@@ -332,6 +332,22 @@ impl<'a> Graph<'a> {
         if traits.is_empty() { BTreeSet::new() } else { self.all().filter(|(_, u)| is(u)).map(|(_, u)| u.defines[0].as_str()).collect() }
     }
 
+    /// The own names of what an import in `path` gives, whatever other imports call it: `Debug` for a `use` of `Shown`, where
+    /// one gives `Debug as Shown`. `renames` has those by the names that they give.
+    fn own_names(&self, path: &str, import: &'a Unit, renames: &HashMap<&'a str, Vec<(&'a str, &'a Unit)>>) -> BTreeSet<&'a str> {
+        let from = self.packages_of(path);
+        let last = last_of(import);
+        let (mut todo, mut names) = (vec![last], BTreeSet::from([last]));
+        while let Some(name) = todo.pop() {
+            for &(at, rename) in renames.get(name).into_iter().flatten() {
+                if self.packages_see(&from, &self.packages_of(at)) && names.insert(last_of(rename)) {
+                    todo.push(last_of(rename));
+                }
+            }
+        }
+        names
+    }
+
     /// Adds the imports of a trait by its names, and those of what they call it.
     fn import(&self, uses: &HashMap<&'a str, Vec<Id>>, brought: &mut Brought<'a>) {
         let home = brought.packages.clone();
@@ -408,6 +424,17 @@ impl<'a> Graph<'a> {
                 || calls.any(|name| by_method.get(name.as_str()).into_iter().flatten().any(|&n| in_scope(by, unit, n)))
         };
         self.all().filter(|(id, u)| reached(*id, u)).map(|(id, _)| id).collect()
+    }
+
+    /// Whether what a glob's path begins with can be a name that another glob gives. An item or an import beside it goes first.
+    fn by_a_glob(&self, id: Id) -> bool {
+        let (unit, first) = (self.unit(id), root(self.unit(id)));
+        let module = format!("{}{first}::", unit.inside);
+        let beside = |u: &Unit| {
+            let names = matches!(u.kind, Kind::Mod | Kind::Adt | Kind::Use) && u.defines.first().is_some_and(|n| n == first);
+            (names && u.inside == unit.inside) || u.inside.starts_with(&module)
+        };
+        !self.files[id.0].units.iter().any(beside)
     }
 
     /// Whether an item of the workspace has this name, not only an import.
@@ -958,26 +985,43 @@ fn follow<'a>(
     };
     found.extend(graph.all().filter(|(id, u)| u.body_mentions.iter().any(|n| named(*id, n))).map(|(id, _)| id));
 
-    // Imports with a path that may lead elsewhere now, by a name that comes or goes.
+    // An import can call a trait by the name that another gave it, which can be gone too.
+    let mut renames: HashMap<&str, Vec<(&str, &Unit)>> = HashMap::new();
+    let imports = graph.all().filter(|(_, u)| u.kind == Kind::Use).map(|((f, _), u)| (graph.paths[f], u));
+    for (path, import) in imports.chain(edits.scoped.iter().chain(&edits.exported).copied()) {
+        let others = import.defines.iter().filter(|n| *n != last_of(import));
+        others.for_each(|n| renames.entry(n).or_default().push((path, import)));
+    }
+    let mut of_trait: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for (_, unit) in graph.all().filter(|(_, u)| u.kind == Kind::Assoc && u.self_type.is_empty()) {
+        unit.owners.iter().for_each(|o| _ = of_trait.entry(o).or_default().insert(&unit.defines[0]));
+    }
+    // The methods that an import brings in if it is one of a trait, and whether that can be one of outside of the workspace.
+    let gives = |path: &str, import: &'a Unit| {
+        let names = graph.own_names(path, import, &renames);
+        let methods: BTreeSet<&str> = names.iter().filter_map(|n| of_trait.get(n)).flatten().copied().collect();
+        (methods, names.iter().any(|n| external.contains(*n)))
+    };
+    // Imports with a path that may lead elsewhere now, by a name that comes or goes. Globs too.
+    let imports = |unit: &Unit| matches!(unit.kind, Kind::Use | Kind::Glob);
     let mut moved: Vec<Id> =
-        graph.all().filter(|(id, u)| u.kind == Kind::Use && u.mentions.iter().any(|n| named(*id, n))).map(|(id, _)| id).collect();
+        graph.all().filter(|(id, u)| imports(u) && u.mentions.iter().any(|n| named(*id, n))).map(|(id, _)| id).collect();
     for (path, import) in &edits.scoped {
         let name = import.defines.first().map(String::as_str);
         // The trait an import brings in needs no other mention: a method call finds its methods.
-        let last = last_of(import);
-        let gives = graph.methods_of(&BTreeSet::from([last]));
+        let (methods, any) = gives(path, import);
         for (id, unit) in graph.all() {
             if !graph.in_scope((*path, &import.inside), id) {
                 continue;
             }
             let named = |names: &[String]| name.is_none_or(|name| names.iter().any(|n| n == name));
             if named(&unit.mentions) {
-                if unit.kind == Kind::Use {
+                if unit.kind == Kind::Use || (unit.kind == Kind::Glob && (name.is_some() || graph.by_a_glob(id))) {
                     moved.push(id);
                 }
                 seed(&mut edits.seeds, id, natural(unit.kind));
             }
-            let method = calls_it(id, unit, &gives) || (external.contains(last) && calls_any(id, unit));
+            let method = calls_it(id, unit, &methods) || (any && calls_any(id, unit));
             if named(&unit.body_mentions) || method {
                 found.push(id);
             }
@@ -994,26 +1038,44 @@ fn follow<'a>(
         packages: graph.packages_of(path),
     });
     let exported = edits.exported.iter().map(|&(path, import)| {
-        let methods = graph.methods_of(&BTreeSet::from([last_of(import)]));
-        let mut brought = Brought { methods, any: external.contains(last_of(import)), ..Brought::default() };
+        let (methods, any) = gives(path, import);
+        let mut brought = Brought { methods, any, ..Brought::default() };
         graph.place(path, import, &mut brought);
         brought
     });
     let mut all_moved: BTreeSet<Id> = BTreeSet::new();
     while let Some(id) = moved.pop() {
-        if all_moved.insert(id) {
-            let names = graph.unit(id).defines.iter();
-            let by = names.flat_map(|n| graph.mentioned(n, id)).filter(|&by| graph.unit(by).kind == Kind::Use);
+        if !all_moved.insert(id) {
+            continue;
+        }
+        let (path, import) = (graph.paths[id.0], graph.unit(id));
+        if import.kind == Kind::Use {
+            let by = import.defines.iter().flat_map(|n| graph.mentioned(n, id)).filter(|&by| imports(graph.unit(by)));
             moved.extend(by);
+            continue;
+        }
+        // Any name where the glob is can be another item now. As for one that is written another way, none is known of one that
+        // others see through.
+        if !import.private {
+            return Red::every(format!("{path} exports by `pub use {}::*`, which can lead elsewhere now", path_of(import)));
+        }
+        for (by, unit) in graph.all().filter(|&(by, _)| graph.in_scope((path, &import.inside), by)) {
+            if unit.kind == Kind::Use || (unit.kind == Kind::Glob && graph.by_a_glob(by)) {
+                moved.push(by);
+            }
+            seed(&mut edits.seeds, by, natural(unit.kind));
+            found.push(by);
         }
     }
-    // By the trait's name. What imports one of these is one of them too.
-    let mut led: BTreeMap<&str, Brought<'a>> = BTreeMap::new();
-    for id in all_moved {
-        graph.place(graph.paths[id.0], graph.unit(id), led.entry(last_of(graph.unit(id))).or_default());
-    }
-    for (last, brought) in &mut led {
-        (brought.methods, brought.any) = (graph.methods_of(&BTreeSet::from([*last])), external.contains(*last));
+    // By the trait's name and who can see it. What imports one of these is one of them too.
+    let mut led: BTreeMap<(&str, &BTreeSet<usize>), Brought<'a>> = BTreeMap::new();
+    for id in all_moved.into_iter().filter(|&id| graph.unit(id).kind == Kind::Use) {
+        let (path, import) = (graph.paths[id.0], graph.unit(id));
+        let brought = led.entry((last_of(import), &graph.package[id.0])).or_insert_with(|| {
+            let (methods, any) = gives(path, import);
+            Brought { methods, any, ..Brought::default() }
+        });
+        graph.place(path, import, brought);
     }
     let mut brought: Vec<Brought<'a>> = declared.chain(exported).filter(|b| b.any || !b.methods.is_empty()).collect();
     brought.iter_mut().for_each(|b| graph.import(&uses, b));

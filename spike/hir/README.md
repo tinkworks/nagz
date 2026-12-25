@@ -609,7 +609,7 @@ What it misses or says too much of:
   `clippy.toml`, what is beside a build script, cargo's configuration and manifests above the root and in `CARGO_HOME`, and the
   sources of path dependencies outside of the root. An index of a workspace
   that wasn't read whole (a missing module, an `include!` that can't be expanded, a crate that rust-analyzer panics on, code under a link to a directory) isn't saved. With another key, a missing or damaged file, or a change that no edge records (inner attributes, a
-  build script's or a procedural macro's source, a module that another file now loads or whose file is gone, a `pub use ..::*`, a call among the items
+  build script's or a procedural macro's source, a module that another file now loads or whose file is gone, a `pub use ..::*` that is another or whose path can lead elsewhere now, a call among the items
   of a macro from outside the workspace), `check` says why, reports nothing and exits with 3.
 
 **On real commits.** An index of the first commit, then `check` and `verify` on each next one
@@ -688,15 +688,19 @@ The engine ran last, with everything in the page cache; the index has also to wr
   imports, `impl`s, globs, paths, crates' names): one of these tests failed for each (2026-12-24, 60 runs of each random one).
   Leaks, variants and globs passed at first, and got a case of their own. Reviews then found rules that weren't there, first for
   projections and for a type's `const fn`s: each has a case that failed before it.
-- 5,290 random edits of the two workspaces found no difference (`NAGZ_HIR_RUNS=700`, 2026-12-25); 11,349 before these rules.
+- 5,290 random edits of the two workspaces found no difference (`NAGZ_HIR_RUNS=700`, 2026-12-25); 11,349 before these rules. With
+  the rules for globs and for traits by another name, which came after that and after the tables above, 3,021 did (`NAGZ_HIR_RUNS=400`,
+  the same day, another cloud container with 4 vCPU). nagz's ten commits were replayed with them too: as many items unknown on each,
+  and no difference. simee's were not.
 - `given.rs`, `taken.rs` and `calls.rs` there have what a signature or a size takes from an `impl`: its types, its constants and
   the `const fn`s that a length calls, one call in each function so that none hides another.
 - `lends.rs` and `borrows.rs` have what `needless_borrow` takes from elsewhere: a parameter's, a field's or an alias's type, and
   what a receiver's call could find instead. They showed rules that weren't there, which the other lints need too. A trait that gains or
   loses a method reaches who calls that name where the trait can be in scope, whether or not it has read the trait: one with an
   `impl` for every type can take part in the choice. So does a trait that a `pub use` brings in, and an import whose path leads
-  elsewhere now. And where such a caller returns an `impl Trait`, its own callers are reached. Each was taken out again and a test
-  failed (2026-12-25).
+  elsewhere now, by whatever name it has the trait (`pub use Beside as Near`). A private glob whose path goes through such an import
+  leaves nothing known where it is in scope. And where such a caller returns an `impl Trait`, its own callers are reached. Each was
+  taken out again and a test failed (2026-12-25).
 - `the_lints_of_items_are_clippys` and `needless_borrow_is_clippys` compare the marks of `tests/item_lints.rs.txt` and
   `tests/needless_borrow.rs.txt`, the index and real clippy.
 - `a_file_with_other_line_endings_has_its_findings_in_place`: lalrpop has files with `\r\n`, which rust-analyzer reads as `\n` and
