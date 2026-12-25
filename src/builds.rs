@@ -36,7 +36,7 @@
 
 use crate::cfg::{self, ANY_NAME, asked_for, built_for, of_cfg, unsure_of};
 use crate::conf::CARGO;
-use crate::files::{Files, lexical};
+use crate::files::{Files, lexical, normalize};
 use crate::manifest;
 use crate::modtree::inside;
 use crate::needed::{Members, Whole, listed};
@@ -243,7 +243,7 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
     let twice: BTreeSet<&str> = named.filter(|(_, name)| !names.insert(*name)).map(|(_, name)| name).collect();
     for (dir, doc) in docs.iter().filter(|(_, doc)| doc.contains_key("package")) {
         let mut names = configured.clone();
-        for script in scripts(doc).iter().map(|path| dir.join(path)).filter(|path| files.has(path)) {
+        for script in scripts(doc).iter().map(|path| normalize(&dir.join(path), files)).filter(|path| files.has(path)) {
             names.insert(ANY_NAME.to_string());
             // Another tool's name is off all the same, unless the script has it.
             names.extend(cfg::of_tools_in(&files.text(&script).unwrap_or_default()).map(of_cfg));

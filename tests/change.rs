@@ -58,7 +58,11 @@ const BODIES: &[&str] = &[
     "pub struct Instant;\nimpl Instant {\n    pub fn now() {}\n}\n",
     "pub mod p { pub struct Instant; }\n",
     "pub fn t() { p::Instant::now(); println!(\"{:?}\", p::x::Instant::now()); }\n",
+    // What a build script may turn on, for a lint that says nothing where it doesn't.
+    OLD,
 ];
+
+const OLD: &str = "#[cfg(docsrs)]\n#[deprecated(since = \"x\")]\npub fn old() {}\n";
 
 const HEADS: &[&str] = &[
     "",
@@ -100,7 +104,11 @@ const SCRIPTS: &[&str] = &[
     "fn main() { list(\"cases\"); }\n",
     "fn main() { list(\"src/y\"); }\n",
     "fn main() { list(root().join(\"src\").join(\"x\")); }\n",
+    "fn main() { println!(\"cargo::rustc-cfg=docsrs\"); }\n",
 ];
+
+/// Where a build script of `a` can be; the second is one only where the manifest names it.
+const SCRIPT_PATHS: &[&str] = &["a/build.rs", "a/b/s.rs"];
 
 const ROOTS: &[&str] = &[
     "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\ntodo = \"warn\"\n",
@@ -119,6 +127,8 @@ const PACKAGES: &[&str] = &[
     "[package]\nname = \"p\"\n[features]\non = []\noff = []\n[lints]\nworkspace = true\n[[test]]\nname = \"it\"\nrequired-features = [\"on\"]\n",
     "[package]\nname = \"p\"\nedition = \"2024\"\nautobins = false\nautotests = false\n[lints]\nworkspace = true\n",
     "[package]\nname = \"p\"\n[lints]\nworkspace = true\n[[bin]]\nname = \"x\"\n",
+    "[package]\nname = \"p\"\nbuild = \"b/s.rs\"\n[lints]\nworkspace = true\n",
+    "[package]\nname = \"p\"\nbuild = [\"build.rs\", \"b/s.rs\"]\n[lints]\nworkspace = true\n",
     "[package]\nname = \"q\"\n[dev-dependencies]\np = { path = \"../a\", features = [\"off\", \"on\"] }\n",
 ];
 
@@ -185,8 +195,10 @@ fn workspace(rng: &mut Rng) -> BTreeMap<PathBuf, String> {
             files.insert(PathBuf::from(path), rust(rng));
         }
     }
-    if rng.chance(60) {
-        files.insert(PathBuf::from("a/build.rs"), rng.pick(SCRIPTS).to_string());
+    for path in SCRIPT_PATHS {
+        if rng.chance(60) {
+            files.insert(PathBuf::from(path), rng.pick(SCRIPTS).to_string());
+        }
     }
     if rng.chance(30) {
         // A file that a test loads through a second one, which leads out of the test's directory.
@@ -233,10 +245,11 @@ fn edit(rng: &mut Rng, base: &BTreeMap<PathBuf, String>) -> BTreeMap<PathBuf, St
                 }
             }
             10 => {
+                let path = PathBuf::from(rng.pick(SCRIPT_PATHS));
                 if rng.chance(30) {
-                    head.remove(&PathBuf::from("a/build.rs"));
+                    head.remove(&path);
                 } else {
-                    head.insert(PathBuf::from("a/build.rs"), rng.pick(SCRIPTS).to_string());
+                    head.insert(path, rng.pick(SCRIPTS).to_string());
                 }
             }
             9 => {
@@ -895,5 +908,23 @@ fn a_macro_use_that_goes_counts_for_files_that_an_unread_package_names() {
         let [scoped, full] = both_ways(&base, &head);
         assert_eq!(full, added, "{by_b}");
         assert_eq!(scoped, full, "{by_b}");
+    }
+}
+
+/// A build script that isn't named `build.rs` may set a tool's name too: one alone, one of several, and one outside of the package.
+#[test]
+fn a_build_script_of_another_name_that_sets_a_name_adds_the_findings_under_it() {
+    for (build, path) in [
+        ("\"build.rs\"", "a/build.rs"),
+        ("\"b/s.rs\"", "a/b/s.rs"),
+        ("[\"build.rs\", \"b/s.rs\"]", "a/b/s.rs"),
+        ("\"../shared/s.rs\"", "shared/s.rs"),
+    ] {
+        let manifest = format!("[package]\nname = \"a\"\nbuild = {build}\n");
+        let files = [("a/Cargo.toml", manifest.as_str()), ("a/src/lib.rs", OLD), ("a/build.rs", SCRIPTS[0]), (path, SCRIPTS[0])];
+        let [base, head] = two_packages(&files, &[(path, SCRIPTS[4])]);
+        let [scoped, full] = both_ways(&base, &head);
+        assert_eq!(full, ["a/src/lib.rs:clippy::deprecated_semver"], "{build}");
+        assert_eq!(scoped, full, "{build}");
     }
 }
