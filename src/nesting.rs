@@ -226,6 +226,7 @@ mod tests {
     use crate::source::{Crates, lint_syntax};
     use crate::targets::Builds;
     use crate::{Config, Inherited, Level, Lint, StdNames, items_at, lint_source, summarize};
+    use std::collections::BTreeMap;
 
     /// Whether `text` is refused, after every lint and every other walk on it, on a thread with three quarters of the stack
     /// that one has by default.
@@ -249,6 +250,7 @@ mod tests {
                         host: false,
                         unsure: false,
                         elsewhere: false,
+                        below: BTreeMap::new(),
                     };
                     // Some lints are for an older edition, and one is off without a threshold.
                     for edition in [2024, 2021] {

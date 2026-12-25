@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn the_steps_grow_with_the_size() {
         type Input = fn(usize) -> String;
-        let inputs: [(&str, Input); 21] = [
+        let inputs: &[(&str, Input)] = &[
             ("array elements on two lines", |n| format!("const A: &[i32] = &[\n{}];\n", "    a\n    - b,\n".repeat(n))),
             ("macros on one line", |n| format!("fn f() {{ {} }}\n", "assert!(a == 01); ".repeat(n))),
             ("strings in one macro", |n| format!("fn f() {{ println!(\"\"{}); }}\n", r#", "\0331""#.repeat(n))),
@@ -151,7 +151,7 @@ mod tests {
             let layer = |i: usize| format!("use n{}::a as n{i};\n", i - 1).repeat(n);
             format!("{}struct S {{ b: Box<n7> }}\n", layers(layer))
         };
-        let inputs: [(&str, Input); 3] = [("globs", globs), ("globs of the module around", supers), ("imports", imports)];
+        let inputs: &[(&str, Input)] = &[("globs", globs), ("globs of the module around", supers), ("imports", imports)];
         for (name, input) in inputs {
             let [small, large] = [2, 4].map(|n| {
                 let text = input(n);

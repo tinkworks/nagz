@@ -1319,7 +1319,7 @@ impl Lint {
             | Lint::ToplevelRefArg
             | Lint::UpperCaseAcronyms => crate::gaps::of(self),
             Lint::AllowAttributes | Lint::AllowAttributesWithoutReason | Lint::IgnoreWithoutReason | Lint::ShouldPanicWithoutExpect => {
-                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute on a `mod` declaration at the level that the `#![..]`s of the module's file set"
+                "an attribute that a macro writes or that is in another macro's arguments, or in a `cfg_attr` that a feature or a target decides; a `#[clippy::msrv]` on a `mod` or the crate root is not applied in the files below it (`allow_attributes_without_reason`); an attribute of an item under a `cfg` that nagz can't tell to be off here, which is reported; an attribute on one of two `mod`s with one name, at a level that the `#![..]`s of its file set"
             }
             Lint::DecimalBitwiseOperands => "an operator in the arguments of a macro that isn't std's",
             Lint::DocCommentDoubleSpaceLinebreaks => {
@@ -1345,7 +1345,7 @@ impl Lint {
             }
             Lint::BlanketClippyRestrictionLints => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a `cfg_attr` that depends on a feature \
-                 or a target; an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file"
+                 or a target; an attribute on one of two `mod`s with one name, at a level that the `#![..]`s of its file set"
             }
             Lint::DeprecatedCfgAttr => {
                 "an `msrv` before 1.30 that isn't the manifest's or clippy.toml's or an attribute's; an attribute in a module file that a `cfg` leaves \

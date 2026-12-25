@@ -20,7 +20,6 @@ enum Way {
     NagzSilent,
     /// nagz reports what clippy doesn't.
     NagzExtra,
-    Either,
 }
 
 /// A known difference: the tag of the construct that causes it, the lints it excuses (none listed: any lint), the
@@ -93,14 +92,9 @@ const KNOWN: &[Known] = &[
     },
     Known {
         tag: "mod-attr-and-inner",
-        lints: &[
-            "clippy::duplicated_attributes",
-            "clippy::blanket_clippy_restriction_lints",
-            "clippy::allow_attributes",
-            "clippy::allow_attributes_without_reason",
-        ],
-        way: Way::Either,
-        note: "Lint::gap: an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file, and the levels that it sets there",
+        lints: &["clippy::duplicated_attributes"],
+        way: Way::NagzSilent,
+        note: "Lint::gap: an `#![..]` of a module's file against an attribute on its `mod` declaration, in another file",
     },
     Known {
         tag: "glob-in-module",
@@ -218,7 +212,8 @@ fn clippy(root: &Path, flags: &[&str]) -> Result<BTreeSet<Found>, String> {
                     let spans = msg["spans"].as_array().cloned().unwrap_or_default();
                     if let Some(s) = spans.iter().find(|s| s["is_primary"] == true) {
                         let file = s["file_name"].as_str().unwrap_or("");
-                        found.insert(place(file, u32::try_from(s["line_start"].as_u64().unwrap_or(0)).unwrap_or(0), code));
+                        let [line, column] = ["line_start", "column_start"].map(|k| u32::try_from(s[k].as_u64().unwrap_or(0)).unwrap_or(0));
+                        found.insert(place(file, (line, column), code));
                     }
                 } else if level == "error" && !text.starts_with("aborting due to") && !text.starts_with("could not compile") {
                     // A lint at deny is an error too, with its lint's name as the code.
@@ -244,17 +239,18 @@ pub(crate) fn nagz(root: &Path) -> BTreeSet<Found> {
         .findings
         .iter()
         .filter(|(_, f)| f.level > Level::Allow)
-        .map(|(path, f)| place(&path.replace('\\', "/"), f.line, f.lint.name()))
+        .map(|(path, f)| place(&path.replace('\\', "/"), (f.line, f.column), f.lint.name()))
         .collect()
 }
 
 /// Where a finding is, as the two compare it. `restriction` given as a group outside the crate's own files (the manifest, or
 /// the command line) is one finding of the crate: clippy puts it at line 0 or 1 of `clippy.toml` (by its path from the
-/// root, however deep), nagz at line 1 of each crate root, of each member. All of those are one place.
-fn place(file: &str, line: u32, code: &str) -> Found {
+/// root, however deep), nagz at the first column of line 1 of each crate root, of each member. All of those are one place. An
+/// attribute that names the group is at the name, never in the first column.
+fn place(file: &str, (line, column): (u32, u32), code: &str) -> Found {
     let config = file == "clippy.toml" || file.ends_with("/clippy.toml");
     if code == "clippy::blanket_clippy_restriction_lints"
-        && ((config && line <= 1) || (line == 1 && Path::new(file).extension().is_some_and(|e| e == "rs")))
+        && ((config && line <= 1) || ((line, column) == (1, 1) && Path::new(file).extension().is_some_and(|e| e == "rs")))
     {
         return ("(the crate's root)".to_string(), 1, code.to_string());
     }
@@ -369,7 +365,7 @@ fn pinned() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
 fn excused(tags: &[&str], lint: &str, who: &str) -> bool {
     let way = if who == "nagz only" { Way::NagzExtra } else { Way::NagzSilent };
     let about = |k: &Known| if k.lints.is_empty() { !OF_THE_MANIFEST.contains(&lint) } else { k.lints.contains(&lint) };
-    KNOWN.iter().any(|k| tags.contains(&k.tag) && about(k) && (k.way == Way::Either || k.way == way))
+    KNOWN.iter().any(|k| tags.contains(&k.tag) && about(k) && k.way == way)
 }
 
 fn render(tree: &Tree) -> String {
@@ -724,6 +720,50 @@ fn an_item_that_is_off_after_a_test_module_is_a_known_difference() {
     }
 }
 
+/// #74: the `#![..]`s of a module's file set levels for the attributes on its `mod` too, after those; where its `mod` finds the file, a
+/// `cfg_attr` gives it and an inline module is around it.
+#[test]
+fn a_module_s_file_sets_the_levels_of_its_mod() {
+    let manifest = format!("{MANIFEST_2021}[lints.clippy]\nallow_attributes = \"warn\"\n[workspace]\n");
+    let blanket = "#[warn(clippy::restriction)]\n#[allow(clippy::pedantic, clippy::nursery)]\n";
+    let quiet = "#![allow(clippy::restriction, clippy::blanket_clippy_restriction_lints)]\n";
+    let allow = "#[allow(dead_code)]\n";
+    let set = "clippy::allow_attributes";
+    for (lib, path, inner, want) in [
+        (format!("{blanket}mod a;\n"), "src/a.rs", quiet.to_string(), 0),
+        (format!("{blanket}mod a;\n"), "src/a.rs", "#![allow(clippy::restriction)]\n".into(), 1),
+        (format!("{allow}mod a;\n"), "src/a.rs", format!("#![allow({set})]\n"), 0),
+        (format!("{allow}mod a;\n"), "src/a/mod.rs", format!("#![allow({set})]\n"), 0),
+        (format!("{allow}mod a;\n"), "src/a.rs", String::new(), 1),
+        (format!("{allow}mod a;\n"), "src/a.rs", format!("#![cfg_attr(test, allow({set}))]\n"), 1),
+        (format!("{allow}mod a;\n"), "src/a.rs", format!("#![cfg_attr(all(), allow({set}))]\n"), 0),
+        (format!("mod m {{\n{allow}pub mod a;\n}}\n"), "src/m/a.rs", format!("#![allow({set})]\n"), 0),
+        (format!("{allow}#[path = \"b.rs\"]\nmod a;\n"), "src/b.rs", format!("#![allow({set})]\n"), 0),
+        (format!("{allow}#[cfg_attr(all(), path = \"b.rs\")]\nmod a;\n"), "src/b.rs", format!("#![allow({set})]\n"), 0),
+        (format!("#![allow({set})]\n{allow}mod a;\n"), "src/a.rs", format!("#![warn({set})]\n"), 1),
+    ] {
+        let shown = format!("{lib}--- {path}\n{inner}");
+        let files = [("Cargo.toml", manifest.clone()), ("src/lib.rs", lib), (path, inner)];
+        let files = files.map(|(path, text)| (path.to_string(), text)).into_iter().collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}\n{shown}"));
+        let on_mod = |all: &BTreeSet<Found>| {
+            let of_them = |f: &&Found| f.0 == "src/lib.rs" && [set, "clippy::blanket_clippy_restriction_lints"].contains(&f.2.as_str());
+            all.iter().filter(of_them).cloned().collect::<BTreeSet<_>>()
+        };
+        assert_eq!((on_mod(&theirs).len(), on_mod(&ours)), (want, on_mod(&theirs)), "{shown}");
+    }
+}
+
+/// #74: a finding on the first line of a file is one of that file, and not of the crate.
+#[test]
+fn only_a_finding_with_no_place_of_its_own_is_the_crate_s() {
+    let name = "clippy::blanket_clippy_restriction_lints";
+    let of_crate = ("(the crate's root)".to_string(), 1, name.to_string());
+    assert_eq!(place("clippy.toml", (1, 1), name), of_crate);
+    assert_eq!(place("src/lib.rs", (1, 1), name), of_crate);
+    assert_eq!(place("src/a.rs", (1, 9), name), ("src/a.rs".to_string(), 1, name.to_string()));
+}
+
 /// What clippy and nagz report on each pinned crate, as `(file, line, lint)`.
 type Expected = &'static [(&'static str, u32, &'static str)];
 
@@ -735,7 +775,7 @@ const EXPECTED: &[(&str, Expected, Expected)] = &[
     ("map-unwrap-or:unsettled", &[("src/lib.rs", 2, "clippy::map_unwrap_or")], &[]),
     ("index:inferred", &[("src/lib.rs", 3, "clippy::indexing_slicing")], &[]),
     ("self:pub-method", &[("src/a.rs", 3, "clippy::unused_self")], &[]),
-    ("cfg-attr-other", &[("(the crate's root)", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
+    ("cfg-attr-other", &[("src/lib.rs", 1, "clippy::blanket_clippy_restriction_lints")], &[]),
     ("expect:user-type", &[("src/lib.rs", 5, "clippy::unused_self")], &[]),
     ("mod-attr-and-inner", &[("src/a.rs", 1, "clippy::duplicated_attributes")], &[]),
     ("glob-in-module", &[("src/lib.rs", 3, "clippy::borrowed_box")], &[]),
@@ -795,7 +835,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         let mut config = Config::with_every_preview();
         config.check_cfg_off = check_cfg_off;
         let found = lint_tree(&dir.0, &config, &mut Cache::default(), 2).findings;
-        found.iter().map(|(path, f)| place(path, f.line, f.lint.name())).collect::<BTreeSet<Found>>()
+        found.iter().map(|(path, f)| place(path, (f.line, f.column), f.lint.name())).collect::<BTreeSet<Found>>()
     };
     let in_code =
         |found: &BTreeSet<Found>| found.iter().filter(|(path, ..)| path != "(the crate's root)").cloned().collect::<BTreeSet<_>>();
@@ -904,6 +944,9 @@ fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
         ("#![cfg_attr(mycfg, allow(clippy::all))]", None, 0),
         ("#![cfg(mycfg)]\n#![allow(clippy::all)]", None, 0),
         ("#![cfg(not(mycfg))]\n#![warn(clippy::lint_groups_priority)]", Some(("-A", Level::Allow, "clippy::all")), 0),
+        ("#![cfg_attr(test, allow(clippy::all))]", None, 2),
+        ("#![cfg_attr(not(test), allow(clippy::all))]", None, 2),
+        ("#![cfg_attr(test, allow(clippy::all))]\n#![cfg_attr(not(test), allow(clippy::all))]", None, 0),
         // One that sets another level hides nothing.
         ("#![cfg_attr(not(debug_assertions), deny(warnings))]", None, 2),
         // A root that its own `cfg` turns off has no attributes.
@@ -939,7 +982,7 @@ fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
         let ours: BTreeSet<Found> = lint_tree(&dir.0, &config, &mut Cache::default(), 2)
             .findings
             .iter()
-            .map(|(path, f)| place(path, f.line, f.lint.name()))
+            .map(|(path, f)| place(path, (f.line, f.column), f.lint.name()))
             .filter(|(.., lint)| lint == name)
             .collect();
         let theirs = clippy(&dir.0, &flags).unwrap_or_else(|e| panic!("{attr} {flags:?}: {e}"));
