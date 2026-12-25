@@ -31,6 +31,7 @@ nagz [root] -W clippy::pedantic            # a lint or a group at warn, as rustc
 nagz [root] --preview clippy::todo         # checks a lint that is in preview ("Proven and preview"; repeatable, or `all`)
 nagz [root] --check-cfg-off                # checks code that a `cfg` switches off here too ("Code that is switched off")
 nagz [root] --message-format json|short    # one line a finding: rustc's JSON diagnostic (what check.overrideCommand reads), or `file:line:col: level: text`
+nagz [root] --fix [--allow-dirty] [--allow-no-vcs]   # writes what clippy would, then reports what is left ("Suggestions and `--fix`")
 nagz --version                             # prints `nagz <version> (matches clippy 1.100.1)` and checks nothing (alone, or -V)
 ```
 
@@ -59,14 +60,14 @@ one file. What one run used last, of one version of nagz and one choice of level
 `--doc-links`. `json` prints one object per line, in rustc's diagnostic schema (the keys of clippy's: `code.code`, `level`,
 `spans[]` with `file_name`, line, column and byte, `children`, `rendered` with the text above), without cargo's wrapper
 (`reason`, `package_id`, `target`), which rust-analyzer's check also takes. A span ends where it starts, as a finding keeps
-no end yet, and has no suggestion; SARIF and the wrapper are what #107 has left.
+no end yet; what a finding suggests is a child, as rustc has it. SARIF and the wrapper are what #107 has left.
 
 In CI, pass `-D warnings`: without it a finding at warn is printed and the exit code is 0. It goes with `--base` and
 `--doc-links` too.
 
 Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root that isn't a directory or has no Rust file
 is one, and so is a `CLIPPY_CONF_DIR` that names nothing), 3 git couldn't answer (not a checkout, an unknown revision), 4 nothing at deny, but something wasn't checked, or
-not as clippy would have: stderr names it and says why. That is one of:
+not as clippy would have, or `--fix` left something: stderr names it and says why. That is one of:
 
 - a file of a crate that isn't UTF-8 text, or a directory that can't be listed and may hold one;
 - a module or a target outside of the root, also by a symbolic link, and a member or a directory of targets (`tests/`,
@@ -142,6 +143,34 @@ a build script, only an `include!` counts so.
 A directory that holds the root of a target, as `src/` and `tests/` do, counts for neither. A `note:` on stderr names the directory, how many
 files and which `include!`. Where the guess is wrong, the levels are too: a finding can be missing or one too many. One can be missing where the
 nearest directory's `include!` is for tests and another module loads the file. The lints that need a whole crate don't see such a file in it.
+
+### Suggestions and `--fix`
+
+For 33 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
+child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. The rest of #108's
+lints have none yet.
+
+`nagz --fix` applies the suggestions that clippy marks as machine-applicable, of the findings that the run would report, and then reports what is
+left, with the exit code of that. Like `cargo clippy --fix`:
+
+- it refuses a tree with changes that aren't committed (exit 2), unless `--allow-dirty` is given, and one that isn't in git, unless `--allow-no-vcs` is;
+- of edits that overlap it applies the outermost, lints again, and goes on until nothing changes or for 4 rounds. When there is more to do
+  after those, stderr says to run it again;
+- `fixed <file> (<n> fixes)` on stderr names what it wrote.
+
+nagz doesn't compile, so it can't take back a fix that doesn't, as cargo does. It takes back an edit after which the file
+doesn't parse: stderr names the file, and the exit code is 4 when nothing is at deny. A finding that is wrong (`Lint::gap`) is fixed
+like any other, so read the diff. It goes with the options of a run on the whole tree, not with `--base`, `--types` or `--doc-links`.
+
+A finding has no suggestion here, though clippy has one, where that turns on what the file doesn't say:
+
+- in the arguments of a macro, but for a token such as a literal: nagz has only tokens there;
+- `needless_return`: on `return m!() + 1`, as the macro may expand to a block; on a `return` in an arm of a `match` whose other arms have a value; and on one with an attribute;
+- `needless_ifs`: when a macro, a struct or what looks like a constructor in the condition says whether it does anything;
+- `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust.
+
+`scripts/scoreboard.py fixtures --check` compares each suggestion on the fixtures with clippy's, help and edits, and what `cargo clippy --fix` and
+`nagz --fix` write of the fixtures of each lint, with that lint alone on. One that differs fails it, and it lists where nagz has none.
 
 ### Leave files out
 
@@ -688,7 +717,7 @@ and `<corpus>.md`. Two findings of one lint on one line count once.
   findings that no mark names are counted as clippy-only. A directory beside a fixture, with its name, holds the files
   it loads. A fixture in a directory `edition-<year>`, or with a `<name>.clippy.toml` beside it, is compiled in a crate
   of its own, with that edition or that `clippy.toml`. `scoreboard/fixtures.json` is the last accepted result:
-  CI fails when a lint that was at parity with clippy no longer is.
+  CI fails when a lint that was at parity with clippy no longer is, or when a suggestion or a fix isn't clippy's ("Suggestions and `--fix`").
 - **Corpora** (`corpus`): real public repositories, a file each. `scoreboard/<name>.pin` has the commit and the
   repository, then a line for each clippy run of the repository's own CI, `<workspace directory>: <arguments>`. Each is
   fetched and compared twice: at its own lint levels, and with every ported lint forced to warn at every site, allowed

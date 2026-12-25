@@ -13,10 +13,10 @@ use crate::types::made::{self, Made};
 #[cfg(feature = "types")]
 use crate::types::spans::At;
 use crate::work::metered;
-use crate::{Config, Level, Lint, cfg, nesting, tokens, work};
+use crate::{Config, Level, Lint, Suggestion, cfg, nesting, tokens, work};
 #[cfg(feature = "types")]
 use ra_ap_syntax::SyntaxElement;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
+use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, LazyCell, RefCell};
@@ -35,6 +35,9 @@ pub struct Finding {
     /// 1-based, in characters.
     pub column: u32,
     pub message: String,
+    /// What clippy would write instead, for the lints of [`Lint::suggests`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Suggestion>,
 }
 
 /// Lint `text`, the contents of a Rust file in `edition` 2024. Findings are in source order.
@@ -159,7 +162,7 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             Verdict::Unknown if found.is_empty() => {}
             Verdict::Unknown => out.unknown.push((site.lint, line)),
             Verdict::Fires(message) => {
-                let finding = |level| Finding { lint: site.lint, level, line, column, message: message.into() };
+                let finding = |level| Finding { lint: site.lint, level, line, column, message: message.into(), suggestion: None };
                 out.findings.extend(found.into_iter().map(finding));
             }
         }
@@ -485,7 +488,9 @@ fn lint_for(
             return;
         }
         let (line, column) = lines.position(text, start);
-        out.extend(levels.into_iter().map(|level| Finding { lint, level, line, column, message: message.clone() }));
+        let suggestion = metered("suggestions", || crate::suggest::of(lint, text, node, start, config));
+        let finding = |level| Finding { lint, level, line, column, message: message.clone(), suggestion: suggestion.clone() };
+        out.extend(levels.into_iter().map(finding));
     };
     let outside = tokens::Scope::default();
     crate::work::metered("names_scan", || {
@@ -563,7 +568,7 @@ fn lint_for(
         let root = file.syntax();
         for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, (&roots, at), &macros) {
             let message = "`clippy::restriction` is not meant to be enabled as a group".to_string();
-            out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message });
+            out.push(Finding { lint: Lint::BlanketClippyRestrictionLints, level, line: 1, column: 1, message, suggestion: None });
         }
     }
     out
@@ -826,7 +831,9 @@ fn redundant_field(f: &ast::RecordExprField, node: &SyntaxNode, at: &mut Sink<'_
     // `a: a` has a colon; the shorthand `a` is a field with no `name_ref` of its own.
     let (Some(name), Some(ast::Expr::PathExpr(value))) = (f.name_ref(), f.expr()) else { return };
     let Some(path) = value.path() else { return };
-    let plain = path.qualifier().is_none() && path.segment().and_then(|s| s.name_ref()).is_some_and(|n| n.text() == name.text());
+    let plain = path.qualifier().is_none()
+        // `a: a::<u8>` is more than its name.
+        && path.segment().filter(|s| s.generic_arg_list().is_none()).and_then(|s| s.name_ref()).is_some_and(|n| n.text() == name.text());
     let has_colon = f.colon_token().is_some();
     if plain && has_colon {
         at(Lint::RedundantFieldNames, node, format!("redundant field names in struct initialization: `{name}`"));

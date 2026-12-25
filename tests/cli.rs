@@ -2942,3 +2942,91 @@ fn message_format_short_and_unknown_values() {
     assert_eq!(d.nagz(&["--message-format=xml"]).status.code(), Some(2));
     assert_eq!(d.nagz(&["--message-format=json", "--doc-links"]).status.code(), Some(2));
 }
+
+/// A crate with three things to fix, in a repository, and one that `--fix` can't.
+fn to_fix() -> Dir {
+    let d = Dir::new();
+    d.write(
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nedition = \"2024\"\n[lints.clippy]\nneedless_return = \"warn\"\nneedless_else = \"warn\"\n",
+    );
+    d.write(
+        "src/lib.rs",
+        "pub mod a;\npub fn f(a: bool) -> u8 {\n    if a {\n        return 1;\n    } else {\n        return 2;\n    }\n}\n",
+    );
+    d.write("src/a.rs", "pub fn f(a: bool) {\n    if a { g() } else {}\n}\nfn g() {}\n");
+    d.git(&["init", "-q"]);
+    d.git(&["add", "."]);
+    d.git(&["commit", "-qm", "a"]);
+    d
+}
+
+const FIX: [&str; 3] = ["--fix", "--preview", "all"];
+
+#[test]
+fn fix_writes_the_edits_and_reports_what_is_left() {
+    let d = to_fix();
+    let out = d.nagz(&FIX);
+    let (found, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
+    assert_eq!((out.status.code(), found.as_str()), (Some(0), ""), "{err}");
+    assert!(err.contains("fixed src/a.rs (1 fix)\nfixed src/lib.rs (2 fixes)\n"), "{err}");
+    let read = |path: &str| std::fs::read_to_string(d.0.join(path)).unwrap();
+    assert_eq!(read("src/lib.rs"), "pub mod a;\npub fn f(a: bool) -> u8 {\n    if a {\n        1\n    } else {\n        2\n    }\n}\n");
+    assert_eq!(read("src/a.rs"), "pub fn f(a: bool) {\n    if a { g() } \n}\nfn g() {}\n");
+}
+
+#[test]
+fn fix_refuses_a_tree_that_git_could_not_give_back() {
+    let d = to_fix();
+    d.write("src/new.rs", "");
+    let before = std::fs::read_to_string(d.0.join("src/lib.rs")).unwrap();
+    let out = d.nagz(&FIX);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("--allow-dirty") && err.contains("src/new.rs"), "{err}");
+    assert_eq!(std::fs::read_to_string(d.0.join("src/lib.rs")).unwrap(), before);
+    assert_eq!(d.nagz(&[&FIX[..], &["--allow-no-vcs"]].concat()).status.code(), Some(2), "git has it, and it is dirty");
+    assert_eq!(d.nagz(&[&FIX[..], &["--allow-dirty"]].concat()).status.code(), Some(0));
+    assert_ne!(std::fs::read_to_string(d.0.join("src/lib.rs")).unwrap(), before);
+}
+
+/// The hashes that clippy counts for this string are too few (`r####"a""# "####` as `r#"a""# "#`).
+#[test]
+fn fix_leaves_out_an_edit_that_would_not_parse_and_says_so() {
+    let d = Dir::new();
+    d.write("Cargo.toml", "[package]\nname = \"p\"\n[lints.clippy]\nneedless_raw_string_hashes = \"warn\"\n");
+    d.write("src/lib.rs", "pub const A: &str = r####\"a\"\"# \"####;\npub const B: &str = r##\"a\"b\"##;\n");
+    d.git(&["init", "-q"]);
+    let out = d.nagz(&["--fix", "--preview", "all", "--allow-dirty"]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert!(err.contains("error: src/lib.rs wasn't fixed: it wouldn't parse after an edit that clippy suggests (1)"), "{err}");
+    let text = std::fs::read_to_string(d.0.join("src/lib.rs")).unwrap();
+    assert_eq!(text, "pub const A: &str = r####\"a\"\"# \"####;\npub const B: &str = r#\"a\"b\"#;\n");
+}
+
+#[test]
+fn fix_takes_no_option_that_reads_another_tree() {
+    let d = to_fix();
+    for args in
+        [&["--fix", "--base", "HEAD"][..], &["--fix", "--types"], &["--fix", "--doc-links"], &["--allow-dirty"], &["--allow-no-vcs"]]
+    {
+        assert_eq!(d.nagz(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn a_suggestion_is_a_help_line_and_a_child_in_json() {
+    let d = to_fix();
+    let text = String::from_utf8(d.nagz(&["--preview", "all"]).stdout).unwrap();
+    assert!(text.contains("  = note: `clippy::needless_else`\n  = help: you can remove it\n"), "{text}");
+    let json = String::from_utf8(d.nagz(&JSON).stdout).unwrap();
+    let lines: Vec<serde_json::Value> = json.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let child = &lines.iter().find(|l| l["code"]["code"] == "clippy::needless_return").expect("a finding")["children"][0];
+    assert_eq!((child["level"].as_str(), child["message"].as_str()), (Some("help"), Some("remove `return`")));
+    let span = &child["spans"][0];
+    assert_eq!((span["suggested_replacement"].as_str(), span["suggestion_applicability"].as_str()), (Some("1"), Some("MachineApplicable")));
+    let place = ["line_start", "column_start", "line_end", "column_end"].map(|k| span[k].as_u64().unwrap());
+    assert_eq!(place, [4, 9, 4, 17]);
+    assert_eq!(span["text"][0], serde_json::json!({ "text": "        return 1;", "highlight_start": 9, "highlight_end": 17 }));
+}

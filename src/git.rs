@@ -63,6 +63,16 @@ pub fn changed_since(dir: &Path, commit: &str) -> Result<Vec<PathBuf>, GitError>
     Ok(paths)
 }
 
+/// Every path under `dir` that isn't as `HEAD` has it, staged or not, or that git doesn't know and isn't told to ignore.
+///
+/// # Errors
+/// When git can't answer.
+pub fn dirty(dir: &Path) -> Result<Vec<String>, GitError> {
+    let out = git(dir, &["--no-optional-locks", "status", "--porcelain", "--no-renames", "--", "."])?;
+    // Two letters and a space, then the path.
+    Ok(String::from_utf8_lossy(&out).lines().filter_map(|line| line.get(3..)).map(str::to_string).collect())
+}
+
 /// `git cat-file --batch`, one object at a time.
 struct Batch {
     child: Child,
