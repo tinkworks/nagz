@@ -183,15 +183,22 @@ struct At<'a> {
     docs: &'a Docs,
 }
 
-/// The suggestion of the finding of `lint` on a node, reported at `start` in the file `text`, which says `said`. `docs` is one for all of a file's.
-pub(crate) fn of(
+/// [`of`] a finding that says `said`, and what it says beside that.
+pub(crate) fn beside(
     lint: Lint,
     text: &str,
-    (node, start): (&SyntaxNode, TextSize),
-    said: &str,
+    place: (&SyntaxNode, TextSize),
+    said: String,
     config: &Config,
     docs: &Docs,
-) -> Option<Suggestion> {
+) -> (Option<Suggestion>, String) {
+    let suggestion = of(lint, text, place, &said, config, docs);
+    let said = crate::diagnostic::without_help(said, suggestion.is_some());
+    (suggestion, said)
+}
+
+/// The suggestion of the finding of `lint` on a node, reported at `start` in the file `text`, which says `said`. `docs` is one for all of a file's.
+fn of(lint: Lint, text: &str, (node, start): (&SyntaxNode, TextSize), said: &str, config: &Config, docs: &Docs) -> Option<Suggestion> {
     let at = At { text, node, start, said, config, docs };
     let mut out = match lint {
         Lint::AllowAttributes => tokens::allow_attribute(&at),

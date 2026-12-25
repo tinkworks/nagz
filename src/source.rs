@@ -572,8 +572,7 @@ fn lint_for(
             return;
         }
         let (line, column) = lines.position(text, start);
-        let suggestion = metered("suggestions", || crate::suggest::of(lint, text, (node, start), &message, config, &docs));
-        let message = crate::diagnostic::without_help(message, suggestion.is_some());
+        let (suggestion, message) = metered("suggestions", || crate::suggest::beside(lint, text, (node, start), message, config, &docs));
         let finding = |level| Finding { lint, level, line, column, message: message.clone(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(finding));
     };
