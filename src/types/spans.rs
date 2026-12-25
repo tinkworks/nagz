@@ -259,29 +259,54 @@ impl Expansion<'_> {
     /// Where rustc has `token`, which a proc macro wrote: where the macro says, or at its call, which is a `derive`'s name, an attribute, or
     /// all of a call. None when no proc macro wrote it.
     pub(super) fn by_proc_macro(&self, token: &SyntaxToken) -> Option<At> {
-        let call = self.writer(token)?.loc(self.db);
-        let MacroDefKind::ProcMacro(definition, ..) = call.def.kind else { return None };
+        let context = self.call.expansion_span_map(self.db).span_at(token.text_range().start()).ctx;
+        // What a `macro_rules!` that a proc macro wrote has in its definition is that proc macro's.
+        let contexts = std::iter::successors(Some(context), |context| (!context.is_root()).then(|| context.parent(self.db)));
+        let (call, definition) = contexts.map_while(|context| context.outer_expn(self.db)).find_map(|of| {
+            let call = MacroCallId::from(of).loc(self.db);
+            let MacroDefKind::ProcMacro(definition, ..) = call.def.kind else { return None };
+            Some((call, definition))
+        })?;
         // rust-analyzer has a span of the call at the macro's function.
         let written = self.written(token);
         if definition.file_id.file_id().is_none_or(|of| of.file_id(self.db) != written.0) {
             return Some(written);
         }
-        if let (MacroCallKind::FnLike { ast_id, .. }, HirFileId::FileId(file)) = (&call.kind, call.kind.file_id()) {
-            return Some((file.file_id(self.db), ast_id.to_node(self.db).syntax().text_range()));
-        }
-        let whole = call.kind.original_call_range(self.db, call.krate);
-        let file = whole.file_id.file_id(self.db);
-        let root = HirFileId::from(whole.file_id).parse_or_expand(self.db);
-        let MacroCallKind::Derive { derive_index, .. } = &call.kind else {
-            // With its `#[ ]`, unless a `cfg_attr` has it.
-            let around = root.covering_element(whole.range).ancestors().find(|n| n.kind() == SyntaxKind::ATTR);
-            let is_own = |n: &SyntaxNode| n.children().any(|of| of.text_range() == whole.range);
-            return Some((file, around.filter(is_own).map_or(whole.range, |n| n.text_range())));
+        // What is there of the call, in its file or in what a macro made.
+        let parts: Vec<SyntaxToken> = match &call.kind {
+            MacroCallKind::FnLike { ast_id, .. } => {
+                let node = ast_id.to_node(self.db).syntax().clone();
+                if let Some(by) = self.around(call.kind.file_id())
+                    && by.by_proc_macro(&tokens(&node).next()?).is_none()
+                {
+                    return Some(by.place(&node)?.0);
+                }
+                tokens(&node).collect()
+            }
+            MacroCallKind::Attr { ast_id, censored_attr_ids, .. } => {
+                let (around, own) = censored_attr_ids.invoc_attr().find_attr_range(self.db, call.krate, *ast_id);
+                // With its `#[ ]`, unless a `cfg_attr` has it.
+                let is_own = around.syntax().children().any(|of| of == *own.syntax());
+                tokens(if is_own { around.syntax() } else { own.syntax() }).collect()
+            }
+            MacroCallKind::Derive { ast_id, derive_attr_index, derive_index, .. } => {
+                let (_, own) = derive_attr_index.find_attr_range(self.db, call.krate, *ast_id);
+                let names = own.syntax().descendants().find(|n| n.kind() == SyntaxKind::TOKEN_TREE)?;
+                let inner: Vec<_> = tokens(&names).filter(|t| !matches!(t.kind(), SyntaxKind::L_PAREN | SyntaxKind::R_PAREN)).collect();
+                inner.split(|t| t.kind() == SyntaxKind::COMMA).nth(*derive_index as usize)?.to_vec()
+            }
         };
-        let mut names = root.covering_element(whole.range).into_node()?.descendants().filter(|n| n.kind() == SyntaxKind::TOKEN_TREE);
-        let inner: Vec<_> = tokens(&names.next()?).filter(|t| !matches!(t.kind(), SyntaxKind::L_PAREN | SyntaxKind::R_PAREN)).collect();
-        let name = inner.split(|t| t.kind() == SyntaxKind::COMMA).nth(*derive_index as usize)?;
-        Some((file, name.first()?.text_range().cover(name.last()?.text_range())))
+        let place = |token: &SyntaxToken| match (self.around(call.kind.file_id()), call.kind.file_id()) {
+            (Some(by), _) => by.by_proc_macro(token).unwrap_or_else(|| by.written(token)),
+            (None, file) => (file.original_file(self.db).file_id(self.db), token.text_range()),
+        };
+        let (from, to) = (place(parts.first()?), place(parts.last()?));
+        (from.0 == to.0).then(|| (from.0, from.1.cover(to.1)))
+    }
+
+    /// The expansion that `file` is, if it is one.
+    fn around(&self, file: HirFileId) -> Option<Expansion<'_>> {
+        file.macro_file().map(|call| Expansion { db: self.db, spans: self.spans, call })
     }
 
     /// Where the definition has the `$name:path` that is all of the expression `node`: rustc has the expression there, and not in the arguments.

@@ -867,6 +867,29 @@ fn disallowed_calls_are_clippys() {
     is_clippys(&dir, 45);
 }
 
+/// What a proc macro writes is in no text of the workspace: each way to call one, where nothing else has the name of a listed method.
+#[test]
+fn disallowed_calls_that_proc_macros_alone_write_are_clippys() {
+    let dir = Dir::new("disallowed-proc-macros");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/disallowed/alone_macros.rs.txt"));
+    dir.write("dep/Cargo.toml", &format!("{}[dependencies]\nm.path = \"../m\"\n", head("dep")));
+    dir.write(
+        "dep/src/lib.rs",
+        "pub use m;\npub use m::nap as rest;\n#[macro_export]\nmacro_rules! through {\n    () => {\n        $crate::m::nap!()\n    };\n}\n",
+    );
+    dir.write("Cargo.toml", &format!("{}[workspace]\n\n{DISALLOWED}\n[dependencies]\ndep.path = \"dep\"\nm.path = \"m\"\n", head("a")));
+    dir.write("src/lib.rs", include_str!("types/disallowed/alone.rs.txt"));
+    dir.write("clippy.toml", "disallowed-methods = [\"std::thread::sleep\"]\n");
+    is_clippys(&dir, 20);
+    // Where no `macro_rules!` of a file names one, so that nothing else lets the body through.
+    dir.write("src/lib.rs", "m::define!();\npub fn by_a_defined_one() {\n    defined!();\n}\n").write("dep/src/lib.rs", "");
+    is_clippys(&dir, 1);
+    dir.write("src/lib.rs", "pub fn alone() {\n    m::nap!();\n}\n");
+    is_clippys(&dir, 1);
+}
+
 /// The repro of #110: the syntax has the call on a variable, and only the types the one on a field. The reason goes with both.
 #[test]
 fn a_disallowed_method_of_a_field_needs_types() {

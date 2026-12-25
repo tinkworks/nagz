@@ -608,7 +608,9 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 - **`disallowed_methods`:** each path of a `clippy.toml` is looked up as clippy does it (`src/types/disallowed.rs`), and compared with the
   function that a call or a path names. So a call on a field, a return value or a closure's argument counts (`self.start.elapsed()`), and so
   does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
-  has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call.
+  has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call,
+  which a `macro_rules!` may have. Nothing says what a proc macro writes, so with a list each body that names one is read, and each that calls a macro
+  when a `macro_rules!` names one.
 - **What macros make:** clippy looks at the code after expansion, so it reports the `3.14159` in the body of a `macro_rules!` that is
   called, and the one in the arguments of a macro that isn't std's. So do `modulo_one`, `reversed_empty_ranges` and the fourteen lints above with `--types`:
   where the definition has the code, in another crate too (`zero_ptr` only in the same crate, as clippy; by its whole path when it is

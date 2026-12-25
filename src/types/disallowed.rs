@@ -22,9 +22,10 @@ use ra_ap_hir_def::nameres::crate_def_map;
 use ra_ap_hir_def::resolver::{HasResolver, ResolveValueResult, TypeNs, ValueNs};
 use ra_ap_hir_def::signatures::FunctionSignature;
 use ra_ap_hir_def::visibility::Visibility;
-use ra_ap_hir_def::{AdtId, AssocItemId, CallableDefId, HasModule, ImplId, ModuleDefId, ModuleId, VariantId};
+use ra_ap_hir_def::{AdtId, AssocItemId, CallableDefId, HasModule, ImplId, Lookup as _, MacroId, ModuleDefId, ModuleId, VariantId};
 use ra_ap_hir_expand::InFile;
 use ra_ap_hir_expand::name::Name;
+use ra_ap_hir_expand::proc_macro::ProcMacroKind;
 use ra_ap_hir_ty::method_resolution::{CandidateId, InherentImpls, with_incoherent_inherent_impls};
 use ra_ap_hir_ty::next_solver::{Mutability, SimplifiedType, TyKind};
 use ra_ap_hir_ty::primitive::{FloatTy, IntTy, UintTy};
@@ -46,6 +47,10 @@ pub(crate) struct Wanted {
     paths: Vec<Arc<str>>,
     /// The names that they end in, and the others that a `use .. as` gives their items.
     names: HashSet<String>,
+    /// The names of the proc macros that are called with a `!`, and of what macros define: what one writes is in no text.
+    calls: HashSet<String>,
+    /// Those of the ones in an attribute or a `derive`.
+    attributes: HashSet<String>,
 }
 
 impl Deref for Wanted {
@@ -64,7 +69,7 @@ impl Wanted {
             paths.extend(listed.filter(|path| known.insert(path)).map(Arc::from));
         }
         let names = paths.iter().map(|path| last(path).to_owned()).collect();
-        Wanted { lints, paths, names }
+        Wanted { lints, paths, names, ..Wanted::default() }
     }
 
     /// These for the lints that `keep` takes.
@@ -72,16 +77,22 @@ impl Wanted {
         Wanted { lints: self.lints.iter().copied().filter(|lint| keep(*lint)).collect(), ..self.clone() }
     }
 
-    /// Whether `text` has one of the names as a word.
+    /// Whether `text` has one of the names as a word, or that of a proc macro, which may write one.
     pub(crate) fn is_named_in(&self, text: &str) -> bool {
-        let is_word = |c: char| c == '_' || c.is_alphanumeric();
-        !self.names.is_empty() && text.split(|c| !is_word(c)).any(|word| self.names.contains(word))
+        let has = |names: &HashSet<String>| !names.is_empty() && words(text).any(|word| names.contains(word));
+        // Those of attributes and derives are common words.
+        has(&self.names) || has(&self.calls) || (text.contains('#') && has(&self.attributes))
     }
 
     /// The paths that end in `name`: what is listed of a call that has no answer.
     fn ending_in(&self, name: &str) -> Paths {
         self.paths.iter().filter(|path| last(path) == name).cloned().collect()
     }
+}
+
+/// The words of `text`.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c != '_' && !c.is_alphanumeric())
 }
 
 /// The name that a path ends in.
@@ -103,7 +114,7 @@ struct Known {
 }
 
 impl Items {
-    /// Looks up the paths of `wanted` for `crates`, and puts the other names of their items in it.
+    /// Looks up the paths of `wanted` for `crates`, and puts the other names of their items in it, and those of the proc macros.
     pub(super) fn of(db: &RootDatabase, crates: &[Crate], wanted: &mut Wanted) -> Items {
         let mut out = Items::default();
         if wanted.paths.is_empty() {
@@ -132,11 +143,24 @@ impl Items {
         };
         let importable: HashSet<CallableDefId> =
             out.0.values().flat_map(|known| known.items.keys()).copied().filter(is_importable).collect();
-        if !importable.is_empty() {
-            for krate in all_crates(db).iter().filter(|k| !k.data(db).origin.is_lang()) {
-                for (_, module) in crate_def_map(db, *krate).modules() {
+        for krate in all_crates(db).iter().filter(|k| !k.data(db).origin.is_lang()) {
+            for (_, module) in crate_def_map(db, *krate).modules() {
+                if !importable.is_empty() {
                     let named = module.scope.values().filter(|(_, item)| callable(db, item.def).is_some_and(|i| importable.contains(&i)));
                     wanted.names.extend(named.map(|(name, _)| name.as_str().to_owned()));
+                }
+                let macros = module.scope.macros().map(|(name, item)| (name, item.def));
+                let legacy = module.scope.legacy_macros().flat_map(|(name, all)| all.iter().map(move |of| (name, *of)));
+                for (name, of) in macros.chain(legacy) {
+                    let to = match of {
+                        MacroId::ProcMacroId(of) if of.lookup(db).kind != ProcMacroKind::Bang => &mut wanted.attributes,
+                        MacroId::ProcMacroId(_) => &mut wanted.calls,
+                        // One that a macro wrote is in no file.
+                        MacroId::MacroRulesId(of) if of.lookup(db).id.file_id.is_macro() => &mut wanted.calls,
+                        MacroId::Macro2Id(of) if of.lookup(db).id.file_id.is_macro() => &mut wanted.calls,
+                        _ => continue,
+                    };
+                    to.insert(name.as_str().to_owned());
                 }
             }
         }
@@ -439,7 +463,7 @@ fn name_token(node: &SyntaxNode) -> Option<SyntaxToken> {
 fn place(of: &Of<'_>, node: &InFile<SyntaxNode>, token: &SyntaxToken, is_path: bool) -> Option<(At, bool)> {
     let (at, by_macro) = written(of, node, token);
     let within = node.file_id.macro_file().map(|call| Expansion { db: of.db, spans: of.spans, call });
-    let by_proc_macro = |token: &SyntaxToken| within.as_ref()?.by_proc_macro(token);
+    let by_proc_macro = |token: &SyntaxToken| within.as_ref()?.by_proc_macro(token).map(|at| with_dollar(of.db, at));
     // What a proc macro writes may have the place of an argument, or be beside a token of one.
     let of_proc_macro = |token: &SyntaxToken| by_proc_macro(token).or_else(|| Some(within.as_ref()?.written(token)));
     if !is_path {
@@ -576,6 +600,20 @@ mod tests {
             assert!(!of.is_named_in(text), "{text}");
         }
         assert_eq!(&*of.ending_in("now"), [Arc::from("std::time::Instant::now")]);
+    }
+
+    /// What a proc macro writes is in no text, so its name counts too; an attribute's only where there is one.
+    #[test]
+    fn a_proc_macro_may_write_a_name() {
+        let mut of = wanted(Lint::DisallowedMethods, &["sleep"]);
+        of.calls.insert("nap".to_owned());
+        of.attributes.insert("Error".to_owned());
+        for text in ["m::nap!()", "use m::nap as doze;", "#[derive(Error)] struct E;"] {
+            assert!(of.is_named_in(text), "{text}");
+        }
+        for text in ["snap!()", "Err(Error)"] {
+            assert!(!of.is_named_in(text), "{text}");
+        }
     }
 
     /// The lists cost nothing when the lint is off.
