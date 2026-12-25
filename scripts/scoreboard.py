@@ -559,13 +559,13 @@ def worse(want, got):
 
 def compare(name, args, binary):
     """Runs both tools on one corpus and returns its result: {levels | force-warn: {lint: table entry}}. An entry's `unchecked_at` is those
-    of its `clippy_only_at` that nagz named as unchecked."""
+    of its `clippy_only_at` that nagz named as unchecked in every run where it misses them."""
     commit, repository, runs = read_pin(name)
     root = (pathlib.Path(args.checkouts) / name).resolve()
     checkout(root, commit, repository)
     lints, result = sorted(ported()), {}
     for kind, force in (("levels", []), ("force-warn", [x for l in lints for x in ("--force-warn", l)])):
-        pairs, unchecked = [], set()
+        pairs, unchecked, silent = [], set(), set()
         for where, flags in runs:
             def at_root(found):
                 return {(f if where == "." else f"{where}/{f}", l, lint) for f, l, lint in found if lint in lints}
@@ -573,12 +573,13 @@ def compare(name, args, binary):
             undecided = set()
             pairs.append((at_root(theirs), at_root(nagz(root / where, binary, [*flags, *force], undecided=undecided))))
             unchecked |= at_root(undecided)
+            silent |= pairs[-1][0] - pairs[-1][1] - at_root(undecided)
         corpus = f"{repository} at {commit[:12]}, {host()}, {len(runs)} clippy run{'s' * (len(runs) > 1)}" + ", --force-warn" * bool(force)
         if unchecked:
             corpus += f", {len(unchecked)} findings that nagz named as unchecked (exit 4: a `cfg` it can't evaluate)"
         result[kind] = write(pathlib.Path(args.out), f"{name}-{kind}", f"{name}, {kind}", corpus, table(*joined(pairs)))["lints"]
         for lint, e in result[kind].items():
-            e["unchecked_at"] = sorted({f"{f}:{l}" for f, l, of in unchecked if of == lint} & set(e["clippy_only_at"]))
+            e["unchecked_at"] = sorted({f"{f}:{l}" for f, l, of in unchecked - silent if of == lint} & set(e["clippy_only_at"]))
     return result
 
 

@@ -314,7 +314,8 @@ nagz's table, or pass `--check-cfg-off`.
   `deprecated_clippy_cfg_attr`, `non_minimal_cfg`, `nonstandard_macro_braces` and `unnecessary_clippy_cfg`. In a file whose `mod` is switched off
   they don't: rustc never loads it.
 - Of a crate that a `#![cfg(..)]` in its root switches off, the attributes and docs above that line are still linted, at the levels that they set, as
-  rustc keeps those. In a module's file they aren't.
+  rustc keeps those. In a module's file they aren't. Docs on both sides of that line are read as one text, so a link's definition or a closing
+  backtick below it can hide a finding above it.
 - Not seen, so that nagz may say nothing of code that clippy checks:
   - `--config` on cargo's own command line, and a toolchain whose own target isn't the one nagz was built for;
   - for a file whose `mod` is switched off, that it is loaded by a `mod` that a macro of another crate writes, or by a macro that is

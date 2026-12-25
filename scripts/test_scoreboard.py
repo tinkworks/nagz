@@ -94,6 +94,24 @@ class CorpusRuns(unittest.TestCase):
         entry, _ = self.compare([[1], [1]], [[1], []])
         self.assertEqual((entry["both"], entry["clippy_only_at"]), (1, ["desktop/src/lib.rs:1"]))
 
+    def test_a_miss_is_unchecked_only_where_each_run_that_has_it_names_it(self):
+        site = ("src/lib.rs", 1, self.LINT)
+        def unchecked(*named):
+            runs, named = [(".", ["--lib"]), (".", ["--all-features"])], iter(named * 2)
+            def nagz(*_, undecided):
+                undecided |= {site} if next(named) else set()
+                return set()
+            with tempfile.TemporaryDirectory() as d:
+                args = argparse.Namespace(checkouts=d, jobs=1, out=d)
+                with (mock.patch.object(sb, "read_pin", return_value=("a" * 40, "o/r", runs)), mock.patch.object(sb, "checkout"),
+                      mock.patch.object(sb, "ported", return_value={self.LINT}), mock.patch.object(sb, "version", return_value="host: h"),
+                      mock.patch.object(sb, "run_clippy_in", return_value=("", {site})), mock.patch.object(sb, "nagz", side_effect=nagz),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    record = sb.recorded(sb.compare("r", args, "nagz"))
+            return record["unchecked"]["levels"].get(self.LINT, []), record["levels"][self.LINT]["clippy_only"]
+        self.assertEqual(unchecked(True, True), (["src/lib.rs:1"], []))
+        self.assertEqual(unchecked(True, False), ([], ["src/lib.rs:1"]))
+
     def test_a_finding_that_only_another_run_of_clippy_s_has_is_a_false_one(self):
         x, y = ("a.rs", 1, self.LINT), ("a.rs", 2, self.LINT)
         entry = lambda *pairs: sb.table(*sb.joined(pairs))[self.LINT]
