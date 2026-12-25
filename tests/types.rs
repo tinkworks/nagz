@@ -362,6 +362,50 @@ fn what_the_syntax_misses_has_no_answer_either() {
     assert_eq!(ours, clippys);
 }
 
+/// What `skip` in nagz's table leaves out needs no answer: a package that is no member, and one that `exclude` names and the
+/// package in `member` depends on, which rust-analyzer loads. `root` ends with nagz's table.
+fn the_table_skips(name: &str, root: &str, member: &str) {
+    let unwrap = "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n";
+    let gap = "pub fn gap() {\n    missing!(Some(1).unwrap());\n}\n";
+    let dir = Dir::new(name);
+    dir.write("Cargo.toml", root).write(&format!("{member}src/lib.rs"), unwrap);
+    if !member.is_empty() {
+        let depends = "[dependencies]\nused.path = \"../fixtures/used\"\n";
+        dir.write(&format!("{member}Cargo.toml"), &format!("{}\n{depends}", warned("a")));
+    }
+    dir.write("fixtures/x/Cargo.toml", &warned("x")).write("fixtures/x/src/lib.rs", unwrap);
+    dir.write("fixtures/used/Cargo.toml", &warned("used")).write("fixtures/used/src/lib.rs", gap);
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    for file in ["fixtures/x/src/lib.rs", "fixtures/used/src/lib.rs"] {
+        assert!(stderr(&out).contains(&format!("{file} wasn't checked")), "{}", stderr(&out));
+    }
+    dir.write("Cargo.toml", &format!("{root}skip = [\"fixtures\"]\n"));
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let found = nagz(&out);
+    let places: Vec<&str> = found.keys().filter_map(|f| f.split_once(" at ")).map(|(_, at)| at).collect();
+    assert_eq!(places, [format!("{member}src/lib.rs:2:5 by clippy::unwrap_used")]);
+}
+
+/// The manifest of a package with `unwrap_used` at warn.
+fn warned(name: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lints.clippy]\nunwrap_used = \"warn\"\n")
+}
+
+#[test]
+fn what_the_table_skips_needs_no_answer() {
+    let root = format!("{PACKAGE}exclude = [\"fixtures/used\"]\n\n[dependencies]\nused.path = \"fixtures/used\"\n\n{LEVELS}");
+    the_table_skips("skip", &root, "");
+}
+
+#[test]
+fn what_the_table_of_a_virtual_root_skips_needs_no_answer() {
+    let root = "[workspace]\nmembers = [\"a\"]\nexclude = [\"fixtures/used\"]\nresolver = \"3\"\n\n\
+                [workspace.metadata.nagz]\npreview = [\"clippy::unwrap_used\"]\n";
+    the_table_skips("skip-virtual", root, "a/");
+}
+
 /// Nothing is loaded when no lint on types is on, and a workspace that would not load is fine then.
 #[test]
 fn no_lint_on_types_loads_nothing() {

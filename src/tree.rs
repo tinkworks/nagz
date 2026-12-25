@@ -670,14 +670,16 @@ pub fn lint_files(source: &dyn Files, base: &Config, cache: &mut Cache, threads:
     lint_scoped(&Whole::of_run(source, base), base, cache, threads, None).0
 }
 
-/// Each Rust file of `source` that isn't skipped, with the crates that have it, as [`lint_scoped`] lints it, given to `then`.
+/// Each Rust file of `source` with the crates that have it, as [`lint_scoped`] lints it, given to `then` with the paths of the run's
+/// skips. A file that these leave out isn't among them.
 #[cfg(feature = "types")]
-pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, then: impl FnOnce(&[InCrates<'_>]) -> R) -> R {
+pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, then: impl FnOnce(&[InCrates<'_>], &[PathBuf]) -> R) -> R {
     let Walked { packages, files, read, summaries, tree } = walk_crates(source, base, &Cache::default(), threads, &|_| true);
     let set_aside = set_aside(&packages.skip, &files, &packages, &summaries);
     let in_tree: Vec<Config> = packages.configs.iter().map(Config::without_crate_root).collect();
     let guessed = Guessed::default();
-    let all = files.iter().zip(&read).filter(|((path, _), _)| !set_aside.contains(path)).filter_map(|((path, at), read)| {
+    let linted = files.iter().zip(&read).filter(|((path, _), _)| !set_aside.contains(path));
+    let all = linted.filter_map(|((path, at), read)| {
         let text = std::str::from_utf8(&read.as_ref()?.bytes).ok()?;
         let mut crates = crates_of(tree.views(path), &packages, &in_tree);
         if crates.is_empty() {
@@ -685,7 +687,7 @@ pub(crate) fn with_crates<R>(source: &Whole<'_>, base: &Config, threads: usize, 
         }
         Some(InCrates { path: path.strip_prefix(source.root()).unwrap_or(path), text, crates, under: tree.under(path) })
     });
-    then(&all.collect::<Vec<_>>())
+    then(&all.collect::<Vec<_>>(), &packages.skip)
 }
 
 /// A file, by its path from the root, and the crates that have it.

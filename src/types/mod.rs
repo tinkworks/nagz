@@ -92,7 +92,7 @@ pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: u
     let base = &base;
     let mut report = lint_files(&source, base, cache, threads);
     let whole = Whole::of_run(&source, base);
-    let work = with_crates(&whole, base, threads, |files| {
+    let work = with_crates(&whole, base, threads, |files, skip| {
         let lints = wanted(files);
         if lints.is_empty() {
             return Ok(None);
@@ -106,7 +106,7 @@ pub fn lint_tree_typed(root: &Path, base: &Config, cache: &mut Cache, threads: u
             return Err(Error::Load(format!("{first} nests too deep for rust-analyzer")));
         }
         let (tier, work) = Tier::read(root, files, &lints, threads)?;
-        tier.answer(files, &lints, threads, &mut report);
+        tier.answer((files, skip), &lints, threads, &mut report);
         Ok(Some(work))
     })?;
     Ok((report, work))
@@ -165,8 +165,9 @@ impl Tier {
         Ok((Tier { db, answers, files, root, crates }, work))
     }
 
-    /// Puts the answers of the types in `report`, in place of the syntax tier's.
-    fn answer(&self, files: &[InCrates<'_>], lints: &[Lint], threads: usize, report: &mut Report) {
+    /// Puts the answers of the types in `report`, in place of the syntax tier's. Nothing is said of a file in `skip`
+    /// that isn't one of `files`: rust-analyzer has it all the same when a member depends on its package.
+    fn answer(&self, (files, skip): (&[InCrates<'_>], &[PathBuf]), lints: &[Lint], threads: usize, report: &mut Report) {
         let mut findings = std::mem::take(&mut report.findings);
         findings.retain(|(_, f)| !lints.contains(&f.lint));
         let shown: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
@@ -218,9 +219,10 @@ impl Tier {
             }
         }
         let paths: HashMap<FileId, &PathBuf> = self.files.iter().map(|(path, id)| (*id, path)).collect();
+        let is_left_out = |path: &Path| skip.iter().any(|s| path.starts_with(s)) && !files.iter().any(|f| f.path == path);
         for (file, range, why) in &self.answers.gaps {
             // One in a file outside of the root is for that file's own workspace.
-            if let Some(path) = paths.get(file) {
+            if let Some(path) = paths.get(file).filter(|path| !is_left_out(path)) {
                 let text = self.db.file_text(*file).text(&self.db);
                 let line = text.get(..range.start().into()).map_or(1, |before| before.matches('\n').count() + 1);
                 untyped.insert((path.to_string_lossy().into_owned(), u32::try_from(line).unwrap_or(u32::MAX), why.clone()));
