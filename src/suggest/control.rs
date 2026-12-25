@@ -114,11 +114,16 @@ pub(super) fn collapsible_else_if(at: &At<'_>) -> Option<Suggestion> {
 
 /// Clippy's `reindent_multiline`: `text` with its lines after the first moved so that the least indented has `indent`.
 pub(super) fn reindented(text: &str, indent: usize) -> String {
+    reindented_after(text, 1, indent)
+}
+
+/// The same, with the first `skip` lines left as they are.
+pub(super) fn reindented_after(text: &str, skip: usize, indent: usize) -> String {
     [' ', '\t', ' '].into_iter().fold(text.to_string(), |text, with| {
         let after = |line: &str| line.find(|c| c != with).unwrap_or(line.len());
-        let least = text.lines().skip(1).filter(|l| !l.is_empty()).map(after).min().unwrap_or(0);
+        let least = text.lines().skip(skip).filter(|l| !l.is_empty()).map(after).min().unwrap_or(0);
         let lines = text.lines().enumerate().map(|(i, line)| {
-            if i == 0 || line.is_empty() {
+            if i < skip || line.is_empty() {
                 line.to_string()
             } else if least > indent {
                 line[least - indent..].to_string()

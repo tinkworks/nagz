@@ -1,4 +1,5 @@
-use super::{LINTS, Suggestion};
+use super::{Applicability, LINTS, Suggestion};
+use crate::config::DisallowedPath;
 use crate::fix::{apply, parses};
 use crate::{Config, Level, Lint, lint_source};
 use ra_ap_syntax::Edition;
@@ -110,6 +111,137 @@ fn an_item_is_written_as_clippy_does() {
     }
 }
 
+/// Each was compared with what clippy 1.100.1 suggests, as every fixture is (`scripts/scoreboard.py fixtures`).
+#[test]
+fn a_match_a_loop_and_a_call_are_written_as_clippy_does() {
+    let cases = [
+        (Lint::ExplicitWrite, "writeln!(std::io::stderr(), \"a {}\", b,).unwrap();", "eprintln!(\"a {}\", b);"),
+        (Lint::ExplicitWrite, "(write!(std::io::stdout(), \"a\")).unwrap();", "print!(\"a\");"),
+        (Lint::ExplicitWrite, "std::io::stdout().write_fmt(format_args!(\"a{}\", 1)).unwrap();", "print!(\"a{}\", 1);"),
+        (Lint::InfallibleDestructuringMatch, "let a = match b { W(mut c) => { c } };", "let W(mut a) = b;"),
+        (Lint::ManualCStrLiterals, "std::ffi::CStr::from_bytes_with_nul(b\"a\\0\").unwrap();", "c\"a\";"),
+        (Lint::ManualCStrLiterals, "std::ffi::CStr::from_ptr(b\"a\\x00\".as_ptr().cast());", "c\"a\";"),
+        (Lint::MatchSingleBinding, "match a { _ => g() } h()", "g(); h()"),
+        (Lint::NonstandardMacroBraces, "let a = std::vec! { 1, 2 };", "let a = std::vec![ 1, 2 ];"),
+        (Lint::NonstandardMacroBraces, "println! { \"a\" } g()", "println!( \"a\" ); g()"),
+        (Lint::NonstandardMacroBraces, "println! { \"a\" }; g()", "println!( \"a\" ); g()"),
+        (Lint::PrintLiteral, "println!(\"{} {}\", \"a\", b);", "println!(\"a {}\", b);"),
+        (Lint::PrintLiteral, "println!(\"{1} {0} {2:?}\", b, '\"', c);", "println!(\"\\\" {0} {1:?}\", b, c);"),
+        (Lint::PrintLiteral, "println!(\"\\u{e9}{a}{}\", r\"\\{}\", a = b);", "println!(\"\\u{e9}{a}\\\\{{}}\", a = b);"),
+        (Lint::PrintLiteral, "print!(\"{:.*} {}\", 3, x, true);", "print!(\"{:.*} true\", 3, x);"),
+        (Lint::PrintLiteral, "print!(r\"{}\", \"\\\\\");", "print!(r\"\\\");"),
+        (Lint::SingleElementLoop, "for a in &[b + c] { g(a); }", "{\nlet a = &(b + c); g(a); }"),
+        (Lint::SingleElementLoop, "for a in &mut [g()] { *a += 1; }", "{\nlet a = &mut g(); *a += 1; }"),
+        (Lint::SingleElementLoop, "for a | a in [b] { g(a); }", "{\nlet (a | a) = b; g(a); }"),
+        (Lint::UnnestedOrPatterns, "if let S { a: 1, b } | S { a: 2, b } = c {}", "if let S { a: 1 | 2, b } = c {}"),
+        (Lint::UnnestedOrPatterns, "let (&mut A(1) | &mut A(ref x)) = c;", "let (&mut (A(1 | ref x))) = c;"),
+        (Lint::UnnestedOrPatterns, "match c { | a @ (1,) | a @ (2,) => 1, _ => 2 }", "match c { a @ ((1 | 2,)) => 1, _ => 2 }"),
+        (Lint::WriteLiteral, "writeln!(f, \"{}\", \"a\");", "writeln!(f, \"a\");"),
+    ];
+    for (lint, before, after) in cases {
+        assert_eq!(fixed(lint, &format!("fn f() {{ {before} }}\n")).0, format!("fn f() {{ {after} }}\n"), "{lint:?}");
+    }
+}
+
+/// `--fix` leaves these alone.
+#[test]
+fn a_match_that_binds_is_only_shown_as_a_let() {
+    let cases = [
+        ("match a { b => g(b) } h()", "let b = a;\ng(b); h()"),
+        // A variable of the name that is used after it stays what it was.
+        ("match a { b => g(b) } h(b)", "{\nlet b = a;\ng(b);\n} h(b)"),
+        ("match a { b => g(b) } let b = 1; h(b)", "let b = a;\ng(b); let b = 1; h(b)"),
+        ("match a { b => g(b) } h(|b| b)", "let b = a;\ng(b); h(|b| b)"),
+        ("match a { b => g(b) } if let Some(b) = c { h(b) } else { b }", "{\nlet b = a;\ng(b);\n} if let Some(b) = c { h(b) } else { b }"),
+        ("let c = match a { (b, _) => b };", "let (b, _) = a;\nlet c = b;"),
+        ("c = match a { b => b };", "let b = a;\nc = b;"),
+        ("h(match a { b => b });", "h({\nlet b = a;\nb\n});"),
+        ("match g() { _ => h() }", "g();\nh()"),
+    ];
+    let lint = Lint::MatchSingleBinding;
+    for (before, after) in cases {
+        let text = format!("fn f() {{ {before} }}\n");
+        let (all, none) = suggested(lint, &text, &only(lint));
+        let [one] = all.as_slice() else { panic!("{none} findings with none in {before}") };
+        assert_eq!(one.applicability, Applicability::MaybeIncorrect);
+        let [edit] = one.edits.as_slice() else { panic!("one edit in {before}") };
+        let new = format!("{}{}{}", &text[..edit.start as usize], edit.text, &text[edit.end as usize..]);
+        assert_eq!(new, format!("fn f() {{ {after} }}\n"));
+    }
+}
+
+#[test]
+fn docs_are_written_as_clippy_does() {
+    let cases = [
+        (Lint::DocMarkdown, "/// Calls foo_bar(1), once.\nfn f() {}\n", "/// Calls `foo_bar(1)`, once.\nfn f() {}\n"),
+        (Lint::DocMarkdown, "/// \u{e9} (http://a.b/c_d).\nfn f() {}\n", "/// \u{e9} (<http://a.b/c_d>).\nfn f() {}\n"),
+        (Lint::DocLazyContinuation, "/// > a\n/// b\nfn f() {}\n", "/// > a\n/// > b\nfn f() {}\n"),
+        (Lint::DocLazyContinuation, "/// > > a\n/// > b\nfn f() {}\n", "/// > > a\n/// > > b\nfn f() {}\n"),
+        (Lint::DocCommentDoubleSpaceLinebreaks, "/// a  \n/// b  \n/// c\nfn f() {}\n", "/// a\\\n/// b\\\n/// c\nfn f() {}\n"),
+        (Lint::DocCommentDoubleSpaceLinebreaks, "fn f() {\n    //! a  \n    //! b\n}\n", "fn f() {\n    //! a\\\n    //! b\n}\n"),
+    ];
+    for (lint, before, after) in cases {
+        assert_eq!(fixed(lint, before).0, after, "{lint:?}");
+    }
+    let shown = |lint, text| suggested(lint, text, &only(lint)).0.remove(0);
+    let lazy = shown(Lint::DocLazyContinuation, "/// - a\n/// b\nfn f() {}\n");
+    assert_eq!((lazy.applicability, lazy.edits[0].text.as_str()), (Applicability::MaybeIncorrect, "  "));
+    let over = shown(Lint::DocOverindentedListItems, "/// - a\n///      b\nfn f() {}\n");
+    assert_eq!((over.applicability, over.help.as_ref()), (Applicability::MaybeIncorrect, "try using `  ` (2 spaces)"));
+}
+
+/// The docs of an item are read once for all of its findings, and those of the next one again.
+#[test]
+fn each_finding_in_docs_has_its_own_fix() {
+    let (all, none) = suggested(Lint::DocMarkdown, "/// a_b and c_d\nfn f() {}\n/// e_f\nfn g() {}\n", &only(Lint::DocMarkdown));
+    let new: Vec<&str> = all.iter().map(|s| s.edits[0].text.as_str()).collect();
+    assert_eq!((new.as_slice(), none), (["`a_b`", "`c_d`", "`e_f`"].as_slice(), 0));
+}
+
+#[test]
+fn an_item_is_moved_or_made_async_as_clippy_does() {
+    let cases = [
+        (
+            Lint::ItemsAfterTestModule,
+            "fn a() {}\n\n#[cfg(test)]\nmod tests {}\n\n// why\nfn b() {}\n",
+            "fn a() {}\n\n// why\nfn b() {}\n\n#[cfg(test)]\nmod tests {}\n",
+        ),
+        (
+            Lint::ManualAsyncFn,
+            "use std::future::Future;\npub(crate) unsafe fn f(a: u8) -> impl Future<Output = u8> + Send {\n    async move {\n        a\n    }\n}\n",
+            "use std::future::Future;\npub(crate) async unsafe fn f(a: u8) -> u8 {\n    a\n}\n",
+        ),
+        (
+            Lint::ManualAsyncFn,
+            "use std::future::Future;\nfn f() -> impl Future<Output = ()> { async {} }\n",
+            "use std::future::Future;\nasync fn f() {}\n",
+        ),
+    ];
+    for (lint, before, after) in cases {
+        assert_eq!(fixed(lint, before).0, after, "{lint:?}");
+    }
+}
+
+/// clippy.toml's `replacement`, whose help is no longer in what the finding says.
+#[test]
+fn a_disallowed_method_has_its_replacement() {
+    let lint = Lint::DisallowedMethods;
+    let mut config = only(lint);
+    let entry = |replacement: Option<&str>| DisallowedPath {
+        path: "std::env::var".into(),
+        reason: Some("use ours: it is `ours`".into()),
+        replacement: replacement.map(String::from),
+        allow_invalid: false,
+    };
+    config.disallowed_methods = vec![entry(Some("ours::var"))];
+    let text = "fn f() { g(std::env::var(\"A\")); }\n";
+    let (after, help) = fixed_with(lint, text, &config);
+    assert_eq!((after.as_str(), help.as_str()), ("fn f() { g(ours::var(\"A\")); }\n", "use ours: it is `ours`"));
+    assert_eq!(lint_source(text, &config)[0].message, "use of a disallowed method `std::env::var`");
+    config.disallowed_methods = vec![entry(None)];
+    assert_eq!(suggested(lint, text, &config), (Vec::new(), 1));
+}
+
 /// Clippy's edit takes parentheses away that the code around needs, or a macro's: `!(a == b || a < b)` would be `!a <= b`.
 #[test]
 fn no_edit_changes_what_binds() {
@@ -128,6 +260,23 @@ fn no_edit_changes_what_binds() {
         // Not that, but a name that would be taken, and a `;` in an expression.
         (Lint::BlocksInConditions, "let res = 1; if { let q = x; q > 1 } { g(res) }"),
         (Lint::NeedlessBoolAssign, "let c = if a { x = true } else { x = false };"),
+        (Lint::MatchSingleBinding, "let a = match b { _ => c + d } * 2;"),
+        // Clippy's isn't Rust, or a value would go.
+        (Lint::InfallibleDestructuringMatch, "let mut a = match b { W(mut c) => c };"),
+        (Lint::InfallibleDestructuringMatch, "let a = match b { W(c, ..) => c };"),
+        (Lint::InfallibleDestructuringMatch, "let a = match b { W(&c) => c };"),
+        (Lint::ManualCStrLiterals, "std::ffi::CStr::from_bytes_with_nul((b\"a\\0\")).unwrap();"),
+        (Lint::ManualCStrLiterals, "std::ffi::CStr::from_bytes_with_nul(b\"a\\0b\\0\").unwrap();"),
+        (Lint::NonstandardMacroBraces, "vec! { 1 }"),
+        // The array has a copy, and the edit would change `b` itself.
+        (Lint::SingleElementLoop, "for a in &mut [b] { *a += 1; }"),
+        (Lint::SingleElementLoop, "for a in [b.c].iter_mut() { *a += 1; }"),
+        // An argument that is gone moves the one that a width is.
+        (Lint::PrintLiteral, "println!(\"{} {:2$}\", \"a\", b, 4);"),
+        (Lint::PrintLiteral, "println!(r\"{}\", '\"');"),
+        // rustc's printer has its own spaces in these, and clippy writes no name for the field.
+        (Lint::UnnestedOrPatterns, "if let A::<u8, u8>(1) | A::<u8, u8>(2) = c {}"),
+        (Lint::UnnestedOrPatterns, "if let S { a } | S { a: 1 } = c {}"),
     ];
     for (lint, text) in cases {
         let text = format!("fn f() {{ {text} }}\n");
@@ -213,6 +362,23 @@ fn no_half_of_a_line_end_is_left() {
     assert_eq!(fixed(Lint::InlineFnWithoutBody, text).0, "trait T {\r\n    fn f();\r\n}\r\n");
 }
 
+/// What clippy's edit on docs and items would leave is another text, or in the wrong place.
+#[test]
+fn docs_and_items_that_an_edit_would_break_are_left() {
+    let cases = [
+        // `a\\ ` is no break.
+        (Lint::DocCommentDoubleSpaceLinebreaks, "/// a   \n/// b\nfn f() {}\n"),
+        // The items of a derive and of a `use` with a list aren't where the item ends.
+        (Lint::ItemsAfterTestModule, "#[derive(Debug)]\nstruct A;\n#[cfg(test)]\nmod tests {}\nfn b() {}\n"),
+        (Lint::ItemsAfterTestModule, "use a::{b, c};\n#[cfg(test)]\nmod tests {}\nfn b() {}\n"),
+        (Lint::ItemsAfterTestModule, "#[cfg(test)]\nmod tests {}\nfn b() {}\n"),
+        (Lint::ManualAsyncFn, "use std::future::Future;\nimpl T for S { fn f() -> impl Future<Output = ()> { async {} } }\n"),
+    ];
+    for (lint, text) in cases {
+        assert_eq!(suggested(lint, text, &only(lint)), (Vec::new(), 1), "{lint:?} in {text}");
+    }
+}
+
 /// The options that clippy's edit depends on, as its lint does.
 #[test]
 fn an_option_changes_the_edit() {
@@ -289,14 +455,15 @@ fn what_is_fixed_has_no_finding_left_to_fix() {
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
         workers.into_iter().map(|w| w.join().expect("a worker")).sum()
     });
-    assert!(applied > 900, "{applied} edits");
+    assert!(applied > 1100, "{applied} edits");
 }
 
 /// Apply what `lint` suggests in `text`, the fixture `path`, until nothing is left: how many edits that took.
 fn fixed_to_the_end(path: &std::path::Path, text: &str, lint: Lint) -> usize {
     let (config, mut text, mut applied) = (only(lint), text.to_string(), 0);
     for round in 0.. {
-        let (suggestions, _) = suggested(lint, &text, &config);
+        let (mut suggestions, _) = suggested(lint, &text, &config);
+        suggestions.retain(|s| s.applicability == Applicability::MachineApplicable);
         let (after, count) = apply(&text, &suggestions);
         if count == 0 {
             break;

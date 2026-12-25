@@ -20,7 +20,7 @@ use pulldown_cmark::{BrokenLink, CowStr, Event, Options as Markdown, Parser, Tag
 use ra_ap_syntax::ast::{self, AttrKind, HasAttrs};
 use ra_ap_syntax::{AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 /// rustdoc's `main_body_opts`, without smart punctuation, which clippy takes out so that `['link']` is easier to find.
@@ -90,9 +90,60 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
     is_documented(kind)
 }
 
+/// What clippy does about a finding: all that it needs beside where the finding is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Fix {
+    None,
+    /// The word there, of as many bytes, is code, or a URL.
+    Word {
+        len: usize,
+        url: bool,
+    },
+    /// The markers of the quotes and lists around the line go after the first `skip` bytes, in the place of what is up to `len`.
+    Quote {
+        skip: usize,
+        len: usize,
+        markers: String,
+    },
+    /// As many spaces more go after the `len` bytes there.
+    Indent {
+        len: usize,
+        by: usize,
+    },
+    /// As many spaces are in the place of the `len` bytes there.
+    Reindent {
+        len: usize,
+        to: usize,
+    },
+}
+
+/// What takes a finding: the lint, where in the file, what it says and what to do.
+type Report<'a> = dyn FnMut(Lint, usize, &'static str, Fix) + 'a;
+
 /// Run the lints of this file on `node`.
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    if outside.is_some() || !is_documented(node.kind()) || !has_doc_comments(node) {
+    if outside.is_some() {
+        return;
+    }
+    read(node, config, &mut |lint, at, message, _| {
+        if let Ok(at) = u32::try_from(at) {
+            sink(lint, node, TextSize::from(at), message.into());
+        }
+    });
+}
+
+/// What to do about each finding: by its lint and where it is in the file.
+pub(crate) type Fixes = HashMap<(Lint, usize), Fix>;
+
+/// What clippy does about each finding in the docs of `node`.
+pub(crate) fn fixes(node: &SyntaxNode, config: &Config) -> Fixes {
+    let mut found = HashMap::new();
+    read(node, config, &mut |lint, at, _, fix| _ = found.entry((lint, at)).or_insert(fix));
+    found
+}
+
+fn read(node: &SyntaxNode, config: &Config, out: &mut Report<'_>) {
+    if !is_documented(node.kind()) || !has_doc_comments(node) {
         return;
     }
     // An attribute macro may take the docs away, or give others.
@@ -103,16 +154,13 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     // (`#[tracing::instrument]`), has made again: clippy 1.100.1.
     let by_lines = node.ancestors().any(|n| may_be_rewritten(&n, true));
     let Some(docs) = Docs::read(node) else { return };
-    let mut report = |lint: Lint, at: usize, message: &'static str| {
-        if by_lines && matches!(lint, Lint::DocLazyContinuation | Lint::DocOverindentedListItems) {
-            return;
-        }
-        if let Ok(at) = u32::try_from(at) {
-            sink(lint, node, TextSize::from(at), message.into());
+    let mut report = |lint: Lint, at: usize, message: &'static str, fix: Fix| {
+        if !(by_lines && matches!(lint, Lint::DocLazyContinuation | Lint::DocOverindentedListItems)) {
+            out(lint, at, message, fix);
         }
     };
     if docs.text.trim().is_empty() {
-        report(Lint::EmptyDocs, docs.first, "empty doc comment");
+        report(Lint::EmptyDocs, docs.first, "empty doc comment", Fix::None);
         return;
     }
     let mut reader = Reader { docs: &docs, valid: &config.docs, report: &mut report };
@@ -326,7 +374,7 @@ struct Walk<'d> {
 struct Reader<'a> {
     docs: &'a Docs,
     valid: &'a Options,
-    report: &'a mut dyn FnMut(Lint, usize, &'static str),
+    report: &'a mut Report<'a>,
 }
 
 impl Reader<'_> {
@@ -367,7 +415,7 @@ impl Reader<'_> {
                     if let Some((next, next_range)) = events.peek() {
                         let next_start = if matches!(next, Event::End(TagEnd::BlockQuote)) { next_range.end } else { next_range.start };
                         if let Some(refdef) = self.refdef(range.start..next_start) {
-                            (self.report)(Lint::DocNestedRefdefs, refdef.1, "link reference defined in quote");
+                            (self.report)(Lint::DocNestedRefdefs, refdef.1, "link reference defined in quote", Fix::None);
                         }
                     }
                 }
@@ -394,7 +442,7 @@ impl Reader<'_> {
                     if walk.ticks_unbalanced
                         && let Some(at) = docs.at(&walk.paragraph).or(Some(docs.first))
                     {
-                        (self.report)(Lint::DocMarkdown, at, "backticks are unbalanced");
+                        (self.report)(Lint::DocMarkdown, at, "backticks are unbalanced", Fix::None);
                         walk.to_check.clear();
                     } else {
                         for (text, range, level) in walk.to_check.drain(..) {
@@ -455,7 +503,7 @@ impl Reader<'_> {
         let Some((next, next_range)) = next else { return 0 };
         let next_start = if matches!(next, Event::End(TagEnd::Item)) { next_range.end } else { next_range.start };
         if let Some((refdef, at)) = self.refdef(range.start..next_start) {
-            (self.report)(Lint::DocNestedRefdefs, at, "link reference defined in list item");
+            (self.report)(Lint::DocNestedRefdefs, at, "link reference defined in list item", Fix::None);
             return refdef.start - range.start;
         }
         let mut start = next_range.start;
@@ -470,13 +518,14 @@ impl Reader<'_> {
     fn words(&mut self, text: &str, range: &Range<usize>, code_level: isize, quote_level: isize) {
         let valid = |word: &str| self.valid.is_valid(word);
         let problems = words::check(text, &valid, code_level, quote_level);
-        for (offset, problem) in problems {
+        for (word, problem) in problems {
             let Some(at) = self.docs.at(range) else { return };
             let message = match problem {
                 words::Problem::Url => "you should put bare URLs between `<`/`>` or make a proper Markdown link",
                 words::Problem::Ticks => "item in documentation is missing backticks",
             };
-            (self.report)(Lint::DocMarkdown, at + offset, message);
+            let fix = Fix::Word { len: word.len(), url: problem == words::Problem::Url };
+            (self.report)(Lint::DocMarkdown, at + word.start, message, fix);
         }
     }
 
@@ -485,7 +534,7 @@ impl Reader<'_> {
         if ((trimmed.starts_with('\'') && trimmed.ends_with('\'')) || (trimmed.starts_with('"') && trimmed.ends_with('"')))
             && let Some(at) = self.docs.at(range)
         {
-            (self.report)(Lint::DocLinkWithQuotes, at, "possible intra-doc link using quotes instead of backticks");
+            (self.report)(Lint::DocLinkWithQuotes, at, "possible intra-doc link using quotes instead of backticks", Fix::None);
         }
     }
 
@@ -512,7 +561,7 @@ impl Reader<'_> {
             if c == '\n'
                 && let Some(at) = self.docs.at(span)
             {
-                (self.report)(Lint::DocBrokenLink, at, "possible broken doc link: broken across multiple lines");
+                (self.report)(Lint::DocBrokenLink, at, "possible broken doc link: broken across multiple lines", Fix::None);
                 return;
             }
         }
@@ -535,7 +584,7 @@ impl Reader<'_> {
         if marks < quotes
             && let Some(at) = self.docs.at(&cooked)
         {
-            (self.report)(Lint::DocLazyContinuation, at, "doc quote line without `>` marker");
+            (self.report)(Lint::DocLazyContinuation, at, "doc quote line without `>` marker", missing_markers(between, containers));
             return;
         }
 
@@ -550,12 +599,36 @@ impl Reader<'_> {
             && let Some(at) = self.docs.at(&cooked)
         {
             if spaces < indentation {
-                (self.report)(Lint::DocLazyContinuation, at, "doc list item without indentation");
+                let fix = Fix::Indent { len: between.len(), by: indentation - spaces };
+                (self.report)(Lint::DocLazyContinuation, at, "doc list item without indentation", fix);
             } else {
-                (self.report)(Lint::DocOverindentedListItems, at, "doc list item overindented");
+                let fix = Fix::Reindent { len: between.len(), to: indentation };
+                (self.report)(Lint::DocOverindentedListItems, at, "doc list item overindented", fix);
             }
         }
     }
+}
+
+/// The markers of `containers` that `between`, the start of a line, doesn't have.
+fn missing_markers(between: &str, containers: &[Container]) -> Fix {
+    let mut rest = between;
+    let mut markers = String::new();
+    for container in containers {
+        let marker = match container {
+            Container::Blockquote => "> ".to_string(),
+            Container::List(indent) => " ".repeat(*indent),
+        };
+        if let Some(after) = rest.strip_prefix(&marker) {
+            rest = after;
+        } else if matches!(container, Container::Blockquote)
+            && let Some((_, after)) = rest.split_once('>')
+        {
+            rest = after;
+        } else {
+            markers.push_str(&marker);
+        }
+    }
+    Fix::Quote { skip: between.len() - rest.len(), len: between.len(), markers }
 }
 
 /// The `[label]:` that `range` of `doc` has, if it looks like the start of a reference definition.

@@ -127,3 +127,47 @@ pub(super) fn raw_string_hashes(at: &At<'_>) -> Option<Suggestion> {
     };
     sure(help, raw.without_hashes(needed)?.map(|range| edit(range, "")).to_vec())
 }
+
+/// The last name of the macro that a finding of `nonstandard_macro_braces` says.
+fn name_of(said: &str) -> Option<&str> {
+    let (path, _) = said.strip_prefix("use of irregular braces for `")?.split_once('!')?;
+    let name = path.rsplit("::").next()?.trim();
+    Some(name.strip_prefix("r#").unwrap_or(name))
+}
+
+/// `vec!(a)` as `vec![a]`.
+pub(super) fn macro_braces(at: &At<'_>) -> Option<Suggestion> {
+    let name = at.token()?;
+    let call = ast::MacroCall::cast(at.node.clone());
+    let trees = if let Some(call) = &call {
+        call.token_tree()
+    } else {
+        // One in the tokens of a `macro_rules!`.
+        let mut after = std::iter::successors(name.next_sibling_or_token(), ra_ap_syntax::SyntaxElement::next_sibling_or_token);
+        after.find_map(|e| ast::TokenTree::cast(e.into_node()?))
+    };
+    let tree = trees?.syntax().text_range();
+    // A call that is a statement by its braces needs a semicolon without them; and what a block or a file ends in would be another thing with one.
+    let mut end = "";
+    if call.is_some() && at.source(tree).starts_with('{') {
+        let around = at.node.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR)?.parent()?;
+        let is_unit = matches!(name_of(at.said)?, "print" | "println" | "eprint" | "eprintln");
+        let is_last = around.kind() == SyntaxKind::STMT_LIST;
+        if is_last && !is_unit {
+            return None;
+        }
+        if is_last || ast::ExprStmt::cast(around).is_some_and(|s| s.semicolon_token().is_none()) {
+            end = ";";
+        }
+    }
+    let (open, close) = match crate::syntax::usual_brace(name_of(at.said)?, at.config)? {
+        '(' => ('(', ')'),
+        '[' => ('[', ']'),
+        _ => ('{', '}'),
+    };
+    let range = TextRange::new(at.start, tree.end());
+    let (path, _) = at.source(range).split_once('!')?;
+    let inside = at.source(tree);
+    let inside = inside.get(1..inside.len().checked_sub(1)?)?;
+    sure("consider writing", vec![edit(range, format!("{path}!{open}{inside}{close}{end}"))])
+}

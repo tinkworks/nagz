@@ -476,7 +476,7 @@ fn lint_for(
     let config = crates[at].config;
     let mut out = Vec::new();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
-    let mut shadow = crate::syntax::shadows::Shadow::default();
+    let (mut shadow, docs) = (crate::syntax::shadows::Shadow::default(), crate::suggest::Docs::default());
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
         crate::work::found(lint);
         if inner.constant && is_allowed_in_consts(lint, config) {
@@ -488,7 +488,8 @@ fn lint_for(
             return;
         }
         let (line, column) = lines.position(text, start);
-        let suggestion = metered("suggestions", || crate::suggest::of(lint, text, (node, start), &message, config));
+        let suggestion = metered("suggestions", || crate::suggest::of(lint, text, (node, start), &message, config, &docs));
+        let message = crate::diagnostic::without_help(message, suggestion.is_some());
         let finding = |level| Finding { lint, level, line, column, message: message.clone(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(finding));
     };

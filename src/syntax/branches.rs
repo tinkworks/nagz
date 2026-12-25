@@ -8,7 +8,7 @@ use super::{Place, Sink};
 use crate::tokens::expr_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 use std::collections::HashMap;
 
 /// The first Rust with or-patterns inside of other patterns (`unnested_or_patterns`).
@@ -35,6 +35,11 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 pub(super) fn may_matter(token: &SyntaxToken) -> bool {
     // An `if` of `same_functions_in_if_condition`, and the `|` of an or-pattern, which a closure has too.
     matches!(token.kind(), SyntaxKind::IF_KW | SyntaxKind::PIPE)
+}
+
+/// Where the pattern of a finding of `unnested_or_patterns` on `node` is, and what clippy writes there.
+pub(crate) fn nested_or_pattern(node: &SyntaxNode) -> Option<(TextRange, String)> {
+    or_patterns::nested(node)
 }
 
 /// What these lints get wrong, which [`Lint::gap`] says.

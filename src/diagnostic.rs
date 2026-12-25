@@ -4,6 +4,17 @@ use crate::{Finding, Level, Suggestion};
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// What is before a help line in the text of a finding.
+pub(crate) const HELP: &str = "\n  = help: ";
+
+/// What a finding says beside what it suggests: some messages have the help, for where there is no suggestion.
+pub(crate) fn without_help(mut message: String, suggests: bool) -> String {
+    if suggests && let Some(at) = message.find(HELP) {
+        message.truncate(at);
+    }
+    message
+}
+
 /// The values of cargo's `--message-format` that nagz reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Format {

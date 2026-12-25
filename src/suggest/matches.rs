@@ -1,0 +1,312 @@
+//! The suggestions that write a `match` or a `for` that binds once as a `let`.
+
+use super::control::{reindented, reindented_after};
+use super::sugg::{Binding, Sugg, binding, peel_parens, with_parens};
+use super::{Applicability, At, Suggestion, edit, span, sure, unsure};
+use crate::source::head_start;
+use crate::syntax::peel_blocks;
+use ra_ap_syntax::ast::{self, AstNode, HasAttrs, HasLoopBody, HasName};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
+use std::collections::BTreeSet;
+
+/// `let a = match b { W(c) => c };` as `let W(a) = b;`.
+pub(super) fn destructured(at: &At<'_>) -> Option<Suggestion> {
+    let stmt = ast::LetStmt::cast(at.node.clone())?;
+    let ast::Expr::MatchExpr(matched) = peel_parens(stmt.initializer()?)? else { return None };
+    let ast::Pat::TupleStructPat(variant) = matched.match_arm_list()?.arms().next()?.pat()? else { return None };
+    let mut fields = variant.fields();
+    // Clippy drops a `..`, and a `&` around the name, without which the name is something else.
+    let (Some(ast::Pat::IdentPat(inner)), None) = (fields.next(), fields.next()) else { return None };
+    let local = stmt.pat()?;
+    let prefix = match (inner.ref_token().is_some(), inner.mut_token().is_some()) {
+        (true, true) => "ref mut ",
+        (true, false) => "ref ",
+        (false, true) => "mut ",
+        (false, false) => "",
+    };
+    // `mut mut a` is nothing, and a type would go.
+    let is_name = matches!(&local, ast::Pat::IdentPat(i) if i.ref_token().is_none() && i.mut_token().is_none() && i.pat().is_none());
+    if !(prefix.is_empty() || is_name) || stmt.ty().is_some() {
+        return None;
+    }
+    let source = |node: &SyntaxNode| at.source(node.text_range());
+    let (path, target) = (variant.path()?, matched.expr()?);
+    let new = format!("let {}({prefix}{}) = {};", source(path.syntax()), source(local.syntax()), source(target.syntax()));
+    sure("consider using `let`", vec![edit(span(at.start, stmt.syntax().text_range().end())?, new)])
+}
+
+/// `for a in [b] { .. }` as `{ let a = b; .. }`.
+pub(super) fn single_element(at: &At<'_>) -> Option<Suggestion> {
+    let one = |e: ast::Expr| {
+        let ast::Expr::ArrayExpr(array) = peel_parens(e)? else { return None };
+        let ast::ArrayExprKind::ElementList(mut elements) = array.kind() else { return None };
+        elements.next()
+    };
+    let element = |iterable: ast::Expr| match peel_parens(iterable)? {
+        ast::Expr::RefExpr(r) => Some((one(r.expr()?)?, if r.mut_token().is_some() { "&mut " } else { "&" })),
+        ast::Expr::MethodCallExpr(call) => {
+            let prefix = match call.name_ref()?.text() {
+                "iter" => "&",
+                "iter_mut" => "&mut ",
+                _ => "",
+            };
+            Some((one(call.receiver()?)?, prefix))
+        }
+        array => Some((one(array)?, "")),
+    };
+    let Some(this) = ast::ForExpr::cast(at.node.clone()) else {
+        // `for a in [0..5]`: the finding is on the array.
+        let iterable = ast::Expr::cast(at.node.clone())?;
+        let range = iterable.syntax().text_range();
+        let new = at.source(element(iterable)?.0.syntax().text_range());
+        return unsure(Applicability::Unspecified, "did you mean to iterate over the range instead?", vec![edit(range, new)]);
+    };
+    let (value, prefix) = element(this.iterable()?)?;
+    let bare = peel_parens(value.clone())?;
+    if matches!(bare, ast::Expr::RangeExpr(_)) {
+        return None;
+    }
+    let mut text = at.source(value.syntax().text_range()).to_string();
+    if !prefix.is_empty() {
+        // How a macro's expansion binds isn't known.
+        if matches!(bare, ast::Expr::MacroExpr(_)) {
+            return None;
+        }
+        // The array has a copy of a variable, and the edit would change the variable.
+        let is_place = match &bare {
+            ast::Expr::PathExpr(_) | ast::Expr::FieldExpr(_) | ast::Expr::IndexExpr(_) => true,
+            ast::Expr::PrefixExpr(p) => p.op_kind() == Some(ast::UnaryOp::Deref),
+            _ => false,
+        };
+        if is_place && prefix == "&mut " {
+            return None;
+        }
+        if binds_as_loosely_as_a_reference(&bare) {
+            text = format!("({text})");
+        }
+    }
+    let pat = this.pat()?;
+    let name = at.source(pat.syntax().text_range());
+    let name = if matches!(pat, ast::Pat::OrPat(_)) { format!("({name})") } else { name.to_string() };
+    let list = this.loop_body()?.stmt_list()?;
+    let body = at.source(list.syntax().text_range()).strip_prefix('{')?.strip_suffix('}')?;
+    let first = list.syntax().children().find(|n| n.kind() != SyntaxKind::ATTR)?;
+    let indent = " ".repeat(at.indent(head_start(&first)));
+    let new = format!("{{\n{indent}let {name} = {prefix}{text};{body}}}");
+    sure("try", vec![edit(span(at.start, this.syntax().text_range().end())?, new)])
+}
+
+fn binds_as_loosely_as_a_reference(e: &ast::Expr) -> bool {
+    match e {
+        ast::Expr::BlockExpr(b) => b.async_token().is_some() || b.gen_token().is_some(),
+        _ => matches!(
+            e,
+            ast::Expr::BinExpr(_)
+                | ast::Expr::BreakExpr(_)
+                | ast::Expr::CastExpr(_)
+                | ast::Expr::ClosureExpr(_)
+                | ast::Expr::LetExpr(_)
+                | ast::Expr::PrefixExpr(_)
+                | ast::Expr::RangeExpr(_)
+                | ast::Expr::RefExpr(_)
+                | ast::Expr::ReturnExpr(_)
+                | ast::Expr::YieldExpr(_)
+        ),
+    }
+}
+
+/// What a `match` of one arm is written with.
+struct Single<'a> {
+    at: &'a At<'a>,
+    /// The `match` with its parentheses.
+    outer: SyntaxNode,
+    scrutinee: SyntaxNode,
+    pat: SyntaxNode,
+    /// The arm's value, and a semicolon where the `match` needed none.
+    body: String,
+}
+
+/// `match a { b => c }` as `let b = a; c`.
+pub(super) fn single_binding(at: &At<'_>) -> Option<Suggestion> {
+    let this = ast::MatchExpr::cast(at.node.clone()).filter(|m| m.attrs().next().is_none())?;
+    let arm = this.match_arm_list()?.arms().next()?;
+    let value = peel_blocks(arm.expr()?)?;
+    let outer = with_parens(this.syntax());
+    let parent = outer.parent()?;
+    let range = outer.text_range();
+    let mut body = reindented(at.source(value.syntax().text_range()), at.indent(range.start()));
+    let is_block =
+        matches!(&value, ast::Expr::BlockExpr(b) if b.async_token().is_none() && b.gen_token().is_none() && b.const_token().is_none());
+    if ast::ExprStmt::cast(parent.clone()).is_some_and(|s| s.semicolon_token().is_none()) && !is_block {
+        body.push(';');
+    }
+    if at.said.ends_with("by its body itself") {
+        // Without the `match` around it, what is beside it may take a part of the body.
+        let is_whole = matches!(Sugg::of(at, &value)?, Sugg::Plain(_)) && !body.starts_with('{');
+        if outer != *at.node || (binding(&outer) != Binding::Loose && !is_whole) {
+            return None;
+        }
+        return sure("consider using the match body instead", vec![edit(range, body)]);
+    }
+    let of = Single { at, outer, scrutinee: this.expr()?.syntax().clone(), pat: arm.pat()?.syntax().clone(), body };
+    let (range, new, help) = if at.said.ends_with("by its scrutinee and body") {
+        (range, of.with_curlies(None)?, "consider using the scrutinee and body instead")
+    } else if let Some(stmt) = ast::LetStmt::cast(parent.clone()) {
+        let source = |node: &SyntaxNode| at.source(node.text_range());
+        let indent = " ".repeat(at.indent(range.start()));
+        let name = source(stmt.pat()?.syntax()).to_string();
+        let new = format!("let {} = {};\n{indent}let {name} = {};", source(&of.pat), source(&of.scrutinee), of.body);
+        (span(at.start, parent.text_range().end())?, new, "consider using a `let` statement")
+    } else if at.said.starts_with("this assignment") {
+        let place = ast::BinExpr::cast(parent.clone())?.lhs()?;
+        let new = of.with_curlies(Some(at.source(place.syntax().text_range())))?;
+        (span(at.start, range.end())?, new, "consider removing the `match` expression")
+    } else {
+        (range, of.with_curlies(None)?, "consider using a `let` statement")
+    };
+    unsure(Applicability::MaybeIncorrect, help, vec![edit(range, new)])
+}
+
+impl Single<'_> {
+    /// Clippy's `sugg_with_curlies`: `let b = a; c`, in a block where it has to be one. `place` is what the `match` is assigned to.
+    fn with_curlies(&self, place: Option<&str>) -> Option<String> {
+        let source = |node: &SyntaxNode| self.at.source(node.text_range());
+        let line_of = |node: &SyntaxNode| self.at.indent(node.text_range().start());
+        let binds = self.pat.kind() != SyntaxKind::WILDCARD_PAT;
+        let first = if binds { format!("let {} = {}", source(&self.pat), source(&self.scrutinee)) } else { source(&self.scrutinee).into() };
+        let assigned = place.map_or_else(String::new, |place| format!("{place} = "));
+        let indent = " ".repeat(line_of(&self.scrutinee));
+        if !self.needs_a_block(binds)? {
+            return Some(format!("{first};\n{indent}{assigned}{}", self.body));
+        }
+        let inner = " ".repeat(line_of(&self.pat));
+        let indent_of = |text: &str, line| text.lines().nth(line).and_then(|l| l.find(|c: char| !c.is_whitespace())).unwrap_or(0);
+        let body = if place.is_some() || !self.body.starts_with('{') {
+            reindented(&self.body, indent_of(&self.body, 1))
+        } else {
+            let body = self.body.trim_start_matches('{').trim_end_matches('}').trim();
+            reindented_after(body, 0, indent_of(body, 0).saturating_sub(4))
+        };
+        Some(format!("{{\n{inner}{first};\n{inner}{assigned}{body}\n{indent}}}"))
+    }
+
+    /// `None` where that isn't known.
+    fn needs_a_block(&self, binds: bool) -> Option<bool> {
+        let mut node = self.outer.clone();
+        let mut parent = node.parent()?;
+        if let Some(list) = ast::StmtList::cast(parent.clone())
+            && list.statements().next().is_none()
+        {
+            return Some(false);
+        }
+        let is_assigned = ast::BinExpr::cast(parent.clone()).is_some_and(|b| b.op_kind() == Some(ast::BinaryOp::Assignment { op: None }));
+        if is_assigned {
+            node = with_parens(&parent);
+            parent = node.parent()?;
+        }
+        match parent.kind() {
+            SyntaxKind::EXPR_STMT if binds && !is_assigned => self.is_used_later(&parent),
+            SyntaxKind::EXPR_STMT | SyntaxKind::STMT_LIST | SyntaxKind::LET_STMT | SyntaxKind::RECORD_EXPR_FIELD | SyntaxKind::STATIC => {
+                Some(false)
+            }
+            SyntaxKind::CONST => Some(parent.parent().is_none_or(|p| p.kind() != SyntaxKind::ASSOC_ITEM_LIST)),
+            SyntaxKind::MATCH_ARM => {
+                let value = ast::MatchArm::cast(parent)?.expr()?;
+                Some(matches!(peel_parens(value)?, ast::Expr::MatchExpr(_)))
+            }
+            SyntaxKind::ARG_LIST => Some(true),
+            kind => ast::Expr::can_cast(kind).then_some(true),
+        }
+    }
+
+    /// Whether a name of the pattern is one that what comes after the statement `stmt` uses, as another variable.
+    fn is_used_later(&self, stmt: &SyntaxNode) -> Option<bool> {
+        let mut names = names_in(&self.pat);
+        let later = stmt.siblings(ra_ap_syntax::Direction::Next).skip(1);
+        match later.map(|s| mentions_in_order(&s, &mut names)).max() {
+            Some(Mention::Maybe) => None,
+            found => Some(found == Some(Mention::Yes)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Mention {
+    No,
+    /// In the tokens of a macro.
+    Maybe,
+    Yes,
+}
+
+fn names_in(pat: &SyntaxNode) -> BTreeSet<String> {
+    pat.descendants().filter_map(ast::IdentPat::cast).filter_map(|p| Some(p.name()?.text().to_string())).collect()
+}
+
+/// [`mentions`] of a statement, or what ends a block: a `let` takes its names away from what comes after it.
+fn mentions_in_order(node: &SyntaxNode, names: &mut BTreeSet<String>) -> Mention {
+    let Some(stmt) = ast::LetStmt::cast(node.clone()) else { return mentions(node, names) };
+    let of = |node: Option<&SyntaxNode>, names: &BTreeSet<String>| node.map_or(Mention::No, |n| mentions(n, names));
+    let value = of(stmt.initializer().as_ref().map(AstNode::syntax), names);
+    if let Some(pat) = stmt.pat() {
+        for name in names_in(pat.syntax()) {
+            names.remove(&name);
+        }
+    }
+    value.max(of(stmt.let_else().as_ref().map(AstNode::syntax), names))
+}
+
+/// Clippy's `VarBindingVisitor`: whether `node` uses a variable that has one of `names`, and isn't one of its own.
+fn mentions(node: &SyntaxNode, names: &BTreeSet<String>) -> Mention {
+    let without = |pats: &mut dyn Iterator<Item = ast::Pat>| {
+        let mut left = names.clone();
+        pats.flat_map(|p| names_in(p.syntax())).for_each(|name| _ = left.remove(&name));
+        left
+    };
+    let of = |e: Option<ast::Expr>, names: &BTreeSet<String>| e.map_or(Mention::No, |e| mentions(e.syntax(), names));
+    let is_word = |c: char| c == '_' || c.is_alphanumeric();
+    match node.kind() {
+        _ if names.is_empty() => Mention::No,
+        SyntaxKind::MACRO_CALL => {
+            let mut tokens = node.descendants_with_tokens().filter_map(NodeOrToken::into_token);
+            if tokens.any(|t| t.text().split(|c| !is_word(c)).any(|word| names.contains(word))) { Mention::Maybe } else { Mention::No }
+        }
+        kind if ast::Item::can_cast(kind) => Mention::No,
+        SyntaxKind::PATH_EXPR => {
+            if names.contains(&node.text().to_string()) {
+                Mention::Yes
+            } else {
+                Mention::No
+            }
+        }
+        SyntaxKind::STMT_LIST => {
+            let mut left = names.clone();
+            node.children().map(|s| mentions_in_order(&s, &mut left)).max().unwrap_or(Mention::No)
+        }
+        SyntaxKind::CLOSURE_EXPR => {
+            let Some(closure) = ast::ClosureExpr::cast(node.clone()) else { return Mention::Maybe };
+            of(closure.body(), &without(&mut closure.param_list().into_iter().flat_map(|l| l.params()).filter_map(|p| p.pat())))
+        }
+        SyntaxKind::MATCH_ARM => {
+            let Some(arm) = ast::MatchArm::cast(node.clone()) else { return Mention::Maybe };
+            let left = without(&mut arm.pat().into_iter());
+            arm.guard().map_or(Mention::No, |g| mentions(g.syntax(), &left)).max(of(arm.expr(), &left))
+        }
+        SyntaxKind::FOR_EXPR => {
+            let Some(this) = ast::ForExpr::cast(node.clone()) else { return Mention::Maybe };
+            let left = without(&mut this.pat().into_iter());
+            of(this.iterable(), names).max(of(this.loop_body().map(ast::Expr::BlockExpr), &left))
+        }
+        // The names of an `if let` are those of its first block, or of a `while let`'s.
+        SyntaxKind::IF_EXPR | SyntaxKind::WHILE_EXPR => {
+            let bound = node.children().find_map(ast::LetExpr::cast).and_then(|l| l.pat());
+            let left = without(&mut bound.into_iter());
+            let mut blocks = 0;
+            let each = node.children().map(|child| {
+                blocks += usize::from(child.kind() == SyntaxKind::BLOCK_EXPR);
+                mentions(&child, if child.kind() == SyntaxKind::BLOCK_EXPR && blocks == 1 { &left } else { names })
+            });
+            each.max().unwrap_or(Mention::No)
+        }
+        _ => node.children().map(|child| mentions(&child, names)).max().unwrap_or(Mention::No),
+    }
+}

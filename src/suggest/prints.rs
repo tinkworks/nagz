@@ -1,7 +1,9 @@
 //! The suggestions on the format strings of `print!`, `write!` and their kin.
 
-use super::{At, Suggestion, edit, sure};
-use ra_ap_syntax::ast::{self, AstNode};
+use super::sugg::peel_parens;
+use super::{Applicability, At, Suggestion, edit, sure, unsure};
+use crate::syntax::arguments::{literal_edits, printed_inputs};
+use ra_ap_syntax::ast::{self, AstNode, HasArgList};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxToken, TextRange, TextSize};
 
 /// A call whose format string is a token of its arguments.
@@ -70,4 +72,29 @@ pub(super) fn with_newline(at: &At<'_>) -> Option<Suggestion> {
 fn ast_value(string: &SyntaxToken) -> Option<String> {
     use ast::AstToken;
     Some(ast::String::cast(string.clone())?.value().ok()?.into_owned())
+}
+
+/// `println!("{} {}", "a", b)` as `println!("a {}", b)`.
+pub(super) fn literal(at: &At<'_>) -> Option<Suggestion> {
+    let (first, edits) = literal_edits(at.node, at.config.edition)?;
+    (first == at.start).then(|| sure("try", edits.into_iter().map(|(range, new)| edit(range, new)).collect()))?
+}
+
+/// `writeln!(stdout(), "a").unwrap()` as `println!("a")`.
+pub(super) fn explicit_write(at: &At<'_>) -> Option<Suggestion> {
+    let (call, unwrap) = if at.node.kind() == SyntaxKind::MACRO_CALL {
+        // The call is the receiver, in parentheses perhaps.
+        (at.node.clone(), at.node.ancestors().find_map(ast::MethodCallExpr::cast)?)
+    } else {
+        let unwrap = ast::MethodCallExpr::cast(at.node.clone())?;
+        let ast::Expr::MethodCallExpr(write) = peel_parens(unwrap.receiver()?)? else { return None };
+        let ast::Expr::MacroExpr(call) = peel_parens(write.arg_list()?.args().next()?)? else { return None };
+        (call.macro_call()?.syntax().clone(), unwrap)
+    };
+    let to = if at.said.contains("stderr") { "eprint" } else { "print" };
+    let (name, inputs, by_macro) = printed_inputs(&call, at.config.edition)?;
+    let line = if name.text() == "writeln" { "ln" } else { "" };
+    let range = TextRange::new(at.start, unwrap.syntax().text_range().end());
+    let edits = vec![edit(range, format!("{to}{line}!({})", at.source(inputs)))];
+    if by_macro { unsure(Applicability::MaybeIncorrect, "try", edits) } else { sure("try", edits) }
 }

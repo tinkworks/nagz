@@ -68,26 +68,58 @@ fn ends_in_blanks(line: &str) -> bool {
 
 /// Look for the break in the docs of the item that the doc comment `node` is the first of.
 pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
-    let Some(of) = node.parent().filter(|_| is_first_with_blanks(node)) else { return };
+    if let Some((of, docs)) = read(node)
+        && let Some(at) = docs.breaks().next()
+    {
+        sink(Lint::DocCommentDoubleSpaceLinebreaks, &of, at, "doc comment uses two spaces for a hard line break".into());
+    }
+}
+
+/// Where each break in the docs of `of` is, an item with a finding.
+pub(crate) fn all(of: &SyntaxNode) -> Option<Vec<TextSize>> {
+    let mut docs = leading(of).chain(body_list(of).iter().flat_map(leading).collect::<Vec<_>>());
+    let (_, docs) = read(&docs.find(|n| n.kind() == SyntaxKind::DOC_COMMENT && has_blanks(n))?)?;
+    Some(docs.breaks().collect())
+}
+
+/// The docs of an item that has some, as one text: where the first comment is, and where a line of the text is in the file.
+struct Docs {
+    text: String,
+    first: TextSize,
+    mapping: Mapping,
+}
+
+impl Docs {
+    fn breaks(&self) -> impl Iterator<Item = TextSize> {
+        breaks(&self.text).filter_map(|range| {
+            let at = self.mapping.offset(&self.text, &range)?;
+            Some(self.first + TextSize::from(u32::try_from(at).unwrap_or(0)))
+        })
+    }
+}
+
+/// The docs that the doc comment `node` is the first of to have a line that may end in a break, and the item they are of.
+fn read(node: &SyntaxNode) -> Option<(SyntaxNode, Docs)> {
+    let of = node.parent().filter(|_| is_first_with_blanks(node))?;
     let item = match of.kind() {
         SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST => of.parent(),
         SyntaxKind::STMT_LIST => of.parent().and_then(|b| b.parent()).filter(|f| f.kind() == SyntaxKind::FN),
         _ => Some(of.clone()),
     };
-    let Some(of) = item else { return };
+    let of = item?;
     let mut nodes: Vec<SyntaxNode> = leading(&of).collect();
     let outer = nodes.len();
     nodes.extend(body_list(&of).iter().flat_map(leading));
     // The first doc comment with such a line is the one that looks, once for the docs of the item.
     if nodes.iter().find(|n| n.kind() == SyntaxKind::DOC_COMMENT && has_blanks(n)) != Some(node) {
-        return;
+        return None;
     }
     let (mut comments, mut mixed) = (Vec::new(), false);
     for (i, sibling) in nodes.into_iter().enumerate() {
         if let Some(attr) = ast::Attr::cast(sibling.clone()) {
             // Another way to write docs, or to hide them. A macro that may add some is `may_be_rewritten`'s below.
             if holds_docs(&attr_text(&attr)) {
-                return;
+                return None;
             }
         } else {
             let found = sibling.children_with_tokens().filter_map(NodeOrToken::into_token).filter_map(ast::AnyComment::cast);
@@ -96,25 +128,25 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
     }
     // A body's docs are `//!`; what else is there is not for this.
     if mixed {
-        return;
+        return None;
     }
     // Few docs have a line that ends in two spaces; and where it is in the source is only told for `///` and `//!`.
     if !comments.iter().all(|c| c.shape().is_line()) || !comments.iter().any(|c| ends_in_blanks(c.text())) {
-        return;
+        return None;
     }
     // `///!` is a `//!` mistyped: only that is said of it.
     if comments.iter().any(|c| c.text().starts_with('!') && c.is_outer()) {
-        return;
+        return None;
     }
     if items::is_a_macro_s(&of) || of.ancestors().any(|n| items::may_be_rewritten(&n)) {
-        return;
+        return None;
     }
     let pieces = comments.iter().map(|c| (Kind::Line, c.text().replace("\r\n", "\n").trim_end_matches('\r').to_string())).collect();
     let doc = markdown(pieces);
     if doc.trim().is_empty() {
-        return;
+        return None;
     }
-    let Some(first) = comments.first().map(|c| c.syntax().text_range().start()) else { return };
+    let first = comments.first().map(|c| c.syntax().text_range().start())?;
     let last = comments.last().map_or(first, |c| c.syntax().text_range().end());
     // The source from the first comment to the last, and where each comment is in it.
     let snippet: String = of
@@ -128,13 +160,8 @@ pub(super) fn check(node: &SyntaxNode, sink: &mut Sink<'_>) {
         .iter()
         .map(|c| usize::from(c.syntax().text_range().start() - first)..usize::from(c.syntax().text_range().end() - first))
         .collect();
-    if let Some(at) = {
-        let mapping = Mapping::new(&doc, &snippet, &fragments);
-        breaks(&doc).find_map(|range| mapping.offset(&doc, &range))
-    } {
-        let at = first + TextSize::from(u32::try_from(at).unwrap_or(0));
-        sink(Lint::DocCommentDoubleSpaceLinebreaks, &of, at, "doc comment uses two spaces for a hard line break".into());
-    }
+    let mapping = Mapping::new(&doc, &snippet, &fragments);
+    Some((of, Docs { text: doc, first, mapping }))
 }
 
 /// Where in the markdown each hard break starts that isn't a backslash.

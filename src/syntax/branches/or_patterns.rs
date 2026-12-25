@@ -9,14 +9,15 @@ use super::super::{Place, Sink, any_token, bare};
 use super::OR_PATTERNS;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasAttrs, HasName};
-use ra_ap_syntax::{SyntaxKind, SyntaxNode};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextRange};
 use std::mem;
 
 /// A pattern, as clippy's AST has it, without what the rewrite doesn't look at.
 #[derive(Clone, Debug)]
 enum Pat {
     /// A pattern with no pattern in it: a name, a literal, a path, a range, `_`. What is written is what it is.
-    Leaf(String),
+    /// The node is what [`print`] writes; one that stands for nothing has none.
+    Leaf(String, Option<SyntaxNode>),
     Rest,
     /// `x @ p`, with whether it is `ref` and `mut`.
     Binding {
@@ -47,16 +48,19 @@ struct Field {
     pat: Pat,
 }
 
-/// The patterns of clippy's early pass: those of match arms, `let`s (also in `if let` and `while let`) and parameters.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
-    let pat = match node.kind() {
+/// The pattern that clippy's early pass looks at in `node`: a match arm, a `let` (also in `if let` and `while let`) or a parameter.
+fn pattern(node: &SyntaxNode) -> Option<ast::Pat> {
+    match node.kind() {
         SyntaxKind::MATCH_ARM => ast::MatchArm::cast(node.clone()).and_then(|a| a.pat()),
         SyntaxKind::LET_EXPR => ast::LetExpr::cast(node.clone()).and_then(|a| a.pat()),
         SyntaxKind::PARAM => ast::Param::cast(node.clone()).and_then(|a| a.pat()),
         SyntaxKind::LET_STMT => ast::LetStmt::cast(node.clone()).and_then(|a| a.pat()),
         _ => None,
-    };
-    let Some(pat) = pat else { return };
+    }
+}
+
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    let Some(pat) = pattern(node) else { return };
     // Nothing to join where no `|` is written.
     if !any_token(pat.syntax(), |kind, _| kind == SyntaxKind::PIPE as u16) {
         return;
@@ -84,10 +88,124 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
     }
 }
 
+/// Where the pattern of `node` is, a finding of the lint, and what clippy writes there. `None` where that isn't known.
+pub(super) fn nested(node: &SyntaxNode) -> Option<(TextRange, String)> {
+    let pat = pattern(node)?;
+    // Whether a name has its `r#` isn't kept.
+    if any_token(pat.syntax(), |_, text| text.starts_with("r#")) {
+        return None;
+    }
+    let mut tree = convert(&pat, false);
+    unnest(&mut tree);
+    let mut out = String::new();
+    print(&tree, &mut out)?;
+    // rustc's printer breaks a line that is longer.
+    (out.chars().count() <= 78).then(|| (pat.syntax().text_range(), out))
+}
+
+/// Write `pat` as rustc's `pprust` does.
+fn print(pat: &Pat, out: &mut String) -> Option<()> {
+    fn all(pats: &[Pat], between: &str, out: &mut String) -> Option<()> {
+        for (i, pat) in pats.iter().enumerate() {
+            out.push_str(if i > 0 { between } else { "" });
+            print(pat, out)?;
+        }
+        Some(())
+    }
+    /// The space in a path with generic arguments isn't kept, and rustc has its own.
+    fn path(path: &str, out: &mut String) -> Option<()> {
+        (!path.contains('<')).then(|| out.push_str(path))
+    }
+    /// What is under a `&` or a name, where `a | b` needs parentheses, and so does `mut a` after a `&`.
+    fn under(pat: &Pat, by_ref: bool, out: &mut String) -> Option<()> {
+        let is_mut = |node: &SyntaxNode| node.first_token().is_some_and(|t| t.text() == "mut");
+        let parens = match pat {
+            Pat::Or(_) => true,
+            Pat::Leaf(_, Some(node)) => by_ref && is_mut(node),
+            _ => false,
+        };
+        out.push_str(if parens { "(" } else { "" });
+        print(pat, out)?;
+        out.push_str(if parens { ")" } else { "" });
+        Some(())
+    }
+    match pat {
+        Pat::Leaf(_, node) => {
+            let node = node.as_ref()?;
+            let text = node.text().to_string();
+            // rustc writes space and generic arguments in its own way: a literal is one token, and a name has a space after `ref` and `mut`.
+            let as_written = match node.kind() {
+                SyntaxKind::LITERAL_PAT => !node.descendants_with_tokens().any(|e| e.kind().is_trivia()),
+                SyntaxKind::IDENT_PAT => !text.contains(['\n', '/']) && text.split(' ').all(|word| !word.is_empty()),
+                SyntaxKind::MACRO_PAT => false,
+                _ => !text.contains(['<', '\n', '/', ' ']),
+            };
+            if !as_written {
+                return None;
+            }
+            out.push_str(&text);
+        }
+        Pat::Rest => out.push_str(".."),
+        Pat::Binding { by_ref, mutable, name, sub } => {
+            out.push_str(if *by_ref { "ref " } else { "" });
+            out.push_str(if *mutable { "mut " } else { "" });
+            out.push_str(name);
+            out.push_str(" @ ");
+            under(sub, false, out)?;
+        }
+        Pat::Ref(inner, mutable) => {
+            out.push_str(if *mutable { "&mut " } else { "&" });
+            under(inner, !mutable, out)?;
+        }
+        Pat::Tuple(pats) => {
+            out.push('(');
+            all(pats, ", ", out)?;
+            out.push_str(if pats.len() == 1 { ",)" } else { ")" });
+        }
+        Pat::Slice(pats) => {
+            out.push('[');
+            all(pats, ", ", out)?;
+            out.push(']');
+        }
+        Pat::TupleStruct(name, pats) => {
+            path(name, out)?;
+            out.push('(');
+            all(pats, ", ", out)?;
+            out.push(')');
+        }
+        Pat::Struct { path: name, fields, rest } => {
+            path(name, out)?;
+            out.push_str(" {");
+            for (i, field) in fields.iter().enumerate() {
+                out.push_str(if i > 0 { ", " } else { " " });
+                if !field.shorthand {
+                    out.push_str(&field.name);
+                    out.push_str(": ");
+                } else if !matches!(field.pat, Pat::Leaf(..)) {
+                    // Clippy joins `S { a } | S { a: 1 }` too, and writes no name.
+                    return None;
+                }
+                print(&field.pat, out)?;
+            }
+            if *rest {
+                out.push_str(if fields.is_empty() { " .." } else { ", .." });
+            }
+            out.push_str(if fields.is_empty() && !rest { "}" } else { " }" });
+        }
+        Pat::Or(pats) => all(pats, " | ", out)?,
+        Pat::Paren(inner) => {
+            out.push('(');
+            print(inner, out)?;
+            out.push(')');
+        }
+    }
+    Some(())
+}
+
 /// `pat` as a [`Pat`]. `inner` says it isn't the whole pattern: the parentheses of the whole are kept, and no others.
 fn convert(pat: &ast::Pat, inner: bool) -> Pat {
     let all = |pats: ast::AstChildren<ast::Pat>| pats.map(|p| convert(&p, true)).collect::<Vec<_>>();
-    let leaf = || Pat::Leaf(format!("{:?}:{}", pat.syntax().kind(), text(pat.syntax())));
+    let leaf = || Pat::Leaf(format!("{:?}:{}", pat.syntax().kind(), text(pat.syntax())), Some(pat.syntax().clone()));
     match pat {
         ast::Pat::ParenPat(p) => match p.pat() {
             Some(inside) if inner => convert(&inside, true),
@@ -144,7 +262,7 @@ fn eq_pat(l: &Pat, r: &Pat) -> bool {
     match (l, r) {
         (Pat::Paren(l), _) => eq_pat(l, r),
         (_, Pat::Paren(r)) => eq_pat(l, r),
-        (Pat::Leaf(l), Pat::Leaf(r)) => l == r,
+        (Pat::Leaf(l, _), Pat::Leaf(r, _)) => l == r,
         (Pat::Rest, Pat::Rest) => true,
         (Pat::Binding { by_ref: b1, mutable: m1, name: n1, sub: s1 }, Pat::Binding { by_ref: b2, mutable: m2, name: n2, sub: s2 }) => {
             b1 == b2 && m1 == m2 && n1 == n2 && eq_pat(s1, s2)
@@ -172,7 +290,7 @@ fn over(l: &[Pat], r: &[Pat]) -> bool {
 /// Visit the patterns in `pat`, not `pat`.
 fn walk(pat: &mut Pat, visit: &mut impl FnMut(&mut Pat)) {
     match pat {
-        Pat::Leaf(_) | Pat::Rest => {}
+        Pat::Leaf(..) | Pat::Rest => {}
         Pat::Binding { sub: p, .. } | Pat::Ref(p, _) | Pat::Paren(p) => visit(p),
         Pat::Tuple(ps) | Pat::Slice(ps) | Pat::TupleStruct(_, ps) | Pat::Or(ps) => ps.iter_mut().for_each(visit),
         Pat::Struct { fields, .. } => fields.iter_mut().for_each(|f| visit(&mut f.pat)),
@@ -216,7 +334,7 @@ fn unnest(pat: &mut Pat) -> bool {
 
 /// A pattern that is nothing, to leave behind where one was taken.
 fn nothing() -> Pat {
-    Pat::Leaf("_".to_string())
+    Pat::Leaf("_".to_string(), None)
 }
 
 /// Focus on `focus` in `alternatives`, and try to extend it with those of the same constructor in `alternatives[focus + 1..]`.
@@ -226,7 +344,7 @@ fn transform_with_focus_on(alternatives: &mut Vec<Pat>, focus: usize) -> bool {
     let changed = match &mut kind {
         // Leaves, which are no constructor, and immutable references, which grouping saves few characters on and nearly
         // always needs parentheses for.
-        Pat::Leaf(_) | Pat::Rest | Pat::Ref(_, false) | Pat::Or(_) | Pat::Paren(_) => false,
+        Pat::Leaf(..) | Pat::Rest | Pat::Ref(_, false) | Pat::Or(_) | Pat::Paren(_) => false,
         // `&mut x | &mut y` is `&mut (x | y)`.
         Pat::Ref(target, true) => {
             let tail = drain(
