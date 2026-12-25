@@ -288,3 +288,72 @@ fn base_leaves_the_same_files_out() {
     let (code, places, stderr) = d.nagz(&[&base[..], &["--skip", "bench"]].concat());
     assert_eq!((code, places), (Some(1), vec!["bench/a.rs:1:33".to_string()]), "{stderr}");
 }
+
+/// [`PACKAGE`] with `skip` in its nagz table.
+fn package_skipping(skip: &str) -> String {
+    format!("{PACKAGE}[package.metadata.nagz]\nskip = [{skip}]\n")
+}
+
+/// mek gives nagz no options (#44), so a repository says in its manifest what to leave out.
+#[test]
+fn the_root_s_table_leaves_files_out_as_the_option_does() {
+    let manifest = package_skipping("\"bench\", \"./old/\"");
+    let files = [
+        ("Cargo.toml", &*manifest),
+        ("src/lib.rs", "#[path = \"../bench/loaded.rs\"]\nmod p;\n"),
+        ("bench/loaded.rs", UNWRAP),
+        ("bench/alone.rs", UNWRAP),
+        ("old/x.rs", UNWRAP),
+        ("other.rs", UNWRAP),
+    ];
+    let of = |report: &Report| -> Vec<_> {
+        report.skips.iter().map(|s| (s.path.to_str().expect("UTF-8").to_string(), s.by_table, s.left_out, s.linted)).collect()
+    };
+    let report = lint(&files, &[], &mut Cache::default());
+    assert_eq!((found(&report), report.unchecked()), (vec!["bench/loaded.rs", "other.rs"], vec![]));
+    assert_eq!(of(&report), [("bench".into(), true, 1, 1), ("old".into(), true, 1, 0)]);
+    // The caller's are more of them, and one that both have is the caller's.
+    let report = lint(&files, &["other.rs", "old"], &mut Cache::default());
+    assert_eq!(found(&report), ["bench/loaded.rs"]);
+    assert_eq!(of(&report), [("other.rs".into(), false, 1, 0), ("old".into(), false, 1, 0), ("bench".into(), true, 1, 1)]);
+}
+
+/// A caller that only asks whether the answer is whole, as mek does, isn't told that all is well.
+#[test]
+fn a_path_of_the_table_without_a_rust_file_is_an_error() {
+    let manifest = package_skipping("\"bnch\", \"bench\"");
+    let files = [("Cargo.toml", &*manifest), ("src/lib.rs", ""), ("bench/a.rs", UNWRAP)];
+    let report = lint(&files, &[], &mut Cache::default());
+    let why = report.unchecked();
+    assert!(why.len() == 1 && why[0].0 == "Cargo.toml" && why[0].1.contains("names bnch"), "{why:?}");
+    let d = Dir::new(&files);
+    let (code, places, stderr) = d.nagz(&["-D", "warnings"]);
+    assert_eq!((code, places.len()), (Some(4), 0), "{stderr}");
+    assert!(stderr.contains("note: `skip` in Cargo.toml, bench: 1 files left out\n"), "{stderr}");
+    assert!(stderr.contains("error: Cargo.toml wasn't checked: `skip` in nagz's table names bnch"), "{stderr}");
+    d.write("Cargo.toml", package_skipping("\"bench\"").as_bytes());
+    assert_eq!(d.nagz(&["-D", "warnings"]).0, Some(0));
+}
+
+/// Each side of a change has its own table.
+#[test]
+fn a_change_that_edits_the_table_adds_what_it_no_longer_leaves_out() {
+    let [none, bench, both] = ["", "\"bench\"", "\"old\", \"bench\""].map(package_skipping);
+    let tree = |manifest: &str, old: &str| memory(&[("Cargo.toml", manifest), ("src/lib.rs", ""), ("bench/a.rs", UNWRAP), (old, UNWRAP)]);
+    let change = |base: &Memory, head: &Memory, config: &Config| {
+        let changed = ["Cargo.toml", "old/a.rs", "src/new.rs"].map(PathBuf::from);
+        let change = lint_change(base, head, &changed, config, &mut Cache::default(), 1);
+        let added: Vec<String> = change.added.iter().map(|a| a.at.path.clone()).collect();
+        (added, change.unchecked.len(), change.unchecked_base.len())
+    };
+    let every = skipping(&[]);
+    assert_eq!(change(&tree(&none, "old/a.rs"), &tree(&both, "old/a.rs"), &every), (vec![], 0, 0));
+    let added = vec!["bench/a.rs".to_string(), "old/a.rs".to_string()];
+    assert_eq!(change(&tree(&both, "old/a.rs"), &tree(&none, "old/a.rs"), &every), (added, 0, 0));
+    // The base has no file for one of its paths: the head, where that is put right, isn't at fault.
+    let moved = vec!["src/new.rs".to_string()];
+    assert_eq!(change(&tree(&both, "src/new.rs"), &tree(&bench, "src/new.rs"), &every), (vec![], 0, 0));
+    // The change deletes the last file there, and leaves the path in its table; the caller's own path may be the base's.
+    assert_eq!(change(&tree(&both, "old/a.rs"), &tree(&both, "src/new.rs"), &every), (moved.clone(), 1, 0));
+    assert_eq!(change(&tree(&bench, "old/a.rs"), &tree(&bench, "src/new.rs"), &skipping(&["old"])), (moved, 0, 0));
+}

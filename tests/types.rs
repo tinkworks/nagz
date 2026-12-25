@@ -395,6 +395,21 @@ fn a_file_that_nests_too_deep_loads_nothing() {
     assert!(stderr(&out).contains("src/lib.rs nests too deep"), "{}", stderr(&out));
 }
 
+/// rust-analyzer has no body of a package that is no member, such as a fixture: an error, unless the root's table skips it.
+#[test]
+fn a_package_that_the_table_skips_needs_no_types() {
+    let text = "pub fn f() {\n    Some(1).unwrap();\n}\n";
+    let dir = Dir::library("skipped", text);
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{LEVELS}skip = [\"fixtures\"]\n"));
+    dir.write("fixtures/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+    dir.write("fixtures/x/src/lib.rs", text);
+    // The fixture has no `[lints]` of its own.
+    let out = dir.nagz(&["--types", "-W", "clippy::unwrap_used"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let found: Vec<String> = nagz(&out).into_keys().collect();
+    assert!(found.len() == 1 && found[0].contains("src/lib.rs:2:"), "{found:?}");
+}
+
 /// What would be an answer about something else is refused.
 #[test]
 fn other_modes_and_directories_are_refused() {

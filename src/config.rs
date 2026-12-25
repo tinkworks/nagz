@@ -216,6 +216,7 @@ pub struct Config {
     pub(crate) environment: Features,
     /// The files and directories, by their paths from the root, whose files aren't linted unless a crate of the workspace is
     /// seen to load them: see [`crate::Skip`]. Only a run's own configuration has any, and no file's: they change no answer.
+    /// `skip` in nagz's table of the root's manifest names more.
     pub skip: Vec<PathBuf>,
     /// The options of the lints that read names.
     pub(crate) items: crate::item_options::ItemOptions,

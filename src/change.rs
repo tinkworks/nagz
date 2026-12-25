@@ -106,8 +106,8 @@ pub struct Change {
     pub guessed: Vec<(String, String)>,
     /// Those of [`Report::alone`](crate::Report::alone) at the head that have one of the findings in [`Change::added`].
     pub alone: Vec<String>,
-    /// See [`Report::skips`](crate::Report::skips): the files are those of the change at the head, and a path is there when either
-    /// side has a Rust file in it.
+    /// See [`Report::skips`](crate::Report::skips): the files are those of the change at the head, and one of the
+    /// caller's paths is there when either side has a Rust file in it. The table is the head's.
     pub skips: Vec<Skip>,
     /// Every head finding under a key whose count rose, in path then source order.
     pub added: Vec<Added>,
@@ -486,7 +486,8 @@ pub fn lint_change(base: &dyn Files, head: &dyn Files, changed: &[PathBuf], conf
         after = lint_scoped(head, config, cache, threads, Some(&scope)).0;
     }
     let others = |base: Vec<String>, head: &[String]| base.into_iter().filter(|p| !head.contains(p)).collect();
-    for (now, was) in after.skips.iter_mut().zip(&before.skips) {
+    // The caller's come first on both sides. The table's are each side's own.
+    for (now, was) in after.skips.iter_mut().zip(&before.skips).filter(|(now, was)| !now.by_table && !was.by_table) {
         now.there |= was.there;
     }
     let unchecked = after.unchecked();
