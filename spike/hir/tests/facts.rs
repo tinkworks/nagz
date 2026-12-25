@@ -260,3 +260,15 @@ fn code_under_a_linked_directory_is_not_clean() {
     assert!(said.contains("src/a/mod.rs") && said.contains("not saved"), "{said}");
     is_refused(&dir, "No such file");
 }
+
+/// One of the two would be ignored without a word, and `--errors` can load the workspace for another target.
+#[test]
+fn another_experiment_beside_it_is_refused() {
+    let dir = krate("beside", &[("src/lib.rs", "pub fn f() {}\n")]);
+    let index = dir.with_extension("index");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nagz-hir-spike"));
+    let out = command.arg(&dir).arg("--facts").arg(&index).args(["build", "--errors", "--no-default-features"]).output().expect("it runs");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--facts takes no --errors"));
+    assert!(!index.exists());
+}

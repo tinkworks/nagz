@@ -10,7 +10,7 @@ use crate::manifest::{self, Lints};
 use crate::modtree::{Inherited, ModTree, Summary, View, inside, summarize};
 use crate::needed::{Whole, any_in};
 use crate::outline::{Outline, outline, outline_of};
-use crate::preview::{Asked, Checked, Switches};
+use crate::preview::{Asked, Checked, LintSet, Switches};
 use crate::reexports::{Exports, MayHandOn};
 use crate::source::{Crates, lint_syntax};
 use crate::std_names::std_names;
@@ -202,10 +202,12 @@ impl<'f> Packages<'f> {
             }
             packages.workspace_manifest = doc;
         }
-        let on = packages.switches.on(&base.by_caller);
+        let need_types: Vec<Lint> = Lint::ALL.iter().copied().filter(|l| !base.types && l.needs_types()).collect();
+        let (untyped, on) = packages.switches.on(&base.by_caller).split(&LintSet::of(&need_types));
         let only_built = !base.check_cfg_off && !packages.switches.check_cfg_off;
         packages.workspace.change_both(|workspace| {
             workspace.on = on;
+            workspace.untyped = untyped;
             workspace.only_built = only_built;
             workspace.check_cfg_off = false;
             // As with `conf_dir`: `on` says it.
@@ -329,6 +331,7 @@ impl<'f> Packages<'f> {
             let mut config = if takes_shared { workspace.without_host() } else { Config::default() };
             config.build_target.clone_from(&workspace.build_target);
             config.on = workspace.on;
+            config.untyped = workspace.untyped;
             config.only_built = workspace.only_built;
             config.take_lints(&lints);
             // After the manifest's levels, `warnings` among them.

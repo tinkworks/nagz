@@ -1009,7 +1009,7 @@ fn includes_of(db: &RootDatabase, file: FileId) -> Vec<(u32, String)> {
 
 /// Puts the packages whose files are `ours` into one source root. rust-analyzer makes one for each package and doesn't
 /// follow a path out of it, so a `#[path]` or an `include!` of another package's file would be no file.
-fn one_source_root(db: &mut RootDatabase, ours: impl Fn(FileId) -> bool) {
+pub fn one_source_root(db: &mut RootDatabase, ours: impl Fn(FileId) -> bool) {
     let roots = LocalRoots::get(db).roots(db).len() + LibraryRoots::get(db).roots(db).len();
     let roots = (0..roots).map(|i| SourceRoot::clone(&db.source_root(SourceRootId(i.try_into().expect("a root's id"))).source_root(db)));
     let (ours, mut roots): (Vec<_>, Vec<_>) = roots.partition(|r| !r.is_library && r.iter().any(&ours));
