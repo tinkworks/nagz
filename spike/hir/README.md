@@ -350,13 +350,16 @@ and proc macros only. It is as accurate as #12 hoped, and too slow and too large
 Most of it is rust-analyzer's own diagnostics. Three things had to be added:
 
 - Types, traits and the front of a path that name nothing (E0433, E0405, E0425 on a type). rust-analyzer reports none of
-  them. The spike looks for them itself, not inside a macro call's arguments.
+  them. The spike looks for them itself. What a macro is given, a call's arguments or an attribute's item, it follows into
+  the expansion. A name that a macro's own body writes it doesn't look for.
 - What follows from a missing name. rust-analyzer goes on to methods missing on a type it doesn't know. The spike holds those
-  back while a name in the same module is wrong, and says on stderr how many. A real one among them shows only once the
+  back while a name in the same file is wrong, and says on stderr how many. A real one among them shows only once the
   names are right.
 - Targets whose `required-features` are off, which cargo doesn't build.
 
-**simee at the pin has no error, and the spike reports none**, for macOS (2,621 modules) and for the Linux host (2,542).
+**simee at the pin has no error, and the spike reports none**, for macOS (1,600 module files) and for the
+Linux host (1,561), with nothing held back and no error in a file outside the workspace. Those two give exit code 3 when
+nothing else is found, never 0.
 
 **Seeded**: `scripts/errors_replay.py seed` breaks lines in the 140 or so files that have macOS code, in three rounds. rustc
 then checks each crate with `mac-cross-lint`'s flags (`cargo check`, not clippy). Of the seeds that rustc reports, by line:
@@ -364,30 +367,30 @@ then checks each crate with `mac-cross-lint`'s flags (`cargo check`, not clippy)
 | seed | rustc reports | the spike too | missed |
 |---|--:|--:|--:|
 | a function or a type that isn't there (E0425) | 897 | 896 | 1 |
-| a path through a type that isn't there (E0433) | 386 | 370 | 16 |
+| a path through a type that isn't there (E0433) | 386 | 385 | 1 |
 | an import of a name that isn't there (E0432) | 259 | 259 | 0 |
 | an argument too many (E0061) | 1,081 | 1,079 | 2 |
 | a value of another type (E0308) | 225 | 224 | 1 |
 
-The 16 are mostly inside a macro call's arguments. Without `--target`, on the same seeds, the spike misses 291 of the 1,296
-lines rustc reports in the names round and 310 of the 1,351 in the types round that it finds with it: code only macOS compiles.
+Without `--target`, on the same seeds, the spike misses 294 of the 1,296 lines rustc reports in the names round and 310 of the
+1,351 in the types round that it finds with it: code only macOS compiles.
 
 What the spike reports and rustc doesn't:
 
 - 359 seeds, nearly all in `sim-api`. rustc hadn't got to them, as far as the recheck shows: with only those lines broken, it
   reports all 290 of the names and types rounds. The 69 of the imports round were not checked again.
-- 26 lines without a seed in the names round and 62 in the types round. 49 of the 62 are one broken line in a macro's
+- 21 lines without a seed in the names round and 62 in the types round. 49 of the 62 are one broken line in a macro's
   definition, which the spike reports at each call. The others were not looked into one by one.
-- After a broken import the two differ in what they say of the lines that use the name: 1,092 such lines from rustc, 1,375
-  from the spike, 943 the same. Read the import first.
+- After a broken import the two differ in what they say of the lines that use the name: 1,092 such lines from rustc, 1,437
+  from the spike, 1,015 the same. Read the import first.
 
-**Time**, simee at the pin with its toolchain (1.99.1), a cloud VM (4 cores of a Xeon at 2.1 GHz, 15 GB), 2026-12-24, one run each,
+**Time**, simee at the pin with its toolchain (1.99.1), a cloud VM (4 cores of a Xeon at 2.1 GHz, 15 GB), 2026-12-24 and 25, one run each,
 4 threads, nothing else running:
 
 | | time | peak memory |
 |---|--:|--:|
-| `--errors`, the first pass (after 2 s to load, build scripts already built) | 133 s | 6.7 GB |
-| `--errors` again in the same process, one line added to `sim-core/src/lib.rs` | 79 s | 8.0 GB |
+| `--errors`, the first pass (after 1 s to load, build scripts already built) | 133 s | 6.7 GB |
+| `--errors` again in the same process, one line added to `sim-core/src/lib.rs` | 78 s | 8.0 GB |
 | `cargo check --target` after touching that file, dependencies built | 67 s | |
 
 So a whole pass has no advantage over cargo's own check, not even warm. It asks every module for its diagnostics again, and those aren't

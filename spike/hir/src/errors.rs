@@ -189,8 +189,16 @@ fn paths(sema: &Semantics<'_, RootDatabase>, module: Module, all: &[AnyDiagnosti
             walk.skip_subtree();
             continue;
         }
-        if let Some(call) = ast::MacroCall::cast(node.clone()) {
-            out.extend(arguments(sema, here, &call, &is_off));
+        // An item that an attribute macro takes (`#[tokio::test]`) is defined in the expansion, not here: its generics and
+        // what its body imports are only known there.
+        let taken = ast::Item::cast(node.clone()).is_some_and(|item| sema.is_attr_macro_call(InFile::new(here, &item)));
+        if taken {
+            out.extend(followed(sema, here, &node, &is_off));
+            walk.skip_subtree();
+            continue;
+        }
+        if let Some(arguments) = ast::MacroCall::cast(node.clone()).and_then(|call| call.token_tree()) {
+            out.extend(followed(sema, here, arguments.syntax(), &is_off));
         }
         let elsewhere =
             ast::Use::can_cast(kind) || ast::Attr::can_cast(kind) || ast::Visibility::can_cast(kind) || ast::MacroCall::can_cast(kind);
@@ -210,15 +218,15 @@ fn paths(sema: &Semantics<'_, RootDatabase>, module: Module, all: &[AnyDiagnosti
     out
 }
 
-/// The names in a macro call's arguments that name nothing where the macro puts them: each is followed into the expansion,
-/// so a name that the macro drops or declares isn't one.
-fn arguments(
+/// The names in what a macro is given, a call's arguments or an attribute's item, that name nothing where the macro puts them:
+/// each is followed into the expansion, so a name that the macro drops or declares isn't one.
+fn followed(
     sema: &Semantics<'_, RootDatabase>,
     here: hir::HirFileId,
-    call: &ast::MacroCall,
+    given: &SyntaxNode,
     is_off: &dyn Fn(InFile<TextRange>) -> bool,
 ) -> Vec<(&'static str, Place, String)> {
-    let tokens = call.token_tree().into_iter().flat_map(|t| t.syntax().descendants_with_tokens()).filter_map(|t| t.into_token());
+    let tokens = given.descendants_with_tokens().filter_map(|t| t.into_token());
     let mut out = Vec::new();
     for token in tokens.filter(|t| t.kind() == SyntaxKind::IDENT) {
         // Only the front of a path and a type: inference says the others.
@@ -229,7 +237,8 @@ fn arguments(
         }
         let (mut code, mut fine) = (None, false);
         for copy in sema.descend_into_macros_exact_with_file(token.clone()) {
-            if is_off(copy.as_ref().map(|t| t.text_range())) {
+            // One that the macro drops comes back as it was given.
+            if copy.file_id == here || is_off(copy.as_ref().map(|t| t.text_range())) {
                 continue;
             }
             let copy = copy.value;
@@ -238,6 +247,10 @@ fn arguments(
                 continue;
             };
             let Some(path) = std::iter::successors(Some(segment.parent_path()), ast::Path::parent_path).last() else { continue };
+            // As in the walk: an import is the name resolution's to say, and an attribute isn't looked at.
+            if path.syntax().ancestors().any(|n| ast::Use::can_cast(n.kind()) || ast::Attr::can_cast(n.kind())) {
+                continue;
+            }
             match missing(sema, &path).filter(|(part, _)| part.segment().as_ref() == Some(&segment)) {
                 Some((_, found)) => code = Some(found),
                 None => fine = true,

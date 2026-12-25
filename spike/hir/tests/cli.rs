@@ -405,6 +405,47 @@ fn h() {
     assert_eq!((code, codes(&stdout)), (1, expected.map(|(l, c)| (l, c.to_owned())).to_vec()), "{stdout}{stderr}");
 }
 
+/// An item under an attribute macro is defined in the expansion: its generics, and what its body imports, name something.
+#[test]
+fn errors_under_an_attribute_macro_are_those_of_its_expansion() {
+    let lib = r#"
+trait Tr<T> { fn f(&self, _: T); }
+struct S;
+#[same::same]
+impl<T: Send + Sync> Tr<T> for S { fn f(&self, _: T) {} }
+#[same::same]
+fn a() { use std::collections::HashMap; let _ = HashMap::<u8, u8>::new(); }
+#[cfg(windows)]
+struct WinOnly;
+#[same::same]
+fn b() { #[cfg(windows)] let _ = WinOnly::new(); }
+struct Local;
+impl Local {
+    #[same::same]
+    fn c<Q: Default>(_: Q) -> Vec<Self> { struct In; let _: In = In; let _ = Q::default(); vec![Local] }
+}
+#[same::same]
+fn d(_: NoType) {
+    let _ = vec![NoOther::new()];
+}
+#[same::gone]
+fn e(_: NoType) {}
+#[test]
+fn t() { NoThird::new(); }
+"#;
+    let dir = krate("errors-attribute", lib);
+    std::fs::create_dir_all(dir.join("same/src")).expect("a directory");
+    let text = "[package]\nname = \"same\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n";
+    std::fs::write(dir.join("same/Cargo.toml"), text).expect("a manifest");
+    let same = "use proc_macro::TokenStream;\n#[proc_macro_attribute]\npub fn same(_: TokenStream, item: TokenStream) -> TokenStream { item }\n#[proc_macro_attribute]\npub fn gone(_: TokenStream, _: TokenStream) -> TokenStream { TokenStream::new() }\n";
+    std::fs::write(dir.join("same/src/lib.rs"), same).expect("a file");
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("a manifest");
+    std::fs::write(dir.join("Cargo.toml"), format!("{manifest}\n[dependencies]\nsame = {{ path = \"same\" }}\n")).expect("a manifest");
+    let (code, stdout, stderr) = run(&dir, &["--errors", "--target", MAC]);
+    let expected = [(18, "E0425"), (19, "E0433"), (24, "E0433")];
+    assert_eq!((code, codes(&stdout)), (1, expected.map(|(l, c)| (l, c.to_owned())).to_vec()), "{stdout}{stderr}");
+}
+
 /// The name that is missing is in the macro's own body, where the spike doesn't look: what follows from it is held back, so
 /// nothing is printed, and that isn't "none".
 #[test]
