@@ -12,7 +12,7 @@ use crate::modtree::{Inherited, ModDecl};
 use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
 use crate::safety_doc::Site;
 use crate::source::predicate;
-use crate::targets::{Target, targets};
+use crate::targets::{Target, built};
 use crate::texts::{Texts, Wanted};
 use crate::tree::on_threads;
 use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, metavars, nesting, safety_doc};
@@ -101,7 +101,7 @@ pub(crate) fn lint_packages(
         .into_iter()
         .flat_map(|package| {
             let (dir, config) = packages[package];
-            targets(dir, files).into_iter().map(move |target| {
+            built(dir, files).into_iter().map(move |target| {
                 let config = config.for_crate(target.host).without_crate_root();
                 Root { target, config, package }
             })
@@ -170,7 +170,7 @@ pub(crate) fn not_in_pub_modules(
     let dirs: HashSet<&Path> = packages.iter().map(|(dir, _)| *dir).collect();
     let of: BTreeSet<&Path> = candidates.iter().filter_map(|f| f.ancestors().skip(1).find(|d| dirs.contains(d))).collect();
     let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
-    let roots: Vec<Target> = of.into_iter().flat_map(|dir| targets(dir, files)).filter(|t| !t.edition_2015).collect();
+    let roots: Vec<Target> = of.into_iter().flat_map(|dir| built(dir, files)).filter(|t| !t.edition_2015).collect();
     let (mut outlines, mut too_deep) = (HashMap::new(), Vec::new());
     let year_of = |file: &Path| {
         let dir = file.ancestors().skip(1).find(|d| dirs.contains(d));

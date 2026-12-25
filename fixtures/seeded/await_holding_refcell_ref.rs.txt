@@ -1,0 +1,144 @@
+//! What `await_holding_refcell_ref` finds: a `Ref` or a `RefMut` of a `RefCell` that a future keeps while it waits.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::await_holding_refcell_ref)]
+
+use std::cell::{Ref, RefCell, RefMut};
+
+async fn wait() {}
+
+async fn give(_: u8) -> u8 {
+    0
+}
+
+fn eat(_: RefMut<'_, u8>) {}
+
+struct Other(u8);
+
+impl Other {
+    fn borrow(&self) -> &u8 {
+        &self.0
+    }
+}
+
+async fn refs(c: &RefCell<u8>) {
+    let r = c.borrow(); //~ clippy::await_holding_refcell_ref
+    wait().await;
+}
+
+async fn refs_mut(c: &RefCell<u8>) {
+    let mut r = c.borrow_mut(); //~ clippy::await_holding_refcell_ref
+    *r = 1;
+    wait().await;
+}
+
+async fn refs_map(c: &RefCell<(u8, u8)>) {
+    let r = Ref::map(c.borrow(), |x| &x.0); //~ clippy::await_holding_refcell_ref
+    wait().await;
+}
+
+async fn refs_temp(c: &RefCell<u8>) {
+    give(*c.borrow()).await; //~ clippy::await_holding_refcell_ref
+    let x = *c.borrow();
+    give(x).await;
+}
+
+async fn dropped(c: &RefCell<u8>) {
+    let r = c.borrow();
+    drop(r);
+    wait().await;
+}
+
+async fn used_then_dropped(c: &RefCell<u8>) {
+    let mut r = c.borrow_mut(); //~ clippy::await_holding_refcell_ref
+    *r += 1;
+    drop(r);
+    wait().await;
+}
+
+async fn eaten(c: &RefCell<u8>) {
+    eat(c.borrow_mut());
+    wait().await;
+}
+
+async fn scoped(c: &RefCell<u8>) {
+    {
+        *c.borrow_mut() += 1;
+    }
+    wait().await;
+    {
+        let r = c.borrow(); //~ clippy::await_holding_refcell_ref
+        wait().await;
+    }
+}
+
+async fn matched(c: &RefCell<Option<u8>>) {
+    match *c.borrow() { //~ clippy::await_holding_refcell_ref
+        Some(x) => {
+            give(x).await;
+        }
+        None => {}
+    }
+}
+
+async fn taken(c: &RefCell<Option<u8>>) {
+    let x = c.borrow_mut().take();
+    if let Some(x) = x {
+        give(x).await;
+    }
+}
+
+async fn if_taken(c: &RefCell<Option<u8>>) {
+    if let Some(x) = c.borrow_mut().take() { //~ clippy::await_holding_refcell_ref
+        give(x).await;
+    } else {
+        wait().await;
+    }
+}
+
+async fn looped(c: &RefCell<Vec<u8>>) {
+    while let Some(x) = c.borrow_mut().pop() { //~ clippy::await_holding_refcell_ref
+        give(x).await;
+    }
+    for x in c.borrow().iter() { //~ clippy::await_holding_refcell_ref
+        give(*x).await;
+    }
+}
+
+async fn tried(c: &RefCell<u8>) {
+    if let Ok(r) = c.try_borrow() { //~ clippy::await_holding_refcell_ref
+        wait().await;
+    }
+    let Ok(r) = c.try_borrow_mut() else { //~ clippy::await_holding_refcell_ref
+        return wait().await;
+    };
+    wait().await;
+}
+
+async fn param(r: RefMut<'_, u8>, o: &Other) { //~ clippy::await_holding_refcell_ref
+    let b = o.borrow();
+    wait().await;
+}
+
+async fn by_reference(r: &Ref<'_, u8>) {
+    wait().await;
+}
+
+fn blocks(c: &RefCell<u8>) {
+    let a = async {
+        let r = c.borrow(); //~ clippy::await_holding_refcell_ref
+        wait().await;
+    };
+    let b = async || {
+        let r = c.borrow();
+        r.clone()
+    };
+    let d = async move |r: Ref<'_, u8>| { //~ clippy::await_holding_refcell_ref
+        wait().await;
+    };
+}
+
+#[allow(clippy::await_holding_refcell_ref)]
+async fn allowed(c: &RefCell<u8>) {
+    let r = c.borrow();
+    wait().await;
+}

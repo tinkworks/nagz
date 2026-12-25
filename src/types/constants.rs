@@ -134,7 +134,17 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                 let key = range.end();
                 out.sites.push((
                     *file,
-                    Site { lint, range, key, verdict, allowing: None, constant: false, attrs, paths: super::disallowed::Paths::default() },
+                    Site {
+                        lint,
+                        range,
+                        key,
+                        verdict,
+                        allowing: None,
+                        within: None,
+                        constant: false,
+                        attrs,
+                        paths: super::disallowed::Paths::default(),
+                    },
                 ));
             }
         }

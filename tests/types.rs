@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 26] = [
+const LINTS: [&str; 28] = [
     "clippy::approx_constant",
+    "clippy::await_holding_lock",
+    "clippy::await_holding_refcell_ref",
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
@@ -302,6 +304,58 @@ fn a_value_without_an_answer_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, BTreeSet::from(["2", "3", "4", "9", "14", "15", "16", "17"]), "{err}");
+}
+
+/// The lints on what a future keeps, which only types answer, on in nagz.
+const AWAITS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::await_holding_lock\", \"clippy::await_holding_refcell_ref\"]\n";
+
+/// Their seeded fixtures, and more bodies in two editions: the scopes of temporaries differ. A `format!` has those of std's in both.
+#[test]
+fn the_lints_on_awaits_are_clippys() {
+    let marked = [
+        ("await_holding_lock", include_str!("../fixtures/seeded/await_holding_lock.rs.txt")),
+        ("await_holding_refcell_ref", include_str!("../fixtures/seeded/await_holding_refcell_ref.rs.txt")),
+    ];
+    let dir = Dir::new("awaits");
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"new\", \"old\"]\nresolver = \"3\"\n\n{AWAITS}"));
+    let mut lib = "#![allow(unused, let_underscore_lock, clippy::all)]\n\
+                   #![warn(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]\npub mod awaits;\n"
+        .to_owned();
+    for (name, edition) in [("old", "2021"), ("new", "2024")] {
+        dir.write(&format!("{name}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"{edition}\"\n"));
+        dir.write(&format!("{name}/src/awaits.rs"), include_str!("types/awaits.rs.txt")).write(&format!("{name}/src/lib.rs"), &lib);
+    }
+    for (name, text) in marked {
+        dir.write(&format!("new/src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("new/src/lib.rs", &lib);
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("new/src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+    }
+    let (old, new) = (lines_of(&ours, "old/src/awaits.rs"), lines_of(&ours, "new/src/awaits.rs"));
+    assert!(new.len() > 60 && old.len() > new.len(), "{ours:#?}");
+}
+
+/// A value without a type that is kept over an `.await`, and an `.await` in a macro that isn't there.
+#[test]
+fn what_a_future_keeps_without_an_answer_is_said() {
+    let lib = "async fn wait() {}\n\n\
+               pub async fn kept() {\n    let g = missing::lock();\n    wait().await;\n}\n\n\
+               pub async fn gone() {\n    let g = missing::lock();\n    drop(g);\n    wait().await;\n}\n\n\
+               pub async fn no_macro() {\n    missing!(wait().await);\n    missing!(await);\n}\n";
+    let dir = Dir::new("awaits-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{AWAITS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["4", "15"]), "{err}");
 }
 
 /// What a table of the root says to have the lints on remainders and comparisons on in nagz.

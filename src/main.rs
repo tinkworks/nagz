@@ -1,5 +1,7 @@
 //! `nagz [root] [--message-format human|json|short] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--check-cfg-off] [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
-//! `nagz [root] --fix [--allow-dirty] [--allow-no-vcs] [the options above, but --base]`
+//! `nagz [root] [--features F].. [--all-features] [--no-default-features] [--target T].. [-p NAME].. [--workspace [--exclude NAME]..] [--lib] [--bins] [--bin NAME].. [--tests] [--examples] [--benches] [--all-targets] [--profile NAME|--release] [--locked] [the options above, but --base and --check-cfg-off]`
+//! `nagz [root] --config-set FILE [the options above, but cargo's, --fix, --base and --check-cfg-off]`
+//! `nagz [root] --fix [--allow-dirty] [--allow-no-vcs] [the options above, but cargo's, --config-set and --base]`
 //! `nagz [root] --types [the options above, but --base and --skip]`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
@@ -18,6 +20,11 @@
 //! Of code that a `cfg` is known to leave out of `cargo clippy --workspace --all-targets` on this machine it says nothing, unless
 //! `check-cfg-off = true` in that table or `--check-cfg-off` asks for it.
 //!
+//! With one of cargo's flags (`--features` to `--locked`), it lints what `cargo clippy` with these flags compiles in `root`, and
+//! nothing else, at the levels that it has there. Without any, it is as with `--workspace --all-targets`, but code of which nagz can't
+//! tell whether that run has it is linted too. `--config-set` names a TOML file with such flags under a name each: each
+//! configuration is linted in one run, and a finding is printed once with the names of those that have it.
+//!
 //! `--skip` leaves out the files at a path from `root` that no crate of the workspace is seen to load.
 //! So does `skip` in nagz's table of the root's `Cargo.toml`.
 //!
@@ -30,8 +37,8 @@
 //! `cmp_null`, `default_instead_of_iter_empty`, `explicit_write`, `manual_c_str_literals`, `needless_parens_on_range_literals`,
 //! `useless_concat`, `zero_ptr` and the six on the format string of `print!` and `write!` it adds what macros make. No level is another,
 //! and none of the lints is on for it.
-//! `erasing_op`, `identity_op`, `iterator_step_by_zero`, `manual_map`, `reversed_empty_ranges` and `unneeded_struct_pattern` are checked
-//! with it alone.
+//! `await_holding_lock`, `await_holding_refcell_ref`, `erasing_op`, `identity_op`, `iterator_step_by_zero`, `manual_map`,
+//! `reversed_empty_ranges` and `unneeded_struct_pattern` are checked with it alone.
 //!
 //! With `--fix` it first writes what clippy would for the findings whose suggestion is machine-applicable, as `cargo clippy --fix`
 //! does, and prints what is left. It refuses a tree with changes that aren't committed, unless `--allow-dirty` says otherwise, and one that git
@@ -49,7 +56,7 @@
 //! `CARGO_BUILD_TARGET` counts for a `cfg_attr` that sets a level on some targets, as cargo reads it.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file and a `CLIPPY_CONF_DIR` that names nothing are two), 3 git couldn't
-//! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
+//! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a finding that hangs on a `cfg` which nagz can't evaluate in a run with cargo's flags, a file that can't be read,
 //! nests too deep or is outside of the tree, one that `--fix` couldn't fix, a `mod` with no file, a `Cargo.toml` or `clippy.toml` that cargo or clippy
 //! refuses, a lint that a manifest or the command line names at deny and nagz doesn't check, or no lint on at all. What they only
 //! warn about is a warning on stderr. With `--doc-links`: 0, 1, 2 (a build without the feature too), 4 the workspace can't be
@@ -58,8 +65,8 @@
 
 use nagz::diagnostic::{self, Format};
 use nagz::{
-    CONF_DIR, Cache, CacheFile, Config, Fixes, Limits, Lint, Rustflags, Skip, conf_dir, fix_tree, git, lint_change, lint_tree,
-    read_rustflags, rustflags_from_env,
+    Build, CONF_DIR, Cache, CacheFile, Config, Configuration, Dir, Fixes, Limits, Lint, Report, Rustflags, Skip, conf_dir, configurations,
+    fix_tree, git, lint_builds, lint_change, lint_tree, read_rustflags, rustflags_from_env,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -80,7 +87,9 @@ struct Args {
     allow_dirty: bool,
     allow_no_vcs: bool,
     private_items: bool,
-    packages: Vec<String>,
+    /// What cargo's flags say.
+    build: Build,
+    config_set: Option<PathBuf>,
     /// A `--preview`, a `--check-cfg-off`, or a `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
     levels: bool,
 }
@@ -93,6 +102,9 @@ impl Args {
         let mut root = None;
         let mut limited = false;
         while let Some(arg) = args.next() {
+            if out.build.take(&arg, &mut || args.next())? {
+                continue;
+            }
             let mut value = |what: &str| args.next().filter(|v| !v.starts_with('-')).ok_or_else(|| format!("{arg} needs {what}"));
             match arg.as_str() {
                 "--cache" => out.cache_file = Some(value("a file")?.into()),
@@ -152,7 +164,7 @@ impl Args {
                 "--allow-dirty" => out.allow_dirty = true,
                 "--allow-no-vcs" => out.allow_no_vcs = true,
                 "--document-private-items" => out.private_items = true,
-                "--package" | "-p" => out.packages.push(value("a package's name")?),
+                "--config-set" => out.config_set = Some(value("a file")?.into()),
                 option if option.starts_with('-') => return Err(format!("unknown argument {option}")),
                 _ if root.is_none() => root = Some(arg),
                 _ => return Err(format!("{arg}: there is a directory already")),
@@ -195,8 +207,33 @@ impl Args {
         if !self.fix && (self.allow_dirty || self.allow_no_vcs) {
             return Err("--allow-dirty and --allow-no-vcs go with --fix".into());
         }
-        if !self.doc_links && (self.private_items || !self.packages.is_empty()) {
-            return Err("--document-private-items and --package go with --doc-links".into());
+        if !self.doc_links && self.private_items {
+            return Err("--document-private-items goes with --doc-links".into());
+        }
+        self.check_build()
+    }
+
+    /// What cargo's flags and `--config-set` don't go with.
+    fn check_build(&self) -> Result<(), String> {
+        let given = self.build != Build::default();
+        if self.doc_links {
+            let packages = Build::of_packages(self.build.packages.clone());
+            return if self.build == packages && self.config_set.is_none() {
+                Ok(())
+            } else {
+                Err("of cargo's flags for what is compiled, --doc-links takes --package alone".into())
+            };
+        }
+        if !given && self.config_set.is_none() {
+            return Ok(());
+        }
+        if given && self.config_set.is_some() {
+            return Err("--config-set has cargo's flags in its file: it takes none beside it".into());
+        }
+        if self.base.is_some() || self.types || self.fix || self.config.check_cfg_off {
+            return Err(
+                "cargo's flags and --config-set go with a run on the tree: they take no --base, --types, --fix or --check-cfg-off".into()
+            );
         }
         Ok(())
     }
@@ -236,14 +273,15 @@ fn main() {
         allow_dirty,
         allow_no_vcs,
         private_items,
-        packages,
+        build,
+        config_set,
         ..
     } = Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
         eprintln!("nagz: {why}");
         std::process::exit(2);
     });
     if doc_links {
-        std::process::exit(check_doc_links(&root, packages, private_items, config.deny_warnings));
+        std::process::exit(check_doc_links(&root, build.packages, private_items, config.deny_warnings));
     }
     // Not before: cargo gives rustdoc none of them.
     config.rustflags = rustflags().unwrap_or_else(|why| {
@@ -269,7 +307,7 @@ fn main() {
     let (cache_file, cache) = cache_file.map(|path| CacheFile::load(&path)).unzip();
     let mut cache: Cache = cache.unwrap_or_default();
     let loaded = started.elapsed();
-    let run = Run { format, threads, types, fix, allow_dirty, allow_no_vcs, started, loaded };
+    let run = Run { format, threads, types, fix, allow_dirty, allow_no_vcs, build, config_set, started, loaded };
     let code = if let Some(rev) = base {
         change(&root, &rev, format, &config, &mut cache, threads).unwrap_or_else(|e| {
             eprintln!("nagz --base: {e}");
@@ -288,6 +326,32 @@ fn main() {
         }
     }
     std::process::exit(code);
+}
+
+/// The configurations in the file of `--config-set`.
+fn read_set(path: &Path) -> Result<Vec<Configuration>, String> {
+    let shown = path.display();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("--config-set {shown}: {e}"))?;
+    configurations(&text).map_err(|why| format!("--config-set {shown}: {why}"))
+}
+
+/// For each finding, the names of the configurations of `set` that have it, whose places are `of`: none for a set of one without a name.
+fn in_configurations(of: &[Vec<usize>], set: &[Configuration]) -> Vec<String> {
+    if set.iter().all(|c| c.name.is_empty()) {
+        return Vec::new();
+    }
+    of.iter().map(|at| at.iter().map(|&i| set[i].name.as_str()).collect::<Vec<_>>().join(", ")).collect()
+}
+
+/// Print the findings of `report`, each with what `of` says of it, if anything.
+fn print_findings(format: Format, root: &Path, report: &Report, of: &[String]) {
+    for (i, (path, f)) in report.findings.iter().enumerate() {
+        match of.get(i) {
+            None => emit(format, root, path, f, ""),
+            Some(of) if format == Format::Human => emit(format, root, path, f, &format!(", in {of}")),
+            Some(of) => println!("{}", diagnostic::line_of(format, root, path, f, of)),
+        }
+    }
 }
 
 /// Whether `--fix` may write under `root`: nothing there that git couldn't give back.
@@ -332,6 +396,9 @@ struct Run {
     fix: bool,
     allow_dirty: bool,
     allow_no_vcs: bool,
+    /// What cargo's flags say.
+    build: Build,
+    config_set: Option<PathBuf>,
     started: Instant,
     /// How long the cache took to load.
     loaded: Duration,
@@ -339,12 +406,14 @@ struct Run {
 
 /// Lint the tree at `root`, after fixing it with `--fix`: print what is found; the code to exit with.
 fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
-    let Run { format, threads, types, fix, allow_dirty, allow_no_vcs, started, loaded } = *run;
+    let Run { format, threads, types, fix, allow_dirty, allow_no_vcs, started, loaded, ref build, ref config_set } = *run;
     if let Err(e) = std::fs::read_dir(root) {
         eprintln!("{}: not a directory that can be read: {e}", root.display());
         std::process::exit(2);
     }
     let mut fixes = Fixes::default();
+    // For each finding, the configurations that have it.
+    let mut of = Vec::new();
     let report = if fix {
         may_fix(root, allow_dirty, allow_no_vcs).unwrap_or_else(|why| {
             eprintln!("nagz --fix: {why}");
@@ -352,6 +421,16 @@ fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
         });
         let (report, made) = fix_tree(root, config, cache, threads);
         fixes = made;
+        report
+    } else if *build != Build::default() || config_set.is_some() {
+        let one = || Ok(vec![Configuration { name: String::new(), build: build.clone() }]);
+        let set = config_set.as_deref().map_or_else(one, read_set);
+        let found = set.and_then(|set| Ok((lint_builds(&Dir::new(root), config, &set, cache, threads)?, set)));
+        let ((report, places), set) = found.unwrap_or_else(|why| {
+            eprintln!("nagz: {why}");
+            std::process::exit(2);
+        });
+        of = in_configurations(&places, &set);
         report
     } else if types {
         with_types(root, config, cache, threads)
@@ -364,9 +443,7 @@ fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
         eprintln!("{}: no Rust file to check", root.display());
         std::process::exit(2);
     }
-    for (path, f) in &report.findings {
-        emit(format, root, path, f, "");
-    }
+    print_findings(format, root, &report, &of);
     note_fixes(&fixes);
     eprintln!(
         "files={} lints={} cache_hits={} findings={} threads={threads} cache_load_ms={} total_ms={}",
@@ -380,6 +457,9 @@ fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
     note_skipped(&report.skipped);
     note_lints(&report.lints);
     note_unseen(&report.guessed, &report.alone);
+    for path in &report.unloaded {
+        eprintln!("note: {path} wasn't linted: no crate is seen to load it");
+    }
     warn(&report.warnings);
     let denied = report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny);
     let code = exit_code(denied, &unchecked, &[]);

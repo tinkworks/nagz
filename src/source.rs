@@ -159,11 +159,12 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         let Some(node) = node_at(file, site.range) else { continue };
         // What is in a macro's arguments has no node of its own: it is where the call is.
         let call = around_macros(&node);
-        let exact =
-            call.is_some() || matches!(site.lint, Lint::DisallowedMethods | Lint::ReversedEmptyRanges | Lint::UnneededStructPattern);
+        let exact = call.is_some()
+            || site.within.is_some()
+            || matches!(site.lint, Lint::DisallowedMethods | Lint::ReversedEmptyRanges | Lint::UnneededStructPattern);
         let start = if exact { site.range.start() } else { tokens::expr_start(&node) };
         let (line, column) = lines.position(text, start);
-        let node = call.unwrap_or(node);
+        let Some(node) = site.within.map_or(call.or(Some(node)), |within| call_or_node_at(file, within)) else { continue };
         let attrs = Rc::new(site.attrs.clone());
         let scope = tokens::Scope { attrs, constant: site.constant, allowing: site.allowing, ..tokens::Scope::default() };
         if site.lint == Lint::DisallowedMethods {
@@ -191,8 +192,7 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     }
     // What a macro makes is at the levels of its call, or of its arguments when they have all of it.
     for made in made {
-        let Some(node) = node_at(file, made.call) else { continue };
-        let node = around_macros(&node).unwrap_or(node);
+        let Some(node) = call_or_node_at(file, made.call) else { continue };
         let scope = tokens::Scope { attrs: Rc::new(made.attrs.clone()), constant: made.constant, ..tokens::Scope::default() };
         if made.lint == Lint::DisallowedMethods {
             let found = of_lists(&node, &scope, &|path| made.paths.iter().any(|p| **p == *path));
@@ -245,6 +245,12 @@ fn node_at(file: &SourceFile, range: ra_ap_syntax::TextRange) -> Option<SyntaxNo
         NodeOrToken::Node(node) => Some(node),
         NodeOrToken::Token(token) => token.parent(),
     }
+}
+
+/// [`node_at`], or the outermost macro call that it is in.
+#[cfg(feature = "types")]
+fn call_or_node_at(file: &SourceFile, range: ra_ap_syntax::TextRange) -> Option<SyntaxNode> {
+    node_at(file, range).map(|node| around_macros(&node).unwrap_or(node))
 }
 
 /// What the types say of one file.

@@ -427,6 +427,7 @@ pub(super) fn read(of: &Of<'_>, items: &Items, wanted: &Wanted, out: &mut Found)
                 key,
                 verdict,
                 allowing: None,
+                within: None,
                 constant: false,
                 attrs: attrs(),
                 paths: paths_of(),

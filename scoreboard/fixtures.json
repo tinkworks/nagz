@@ -1,11 +1,11 @@
 {
   "clippy::allow_attributes": {
-    "both": 445,
+    "both": 450,
     "nagz_only": 0,
     "clippy_only": 15
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 633,
+    "both": 640,
     "nagz_only": 0,
     "clippy_only": 17
   },
@@ -23,6 +23,16 @@
     "both": 11,
     "nagz_only": 0,
     "clippy_only": 0
+  },
+  "clippy::await_holding_lock": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 30
+  },
+  "clippy::await_holding_refcell_ref": {
+    "both": 0,
+    "nagz_only": 0,
+    "clippy_only": 15
   },
   "clippy::blanket_clippy_restriction_lints": {
     "both": 11,
@@ -1065,7 +1075,7 @@
     "clippy_only": 4
   },
   "clippy::unused_async": {
-    "both": 36,
+    "both": 41,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1090,7 +1100,7 @@
     "clippy_only": 0
   },
   "clippy::unwrap_used": {
-    "both": 64,
+    "both": 93,
     "nagz_only": 0,
     "clippy_only": 0
   },

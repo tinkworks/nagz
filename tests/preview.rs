@@ -160,13 +160,13 @@ fn a_name_that_nagz_does_not_know_is_refused() {
 
 #[test]
 fn what_is_named_and_not_checked_is_said_and_fails_at_deny() {
-    // `await_holding_lock` isn't ported; `dead_code` is rustc's to check, and a group names no lint.
-    let lints = "[lints.rust]\ndead_code = \"deny\"\n[lints.clippy]\nall = { level = \"deny\", priority = -1 }\ntodo = \"deny\"\nawait_holding_lock = \"deny\"\nunwrap_used = \"warn\"\ndbg_macro = \"allow\"\n";
+    // `large_futures` isn't ported; `dead_code` is rustc's to check, and a group names no lint.
+    let lints = "[lints.rust]\ndead_code = \"deny\"\n[lints.clippy]\nall = { level = \"deny\", priority = -1 }\ntodo = \"deny\"\nlarge_futures = \"deny\"\nunwrap_used = \"warn\"\ndbg_macro = \"allow\"\n";
     let report = run(lints, LIB, &with(&["clippy::exit"]));
     let why = reasons(&report);
     assert_eq!(report.unchecked().len(), 1, "{why}");
     assert!(why.starts_with("Cargo.toml: ") && why.contains("`clippy::todo` (preview)"), "{why}");
-    assert!(why.contains("`clippy::await_holding_lock` (not ported)"), "{why}");
+    assert!(why.contains("`clippy::large_futures` (not ported)"), "{why}");
     assert!(!why.contains("unwrap_used") && !why.contains("dead_code") && !why.contains("dbg_macro"), "{why}");
     let notes = report.lints.notes();
     assert!(notes[0].starts_with("3 of the lints") && notes[0].contains("`clippy::unwrap_used` (preview)"), "{notes:?}");
@@ -199,7 +199,7 @@ fn what_is_named_and_not_checked_is_said_and_fails_at_deny() {
     assert_eq!(run(denied, LIB, &config).unchecked(), []);
 
     // Leaving the two to clippy, or checking what can be checked, settles it.
-    let settled = format!("{lints}[package.metadata.nagz]\npreview = [\"clippy::todo\"]\noff = [\"clippy::await_holding_lock\"]\n");
+    let settled = format!("{lints}[package.metadata.nagz]\npreview = [\"clippy::todo\"]\noff = [\"clippy::large_futures\"]\n");
     assert_eq!(run(&settled, LIB, &Config::default()).unchecked(), []);
 }
 
