@@ -509,19 +509,30 @@ fn unit_expected(mut o: Option<String>) {
 }
 
 #[expect(clippy::match_as_ref)]
-fn as_ref_expected(o: &Option<String>) -> Option<&String> {
+fn as_ref_expected(o: &Option<String>) {
     match *o {
         Some(ref x) => Some(x),
         None => None,
-    }
+    };
 }
 
 #[cfg_attr(all(), expect(clippy::complexity))]
-fn as_ref_expected_by_group(o: &Option<String>) -> Option<&String> {
+fn as_ref_expected_by_group(o: &Option<String>) {
     match *o {
         Some(ref x) => Some(x),
         None => None,
-    }
+    };
+}
+
+// What allows `warnings` doesn't allow what an `expect` names.
+#[allow(warnings)]
+#[deny(clippy::manual_map)]
+fn as_ref_expected_without_warnings(o: &Option<String>) {
+    #[expect(clippy::match_as_ref)]
+    match *o {
+        Some(ref x) => Some(x),
+        None => None,
+    };
 }
 
 #[allow(clippy::style)]
