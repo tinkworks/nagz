@@ -143,7 +143,7 @@ fn rems(x: u32, s: &str) {
     let _ = ex!(x) % 1;
     let _ = same!(rem1!(x));
 }
-fn lits(p: *const u8) {
+fn literals(p: *const u8) {
     let _ = pi!();
     let _ = same!(3.14159);
     let _ = ex!(3.14159);

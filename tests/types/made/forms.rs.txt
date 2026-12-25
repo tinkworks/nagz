@@ -203,7 +203,7 @@ fn rems(x: u32, y: F, v: i32) {
     let _ = same!(1 % 1 % 1);
     let _ = same!(x % (2 - 1));
 }
-fn lits(p: *const u8, f: f64) {
+fn literals(p: *const u8, f: f64) {
     use std::ptr::null;
     let _ = z1!(0);
     let _ = z2!(*const u8);
