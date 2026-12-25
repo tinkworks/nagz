@@ -1,0 +1,173 @@
+# The lints for which clippy asks rustc for more than types (#111): the value of a constant or the length of an array, the MIR of
+# a body, or the layout of a type. README, "Which engine answers a lint", has the counts and what stays with rustc.
+#
+# A line for each lint, sorted:
+#   group   clippy's
+#   files   where clippy asks, in clippy_lints/src
+#   asks    what a search of those files finds: "const", "mir", "layout" (the patterns are in scripts/engines.py)
+#   engine  what answers it in nagz, now or once it is ported, read by hand from clippy's source:
+#             "syntax"  the text; the lint is ported so
+#             "types"   rust-analyzer's types are enough: the search found something that asks for less, and `why` says what
+#             "const"   src/types/consts.rs, which folds as clippy does and has a named constant or a length from rust-analyzer
+#             "mir"     the control flow of a body, from rust-analyzer's MIR or, of an `async` one, which that hasn't, nagz's own
+#             "layout"  rust-analyzer's layouts, or rustc's own from a probe (spike/hir, #32). Never of a future: rust-analyzer's
+#                       size of one is that of its captures alone
+#             "rustc"   nothing in nagz: the lint stays with clippy, and `why` says why
+#   why     where the rest doesn't say it
+#
+# Not here: a lint that only compares two expressions, for which clippy folds constants too (`SpanlessEq`; nagz has that in
+# src/syntax/flow/spanless.rs), and one that only looks for a literal.
+#
+# `python3 -I scripts/engines.py <rust-clippy checkout at the tag below>` compares this with clippy's source: a place that asks and has
+# no lint here, or the other way around, is an error. src/engines.rs compares it with nagz's lints and the README.
+
+clippy = "rust-1.100.0"
+
+[lints]
+absurd_extreme_comparisons = { group = "correctness", files = ["operators/absurd_extreme_comparisons.rs"], asks = ["const"], engine = ["const"] }
+arithmetic_side_effects = { group = "restriction", files = ["operators/arithmetic_side_effects.rs"], asks = ["const"], engine = ["const"] }
+as_ptr_cast_mut = { group = "nursery", files = ["casts/as_ptr_cast_mut.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
+assertions_on_constants = { group = "style", files = ["assertions_on_constants.rs"], asks = ["const"], engine = ["const"] }
+assign_op_pattern = { group = "style", files = ["operators/assign_op_pattern.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+assigning_clones = { group = "pedantic", files = ["assigning_clones.rs"], asks = ["mir"], engine = ["mir"], why = "whether what is cloned borrows from what is assigned: a relation over the assignments and calls of a body" }
+await_holding_invalid_type = { group = "suspicious", files = ["await_holding_invalid.rs"], asks = ["mir"], engine = ["syntax"] }
+await_holding_lock = { group = "suspicious", files = ["await_holding_invalid.rs"], asks = ["mir"], engine = ["mir"], why = "rust-analyzer lowers no `.await`: nagz lowers the guards itself (src/types/awaits/)" }
+await_holding_refcell_ref = { group = "suspicious", files = ["await_holding_invalid.rs"], asks = ["mir"], engine = ["mir"], why = "rust-analyzer lowers no `.await`: nagz lowers the guards itself (src/types/awaits/)" }
+bad_bit_mask = { group = "correctness", files = ["operators/bit_mask.rs"], asks = ["const"], engine = ["const"] }
+borrow_deref_ref = { group = "complexity", files = ["borrow_deref_ref.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
+borrow_interior_mutable_const = { group = "style", files = ["non_copy_const.rs"], asks = ["const", "mir", "layout"], engine = ["const"], why = "the value of a constant, down to which variant it is; the `mir` is the type of that value" }
+boxed_local = { group = "perf", files = ["escape.rs"], asks = ["mir", "layout"], engine = ["layout"], why = "the size of what is boxed; how a body uses a place: clippy walks its expressions for that, not its MIR" }
+cast_enum_truncation = { group = "suspicious", files = ["casts/cast_possible_truncation.rs", "casts/utils.rs"], asks = ["const"], engine = ["const"], why = "the discriminants of an enum" }
+cast_nan_to_int = { group = "suspicious", files = ["casts/cast_nan_to_int.rs"], asks = ["const"], engine = ["const"] }
+cast_possible_truncation = { group = "pedantic", files = ["casts/cast_possible_truncation.rs", "casts/utils.rs"], asks = ["const"], engine = ["const"] }
+cast_ptr_alignment = { group = "pedantic", files = ["casts/cast_ptr_alignment.rs"], asks = ["layout"], engine = ["layout"] }
+cast_sign_loss = { group = "pedantic", files = ["casts/cast_sign_loss.rs"], asks = ["const"], engine = ["const"] }
+cast_slice_different_sizes = { group = "correctness", files = ["casts/cast_slice_different_sizes.rs"], asks = ["layout"], engine = ["layout"] }
+chunks_exact_to_as_chunks = { group = "style", files = ["methods/chunks_exact_to_as_chunks.rs"], asks = ["const"], engine = ["types"], why = "which functions are `const`, and no value" }
+cloned_ref_to_slice_refs = { group = "perf", files = ["cloned_ref_to_slice_refs.rs"], asks = ["const"], engine = ["types"], why = "which functions are `const`, and no value" }
+collapsible_match = { group = "style", files = ["matches/collapsible_match.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+const_is_empty = { group = "suspicious", files = ["methods/is_empty.rs"], asks = ["const"], engine = ["const"], why = "whether a string or an array is empty: nagz's folding has neither yet" }
+declare_interior_mutable_const = { group = "suspicious", files = ["non_copy_const.rs"], asks = ["const", "mir", "layout"], engine = ["const"], why = "the value of a constant, down to which variant it is; the `mir` is the type of that value" }
+default_union_representation = { group = "restriction", files = ["default_union_representation.rs"], asks = ["layout"], engine = ["layout"] }
+duration_suboptimal_units = { group = "pedantic", files = ["duration_suboptimal_units.rs"], asks = ["const"], engine = ["const"] }
+duration_subsec = { group = "complexity", files = ["operators/duration_subsec.rs"], asks = ["const"], engine = ["const"] }
+eager_transmute = { group = "correctness", files = ["transmute/eager_transmute.rs"], asks = ["layout"], engine = ["layout"], why = "which values a type never has" }
+enum_clike_unportable_variant = { group = "correctness", files = ["enum_clike.rs"], asks = ["const"], engine = ["const"], why = "the discriminants of an enum" }
+erasing_op = { group = "correctness", files = ["operators/erasing_op.rs"], asks = ["const"], engine = ["const"] }
+explicit_iter_loop = { group = "pedantic", files = ["loops/explicit_iter_loop.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+float_arithmetic = { group = "restriction", files = ["operators/numeric_arithmetic.rs"], asks = ["const"], engine = ["const"] }
+float_cmp = { group = "pedantic", files = ["operators/float_cmp.rs"], asks = ["const"], engine = ["const"] }
+float_cmp_const = { group = "restriction", files = ["operators/float_cmp.rs"], asks = ["const"], engine = ["const"] }
+get_unwrap = { group = "restriction", files = ["methods/utils.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+identity_op = { group = "complexity", files = ["operators/identity_op.rs"], asks = ["const"], engine = ["const"] }
+if_not_else = { group = "pedantic", files = ["if_not_else.rs"], asks = ["const"], engine = ["syntax"] }
+if_then_some_else_none = { group = "restriction", files = ["if_then_some_else_none.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+ifs_same_cond = { group = "correctness", files = ["ifs/mod.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+implicit_saturating_add = { group = "style", files = ["implicit_saturating_add.rs"], asks = ["const"], engine = ["const"] }
+impossible_comparisons = { group = "correctness", files = ["operators/const_comparisons.rs"], asks = ["const"], engine = ["const"] }
+imprecise_flops = { group = "nursery", files = ["floating_point_arithmetic/expm1.rs", "floating_point_arithmetic/hypot.rs", "floating_point_arithmetic/ln1p.rs", "floating_point_arithmetic/powf.rs"], asks = ["const"], engine = ["const"] }
+index_refutable_slice = { group = "pedantic", files = ["index_refutable_slice.rs"], asks = ["const"], engine = ["const"] }
+indexing_slicing = { group = "restriction", files = ["indexing_slicing.rs"], asks = ["const"], engine = ["syntax"] }
+ineffective_bit_mask = { group = "correctness", files = ["operators/bit_mask.rs"], asks = ["const"], engine = ["const"] }
+invalid_regex = { group = "correctness", files = ["regex.rs"], asks = ["const"], engine = ["const"], why = "the text of a string: nagz's folding has no strings yet" }
+invalid_upcast_comparisons = { group = "pedantic", files = ["operators/invalid_upcast_comparisons.rs"], asks = ["const", "layout"], engine = ["const"], why = "the layout is the width of an integer, which its type says" }
+ip_constant = { group = "pedantic", files = ["methods/ip_constant.rs"], asks = ["const"], engine = ["const"] }
+is_digit_ascii_radix = { group = "style", files = ["methods/is_digit_ascii_radix.rs"], asks = ["const"], engine = ["const"] }
+iter_cloned_collect = { group = "style", files = ["methods/utils.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+iter_count = { group = "complexity", files = ["methods/utils.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+iter_next_slice = { group = "style", files = ["methods/utils.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+iter_nth_zero = { group = "style", files = ["methods/iter_nth_zero.rs"], asks = ["const"], engine = ["const"] }
+iter_out_of_bounds = { group = "suspicious", files = ["methods/iter_out_of_bounds.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+iter_overeager_cloned = { group = "perf", files = ["methods/iter_overeager_cloned.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+iter_skip_zero = { group = "correctness", files = ["methods/iter_skip_zero.rs"], asks = ["const"], engine = ["const"] }
+iterator_step_by_zero = { group = "correctness", files = ["methods/iterator_step_by_zero.rs"], asks = ["const"], engine = ["const"] }
+large_const_arrays = { group = "perf", files = ["large_const_arrays.rs"], asks = ["const", "layout"], engine = ["const", "layout"] }
+large_enum_variant = { group = "perf", files = ["large_enum_variant.rs"], asks = ["layout"], engine = ["layout"], why = "spike/hir has it (#32)" }
+large_futures = { group = "pedantic", files = ["large_futures.rs"], asks = ["layout"], engine = ["rustc"], why = "a future's size is that of the locals it keeps: rust-analyzer's layout of one has its captures alone, and nagz's own lowering follows guards alone" }
+large_stack_arrays = { group = "pedantic", files = ["large_stack_arrays.rs"], asks = ["const", "layout"], engine = ["const", "layout"] }
+large_stack_frames = { group = "nursery", files = ["large_stack_frames.rs"], asks = ["mir", "layout"], engine = ["rustc"], why = "it adds up every local of rustc's MIR, the temporaries that rustc makes among them, which are others in rust-analyzer's" }
+large_types_passed_by_value = { group = "pedantic", files = ["pass_by_ref_or_value.rs"], asks = ["layout"], engine = ["layout"] }
+literal_string_with_formatting_args = { group = "nursery", files = ["literal_string_with_formatting_args.rs"], asks = ["mir"], engine = ["types"], why = "the names of the locals of a body, and nothing else of its MIR" }
+manual_assert_eq = { group = "pedantic", files = ["manual_assert_eq.rs"], asks = ["const"], engine = ["const"] }
+manual_clamp = { group = "complexity", files = ["manual_clamp.rs"], asks = ["const"], engine = ["const"] }
+manual_contains = { group = "perf", files = ["methods/manual_contains.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+manual_dangling_ptr = { group = "style", files = ["casts/manual_dangling_ptr.rs"], asks = ["layout"], engine = ["layout"] }
+manual_is_finite = { group = "style", files = ["manual_float_methods.rs"], asks = ["const"], engine = ["const"] }
+manual_is_infinite = { group = "style", files = ["manual_float_methods.rs"], asks = ["const"], engine = ["const"] }
+manual_is_multiple_of = { group = "complexity", files = ["operators/manual_is_multiple_of.rs"], asks = ["const"], engine = ["const"] }
+manual_memcpy = { group = "perf", files = ["loops/manual_memcpy.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+manual_option_zip = { group = "complexity", files = ["methods/manual_option_zip.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+manual_pattern_char_comparison = { group = "style", files = ["string_patterns.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+manual_range_contains = { group = "style", files = ["ranges.rs"], asks = ["const"], engine = ["const"] }
+manual_rem_euclid = { group = "complexity", files = ["manual_rem_euclid.rs"], asks = ["const"], engine = ["const"] }
+manual_rotate = { group = "style", files = ["manual_rotate.rs"], asks = ["const"], engine = ["const"] }
+manual_saturating_arithmetic = { group = "style", files = ["methods/manual_saturating_arithmetic.rs"], asks = ["layout"], engine = ["types"], why = "the width of an integer, which its type says" }
+manual_slice_fill = { group = "style", files = ["loops/manual_slice_fill.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+manual_split_once = { group = "complexity", files = ["methods/mod.rs", "methods/str_splitn.rs"], asks = ["const"], engine = ["const"] }
+manual_strip = { group = "complexity", files = ["manual_strip.rs"], asks = ["const"], engine = ["const"], why = "the length of a string: nagz's folding has no strings yet" }
+manual_unwrap_or = { group = "complexity", files = ["matches/manual_unwrap_or.rs"], asks = ["const"], engine = ["const"] }
+manual_unwrap_or_default = { group = "suspicious", files = ["matches/manual_unwrap_or.rs"], asks = ["const"], engine = ["types"], why = "the constant is for `manual_unwrap_or`, from the same file" }
+map_clone = { group = "style", files = ["methods/map_clone.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
+map_with_unused_argument_over_ranges = { group = "restriction", files = ["methods/map_with_unused_argument_over_ranges.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+match_overlapping_arm = { group = "style", files = ["matches/overlapping_arms.rs"], asks = ["const"], engine = ["const"] }
+min_max = { group = "correctness", files = ["minmax.rs"], asks = ["const"], engine = ["const"] }
+missing_const_for_fn = { group = "nursery", files = ["missing_const_for_fn.rs"], asks = ["mir"], engine = ["rustc"], why = "clippy judges each statement of rustc's finished MIR by rustc's rules for a `const fn`: rust-analyzer has no such rules, and its MIR drops what was moved out too" }
+missing_const_for_thread_local = { group = "perf", files = ["missing_const_for_thread_local.rs"], asks = ["mir"], engine = ["rustc"], why = "clippy judges each statement of rustc's finished MIR by rustc's rules for a `const fn`: rust-analyzer has no such rules, and its MIR drops what was moved out too" }
+modulo_arithmetic = { group = "restriction", files = ["operators/modulo_arithmetic.rs"], asks = ["const"], engine = ["const"] }
+modulo_one = { group = "correctness", files = ["operators/modulo_one.rs"], asks = ["const"], engine = ["const"], why = "without `--types` nagz has the literals" }
+mut_range_bound = { group = "suspicious", files = ["loops/mut_range_bound.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+mutable_key_type = { group = "suspicious", files = ["mut_key.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+mutex_atomic = { group = "restriction", files = ["mutex_atomic.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
+mutex_integer = { group = "restriction", files = ["mutex_atomic.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
+needless_borrows_for_generic_args = { group = "style", files = ["needless_borrows_for_generic_args.rs"], asks = ["mir"], engine = ["mir"], why = "only for a borrow of a `&mut`: who else borrows it, and whether it is used once. For the rest types are enough" }
+needless_pass_by_ref_mut = { group = "nursery", files = ["needless_pass_by_ref_mut.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+needless_pass_by_value = { group = "pedantic", files = ["needless_pass_by_value.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+needless_range_loop = { group = "style", files = ["loops/needless_range_loop.rs"], asks = ["const"], engine = ["syntax"] }
+needless_splitn = { group = "complexity", files = ["methods/mod.rs", "methods/str_splitn.rs"], asks = ["const"], engine = ["const"] }
+obfuscated_if_else = { group = "style", files = ["methods/obfuscated_if_else.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+option_if_let_else = { group = "nursery", files = ["option_if_let_else.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+or_fun_call = { group = "nursery", files = ["methods/or_fun_call.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+out_of_bounds_indexing = { group = "correctness", files = ["indexing_slicing.rs"], asks = ["const"], engine = ["const"] }
+panicking_unwrap = { group = "correctness", files = ["unwrap.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+read_zero_byte_vec = { group = "nursery", files = ["read_zero_byte_vec.rs"], asks = ["const"], engine = ["const"] }
+readonly_write_lock = { group = "perf", files = ["methods/readonly_write_lock.rs"], asks = ["mir"], engine = ["mir"], why = "whether a guard is moved or borrowed mutably anywhere in a body" }
+redundant_clone = { group = "nursery", files = ["redundant_clone.rs"], asks = ["mir"], engine = ["rustc"], why = "it follows moves and drops through rustc's finished MIR: rust-analyzer's drops what was moved out too" }
+redundant_comparisons = { group = "correctness", files = ["operators/const_comparisons.rs"], asks = ["const"], engine = ["const"] }
+regex_creation_in_loops = { group = "perf", files = ["regex.rs"], asks = ["const", "mir"], engine = ["const", "mir"], why = "the text of a string, and whether the call is on a cycle of the control flow" }
+repeat_once = { group = "complexity", files = ["methods/repeat_once.rs"], asks = ["const"], engine = ["const"] }
+repeat_vec_with_capacity = { group = "suspicious", files = ["repeat_vec_with_capacity.rs"], asks = ["const"], engine = ["const"] }
+replace_box = { group = "perf", files = ["replace_box.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+reserve_after_initialization = { group = "complexity", files = ["reserve_after_initialization.rs"], asks = ["const"], engine = ["syntax"] }
+result_large_err = { group = "perf", files = ["functions/result.rs"], asks = ["layout"], engine = ["layout"] }
+reversed_empty_ranges = { group = "correctness", files = ["ranges.rs"], asks = ["const"], engine = ["const"] }
+single_match = { group = "style", files = ["matches/single_match.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+single_match_else = { group = "pedantic", files = ["matches/single_match.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+str_split_at_newline = { group = "pedantic", files = ["methods/str_split.rs"], asks = ["const"], engine = ["types"], why = "which functions are `const`, and no value" }
+suboptimal_flops = { group = "nursery", files = ["floating_point_arithmetic/custom_abs.rs", "floating_point_arithmetic/log_base.rs", "floating_point_arithmetic/powf.rs", "floating_point_arithmetic/powi.rs", "floating_point_arithmetic/radians.rs"], asks = ["const"], engine = ["const"] }
+suspicious_splitn = { group = "correctness", files = ["methods/mod.rs"], asks = ["const"], engine = ["const"] }
+trailing_empty_array = { group = "nursery", files = ["trailing_empty_array.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+transmute_null_to_fn = { group = "correctness", files = ["transmute/transmute_null_to_fn.rs"], asks = ["const"], engine = ["const"], why = "a null pointer: nagz's folding has no pointers yet" }
+transmute_undefined_repr = { group = "nursery", files = ["transmute/transmute_undefined_repr.rs"], asks = ["layout"], engine = ["layout"] }
+transmuting_null = { group = "correctness", files = ["transmute/transmuting_null.rs"], asks = ["const"], engine = ["const"], why = "a null pointer: nagz's folding has no pointers yet" }
+trivial_regex = { group = "nursery", files = ["regex.rs"], asks = ["const"], engine = ["const"], why = "the text of a string: nagz's folding has no strings yet" }
+trivially_copy_pass_by_ref = { group = "pedantic", files = ["pass_by_ref_or_value.rs"], asks = ["layout"], engine = ["layout"] }
+tuple_array_conversions = { group = "nursery", files = ["tuple_array_conversions.rs"], asks = ["const"], engine = ["const"], why = "the length of an array" }
+unchecked_time_subtraction = { group = "pedantic", files = ["time_subtraction.rs"], asks = ["const"], engine = ["const"] }
+uninit_assumed_init = { group = "correctness", files = ["methods/uninit_assumed_init.rs"], asks = ["layout"], engine = ["layout"] }
+uninit_vec = { group = "correctness", files = ["uninit_vec.rs"], asks = ["const", "layout"], engine = ["layout"], why = "the constant is a capacity, which changes nothing here" }
+unnecessary_box_returns = { group = "pedantic", files = ["unnecessary_box_returns.rs"], asks = ["layout"], engine = ["layout"] }
+unnecessary_lazy_evaluations = { group = "style", files = ["methods/unnecessary_lazy_eval.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+unnecessary_map_or = { group = "style", files = ["methods/unnecessary_map_or.rs"], asks = ["const"], engine = ["const"] }
+unnecessary_min_or_max = { group = "complexity", files = ["methods/unnecessary_min_or_max.rs"], asks = ["const"], engine = ["const"] }
+unnecessary_to_owned = { group = "perf", files = ["methods/unnecessary_to_owned.rs"], asks = ["mir"], engine = ["types"], why = "only `Mutability` or `Pinnedness` comes from `mir`" }
+unnecessary_unwrap = { group = "complexity", files = ["unwrap.rs"], asks = ["mir"], engine = ["types"], why = "how a body uses a place: clippy walks its expressions for that, not its MIR" }
+unsound_collection_transmute = { group = "correctness", files = ["transmute/utils.rs"], asks = ["layout"], engine = ["layout"] }
+unwrap_or_default = { group = "style", files = ["methods/or_fun_call.rs"], asks = ["const"], engine = ["const"], why = "whether an expression is cheap and can't panic" }
+useless_vec = { group = "perf", files = ["useless_vec.rs"], asks = ["const", "layout"], engine = ["const", "layout"] }
+vec_box = { group = "complexity", files = ["types/vec_box.rs"], asks = ["layout"], engine = ["layout"] }
+vec_init_then_push = { group = "perf", files = ["vec_init_then_push.rs"], asks = ["const"], engine = ["const"] }
+volatile_composites = { group = "nursery", files = ["volatile_composites.rs"], asks = ["layout"], engine = ["layout"] }
+while_immutable_condition = { group = "correctness", files = ["loops/while_immutable_condition.rs"], asks = ["const"], engine = ["const"] }
+zero_divided_by_zero = { group = "complexity", files = ["zero_div_zero.rs"], asks = ["const"], engine = ["const"] }
+zero_sized_map_values = { group = "pedantic", files = ["zero_sized_map_values.rs"], asks = ["layout"], engine = ["layout"] }
+zst_offset = { group = "correctness", files = ["methods/zst_offset.rs"], asks = ["layout"], engine = ["layout"] }
