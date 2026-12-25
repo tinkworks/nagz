@@ -46,7 +46,7 @@ pub(super) fn may_report(text: &str) -> bool {
 
 /// How many `#` the raw string with `max` of them and `content` needs, as clippy counts: the longest run of a quote and
 /// the hashes after it, that doesn't end the count where it is `max`.
-fn hashes_needed(content: &str, max: usize) -> usize {
+pub(crate) fn hashes_needed(content: &str, max: usize) -> usize {
     let (mut following_quote, mut required, mut most) = (false, 0, 0);
     // One more byte than there is, so that a string ending in hashes is counted.
     for b in content.bytes().chain(std::iter::once(0)) {

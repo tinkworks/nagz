@@ -1,4 +1,5 @@
 //! `nagz [root] [--message-format human|json|short] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--check-cfg-off] [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
+//! `nagz [root] --fix [--allow-dirty] [--allow-no-vcs] [the options above, but --base]`
 //! `nagz [root] --types [the options above, but --base and --skip]`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
@@ -31,6 +32,10 @@
 //! and none of the lints is on for it.
 //! `manual_map` and `unneeded_struct_pattern` are checked with it alone.
 //!
+//! With `--fix` it first writes what clippy would for the findings whose suggestion is machine-applicable, as `cargo clippy --fix`
+//! does, and prints what is left. It refuses a tree with changes that aren't committed, unless `--allow-dirty` says otherwise, and one that git
+//! doesn't have, unless `--allow-no-vcs` does. A file that the edits would leave not parsing is left as it is.
+//!
 //! With `--doc-links`, in a build with the `types` feature, it prints instead what `cargo doc` reports of the links in
 //! the workspace's docs.
 //!
@@ -44,7 +49,7 @@
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file and a `CLIPPY_CONF_DIR` that names nothing are two), 3 git couldn't
 //! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
-//! nests too deep or is outside of the tree, a `mod` with no file, a `Cargo.toml` or `clippy.toml` that cargo or clippy
+//! nests too deep or is outside of the tree, one that `--fix` couldn't fix, a `mod` with no file, a `Cargo.toml` or `clippy.toml` that cargo or clippy
 //! refuses, a lint that a manifest or the command line names at deny and nagz doesn't check, or no lint on at all. What they only
 //! warn about is a warning on stderr. With `--doc-links`: 0, 1, 2 (a build without the feature too), 4 the workspace can't be
 //! loaded, so nothing was checked, 5 part of it can't be resolved, so the findings printed may not be right or all, whatever
@@ -52,8 +57,8 @@
 
 use nagz::diagnostic::{self, Format};
 use nagz::{
-    CONF_DIR, Cache, CacheFile, Config, Limits, Lint, Rustflags, Skip, conf_dir, git, lint_change, lint_tree, read_rustflags,
-    rustflags_from_env,
+    CONF_DIR, Cache, CacheFile, Config, Fixes, Limits, Lint, Rustflags, Skip, conf_dir, fix_tree, git, lint_change, lint_tree,
+    read_rustflags, rustflags_from_env,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -70,6 +75,9 @@ struct Args {
     format: Format,
     doc_links: bool,
     types: bool,
+    fix: bool,
+    allow_dirty: bool,
+    allow_no_vcs: bool,
     private_items: bool,
     packages: Vec<String>,
     /// A `--preview`, a `--check-cfg-off`, or a `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
@@ -139,6 +147,9 @@ impl Args {
                 "--base" => out.base = Some(value("a revision")?),
                 "--doc-links" => out.doc_links = true,
                 "--types" => out.types = true,
+                "--fix" => out.fix = true,
+                "--allow-dirty" => out.allow_dirty = true,
+                "--allow-no-vcs" => out.allow_no_vcs = true,
                 "--document-private-items" => out.private_items = true,
                 "--package" | "-p" => out.packages.push(value("a package's name")?),
                 option if option.starts_with('-') => return Err(format!("unknown argument {option}")),
@@ -150,31 +161,43 @@ impl Args {
         if !out.root.is_dir() {
             return Err(format!("{}: not a directory", out.root.display()));
         }
-        if limited && out.cache_file.is_none() {
+        out.check(limited)?;
+        Ok(out)
+    }
+
+    /// Whether the options go together; `limited` says that the cache has a limit.
+    fn check(&self, limited: bool) -> Result<(), String> {
+        if limited && self.cache_file.is_none() {
             return Err("--cache-max-age and --cache-max-size go with --cache".into());
         }
-        if out.doc_links
-            && (out.base.is_some()
-                || out.cache_file.is_some()
-                || !out.config.force_warn.is_empty()
-                || !out.config.skip.is_empty()
-                || out.levels)
+        if self.doc_links
+            && (self.base.is_some()
+                || self.cache_file.is_some()
+                || !self.config.force_warn.is_empty()
+                || !self.config.skip.is_empty()
+                || self.levels)
         {
             return Err(
                 "--doc-links reads the whole workspace: it takes no --base, --cache, --preview, --check-cfg-off, --force-warn, --skip, -W, -A, -D or -F of a lint"
                     .into(),
             );
         }
-        if out.doc_links && out.format != Format::Human {
+        if self.doc_links && self.format != Format::Human {
             return Err("--message-format goes with the lints, not with --doc-links".into());
         }
-        if out.types && (out.base.is_some() || out.doc_links || !out.config.skip.is_empty()) {
+        if self.types && (self.base.is_some() || self.doc_links || !self.config.skip.is_empty()) {
             return Err("--types reads the whole workspace: it takes no --base, --doc-links or --skip".into());
         }
-        if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
+        if self.fix && (self.base.is_some() || self.types || self.doc_links) {
+            return Err("--fix fixes what a run on the whole tree finds: it takes no --base, --types or --doc-links".into());
+        }
+        if !self.fix && (self.allow_dirty || self.allow_no_vcs) {
+            return Err("--allow-dirty and --allow-no-vcs go with --fix".into());
+        }
+        if !self.doc_links && (self.private_items || !self.packages.is_empty()) {
             return Err("--document-private-items and --package go with --doc-links".into());
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -198,11 +221,26 @@ fn main() {
         println!("nagz {} (matches clippy {})", env!("CARGO_PKG_VERSION"), nagz::toolchain::CLIPPY);
         return;
     }
-    let Args { root, cache_file, limits, threads, mut config, base, format, doc_links, types, private_items, packages, .. } =
-        Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
-            eprintln!("nagz: {why}");
-            std::process::exit(2);
-        });
+    let Args {
+        root,
+        cache_file,
+        limits,
+        threads,
+        mut config,
+        base,
+        format,
+        doc_links,
+        types,
+        fix,
+        allow_dirty,
+        allow_no_vcs,
+        private_items,
+        packages,
+        ..
+    } = Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
+        eprintln!("nagz: {why}");
+        std::process::exit(2);
+    });
     if doc_links {
         std::process::exit(check_doc_links(&root, packages, private_items, config.deny_warnings));
     }
@@ -230,40 +268,14 @@ fn main() {
     let (cache_file, cache) = cache_file.map(|path| CacheFile::load(&path)).unzip();
     let mut cache: Cache = cache.unwrap_or_default();
     let loaded = started.elapsed();
+    let run = Run { format, threads, types, fix, allow_dirty, allow_no_vcs, started, loaded };
     let code = if let Some(rev) = base {
         change(&root, &rev, format, &config, &mut cache, threads).unwrap_or_else(|e| {
             eprintln!("nagz --base: {e}");
             std::process::exit(3);
         })
     } else {
-        if let Err(e) = std::fs::read_dir(&root) {
-            eprintln!("{}: not a directory that can be read: {e}", root.display());
-            std::process::exit(2);
-        }
-        let report = if types { with_types(&root, &config, &mut cache, threads) } else { lint_tree(&root, &config, &mut cache, threads) };
-        note_skips(&report.skips);
-        let unchecked = report.unchecked();
-        if report.files == 0 && report.unchecked_files().is_empty() {
-            eprintln!("{}: no Rust file to check", root.display());
-            std::process::exit(2);
-        }
-        for (path, f) in &report.findings {
-            emit(format, &root, path, f, "");
-        }
-        eprintln!(
-            "files={} lints={} cache_hits={} findings={} threads={threads} cache_load_ms={} total_ms={}",
-            report.files,
-            report.lints.on,
-            report.hits,
-            report.findings.len(),
-            loaded.as_millis(),
-            started.elapsed().as_millis()
-        );
-        note_skipped(&report.skipped);
-        note_lints(&report.lints);
-        note_unseen(&report.guessed, &report.alone);
-        warn(&report.warnings);
-        exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &unchecked, &[])
+        whole(&root, &config, &mut cache, &run)
     };
     if let Some(file) = cache_file {
         match file.save(cache, &limits, SystemTime::now()) {
@@ -275,6 +287,102 @@ fn main() {
         }
     }
     std::process::exit(code);
+}
+
+/// Whether `--fix` may write under `root`: nothing there that git couldn't give back.
+fn may_fix(root: &Path, allow_dirty: bool, allow_no_vcs: bool) -> Result<(), String> {
+    let dirty = match git::dirty(root) {
+        Ok(dirty) => dirty,
+        Err(_) if allow_no_vcs => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "git can't say what is committed here, so the edits may not be undone; --allow-no-vcs fixes all the same: {e}"
+            ));
+        }
+    };
+    if allow_dirty || dirty.is_empty() {
+        return Ok(());
+    }
+    let mut named = dirty.iter().take(10).map(|path| format!("\n  {path}")).collect::<String>();
+    if dirty.len() > 10 {
+        named += &format!("\n  and {} more", dirty.len() - 10);
+    }
+    Err(format!("these have changes that aren't committed; --allow-dirty fixes all the same:{named}"))
+}
+
+/// Say what `--fix` wrote, and what it didn't.
+fn note_fixes(fixes: &Fixes) {
+    for (path, count) in &fixes.fixed {
+        eprintln!("fixed {path} ({count} {})", if *count == 1 { "fix" } else { "fixes" });
+    }
+    for (path, why) in &fixes.refused {
+        eprintln!("error: {path} wasn't fixed: {why}");
+    }
+    if fixes.more {
+        eprintln!("note: --fix stopped after {} rounds with more to fix: run it again", Fixes::ROUNDS);
+    }
+}
+
+/// What a run on the whole tree is told, beside the levels.
+struct Run {
+    format: Format,
+    threads: usize,
+    types: bool,
+    fix: bool,
+    allow_dirty: bool,
+    allow_no_vcs: bool,
+    started: Instant,
+    /// How long the cache took to load.
+    loaded: Duration,
+}
+
+/// Lint the tree at `root`, after fixing it with `--fix`: print what is found; the code to exit with.
+fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
+    let Run { format, threads, types, fix, allow_dirty, allow_no_vcs, started, loaded } = *run;
+    if let Err(e) = std::fs::read_dir(root) {
+        eprintln!("{}: not a directory that can be read: {e}", root.display());
+        std::process::exit(2);
+    }
+    let mut fixes = Fixes::default();
+    let report = if fix {
+        may_fix(root, allow_dirty, allow_no_vcs).unwrap_or_else(|why| {
+            eprintln!("nagz --fix: {why}");
+            std::process::exit(2);
+        });
+        let (report, made) = fix_tree(root, config, cache, threads);
+        fixes = made;
+        report
+    } else if types {
+        with_types(root, config, cache, threads)
+    } else {
+        lint_tree(root, config, cache, threads)
+    };
+    note_skips(&report.skips);
+    let unchecked = report.unchecked();
+    if report.files == 0 && report.unchecked_files().is_empty() {
+        eprintln!("{}: no Rust file to check", root.display());
+        std::process::exit(2);
+    }
+    for (path, f) in &report.findings {
+        emit(format, root, path, f, "");
+    }
+    note_fixes(&fixes);
+    eprintln!(
+        "files={} lints={} cache_hits={} findings={} threads={threads} cache_load_ms={} total_ms={}",
+        report.files,
+        report.lints.on,
+        report.hits,
+        report.findings.len(),
+        loaded.as_millis(),
+        started.elapsed().as_millis()
+    );
+    note_skipped(&report.skipped);
+    note_lints(&report.lints);
+    note_unseen(&report.guessed, &report.alone);
+    warn(&report.warnings);
+    let denied = report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny);
+    let code = exit_code(denied, &unchecked, &[]);
+    if code == 0 && !fixes.refused.is_empty() { 4 } else { code }
 }
 
 /// `--message-format`'s value: cargo's `json-*` variants have no meaning here, so they are an error and not `json`.
