@@ -1,0 +1,8 @@
+//! The proc macros that `crates.rs.txt` calls.
+use proc_macro::TokenStream;
+#[proc_macro_attribute]
+pub fn same(_: TokenStream, item: TokenStream) -> TokenStream { item }
+#[proc_macro]
+pub fn give(item: TokenStream) -> TokenStream { item }
+#[proc_macro]
+pub fn make(_: TokenStream) -> TokenStream { "{ use std::io::Write; print!(\"a\\n\"); writeln!(std::io::stderr(), \"a\").unwrap(); concat!(\"a\"); }".parse().unwrap() }

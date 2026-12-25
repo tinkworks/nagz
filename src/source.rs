@@ -218,22 +218,29 @@ fn around_macros(node: &SyntaxNode) -> Option<SyntaxNode> {
 #[cfg(feature = "types")]
 fn candidates(file: &SourceFile) -> impl Iterator<Item = (Lint, SyntaxToken, TextSize)> {
     let tokens = file.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
-    tokens.filter_map(|token| {
+    tokens.flat_map(|token| {
         let start = token.text_range().start();
         // The syntax tier has what is outside of a macro's arguments, and in std's.
-        if let Some(lint) = made::lint_of(&token).filter(|_| token.parent().is_some_and(|tree| is_in_others_arguments(&tree))) {
-            return Some((lint, token, start));
+        let made = if token.parent().is_some_and(|tree| is_in_others_arguments(&tree)) { made::lints_of(&token) } else { Vec::new() };
+        if !made.is_empty() {
+            return made.into_iter().map(|lint| (lint, token.clone(), start)).collect();
         }
-        match token.kind() {
-            SyntaxKind::PERCENT => is_remainder(&token).then_some((Lint::ModuloOne, token, start)),
-            SyntaxKind::IDENT if token.text() == "chars" => Some((compared_chars(&token)?, token, start)),
-            SyntaxKind::IDENT => {
-                let (lint, end) = named_call(&token)?;
-                Some((lint, token, end))
-            }
-            _ => None,
-        }
+        Vec::from_iter(asked_of(token, start))
     })
+}
+
+/// What the lints that types answer look at from `token`, which is at `start`.
+#[cfg(feature = "types")]
+fn asked_of(token: SyntaxToken, start: TextSize) -> Option<(Lint, SyntaxToken, TextSize)> {
+    match token.kind() {
+        SyntaxKind::PERCENT => is_remainder(&token).then_some((Lint::ModuloOne, token, start)),
+        SyntaxKind::IDENT if token.text() == "chars" => Some((compared_chars(&token)?, token, start)),
+        SyntaxKind::IDENT => {
+            let (lint, end) = named_call(&token)?;
+            Some((lint, token, end))
+        }
+        _ => None,
+    }
 }
 
 /// Whether the tree of tokens `tree` is of a macro's arguments.

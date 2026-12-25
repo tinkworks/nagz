@@ -17,6 +17,10 @@ pub(crate) use approx_constant::known as known_constants;
 pub(crate) use casts_and_ranges::{PARENS, int_value, is_parenthesized_bound, is_zero_cast, parenthesized, zero_to};
 #[cfg(feature = "types")]
 pub(crate) use comparisons::{CMP_NULL, ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
+#[cfg(feature = "types")]
+pub(crate) use concat::{CONCAT, is_useless_as};
+#[cfg(feature = "types")]
+pub(crate) use std_calls::{C_STR_LITERALS, FROM_BYTES, FROM_PTR, MANUALLY, is_nul_terminated};
 
 use super::arguments::{self, OwnMacros};
 use super::{Place, Sink, bare};
@@ -171,7 +175,7 @@ pub(super) fn macro_call(
         && ast::MacroCall::cast(call.clone()).is_some_and(|c| arguments::is_std(&c, own))
         && concat::is_useless(call)
     {
-        sink(Lint::UselessConcat, call.text_range().start(), "unneeded use of `concat!` macro".into());
+        sink(Lint::UselessConcat, call.text_range().start(), concat::CONCAT.into());
     }
 }
 
@@ -205,26 +209,29 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::ExplicitWrite => {
             "`stdout` or `stderr` from a macro's `use` or from a glob of another crate; a `format_args!` inside another expression \
-             before `write_fmt`; code that a macro writes or in the arguments of a macro that isn't std's"
+             before `write_fmt`; a block that names the result (`{ let r = writeln!(stderr(), \"a\"); r }.unwrap()`), with `--types` too; \
+             code that a macro writes or in the arguments of a macro that isn't std's, which `--types` finds"
         }
         Lint::ManualCStrLiterals => {
             "an `edition` that a `[lib]` or a `[[bin]]` sets of its own isn't read; a `#[clippy::msrv]` on a `mod` of another file isn't applied in \
              that file; `CStr` from a macro's `use` or from a glob of another \
-             crate; code that a macro writes or in the arguments of a macro that isn't std's"
+             crate; code in the arguments of a macro that isn't std's, which `--types` finds"
         }
         Lint::ModuloOne => {
             "a divisor that is an unsigned 1 or a -1 and isn't a literal (`2 - 1`, `!0`, a named constant), which clippy evaluates with \
              its type; code that a macro writes, such as the body of a `macro_rules!`, and in the arguments of a macro that isn't std's. \
              `--types` finds them"
         }
-        Lint::UselessConcat => "a `concat!` in a `macro_rules!` body, and in the arguments of a macro that isn't std's",
+        Lint::UselessConcat => {
+            "a `concat!` in a `macro_rules!` body, and in the arguments of a macro that isn't std's, which `--types` finds"
+        }
         Lint::PrintLiteral
         | Lint::PrintWithNewline
         | Lint::PrintlnEmptyString
         | Lint::WriteLiteral
         | Lint::WriteWithNewline
         | Lint::WritelnEmptyString => {
-            "a call in a `macro_rules!` body or in the arguments of a macro that isn't std's; a format string that another macro \
+            "a call in the arguments of a macro that isn't std's, which `--types` finds; a format string that another macro \
              writes (`concat!`) is left alone, as clippy does"
         }
         _ => "",

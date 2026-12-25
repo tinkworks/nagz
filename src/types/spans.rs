@@ -6,10 +6,12 @@
 //! `$f:ident` and at the `%` for two `:tt`s. rust-analyzer doesn't keep the `$name`: it is read off the definition, between the
 //! tokens around it that the definition wrote.
 
-use ra_ap_hir_expand::{HirFileId, MacroCallId, resolve_span};
+use ra_ap_hir_expand::{HirFileId, InFile, MacroCallId, MacroDefId, resolve_span};
 use ra_ap_ide_db::RootDatabase;
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// A file and a place in it.
 pub(crate) type At = (FileId, TextRange);
@@ -62,9 +64,23 @@ impl Span {
     }
 }
 
+/// What was worked out of the expansions that were asked for, on any thread: many bodies may be of one.
+#[derive(Default)]
+pub(super) struct Spans(Mutex<HashMap<MacroCallId, Arc<OnceLock<Arc<Writers>>>>>);
+
+/// Who wrote the tokens of an expansion.
+#[derive(Default)]
+struct Writers {
+    /// The `$name` that each token of the arguments came by, by where it starts, for those that can be told.
+    variables: HashMap<TextSize, Variable>,
+    /// The file that has the first token of the definition's.
+    definition: Option<FileId>,
+}
+
 /// One macro call's expansion.
 pub(super) struct Expansion<'a> {
     pub(super) db: &'a RootDatabase,
+    pub(super) spans: &'a Spans,
     pub(super) call: MacroCallId,
 }
 
@@ -77,6 +93,42 @@ fn solid(token: &SyntaxToken, step: fn(&SyntaxToken) -> Option<SyntaxToken>) -> 
     std::iter::successors(step(token), step).filter(|t| !t.kind().is_trivia())
 }
 
+/// The parentheses around the expression `node`, innermost first, through the calls of macros that make it.
+fn parens_around(db: &RootDatabase, node: &InFile<SyntaxNode>) -> impl Iterator<Item = InFile<SyntaxNode>> {
+    use SyntaxKind as K;
+    let around = node.as_ref().ancestors_with_macros(db).skip(1);
+    let around = around.take_while(|n| matches!(n.kind(), K::PAREN_EXPR | K::MACRO_EXPR | K::MACRO_CALL | K::MACRO_STMTS));
+    around.filter(|n| n.kind() == K::PAREN_EXPR)
+}
+
+/// Whether [`expression`] may say more of `node` than where its own tokens are.
+pub(super) fn has_parens(db: &RootDatabase, node: &InFile<SyntaxNode>) -> bool {
+    parens_around(db, node).next().is_some()
+}
+
+/// Where rustc says that the expression `node` is, and whether a definition has it. The parentheses around it are a part of it when they are
+/// around it where it is written: not a definition's around a `$name`. None when this can't tell.
+pub(super) fn expression(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> Option<(At, bool)> {
+    let place_of = |node: &InFile<SyntaxNode>| match node.file_id.macro_file() {
+        Some(call) => Expansion { db, spans, call }.place(&node.value),
+        None => Some(((node.file_id.original_file(db).file_id(db), node.value.text_range()), false)),
+    };
+    let mut place = place_of(node)?;
+    for parens in parens_around(db, node) {
+        let is_put_around = |call| parens.value.first_token().is_some_and(|t| Expansion { db, spans, call }.is_put_around(&t));
+        if parens.file_id.macro_file().is_some_and(is_put_around) {
+            continue;
+        }
+        // Those that an outer macro's `$name:expr` got are the arguments of this one, and have no place: nobody wrote them.
+        let Some(outer) = place_of(&parens) else { continue };
+        match outer {
+            outer if outer.0.0 == place.0.0 && outer.0.1.contains_range(place.0.1) => place = outer,
+            _ => break,
+        }
+    }
+    Some(place)
+}
+
 impl Expansion<'_> {
     /// Where `token` is written.
     pub(super) fn written(&self, token: &SyntaxToken) -> At {
@@ -87,6 +139,29 @@ impl Expansion<'_> {
     /// The macro whose definition wrote `token`: none for what a file has.
     fn writer(&self, token: &SyntaxToken) -> Option<MacroCallId> {
         self.call.expansion_span_map(self.db).span_at(token.text_range().start()).ctx.outer_expn(self.db).map(MacroCallId::from)
+    }
+
+    /// Whether rustc has `node` in a file and not in what a macro makes, by its ends: it is from the arguments of the outermost call, and no
+    /// definition puts it together.
+    pub(super) fn is_given(&self, node: &SyntaxNode) -> bool {
+        let is_a_file_s = |token: Option<SyntaxToken>| token.is_some_and(|t| self.writer(&t).is_none());
+        if !is_a_file_s(tokens(node).next()) || !is_a_file_s(tokens(node).last()) {
+            return false;
+        }
+        // The braces of a block are of one token tree, and most of what is asked here is one.
+        node.kind() == SyntaxKind::STMT_LIST || !matches!(self.span(node), Some(Span::Definition(_)))
+    }
+
+    /// The macros that wrote `token`, innermost first: rustc's `macro_backtrace`.
+    pub(super) fn writers(&self, token: &SyntaxToken) -> Vec<MacroDefId> {
+        let mut out = Vec::new();
+        let mut context = self.call.expansion_span_map(self.db).span_at(token.text_range().start()).ctx;
+        while let Some(call) = context.outer_expn(self.db) {
+            let of = MacroCallId::from(call).loc(self.db);
+            out.push(of.def);
+            context = of.ctxt;
+        }
+        out
     }
 
     /// Whether the definition wrote `token`, and not the arguments.
@@ -129,7 +204,7 @@ impl Expansion<'_> {
         }
         match self.span(node)? {
             Span::Definition(range) => {
-                let of = self.definition_file(node)?;
+                let of = self.definition_file()?;
                 Some(((of, range), true))
             }
             Span::Argument(..) => Some((self.written_whole(node)?, false)),
@@ -143,13 +218,8 @@ impl Expansion<'_> {
     }
 
     /// The file of the definition.
-    fn definition_file(&self, node: &SyntaxNode) -> Option<FileId> {
-        let root = node.ancestors().last()?;
-        let made = tokens(&root).find(|t| self.is_by_definition(t));
-        match made {
-            Some(token) => Some(self.written(&token).0),
-            None => Some(self.arm()?.1),
-        }
+    fn definition_file(&self) -> Option<FileId> {
+        self.written_by_all().definition.or_else(|| Some(self.arm()?.1))
     }
 
     /// The span of a token, as the parser has it: that of one in a `$name:expr` is the `$name`'s.
@@ -237,28 +307,82 @@ impl Expansion<'_> {
 
     /// The `$name` that `token`, one of the arguments', came by.
     fn variable(&self, token: &SyntaxToken) -> Variable {
-        self.find_variable(token).unwrap_or(Variable::Unknown)
+        self.written_by_all().variables.get(&token.text_range().start()).cloned().unwrap_or(Variable::Unknown)
     }
 
-    fn find_variable(&self, token: &SyntaxToken) -> Option<Variable> {
-        // The tokens of the arguments around it, up to those that the definition wrote.
-        let run = |step| {
-            let mut run = Vec::new();
-            let end = solid(token, step).find(|t| {
-                let is_end = self.is_by_definition(t);
-                if !is_end {
-                    run.push(t.clone());
-                }
-                is_end
-            });
-            (run, end)
+    /// Who wrote each token of the expansion: worked out for all of them at once, since one takes what is around it up to the definition's.
+    fn written_by_all(&self) -> Arc<Writers> {
+        let mut all = self.spans.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let of = Arc::clone(all.entry(self.call).or_default());
+        drop(all);
+        Arc::clone(of.get_or_init(|| Arc::new(self.find_writers())))
+    }
+
+    fn find_writers(&self) -> Writers {
+        let root = HirFileId::from(self.call).parse_or_expand(self.db);
+        let mut out = Writers::default();
+        // The tokens of the arguments since the last that the definition wrote, and that one.
+        let (mut run, mut start) = (Vec::new(), None);
+        for token in tokens(&root) {
+            if !self.is_by_definition(&token) {
+                run.push(token);
+                continue;
+            }
+            if out.definition.is_none() {
+                out.definition = Some(self.written(&token).0);
+            }
+            self.find_variables(&run, start.as_ref(), Some(&token), &mut out.variables);
+            run.clear();
+            start = Some(token);
+        }
+        self.find_variables(&run, start.as_ref(), None, &mut out.variables);
+        out
+    }
+
+    /// Puts in `out` the `$name` of each of `run`, the tokens of the arguments between `start` and `end`, which the definition wrote.
+    fn find_variables(
+        &self,
+        run: &[SyntaxToken],
+        start: Option<&SyntaxToken>,
+        end: Option<&SyntaxToken>,
+        out: &mut HashMap<TextSize, Variable>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let Some(names) = self.names_between(start, end) else { return };
+        let mut add = |token: &SyntaxToken, name: &Variable| {
+            out.insert(token.text_range().start(), name.clone());
         };
-        let (mut before, start) = run(SyntaxToken::prev_token);
-        let (after, end) = run(SyntaxToken::next_token);
-        before.reverse();
-        let index = before.len();
-        let all: Vec<SyntaxToken> = before.into_iter().chain([token.clone()]).chain(after).collect();
-        let (start, end) = match (&start, &end) {
+        if let [(name, _)] = names.as_slice() {
+            for token in run {
+                add(token, name);
+            }
+            return;
+        }
+        // Each is one token tree but one, at most: those before and after that one are counted from the ends.
+        let trees = trees_of(run);
+        let Some(count) = trees.last().map(|last| last + 1) else { return };
+        let long: Vec<usize> = (0..names.len()).filter(|&i| names[i].1).collect();
+        let have_one_each = names.len() == count && names.iter().all(|(name, _)| matches!(name, Variable::Of { .. }));
+        for (token, tree) in run.iter().zip(trees) {
+            let at = match long.as_slice() {
+                // Each has a token tree, but for a `$($name)*`.
+                _ if have_one_each => Some(tree),
+                [long] if tree < *long => Some(tree),
+                [long] if tree + names.len() > count + long => (tree + names.len()).checked_sub(count),
+                [long] => Some(*long),
+                _ => None,
+            };
+            if let Some((name, _)) = at.and_then(|at| names.get(at)) {
+                add(token, name);
+            }
+        }
+    }
+
+    /// The variables that the definition has between `start` and `end`, two tokens of it in the expansion, or from or to an end of the arm.
+    fn names_between(&self, start: Option<&SyntaxToken>, end: Option<&SyntaxToken>) -> Option<Vec<(Variable, bool)>> {
+        let (start, end) = match (start, end) {
             (Some(start), Some(end)) => (self.in_definition(start, true)?, self.in_definition(end, false)?),
             (Some(start), None) => {
                 let start = self.in_definition(start, true)?;
@@ -288,23 +412,7 @@ impl Expansion<'_> {
             };
             until(&end.parent_ancestors().find(is_repetition)?.first_token()?)
         };
-        let names = names_of(&between)?;
-        if let [name] = names.as_slice() {
-            return Some(name.0.clone());
-        }
-        // Each is one token tree but one, at most: those before and after that one are counted from the ends.
-        let trees = trees_of(&all);
-        let (tree, count) = (*trees.get(index)?, trees.last()? + 1);
-        let long: Vec<usize> = (0..names.len()).filter(|&i| names[i].1).collect();
-        let at = match long.as_slice() {
-            // Each has a token tree, but for a `$($name)*`.
-            _ if names.len() == count && names.iter().all(|(name, _)| matches!(name, Variable::Of { .. })) => tree,
-            [long] if tree < *long => tree,
-            [long] if tree + names.len() > count + long => (tree + names.len()).checked_sub(count)?,
-            [long] => *long,
-            _ => return None,
-        };
-        Some(names.get(at)?.0.clone())
+        names_of(&between)
     }
 }
 

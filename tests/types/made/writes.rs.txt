@@ -1,0 +1,149 @@
+//! `explicit_write`, which clippy reads off the code after expansion, wherever its parts are written.
+//! `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::explicit_write)]
+
+use std::io::stderr as err;
+use std::io::{self, Write, stderr, stdout};
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! w {
+    () => {
+        writeln!(stderr(), "a").unwrap()
+    };
+    (std) => {
+        write!(std::io::stdout(), "a").unwrap()
+    };
+    (bare) => {
+        writeln!(stdout()).unwrap()
+    };
+    (fmt) => {
+        stdout().write_fmt(format_args!("a")).unwrap()
+    };
+    (paren) => {
+        (writeln!(stderr(), "a")).unwrap()
+    };
+    (let) => {
+        let x = writeln!(stderr(), "a").unwrap();
+    };
+    (expect) => {
+        writeln!(stderr(), "a").expect("a")
+    };
+    (to $d:expr) => {
+        writeln!($d, "a").unwrap()
+    };
+    (tot $d:tt) => {
+        writeln!($d(), "a").unwrap()
+    };
+    (args $($t:tt)*) => {
+        writeln!($($t)*).unwrap()
+    };
+    (whole $e:expr) => {
+        $e.unwrap()
+    };
+    (tokens $($t:tt)*) => {
+        $($t)*.unwrap()
+    };
+    (name $m:ident) => {
+        writeln!(stderr(), "a").$m()
+    };
+    (macro $m:ident) => {
+        $m!(stderr(), "a").unwrap()
+    };
+    (made) => {
+        writeln!(stderr(), "a")
+    };
+    (dest) => {
+        stderr()
+    };
+}
+macro_rules! nested {
+    () => {
+        w!()
+    };
+    ($e:expr) => {
+        w!(whole $e)
+    };
+}
+macro_rules! write_it {
+    () => {
+        stdout().write_fmt(format_args!("a")).unwrap()
+    };
+}
+macro_rules! item { ($n:ident) => { pub fn $n() { write!(stdout(), "a").unwrap(); } }; }
+macro_rules! own {
+    ($e:expr) => {
+        $e
+    };
+}
+
+pub fn definitions() {
+    w!();
+    w!(std);
+    w!(bare);
+    w!(fmt);
+    w!(paren);
+    w!(let);
+    w!(expect);
+    w!(to stderr());
+    w!(to std::io::stdout());
+    w!(tot stderr);
+    w!(args stderr(), "b");
+    w!(args stderr(), "{}", 1);
+    w!(whole write!(stderr(), "a"));
+    w!(whole stderr().write_fmt(format_args!("a")));
+    w!(tokens write!(stderr(), "a"));
+    w!(name unwrap);
+    w!(macro write);
+    nested!();
+    nested!(write!(stdout(), "a"));
+    write_it!();
+}
+item!(made);
+pub fn given() {
+    same!(writeln!(stderr(), "a").unwrap());
+    same!(write!(stdout(), "{}", 1).unwrap());
+    same!(stdout().write_fmt(format_args!("a")).unwrap());
+    same!(writeln!(err()).unwrap());
+    same!(writeln!(io::stderr().lock(), "a").unwrap());
+    same!(writeln!(&mut stderr(), "a").unwrap());
+    same!(writeln!((stderr()), "a").unwrap());
+    same!((writeln!(stderr(), "a")).unwrap());
+    same!({ writeln!(stderr(), "a") }.unwrap());
+    own!(writeln!(stderr(), "a").unwrap());
+    same!(writeln!(stderr(), "a").unwrap_or(()));
+    same!(println!("{:?}", writeln!(stderr(), "a").unwrap()));
+}
+pub fn halves() {
+    w!(made).unwrap();
+    same!(writeln!(stderr(), "a")).unwrap();
+    writeln!(w!(dest), "a").unwrap();
+    writeln!(same!(stderr()), "a").unwrap();
+    w!(dest).write_fmt(format_args!("a")).unwrap();
+    stderr().write_fmt(same!(format_args!("a"))).unwrap();
+    stderr().write_fmt({ format_args!("a") }).unwrap();
+    let a = format_args!("a");
+    writeln!(stderr()).unwrap();
+}
+#[test]
+fn in_a_test() {
+    w!();
+    same!(writeln!(stderr(), "a").unwrap());
+}
+pub fn levels() {
+    #[allow(clippy::explicit_write)]
+    w!();
+    #[allow(clippy::explicit_write)]
+    {
+        same!(writeln!(stderr(), "a").unwrap());
+    }
+}
+mod own_stderr {
+    use std::io::Write;
+    fn stderr() -> Vec<u8> {
+        Vec::new()
+    }
+    pub fn f() {
+        writeln!(stderr(), "a").unwrap();
+        same!(writeln!(stderr(), "a").unwrap());
+    }
+}
