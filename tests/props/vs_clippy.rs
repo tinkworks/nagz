@@ -461,45 +461,57 @@ fn a_cfg_attr_sets_a_level_where_clippy_runs() {
     }
 }
 
-/// #42: clippy runs five lints on a file before it expands what is in it. A level in a `cfg_attr` reaches them from the crate's
-/// root and from the `mod` that loads the file, and from nothing in the file: an item, a module's body or the file's own `#![..]`.
+/// #42 and #180: clippy runs five lints on a file when rustc loads it, before what is in it is expanded. They have the levels of
+/// the `mod` that loads the file, in a `cfg_attr` too, and those written plainly in it, but none of a module or a crate further out.
 #[test]
-fn a_cfg_attr_in_a_file_sets_no_level_of_a_lint_that_runs_before_it_is_expanded() {
+fn a_lint_that_runs_before_a_file_is_expanded_has_the_levels_of_its_mod_and_the_plain_ones_in_it() {
     let code = "#[cfg_attr(rustfmt, rustfmt_skip)]\npub fn a() {}\n#[cfg(feature = \"cargo-clippy\")]\npub fn b() {}\n#[cfg(all())]\n\
                 pub fn c() {}\n#[cfg_attr(clippy, allow(clippy::todo))]\npub fn d() {}\npub fn e() -> Vec<u8> {\n    vec!{1, 2}\n}\n";
     let lints =
         ["deprecated_cfg_attr", "deprecated_clippy_cfg_attr", "non_minimal_cfg", "unnecessary_clippy_cfg", "nonstandard_macro_braces"];
+    let (load_a, load_b) = ("pub mod a;\n", "pub mod b;\n");
     for (base, other) in [("allow", "warn"), ("warn", "allow")] {
         let table: String = lints.iter().map(|l| format!("{l} = \"{base}\"\n")).collect();
         let manifest = format!("{MANIFEST_2021}[lints.clippy]\n{table}[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
-        let sets = |when: &str| {
-            let levels: Vec<String> = lints.iter().map(|l| format!("{other}(clippy::{l})")).collect();
-            format!("cfg_attr({when}, {})", levels.join(", "))
-        };
-        let on = sets("any(unix, windows)");
-        // Where the `cfg_attr` is, the crate's root, the file `a.rs`, and whether clippy reports the lints.
-        for (place, root, file, reported) in [
-            (
-                "a module and its body",
-                format!("#[{on}]\npub mod m {{\n{code}}}\npub mod n {{\n#![{on}]\n{code}}}\n"),
-                String::new(),
-                base == "warn",
-            ),
-            ("the file of a module", "pub mod a;\n".to_string(), format!("#![{on}]\n{code}"), base == "warn"),
-            ("the `mod` of a file", format!("#[{on}]\npub mod a;\n"), code.to_string(), other == "warn"),
-            ("the crate", format!("#![{on}]\n{code}"), String::new(), other == "warn"),
-            // Each build reads the module, though only one keeps it, and one of the two has the lints on.
-            ("the crate, for one build", format!("#![{}]\n#[cfg(test)]\nmod t {{\n{code}}}\n", sets("not(test)")), String::new(), true),
-        ] {
-            let files = [("Cargo.toml", manifest.clone()), ("src/lib.rs", root), ("src/a.rs", file)];
-            let files = files.into_iter().map(|(path, text)| (path.to_string(), text)).collect();
-            let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{place}: it doesn't compile:\n{e}"));
-            assert_eq!(ours, theirs, "{base}, and {other} on {place}");
-            for lint in lints {
-                let has = theirs.iter().any(|(_, _, name)| name.strip_prefix("clippy::") == Some(lint));
-                assert_eq!(has, reported, "{lint} at {base}, and {other} on {place}: {theirs:?}");
+        let sets: Vec<String> = lints.iter().map(|l| format!("{other}(clippy::{l})")).collect();
+        let sets = sets.join(", ");
+        let when = |cfg: &str| format!("cfg_attr({cfg}, {sets})");
+        for (form, on) in
+            [("plain", format!("{other}({})", lints.map(|l| format!("clippy::{l}")).join(", "))), ("cfg_attr", when("any(unix, windows)"))]
+        {
+            let plain = form == "plain";
+            // Where the level is, the files, and whether it counts for the code.
+            for (place, files, counts) in [
+                ("the crate, for its root", vec![("lib", format!("#![{on}]\n{code}"))], true),
+                ("an inline module", vec![("lib", format!("#[{on}]\npub mod m {{\n{code}}}\n"))], plain),
+                ("an inline module's body", vec![("lib", format!("pub mod m {{\n#![{on}]\n{code}}}\n"))], plain),
+                ("the file", vec![("lib", load_a.into()), ("a", format!("#![{on}]\n{code}"))], plain),
+                ("its `mod`", vec![("lib", format!("#[{on}]\n{load_a}")), ("a", code.into())], true),
+                ("its `mod`, in an inline one", vec![("lib", format!("pub mod o {{\n#[{on}]\n{load_a}}}\n")), ("o/a", code.into())], true),
+                ("its `mod`, in a file", vec![("lib", load_a.into()), ("a", format!("#[{on}]\n{load_b}")), ("a/b", code.into())], true),
+                ("the crate", vec![("lib", format!("#![{on}]\n{load_a}")), ("a", code.into())], false),
+                ("the inline module around it", vec![("lib", format!("#[{on}]\npub mod o {{\n{load_a}}}\n")), ("o/a", code.into())], false),
+                ("the body around it", vec![("lib", format!("pub mod o {{\n#![{on}]\n{load_a}}}\n")), ("o/a", code.into())], false),
+                ("the `mod` of its parent", vec![("lib", format!("#[{on}]\n{load_a}")), ("a", load_b.into()), ("a/b", code.into())], false),
+                ("the file of its parent", vec![("lib", load_a.into()), ("a", format!("#![{on}]\n{load_b}")), ("a/b", code.into())], false),
+            ] {
+                let files = files.into_iter().map(|(name, text)| (format!("src/{name}.rs"), text));
+                let files = files.chain([("Cargo.toml".to_string(), manifest.clone())]).collect();
+                let what = format!("{base}, and {other} ({form}) on {place}");
+                let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{what}: it doesn't compile:\n{e}"));
+                assert_eq!(ours, theirs, "{what}");
+                let reported = if counts { other == "warn" } else { base == "warn" };
+                for lint in lints {
+                    let has = theirs.iter().any(|(_, _, name)| name.strip_prefix("clippy::") == Some(lint));
+                    assert_eq!(has, reported, "{lint} at {what}: {theirs:?}");
+                }
             }
         }
+        // Each build reads the module, though only one keeps it, and one of the two has the lints on.
+        let root = format!("#![{}]\n#[cfg(test)]\nmod t {{\n{code}}}\n", when("not(test)"));
+        let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), root)].into_iter().collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("one build: it doesn't compile:\n{e}"));
+        assert_eq!((ours, theirs.len()), (theirs.clone(), lints.len()), "{base}, and {other} in one build");
     }
 }
 

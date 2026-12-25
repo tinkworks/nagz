@@ -62,7 +62,7 @@ pub fn lint_source_with(text: &str, config: &Config, above: &Inherited) -> Vec<F
     let view = View {
         above: above.clone(),
         builds: Builds::Both,
-        of_root: None,
+        of_mod: None,
         private: true,
         open: true,
         hidden: false,
@@ -343,7 +343,7 @@ fn lint_for(
     if config.restriction_on_command_line {
         let roots: Vec<Crates<'_>> = crates
             .iter()
-            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_root.is_none()).cloned().collect(), seen: c.seen })
+            .map(|c| Crates { config: c.config, views: c.views.iter().filter(|v| v.of_mod.is_none()).cloned().collect(), seen: c.seen })
             .collect();
         let root = file.syntax();
         for level in levels(Lint::BlanketClippyRestrictionLints, root, &attrs.of(root), &outside, (&roots, at), &macros) {
@@ -720,10 +720,12 @@ fn levels(
             if skips_test_builds { vec![false; usize::from(having.has_a_build_without_test())] } else { builds.to_vec() };
         let builds: Vec<bool> = builds.into_iter().filter(|&test| !left_out(&crates[at], view, test)).collect();
         let above = &view.above.attrs;
-        // Those of the `mod`s are expanded by the time the file is loaded.
-        let expanded = above.len() + if view.of_root.is_none() { *of_file } else { 0 };
+        // What clippy has when it loads a file is the `mod` that loads it, expanded, and the file as it is written. A crate's
+        // own attributes are expanded too.
+        let of_mod = view.of_mod.unwrap_or(0);
+        let expanded = above.len() + if view.of_mod.is_none() { *of_file } else { 0 };
         let attrs = above.iter().chain(own).chain(&call).chain(inner.attrs.iter()).map(String::as_str).enumerate();
-        let attrs = attrs.filter(|(i, a)| !early || *i < expanded || !a.starts_with("cfg_attr("));
+        let attrs = attrs.filter(|(i, a)| !early || (*i >= of_mod && (*i < expanded || !a.starts_with("cfg_attr("))));
         let cfgs: Vec<&str> = above.iter().filter_map(|a| predicate(a)).chain(cfgs.iter().copied()).collect();
         levels.extend(config.levels_at(lint, &builds, &cfgs, &attrs.map(|(_, a)| a).collect::<Vec<_>>()));
     }

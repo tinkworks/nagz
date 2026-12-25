@@ -540,7 +540,7 @@ fn alone_as<'a>(path: &Path, root: &Path, guessed: &Guessed, package: (&'a Confi
         let view = View {
             above,
             builds: Builds::Plain,
-            of_root: None,
+            of_mod: None,
             private: true,
             open: false,
             hidden: false,
