@@ -127,7 +127,7 @@ pub mod inner { pub const A: [u8; 2] = [1, 2]; pub const N: usize = 9; pub struc
 fn arr() -> [u8; 2] { [1, 2] }
 macro_rules! name_to_expr { ($a:ident) => { get!($a, 9) }; }
 macro_rules! deep { ($a:ident, $i:ident) => {{ let _ = &$a[$i..]; let _ = &$a[..$i]; }}; }
-macro_rules! lits { ($a:tt, $l:literal) => {{ let _ = &$a[$l..]; let _ = $a[$l]; let _ = $a[0..$l].len(); }}; }
+macro_rules! literal { ($a:tt, $l:literal) => {{ let _ = &$a[$l..]; let _ = $a[$l]; let _ = $a[0..$l].len(); }}; }
 macro_rules! st { ($($t:tt)*) => { $($t)* }; }
 macro_rules! rep { ($a:expr; $($i:expr),*) => {{ $( let _ = $a[$i]; let _ = &$a[$i..]; )* }}; }
 pub fn more(s: inner::S, a: [u8; 4]) {
@@ -135,7 +135,7 @@ pub fn more(s: inner::S, a: [u8; 4]) {
     let _ = name_to_expr!(a);
     const I: usize = 9;
     deep!(a, I);
-    lits!(a, 9);
+    literal!(a, 9);
     st! { #[allow(unused)] a[9]; let _ = &a[7..]; }
     rep!(a; 1, 9, 3 + 3);
     let _ = pm::give!(a[8]);
