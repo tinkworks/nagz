@@ -112,11 +112,16 @@ pub(crate) fn parenthesized(range: &ast::RangeExpr) -> impl Iterator<Item = (ast
     [(range.start(), true), (range.end(), false)].into_iter().filter_map(|(operand, is_start)| {
         let operand = operand.filter(|e| matches!(e, ast::Expr::ParenExpr(_)))?;
         let ast::Expr::Literal(literal) = peel_parens(operand.clone())? else { return None };
-        // A float with no suffix at the start of a range: `(1.0)..` may be there to keep `1.` from being read as `1.0`.
-        let token = literal.token();
-        let suffixed = ["f16", "f32", "f64", "f128"].iter().any(|s| token.text().ends_with(s));
-        (!is_start || token.kind() != SyntaxKind::FLOAT_NUMBER || suffixed).then_some((operand, literal))
+        may_lose_parens(&literal, is_start).then_some((operand, literal))
     })
+}
+
+/// Whether the parentheses around `literal`, a range's bound, do nothing. A float with no suffix at the start of a range: `(1.0)..` may be
+/// there to keep `1.` from being read as `1.0`.
+pub(crate) fn may_lose_parens(literal: &ast::Literal, is_start: bool) -> bool {
+    let token = literal.token();
+    let suffixed = ["f16", "f32", "f64", "f128"].iter().any(|s| token.text().ends_with(s));
+    !is_start || token.kind() != SyntaxKind::FLOAT_NUMBER || suffixed
 }
 
 #[cfg(test)]

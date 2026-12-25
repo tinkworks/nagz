@@ -1,0 +1,81 @@
+//! Calls of the macros of `outside.rs.txt`, and the `format_args!` that clippy takes for a proc macro's.
+pub fn f(p: *const u8) { out::pi!(); out::rem!(4); out::nul!(p); out::zero!(); let _ = out::five!()..9; out::cat!(); out::emp!(); out::wr!(); out::same!(3 % 1); out::same!(print!("a\n")); }
+#[allow(clippy::approx_constant)]
+pub fn g() { out::pi!(); }
+std::thread_local! { static T: u8 = 1 % 1; }
+macro_rules! wr { () => { { use ::std::io::Write; writeln!(::std::io::stderr(), "a").unwrap() } }; }
+macro_rules! wr2 { () => { { use ::std::io::Write; writeln!(::std::io::stderr(), "a").unwrap(); } }; }
+pub fn h() { wr!(); wr2!(); }
+use std::io::Write;
+pub fn k() {
+    out::wr2!();
+    out::wr3!("a");
+    out::wr4!(writeln!(std::io::stderr(), "a"));
+    out::wr5!("a");
+    out::wr6!();
+}
+macro_rules! l1 { ($s:literal) => { std::io::stderr().write_fmt(format_args!($s, 1)).unwrap() }; }
+macro_rules! l2 { () => { std::io::stderr().write_fmt(format_args!(concat!("a", "{}"), 1)).unwrap() }; }
+macro_rules! l3 { () => { out::wr5!("a") }; }
+macro_rules! l4 { ($s:literal) => { std::io::stderr().write_fmt(format_args!($s)).unwrap() }; }
+pub fn vs() {
+    out::v1!(1);
+    out::v2!("a{}");
+    out::v3!("a{}", 2);
+    out::v4!("a", 3);
+    out::v5!("a");
+    out::v6!();
+    out::v7!(l4);
+    l1!("a{}");
+    l2!();
+    l3!();
+    std::io::stderr().write_fmt(format_args!(concat!("a", "{}"), 1)).unwrap();
+    writeln!(std::io::stderr()).unwrap();
+    std::io::stderr().write_fmt(format_args!(out::cat!())).unwrap();
+}
+macro_rules! m1 { ($e:expr) => { writeln!(std::io::stderr(), "{}", $e).unwrap() }; }
+macro_rules! m2 { ($e:expr) => { writeln!(std::io::stderr(), "{}", 1 + $e).unwrap() }; }
+macro_rules! m3 { ($e:expr) => { writeln!(std::io::stderr(), "{}", $e + 1).unwrap() }; }
+macro_rules! m4 { ($s:literal => $e:expr) => { writeln!(std::io::stderr(), $s, $e).unwrap() }; }
+macro_rules! m5 { ($s:literal, $($e:tt)*) => { writeln!(std::io::stderr(), $s, $($e)*).unwrap() }; }
+macro_rules! m6 { ($s:literal, $a:expr, $b:expr) => { writeln!(std::io::stderr(), $s, $b, $a).unwrap() }; }
+macro_rules! m7 { () => { writeln!(std::io::stderr(), "{} {n}", 1, n = 2).unwrap() }; }
+macro_rules! m8 { ($e:ident) => { writeln!(std::io::stderr(), "{}", $e).unwrap() }; }
+macro_rules! m9 { ($e:tt) => { writeln!(std::io::stderr(), "{}", $e).unwrap() }; }
+macro_rules! two { () => { 2 }; }
+pub fn ws(x: u8) {
+    m1!(1);
+    m2!(1);
+    m3!(1);
+    m4!("{}" => 1);
+    m5!("{} {n}", 1, n = 2);
+    m6!("{} {}", 1, 2);
+    m7!();
+    m8!(x);
+    m9!(3);
+    writeln!(std::io::stderr(), "{} {}", two!(), (3)).unwrap();
+    writeln!(std::io::stderr(), "{} {}" /* a */, x /* , */, x,).unwrap();
+    writeln!(std::io::stderr(), "{} {x}", -1).unwrap();
+    m5!("{} {}", two!(), (x));
+    out::same!(writeln!(std::io::stderr(), "{} {r}", x, r = x).unwrap());
+    m7!( );
+}
+macro_rules! n1 { ($($e:ident),*) => { writeln!(std::io::stderr(), "{} {}", $($e),*).unwrap() }; }
+macro_rules! n2 { ($e:expr) => { writeln!(std::io::stderr(), "{} {}", $e.len(), &$e).unwrap() }; }
+macro_rules! n3 { ($a:ident, $b:expr) => { writeln!(std::io::stderr(), "{} {}", $a, $b).unwrap() }; }
+macro_rules! n4 { ($a:ident) => { m3!($a); m8!($a); m1!($a); }; }
+macro_rules! n5 { ($a:tt) => { writeln!(std::io::stderr(), "{} {}", ($a), stringify!($a)).unwrap() }; }
+macro_rules! n6 { ($e:expr) => { writeln!(std::io::stderr(), "{}", ($e)).unwrap() }; }
+macro_rules! n7 { ($e:tt) => { writeln!(std::io::stderr(), "{} {}", 1, $e.0).unwrap() }; }
+macro_rules! n8 { ($e:tt) => { writeln!(std::io::stderr(), "{}", foo($e)).unwrap() }; }
+fn foo(x: u8) -> u8 { x }
+pub fn xs(x: u8, y: u8, t: (u8, u8)) {
+    n1!(x, y);
+    n2!("a");
+    n3!(x, 1);
+    n4!(x);
+    n5!(1);
+    n6!(1);
+    n7!(t);
+    n8!(4);
+}

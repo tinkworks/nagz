@@ -10,22 +10,25 @@
 
 use super::bodies::Verdict;
 use super::spans::{At, Expansion, Spans, expression, tokens};
-use super::{calls, consts};
+use super::{calls, consts, stores};
 use crate::Lint;
-use crate::syntax::{CMP_NULL, PARENS, is_parenthesized_bound, is_zero_cast, known_constants, parenthesized, zero_to};
-use ra_ap_hir_def::expr_store::{Body, BodySourceMap, ExprOrPatSource, path::Path as HirPath};
+use crate::syntax::{
+    CMP_NULL, PARENS, is_parenthesized_bound, is_zero_cast, known_constants, may_lose_parens, parenthesized, peel_parens, zero_to,
+};
+use ra_ap_hir_def::expr_store::{ExprOrPatSource, ExpressionStore, ExpressionStoreSourceMap, path::Path as HirPath};
 use ra_ap_hir_def::hir::type_ref::TypeRef;
 use ra_ap_hir_def::hir::{BinaryOp, CmpOp, Expr, ExprId, Literal};
 use ra_ap_hir_def::nameres::crate_def_map;
 use ra_ap_hir_def::resolver::{HasResolver, TypeNs};
 use ra_ap_hir_def::signatures::{FunctionSignature, StructSignature};
-use ra_ap_hir_def::{AdtId, CallableDefId, DefWithBodyId, HasModule, StructId};
+use ra_ap_hir_def::{AdtId, CallableDefId, ExpressionStoreOwnerId, HasModule, StructId};
 use ra_ap_hir_expand::{InFile, MacroCallId, resolve_span};
 use ra_ap_hir_ty::InferenceResult;
 use ra_ap_hir_ty::next_solver::TyKind;
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::{Crate, CrateOrigin, LangCrateOrigin};
 use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind, tokenize};
+use ra_ap_syntax::ast::RangeItem;
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
 use std::borrow::Cow;
@@ -69,16 +72,17 @@ pub(crate) struct Made {
 /// What is known of a body before a lint is asked.
 pub(super) struct Of<'a> {
     pub(super) db: &'a RootDatabase,
-    pub(super) def: DefWithBodyId,
-    pub(super) body: &'a Body,
-    pub(super) map: &'a BodySourceMap,
+    pub(super) def: ExpressionStoreOwnerId,
+    pub(super) body: &'a ExpressionStore,
+    pub(super) map: &'a ExpressionStoreSourceMap,
     pub(super) spans: &'a Spans,
 }
 
 /// One finding in an expansion: the node that has it, its lint, what it says and since when.
 pub(super) struct Seen {
     pub(super) lint: Lint,
-    pub(super) expr: ExprId,
+    /// None for a call that has no expression of its own here: whether it is a constant's, none of its lints asks.
+    pub(super) expr: Option<ExprId>,
     pub(super) node: InFile<SyntaxNode>,
     /// None when it can't be told whether the lint is right.
     pub(super) message: Option<Cow<'static, str>>,
@@ -98,6 +102,9 @@ impl Of<'_> {
             let Ok(source) = self.map.expr_syntax(expr) else { continue };
             let Some(call) = source.file_id.macro_file() else {
                 out.extend(self.on_a_call(expr, &source));
+                if lints.contains(&Lint::NeedlessParensOnRangeLiterals) {
+                    out.extend(self.on_called_bounds(expr, &source));
+                }
                 continue;
             };
             let node = source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(self.db));
@@ -109,7 +116,7 @@ impl Of<'_> {
             let within = Expansion { db: self.db, spans: self.spans, call };
             let of = |lint, place, message: Option<Cow<'static, str>>, since| Seen {
                 lint,
-                expr,
+                expr: Some(expr),
                 node: InFile::new(source.file_id, node.clone()),
                 message,
                 since,
@@ -141,6 +148,10 @@ impl Of<'_> {
                             out.push(of(Lint::NeedlessParensOnRangeLiterals, Some(at), Some(PARENS.into()), 0));
                         }
                     }
+                    let range = InFile::new(source.file_id, range);
+                    out.extend(
+                        self.called_bounds(&range).map(|at| of(Lint::NeedlessParensOnRangeLiterals, Some(at), Some(PARENS.into()), 0)),
+                    );
                 }
                 SyntaxKind::BIN_EXPR if lints.contains(&Lint::CmpNull) => match self.compares_null(expr) {
                     Verdict::Fires(message) => out.push(of(Lint::CmpNull, place().map(|(at, _)| at), Some(message.into()), 0)),
@@ -196,7 +207,41 @@ impl Of<'_> {
         };
         let node = InFile::new(source.file_id, node);
         let place = expression(self.db, self.spans, &node).map(|(at, _)| at);
-        Some(Seen { lint, expr, node, message: message.map(Cow::from), since, place })
+        Some(Seen { lint, expr: Some(expr), node, message: message.map(Cow::from), since, place })
+    }
+
+    /// The bounds that macros make of a range that is written in a file: `five!()..9`.
+    fn on_called_bounds(&self, expr: ExprId, source: &ExprOrPatSource) -> Vec<Seen> {
+        if !ast::RangeExpr::can_cast(source.value.syntax_node_ptr().kind()) {
+            return Vec::new();
+        }
+        let node = source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(self.db));
+        let Some(range) = ast::RangeExpr::cast(node.clone()) else { return Vec::new() };
+        let seen = |at| Seen {
+            lint: Lint::NeedlessParensOnRangeLiterals,
+            expr: Some(expr),
+            node: InFile::new(source.file_id, node.clone()),
+            message: Some(PARENS.into()),
+            since: 0,
+            place: Some(at),
+        };
+        self.called_bounds(&InFile::new(source.file_id, range)).map(seen).collect()
+    }
+
+    /// Where rustc has the literals that are all a macro makes for a bound of `range`, with the parentheses that are a part of them, for
+    /// those that have some.
+    fn called_bounds(&self, range: &InFile<ast::RangeExpr>) -> impl Iterator<Item = At> {
+        let bounds = [(range.value.start(), true), (range.value.end(), false)];
+        bounds.into_iter().filter_map(|(bound, is_start)| {
+            let bound = peel_parens(bound?).filter(|e| matches!(e, ast::Expr::MacroExpr(_)))?;
+            let made = self.map.node_expr(range.with_value(&bound))?.as_expr()?;
+            let source = self.map.expr_syntax(made).ok().filter(|_| matches!(self.body[made], Expr::Literal(_)))?;
+            let node = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(self.db)));
+            let literal = ast::Literal::cast(node.value.clone()).filter(|literal| may_lose_parens(literal, is_start))?;
+            let within = Expansion { db: self.db, spans: self.spans, call: node.file_id.macro_file()? };
+            let alone = within.written_whole(literal.syntax())?;
+            expression(self.db, self.spans, &node).map(|(at, _)| at).filter(|at| *at != alone)
+        })
     }
 
     /// What clippy says of the cast `expr`, at `node`, if it is a literal 0's to a pointer.
@@ -232,12 +277,14 @@ impl Of<'_> {
         places.collect()
     }
 
+    /// See [`stores::infer`].
+    pub(super) fn infer(&self, expr: ExprId) -> Option<&InferenceResult<'_>> {
+        stores::infer(self.db, self.def, self.body, expr)
+    }
+
     /// Whether the body only runs, or may run, when a constant is computed.
     fn is_const(&self) -> bool {
-        match self.def {
-            DefWithBodyId::FunctionId(f) => FunctionSignature::of(self.db, f).is_const(),
-            _ => true,
-        }
+        stores::is_const(self.db, self.def)
     }
 
     /// Whether the definition that wrote some of `node` is of another crate than the body.
@@ -254,7 +301,7 @@ impl Of<'_> {
         if !args.is_empty() || !matches!(self.body[*callee], Expr::Path(_)) {
             return Some(false);
         }
-        let ty = InferenceResult::of(self.db, self.def).expr_ty(*callee);
+        let ty = self.infer(*callee)?.expr_ty(*callee);
         match ty.inner().internee {
             TyKind::FnDef(of, _) => Some(match of.0 {
                 CallableDefId::FunctionId(f) => {
@@ -426,7 +473,8 @@ fn numbers(text: &str) -> impl Iterator<Item = &str> {
 pub(super) fn remainder(of: &Of<'_>, expr: ExprId, right: ExprId) -> Option<Seen> {
     let source = of.map.expr_syntax(expr).ok()?;
     source.file_id.macro_file()?;
-    let infer = (consts::literal(of.body, right).is_none() && consts::may_fold(of.body, right)).then(|| InferenceResult::of(of.db, of.def));
+    let needs_types = consts::literal(of.body, right).is_none() && consts::may_fold(of.body, right);
+    let infer = if needs_types { of.infer(right) } else { None };
     let consts = infer.map(|infer| consts::Consts { db: of.db, def: of.def, body: of.body, infer });
     let message = match super::bodies::remainder(of.body, right, consts) {
         Verdict::Fires(message) => Some(message.into()),
@@ -435,7 +483,7 @@ pub(super) fn remainder(of: &Of<'_>, expr: ExprId, right: ExprId) -> Option<Seen
     };
     let node = InFile::new(source.file_id, source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(of.db)));
     let place = expression(of.db, of.spans, &node).map(|(at, _)| at);
-    Some(Seen { lint: Lint::ModuloOne, expr, node, message, since: 0, place })
+    Some(Seen { lint: Lint::ModuloOne, expr: Some(expr), node, message, since: 0, place })
 }
 
 #[cfg(test)]

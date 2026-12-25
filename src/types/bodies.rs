@@ -6,25 +6,30 @@
 //! Inference is the dear part, so a body gets there only when it may have something to find: its text has one of the names or
 //! the shape of a finding, and then so has its lowered code, at a place that is written in a file and not made by a macro.
 //!
-//! One database answers once here and nothing is edited, so the solver cache of rust-analyzer that loses a dependency
+//! One database answers for one build here and nothing is edited once something was asked (the build without `cfg(test)` has a database
+//! of its own), so the solver cache of rust-analyzer that loses a dependency
 //! (`spike/hir/README.md`, "rust-analyzer loses a dependency") changes no answer: that needs an edit.
 
+use super::builds::Options;
 use super::consts::{self, Consts, Int, No};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{manual_map, struct_pattern};
+use super::{manual_map, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
 use crate::{Lint, source};
 use ra_ap_hir as hir;
-use ra_ap_hir_def::expr_store::{Body, BodySourceMap, ExprOrPatSource, ExpressionStore, StoreVisitor, path::Path as HirPath};
+use ra_ap_hir_def::expr_store::{Body, ExprOrPatSource, ExpressionStore, ExpressionStoreSourceMap, StoreVisitor, path::Path as HirPath};
 use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, PatId};
 use ra_ap_hir_def::nameres::diagnostics::DefDiagnosticKind;
 use ra_ap_hir_def::nameres::{DefMap, crate_def_map};
 use ra_ap_hir_def::signatures::FunctionSignature;
-use ra_ap_hir_def::{AdtId, AssocItemId, CallableDefId, DefWithBodyId, EnumId, HasModule, Lookup, ModuleDefId};
+use ra_ap_hir_def::{
+    AdtId, AssocItemId, CallableDefId, DefWithBodyId, EnumId, ExpressionStoreOwnerId as Owner, GenericDefId, HasModule, Lookup,
+    ModuleDefId, VariantId,
+};
 use ra_ap_hir_expand::{HirFileId, InFile};
 use ra_ap_hir_ty::InferenceResult;
 
@@ -36,6 +41,7 @@ use ra_ap_syntax::{AstNode, Edition, NodeOrToken, SyntaxKind, SyntaxNode, Syntax
 use ra_ap_vfs::FileId;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What the types make of a call, a comparison or a remainder.
@@ -121,7 +127,7 @@ struct Found {
     looked_at: Vec<(FileId, TextSize)>,
     /// What couldn't be read of it: where, and why.
     gaps: Vec<(FileId, TextRange, String)>,
-    nested: Vec<DefWithBodyId>,
+    nested: Vec<Owner>,
     inferred: bool,
 }
 
@@ -134,10 +140,56 @@ pub(crate) struct Answers {
     /// The numbers and names in macros' arguments that the lints of [`made::ADDED`] looked at.
     pub(crate) looked_at: HashMap<FileId, HashSet<TextSize>>,
     pub(crate) gaps: Vec<(FileId, TextRange, String)>,
-    /// The crates that have each file as a module.
-    pub(crate) owners: HashMap<FileId, Vec<Crate>>,
+    /// The `cfg`s of the crates that have each file as a module.
+    pub(crate) owners: HashMap<FileId, Vec<Arc<Options>>>,
     pub(crate) bodies: usize,
     pub(crate) inferred: usize,
+}
+
+impl Answers {
+    /// These, of the files that `to` has for them. None when it has none for one.
+    pub(super) fn moved(self, to: impl Fn(FileId) -> Option<FileId>) -> Option<Answers> {
+        fn keys<T>(all: HashMap<FileId, T>, to: &impl Fn(FileId) -> Option<FileId>) -> Option<HashMap<FileId, T>> {
+            all.into_iter().map(|(file, of)| Some((to(file)?, of))).collect()
+        }
+        let mut made = keys(self.made, &to)?;
+        for one in made.values_mut().flatten() {
+            if let Some((file, _)) = &mut one.at {
+                *file = to(*file)?;
+            }
+        }
+        Some(Answers {
+            sites: keys(self.sites, &to)?,
+            made,
+            looked_at: keys(self.looked_at, &to)?,
+            gaps: self.gaps.into_iter().map(|(file, range, why)| Some((to(file)?, range, why))).collect::<Option<_>>()?,
+            owners: keys(self.owners, &to)?,
+            ..self
+        })
+    }
+
+    /// Puts `more`, of another build of the same crates, with these.
+    pub(super) fn add(&mut self, more: Answers) {
+        fn join<T: PartialEq>(to: &mut HashMap<FileId, Vec<T>>, from: HashMap<FileId, Vec<T>>) {
+            for (file, all) in from {
+                let known = to.entry(file).or_default();
+                for one in all {
+                    if !known.contains(&one) {
+                        known.push(one);
+                    }
+                }
+            }
+        }
+        join(&mut self.sites, more.sites);
+        join(&mut self.made, more.made);
+        join(&mut self.owners, more.owners);
+        for (file, all) in more.looked_at {
+            self.looked_at.entry(file).or_default().extend(all);
+        }
+        self.gaps.extend(more.gaps);
+        self.bodies += more.bodies;
+        self.inferred += more.inferred;
+    }
 }
 
 /// Reads every body of `crates` for `lints`, on `threads` threads.
@@ -149,8 +201,9 @@ pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &[Lint], threads:
     for (krate, list) in crates.iter().zip(each(db, crates, threads, |db, krate| list_crate(db, *krate, lints, writes))) {
         match list {
             Ok(List { files, defs, bodies, gaps }) => {
+                let options = Arc::new(Options::of(db, *krate));
                 for file in files {
-                    out.owners.entry(file).or_default().push(*krate);
+                    out.owners.entry(file).or_default().push(Arc::clone(&options));
                 }
                 out.bodies += bodies;
                 out.gaps.extend(gaps);
@@ -248,14 +301,14 @@ fn said(why: &(dyn std::any::Any + Send)) -> String {
 struct List {
     files: Vec<FileId>,
     /// Those that may have something to find.
-    defs: Vec<DefWithBodyId>,
+    defs: Vec<Owner>,
     /// How many there are.
     bodies: usize,
     gaps: Vec<(FileId, TextRange, String)>,
 }
 
 /// The files of the modules of `map`.
-fn files_of(db: &RootDatabase, map: &DefMap) -> HashSet<FileId> {
+pub(super) fn files_of(db: &RootDatabase, map: &DefMap) -> HashSet<FileId> {
     map.modules().map(|(_, m)| m.definition_source(db).file_id.original_file(db).file_id(db)).collect()
 }
 
@@ -285,7 +338,7 @@ fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint], writes: bool) -> 
     let gaps = unexpanded(db, map, lints);
     let mut defs = Vec::new();
     bodies_of(db, map, &mut defs);
-    let bodies = defs.len();
+    let bodies = defs.iter().filter(|def| matches!(def, Owner::Body(_))).count();
     let mut known: HashMap<HirFileId, bool> = HashMap::new();
     defs.retain(|&def| {
         let (file, range) = place(db, def);
@@ -327,52 +380,83 @@ fn in_file(db: &RootDatabase, file: HirFileId, range: TextRange) -> (FileId, Tex
     (at.file_id.file_id(db), at.range)
 }
 
-/// The item of a body, where rust-analyzer has it.
-fn place(db: &RootDatabase, def: DefWithBodyId) -> (HirFileId, TextRange) {
+/// The item that has the code of `def`, where rust-analyzer has it.
+fn place(db: &RootDatabase, def: Owner) -> (HirFileId, TextRange) {
+    macro_rules! of {
+        ($id:expr) => {{
+            let id = $id.lookup(db).id;
+            (id.file_id, id.to_range(db))
+        }};
+    }
     match def {
-        DefWithBodyId::FunctionId(f) => (f.lookup(db).id.file_id, f.lookup(db).id.to_range(db)),
-        DefWithBodyId::ConstId(c) => (c.lookup(db).id.file_id, c.lookup(db).id.to_range(db)),
-        DefWithBodyId::StaticId(s) => (s.lookup(db).id.file_id, s.lookup(db).id.to_range(db)),
-        DefWithBodyId::VariantId(v) => (v.lookup(db).id.file_id, v.lookup(db).id.to_range(db)),
+        Owner::Body(DefWithBodyId::FunctionId(f)) | Owner::Signature(GenericDefId::FunctionId(f)) => of!(f),
+        Owner::Body(DefWithBodyId::ConstId(c)) | Owner::Signature(GenericDefId::ConstId(c)) => of!(c),
+        Owner::Body(DefWithBodyId::StaticId(s)) | Owner::Signature(GenericDefId::StaticId(s)) => of!(s),
+        Owner::Body(DefWithBodyId::VariantId(v)) | Owner::VariantFields(VariantId::EnumVariantId(v)) => of!(v),
+        Owner::Signature(GenericDefId::AdtId(AdtId::StructId(s))) | Owner::VariantFields(VariantId::StructId(s)) => of!(s),
+        Owner::Signature(GenericDefId::AdtId(AdtId::UnionId(u))) | Owner::VariantFields(VariantId::UnionId(u)) => of!(u),
+        Owner::Signature(GenericDefId::AdtId(AdtId::EnumId(e))) => of!(e),
+        Owner::Signature(GenericDefId::ImplId(i)) => of!(i),
+        Owner::Signature(GenericDefId::TraitId(t)) => of!(t),
+        Owner::Signature(GenericDefId::TypeAliasId(t)) => of!(t),
     }
 }
 
-fn written(db: &RootDatabase, def: DefWithBodyId) -> (FileId, TextRange) {
+fn written(db: &RootDatabase, def: Owner) -> (FileId, TextRange) {
     let (file, range) = place(db, def);
     in_file(db, file, range)
 }
 
-/// The bodies declared in the modules of a crate, or in those of a block.
-fn bodies_of(db: &RootDatabase, map: &DefMap, out: &mut Vec<DefWithBodyId>) {
-    let assoc = |item: &AssocItemId, out: &mut Vec<DefWithBodyId>| match *item {
-        AssocItemId::FunctionId(f) => out.push(f.into()),
-        AssocItemId::ConstId(c) => out.push(c.into()),
-        AssocItemId::TypeAliasId(_) => {}
+/// What has code in the modules of a crate, or in those of a block: the bodies, and the types of each item's head and fields.
+fn bodies_of(db: &RootDatabase, map: &DefMap, out: &mut Vec<Owner>) {
+    // The head of an item, and its body when it has one.
+    let both = |head: GenericDefId, body: DefWithBodyId| [Owner::Signature(head), Owner::Body(body)];
+    let assoc = |item: &AssocItemId, out: &mut Vec<Owner>| match *item {
+        AssocItemId::FunctionId(f) => out.extend(both(f.into(), f.into())),
+        AssocItemId::ConstId(c) => out.extend(both(c.into(), c.into())),
+        AssocItemId::TypeAliasId(t) => out.push(Owner::Signature(t.into())),
     };
     for (_, module) in map.modules() {
         for item in module.scope.declarations() {
             match item {
-                ModuleDefId::FunctionId(f) => out.push(f.into()),
-                ModuleDefId::ConstId(c) => out.push(c.into()),
-                ModuleDefId::StaticId(s) => out.push(s.into()),
-                ModuleDefId::AdtId(AdtId::EnumId(e)) => {
-                    out.extend(e.enum_variants(db).variants.values().map(|(v, _)| DefWithBodyId::VariantId(*v)));
+                ModuleDefId::FunctionId(f) => out.extend(both(f.into(), f.into())),
+                ModuleDefId::ConstId(c) => out.extend(both(c.into(), c.into())),
+                ModuleDefId::StaticId(s) => out.extend(both(s.into(), s.into())),
+                ModuleDefId::TypeAliasId(t) => out.push(Owner::Signature(t.into())),
+                ModuleDefId::AdtId(of) => {
+                    out.push(Owner::Signature(of.into()));
+                    match of {
+                        AdtId::StructId(s) => out.push(Owner::VariantFields(s.into())),
+                        AdtId::UnionId(u) => out.push(Owner::VariantFields(u.into())),
+                        AdtId::EnumId(e) => {
+                            let variants = e.enum_variants(db).variants.values();
+                            out.extend(variants.flat_map(|(v, _)| [Owner::VariantFields((*v).into()), Owner::Body((*v).into())]));
+                        }
+                    }
                 }
-                ModuleDefId::TraitId(t) => t.trait_items(db).items.iter().for_each(|(_, i)| assoc(i, out)),
+                ModuleDefId::TraitId(t) => {
+                    out.push(Owner::Signature(t.into()));
+                    t.trait_items(db).items.iter().for_each(|(_, i)| assoc(i, out));
+                }
                 _ => {}
             }
         }
-        out.extend(module.scope.unnamed_consts().map(DefWithBodyId::from));
+        out.extend(module.scope.unnamed_consts().flat_map(|c| both(c.into(), c.into())));
         for i in module.scope.impls() {
+            out.push(Owner::Signature(i.into()));
             i.impl_items(db).items.iter().for_each(|(_, i)| assoc(i, out));
         }
     }
 }
 
-/// Reads one body.
-fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint], spans: &Spans) -> Found {
-    let (body, map) = Body::with_source_map(db, def);
+/// Reads one body, or the constants in the types of one item.
+fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
+    let (body, map) = ExpressionStore::with_source_map(db, def);
     let mut out = Found::default();
+    // Most types have no constant.
+    if body.expr_roots().next().is_none() {
+        return out;
+    }
     for (_, scope) in body.blocks(db) {
         bodies_of(db, scope, &mut out.nested);
         out.gaps.extend(unexpanded(db, scope, lints));
@@ -413,9 +497,10 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint], spans: &Spans) ->
         bare_patterns(db, def, (body, map), &mut out);
     }
     let maps = if lints.contains(&Lint::ManualMap) { maps_by_hand(db, def, (body, map), &mut out) } else { Vec::new() };
-    if !maps.is_empty() {
+    // Those in a constant are left out, and a type has nothing else.
+    if let (Owner::Body(def), false) = (def, maps.is_empty()) {
         out.inferred = true;
-        let reader = manual_map::Reader::new(db, def, body, InferenceResult::of(db, def));
+        let reader = manual_map::Reader::new(db, def, Body::of(db, def), InferenceResult::of(db, def));
         let written = |id: Result<ExprId, PatId>| {
             let at = id.map_or_else(|pat| map.pat_syntax(pat), |expr| map.expr_syntax(expr));
             at.ok().and_then(|at| place_of(db, at)).is_some()
@@ -428,16 +513,16 @@ fn body(db: &RootDatabase, def: DefWithBodyId, lints: &[Lint], spans: &Spans) ->
     if asked.is_empty() && seen.is_empty() {
         return out;
     }
-    let runs = outside_constants(!matches!(def, DefWithBodyId::FunctionId(_)), body);
+    let runs = outside_constants(stores::function(def).is_none(), def, body);
     for made::Seen { lint, expr, node, message, since, place } in seen {
         let (file, call) = in_file(db, node.file_id, node.value.text_range());
-        let constant = !runs.contains(&expr);
+        let constant = expr.is_some_and(|expr| !runs.contains(&expr));
         out.made.push((file, Made { lint, at: place, message, since, call, constant, attrs: attrs(db, node) }));
     }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.
-    let infer = asked.iter().any(|a| a.ask.needs_types(body)).then(|| InferenceResult::of(db, def));
-    out.inferred |= infer.is_some();
     for Asked { id, lint, ask, file, range, key, attrs } in asked {
+        let infer = if ask.needs_types(body) { stores::infer(db, def, body, id) } else { None };
+        out.inferred |= infer.is_some();
         let verdict = match ask {
             Ask::Remainder { right } => remainder(body, right, infer.map(|infer| Consts { db, def, body, infer })),
             Ask::Call { err, receiver, callee } => infer.map_or(Verdict::Unknown, |infer| match callee {
@@ -475,7 +560,7 @@ fn place_of(db: &RootDatabase, at: ExprOrPatSource) -> Option<(InFile<SyntaxNode
 }
 
 /// Puts the answers of `unneeded_struct_pattern` in `out`. Clippy points at what is after the path.
-fn bare_patterns(db: &RootDatabase, def: DefWithBodyId, (body, map): (&Body, &BodySourceMap), out: &mut Found) {
+fn bare_patterns(db: &RootDatabase, def: Owner, (body, map): (&ExpressionStore, &ExpressionStoreSourceMap), out: &mut Found) {
     for (pat, verdict) in struct_pattern::patterns(db, def, body) {
         let Some((node, file, range)) = map.pat_syntax(pat).ok().and_then(|at| place_of(db, at)) else { continue };
         let Some(path) = node.value.children().find(|n| ast::Path::can_cast(n.kind())) else { continue };
@@ -496,8 +581,8 @@ fn bare_patterns(db: &RootDatabase, def: DefWithBodyId, (body, map): (&Body, &Bo
 /// What `manual_map` needs the types for, each with its place, and in `out` the sites that it leaves alone without them.
 fn maps_by_hand(
     db: &RootDatabase,
-    def: DefWithBodyId,
-    (body, map): (&Body, &BodySourceMap),
+    def: Owner,
+    (body, map): (&ExpressionStore, &ExpressionStoreSourceMap),
     out: &mut Found,
 ) -> Vec<(manual_map::Candidate, FileId, Site)> {
     let candidates: Vec<_> = body.exprs().filter_map(|(id, _)| Some((id, manual_map::Candidate::of(body, id)?))).collect();
@@ -505,11 +590,7 @@ fn maps_by_hand(
         return Vec::new();
     }
     // Clippy's `is_in_const_context` has a `const fn` too.
-    let constant = match def {
-        DefWithBodyId::FunctionId(f) => FunctionSignature::of(db, f).is_const(),
-        _ => true,
-    };
-    let runs = outside_constants(constant, body);
+    let runs = outside_constants(stores::is_const(db, def), def, body);
     let mut maps = Vec::new();
     for (id, candidate) in candidates {
         let Some((node, file, range)) = written_at(db, map, id) else { continue };
@@ -558,7 +639,7 @@ enum Other {
 }
 
 impl Ask {
-    fn needs_types(&self, body: &Body) -> bool {
+    fn needs_types(&self, body: &ExpressionStore) -> bool {
         match self {
             Ask::Call { .. } => true,
             Ask::Remainder { right } => consts::literal(body, *right).is_none() && consts::may_fold(body, *right),
@@ -590,7 +671,7 @@ struct Asked {
 }
 
 /// What is asked of `expr`, and for which lint.
-fn ask(body: &Body, expr: &Expr) -> Option<(Lint, Ask)> {
+fn ask(body: &ExpressionStore, expr: &Expr) -> Option<(Lint, Ask)> {
     match expr {
         Expr::MethodCall { receiver, method_name, args, .. } => {
             let name = method_name.as_str();
@@ -622,7 +703,7 @@ fn ask(body: &Body, expr: &Expr) -> Option<(Lint, Ask)> {
 }
 
 /// `expr` as the methods `chars`, one that gives an end, and maybe `unwrap`, by their names.
-fn chars_chain(body: &Body, expr: ExprId) -> Option<Chain> {
+fn chars_chain(body: &ExpressionStore, expr: ExprId) -> Option<Chain> {
     let method = |expr: ExprId| match &body[expr] {
         Expr::MethodCall { receiver, method_name, .. } => Some((*receiver, method_name.as_str())),
         _ => None,
@@ -645,12 +726,12 @@ fn chars_chain(body: &Body, expr: ExprId) -> Option<Chain> {
 }
 
 /// [`place_of`] for `expr`.
-fn written_at(db: &RootDatabase, map: &BodySourceMap, expr: ExprId) -> Option<(InFile<SyntaxNode>, FileId, TextRange)> {
+fn written_at(db: &RootDatabase, map: &ExpressionStoreSourceMap, expr: ExprId) -> Option<(InFile<SyntaxNode>, FileId, TextRange)> {
     place_of(db, map.expr_syntax(expr).ok()?)
 }
 
 /// See [`Site::key`].
-fn key(db: &RootDatabase, map: &BodySourceMap, ask: &Ask, node: &InFile<SyntaxNode>, range: TextRange) -> Option<TextSize> {
+fn key(db: &RootDatabase, map: &ExpressionStoreSourceMap, ask: &Ask, node: &InFile<SyntaxNode>, range: TextRange) -> Option<TextSize> {
     let start = |token: InFile<SyntaxToken>| Some(token.original_file_range_opt(db)?.range.start());
     match ask {
         Ask::Call { .. } => Some(range.end()),
@@ -669,12 +750,13 @@ fn key(db: &RootDatabase, map: &BodySourceMap, ask: &Ask, node: &InFile<SyntaxNo
 
 /// Clippy's `modulo_one`. Its patterns ask for an unsigned 1, which a literal is whatever its type: `x % (2 - 1)` is none for an
 /// `i32`.
-pub(super) fn remainder(body: &Body, right: ExprId, consts: Option<Consts<'_>>) -> Verdict {
+pub(super) fn remainder(body: &ExpressionStore, right: ExprId, consts: Option<Consts<'_>>) -> Verdict {
     let value = match consts::literal(body, right) {
         Some(literal) => Ok(literal),
         None => match consts {
-            Some(consts) if consts::may_fold(body, right) => consts.int(right),
-            _ => Err(No::Constant),
+            _ if !consts::may_fold(body, right) => Err(No::Constant),
+            Some(consts) => consts.int(right),
+            None => Err(No::Answer),
         },
     };
     match value {
@@ -690,7 +772,7 @@ fn chars_message(lint: Lint) -> &'static str {
 }
 
 /// Clippy's `chars_cmp`: a comparison with `Some(..)` is of a `str`'s `chars`. One with a `char`, after an `unwrap`, is of any.
-fn chars(db: &RootDatabase, def: DefWithBodyId, infer: &InferenceResult, chain: &Chain, callee: ExprId) -> Verdict {
+fn chars(db: &RootDatabase, def: Owner, infer: &InferenceResult, chain: &Chain, callee: ExprId) -> Verdict {
     let Some(string) = chain.receivers.last() else { return Verdict::Quiet };
     let callee = infer.expr_ty(callee);
     let known = ra_ap_hir_def::lang_item::lang_items(db, def.krate(db));
@@ -725,7 +807,7 @@ pub(super) fn is_unknown(ty: Ty<'_>) -> bool {
 }
 
 /// Clippy's `check`: an `Option`, or a `Result` whose other side can be, behind any number of references.
-fn verdict(db: &RootDatabase, def: DefWithBodyId, receiver: Ty<'_>, lint: Lint, err: bool) -> Verdict {
+fn verdict(db: &RootDatabase, def: Owner, receiver: Ty<'_>, lint: Lint, err: bool) -> Verdict {
     let ty = receiver.strip_references();
     if is_unknown(ty) {
         return Verdict::Unknown;
@@ -764,8 +846,9 @@ fn attrs(db: &RootDatabase, node: InFile<SyntaxNode>) -> Vec<String> {
 }
 
 /// The expressions of a body that don't only run when a constant is computed: a constant's, a static's, a discriminant's, and
-/// what is in a `const { .. }`, an array's length or a const argument. A closure there runs later. `constant` says it of the body.
-fn outside_constants(constant: bool, body: &Body) -> HashSet<ExprId> {
+/// what is in a `const { .. }`, an array's length or a const argument. A closure there runs later. `constant` says it of the body, or of
+/// the constants in the types that `def` has.
+fn outside_constants(constant: bool, def: Owner, body: &ExpressionStore) -> HashSet<ExprId> {
     struct Children<'a> {
         store: &'a ExpressionStore,
         constant: bool,
@@ -783,7 +866,11 @@ fn outside_constants(constant: bool, body: &Body) -> HashSet<ExprId> {
         }
     }
     let mut runs = HashSet::new();
-    let mut todo = vec![(body.root_expr(), constant)];
+    let mut todo: Vec<_> = match def {
+        // Those in its types are found from it.
+        Owner::Body(_) => body.expr_roots().next_back().map(|root| (root, constant)).into_iter().collect(),
+        _ => body.expr_roots().map(|root| (root, constant)).collect(),
+    };
     while let Some((expr, constant)) = todo.pop() {
         if !constant {
             runs.insert(expr);
