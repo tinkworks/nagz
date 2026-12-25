@@ -59,3 +59,22 @@ fn body() {
         pub fn found(&self) {} //~ clippy::unused_self
     }
 }
+
+struct Private;
+
+fn impls_in_a_body() {
+    impl Private {
+        pub fn found(&self) {} //~ clippy::unused_self
+    }
+
+    impl Exported {
+        pub fn spared_too(&self) {}
+    }
+
+    pub struct Outer;
+    {
+        impl Outer {
+            pub fn found(&self) {} //~ clippy::unused_self
+        }
+    }
+}

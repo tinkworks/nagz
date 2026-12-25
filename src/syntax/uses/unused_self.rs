@@ -95,9 +95,13 @@ fn may_be_exported(function: &ast::Fn, imp: &ast::Impl) -> bool {
         return true;
     }
     let facts = super::facts::of(function.syntax());
-    // One of another scope may be another type of the name than what a `use` beside the `impl` gives.
-    let beside = |n: &&SyntaxNode| n.parent() == imp.syntax().parent();
-    let declared: Vec<&SyntaxNode> = facts.declared.get(&name).into_iter().flatten().filter(beside).collect();
+    let all: Vec<&SyntaxNode> = facts.declared.get(&name).into_iter().flatten().collect();
+    // One of another scope may be another type of the name than what a `use` beside the `impl` gives. An `impl` in a body, which the
+    // crate isn't asked about, sees those of the scopes around it; without any there, each of the file's may be its type.
+    let in_a_body = !in_modules(imp.syntax());
+    let scopes = imp.syntax().ancestors().skip(1).take(if in_a_body { usize::MAX } else { 1 });
+    let mut near = scopes.map(|s| all.iter().copied().filter(|n| n.parent().as_ref() == Some(&s)).collect::<Vec<_>>());
+    let declared = near.find(|found| !found.is_empty()).unwrap_or(if in_a_body { all.clone() } else { Vec::new() });
     // An alias is the type that it names, which isn't read here.
     if declared.is_empty() || declared.iter().any(|n| n.kind() == SyntaxKind::TYPE_ALIAS) {
         return true;

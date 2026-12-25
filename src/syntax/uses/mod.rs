@@ -258,8 +258,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              the macro puts it"
         }
         Lint::UnusedSelf => {
-            "a `pub` method of a type that a macro may export, that isn't found in the crate or whose `impl` is in a body that the type \
-             isn't declared in, or in a file that no `mod` reaches; a use of `self` that is only in the tokens of a macro, which counts \
+            "a `pub` method of a type that a macro may export, that isn't found in the crate or of another file than its `impl` in \
+             a body, or in a file that no `mod` reaches; a use of `self` that is only in the tokens of a macro, which counts \
              as a use"
         }
         _ => "",

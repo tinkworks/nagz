@@ -1050,7 +1050,7 @@
     "clippy_only": 0
   },
   "clippy::unused_self": {
-    "both": 76,
+    "both": 78,
     "nagz_only": 0,
     "clippy_only": 0
   },

@@ -128,8 +128,10 @@ fn borrows_from_a_guard(value: &ast::Expr) -> bool {
     while let Some(event) = nodes.next() {
         let WalkEvent::Enter(node) = event else { continue };
         // What is in these is dropped where they end. The tail of a block isn't among them, nor is a macro's call.
-        let ends = matches!(node.kind(), SyntaxKind::CLOSURE_EXPR | SyntaxKind::MATCH_ARM)
-            || (ast::Stmt::can_cast(node.kind()) && node.kind() != SyntaxKind::MACRO_CALL)
+        let ends = matches!(
+            node.kind(),
+            SyntaxKind::CLOSURE_EXPR | SyntaxKind::FOR_EXPR | SyntaxKind::LOOP_EXPR | SyntaxKind::MATCH_ARM | SyntaxKind::WHILE_EXPR
+        ) || (ast::Stmt::can_cast(node.kind()) && node.kind() != SyntaxKind::MACRO_CALL)
             || ast::BlockExpr::cast(node.clone()).is_some_and(|b| b.async_token().is_some());
         if ends {
             nodes.skip_subtree();
@@ -150,8 +152,10 @@ fn borrows_from_a_guard(value: &ast::Expr) -> bool {
 /// What has a destructor and borrows from what it is made of.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Guard {
-    /// Of a lock or a cell, or a `Result` with one.
-    Lock,
+    /// Of a cell, or of a lock when nothing is around it any more.
+    Held,
+    /// That of a lock in a `Result` or an `Option`.
+    Wrapped,
     /// An iterator that takes from a collection.
     Drain,
 }
@@ -159,11 +163,9 @@ enum Guard {
 /// The guard that a method of this name and number of arguments gives, when it is one of std's: `x.lock()`, `x.drain(..)`.
 fn guard_named(name: &str, args: usize) -> Option<Guard> {
     match name {
-        "lock" | "read" | "write" | "borrow" | "borrow_mut" | "try_lock" | "try_read" | "try_write" | "try_borrow" | "try_borrow_mut"
-        | "peek_mut"
-            if args == 0 =>
-        {
-            Some(Guard::Lock)
+        "borrow" | "borrow_mut" | "peek_mut" if args == 0 => Some(Guard::Held),
+        "lock" | "read" | "write" | "try_lock" | "try_read" | "try_write" | "try_borrow" | "try_borrow_mut" if args == 0 => {
+            Some(Guard::Wrapped)
         }
         "drain" if args <= 1 => Some(Guard::Drain),
         _ => None,
@@ -174,41 +176,71 @@ fn guard_of(call: &ast::MethodCallExpr) -> Option<Guard> {
     guard_named(call.name_ref()?.text(), call.arg_list().map_or(0, |l| l.args().count()))
 }
 
-/// `matches!(*m.lock().unwrap(), ..)`, a `match` on it.
+/// `matches!(*m.lock().unwrap(), ..)`, a `match` on it: a call of such a method, `.lock()`, before the pattern.
 fn matches_a_guard(call: &ast::MacroCall) -> bool {
     let is_matches = call.path().and_then(|p| p.segment()).and_then(|s| s.name_ref()).is_some_and(|n| n.text() == "matches");
     let Some(tree) = call.token_tree().filter(|_| is_matches) else { return false };
-    let tokens = tree.syntax().descendants_with_tokens().filter_map(NodeOrToken::into_token);
-    tokens.filter(|t| t.kind() == SyntaxKind::IDENT).any(|t| guard_named(t.text(), 0) == Some(Guard::Lock))
+    let value = tree.syntax().children_with_tokens().take_while(|e| e.kind() != SyntaxKind::COMMA);
+    let tokens: Vec<_> = value
+        .flat_map(|e| match e {
+            NodeOrToken::Node(n) => n.descendants_with_tokens().filter_map(NodeOrToken::into_token).collect(),
+            NodeOrToken::Token(t) => vec![t],
+        })
+        .filter(|t| !t.kind().is_trivia())
+        .collect();
+    tokens.windows(4).any(|w| {
+        let kinds = [w[0].kind(), w[1].kind(), w[2].kind(), w[3].kind()];
+        kinds == [SyntaxKind::DOT, SyntaxKind::IDENT, SyntaxKind::L_PAREN, SyntaxKind::R_PAREN] && guard_named(w[1].text(), 0).is_some()
+    })
+}
+
+/// What a method makes of a guard that it is called on.
+enum Then {
+    /// It gives something that has the guard.
+    Has(Guard),
+    /// It takes the guard, and what it gives has none.
+    Takes,
+    Borrows,
+}
+
+fn then(guard: Guard, method: &str) -> Then {
+    match guard {
+        Guard::Held => Then::Borrows,
+        Guard::Wrapped => match method {
+            "err" | "inspect" | "inspect_err" | "map_err" | "ok" | "or" | "or_else" => Then::Has(guard),
+            "expect" | "unwrap" | "unwrap_or" | "unwrap_or_else" => Then::Has(Guard::Held),
+            // `lines` is of the lock of stdin, which no `Result` is around.
+            "and" | "and_then" | "is_err_and" | "is_none_or" | "is_ok_and" | "is_some_and" | "lines" | "map" | "map_or"
+            | "map_or_default" | "map_or_else" => Then::Takes,
+            _ => Then::Borrows,
+        },
+        // Most methods of an iterator take it: the last are those of std that don't.
+        Guard::Drain => match method {
+            "chain" | "cloned" | "copied" | "enumerate" | "filter" | "filter_map" | "flat_map" | "flatten" | "fuse" | "inspect"
+            | "into_iter" | "map" | "map_while" | "peekable" | "rev" | "scan" | "skip" | "skip_while" | "step_by" | "take"
+            | "take_while" | "zip" => Then::Has(guard),
+            "advance_by" | "all" | "any" | "as_ref" | "as_slice" | "as_str" | "by_ref" | "find" | "find_map" | "is_empty" | "len"
+            | "next" | "next_back" | "next_if" | "next_if_eq" | "nth" | "nth_back" | "peek" | "peek_mut" | "position" | "rfind"
+            | "rposition" | "size_hint" | "try_fold" | "try_for_each" | "try_rfold" => Then::Borrows,
+            _ => Then::Takes,
+        },
+    }
 }
 
 /// Is the guard that `made` gives, itself or in a `Result` that is unwrapped, used by reference where it is made?
-fn is_borrowed(mut made: ast::Expr, guard: Guard) -> bool {
+fn is_borrowed(mut made: ast::Expr, mut guard: Guard) -> bool {
     loop {
         let Some(parent) = made.syntax().parent().and_then(ast::Expr::cast) else { return false };
         let is = |part: Option<ast::Expr>| part.is_some_and(|p| p.syntax() == made.syntax());
         match &parent {
-            ast::Expr::ParenExpr(_) | ast::Expr::TryExpr(_) | ast::Expr::AwaitExpr(_) => {}
-            ast::Expr::MethodCallExpr(call) => {
-                let name = call.name_ref();
-                match (guard, name.as_ref().map_or("", |n| n.text())) {
-                    // It has the guard.
-                    (Guard::Lock, "expect" | "map_err" | "ok" | "unwrap" | "unwrap_or_else")
-                    | (
-                        Guard::Drain,
-                        "chain" | "enumerate" | "filter" | "filter_map" | "flat_map" | "fuse" | "inspect" | "map" | "peekable" | "rev"
-                        | "skip" | "skip_while" | "step_by" | "take" | "take_while" | "zip",
-                    ) => {}
-                    // It takes the guard.
-                    (Guard::Lock, "and_then" | "is_ok_and" | "is_some_and" | "lines" | "map" | "map_or" | "map_or_else")
-                    | (
-                        Guard::Drain,
-                        "collect" | "count" | "fold" | "for_each" | "last" | "max" | "max_by" | "max_by_key" | "min" | "min_by"
-                        | "min_by_key" | "partition" | "product" | "sum" | "unzip",
-                    ) => return false,
-                    _ => return true,
-                }
-            }
+            ast::Expr::ParenExpr(_) => {}
+            // An `async` lock gives the guard itself.
+            ast::Expr::TryExpr(_) | ast::Expr::AwaitExpr(_) if guard == Guard::Wrapped => guard = Guard::Held,
+            ast::Expr::MethodCallExpr(call) => match then(guard, call.name_ref().as_ref().map_or("", |n| n.text())) {
+                Then::Has(what) => guard = what,
+                Then::Takes => return false,
+                Then::Borrows => return true,
+            },
             ast::Expr::RefExpr(_) | ast::Expr::FieldExpr(_) | ast::Expr::LetExpr(_) => return true,
             ast::Expr::MatchExpr(m) => return is(m.expr()),
             ast::Expr::PrefixExpr(p) => return p.op_kind() == Some(UnaryOp::Deref),
@@ -276,6 +308,9 @@ mod tests {
             "g(&m.borrow())",
             "v.drain(..).next()",
             "v.drain(..).map(g).next()",
+            "v.drain(..).flatten().next()",
+            "r.borrow().unwrap()",
+            "m.lock().unwrap().map(g)",
             "m.lock().ok()?.take()",
             "match m.lock() { Ok(g) => g.len(), _ => 0 }",
             "matches!(*m.lock().unwrap(), Some(1))",
@@ -293,6 +328,12 @@ mod tests {
             "g(|| m.borrow().len())",
             "{ let n = m.borrow().len(); n }",
             "v.drain(..).collect()",
+            "v.drain(..).flatten().collect()",
+            "v.drain(..).reduce(g)",
+            "matches!(p, P { read: true, .. })",
+            "matches!(self.write, Some(1))",
+            "matches!(x, Some(y) if y.lock().is_ok())",
+            "loop { if m.lock().unwrap().is_empty() { break 1; } }",
             "m.lock().map(|g| g.len()).unwrap_or(0)",
             "matches!(x, Some(1))",
             "match c { 1 => m.lock().unwrap().len(), _ => 0 }",
