@@ -1,11 +1,11 @@
-"""The four lints of the spike's engine and index against clippy, by (file, line, lint).
+"""The lints of the spike's engine and index against clippy, by (file, line, lint).
 
     facts_compare.py <clippy's --message-format=json output> <what nagz-hir-spike printed>
 
 Prints a Markdown table, then what is on one side only. Exit code 2 if a side has no findings: nothing was compared."""
 import json, os, re, sys
 
-LINTS = ["clippy::large_enum_variant", "clippy::clone_on_copy", "unused_must_use", "clippy::unwrap_used"]
+LINTS = ["clippy::large_enum_variant", "clippy::clone_on_copy", "clippy::needless_borrow", "unused_must_use", "clippy::unwrap_used"]
 clippy, ours = {l: set() for l in LINTS}, {l: set() for l in LINTS}
 for line in open(sys.argv[1]):
     message = json.loads(line) if line.startswith("{") else {}
