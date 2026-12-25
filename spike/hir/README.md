@@ -400,8 +400,7 @@ salsa queries as the two lints' are. What it has over cargo is that it goes on p
 modules and what uses them, on the warm engine above. That wasn't built or measured. Until then `cargo check --target
 aarch64-apple-darwin` before a push finds the same errors sooner.
 
-**Not done**: the failures of the real pull requests, replayed on their heads, and experiment 3, the CI time each costs. Both need
-simee's Actions logs, which the session that made this couldn't read.
+The next section has the failures of the real pull requests, and what each costs.
 
 ```bash
 cd spike/hir && cargo build --release
@@ -415,6 +414,67 @@ python3 -I scripts/errors_replay.py compare rustc-names.jsonl spike.txt names <s
 
 `<mac.toml>` holds the job's two `--config` values. `rustc` puts broken files in the checkout while it runs and its own back after, so
 the spike needs another one.
+
+## Real CI failures, replayed (#12, experiment 3)
+
+What fails simee's CI that nagz could say before a push, what it costs, and whether nagz does say it. In short: the doc links
+are worth a check before a push, and `nagz --doc-links` finds them. The cross-target pass isn't: 4 runs in all failed for what
+only it shows.
+
+`scripts/ci_failures.py` (at the repository's root) read all 804 failed `ci.yml` runs through 2026-12-19, 611 of them of pull
+requests, and the logs of their failed jobs (1,413, without `ci-ok` and `cache-usage`, which build nothing; 4 are gone from GitHub).
+Runs whose first error is the same line and message have one cause. The minutes are the runners', from GitHub's times for each job:
+
+| | causes | runs | of pull requests | failed jobs, min | all jobs of these runs, min | until the job is red, median min |
+|---|--:|--:|--:|--:|--:|--:|
+| a compile error, on `main` too | 6 | 49 | 36 | 512 | 1,147 | 1.7 |
+| a compile error, in pull requests only | 14 | 15 | 15 | 92 | 442 | 2.8 |
+| a doc link, on `main` too | 0 | 0 | 0 | 0 | 0 | - |
+| a doc link, in pull requests only | 41 | 43 | 43 | 248 | 1,381 | 2.3 |
+
+All 804 runs took 35,358 minutes. A run's other jobs may have been of use, so their minutes are the most that a failure can have cost.
+
+- **Doc links** failed 43 runs, and none of these had a compile error too.
+- **Most compile errors came from `main`**: 49 of 64 runs, and 2 more whose line was wrong on `main` beside another. 29 are one line
+  of `xtask/src/lib.rs`, a `[&str; N]` whose length was wrong on `main` three times. A check of a branch before its push
+  doesn't see what `main` breaks. A slice in place of the array would have prevented these 29.
+
+**Replayed**, on the commit that CI checked out, a cloud VM (4 cores, 15 GB), 2026-12-25, one head for each cause (for
+`--doc-links` all 43 runs):
+
+| | causes | found | |
+|---|--:|--:|---|
+| `nagz --doc-links -D warnings` on Linux | 41 | 39 | 40 of the 43 runs; the 2 causes it misses are in modules only macOS compiles |
+| `--errors --target aarch64-apple-darwin` | 20 | 18 | |
+| `--errors` for the Linux host | 20 | 14 | the 4 that only the target shows are 4 runs, 143 min of all their jobs |
+
+`--doc-links` reports one line that CI's log doesn't have, and rustdoc confirms it: CI stopped at an earlier crate. Of a cause that
+it finds it misses one line of three, which rustdoc reported only for macOS. Its median run took 23 s (12 to 289 s, one run
+each, dependencies mostly built, other work on the machine), so these times are no benchmark.
+
+What `--errors` gets wrong on the 20:
+
+- A module declared twice, with two files (E0428, E0761): it never names the declaration, and reports 52 lines that follow from it.
+- `clone` on a type without it (E0599), in code behind a feature that is off: the spike has no `--features`. With the feature made a
+  default in the checkout it finds the line.
+- Of one cause it finds 2 of the 4 lines: `+` on two `Option<u64>` (E0369) isn't reported.
+- On 8 of the older heads a build script for macOS failed on Linux. It says so and exits with 3; it found the cause on all 8.
+- After a broken import it reports the lines that use the name too, 4 and 8 of them for two causes, which CI's log doesn't have.
+
+**What to do**: run `nagz --doc-links` before a push of simee, and don't build the cross-target pass for the changed modules.
+`cargo check --target aarch64-apple-darwin` is there for its 4 runs. The 2 causes that `--doc-links` misses need a `--target` there.
+
+```bash
+# About 1 GB of logs; needs `gh` with access to the repository's Actions.
+python3 -I scripts/ci_failures.py fetch auto-mobile-oss/simee <dir> --until 2026-12-19 --skip ci-ok,cache-usage
+python3 -I scripts/ci_failures.py table <dir>
+python3 -I scripts/ci_failures.py heads <dir> doc          # run, commit, workspace: one for each cause
+nagz <checkout of the commit>/<workspace> --doc-links -D warnings > <outputs>/<run>.txt
+python3 -I scripts/ci_failures.py compare <dir> doc <outputs>
+```
+
+One log doesn't name the commit (`unknown` in `heads`): the pull request's head was replayed for it. For `compile`, the outputs are
+the spike's, with the flags of the section above, but without `--no-default-features` in `desktop/`.
 
 ## Recommendation
 

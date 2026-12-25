@@ -90,6 +90,7 @@ template, so a bump is made there and copied out, never here.
 - `scripts/offline_registry.py` — the lints of batch 12 against clippy on the crates of a local cargo registry (README, batch 12).
 - `scripts/registry.py` — nagz against clippy on the most downloaded crates of crates.io, for some lints (README, batch 1); `classify` says which
   of nagz's extra findings are code under a `cfg` that clippy's run didn't build.
+- `scripts/ci_failures.py` — what failed a repository's CI runs, by cause, with its minutes, and which of it a tool's output has (`spike/hir/README.md`).
 - `scripts/scoreboard.py`, `scoreboard/` — nagz against clippy, per lint (README). `census.json` there says what each of
   clippy's lints needs and how often it fires on simee; `scripts/census.py` reads the first part from clippy's source.
 - `.github/workflows/release.yml`: releases main's newest green commit when dispatched; `green.yml` keeps the
