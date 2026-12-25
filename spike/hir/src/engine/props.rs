@@ -27,7 +27,7 @@ use super::{Engine, Finding, candidates, crate_bodies};
 const CORE: &str = include_str!("core.rs.txt");
 
 /// Path, the crate it is the root of, and the text.
-const FILES: [(&str, &str, &str); 9] = [
+pub(super) const FILES: [(&str, &str, &str); 9] = [
     (
         "/base/lib.rs",
         "crate:base cfg:test",
@@ -166,7 +166,7 @@ include!(\"../shared/inc.rs\");
     ),
 ];
 
-const SLOTS: [(&str, &[&str]); 32] = [
+pub(super) const SLOTS: [(&str, &[&str]); 32] = [
     ("opaque", &["1u8", "NoSend", "Some(1u8).unwrap(); 1u8"]),
     ("length", &["1", "2", "1 + 1"]),
     (
@@ -242,18 +242,18 @@ const SLOTS: [(&str, &[&str]); 32] = [
 
 /// The slots that decide whether the answer of a crate that an edit doesn't reach is still true: an edit of `app`, then of
 /// the file that `solo` includes. The generator picks them more often than the rest.
-const HOT: [&str; 6] = ["app_get", "app_get", "app_body", "inc_item", "inc_item", "inc_body"];
+pub(super) const HOT: [&str; 6] = ["app_get", "app_get", "app_body", "inc_item", "inc_item", "inc_body"];
 
 /// The slot that the generator's number stands for.
-fn slot_at(n: usize) -> usize {
+pub(super) fn slot_at(n: usize) -> usize {
     let named = |name: &str| SLOTS.iter().position(|(slot, _)| *slot == name).expect("a slot");
     if n < SLOTS.len() { n } else { named(HOT[(n - SLOTS.len()) % HOT.len()]) }
 }
 
-type Choices = Vec<usize>;
+pub(super) type Choices = Vec<usize>;
 
 /// The files' texts, in `FILES`' order.
-fn render(choices: &Choices) -> Vec<String> {
+pub(super) fn render(choices: &Choices) -> Vec<String> {
     let fill = |text: &str| {
         SLOTS
             .iter()
@@ -300,7 +300,7 @@ fn alone<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// An engine and its hold on [`DATABASES`], dropped after it.
-struct Loaded {
+pub(super) struct Loaded {
     engine: Engine,
     _shared: Option<Rc<RwLockReadGuard<'static, ()>>>,
 }
@@ -318,12 +318,12 @@ impl DerefMut for Loaded {
     }
 }
 
-fn engine(texts: &[String], threads: usize) -> Loaded {
+pub(super) fn engine(texts: &[String], threads: usize) -> Loaded {
     let files: Vec<_> = FILES.iter().zip(texts).map(|((path, meta, _), text)| (*path, *meta, text.as_str())).collect();
     load(&files, threads)
 }
 
-fn load(workspace: &[(&str, &str, &str)], threads: usize) -> Loaded {
+pub(super) fn load(workspace: &[(&str, &str, &str)], threads: usize) -> Loaded {
     // Before the database is made.
     let shared = (!ALONE.get()).then(read_lock);
     let mut fixture = String::from("//- minicore: all\n");
@@ -393,7 +393,7 @@ fn scratch(texts: &[String]) -> std::collections::BTreeSet<Finding> {
     engine(texts, 1).check()
 }
 
-fn lines(found: &std::collections::BTreeSet<Finding>) -> Vec<String> {
+pub(super) fn lines(found: &std::collections::BTreeSet<Finding>) -> Vec<String> {
     found.iter().map(|(file, line, col, lint, message)| format!("{file}:{line}:{col} {lint} {message}")).collect()
 }
 
