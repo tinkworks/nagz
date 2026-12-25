@@ -63,6 +63,7 @@ pub mod toolchain;
 mod tree;
 #[cfg(feature = "types")]
 pub mod types;
+mod units;
 mod work;
 
 pub use cache::{Cache, Limits};
@@ -77,4 +78,5 @@ pub use preview::{Checked, NotChecked, State};
 pub use rustflags::{Rustflags, from_env as rustflags_from_env, read as read_rustflags};
 pub use source::{Finding, lint_source, lint_source_in, lint_source_with};
 pub use syntax::arguments::StdNames;
-pub use tree::{Report, Skip, lint_files, lint_tree};
+pub use tree::{Configuration, Report, Skip, configurations, lint_builds, lint_files, lint_tree};
+pub use units::Build;

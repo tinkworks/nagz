@@ -33,6 +33,10 @@ fn name(cfg: &str) -> String {
 /// The names that rustc's `flags` set.
 fn by_flags<'a>(mut flags: impl Iterator<Item = &'a str>, out: &mut Features) {
     while let Some(flag) = flags.next() {
+        // What a `-C` of the kind changes in the names that rustc sets itself.
+        let of_codegen = [("target-cpu", "target_feature"), ("target-feature", "target_feature"), ("panic", "panic")];
+        let of_codegen = of_codegen.into_iter().chain([("debug-assertions", "debug_assertions"), ("overflow-checks", "overflow_checks")]);
+        out.extend(of_codegen.filter(|(option, _)| flag.trim_start_matches("-C").starts_with(option)).map(|(_, name)| of_cfg(name)));
         if flag == "--cfg" {
             out.extend(flags.next().map(name));
         } else if let Some(cfg) = flag.strip_prefix("--cfg=") {
@@ -159,7 +163,8 @@ mod tests {
             ("RUSTC_WRAPPER", "/usr/bin/sccache", ""),
             ("RUSTC_WRAPPER", "./wrap.sh", "cfg:*"),
             ("CARGO_RESOLVER_FEATURE_UNIFICATION", "package", "cfg:asked=*"),
-            ("RUSTFLAGS", "-Ctarget-cpu=native -C debug-assertions", ""),
+            ("RUSTFLAGS", "-Ctarget-cpu=native -C debug-assertions", "cfg:debug_assertions cfg:target_feature"),
+            ("RUSTFLAGS", "-Clink-arg=-Wl,-z,now", ""),
             ("OTHER", "--cfg loom", ""),
         ] {
             assert_eq!(of(key, value), want, "{key}={value}");

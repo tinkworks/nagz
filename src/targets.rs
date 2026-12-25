@@ -35,10 +35,27 @@ impl Builds {
     }
 }
 
+/// What a target is, as cargo's flags have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Lib,
+    Bin,
+    Test,
+    Bench,
+    Example,
+    Script,
+}
+
 /// A crate's root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     pub(crate) root: PathBuf,
+    pub(crate) kind: Kind,
+    /// Its name: more than one where the manifest has the same file for some that don't differ otherwise.
+    pub(crate) names: Vec<String>,
+    /// `cargo test` builds it, and `cargo bench` does.
+    pub(crate) tested: bool,
+    pub(crate) benched: bool,
     pub(crate) builds: Builds,
     /// An integration test: all of it is test code.
     pub(crate) test: bool,
@@ -54,7 +71,48 @@ pub(crate) struct Target {
     pub(crate) needs: Vec<String>,
 }
 
+/// Whether an `edition` is the first, as it is where there is none.
+fn is_2015(edition: Option<&Value>) -> bool {
+    edition.is_none_or(|e| e.as_str() == Some("2015"))
+}
+
 impl Target {
+    /// The target of a `kind` that `table` describes, if anything does, in a package that is in edition 2015 as `package_2015` says.
+    ///
+    /// `cargo clippy --all-targets` builds one with `cfg(test)` when it is tested or benchmarked, which its table may say.
+    fn new(root: PathBuf, kind: Kind, table: Option<&Table>, package_2015: bool) -> Target {
+        let both = matches!(kind, Kind::Lib | Kind::Bin);
+        let says = |key: &str| table.and_then(|t| t.get(key)).and_then(Value::as_bool);
+        let tested = says("test").unwrap_or(both || kind == Kind::Test);
+        let benched = says("bench").unwrap_or(both || kind == Kind::Bench);
+        let builds = match (matches!(kind, Kind::Test | Kind::Bench), tested || benched) {
+            (false, false) if kind == Kind::Script => Builds::Script,
+            (false, false) => Builds::Plain,
+            (false, true) => Builds::Both,
+            (true, false) => Builds::Never,
+            (true, true) => Builds::Test,
+        };
+        let edition = table.and_then(|t| t.get("edition"));
+        let needs = table.and_then(|t| t.get("required-features")).and_then(Value::as_array).into_iter().flatten();
+        // An example or a binary that is built as a library has no entry point.
+        let types = table.and_then(|t| t.get("crate-type").or_else(|| t.get("crate_type"))).and_then(Value::as_array);
+        let is_bin = types.is_none_or(|types| types.iter().any(|t| t.as_str() == Some("bin")));
+        Target {
+            root,
+            kind,
+            names: Vec::new(),
+            tested,
+            benched,
+            builds,
+            test: kind == Kind::Test,
+            edition_2015: if edition.is_some() { is_2015(edition) } else { package_2015 },
+            lib: false,
+            entry: is_bin && matches!(kind, Kind::Bin | Kind::Example | Kind::Script),
+            host: builds == Builds::Script,
+            needs: needs.filter_map(Value::as_str).map(String::from).collect(),
+        }
+    }
+
     /// Whether cargo builds it when the features `on` are on.
     pub(crate) fn is_built(&self, on: &Features) -> bool {
         self.needs.iter().all(|f| on.contains(f))
@@ -65,6 +123,12 @@ impl Target {
 /// is one of them.
 pub(crate) fn targets(package: &Path, files: &dyn Files) -> Vec<Target> {
     look(package, &files.text(&package.join("Cargo.toml")).map_or_default(|t| manifest::table(&t)), files).targets
+}
+
+/// The crates of the package in `package` that clippy looks at: all of its targets, or those that a run with flags of cargo's compiles
+/// ([`crate::units`]), where a library is there twice when a build script needs it too.
+pub(crate) fn built(package: &Path, files: &dyn Files) -> Vec<Target> {
+    files.units().map_or_else(|| targets(package, files), |units| units.of(package).to_vec())
 }
 
 /// A target that a manifest names and whose file the tree doesn't have.
@@ -97,39 +161,22 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> Found
     }
     let mut bad = Bad::default();
     let about = |key: &str| about.and_then(|t| t.get(key));
-    let old = |edition: Option<&Value>| edition.is_none_or(|e| e.as_str() == Some("2015"));
     // `edition.workspace = true` is a table.
     let edition_2015 = match about("edition") {
         Some(Value::Table(_)) => workspace_edition(package, manifest, files).is_some_and(|e| e == "2015"),
-        own => old(own),
+        own => is_2015(own),
     };
     let reader = Reader { package, files, manifest, edition_2015 };
     let auto = |key: &str| about(key).and_then(Value::as_bool);
     let mut out: Vec<Target> = Vec::new();
-    // `cargo clippy --all-targets` builds a target with `cfg(test)` when it is tested or benchmarked, which its table
-    // may say. `usual` is what its kind is built as.
-    let mut add = |found: Vec<(PathBuf, Option<&Table>)>, test: bool, usual: Builds, entry: bool| {
-        for (root, table) in found {
-            let edition = table.and_then(|t| t.get("edition"));
-            let says = |key: &str| table.and_then(|t| t.get(key)).and_then(Value::as_bool);
-            let tested = says("test").unwrap_or(usual == Builds::Both || test);
-            let measured = says("bench").unwrap_or(usual == Builds::Both || (usual == Builds::Test && !test));
-            let builds = match (usual == Builds::Test, tested || measured) {
-                (false, false) if usual == Builds::Script => Builds::Script,
-                (false, false) => Builds::Plain,
-                (false, true) => Builds::Both,
-                (true, false) => Builds::Never,
-                (true, true) => Builds::Test,
-            };
-            let edition_2015 = if edition.is_some() { old(edition) } else { reader.edition_2015 };
-            let needs = table.and_then(|t| t.get("required-features")).and_then(Value::as_array).into_iter().flatten();
-            let needs = needs.filter_map(Value::as_str).map(String::from).collect();
-            // An example or a binary that is built as a library has no entry point.
-            let types = table.and_then(|t| t.get("crate-type").or_else(|| t.get("crate_type"))).and_then(Value::as_array);
-            let entry = entry && types.is_none_or(|types| types.iter().any(|t| t.as_str() == Some("bin")));
-            let target = Target { root, builds, test, edition_2015, lib: false, needs, entry, host: builds == Builds::Script };
-            if files.has(&target.root) && !out.contains(&target) {
-                out.push(target);
+    let mut add = |found: Vec<Named<'_>>, kind: Kind| {
+        for (name, root, table) in found.into_iter().filter(|(_, root, _)| files.has(root)) {
+            let target = Target::new(root, kind, table, reader.edition_2015);
+            let same = |t: &&mut Target| Target { names: Vec::new(), ..(**t).clone() } == target;
+            if let Some(there) = out.iter_mut().find(same) {
+                there.names.push(name);
+            } else {
+                out.push(Target { names: vec![name], ..target });
             }
         }
     };
@@ -148,7 +195,7 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> Found
     );
     let has_lib = (lib.is_some() || auto("autolib") != Some(false)) && files.has(&lib_path);
     if has_lib {
-        add(vec![(lib_path, lib)], false, Builds::Both, false);
+        add(vec![(name.to_string(), lib_path, lib)], Kind::Lib);
     } else if lib.is_some() {
         bad.lost.push(Lost { target: "[lib]".into(), path: Some(lib_path) });
     }
@@ -162,18 +209,18 @@ pub(crate) fn look(package: &Path, manifest: &Table, files: &dyn Files) -> Found
         let own = (lib.is_none() && !has_lib).then(|| format!("src/{name}.rs"));
         own.into_iter().chain(["src/main.rs", "src/bin/main.rs"].map(String::from)).collect()
     };
-    add(reader.of_kind("bin", bins, auto("autobins"), &old_bin, &mut bad), false, Builds::Both, true);
+    add(reader.of_kind("bin", bins, auto("autobins"), &old_bin, &mut bad), Kind::Bin);
     let scripts = scripts(manifest);
     if about("build").is_some() {
         let gone = scripts.iter().map(|p| reader.at(p)).filter(|p| !files.has(p));
         bad.lost.extend(gone.map(|path| Lost { target: "build script".into(), path: Some(path) }));
     }
-    add(scripts.into_iter().map(|p| (reader.at(p), None)).collect(), false, Builds::Script, true);
+    add(scripts.into_iter().map(|p| (String::new(), reader.at(p), None)).collect(), Kind::Script);
     let nowhere = |_: &str| Vec::new();
     let old_bench = |name: &str| if name == "bench" { vec!["src/bench.rs".to_string()] } else { Vec::new() };
-    add(reader.of_kind("test", tests, auto("autotests"), &nowhere, &mut bad), true, Builds::Test, false);
-    add(reader.of_kind("bench", benches, auto("autobenches"), &old_bench, &mut bad), false, Builds::Test, false);
-    add(reader.of_kind("example", examples, auto("autoexamples"), &nowhere, &mut bad), false, Builds::Plain, true);
+    add(reader.of_kind("test", tests, auto("autotests"), &nowhere, &mut bad), Kind::Test);
+    add(reader.of_kind("bench", benches, auto("autobenches"), &old_bench, &mut bad), Kind::Bench);
+    add(reader.of_kind("example", examples, auto("autoexamples"), &nowhere, &mut bad), Kind::Example);
     if let Some(first) = out.first_mut() {
         first.lib = has_lib;
         first.host |= has_lib && is_proc_macro(manifest);
@@ -223,6 +270,9 @@ pub(crate) fn places(package: &Path, doc: &Table) -> Vec<PathBuf> {
     usual.chain(paths).chain(script).map(|p| lexical(&package.join(p))).collect()
 }
 
+/// A target by its name, its root and its table.
+type Named<'a> = (String, PathBuf, Option<&'a Table>);
+
 /// What cargo fails for.
 #[derive(Default)]
 struct Bad {
@@ -270,7 +320,7 @@ impl<'a> Reader<'a> {
         auto: Option<bool>,
         old: &dyn Fn(&str) -> Vec<String>,
         bad: &mut Bad,
-    ) -> Vec<(PathBuf, Option<&'a Table>)> {
+    ) -> Vec<Named<'a>> {
         let listed = self.manifest.get(kind).and_then(Value::as_array);
         let tables = listed.into_iter().flatten().filter_map(Value::as_table);
         let mut named = Vec::new();
@@ -300,14 +350,14 @@ impl<'a> Reader<'a> {
                 bad.wrong.push(format!("a `[[{kind}]]` has no `name`"));
             }
             named.push(name);
-            out.extend(path.map(|path| (path, Some(table))));
+            out.extend(path.map(|path| (name.to_string(), path, Some(table))));
         }
         let mut names: Vec<String> = named.iter().map(|n| (*n).to_string()).collect();
         if auto.unwrap_or(!self.edition_2015 || listed.is_none()) {
             let more = inferred.into_iter().filter(|(name, path)| !named.contains(&name.as_str()) && !paths.contains(&as_written(path)));
             for (name, path) in more {
-                names.push(name);
-                out.push((path, None));
+                names.push(name.clone());
+                out.push((name, path, None));
             }
         }
         names.sort();

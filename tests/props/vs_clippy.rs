@@ -174,15 +174,17 @@ pub(crate) fn compare(files: &std::collections::BTreeMap<String, String>) -> Res
     let toolchain =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")).expect("rust-toolchain.toml");
     std::fs::write(dir.0.join("rust-toolchain.toml"), toolchain).expect("a file");
-    let theirs = clippy(&dir.0, &[])?;
+    let theirs = clippy(&dir.0, &["--all-targets"], &[])?;
     Ok((theirs, nagz(&dir.0)))
 }
 
 /// What clippy reports in the crate at `root` for the lints nagz ports; an error that isn't a lint's means the
-/// generator wrote a crate that doesn't compile.
-fn clippy(root: &Path, flags: &[&str]) -> Result<BTreeSet<Found>, String> {
+/// generator wrote a crate that doesn't compile. `cargo` has cargo's own flags.
+pub(crate) fn clippy(root: &Path, cargo: &[&str], flags: &[&str]) -> Result<BTreeSet<Found>, String> {
     let out = Command::new("cargo")
-        .args(["clippy", "--all-targets", "--message-format=json", "--quiet", "--offline", "--"])
+        .args(["clippy", "--message-format=json", "--quiet", "--offline"])
+        .args(cargo)
+        .arg("--")
         .args(flags)
         .current_dir(root)
         // A lint at deny stops cargo from building what depends on the crate that has it, and clippy then says nothing about
@@ -985,7 +987,7 @@ fn a_manifests_lint_has_the_level_of_the_root_and_of_the_command_line() {
             .map(|(path, f)| place(path, (f.line, f.column), f.lint.name()))
             .filter(|(.., lint)| lint == name)
             .collect();
-        let theirs = clippy(&dir.0, &flags).unwrap_or_else(|e| panic!("{attr} {flags:?}: {e}"));
+        let theirs = clippy(&dir.0, &["--all-targets"], &flags).unwrap_or_else(|e| panic!("{attr} {flags:?}: {e}"));
         let theirs: BTreeSet<Found> = theirs.into_iter().filter(|(.., lint)| lint == name).collect();
         assert_eq!((theirs.len(), &ours), (found, &theirs), "{attr} {flags:?}");
     }

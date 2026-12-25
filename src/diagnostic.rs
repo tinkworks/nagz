@@ -68,6 +68,19 @@ pub fn line(format: Format, root: &Path, path: &str, f: &Finding, note: &str) ->
     .to_string()
 }
 
+/// [`line`] for a finding that the runs `of` have, of more than one.
+#[must_use]
+pub fn line_of(format: Format, root: &Path, path: &str, f: &Finding, of: &str) -> String {
+    let text = line(format, root, path, f, &format!(", in {of}"));
+    if format != Format::Json {
+        return format!("{text} (in {of})");
+    }
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    json["children"] =
+        json!([{ "message": format!("in {of}"), "code": null, "level": "note", "spans": [], "children": [], "rendered": null }]);
+    json.to_string()
+}
+
 /// The byte of `text` at a 1-based `line` and `column` in characters.
 fn byte_offset(text: &str, line: u32, column: u32) -> Option<usize> {
     let before = line.checked_sub(1)? as usize;

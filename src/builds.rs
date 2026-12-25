@@ -148,7 +148,7 @@ fn dependencies<'a>(doc: &'a Table, shared: Option<&'a Table>) -> Vec<Dependency
             optional: own.get("optional").and_then(Value::as_bool) == Some(true),
             local: text("path").is_some(),
             dev,
-            some_targets: target,
+            some_targets: target.is_some(),
             apart: host || build,
         });
     }
@@ -216,7 +216,12 @@ impl Package<'_> {
 ///
 /// The run has the workspace's members and what they depend on by a `path`. A package that is in neither, such as one in a
 /// workspace of its own, turns on nothing in them; its own features are those of a run over every package of the tree.
+///
+/// With flags of cargo's ([`crate::units`]), those of that run.
 pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
+    if let Some(units) = &files.units {
+        return units.features().clone();
+    }
     let paths = files.paths().iter().filter(|p| p.file_name().is_some_and(|n| n == "Cargo.toml"));
     let docs: BTreeMap<&Path, Table> = paths.filter_map(|p| Some((p.parent()?, manifest::table(&files.text(p)?)))).collect();
     let in_run = in_run(&docs, &files.members);
@@ -327,9 +332,20 @@ pub(crate) fn names_a_target(files: &Whole<'_>) -> bool {
     configurations(files).into_iter().flatten().filter_map(|text| text.parse::<Table>().ok()).any(|doc| !build_targets(&doc).is_empty())
 }
 
+/// The targets that cargo's configuration names, from the nearest file that has any: those in the root, above it and then in cargo's own
+/// directory.
+pub(crate) fn configured_targets(files: &Whole<'_>) -> Vec<String> {
+    let named = |text: String| -> Vec<String> {
+        let doc: Table = text.parse().unwrap_or_default();
+        build_targets(&doc).iter().map(|t| t.as_str().unwrap_or("?").to_string()).collect()
+    };
+    let nearest = configurations(files).into_iter().flatten().map(named).find(|targets| !targets.is_empty());
+    nearest.unwrap_or_else(|| cfg::targets_named(&files.environment))
+}
+
 /// What cargo's configuration sets for every package: the files that cargo reads when it runs in the root, and the environment
 /// ([`Whole::environment`]).
-fn configured(files: &Whole<'_>) -> Features {
+pub(crate) fn configured(files: &Whole<'_>) -> Features {
     let mut out = files.environment.clone();
     for text in configurations(files) {
         by_configuration(text.as_deref(), &mut out);
@@ -341,6 +357,30 @@ fn configured(files: &Whole<'_>) -> Features {
 fn roots<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>) -> impl Iterator<Item = (&'a Path, &'a Table)> {
     let (any, root) = (files.members.any, files.root().to_path_buf());
     docs.iter().map(|(&dir, doc)| (dir, doc)).filter(move |(dir, _)| any || *dir == root)
+}
+
+/// The directories that a `[patch]` puts in the place of a registry's packages.
+fn patches(files: &Whole<'_>, docs: &BTreeMap<&Path, Table>) -> Vec<PathBuf> {
+    let patches = roots(files, docs).flat_map(|(dir, doc)| {
+        // `[patch.crates-io]` has a table for each registry, and `[replace]` is one.
+        let of_registries = doc.get("patch").and_then(Value::as_table).into_iter().flat_map(Table::values);
+        let all = of_registries.chain(doc.get("replace")).filter_map(Value::as_table).flat_map(Table::values);
+        all.filter_map(|with| with.get("path")?.as_str()).map(|path| lexical(&dir.join(path)))
+    });
+    patches.collect()
+}
+
+/// The packages of `docs` that a registry's may ask for a feature: those that a `[patch]` names, and those that they depend on.
+pub(crate) fn asked_by_patches(files: &Whole<'_>, docs: &BTreeMap<&Path, Table>) -> BTreeSet<PathBuf> {
+    let (empty, mut todo, mut out) = (Table::new(), patches(files, docs), BTreeSet::new());
+    while let Some(dir) = todo.pop() {
+        let Some(doc) = docs.get(dir.as_path()).filter(|_| !out.contains(&dir)) else { continue };
+        let (root, of_root) = workspace(docs, &dir).unwrap_or((&dir, &empty));
+        let paths = manifest::path_dependencies(doc, of_root).into_iter();
+        todo.extend(paths.map(|(path, from_root)| lexical(&if from_root { root } else { &dir }.join(path))));
+        out.insert(dir);
+    }
+    out
 }
 
 /// The packages of `docs` in which a feature may be on that no manifest here asks for, as something that isn't read may: another
@@ -364,13 +404,7 @@ fn asked_from_outside<'a>(files: &Whole<'_>, docs: &'a BTreeMap<&Path, Table>, i
         let paths = manifest::path_dependencies(doc, of_root).into_iter();
         paths.map(|(path, from_root)| lexical(&if from_root { root } else { dir }.join(path))).collect()
     };
-    let patches = roots(files, docs).flat_map(|(dir, doc)| {
-        // `[patch.crates-io]` has a table for each registry, and `[replace]` is one.
-        let of_registries = doc.get("patch").and_then(Value::as_table).into_iter().flat_map(Table::values);
-        let all = of_registries.chain(doc.get("replace")).filter_map(Value::as_table).flat_map(Table::values);
-        all.filter_map(|with| with.get("path")?.as_str()).map(|path| lexical(&dir.join(path)))
-    });
-    let mut todo: Vec<PathBuf> = patches.collect();
+    let mut todo = patches(files, docs);
     let mut leads = todo.iter().cloned().chain(in_run.iter().flat_map(|dir| by_path(dir)));
     if a_member || members_outside || leads.any(|dir| !docs.contains_key(dir.as_path())) {
         return docs.keys().copied().collect();
@@ -413,7 +447,7 @@ fn in_run(docs: &BTreeMap<&Path, Table>, members: &Members) -> BTreeSet<PathBuf>
 }
 
 /// The nearest manifest from `dir` up that has a `[workspace]`, and its directory.
-fn workspace<'a>(docs: &'a BTreeMap<&Path, Table>, dir: &'a Path) -> Option<(&'a Path, &'a Table)> {
+pub(crate) fn workspace<'a>(docs: &'a BTreeMap<&Path, Table>, dir: &'a Path) -> Option<(&'a Path, &'a Table)> {
     dir.ancestors().find_map(|d| docs.get(d).filter(|doc| doc.contains_key("workspace")).map(|doc| (d, doc)))
 }
 

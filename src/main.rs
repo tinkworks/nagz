@@ -1,4 +1,6 @@
 //! `nagz [root] [--message-format human|json|short] [--cache FILE [--cache-max-age DAYS] [--cache-max-size MIB]] [--threads N] [--base REV] [--preview LINT|all].. [--check-cfg-off] [--force-warn LINT].. [--skip PATH].. [-D warnings] [-W|-A|-D|-F LINT]..`
+//! `nagz [root] [--features F].. [--all-features] [--no-default-features] [--target T].. [-p NAME].. [--workspace [--exclude NAME]..] [--lib] [--bins] [--bin NAME].. [--tests] [--examples] [--benches] [--all-targets] [--profile NAME|--release] [--locked] [the options above, but --base and --check-cfg-off]`
+//! `nagz [root] --config-set FILE [the options above, but cargo's and --base and --check-cfg-off]`
 //! `nagz [root] --types [the options above, but --base and --skip]`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
@@ -16,6 +18,11 @@
 //! root's `Cargo.toml` or `--preview` names. No level turns one in preview on.
 //! Of code that a `cfg` is known to leave out of `cargo clippy --workspace --all-targets` on this machine it says nothing, unless
 //! `check-cfg-off = true` in that table or `--check-cfg-off` asks for it.
+//!
+//! With one of cargo's flags (`--features` to `--locked`), it lints what `cargo clippy` with these flags compiles in `root`, and
+//! nothing else, at the levels that it has there. Without any, it is as with `--workspace --all-targets`, but code of which nagz can't
+//! tell whether that run has it is linted too. `--config-set` names a TOML file with such flags under a name each: each
+//! configuration is linted in one run, and a finding is printed once with the names of those that have it.
 //!
 //! `--skip` leaves out the files at a path from `root` that no crate of the workspace is seen to load.
 //! So does `skip` in nagz's table of the root's `Cargo.toml`.
@@ -43,7 +50,7 @@
 //! `CARGO_BUILD_TARGET` counts for a `cfg_attr` that sets a level on some targets, as cargo reads it.
 //!
 //! Exit codes: 0 nothing at deny, 1 a finding at deny, 2 a bad argument (a root with no Rust file and a `CLIPPY_CONF_DIR` that names nothing are two), 3 git couldn't
-//! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a file that can't be read,
+//! answer, 4 nothing at deny, but something of a crate wasn't checked, or not as clippy would have: a finding that hangs on a `cfg` which nagz can't evaluate in a run with cargo's flags, a file that can't be read,
 //! nests too deep or is outside of the tree, a `mod` with no file, a `Cargo.toml` or `clippy.toml` that cargo or clippy
 //! refuses, a lint that a manifest or the command line names at deny and nagz doesn't check, or no lint on at all. What they only
 //! warn about is a warning on stderr. With `--doc-links`: 0, 1, 2 (a build without the feature too), 4 the workspace can't be
@@ -52,8 +59,8 @@
 
 use nagz::diagnostic::{self, Format};
 use nagz::{
-    CONF_DIR, Cache, CacheFile, Config, Limits, Lint, Rustflags, Skip, conf_dir, git, lint_change, lint_tree, read_rustflags,
-    rustflags_from_env,
+    Build, CONF_DIR, Cache, CacheFile, Config, Configuration, Dir, Limits, Lint, Report, Rustflags, Skip, conf_dir, configurations, git,
+    lint_builds, lint_change, lint_tree, read_rustflags, rustflags_from_env,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -71,7 +78,9 @@ struct Args {
     doc_links: bool,
     types: bool,
     private_items: bool,
-    packages: Vec<String>,
+    /// What cargo's flags say.
+    build: Build,
+    config_set: Option<PathBuf>,
     /// A `--preview`, a `--check-cfg-off`, or a `-W`, `-A`, `-D` or `-F` of a lint or a group, which `--doc-links` doesn't read.
     levels: bool,
 }
@@ -84,6 +93,9 @@ impl Args {
         let mut root = None;
         let mut limited = false;
         while let Some(arg) = args.next() {
+            if out.build.take(&arg, &mut || args.next())? {
+                continue;
+            }
             let mut value = |what: &str| args.next().filter(|v| !v.starts_with('-')).ok_or_else(|| format!("{arg} needs {what}"));
             match arg.as_str() {
                 "--cache" => out.cache_file = Some(value("a file")?.into()),
@@ -140,7 +152,7 @@ impl Args {
                 "--doc-links" => out.doc_links = true,
                 "--types" => out.types = true,
                 "--document-private-items" => out.private_items = true,
-                "--package" | "-p" => out.packages.push(value("a package's name")?),
+                "--config-set" => out.config_set = Some(value("a file")?.into()),
                 option if option.starts_with('-') => return Err(format!("unknown argument {option}")),
                 _ if root.is_none() => root = Some(arg),
                 _ => return Err(format!("{arg}: there is a directory already")),
@@ -171,10 +183,34 @@ impl Args {
         if out.types && (out.base.is_some() || out.doc_links || !out.config.skip.is_empty()) {
             return Err("--types reads the whole workspace: it takes no --base, --doc-links or --skip".into());
         }
-        if !out.doc_links && (out.private_items || !out.packages.is_empty()) {
-            return Err("--document-private-items and --package go with --doc-links".into());
+        if !out.doc_links && out.private_items {
+            return Err("--document-private-items goes with --doc-links".into());
         }
+        out.check_build()?;
         Ok(out)
+    }
+
+    /// What cargo's flags and `--config-set` don't go with.
+    fn check_build(&self) -> Result<(), String> {
+        let given = self.build != Build::default();
+        if self.doc_links {
+            let packages = Build::of_packages(self.build.packages.clone());
+            return if self.build == packages && self.config_set.is_none() {
+                Ok(())
+            } else {
+                Err("of cargo's flags for what is compiled, --doc-links takes --package alone".into())
+            };
+        }
+        if !given && self.config_set.is_none() {
+            return Ok(());
+        }
+        if given && self.config_set.is_some() {
+            return Err("--config-set has cargo's flags in its file: it takes none beside it".into());
+        }
+        if self.base.is_some() || self.types || self.config.check_cfg_off {
+            return Err("cargo's flags and --config-set go with a run on the tree: they take no --base, --types or --check-cfg-off".into());
+        }
+        Ok(())
     }
 }
 
@@ -198,13 +234,13 @@ fn main() {
         println!("nagz {} (matches clippy {})", env!("CARGO_PKG_VERSION"), nagz::toolchain::CLIPPY);
         return;
     }
-    let Args { root, cache_file, limits, threads, mut config, base, format, doc_links, types, private_items, packages, .. } =
+    let Args { root, cache_file, limits, threads, mut config, base, format, doc_links, types, private_items, build, config_set, .. } =
         Args::parse(std::env::args().skip(1)).unwrap_or_else(|why| {
             eprintln!("nagz: {why}");
             std::process::exit(2);
         });
     if doc_links {
-        std::process::exit(check_doc_links(&root, packages, private_items, config.deny_warnings));
+        std::process::exit(check_doc_links(&root, build.packages, private_items, config.deny_warnings));
     }
     // Not before: cargo gives rustdoc none of them.
     config.rustflags = rustflags().unwrap_or_else(|why| {
@@ -240,16 +276,26 @@ fn main() {
             eprintln!("{}: not a directory that can be read: {e}", root.display());
             std::process::exit(2);
         }
-        let report = if types { with_types(&root, &config, &mut cache, threads) } else { lint_tree(&root, &config, &mut cache, threads) };
+        let (report, of) = if build != Build::default() || config_set.is_some() {
+            let set = config_set.as_deref().map_or_else(|| Ok(vec![Configuration { name: String::new(), build }]), read_set);
+            let found = set.and_then(|set| Ok((lint_builds(&Dir::new(&root), &config, &set, &mut cache, threads)?, set)));
+            let ((report, of), set) = found.unwrap_or_else(|why| {
+                eprintln!("nagz: {why}");
+                std::process::exit(2);
+            });
+            (report, in_configurations(&of, &set))
+        } else if types {
+            (with_types(&root, &config, &mut cache, threads), Vec::new())
+        } else {
+            (lint_tree(&root, &config, &mut cache, threads), Vec::new())
+        };
         note_skips(&report.skips);
         let unchecked = report.unchecked();
         if report.files == 0 && report.unchecked_files().is_empty() {
             eprintln!("{}: no Rust file to check", root.display());
             std::process::exit(2);
         }
-        for (path, f) in &report.findings {
-            emit(format, &root, path, f, "");
-        }
+        print_findings(format, &root, &report, &of);
         eprintln!(
             "files={} lints={} cache_hits={} findings={} threads={threads} cache_load_ms={} total_ms={}",
             report.files,
@@ -262,6 +308,9 @@ fn main() {
         note_skipped(&report.skipped);
         note_lints(&report.lints);
         note_unseen(&report.guessed, &report.alone);
+        for path in &report.unloaded {
+            eprintln!("note: {path} wasn't linted: no crate is seen to load it");
+        }
         warn(&report.warnings);
         exit_code(report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny), &unchecked, &[])
     };
@@ -275,6 +324,32 @@ fn main() {
         }
     }
     std::process::exit(code);
+}
+
+/// The configurations in the file of `--config-set`.
+fn read_set(path: &Path) -> Result<Vec<Configuration>, String> {
+    let shown = path.display();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("--config-set {shown}: {e}"))?;
+    configurations(&text).map_err(|why| format!("--config-set {shown}: {why}"))
+}
+
+/// For each finding, the names of the configurations of `set` that have it, whose places are `of`: none for a set of one without a name.
+fn in_configurations(of: &[Vec<usize>], set: &[Configuration]) -> Vec<String> {
+    if set.iter().all(|c| c.name.is_empty()) {
+        return Vec::new();
+    }
+    of.iter().map(|at| at.iter().map(|&i| set[i].name.as_str()).collect::<Vec<_>>().join(", ")).collect()
+}
+
+/// Print the findings of `report`, each with what `of` says of it, if anything.
+fn print_findings(format: Format, root: &Path, report: &Report, of: &[String]) {
+    for (i, (path, f)) in report.findings.iter().enumerate() {
+        match of.get(i) {
+            None => emit(format, root, path, f, ""),
+            Some(of) if format == Format::Human => emit(format, root, path, f, &format!(", in {of}")),
+            Some(of) => println!("{}", diagnostic::line_of(format, root, path, f, of)),
+        }
+    }
 }
 
 /// `--message-format`'s value: cargo's `json-*` variants have no meaning here, so they are an error and not `json`.
