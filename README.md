@@ -180,6 +180,7 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `needless_return`: on `return m!() + 1`, as the macro may expand to a block; on a `return` in an arm of a `match` whose other arms have a value; and on one with an attribute;
 - `needless_ifs`: when a macro, a struct or what looks like a constructor in the condition says whether it does anything;
 - `redundant_pattern` on `r#type @ _`: clippy writes `type`, which isn't Rust;
+- `disallowed_methods` on a path with generic arguments, as `size_of::<T>()`: clippy writes the `replacement` over all of it, and they would go. The help stays in what the finding says;
 - `doc_comment_double_space_linebreaks` on a line that ends in more than two spaces: after clippy's edit it ends in `\ `, which is no break;
 - `infallible_destructuring_match` on a pattern with a `..` or a `&`, which clippy drops, and on a `let` with a type;
 - `items_after_test_module` beside an item with an attribute that may write others, a `use` with a list or a macro's call: what clippy sees
@@ -188,6 +189,7 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `nonstandard_macro_braces` on a call in braces that a block ends in, other than `print!` and its kin: clippy ends it with a `;`, and the value would go;
   and on one in braces in a `macro_rules!` with no `;` after it, where clippy writes none;
 - `print_literal` and `write_literal` when a width or a precision is an argument by its index (`{:1$}`), which may be another's after the edit;
+  and on a literal with a brace written as an escape (`"\x7b"`), which would open a placeholder, or with a `\` at the end of a line;
 - `single_element_loop` on `&mut [a]` or `[a].iter_mut()`: the array has a copy of the variable `a`, and clippy's `let x = &mut a` changes `a` itself;
   and on `[a].into_iter()` before edition 2021, where it gives a `&a` and clippy writes `let x = a`;
 - `unnested_or_patterns` on a range that needs its parentheses, after a `&` or, as `1..`, in a slice: clippy drops them;

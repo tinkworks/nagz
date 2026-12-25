@@ -129,11 +129,25 @@ fn a_match_a_loop_and_a_call_are_written_as_clippy_does() {
         (Lint::PrintLiteral, "println!(\"{1} {0} {2:?}\", b, '\"', c);", "println!(\"\\\" {0} {1:?}\", b, c);"),
         (Lint::PrintLiteral, "println!(\"\\u{e9}{a}{}\", r\"\\{}\", a = b);", "println!(\"\\u{e9}{a}\\\\{{}}\", a = b);"),
         (Lint::PrintLiteral, "print!(\"{:.*} {}\", 3, x, true);", "print!(\"{:.*} true\", 3, x);"),
+        (Lint::PrintLiteral, "println!(\"{} {}\", \"\\u{e9}{\\n\", b);", "println!(\"\\u{e9}{{\\n {}\", b);"),
         (Lint::PrintLiteral, "print!(r\"{}\", \"\\\\\");", "print!(r\"\\\");"),
         (Lint::SingleElementLoop, "for a in &[b + c] { g(a); }", "{\nlet a = &(b + c); g(a); }"),
         (Lint::SingleElementLoop, "for a in &mut [g()] { *a += 1; }", "{\nlet a = &mut g(); *a += 1; }"),
         (Lint::SingleElementLoop, "for a | a in [b] { g(a); }", "{\nlet (a | a) = b; g(a); }"),
         (Lint::UnnestedOrPatterns, "if let S { a: 1, b } | S { a: 2, b } = c {}", "if let S { a: 1 | 2, b } = c {}"),
+        (Lint::UnnestedOrPatterns, "if let (&(mut a), 1) | (&(mut a), 2) = c {}", "if let (&(mut a), 1 | 2) = c {}"),
+        (Lint::UnnestedOrPatterns, "if let (&mut (mut a), 1) | (&mut (mut a), 2) = c {}", "if let (&mut (mut a), 1 | 2) = c {}"),
+        (
+            Lint::UnnestedOrPatterns,
+            "if let Some(&(mut a @ 1)) | Some(&(mut a @ 2)) = c {}",
+            "if let Some(&(mut a @ 1) | &(mut a @ 2)) = c {}",
+        ),
+        (
+            Lint::UnnestedOrPatterns,
+            "if let Some(&mut (mut a @ 1)) | Some(&mut (mut a @ 2)) = c {}",
+            "if let Some(&mut (mut a @ (1 | 2))) = c {}",
+        ),
+        (Lint::UnnestedOrPatterns, "if let (&(a @ 1), 1) | (&(a @ 1), 2) = c {}", "if let (&a @ 1, 1 | 2) = c {}"),
         (Lint::UnnestedOrPatterns, "let (&mut A(1) | &mut A(ref x)) = c;", "let (&mut (A(1 | ref x))) = c;"),
         (Lint::UnnestedOrPatterns, "match c { | a @ (1,) | a @ (2,) => 1, _ => 2 }", "match c { a @ ((1 | 2,)) => 1, _ => 2 }"),
         (Lint::WriteLiteral, "writeln!(f, \"{}\", \"a\");", "writeln!(f, \"a\");"),
@@ -242,6 +256,21 @@ fn a_disallowed_method_has_its_replacement() {
     assert_eq!(suggested(lint, text, &config), (Vec::new(), 1));
 }
 
+/// Clippy writes the `replacement` over the whole path: what `T` is would go with it, and `ours()` doesn't say.
+#[test]
+fn a_disallowed_method_with_generic_arguments_keeps_its_help() {
+    let lint = Lint::DisallowedMethods;
+    let mut config = only(lint);
+    let entry = |path: &str| DisallowedPath { path: path.into(), reason: None, replacement: Some("ours".into()), allow_invalid: false };
+    config.disallowed_methods = ["std::mem::size_of", "std::vec::Vec::new"].map(entry).into();
+    for call in ["std::mem::size_of::<T>()", "Vec::<T>::new()"] {
+        let text = format!("fn f<T>() {{ g({call}); }}\n");
+        assert_eq!(suggested(lint, &text, &config), (Vec::new(), 1), "{call}");
+        assert!(lint_source(&text, &config)[0].message.ends_with("\n  = help: use: `ours`"), "{call}");
+    }
+    assert_eq!(fixed_with(lint, "fn f() { g(Vec::new()); }\n", &config).0, "fn f() { g(ours()); }\n");
+}
+
 /// Clippy's edit takes parentheses away that the code around needs, or a macro's: `!(a == b || a < b)` would be `!a <= b`.
 #[test]
 fn no_edit_changes_what_binds() {
@@ -278,6 +307,11 @@ fn no_edit_changes_what_binds() {
         // An argument that is gone moves the one that a width is.
         (Lint::PrintLiteral, "println!(\"{} {:2$}\", \"a\", b, 4);"),
         (Lint::PrintLiteral, "println!(r\"{}\", '\"');"),
+        // A `{` that is an escape would open a placeholder, and a `\` that ends the line takes the space after the literal too.
+        (Lint::PrintLiteral, "println!(\"{} {}\", \"\\x7b\", b);"),
+        (Lint::PrintLiteral, "println!(\"{} {}\", \"{\\u{7d}\", b);"),
+        (Lint::PrintLiteral, "println!(\"{} {}\", '\\x7b', b);"),
+        (Lint::PrintLiteral, "println!(\"{} {}\", \"a\\\n\", b);"),
         // rustc's printer has its own spaces in these, and clippy writes no name for the field.
         (Lint::UnnestedOrPatterns, "if let A::<u8, u8>(1) | A::<u8, u8>(2) = c {}"),
         (Lint::UnnestedOrPatterns, "if let S { a } | S { a: 1 } = c {}"),

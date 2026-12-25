@@ -130,12 +130,13 @@ fn print(pat: &Pat, out: &mut String) -> Option<()> {
     fn path(path: &str, out: &mut String) -> Option<()> {
         (!path.contains('<')).then(|| out.push_str(path))
     }
-    /// What is under a `&` or a name, where `a | b` needs parentheses, and so does `mut a` after a `&`.
+    /// What is under a `&` or a name, where `a | b` needs parentheses, and so does `mut a` after a `&` or a `&mut`.
     fn under(pat: &Pat, by_ref: bool, out: &mut String) -> Option<()> {
         let is_mut = |node: &SyntaxNode| node.first_token().is_some_and(|t| t.text() == "mut");
         let parens = match pat {
             Pat::Or(_) => true,
             Pat::Leaf(_, Some(node)) => by_ref && is_mut(node),
+            Pat::Binding { by_ref: false, mutable: true, .. } => by_ref,
             _ => false,
         };
         out.push_str(if parens { "(" } else { "" });
@@ -170,7 +171,7 @@ fn print(pat: &Pat, out: &mut String) -> Option<()> {
         Pat::Ref(inner, _) if range(inner).is_some() => return None,
         Pat::Ref(inner, mutable) => {
             out.push_str(if *mutable { "&mut " } else { "&" });
-            under(inner, !mutable, out)?;
+            under(inner, true, out)?;
         }
         Pat::Tuple(pats) => {
             out.push('(');

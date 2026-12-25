@@ -252,6 +252,26 @@ fn doubled_braces(text: &str, escapes: bool) -> String {
     out
 }
 
+/// Whether a format string can have the text of `literal` as it is written: a brace that is an escape (`\x7b`) would be one of a placeholder there, and
+/// a `\` that ends a line would take the space after it too.
+fn holds(literal: &ast::Expr) -> bool {
+    let ast::Expr::Literal(literal) = literal else { return true };
+    let token = literal.token();
+    let text = token.text();
+    if text.starts_with('r') || !text.contains('\\') {
+        return true;
+    }
+    let braces = |text: &str| text.chars().filter(|c| matches!(c, '{' | '}')).count();
+    // Those of a `\u{..}` are in the text, and not in the value.
+    let written = braces(text) - 2 * text.matches("\\u{").count();
+    let value = match literal.kind() {
+        ast::LiteralKind::String(s) => s.value().ok().map(|v| braces(&v)),
+        ast::LiteralKind::Char(c) => c.value().ok().map(|v| braces(v.encode_utf8(&mut [0; 4]))),
+        _ => Some(written),
+    };
+    value == Some(written) && !text.contains("\\\n")
+}
+
 /// The edits that write each literal argument of `wrapper`, the arguments of a call of `name`, in the format string, and where the first of the
 /// literals is: a finding of `print_literal` or `write_literal`, whose places are those in the text of `wrapper`. `None` where clippy's would leave a call that
 /// doesn't build or prints something else.
@@ -297,8 +317,11 @@ pub(in crate::syntax) fn literal_edits(name: &str, wrapper: &ast::CallExpr) -> O
     for (at, piece) in pieces.iter().enumerate() {
         let Piece::Hole(hole) = piece else { continue };
         if let Some(w) = written.iter().find(|w| w.piece == at) {
-            edits.push((place(&hole.at)?, w.new.clone()?));
             let argument = &all[index + 1 + w.argument];
+            if !holds(&arguments[w.argument].value) {
+                return None;
+            }
+            edits.push((place(&hole.at)?, w.new.clone()?));
             let before = if w.argument == 0 { format.syntax() } else { arguments[w.argument - 1].value.syntax() };
             edits.push((TextRange::new(before.text_range().end(), argument.syntax().text_range().end()), String::new()));
             continue;

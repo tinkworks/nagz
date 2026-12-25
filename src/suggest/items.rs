@@ -6,12 +6,18 @@ use crate::source::own_attrs;
 use ra_ap_syntax::ast::{self, AstNode, HasAttrs, HasVisibility};
 use ra_ap_syntax::{Direction, SyntaxKind, SyntaxNode, TextRange};
 
-/// The `replacement` of an entry of `disallowed-methods`.
+/// The `replacement` of an entry of `disallowed-methods`. Clippy writes it over the whole path, and its generic arguments would go:
+/// `size_of::<T>()` as `ours()`.
 pub(super) fn replacement(at: &At<'_>) -> Option<Suggestion> {
     let (_, help) = at.said.split_once(crate::diagnostic::HELP)?;
     let (reason, new) = help.strip_suffix('`')?.rsplit_once(": `")?;
     let range = match ast::Expr::cast(at.node.clone())? {
-        ast::Expr::PathExpr(path) => path.syntax().text_range(),
+        ast::Expr::PathExpr(path) => {
+            if path.syntax().descendants().any(|n| n.kind() == SyntaxKind::GENERIC_ARG_LIST) {
+                return None;
+            }
+            path.syntax().text_range()
+        }
         ast::Expr::MethodCallExpr(call) => call.name_ref()?.syntax().text_range(),
         _ => return None,
     };
