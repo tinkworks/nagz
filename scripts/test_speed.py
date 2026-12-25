@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of scripts/speed.py's checks of the record and of the targets."""
-import importlib.util, pathlib, stat, tempfile, tomllib, unittest, unittest.mock
+"""Tests of scripts/speed.py's checks of the record and of the targets, and of how it asks perf-report (test_speed_verdicts.py asks the real one)."""
+import importlib.util, json, pathlib, stat, tempfile, tomllib, unittest, unittest.mock
 
 SPEC = importlib.util.spec_from_file_location("speed", pathlib.Path(__file__).with_name("speed.py"))
 speed = importlib.util.module_from_spec(SPEC)
@@ -86,6 +86,57 @@ class Targets(unittest.TestCase):
         self.assertEqual({(name, t["run"]): t["seconds"] for name, w in workspaces.items() for t in w["targets"]},
                          {("large", "no cache"): 2, ("large", "cached"): 0.25, ("large", "one file changed"): 1, ("lock-rules", "no cache"): 0.1})
         self.assertEqual({name: w["peak_mb"] for name, w in workspaces.items()}, {"large": 256, "lock-rules": 32})
+
+
+class Compared(unittest.TestCase):
+    ROWS = [("small, cached", {"before": [{"wall": 10.5, "cpu": 3, "peak": 7}, {"wall": 11.5, "cpu": 5, "peak": 8}],
+                               "after": [{"wall": 9.5, "cpu": 2, "peak": 6}, {"wall": 8.5, "cpu": 2, "peak": 5}]})]
+
+    def fake(self, tmp, out, code):
+        program = pathlib.Path(tmp, "perf-report")
+        program.write_text(f"#!/bin/sh\ncat <<'END'\n{out}\nEND\nexit {code}\n")
+        program.chmod(0o755)
+        return str(program)
+
+    def test_each_run_is_a_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = speed.reports(self.ROWS, speed.machine(), pathlib.Path(tmp))
+            self.assertEqual({name: len(of) for name, of in files.items()}, {"before": 2, "after": 2})
+            second = json.loads(pathlib.Path(files["after"][1]).read_text())
+        self.assertEqual(second["version"], 1)
+        self.assertEqual([(m["name"], m["value"], m["unit"], m["better"]) for m in second["metrics"]],
+                         [("small, cached: time", 8.5, "ms", "lower"), ("small, cached: peak memory", 5, "MB", "lower")])
+
+    def test_the_peak_is_the_program_s_own_and_not_this_script_s(self):
+        held = bytearray(64 << 20)  # Written, so it counts.
+        held[::4096] = b"x" * len(held[::4096])
+        text, numbers = speed.run(["/bin/sh", "-c", "echo out; exit 1"])
+        self.assertEqual(text, b"out\n")
+        self.assertLess(numbers["peak"], 16)
+        self.assertRaises(SystemExit, speed.run, ["/bin/sh", "-c", "exit 2"])
+
+    def test_no_answer_is_no_verdict(self):
+        files = {"before": ["a"], "after": ["b"]}
+        summary = "1 faster, 0 slower, 2 no real difference, {} can't tell, {} not compared"
+        for out, code, unsure in [(summary.format(0, 0), 0, 0), (summary.format(3, 0), 0, 3), (summary.format(0, 1), 0, 1), (summary.format(0, 0), 2, None), ("", 0, None)]:
+            with tempfile.TemporaryDirectory() as tmp:
+                program = self.fake(tmp, out, code)
+                if unsure is None:
+                    self.assertRaises(speed.NoComparison, speed.compared, program, files)
+                else:
+                    self.assertEqual(speed.compared(program, files), (out, unsure))
+
+    def test_a_perf_report_that_is_not_built_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict("os.environ", PATH=f"{tmp}:/usr/bin:/bin"):
+            cargo = pathlib.Path(tmp, "cargo")
+            cargo.write_text("#!/bin/sh\nexit 101\n")
+            cargo.chmod(0o755)
+            self.assertRaises(speed.NoComparison, speed.perf_report, pathlib.Path(tmp))
+
+    def test_more_runs_than_it_compares_are_refused_before_they_are_taken(self):
+        for text in ("0", "21"):
+            self.assertRaises(speed.argparse.ArgumentTypeError, speed.runs_of_each, text)
+        self.assertEqual(speed.runs_of_each("20"), 20)
 
 
 if __name__ == "__main__":
