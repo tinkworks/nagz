@@ -308,6 +308,10 @@ pub(crate) const UNKNOWN_IS_ON: &str = "cfg:exact=unknown";
 /// In a package's features, says that the profile has no `debug_assertions`.
 pub(crate) const NO_DEBUG_ASSERTIONS: &str = "cfg:no-debug-assertions";
 
+/// In a package's features, says that a profile may set `panic`. Cargo leaves that out of a test's build; what a flag of rustc's sets, which
+/// is [`of_cfg`], it doesn't.
+pub(crate) const PANIC_OF_PROFILE: &str = "cfg:profile-panic";
+
 /// How often [`exactly`] was asked for a predicate that isn't known, in this process.
 static UNKNOWN: AtomicUsize = AtomicUsize::new(0);
 
@@ -328,10 +332,14 @@ fn exactly(text: &str, test: bool, on: &BTreeSet<String>, target: Option<&str>) 
             let asked = [name, "*"].iter().any(|name| on.contains(&asked_for(name)));
             if on.contains(name) { Some(true) } else { (!asked).then_some(false) }
         }
-        "debug_assertions" | "overflow_checks" if atom == key(atom) => (!may_be_set(atom)).then(|| !on.contains(NO_DEBUG_ASSERTIONS)),
-        // A test is never built to abort.
-        "panic" if test => Some(value_of(atom) == "unwind"),
+        // rustc's `overflow_checks` are its `debug_assertions` where nothing says otherwise.
+        "debug_assertions" | "overflow_checks" if atom == key(atom) => {
+            (!may_be_set(atom) && !may_be_set("debug_assertions")).then(|| !on.contains(NO_DEBUG_ASSERTIONS))
+        }
+        "panic" if !test && on.contains(PANIC_OF_PROFILE) => None,
         name @ ("panic" | "target_feature") if may_be_set(name) => None,
+        // This machine runs rustc, which needs a target that unwinds. The table has others that a machine like it may be.
+        "panic" if target.is_none() => Some(value_of(atom) == "unwind"),
         name if name == "panic" || name.starts_with("target_") || matches!(name, "unix" | "windows") => of_target(atom, target),
         name if !is_read(atom) || may_be_set(name) || OF_THE_COMPILER.contains(&name) || name == "ub_checks" => None,
         _ if OF_TOOLS.contains(&atom) => Some(false),

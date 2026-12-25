@@ -1427,7 +1427,7 @@ pub fn lint_builds(
 /// A finding, in the order in which they are printed.
 type Spot = (PathBuf, u32, u32, Lint, crate::Level, String);
 
-const UNDECIDED: &str = "on a `cfg` that nagz can't evaluate: a name that a build script or `RUSTFLAGS` may set, or one that the \
+const UNDECIDED: &str = "on a `cfg` that nagz can't evaluate: a name that a build script, `RUSTFLAGS` or a profile may set, or one that the \
                          target decides and that isn't known without `--target`";
 
 /// What clippy finds in `units`. A finding that is there only when each predicate that isn't known holds, or only when none does,

@@ -139,6 +139,93 @@ fn a_profile_decides_debug_assertions() {
     assert_eq!(dir.run("--profile none").1, Some(2));
 }
 
+/// Each as `cargo check` 1.100.1 compiles it, or an error (2026-12-25).
+#[test]
+fn what_else_sets_debug_assertions_is_followed_or_an_error() {
+    let lib = under(&["debug_assertions", "not(debug_assertions)"]);
+    let of = |manifest: &str, config: &str| {
+        Dir::new(&[
+            ("Cargo.toml", &(package("") + manifest)),
+            (".cargo/config.toml", config),
+            ("src/lib.rs", &lib),
+            ("build.rs", "fn main() {}\n"),
+        ])
+    };
+    let off = "debug-assertions = false\n";
+    let unknown = |dir: &Dir, args: &str, vars: &[(&str, &str)]| {
+        let (found, code, stderr) = dir.run_with(args, vars);
+        assert_eq!((found.len(), code), (0, Some(4)), "{args} {vars:?}: {stderr}");
+        assert!(stderr.contains("depends, for line 1, 2, on a `cfg`"), "{args} {vars:?}: {stderr}");
+    };
+    for (manifest, config) in [
+        (format!("[profile.dev.package.a]\n{off}"), String::new()),
+        (format!("[profile.dev.package.\"a@0.0.0\"]\n{off}"), String::new()),
+        (format!("[profile.dev.package.\"path+file:///x/a#0.0.0\"]\n{off}"), String::new()),
+        (String::new(), format!("[profile.dev]\n{off}")),
+        (String::new(), format!("[profile.dev.package.a]\n{off}")),
+        (String::new(), "include = [\"more.toml\"]\n".to_string()),
+    ] {
+        let dir = of(&manifest, &config);
+        unknown(&dir, "--lib", &[]);
+        if !config.contains("include") {
+            // Another profile has none of it, and it says what this one has anyway.
+            assert_eq!(dir.found("--lib --release"), ["src/lib.rs:2"], "{manifest}{config}");
+        }
+    }
+    let dir = of("[profile.my-ci]\ninherits = \"dev\"\n", "");
+    for (args, key, value) in [
+        ("--lib", "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("--lib --profile my-ci", "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("--lib --profile my-ci", "CARGO_PROFILE_MY_CI_DEBUG_ASSERTIONS", "false"),
+        ("--lib --profile my-ci", "CARGO_PROFILE_MY_CI_INHERITS", "release"),
+        ("--lib --release", "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true"),
+        ("--lib", "RUSTFLAGS", "-O"),
+        ("--lib", "RUSTFLAGS", "@flags"),
+    ] {
+        unknown(&dir, args, &[(key, value)]);
+    }
+    for (key, value) in [
+        ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true"),
+        ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true"),
+        ("CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG_ASSERTIONS", "false"),
+    ] {
+        let (found, code, stderr) = dir.run_with("--lib", &[(key, value)]);
+        assert_eq!((found, code), (vec!["src/lib.rs:1".to_string()], Some(0)), "{key}: {stderr}");
+    }
+    // Neither is of the library of a member.
+    for table in ["package.\"*\"", "package.b", "build-override"] {
+        assert_eq!(of(&format!("[profile.dev.{table}]\n{off}"), "").found("--lib"), ["src/lib.rs:1"], "{table}");
+    }
+    let script = lib.clone() + "fn main() {}\n";
+    let manifest = package("") + "[profile.dev.build-override]\n" + off;
+    let dir = Dir::new(&[("Cargo.toml", &manifest), ("src/lib.rs", ""), ("build.rs", &script)]);
+    unknown(&dir, "--lib", &[]);
+    assert_eq!(dir.found("--lib --release"), ["build.rs:2"]);
+}
+
+/// Each as `cargo check` 1.100.1 compiles it, or an error (2026-12-25).
+#[test]
+fn a_test_s_panic_is_its_target_s_whatever_the_profile() {
+    let lib = under(&["all(test, panic = \"unwind\")", "all(test, panic = \"abort\")", "all(not(test), panic = \"abort\")"]);
+    let abort = "[profile.dev]\npanic = \"abort\"\n";
+    let of = |manifest: &str, config: &str| {
+        Dir::new(&[("Cargo.toml", &(package("") + manifest)), (".cargo/config.toml", config), ("src/lib.rs", &lib)])
+    };
+    let plain = of("", "");
+    assert_eq!(plain.found("--lib --tests"), ["src/lib.rs:1"]);
+    assert_eq!(plain.found("--target wasm32-unknown-unknown --lib --tests"), ["src/lib.rs:2", "src/lib.rs:3"]);
+    for flags in ["-Cpanic=abort", "-C panic=abort", "--codegen=panic=abort"] {
+        let (found, code, stderr) = plain.run_with("--lib --tests", &[("RUSTFLAGS", flags)]);
+        assert_eq!((found.len(), code), (0, Some(4)), "{flags}: {stderr}");
+        assert!(stderr.contains("line 1, 2, 3, on a `cfg`"), "{flags}: {stderr}");
+    }
+    for (dir, vars) in [(of(abort, ""), vec![]), (of("", abort), vec![]), (plain, vec![("CARGO_PROFILE_DEV_PANIC", "abort")])] {
+        let (found, code, stderr) = dir.run_with("--lib --tests", &vars);
+        assert_eq!((found, code), (vec!["src/lib.rs:1".to_string()], Some(4)), "{vars:?}: {stderr}");
+        assert!(stderr.contains("for line 3, on a `cfg`"), "{vars:?}: {stderr}");
+    }
+}
+
 #[test]
 fn several_configurations_are_one_run_and_a_finding_names_those_that_have_it() {
     let set = "wasm = \"--target wasm32-unknown-unknown\"\nwindows = [\"--target\", \"x86_64-pc-windows-msvc\", \"--features\", \"f\"]\n";

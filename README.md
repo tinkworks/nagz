@@ -307,7 +307,9 @@ nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --
 - `check-cfg-off` in nagz's table doesn't count here, and a file that no crate is seen to load isn't linted: a `note:` names it.
 - **What nagz can't tell is an error (exit 4) and no finding.** When a finding hangs on a `cfg` that it can't evaluate, stderr names the lint and the
   lines. That is a name that a build script, `RUSTFLAGS` or a wrapper may set, and, without `--target`, one that differs between the targets that
-  this machine may be, such as `target_env`. `required-features` that name a feature of a package outside of the tree are one too, unless a
+  this machine may be, such as `target_env`. `debug_assertions` is one too where a flag of rustc's, a `package` or `build-override` of the
+  profile, cargo's configuration or a `CARGO_PROFILE_*` variable may say otherwise than the profile in the root's `Cargo.toml`, and so is
+  `panic` where a flag or, outside of a test's build, a profile sets it. `required-features` that name a feature of a package outside of the tree are one too, unless a
   manifest here asks for that feature.
 - Refused (exit 2), as with cargo: a package, feature, binary or profile that isn't there. Also refused: flags that compile no file, a target that rustc doesn't have
   built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base`, `--types` and `--check-cfg-off` beside these flags.

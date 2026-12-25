@@ -40,7 +40,7 @@ use crate::files::{Files, lexical, normalize};
 use crate::manifest;
 use crate::modtree::inside;
 use crate::needed::{Members, Whole, listed};
-use crate::setters::{build_targets, by_configuration, by_table};
+use crate::setters::{build_targets, by_configuration, by_table, is_of_a_profile};
 use crate::source::{cfg_attr, predicate};
 use crate::targets::{Builds, scripts};
 use std::collections::{BTreeMap, BTreeSet};
@@ -237,6 +237,8 @@ pub(crate) fn enabled(files: &Whole<'_>) -> BTreeMap<PathBuf, Features> {
     }
     let from_outside = asked_from_outside(files, &docs, &in_run);
     let mut configured = configured(files);
+    // Without cargo's flags what a profile decides isn't known anyway.
+    configured.retain(|name| !is_of_a_profile(name));
     for profiles in roots(files, &docs).filter_map(|(_, doc)| doc.get("profile")?.as_table()) {
         by_table(profiles, &mut configured);
     }
