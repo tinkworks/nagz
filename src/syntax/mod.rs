@@ -73,6 +73,8 @@ pub(crate) use idioms::{
     parenthesized, peel_parens, zero_to,
 };
 pub(crate) use idioms::{gap, is_null_call};
+#[cfg(feature = "types")]
+pub(crate) use uses::say_disallowed;
 
 /// What takes a finding: the lint, the node whose attributes set its level, where clippy points, and what it says.
 type Sink<'a> = dyn FnMut(Lint, &SyntaxNode, TextSize, Cow<'static, str>) + 'a;

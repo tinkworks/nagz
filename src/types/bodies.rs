@@ -1,7 +1,7 @@
 //! What the types of a workspace say of its calls of `unwrap`, `expect` and their `_err` forms, of its comparisons of a string's
 //! first or last `char`, and of its remainders, by the rules of clippy's `methods/unwrap_expect_used.rs`,
 //! `methods/chars_cmp.rs`, `methods/chars_cmp_with_unwrap.rs` and `operators/modulo_one.rs` (1.100.0); and the walk over its
-//! bodies, for the lints of `manual_map` and `struct_pattern` too.
+//! bodies, for the lints of `disallowed`, `manual_map` and `struct_pattern` too.
 //!
 //! Inference is the dear part, so a body gets there only when it may have something to find: its text has one of the names or
 //! the shape of a finding, and then so has its lowered code, at a place that is written in a file and not made by a macro.
@@ -12,6 +12,7 @@
 
 use super::builds::Options;
 use super::consts::{self, Consts, Int, No};
+use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
@@ -73,6 +74,8 @@ pub(crate) struct Site {
     pub(crate) constant: bool,
     /// The attributes above it in the code that macros made of what is around it, outermost first, as [`attr_text`] gives them.
     pub(crate) attrs: Vec<String>,
+    /// The configured paths that name what is called: of `disallowed_methods`.
+    pub(crate) paths: Paths,
 }
 
 /// The names that the two lints look for, each with its lint and whether it takes the other side of a `Result`.
@@ -88,7 +91,7 @@ pub(crate) fn named(name: &str) -> Option<(Lint, bool)> {
 
 /// Whether `text` may lead to a site of one of `lints`: it has a name of its as a word, a `%` before what may be an expression, or
 /// what [`may_have`] looks for, or includes a file.
-pub(crate) fn may_find(text: &str, lints: &[Lint]) -> bool {
+pub(crate) fn may_find(text: &str, lints: &Wanted) -> bool {
     let word = |c: char| c == '_' || c.is_alphanumeric();
     let has = |name: &str| {
         text.match_indices(name).any(|(at, _)| {
@@ -102,13 +105,14 @@ pub(crate) fn may_find(text: &str, lints: &[Lint]) -> bool {
         || (lints.iter().any(|l| matches!(l, Lint::CharsLastCmp | Lint::CharsNextCmp)) && has("chars"))
         || (lints.contains(&Lint::ModuloOne) && has_remainder(text))
         || lints.iter().any(|lint| may_have(text, *lint))
+        || lints.is_named_in(text)
         || text.contains("include!")
 }
 
 /// [`may_find`] for a macro call that can't be expanded. That leaves it without an answer, so what only might have a shape
 /// isn't enough.
-fn may_find_in(call: &SyntaxNode, lints: &[Lint]) -> bool {
-    let named: Vec<Lint> = lints.iter().copied().filter(|lint| !lint.needs_types()).collect();
+fn may_find_in(call: &SyntaxNode, lints: &Wanted) -> bool {
+    let named = lints.only(|lint| !lint.needs_types());
     let within = call.descendants_with_tokens().filter_map(NodeOrToken::into_token);
     may_find(&call.text().to_string(), &named) || !shapes(call, lints).is_empty() || made::may_matter(within, lints)
 }
@@ -123,14 +127,23 @@ fn has_remainder(text: &str) -> bool {
 
 /// What one body gives.
 #[derive(Default)]
-struct Found {
-    sites: Vec<(FileId, Site)>,
-    made: Vec<(FileId, Made)>,
+pub(super) struct Found {
+    pub(super) sites: Vec<(FileId, Site)>,
+    pub(super) made: Vec<(FileId, Made)>,
     looked_at: Vec<(FileId, TextSize)>,
     /// What couldn't be read of it: where, and why.
     gaps: Vec<(FileId, TextRange, String)>,
     nested: Vec<Owner>,
-    inferred: bool,
+    pub(super) inferred: bool,
+}
+
+impl Found {
+    fn add_awaits(&mut self, more: awaits::Found) {
+        self.sites.extend(more.sites);
+        self.made.extend(more.made);
+        self.looked_at.extend(more.looked_at);
+        self.inferred |= more.inferred;
+    }
 }
 
 /// What all of them give.
@@ -195,11 +208,15 @@ impl Answers {
 }
 
 /// Reads every body of `crates` for `lints`, on `threads` threads.
-pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &[Lint], threads: usize) -> Answers {
+pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &Wanted, threads: usize) -> Answers {
     let mut out = Answers::default();
     let mut todo = Vec::new();
+    let mut lints = lints.clone();
+    let items = Items::of(db, crates, &mut lints);
+    let lints = &lints;
     // A macro of one crate may be called in another.
-    let writes = each(db, crates, threads, |db, krate| macros_may_write(db, *krate, lints)).into_iter().any(|w| w.unwrap_or(true));
+    let writes = disallowed::is_named_by_others(db, crates, lints)
+        || each(db, crates, threads, |db, krate| macros_may_write(db, *krate, lints)).into_iter().any(|w| w.unwrap_or(true));
     for (krate, list) in crates.iter().zip(each(db, crates, threads, |db, krate| list_crate(db, *krate, lints, writes))) {
         match list {
             Ok(List { files, defs, bodies, gaps }) => {
@@ -220,7 +237,7 @@ pub(crate) fn read(db: &RootDatabase, crates: &[Crate], lints: &[Lint], threads:
     let spans = Spans::default();
     while !todo.is_empty() {
         let mut nested = Vec::new();
-        for (def, found) in todo.iter().zip(each(db, &todo, threads, |db, def| body(db, *def, lints, &spans))) {
+        for (def, found) in todo.iter().zip(each(db, &todo, threads, |db, def| body(db, *def, lints, &items, &spans))) {
             match found {
                 Ok(found) => {
                     out.inferred += usize::from(found.inferred);
@@ -315,26 +332,27 @@ pub(super) fn files_of(db: &RootDatabase, map: &DefMap) -> HashSet<FileId> {
 }
 
 /// Whether `krate` defines a macro that may write something of `lints`.
-fn macros_may_write(db: &RootDatabase, krate: Crate, lints: &[Lint]) -> bool {
+fn macros_may_write(db: &RootDatabase, krate: Crate, lints: &Wanted) -> bool {
     let is_definition = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);
     crate_def_map(db, krate).modules().any(|(_, module)| {
         let file = HirFileId::from(module.definition_source(db).file_id.original_file(db));
         let root = file.parse_or_expand(db);
         let text = root.text();
         // Most files define none.
-        text.to_string().contains("macro") && root.descendants().filter(is_definition).any(|n| made::may_write(&n, lints))
+        text.to_string().contains("macro")
+            && root.descendants().filter(is_definition).any(|n| made::may_write(&n, lints) || lints.is_named_in(&n.text().to_string()))
     })
 }
 
 /// Whether `code`, in `file`, may have something to find: by its text, or by a macro that it calls when one
 /// of the workspace `writes` something.
-fn may_make(file: HirFileId, code: &SyntaxNode, lints: &[Lint], writes: bool) -> bool {
+fn may_make(file: HirFileId, code: &SyntaxNode, lints: &Wanted, writes: bool) -> bool {
     let text = code.text().to_string();
     let calls = made::calls_a_macro(&text);
     may_find(&text, lints) || (calls && writes) || ((file.is_macro() || calls) && made::has_a_part(code, lints))
 }
 
-fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint], writes: bool) -> List {
+fn list_crate(db: &RootDatabase, krate: Crate, lints: &Wanted, writes: bool) -> List {
     let map = crate_def_map(db, krate);
     let files = files_of(db, map);
     let gaps = unexpanded(db, map, lints);
@@ -356,7 +374,7 @@ fn list_crate(db: &RootDatabase, krate: Crate, lints: &[Lint], writes: bool) -> 
 }
 
 /// The macro calls among the items of `map` that rust-analyzer can't expand and that may have a call to find.
-fn unexpanded(db: &RootDatabase, map: &DefMap, lints: &[Lint]) -> Vec<(FileId, TextRange, String)> {
+fn unexpanded(db: &RootDatabase, map: &DefMap, lints: &Wanted) -> Vec<(FileId, TextRange, String)> {
     let calls = map.diagnostics().iter().filter_map(|d| match &d.kind {
         DefDiagnosticKind::UnresolvedMacroCall { ast, path } => {
             Some((ast.file_id(), InFile::new(ast.file_id(), ast.erased_ast_id()).to_range(db), path))
@@ -458,7 +476,7 @@ fn bodies_of(db: &RootDatabase, map: &DefMap, out: &mut Vec<Owner>) {
 }
 
 /// Reads one body, or the constants in the types of one item.
-fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
+fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Spans) -> Found {
     let (body, map) = ExpressionStore::with_source_map(db, def);
     let mut out = Found::default();
     // Most types have no constant.
@@ -484,11 +502,8 @@ fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
     out.looked_at.extend(values.looked_at);
     out.inferred |= values.inferred;
     seen.extend(values.seen);
-    let awaits = awaits::read(&of, lints);
-    out.sites.extend(awaits.sites);
-    out.made.extend(awaits.made);
-    out.looked_at.extend(awaits.looked_at);
-    out.inferred |= awaits.inferred;
+    disallowed::read(&of, items, lints, &mut out);
+    out.add_awaits(awaits::read(&of, lints));
     let mut asked = Vec::new();
     for (id, expr) in body.exprs() {
         let Some((lint, ask)) = ask(body, expr).filter(|(lint, _)| lints.contains(lint)) else { continue };
@@ -535,7 +550,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
     for made::Seen { lint, expr, node, message, since, place } in seen {
         let (file, call) = in_file(db, node.file_id, node.value.text_range());
         let constant = expr.is_some_and(|expr| !runs.contains(&expr));
-        out.made.push((file, Made { lint, at: place, message, since, call, constant, attrs: attrs(db, node) }));
+        out.made.push((file, Made { lint, at: place, message, since, call, constant, attrs: attrs(db, node), paths: Paths::default() }));
     }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.
     for Asked { id, lint, ask, file, range, key, attrs } in asked {
@@ -564,7 +579,10 @@ fn body(db: &RootDatabase, def: Owner, lints: &[Lint], spans: &Spans) -> Found {
                 }
             }
         };
-        out.sites.push((file, Site { lint, range, key, verdict, allowing: None, within: None, constant: !runs.contains(&id), attrs }));
+        out.sites.push((
+            file,
+            Site { lint, range, key, verdict, allowing: None, within: None, constant: !runs.contains(&id), attrs, paths: Paths::default() },
+        ));
     }
     out
 }
@@ -593,7 +611,17 @@ fn bare_patterns(db: &RootDatabase, def: Owner, (body, map): (&ExpressionStore, 
         let lint = Lint::UnneededStructPattern;
         out.sites.push((
             file,
-            Site { lint, range: braces, key: range.end(), verdict, allowing: None, within: None, constant: false, attrs: attrs(db, node) },
+            Site {
+                lint,
+                range: braces,
+                key: range.end(),
+                verdict,
+                allowing: None,
+                within: None,
+                constant: false,
+                attrs: attrs(db, node),
+                paths: Paths::default(),
+            },
         ));
     }
 }
@@ -628,6 +656,7 @@ fn maps_by_hand(
             within: None,
             constant: !runs.contains(&id),
             attrs: attrs(db, node),
+            paths: Paths::default(),
         };
         if spared || !is_one || site.constant || !candidate.may_fire(body) {
             out.sites.push((file, site));
@@ -814,7 +843,7 @@ fn chars(db: &RootDatabase, def: Owner, infer: &InferenceResult, chain: &Chain, 
     }
 }
 
-fn last_name(path: &HirPath) -> Option<&str> {
+pub(super) fn last_name(path: &HirPath) -> Option<&str> {
     path.segments().last().map(|s| s.name.as_str())
 }
 
@@ -915,7 +944,8 @@ mod tests {
     /// A body that is left out has no answer, and says nothing: only one without a call of the names may be.
     #[test]
     fn a_body_is_left_out_only_without_the_names() {
-        let both = [Lint::ExpectUsed, Lint::UnwrapUsed];
+        let of = |lints: &[Lint]| Wanted::new(lints.to_vec(), std::iter::empty());
+        let both = of(&[Lint::ExpectUsed, Lint::UnwrapUsed]);
         for text in [
             "a.unwrap()",
             "a.unwrap_err()",
@@ -930,7 +960,7 @@ mod tests {
         for text in ["", "a.unwrap_or(1)", "a.unwrap_errs()", "my_unwrap()", "expected", "a.expect_none(b)"] {
             assert!(!may_find(text, &both), "{text}");
         }
-        let others = [Lint::CharsLastCmp, Lint::ModuloOne];
+        let others = of(&[Lint::CharsLastCmp, Lint::ModuloOne]);
         for text in ["s.chars().last()", "a % 1", "a%b", "a %\n    -1", "a % /* one */ 1", "a % $b", "a % b'a'", "a %= 1; a % (1)"] {
             assert!(may_find(text, &others), "{text}");
             assert!(!may_find(text, &both), "{text}");
@@ -938,6 +968,6 @@ mod tests {
         for text in ["a %= 1", "\"100%\"", "\"{}%, {}%.\"", "my_chars()", "a.unwrap()"] {
             assert!(!may_find(text, &others), "{text}");
         }
-        assert!(!may_find("a.unwrap()", &[Lint::ExpectUsed]) && !may_find("a.expect(b)", &[Lint::UnwrapUsed]));
+        assert!(!may_find("a.unwrap()", &of(&[Lint::ExpectUsed])) && !may_find("a.expect(b)", &of(&[Lint::UnwrapUsed])));
     }
 }

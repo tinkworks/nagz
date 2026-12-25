@@ -628,9 +628,9 @@ times are from before that change.
 
 ### Types
 
-`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::modulo_one`, `clippy::chars_next_cmp`,
-`clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`, `clippy::identity_op`,
-`clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::await_holding_lock` and
+`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_methods`, `clippy::modulo_one`,
+`clippy::chars_next_cmp`, `clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`,
+`clippy::identity_op`, `clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::await_holding_lock` and
 `clippy::await_holding_refcell_ref` with the types of the workspace, in a build with
 the `types` feature (`cargo build --release --features types`; the default build says so and exits with 2). It needs rustc's standard
 library source: `rustup component add rust-src`.
@@ -644,7 +644,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 `clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
 `clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All 27 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 28 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
 - **Eight have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
   `unneeded_struct_pattern` for what a path names in any crate, and `erasing_op`, `identity_op`, `iterator_step_by_zero` and
@@ -659,6 +659,12 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   of a named constant. These three see the arguments of any macro too.
 - **Which values count:** `identity_op` and `erasing_op` take a value from the expression alone, as clippy does: `x + (1 - 1)` and
   `x & u8::MAX` are findings, `x + ZERO` and `x + zero!()` aren't. The other two take that of a named constant too.
+- **`disallowed_methods`:** each path of a `clippy.toml` is looked up as clippy does it (`src/types/disallowed.rs`), and compared with the
+  function that a call or a path names. So a call on a field, a return value or a closure's argument counts (`self.start.elapsed()`), and so
+  does one by an alias, by any crate's `pub use`, or of a method that a trait has; and a path may be one of the crate itself. A package without a list
+  has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call,
+  which a `macro_rules!` may have. Nothing says what a proc macro writes, so with a list each body that names one is read, and each that calls a macro
+  when a `macro_rules!` names one.
 - **What a future keeps:** clippy asks rustc, and rust-analyzer lowers no `.await`. So nagz follows the guards in an `async` body by
   rustc's rules: how long each temporary lives, in the edition of the code that has it, and what moves or borrows a guard. A guard that was
   borrowed and then given to `drop` is a finding, as for clippy: rustc keeps its place. The levels are those of the `async` body, so an
@@ -680,7 +686,8 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
-  --all-targets`. And two that clippy reports: an `explicit_write` whose result a block names
+  --all-targets`. And four that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
+  or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`); an `explicit_write` whose result a block names
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
 

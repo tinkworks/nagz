@@ -67,6 +67,8 @@ pub(crate) struct Made {
     pub(crate) constant: bool,
     /// See [`super::bodies::Site::attrs`].
     pub(crate) attrs: Vec<String>,
+    /// See [`super::bodies::Site::paths`].
+    pub(crate) paths: super::disallowed::Paths,
 }
 
 /// What is known of a body before a lint is asked.

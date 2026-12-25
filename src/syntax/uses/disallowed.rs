@@ -30,7 +30,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 }
 
 /// What clippy says of a disallowed `kind`: the path as configured, and the reason as a note, or with a replacement as a suggestion.
-pub(super) fn say(kind: &str, entry: &DisallowedPath) -> String {
+pub(crate) fn say(kind: &str, entry: &DisallowedPath) -> String {
     let mut text = format!("use of a disallowed {kind} `{}`", entry.path);
     if let Some(replacement) = &entry.replacement {
         text.push_str(&format!("\n  = help: {}: `{replacement}`", entry.reason.as_deref().unwrap_or("use")));
