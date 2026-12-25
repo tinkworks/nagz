@@ -545,7 +545,10 @@ library source: `rustup component add rust-src`.
 nagz [root] --types        # with every other option but --base, --skip and --doc-links; `skip` in nagz's table counts
 ```
 
-- **It turns no lint on.** All seven lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+For five more it adds what macros make to what the syntax gives: `clippy::approx_constant`, `clippy::cmp_null`,
+`clippy::default_instead_of_iter_empty`, `clippy::needless_parens_on_range_literals` and `clippy::zero_ptr`.
+
+- **It turns no lint on.** All twelve lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
 - **`manual_map` and `unneeded_struct_pattern` have an answer here alone:** the first asks for the types of both sides and for what a
   closure would capture, the second for what a path names in any crate. A run without `--types` checks neither. When one is on, it
@@ -556,17 +559,23 @@ nagz [root] --types        # with every other option but --base, --skip and --do
   `s.chars().next() == Some('a')`, which nagz reports only of a string literal without types, and the value of a divisor decides
   for `x % ONE` or `x % (2 - 1)`, which it misses: `src/types/consts.rs` folds what clippy folds, and rust-analyzer has the value
   of a named constant. These three see the arguments of any macro too.
+- **What macros make:** clippy looks at the code after expansion, so it reports the `3.14159` in the body of a `macro_rules!` that is
+  called, and the one in the arguments of a macro that isn't std's. So do `modulo_one` and the five lints above with `--types`:
+  where the definition has the code, in another crate of the workspace too (`zero_ptr` only in the same crate, as clippy), and at the
+  levels of the call. Of `$x % 1` the definition has the `%`, so it is reported there, at its `$x`: `src/types/spans.rs` ports rustc's
+  rules for that. A definition that no build calls has no finding, for clippy either.
 - **What it does:** it runs `cargo metadata`, builds the build scripts and proc macros with `cargo check` in the workspace's
   `target`, and runs them. rust-analyzer then reads the workspace with its default features, for this machine's target, with
   `cfg(test)`. It infers the types of a body only when a call of one of the names is in it, a comparison or a divisor that needs
   them, or a `match` or `if let` with the shape of a `map`.
 - **What has no answer is an error** (exit code 4, with the file and line): a receiver or an `Option` without a type, a divisor whose
   constant rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, code that only a build
-  without `cfg(test)` has, a constant in a type (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
+  without `cfg(test)` has, a place in a macro's definition that nagz can't tell, a constant in a type (`[u8; N.unwrap()]` in a field or a signature). That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target, as with `cargo clippy
-  --all-targets`. And four that clippy reports: a remainder that a macro's definition writes (`$x % 1` in a
-  `macro_rules!`); a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
+  --all-targets`. And seven that clippy reports: what a macro's definition outside of the directory writes; what a definition writes
+  that only a build without `cfg(test)` calls; a range's bound that is all a macro's call, with the parentheses in the macro (`five!()..9`);
+  a `null` or an `Empty` by the other name that a `use` gives it, in what only a build without `cfg(test)` gives a macro; a call in a file that a build script writes to `OUT_DIR`, which nagz doesn't lint without the flag
   either; one in a macro's arguments that the macro puts in a type; and one in a file whose `mod` is among a macro's arguments, under a `cfg` that `cfg(test)` turns off.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the two lints that need types too: in the scoreboard, whose runs are
@@ -1449,6 +1458,36 @@ those kinds alone. The walk (`src/syntax/walk.rs`) looks for them in the parser'
 an allocation, only of a node that some lint wants and of those around it. A kind that a `check` looks at and its `wants` leaves
 out would be a lint that never fires, so a test runs every such family on all nodes of the fixtures and wants the same findings.
 What a lint needs of a whole file it reads once, with `walk::nodes` and the kinds it needs, or adds to the names in `scan.rs`.
+
+The owner set speed targets on 2026-12-20, to hold until nagz is at parity with clippy (#68). CI's job `speed` checks them on every pull
+request, on simee at its pin of 2026-12-19 and on lock-rules:
+
+| workspace | no cache, 4 threads | cached | one file changed (`--base`) | peak memory |
+|---|--:|--:|--:|--:|
+| large (1,833 files) | at most 2 s | at most 0.25 s | at most 1 s | at most 256 MB |
+| lock-rules (11 files) | at most 0.1 s | | | at most 32 MB |
+
+```bash
+scripts/speed.py targets --nagz target/release/nagz   # Linux on x86-64, with valgrind; fetches the two workspaces
+```
+
+It counts the instructions of a release build with valgrind's cachegrind, so the speed of the machine doesn't matter, and exits 1 when
+a run needs more than its target allows. `tests/speed/targets.toml` says how a target in seconds became one in instructions: from the
+build that the times of 2026-12-20 are of. Valgrind runs one thread at a time, so the large run without a cache is counted in parts at
+the same time, one for each core: each finds all files but its own in a cache, and what every part repeats is taken off. For
+212905f that gives 45.35 G, where one whole run counted 45.87 G. A change that brings a run near its target makes something cheaper; the numbers there don't go up for it.
+
+Measured on 2026-12-25 on 4 vCPU and 15 GB, Linux 6.18, valgrind 3.22, with every lint in preview on (222), `scripts/speed.py targets`:
+
+| run | the target allows | 212905f, 85 lints | with the change below, 222 lints |
+|---|--:|--:|--:|
+| large, no cache | 80.98 G | 45.35 G | 73.65 G (91%) |
+| large, cached | 5.01 G | 4.01 G | 4.04 G (81%) |
+| large, one file changed | 4.55 G | 0.57 G | 1.37 G (30%) |
+| lock-rules, no cache | 1.25 G | 0.39 G | 0.65 G (52%) |
+
+The cached run was over its target, at 5.35 G: a file's key in the cache hashed the text of its package's whole configuration, which grows
+with every lint, once for each file. It is hashed once for each configuration now, and the keys are the same.
 
 Times are for people to read. A pull request that ports lints or changes the engine shows this table:
 

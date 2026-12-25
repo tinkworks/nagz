@@ -5,14 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 7] = [
+const LINTS: [&str; 12] = [
+    "clippy::approx_constant",
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
+    "clippy::cmp_null",
+    "clippy::default_instead_of_iter_empty",
     "clippy::expect_used",
     "clippy::manual_map",
     "clippy::modulo_one",
+    "clippy::needless_parens_on_range_literals",
     "clippy::unneeded_struct_pattern",
     "clippy::unwrap_used",
+    "clippy::zero_ptr",
 ];
 
 /// A directory under `CARGO_TARGET_TMPDIR`, removed on drop.
@@ -251,6 +256,166 @@ fn remainders_and_comparisons_are_clippys() {
     // The syntax alone has fewer, and none that clippy hasn't.
     let without = nagz(&dir.nagz(&[]));
     assert!(without.len() < clippys.len() && without.keys().all(|f| clippys.contains_key(f)), "{without:#?}");
+}
+
+/// What a table of the root says to have the lints on in nagz that see what macros make.
+const MADE: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::approx_constant\", \"clippy::cmp_null\", \
+                    \"clippy::default_instead_of_iter_empty\", \"clippy::modulo_one\", \
+                    \"clippy::needless_parens_on_range_literals\", \"clippy::zero_ptr\"]\n";
+
+/// What a macro's definition writes, and what one that isn't std's makes of its arguments.
+#[test]
+fn what_macros_make_is_clippys() {
+    let dir = Dir::new("made");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{MADE}"));
+    dir.write("src/lib.rs", "pub mod bodies;\npub mod forms;\npub mod items;\npub mod places;\n");
+    dir.write("src/bodies.rs", include_str!("types/made/bodies.rs.txt")).write("src/forms.rs", include_str!("types/made/forms.rs.txt"));
+    dir.write("src/items.rs", include_str!("types/made/items.rs.txt")).write("src/places.rs", include_str!("types/made/places.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert!(clippys.len() > 120, "{}: {clippys:#?}", clippys.len());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let without = nagz(&dir.nagz(&[]));
+    assert!(without.len() < clippys.len() / 2 && without.keys().all(|f| clippys.contains_key(f)), "{without:#?}");
+}
+
+fn places(found: &Findings) -> Vec<&String> {
+    found.keys().collect()
+}
+
+/// A macro of another crate of the workspace is reported where it is defined, at the levels of the crate that calls it, but for
+/// `zero_ptr`; and the crate's `msrv` and `no_std` count.
+#[test]
+fn a_macro_of_another_crate_is_at_its_callers_levels() {
+    let dir = Dir::new("made-elsewhere");
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"a\", \"b\", \"c\"]\nresolver = \"3\"\n\n{MADE}"));
+    // Not the one of nagz, whose `msrv` goes before a package's.
+    dir.write("clippy.toml", "");
+    let package = |name: &str, rest: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{rest}");
+    let depends = "\n[dependencies]\na.path = \"../a\"\n";
+    dir.write("a/Cargo.toml", &package("a", ""));
+    dir.write("b/Cargo.toml", &package("b", depends));
+    dir.write("c/Cargo.toml", &package("c", &format!("rust-version = \"1.60\"\n{depends}")));
+    dir.write(
+        "a/src/lib.rs",
+        "#![allow(clippy::all)]\n\
+         #[macro_export]\nmacro_rules! rem {\n    ($x:expr) => { $x % 1 };\n}\n\
+         #[macro_export]\nmacro_rules! gamma {\n    () => { 0.5772156 };\n}\n\
+         #[macro_export]\nmacro_rules! pi {\n    () => { 3.14159 };\n}\n\
+         #[macro_export]\nmacro_rules! zero {\n    () => { 0 as *const u8 };\n}\n\
+         #[macro_export]\nmacro_rules! empty {\n    () => { core::iter::Empty::<u8>::default() };\n}\n\
+         #[macro_export]\nmacro_rules! same {\n    ($($t:tt)*) => { $($t)* };\n}\n\
+         pub fn quiet(x: u32) -> u32 {\n    rem!(x)\n}\n",
+    );
+    dir.write(
+        "b/src/lib.rs",
+        "#![no_std]\n#![allow(clippy::all)]\n#![warn(clippy::approx_constant, clippy::default_instead_of_iter_empty, clippy::modulo_one, clippy::zero_ptr)]\n\
+         pub fn f(x: u32) {\n    let _ = a::rem!(x);\n    let _ = a::gamma!();\n    let _ = a::pi!();\n    let _ = a::zero!();\n    \
+         let _ = a::empty!();\n    let _ = a::same!(0 as *mut u8);\n}\n",
+    );
+    dir.write(
+        "c/src/lib.rs",
+        "#![allow(clippy::all)]\n#![deny(clippy::modulo_one)]\n#![warn(clippy::approx_constant)]\n\
+         #[allow(clippy::modulo_one)]\npub fn quiet(x: u32) -> u32 {\n    a::rem!(x)\n}\n\
+         pub fn f() {\n    let _ = a::same!(0.5772156);\n    let _ = a::same!(3.14159);\n}\n",
+    );
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(ours.len(), 6, "{ours:#?}");
+    assert!(ours.keys().any(|f| f.contains("a/src/lib.rs")) && ours.keys().any(|f| f.contains("`core::iter::empty()`")), "{ours:#?}");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// What a macro that can't be expanded was given, and what only a build without `cfg(test)` gives one, have no answer; other calls
+/// need none.
+#[test]
+fn what_a_macro_was_given_without_an_answer_is_said() {
+    let lib = "#![warn(clippy::approx_constant, clippy::cmp_null, clippy::zero_ptr)]\n\
+               macro_rules! same {\n    ($($t:tt)*) => { $($t)* };\n}\n\
+               pub fn f() {\n    missing!(3.14159);\n    missing!(1.5, x as u8, a..b);\n    missing!(0 as *const u8);\n}\n\
+               #[cfg(not(test))]\npub fn g(p: *const u8) {\n    same!(3.14159);\n    same!(p == std::ptr::null());\n    same!(1.5);\n    \
+               let _ = 2.5;\n}\n\
+               #[cfg(not(test))]\n#[allow(clippy::approx_constant)]\npub fn h() {\n    same!(3.14159);\n}\n";
+    let dir = Dir::new("made-gaps");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{MADE}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")).filter_map(|(_, l)| l.split(':').next()).collect();
+    assert_eq!(lines, ["6", "8", "12", "13"], "{err}");
+    assert!(out.stdout.is_empty(), "{:?}", nagz(&out));
+}
+
+/// A workspace with `code` and `lint` alone on.
+fn alone(name: &str, lint: &str, code: &str) -> Dir {
+    let dir = Dir::new(name);
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n[workspace.metadata.nagz]\npreview = [\"clippy::{lint}\"]\n"));
+    dir.write("src/lib.rs", &format!("#![allow(clippy::all)]\n#![warn(clippy::{lint})]\n{code}"));
+    dir
+}
+
+/// Each of `shapes`, a name and its code, has one finding of `lint`. Each is in a workspace of its own, with the one lint on: another
+/// lint or shape may have the body read for its own reasons.
+fn seen_alone(lint: &str, shapes: &[(&str, String)]) {
+    let mut missed = Vec::new();
+    for (i, (shape, code)) in shapes.iter().enumerate() {
+        let dir = alone(&format!("alone-{lint}-{i}"), lint, code);
+        let out = dir.nagz(&["--types"]);
+        let clippys = clippy(&dir);
+        assert_eq!(clippys.len(), 1, "{shape}: {clippys:#?}");
+        if (out.status.code(), places(&nagz(&out))) != (Some(0), places(&clippys)) {
+            missed.push(format!("{shape}: {:?} {}", nagz(&out), stderr(&out)));
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// A macro that gives its arguments back.
+const SAME: &str = "macro_rules! same {\n    ($($t:tt)*) => { $($t)* };\n}\n";
+
+/// A number is seen beside whatever is written next to it.
+#[test]
+fn a_number_is_seen_with_its_lint_alone() {
+    let shapes = [
+        (
+            "a method on the number",
+            "macro_rules! m {\n    () => { 3.14159_f64.sqrt() };\n}\npub fn f() {\n    let _ = m!();\n}\n".to_owned(),
+        ),
+        ("the end of a range", "macro_rules! m {\n    () => { 0.0..3.14159 };\n}\npub fn f() {\n    let _ = m!();\n}\n".to_owned()),
+        ("a method in the arguments", format!("{SAME}pub fn f() {{\n    let _ = same!(3.14159_f64.sqrt());\n}}\n")),
+        ("a range in the arguments", format!("{SAME}pub fn f() {{\n    let _ = same!(0.0..3.14159);\n}}\n")),
+        (
+            "after a keyword, in an item",
+            "macro_rules! m {\n    ($n:ident) => { pub fn $n() -> f64 { return 3.14159; } };\n}\nm!(f);\n".to_owned(),
+        ),
+    ];
+    seen_alone("approx_constant", &shapes);
+}
+
+/// A `null` is seen by the name that a `use` gives it.
+#[test]
+fn a_renamed_null_is_seen_with_its_lint_alone() {
+    let null = "use std::ptr::null as nil;\n";
+    let shapes = [
+        ("a renamed null", format!("{null}{SAME}pub fn f(p: *const u8) {{\n    let _ = same!(p == nil());\n}}\n")),
+        ("a renamed null, with !=", format!("{null}{SAME}pub fn f(p: *const u8) {{\n    let _ = same!(p != nil());\n}}\n")),
+        (
+            "a renamed null, in an item",
+            format!("{null}macro_rules! m {{\n    ($n:ident) => {{ pub fn $n(p: *const u8) -> bool {{ p == nil() }} }};\n}}\nm!(f);\n"),
+        ),
+    ];
+    seen_alone("cmp_null", &shapes);
+}
+
+/// What only a build without `cfg(test)` gives a macro has no answer with its lint alone, too.
+#[test]
+fn a_number_without_an_answer_is_said_with_its_lint_alone() {
+    let code = format!("{SAME}#[cfg(not(test))]\npub fn f() {{\n    let _ = same!(3.14159_f64.sqrt());\n}}\n");
+    let out = alone("alone-gap", "approx_constant", &code).nagz(&["--types"]);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{}", stderr(&out));
+    assert!(stderr(&out).contains("line 8: "), "{}", stderr(&out));
 }
 
 /// What the build with `cfg(test)` hasn't, and a constant that isn't there, have no answer; a divisor and a string that can't be what

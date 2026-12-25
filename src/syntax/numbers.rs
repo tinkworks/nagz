@@ -85,7 +85,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              that file; code that a macro writes or in the arguments of a macro that isn't std's"
         }
         Lint::LegacyNumericConstants => {
-            "a path that another crate's re-export or a glob of another crate gives, a type alias of an integer (`T::max_value()`), \
+            "a path that another crate's re-export or a glob of another crate gives, a name that a glob of another file of the crate may give \
+             (`use super::*`), a type alias of an integer (`T::max_value()`), \
              `core::primitive::u8::max_value()`, a name that a `use ::std::..` with a leading `::` renames; a `#[clippy::msrv]` on a \
              `mod` of another file isn't applied in that file; code that a macro writes or in the arguments of a macro that isn't std's"
         }
@@ -356,10 +357,11 @@ fn checked_conversions(binary: &ast::BinExpr, config: &Config, outside: Option<&
         }
         _ => return,
     };
-    if found.is_none_or(|b| b.to.is_none())
-        || in_const(binary.syntax(), outside)
+    // clippy goes by the names of the types: only that of the one whose `MAX` is read can lead elsewhere.
+    let Some(limit) = found.and_then(|b| b.to) else { return };
+    if in_const(binary.syntax(), outside)
         || !msrv_allows(binary.syntax(), outside, config, TRY_FROM)
-        || shadowed(binary.syntax(), outside, &INTS, true)
+        || shadowed(binary.syntax(), outside, &[limit], true)
     {
         return;
     }
@@ -369,7 +371,7 @@ fn checked_conversions(binary: &ast::BinExpr, config: &Config, outside: Option<&
 /// Does a scope that `node` is in give another meaning to one of `names`, that a path of one of them could be about: an item
 /// or a `use` that has the name? What clippy sees there is a module or a type of the file's own, and none of the
 /// primitive. `use std::u32;` is such a module, which `std_module` says whether to count: a path of the primitive that
-/// isn't in it (`u32::max_value()`) still names the primitive.
+/// isn't in it (`u32::max_value()`) still names the primitive. So does one of another module of std's by that name (`use std::fmt as u32;`).
 fn shadowed(node: &SyntaxNode, outside: Option<&Place<'_>>, names: &[&str], std_module: bool) -> bool {
     let (mut at, mut place) = (node.clone(), outside);
     loop {
@@ -391,6 +393,11 @@ fn shadowed(node: &SyntaxNode, outside: Option<&Place<'_>>, names: &[&str], std_
     }
 }
 
+/// Does std's module `name` have the constants of the number type of that name?
+fn has_constants(name: &str) -> bool {
+    ALL_INTS.contains(&name) || matches!(name, "f32" | "f64")
+}
+
 /// Does `scope`, a block or a module, have an item or a `use` that gives one of `names`?
 fn declares(scope: &SyntaxNode, names: &[&str], std_module: bool) -> bool {
     use SyntaxKind as K;
@@ -402,9 +409,10 @@ fn declares(scope: &SyntaxNode, names: &[&str], std_module: bool) -> bool {
             let mut leaves = Vec::new();
             imports(&tree, &[], &mut leaves);
             leaves.iter().any(|l| {
-                let is_std_module =
-                    l.path.len() == 2 && matches!(l.path[0].as_str(), "std" | "core") && Some(&l.path[1]) == l.name.as_ref();
-                l.name.as_deref().is_some_and(|name| names.contains(&name)) && (std_module || !is_std_module)
+                let of_std = std_of(&l.path).and_then(|p| if let [_, module] = p[..] { Some(module) } else { None });
+                let is_std_module = of_std.is_some() && of_std == l.name.as_deref();
+                let has_no_numbers = of_std.is_some_and(|m| m.starts_with(|c: char| c.is_ascii_lowercase()) && !has_constants(m));
+                l.name.as_deref().is_some_and(|name| names.contains(&name)) && (std_module || !is_std_module) && !has_no_numbers
             })
         }),
         _ => false,
@@ -660,7 +668,12 @@ mod tests {
         assert!(!quiet("#[clippy::msrv = \"1.34\"] fn k(x: u32) -> bool { x <= i32::MAX as u32 }"));
         // A name that a `use` or an item of the file gives another meaning.
         assert!(quiet("use a::i32; fn k(x: u32) -> bool { x <= i32::MAX as u32 }"));
-        assert!(quiet("struct u32; fn k(x: u32) -> bool { x <= i32::MAX as u32 }"));
+        assert!(quiet("struct i32; fn k(x: u32) -> bool { x <= i32::MAX as u32 }"));
+        // clippy takes the other names as they are written, and a module of std's without the constants hides no type.
+        assert!(!quiet("use std::fmt as u8; fn k(x: u32) -> bool { x <= i32::MAX as u32 }"));
+        assert!(!quiet("use std::fmt as i32; fn k(x: u32) -> bool { x <= i32::MAX as u32 }"));
+        assert!(!quiet("use std::u32; fn k(x: u32) -> bool { x <= i32::MAX as u32 }"));
+        assert!(quiet("use std::{i32, u32}; fn k(x: u32) -> bool { x <= i32::MAX as u32 }"));
         // The module `std::u32` is what `u32::MAX` is in the scope of its `use`, and not in another.
         assert!(quiet("use std::u32; fn k(x: u64) -> bool { x <= u32::MAX as u64 }"));
         assert!(quiet("fn k(x: u64) -> bool { use std::u32; x <= u32::MAX as u64 }"));

@@ -1,0 +1,23 @@
+# The owner's speed targets, to hold until nagz is at parity with clippy (#68, 2026-12-20), as `scripts/speed.py targets`
+# checks them in CI (README, "Speed"). `seconds` and `peak_mb` are the targets. A runner's times say nothing, so a target is
+# turned into instructions: `instructions` is what the build of 212905f (#65) needs at `commit`, as this check counts it (2026-12-25,
+# valgrind 3.22), and `measured_seconds` how long that build took on 2026-12-20 on an Apple M3 Max with 4 threads. The rest of the time up
+# to the target has room for more, at that run's own speed. With one file changed most of the time is git's, so there it is at
+# `per_second`, what one thread did in the run without a cache (3.69 s).
+# Never raise a number to let a build pass: a target is the owner's to change, and the others are measured.
+
+[large]
+repository = "auto-mobile-oss/simee"
+commit = "5a0a56b9c992e2c5a1a780ff4945b8fe7f89ad45"
+peak_mb = 256
+targets = [
+  { run = "no cache", seconds = 2, measured_seconds = 1.12, instructions = 45_350_000_000 },
+  { run = "cached", seconds = 0.25, measured_seconds = 0.20, instructions = 4_010_000_000 },
+  { run = "one file changed", seconds = 1, measured_seconds = 0.68, instructions = 569_000_000, per_second = 12_430_000_000 },
+]
+
+[lock-rules]
+repository = "tinkworks/lock-rules"
+commit = "88784b276b95a1cdbbe40be9e9577e4585f55367"
+peak_mb = 32
+targets = [{ run = "no cache", seconds = 0.1, measured_seconds = 0.031, instructions = 386_000_000 }]

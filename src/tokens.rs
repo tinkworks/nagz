@@ -247,6 +247,12 @@ const BORROWS_ARGUMENTS: &[&str] = &[
     "writeln",
 ];
 
+/// Does the macro `name` hand on each value that it is given as one of its own expressions, as those of std's and the usual loggers do?
+/// clippy then finds no `panic!` or the like that is the whole of one: `vec![todo!()]`, but not `vec![Some(todo!())]`. It does find a `dbg!`.
+fn hands_on_values(name: &str) -> bool {
+    BORROWS_ARGUMENTS.contains(&name) || takes_a_pattern(name) || matches!(name, "dbg" | "try" | "vec")
+}
+
 /// What is around a place inside a macro's arguments, within the macro call.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scope {
@@ -319,10 +325,10 @@ fn findings_in(call: &ast::MacroCall, names: &Names, candidate: impl Fn(&SyntaxT
 }
 
 /// Does the macro call `call` have a `panic!` or an assertion of std's in its arguments, in code of the function around it?
-/// `own` says whether the file gives a name to a macro of its own.
-pub(crate) fn panics_in_arguments(call: &ast::MacroCall, names: &Names, own: impl Fn(&str) -> bool) -> bool {
+/// `own` says whether a macro's name, called at a place, is that of one of the file's own.
+pub(crate) fn panics_in_arguments(call: &ast::MacroCall, names: &Names, own: impl Fn(&str, TextSize) -> bool) -> bool {
     let may_be = |t: &SyntaxToken| t.kind() == SyntaxKind::IDENT && panics(t.text()).is_some();
-    findings_in(call, names, may_be, panic_or_assertion).iter().any(|f| !f.scope.constant && !own(f.message))
+    findings_in(call, names, may_be, panic_or_assertion).iter().any(|f| !f.scope.constant && !own(f.message, f.start))
 }
 
 /// `name` when it is that of a macro that `panic_in_result_fn` looks for.
@@ -739,12 +745,18 @@ impl Arguments {
             }
             let Some((lint, start, message)) = finder(&node, call, names) else { continue };
             let borrows = BORROWS_ARGUMENTS.contains(&self.name.as_str());
-            let skipped = lint == Lint::ByteCharSlices
-                && match parsed {
-                    Parsed::Call => borrows && is_whole_argument(&node),
+            let skipped = match lint {
+                Lint::ByteCharSlices => match parsed {
+                    Parsed::Call => borrows && node.kind() == SyntaxKind::ARRAY_EXPR && is_whole_argument(&node),
                     Parsed::Body => false,
                     Parsed::WithErrors => is_before_an_arrow(&node) || (borrows && node.kind() == SyntaxKind::ARRAY_EXPR),
-                };
+                },
+                Lint::Panic | Lint::PanicInResultFn | Lint::Todo | Lint::Unimplemented | Lint::Unreachable => {
+                    let expression = node.parent().filter(|p| p.kind() == SyntaxKind::MACRO_EXPR);
+                    hands_on_values(&self.name) && expression.is_some_and(|e| is_whole_argument(&e))
+                }
+                _ => false,
+            };
             let Some(at) = usize::from(start).checked_sub(shift).filter(|_| !skipped) else { continue };
             if let Some(start) = self.in_file(at) {
                 let mut scope = self.scope_at(at, &tree, &scopes, outer);
@@ -949,18 +961,20 @@ fn has_in(group: &SyntaxNode) -> bool {
     group.children_with_tokens().any(|e| e.kind() == SyntaxKind::IN_KW)
 }
 
-/// Is the array `node` all of a macro's argument, or of a named one's value (`name = [b'a']`)? A reference isn't.
+/// Is the expression `node` all of a macro's argument, or of a named one's value (`name = [b'a']`), or what `matches!` looks at? One
+/// behind a reference isn't.
 fn is_whole_argument(node: &SyntaxNode) -> bool {
-    if node.kind() != SyntaxKind::ARRAY_EXPR {
-        return false;
-    }
     let parent = node.ancestors().skip(1).find(|n| n.kind() != SyntaxKind::PAREN_EXPR);
     let list = match parent.clone().and_then(ast::BinExpr::cast) {
         Some(named) if named.op_kind() == Some(ast::BinaryOp::Assignment { op: None }) => named.syntax().parent(),
         _ => parent,
     };
     // The call that the arguments were given, and not one among them.
-    list.is_some_and(|l| l.kind() == SyntaxKind::ARG_LIST && usize::from(l.text_range().start()) + 1 == AS_CALL.len())
+    let Some(list) = list.filter(|l| l.kind() == SyntaxKind::ARG_LIST) else { return false };
+    // What `matches!` looks at is in a call of its own, in a `match` that starts the text.
+    let of_match = list.parent().and_then(|call| call.parent()).filter(|m| m.kind() == SyntaxKind::MATCH_EXPR);
+    usize::from(list.text_range().start()) + 1 == AS_CALL.len()
+        || of_match.is_some_and(|m| usize::from(m.text_range().start()) == AS_BODY.len())
 }
 
 /// Is `node`, in arguments that don't parse, before a `=>`, a `|` or a guard? Then it is taken for (a part of) a pattern.

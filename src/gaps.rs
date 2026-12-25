@@ -97,7 +97,7 @@ pub(crate) fn of(lint: Lint) -> &'static str {
         }
         Lint::ToplevelRefArg => {
             "code that a macro writes, and that in a `macro_rules!`, which clippy reports where it is written; a pattern in a macro's \
-             arguments; `ref_patterns` turned on by the attributes of a module above the file or by a command line"
+             arguments; `ref_patterns` turned on by a `--force-warn`"
         }
         _ => "",
     }

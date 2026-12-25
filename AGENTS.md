@@ -72,7 +72,8 @@ template, so a bump is made there and copied out, never here.
   `levels.rs`, `config.rs` (cargo's flags). `tests/doclinks.rs` compares it with real rustdoc on `tests/doc-links-workspace/`.
 - `src/types/` — `--types` (README, "Types"), only with the `types` feature: `load.rs` (a workspace in rust-analyzer, for
   `--doc-links` too), `bodies.rs` (the calls, comparisons and remainders, and what their types say), `consts.rs` (the value
-  of a divisor, as clippy folds it), `mod.rs` (their answers in place of the syntax
+  of a divisor, as clippy folds it), `made.rs` (the lints on what macros make, added to the syntax tier's), `spans.rs` (where rustc says
+  that this is), `mod.rs` (their answers in place of the syntax
   tier's), `manual_map.rs` and `struct_pattern.rs` (the lints that only types answer, `Lint::needs_types`), `shapes.rs` (what looks like one of theirs). `source::lint_typed` gives them their levels. `tests/types.rs` compares it with real clippy.
 - `tests/props/` — property tests (tear): generated crates against real clippy (`KNOWN` lists the differences filed as #42) and
   properties that need no clippy (README, "Property tests"). `snippets.rs` has a small text for a lint: a new lint gets one, and a line in `GENERATED`. `NAGZ_PROPS=weekly` runs many cases at a random seed.
@@ -83,7 +84,8 @@ template, so a bump is made there and copied out, never here.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee or nagz ports since; a directory beside one holds the files it loads.
 - `src/speed.rs`, `tests/speed/` — the speed guard: the work of each lint on a fixed corpus, and its record.
-- `scripts/speed.py` — times of two builds side by side, for a pull request; and the check that the record only rises with a reason.
+- `scripts/speed.py` — times of two builds side by side, for a pull request; the check that the record only rises with a reason; and
+  `targets`, the owner's speed targets (`tests/speed/targets.toml`) in instructions that valgrind counts, which CI's job `speed` runs.
 - `scripts/fidelity.sh` — real clippy against the marks of `fixtures/*.rs.txt` (not `levels.rs.txt`, one with a `clippy.toml` of its own, or the
   seeded ones, which `scoreboard.py fixtures` runs).
 - `spike/hir/` — the tier 3 spike (#3): four lints that need types on `ra_ap_hir`, and `--facts`, an index of their answers

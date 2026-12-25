@@ -435,7 +435,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              allocation lints may report nothing is said"
         }
         Lint::InitNumberedFields => {
-            "a struct or a variant that the module around the expression doesn't declare (one that is imported, or that a path of \
+            "a struct or a variant that the module around the expression doesn't declare (one that is imported, by a glob too, or that a path of \
              `super::`, `crate::` or a module names) isn't told from a type alias, which clippy leaves, and isn't reported; what \
              is in a macro call's arguments; a call of a function with a capitalized name is taken for a constructor's"
         }

@@ -193,14 +193,15 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::FromOverInto => {
             "an `impl` for a type that isn't a primitive, a reference, a tuple, an array, `String`, `Vec` or a type of the file; one with a \
              macro among its items; one that a macro writes; a type with the last name of one that has an `impl<T> From<T>`, or that a \
-             macro of the crate names, which is left alone; a crate with a file that isn't found, or whose macros may load one from anywhere"
+             macro of the crate names, which is left alone; a name that a glob of another file of the crate may give (`use super::*`); a crate with a file that isn't found, or whose macros may load one from anywhere"
         }
         Lint::InfallibleTryFrom => {
             "an `impl` that an attribute may rewrite; an error that has no value but isn't written as `Infallible`, `!` or an `enum` of the file with no variants: an alias, a `struct` \
              with such a field, a tuple; an `impl` under a `cfg` that a feature or a target decides; an `impl` that a macro writes"
         }
         Lint::InherentToString | Lint::InherentToStringShadowDisplay => {
-            "a type that another file has, or an alias of `String`; a type with a derive that isn't std's or serde's, or an attribute that may \
+            "a type that another file has, or an alias of `String`; a `String` where a glob of another file of the crate may give the name \
+             (`use super::*`); a type with a derive that isn't std's or serde's, or an attribute that may \
              be a macro, which may give it a `Display`; a type whose `Display` is in another module or in a body, or that has generic parameters and a \
              `Display`; a type with the last name of one that has a `Display` elsewhere in the crate, or that a call of a macro names; a crate with a \
              file that isn't found, or whose macros may load one from anywhere"

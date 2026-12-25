@@ -1190,7 +1190,7 @@ pub(crate) fn lint_scoped(
         })
         .collect();
     let in_crates: Vec<bool> = work.iter().map(|w| w.in_crates).collect();
-    let mut done: Vec<Option<Result<Answer, Unchecked>>> = on_threads(&work, threads, |w| w.lint.then(|| lint_one(w, &*cache)));
+    let mut done = lint_all(&work, cache, threads);
     let mut outlines = HashMap::new();
     for (answer, r) in done.iter_mut().zip(&read) {
         let outline = answer.as_mut().and_then(|a| a.as_mut().ok()).and_then(|a| a.outline.take());
@@ -1400,14 +1400,24 @@ enum Unchecked {
     TooDeep,
 }
 
-/// One file's findings, from the cache when it knows them.
-fn lint_one(work: &Work<'_>, known: &Cache) -> Result<Answer, Unchecked> {
+/// The answer of each file that is linted. The files of a package share a configuration, whose part of their keys is made once.
+fn lint_all(work: &[Work<'_>], known: &Cache, threads: usize) -> Vec<Option<Result<Answer, Unchecked>>> {
+    let mut keys = HashMap::new();
+    for Crates { config, .. } in work.iter().filter(|w| w.lint).flat_map(|w| &w.crates) {
+        keys.entry(std::ptr::from_ref(*config).addr()).or_insert_with(|| Cache::config_key(config));
+    }
+    on_threads(work, threads, |w| w.lint.then(|| lint_one(w, &keys, known)))
+}
+
+/// One file's findings, from the cache when it knows them. `keys` has the [`Cache::config_key`] of each
+/// configuration, by its address.
+fn lint_one(work: &Work<'_>, keys: &HashMap<usize, String>, known: &Cache) -> Result<Answer, Unchecked> {
     let Read { bytes, key: bytes_key, .. } = work.read.ok_or(Unchecked::Unreadable)?;
     // What a file inherits (its test-ness, the allows above it) in each crate that has it is part of the answer, so
     // of the key, and so is each crate's configuration.
     let mut key = String::new();
     for Crates { config, views, seen } in &work.crates {
-        let _ = write!(key, "{}{views:?}{seen}", Cache::key_from(config, bytes_key));
+        let _ = write!(key, "{}{views:?}{seen}", Cache::key_under(&keys[&std::ptr::from_ref(*config).addr()], bytes_key));
     }
     if !work.macros.is_empty() {
         let _ = write!(key, "{:?}", work.macros);

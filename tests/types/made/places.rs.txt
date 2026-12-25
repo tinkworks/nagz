@@ -1,0 +1,161 @@
+//! Which token of a definition rustc starts an expression at, by how the macro takes what is before it.
+//! `tests/types.rs` compares nagz's answers with clippy's.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(
+    clippy::approx_constant,
+    clippy::zero_ptr,
+    clippy::needless_parens_on_range_literals,
+    clippy::cmp_null,
+    clippy::default_instead_of_iter_empty,
+    clippy::modulo_one
+)]
+
+use std::ptr::null;
+macro_rules! a1 {
+    ($x:expr) => {
+        -$x % 1
+    };
+}
+macro_rules! a2 {
+    ($x:tt) => {
+        -$x % 1
+    };
+}
+macro_rules! a3 {
+    ($x:ident) => {
+        2 * $x % 1
+    };
+}
+macro_rules! a4 {
+    ($x:tt) => {
+        2 * $x % 1
+    };
+}
+macro_rules! a5 {
+    ($x:expr) => {
+        2 * $x % 1
+    };
+}
+macro_rules! a6 {
+    ($x:tt $f:tt) => {
+        $x.$f % 1
+    };
+}
+macro_rules! a7 {
+    ($x:tt $f:ident) => {
+        $x.$f % 1
+    };
+}
+macro_rules! a8 {
+    ($x:ident $f:tt) => {
+        $x.$f % 1
+    };
+}
+macro_rules! a9 { ($x:ident $o:tt $y:tt) => { $x $o $y }; }
+macro_rules! b1 { ($x:tt $o:tt $y:literal) => { $x $o $y }; }
+macro_rules! b2 { ($x:expr, $o:tt, $y:expr) => { $x $o $y }; }
+macro_rules! b3 {
+    ($p:ident) => {
+        *$p == null()
+    };
+}
+macro_rules! b4 {
+    ($p:expr) => {
+        null() == *$p
+    };
+}
+macro_rules! b5 {
+    ($p:tt) => {
+        *$p == null()
+    };
+}
+macro_rules! b6 {
+    ($x:ident) => {
+        $x.f.g % 1
+    };
+}
+macro_rules! b7 {
+    ($x:lifetime $y:expr) => {
+        $y % 1
+    };
+}
+macro_rules! b8 { ($($x:tt).*) => { $($x).* % 1 }; }
+macro_rules! b9 { ($($x:ident).*) => { $($x).* % 1 }; }
+macro_rules! c1 { ($x:ident $($r:tt)*) => { $x $($r)* }; }
+macro_rules! c2 { ($x:tt $($r:tt)*) => { $x % $($r)* }; }
+macro_rules! c3 {
+    ($t:ident) => {
+        std::iter::Empty::<u8>::$t()
+    };
+}
+macro_rules! c4 {
+    ($t:tt) => {
+        std::iter::Empty::<u8>::$t()
+    };
+}
+macro_rules! c5 {
+    ($x:ident, $i:tt) => {
+        $x[$i] % 1
+    };
+}
+macro_rules! c6 {
+    ($x:expr) => {
+        !$x % 1 % 1
+    };
+}
+macro_rules! c7 {
+    ($f:ident, $x:expr) => {
+        $f($x) % 1
+    };
+}
+macro_rules! c8 {
+    ($x:ident) => {
+        $x as u8 % 1
+    };
+}
+macro_rules! c9 {
+    ($x:ident, $t:ty) => {
+        $x as $t % 1
+    };
+}
+#[derive(Clone, Copy)]
+struct G {
+    g: i32,
+}
+#[derive(Clone, Copy)]
+struct F {
+    f: G,
+    n: i32,
+}
+fn id(x: i32) -> i32 {
+    x
+}
+fn f(x: i32, y: F, pp: &*const u8, z: [i32; 2]) {
+    let _ = a1!(x);
+    let _ = a2!(x);
+    let _ = a3!(x);
+    let _ = a4!(x);
+    let _ = a5!(x);
+    let _ = a6!(y n);
+    let _ = a7!(y n);
+    let _ = a8!(y n);
+    let _ = a9!(x % 1);
+    let _ = b1!(x % 1);
+    let _ = b2!(x, %, 1);
+    let _ = b3!(pp);
+    let _ = b4!(pp);
+    let _ = b5!(pp);
+    let _ = b6!(y);
+    let _ = b7!('a x);
+    let _ = b8!(y.n);
+    let _ = b9!(y.n);
+    let _ = c1!(x % 1);
+    let _ = c2!(x 1);
+    let _ = c3!(default);
+    let _ = c4!(default);
+    let _ = c5!(z, 0);
+    let _ = c6!(x);
+    let _ = c7!(id, x);
+    let _ = c8!(x);
+    let _ = c9!(x, u8);
+}
