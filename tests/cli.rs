@@ -2392,7 +2392,9 @@ fn with_a_script(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
     let found: Vec<String> = places(&out).iter().map(|at| at.rsplit_once(':').map_or(at.clone(), |(line, _)| line.to_string())).collect();
     assert_eq!(out.status.code(), Some(i32::from(!found.is_empty())), "{files:#?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    (found, stderr.lines().filter_map(|l| l.strip_prefix("note: ")).map(String::from).collect())
+    // Every lint is on, and those that need types aren't checked here.
+    let notes = stderr.lines().filter_map(|l| l.strip_prefix("note: ")).filter(|note| !note.starts_with("only a run with --types"));
+    (found, notes.map(String::from).collect())
 }
 
 /// #101: the helper in the case isn't in a `#[test]`, so only the `#[cfg(test)]` above the `include!` makes it test code.

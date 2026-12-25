@@ -58,7 +58,10 @@ fn the_root_s_manifest_turns_one_on_at_its_level() {
     let quiet = run("[lints.clippy]\ntodo = \"allow\"\n[package.metadata.nagz]\npreview = [\"clippy::todo\"]\n", LIB, &Config::default());
     assert_eq!((found(&quiet), quiet.unchecked()), (vec![], vec![]));
     let every = run(&format!("{LINTS}[package.metadata.nagz]\npreview = [\"all\"]\n"), LIB, &Config::default());
-    assert_eq!((found(&every), every.lints.on), (vec!["clippy::todo", "clippy::unwrap_used"], Lint::ALL.len()));
+    // Those that need types are for a run with `--types`, and this one says that it didn't check them.
+    let (typed, here): (Vec<Lint>, Vec<Lint>) = Lint::ALL.iter().partition(|l| l.needs_types());
+    assert_eq!((found(&every), every.lints.on), (vec!["clippy::todo", "clippy::unwrap_used"], here.len()));
+    assert_eq!((every.lints.untyped.into_iter().collect::<Vec<_>>(), every.lints.by_group.len()), (typed, 0));
 }
 
 #[test]
@@ -79,7 +82,8 @@ fn a_member_is_checked_as_the_root_says() {
 
 #[test]
 fn off_silences_a_lint_and_the_command_line_comes_after_it() {
-    let manifest = format!("{LINTS}[package.metadata.nagz]\npreview = [\"all\"]\noff = [\"clippy::todo\"]\n");
+    let off = "off = [\"clippy::todo\", \"clippy::manual_map\", \"clippy::unneeded_struct_pattern\"]";
+    let manifest = format!("{LINTS}[package.metadata.nagz]\npreview = [\"all\"]\n{off}\n");
     let report = run(&manifest, LIB, &Config::default());
     assert_eq!((found(&report), report.unchecked()), (vec!["clippy::unwrap_used"], vec![]));
     assert!(report.lints.notes().is_empty(), "{:?}", report.lints);

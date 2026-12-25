@@ -70,6 +70,12 @@ impl LintSet {
         self.0.iter().zip(&other.0).any(|(a, b)| a & b != 0)
     }
 
+    /// The lints of this that are in `other` too, and those that aren't.
+    pub(crate) fn split(&self, other: &LintSet) -> (LintSet, LintSet) {
+        let with = |keep: fn(u64, u64) -> u64| LintSet(std::array::from_fn(|i| keep(self.0[i], other.0[i])));
+        (with(|a, b| a & b), with(|a, b| a & !b))
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.iter().map(|w| w.count_ones() as usize).sum()
     }
@@ -155,8 +161,10 @@ impl Switches {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotChecked {
     pub lint: String,
-    /// nagz ports it, and it is in preview. Otherwise nagz doesn't have it.
+    /// nagz ports it, and it is in preview or needs types. Otherwise nagz doesn't have it.
     pub ported: bool,
+    /// It is turned on, and only `--types` answers it.
+    pub needs_types: bool,
     /// The highest level that it has in a package.
     pub level: Level,
 }
@@ -171,6 +179,8 @@ pub struct Checked {
     pub named: BTreeMap<String, Vec<NotChecked>>,
     /// Ported lints that a group or clippy's own default has above allow, and that are in preview.
     pub by_group: BTreeSet<Lint>,
+    /// Those that are turned on and need the types that this run doesn't have.
+    pub untyped: BTreeSet<Lint>,
 }
 
 /// What [`Checked::at_deny`] says of lints: by it `scripts/scoreboard.py` tells them from a file that wasn't read.
@@ -188,7 +198,7 @@ impl Checked {
             let lints: Vec<&NotChecked> = lints.iter().filter(|l| l.level >= Level::Deny).collect();
             if !lints.is_empty() {
                 let path = if path.is_empty() { "the command line" } else { path };
-                let how = "in `[workspace.metadata.nagz]`, `preview` turns on one that is in preview, and `off` leaves either to clippy";
+                let how = "in `[workspace.metadata.nagz]`, `preview` turns on one that is in preview, and `off` leaves any to clippy; `--types` checks one that needs it";
                 out.push((path.to_string(), format!("{AT_DENY}: {}; {how}", listed(&lints))));
             }
         }
@@ -208,12 +218,21 @@ impl Checked {
             let n = self.by_group.len();
             out.push(format!("{n} more lints that are on for clippy, by a group or by default, are in preview and weren't checked"));
         }
+        if !self.untyped.is_empty() {
+            let names: Vec<String> = self.untyped.iter().map(|l| format!("`{}`", l.name())).collect();
+            out.push(format!("only a run with --types checks {}, so this one didn't", names.join(" and ")));
+        }
         out
     }
 }
 
 fn listed(lints: &[&NotChecked]) -> String {
-    let one = |l: &&NotChecked| format!("`{}` ({})", l.lint, if l.ported { "preview" } else { "not ported" });
+    let why = |l: &NotChecked| match (l.ported, l.needs_types) {
+        (false, _) => "not ported",
+        (true, false) => "preview",
+        (true, true) => "needs --types",
+    };
+    let one = |l: &&NotChecked| format!("`{}` ({})", l.lint, why(l));
     lints.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
@@ -222,6 +241,7 @@ fn listed(lints: &[&NotChecked]) -> String {
 pub(crate) struct Asked {
     named: BTreeMap<(PathBuf, String), NotChecked>,
     by_group: BTreeSet<Lint>,
+    untyped: BTreeSet<Lint>,
 }
 
 impl Asked {
@@ -238,11 +258,15 @@ impl Asked {
                 None if !name.starts_with("clippy::") => continue,
                 None => config.with_warnings(*level),
             };
-            self.name(path, name, lint.is_some(), level);
+            self.name(path, name, lint, config, level);
         }
         for &lint in Lint::ALL.iter().filter(|l| !config.on.has(**l) && !switches.off.contains(l.name())) {
             if config.level_if_on(lint, false, &[], std::iter::empty()) > Level::Allow {
-                self.by_group.insert(lint);
+                if config.untyped.has(lint) {
+                    self.untyped.insert(lint)
+                } else {
+                    self.by_group.insert(lint)
+                };
             }
         }
     }
@@ -253,15 +277,16 @@ impl Asked {
         let forced = config.force_warn.iter().filter(|lint| !rustflags.forces_by_group(**lint)).map(|lint| lint.name());
         for name in config.command_line_names().chain(forced) {
             if let Some(lint) = Lint::from_name(name).filter(|l| !config.on.has(*l)) {
-                self.name(Path::new(""), lint.name(), true, config.level_if_on(lint, false, &[], std::iter::empty()));
+                self.name(Path::new(""), lint.name(), Some(lint), config, config.level_if_on(lint, false, &[], std::iter::empty()));
             }
         }
     }
 
-    fn name(&mut self, path: &Path, name: &str, ported: bool, level: Level) {
+    fn name(&mut self, path: &Path, name: &str, lint: Option<Lint>, config: &Config, level: Level) {
         if level > Level::Allow {
             let known = self.named.entry((path.to_path_buf(), name.to_string()));
-            let known = known.or_insert_with(|| NotChecked { lint: name.to_string(), ported, level });
+            let needs_types = lint.is_some_and(|lint| config.untyped.has(lint));
+            let known = known.or_insert_with(|| NotChecked { lint: name.to_string(), ported: lint.is_some(), needs_types, level });
             known.level = known.level.max(level);
         }
     }
@@ -273,7 +298,8 @@ impl Asked {
             out.named.entry(shown(path)).or_default().push(lint.clone());
         }
         let named: BTreeSet<&str> = out.named.values().flatten().map(|l| l.lint.as_str()).collect();
-        out.by_group = self.by_group.iter().copied().filter(|l| !named.contains(l.name())).collect();
+        let unnamed = |lints: &BTreeSet<Lint>| lints.iter().copied().filter(|l| !named.contains(l.name())).collect();
+        (out.by_group, out.untyped) = (unnamed(&self.by_group), unnamed(&self.untyped));
         out
     }
 }
