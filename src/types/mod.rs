@@ -10,6 +10,7 @@
 //! - `builds`: what only a build without `cfg(test)` has;
 //! - `consts`: the value of a divisor, as clippy computes it;
 //! - `disallowed`: what the paths of clippy.toml's `disallowed-methods` name, and what calls it;
+//! - `listed_types`: what names a type or a trait of its `disallowed-types`;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
 //! - `awaits`, `bounds`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
@@ -27,6 +28,7 @@ mod calls;
 mod constants;
 mod consts;
 pub(crate) mod disallowed;
+mod listed_types;
 pub(crate) mod load;
 pub(crate) mod made;
 mod manual_map;
@@ -65,6 +67,7 @@ pub const TYPED: &[Lint] = &[
     Lint::CharsLastCmp,
     Lint::CharsNextCmp,
     Lint::DisallowedMethods,
+    Lint::DisallowedTypes,
     Lint::ErasingOp,
     Lint::ExpectUsed,
     Lint::IdentityOp,
@@ -145,7 +148,7 @@ fn wanted(files: &[InCrates<'_>]) -> Wanted {
     let may = |lint: Lint, file: &InCrates<'_>| {
         file.crates.iter().any(|of| {
             let above = of.views.iter().flat_map(|v| &v.above.attrs);
-            let lists = lint != Lint::DisallowedMethods || !of.config.disallowed_methods.is_empty();
+            let lists = crate::source::list_of(of.config, lint).is_none_or(|(_, list)| !list.is_empty());
             lists && (of.config.may_report(lint, above) || (of.config.on.has(lint) && names(file.text, lint)))
         })
     };
@@ -157,6 +160,13 @@ fn wanted(files: &[InCrates<'_>]) -> Wanted {
 fn names(text: &str, lint: Lint) -> bool {
     let now = std::iter::once(lint.name()).chain(lint.groups().iter().copied());
     now.chain(crate::old_names::old_names(lint.name())).any(|name| text.contains(name))
+}
+
+/// The path of a `use` of one item: clippy says nothing of a `{ .. }` or a `*`.
+pub(crate) fn one_item(of: &ast::Use) -> Option<ast::Path> {
+    let tree = of.use_tree()?;
+    let has_more = tree.use_tree_list().is_some() || tree.star_token().is_some();
+    tree.path().filter(|_| !has_more)
 }
 
 /// Findings by their file, their start and end, their lint, their level and what they say.

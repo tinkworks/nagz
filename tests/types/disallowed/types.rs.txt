@@ -1,0 +1,338 @@
+#![allow(dead_code, unused)]
+use dep::Shown;
+use dep::{En, Own as Mine, Tr};
+use std::collections::HashMap;
+use std::collections::*;
+use std::collections::{BTreeMap, HashMap as InList};
+extern crate dep as other;
+pub struct Local;
+pub mod inner {
+    pub struct Deep<T>(pub T);
+    pub fn f(_: super::Local) {}
+    impl super::Local {
+        pub const K: u8 = 1;
+    }
+}
+use inner::Deep;
+use std::time::Instant;
+pub struct S<T: Tr = u8> {
+    a: Shown<u8, u8>,
+    b: Option<char>,
+    c: T,
+}
+pub fn sig<I: Iterator>(i: I, x: I::Item, y: <I as Iterator>::Item)
+where
+    I::Item: Tr,
+    I: Tr<Out = char>,
+{
+}
+pub fn body<I: Iterator>(i: I) {
+    let a: Option<I::Item> = None;
+    let b: Option<<I as Iterator>::Item> = None;
+    let c = <I as Tr2>::g();
+    let d = Vec::<I::Item>::new();
+    let e = i.collect::<Vec<I::Item>>();
+}
+trait Tr2 {
+    fn g() {}
+}
+impl<I> Tr2 for I {}
+impl Tr for Local {
+    type Out = char;
+}
+impl Local {
+    pub fn new() -> Self {
+        Self
+    }
+    pub fn it(self: &Local) -> Local {
+        Local
+    }
+}
+impl Clone for S<Local> {
+    fn clone(&self) -> Self {
+        todo!()
+    }
+}
+pub trait Sup: Tr + Clone {
+    type A: Tr;
+    fn x(&self) -> Box<dyn std::io::Read>;
+}
+pub fn quals() {
+    let _ = Shown::<u8, u8>::new();
+    let _ = <Shown<u8, u8>>::new();
+    let _ = En::A;
+    let _ = dep::En::B(1);
+    let _ = <u8 as Tr>::f();
+    let _ = <char as Tr2>::g();
+    let _ = <u8 as Tr>::C;
+    let _ = Local::K;
+    let _ = Local {};
+    let _ = char::MAX;
+    let _ = 'a' as char;
+    let _ = Option::Some(1).is_some();
+    let _ = Option::<char>::None;
+    let _ = Option::is_some(&Some(1));
+    match 1u8 {
+        Local::K => {}
+        _ => {}
+    }
+    if let Local { .. } = Local {}
+    match Some(1) {
+        Option::Some(_) => {}
+        _ => {}
+    }
+    let f = |x: char| -> char { x };
+    use std::collections::HashMap as InBlock;
+    let _: InBlock<u8, u8>;
+    fn nested(_: Mine) {}
+}
+macro_rules! local_map { () => { HashMap<u8, u8> }; ($t:ty) => { Vec<$t> }; ($n:ident) => { $n }; }
+macro_rules! local_fn {
+    ($n:ident, $p:path) => {
+        pub fn $n(_: $p, _: Option<u8>) {
+            let _ = HashMap::<u8, u8>::new();
+        }
+    };
+}
+pub fn mac(_: local_map!(), _: local_map!(char), _: dep::dep_map!()) {
+    let _ = vec![HashMap::<u8, u8>::new()];
+    let _: m::ty!();
+    println!("{:?}", char::MAX);
+}
+local_fn!(lf, Local);
+local_fn!(lf2, inner::Deep<char>);
+dep::dep_fn!(df, char);
+m::map!();
+#[derive(m::Mapped)]
+pub struct De {
+    a: char,
+}
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Std {
+    a: char,
+    b: HashMap<u8, u8>,
+}
+macro_rules! uses { ($($p:path),*) => { $(pub mod umm { use $p; })* use std::io::Read; } }
+uses!(std::collections::HashMap);
+pub fn it() -> impl Iterator<Item = char> + use<> {
+    std::iter::empty()
+}
+pub fn hr(_: &dyn for<'a> Fn(&'a char), _: impl Fn(char) -> char, _: fn(char)) {}
+pub async fn asy(c: char) -> char {
+    c
+}
+#[allow(clippy::disallowed_types)]
+pub fn al(_: char) {}
+pub fn par(#[allow(clippy::disallowed_types)] c: char, d: (char)) {}
+#[repr(u8)]
+pub enum E2 {
+    #[allow(clippy::disallowed_types)]
+    A(char),
+    B {
+        x: char,
+    } = 3,
+}
+pub const CC: [char; {
+    let c: char = 'a';
+    1
+}] = ['a'];
+pub type TA<T> = Shown<T, T>;
+pub static ST: Option<char> = None;
+unsafe extern "C" {
+    fn ff(c: char) -> Local;
+}
+pub use std::collections::HashMap as Re;
+pub mod g {
+    pub fn c<const C: char>() {}
+    pub fn d() {
+        c::<'a'>()
+    }
+}
+impl<T> dep::Tr for Deep<T> {
+    type Out = Option<T>;
+}
+pub fn local_shadow() {
+    struct HashMap;
+    let _: HashMap;
+    struct Option;
+    let _ = Option;
+}
+pub fn gen_shadow<Local>(x: Local) {}
+use std::io::Read as _;
+#[cfg(any())]
+use std::io::Read as _;
+use std::primitive::char as C2;
+pub fn c2(_: C2) {}
+pub type Aliased = std::cell::Cell<u8>;
+pub fn aliases(_: &Aliased) {
+    let _ = Aliased::new(1);
+    let _ = dep::sub::Again::A;
+    let _: dep::sub::Own;
+    let _: dep::sub::Again;
+}
+#[m::same]
+pub fn through_an_attribute(_: Local) -> Option<u8> {
+    use std::time::Instant as Then;
+    let _ = Then::now();
+    None
+}
+#[derive(m::Quiet)]
+pub struct Derived {
+    #[quiet]
+    pub a: self::Local,
+    pub b: crate::inner::Deep<Local>,
+}
+pub mod deeper {
+    pub mod still {
+        pub type T = super::super::Local;
+        pub fn f(_: r#T) {}
+    }
+}
+#[expect(clippy::disallowed_types)]
+pub fn expected(_: char) {}
+#[deny(clippy::disallowed_methods)]
+#[allow(clippy::disallowed_types, reason = "here")]
+pub mod allowed {
+    use std::time::Instant;
+    pub fn f(_: Instant) {}
+    #[warn(clippy::disallowed_types)]
+    pub fn g(_: Instant) {}
+}
+#[cfg(any())]
+pub fn left_out(_: char) {
+    let _ = Local::K;
+}
+#[cfg(test)]
+mod tests {
+    use super::Local;
+    #[test]
+    fn t() {
+        let _: Option<Local> = None;
+    }
+}
+#[cfg(not(test))]
+pub fn not_in_a_test(_: Local) {}
+pub fn closures() {
+    let f = |#[allow(clippy::disallowed_types)] c: char| {
+        #[allow(clippy::disallowed_types)]
+        let d: char = c;
+        let e: char = d;
+        e
+    };
+    let _ = f('a');
+    let _ = const {
+        let c: char = 'c';
+        1
+    };
+    let _ = async {
+        let x: Option<char> = None;
+        x
+    };
+    let Deep::<char>(_) = Deep('a');
+    let Deep::<char> { 0: _ } = Deep::<char> { 0: 'b' };
+    let _ = std::mem::size_of::<Shown<char, Local>>();
+    let _ = [0u8; std::mem::size_of::<char>()];
+    if let Some(Local::K..=9) = Some(3) {}
+    let _ = (Local::K, &Local::K as *const u8);
+}
+macro_rules! rules { // each way to take one
+    ($t:ident) => { impl $t { pub fn made() -> $t { $t } pub fn other(self) { let _ = $t::made(); } } };
+    (typed $t:ty) => { const _: fn($t) = |_: $t| { let _ = <$t>::K; }; };
+    (used $v:vis $p:path) => { $v use $p; };
+    (item $i:item) => { $i };
+    (block $b:block) => { $b };
+    (tokens $($t:tt)*) => { $($t)* };
+    (generic $t:ty) => { pub type Generic = Option<$t>; };
+}
+rules!(Local);
+rules!(typed Local);
+pub mod used {
+    rules!(used pub(crate) std::time::Instant);
+}
+rules!(item #[allow(unused_imports)] pub use std::time::Instant as Item;);
+rules!(tokens pub use std::time::Instant as Tokens; pub fn tokens(_: Tokens) {});
+rules!(generic char);
+pub fn in_macros() {
+    rules!(block { let _: Option<u8> = None; let _ = Local::K; });
+    let v: Vec<u8> = Vec::new();
+    assert_eq!(Local::K, 1);
+    let _ = format!("{}", Option::<char>::None.is_some());
+    let _ = matches!(Some(1), Option::Some(_));
+    rules!(tokens let _: std::time::Instant = std::time::Instant::now(););
+}
+pub trait Assoc {
+    type Item;
+    fn next(&mut self) -> Self::Item;
+    fn it<T: Assoc<Item = char>>(_: T)
+    where
+        Self: Sized,
+    {
+    }
+}
+pub union Un {
+    pub a: char,
+    pub b: u8,
+}
+pub enum Values {
+    A = Local::K as isize,
+    B = {
+        let c: Option<char> = None;
+        7
+    },
+}
+pub fn returns() -> Result<Box<dyn Fn(Local) -> Option<char>>, std::time::Instant> {
+    todo!()
+}
+pub fn slices<'a>(_: &'a [char], _: *const Local, _: [Option<u8>; 2], _: (char, u8), _: for<'b> fn(&'b Local) -> &'b Local) {}
+pub fn block_alias() {
+    fn inner(_: Hidden) {}
+    use dep::Own as Hidden;
+    {
+        type Local = u8;
+        let _: Local;
+    }
+    let _: Local;
+}
+macro_rules! names {
+    ($t:ident, $u:ident, $l:lifetime) => {
+        pub fn idents<$l>(_: &$l $u, _: std::time::$t, _: Option<$u>, _: Vec<$t>) -> $t { let _ = std::time::$t::now(); $t::now() }
+    };
+}
+names!(Instant, Local, 'a);
+macro_rules! outer {
+    ($t:ident) => {
+        inner_one!($t);
+    };
+}
+macro_rules! inner_one {
+    ($t:ident) => {
+        pub fn nested(_: $t) {
+            let _ = $t::K;
+        }
+    };
+}
+outer!(Local);
+macro_rules! outer_tokens { ($($t:tt)*) => { inner_two!($($t)*); }; }
+macro_rules! inner_two {
+    ($t:ident) => {
+        pub fn by_tokens(_: $t) {
+            let _ = $t::K;
+        }
+    };
+}
+outer_tokens!(Local);
+#[derive(m::Copied)]
+pub struct Twice {
+    a: Option<Local>,
+}
+impl std::str::FromStr for Twice {
+    type Err = Local;
+    fn from_str(_: &str) -> Result<Twice, Self::Err> {
+        Err(Local)
+    }
+}
+impl From<Local> for Twice {
+    fn from(_: Local) -> Twice {
+        Twice { a: None }
+    }
+}

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 29] = [
+const LINTS: [&str; 30] = [
     "clippy::approx_constant",
     "clippy::await_holding_lock",
     "clippy::await_holding_refcell_ref",
@@ -14,6 +14,7 @@ const LINTS: [&str; 29] = [
     "clippy::cmp_null",
     "clippy::default_instead_of_iter_empty",
     "clippy::disallowed_methods",
+    "clippy::disallowed_types",
     "clippy::erasing_op",
     "clippy::expect_used",
     "clippy::explicit_write",
@@ -108,8 +109,10 @@ fn nagz(out: &Output) -> Findings {
     let mut found = Findings::new();
     for block in String::from_utf8(out.stdout.clone()).expect("utf-8").split("\n\n").filter(|b| !b.is_empty()) {
         let lines: Vec<&str> = block.lines().collect();
-        let place = lines[1].trim_start().trim_start_matches("--> ");
-        let lint = lines[2].split('`').nth(1).expect("a lint");
+        // A reason that `clippy.toml` gives is a line of its own.
+        let at = lines.iter().position(|line| line.trim_start().starts_with("--> ")).expect("a place");
+        let place = lines[at].trim_start().trim_start_matches("--> ");
+        let lint = lines[at + 1].split('`').nth(1).expect("a lint");
         if LINTS.contains(&lint) {
             *found.entry(format!("{} at {place} by {lint}", lines[0])).or_default() += 1;
         }
@@ -988,6 +991,43 @@ fn disallowed_calls_that_proc_macros_alone_write_are_clippys() {
     is_clippys(&dir, 1);
     dir.write("src/lib.rs", "pub fn alone() {\n    m::nap!();\n}\n");
     is_clippys(&dir, 1);
+}
+
+/// Each place that a type, a bound, a path or a `use` has, by each kind of name for it, in macros of each kind too.
+#[test]
+fn disallowed_types_are_clippys() {
+    let dir = Dir::new("disallowed-types");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    let on = "[workspace]\n\n[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_types\"]\n\n[lints.clippy]\ndisallowed_types = \"warn\"\n\n";
+    dir.write("Cargo.toml", &format!("{}{on}[dependencies]\ndep.path = \"dep\"\nm.path = \"m\"\n", head("names")));
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", include_str!("types/disallowed/types_dep.rs.txt"));
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/disallowed/types_macros.rs.txt"));
+    dir.write("src/lib.rs", include_str!("types/disallowed/types.rs.txt"))
+        .write("clippy.toml", include_str!("types/disallowed/types.toml"));
+    is_clippys(&dir, 165);
+}
+
+/// A listed name that rust-analyzer can't tell is no clean answer, whether it is a type, a `use` or what is before a function's name.
+#[test]
+fn a_disallowed_type_without_an_answer_is_said() {
+    let lib = "use missing::Gone;\n\npub fn a_type(_: missing::HashMap<u8, u8>) {}\n\npub fn a_path() {\n    missing::HashMap::new();\n}\n\n\
+               use missing::HashMap;\n\n#[allow(clippy::disallowed_types)]\npub fn allowed(_: missing::HashMap<u8, u8>) {}\n\n\
+               #[cfg(any())]\npub fn left_out(_: missing::HashMap<u8, u8>) {}\n\npub fn other(_: Gone) {}\n\npub fn a_macro(_: missing!(HashMap<u8, u8>)) {}\n";
+    let dir = Dir::new("disallowed-type-unknown");
+    let on = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_types\"]\n";
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{on}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "disallowed-types = [\"std::collections::HashMap\"]\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["3", "6", "9", "19"], "{err}");
+    // With no list there is nothing to load for.
+    dir.write("clippy.toml", "");
+    let out = dir.nagz(&["--types"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("no lint on types is on"), "{}", stderr(&out));
 }
 
 /// The repro of #110: the syntax has the call on a variable, and only the types the one on a field. The reason goes with both.
