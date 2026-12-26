@@ -165,8 +165,16 @@ left, with the exit code of that. Like `cargo clippy --fix`:
 
 nagz doesn't compile, so it can't take back a fix that doesn't, as cargo does. It takes back an edit after which the file
 doesn't parse: stderr names the file, and the exit code is 4 when nothing is at deny. A finding that is wrong (`Lint::gap`) is fixed
-like any other, so read the diff. It goes with the options of a run on the whole tree, not with `--base`, `--types` or `--doc-links`,
-nor with cargo's flags or `--config-set`.
+like any other, so read the diff.
+
+It fixes what the run with the same options finds, and goes with all of them but `--doc-links`:
+
+- With `--base <rev>` it is what the change adds, so a hook can run it on code that has findings already. Findings are counted by lint, file and item, as in any
+  such run: when a function has more of a lint than at the base, all that it has are the change's, the old ones too, and all are fixed. A change that isn't committed needs
+  `--allow-dirty`. nagz commits nothing. What the base had isn't known where nagz couldn't check it, so there it fixes nothing, and exits with 1 or 4.
+- With cargo's flags or `--config-set` it is what those configurations compile. Code that they leave out stays as it is, as with `cargo clippy --fix`.
+- With `--types` it is what types answer too. Of what they alone find, `map_unwrap_or` has an edit. Each round loads the workspace again, which is most of what
+  such a run takes.
 
 A finding has no suggestion here, though clippy has one, where that turns on what the file doesn't say:
 
@@ -418,8 +426,8 @@ nagz . --target wasm32-unknown-unknown -p core -p codec --no-default-features --
   `panic` where a flag or, outside of a test's build, a profile sets it. `required-features` that name a feature of a package outside of the tree are one too, unless a
   manifest here asks for that feature.
 - Refused (exit 2), as with cargo: a package, feature, binary or profile that isn't there. Also refused: flags that compile no file, a target that rustc doesn't have
-  built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base`, `--fix` and
-  `--check-cfg-off` beside these flags. `--types` goes with them ("Types").
+  built in, a root that is a member of a workspace above it, `-p` with a version or a path, and `--base` and
+  `--check-cfg-off` beside these flags. `--types` goes with them ("Types"), and so does `--fix`.
 - Not seen: what a package outside of the directory asks of one inside it, but for a `[patch]`, whose packages' features aren't known then. Nor is
   a finding whose code and whose level hang on the same unknown name: an `unwrap()` under `#[cfg(has_x)]` in a package that
   allows the lint where `not(has_x)`.

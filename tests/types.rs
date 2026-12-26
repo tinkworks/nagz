@@ -1128,6 +1128,65 @@ fn a_map_that_is_unwrapped_is_clippys() {
     assert!(out.matches("help: use `map_or(<a>, <f>)` instead").count() > 15, "{out}");
 }
 
+/// `--fix` writes what clippy does for a receiver whose type another file gives, and leaves another type's `map` alone.
+#[test]
+fn a_map_that_is_unwrapped_is_fixed_as_clippy_does() {
+    let make = |name: &str| {
+        let dir = alone(
+            name,
+            "map_unwrap_or",
+            "pub mod far;\npub fn f() -> u8 {\n    far::row().map(|x| x + 1).unwrap_or(0)\n}\npub fn g() -> u8 {\n    far::Own.map(|x| x + 1).unwrap_or(0)\n}\n",
+        );
+        let far = "pub fn row() -> Option<u8> {\n    None\n}\npub struct Own;\nimpl Own {\n    pub fn map(self, _: fn(u8) -> u8) -> Own {\n        self\n    }\n    pub fn unwrap_or(self, x: u8) -> u8 {\n        x\n    }\n}\n";
+        dir.write("src/far.rs", far);
+        dir
+    };
+    let read = |dir: &Dir| ["src/lib.rs", "src/far.rs"].map(|f| std::fs::read_to_string(dir.0.join(f)).expect("a file"));
+    let (theirs, ours) = (make("fixed-by-clippy"), make("fixed"));
+    let mut clippy = Command::new("cargo");
+    clippy.args(["clippy", "--fix", "--allow-no-vcs", "--allow-dirty", "--all-targets", "--target-dir", "target/clippy"]);
+    let out = clippy.current_dir(&theirs.0).output().expect("cargo runs");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let fixes = ["--types", "--fix", "--allow-no-vcs"];
+    // Without types the file doesn't say what `row` gives.
+    let out = ours.nagz(&["--fix", "--allow-no-vcs"]);
+    assert_eq!((out.status.code(), read(&ours)), (Some(0), read(&make("not-fixed"))), "{}", stderr(&out));
+    for flags in [&[][..], &["--lib"]] {
+        let ours = make("fixed-with-types");
+        let out = ours.nagz(&[&fixes[..], flags].concat());
+        assert_eq!((out.status.code(), nagz(&out).len()), (Some(0), 0), "{}", stderr(&out));
+        assert!(stderr(&out).contains("fixed src/lib.rs (1 fix)"), "{}", stderr(&out));
+        assert_eq!(read(&ours), read(&theirs));
+        assert!(read(&ours)[0].contains("far::row().map_or(0, |x| x + 1)"), "{}", read(&ours)[0]);
+    }
+}
+
+/// rust-analyzer has a text without a byte order mark and each `\r`, and the edits are to the file.
+#[test]
+fn a_file_with_a_mark_and_returns_is_fixed_where_the_call_is() {
+    let code = "pub mod far;\npub fn f() -> u8 {\n    // The row, or nothing: see far.rs for what gives it and why.\n    far::row().map(|x| {\n        x + 1\n    }).unwrap_or(0)\n}\n";
+    let fixed = code.replace(".map(|x|", ".map_or(0, |x|").replace("}).unwrap_or(0)", "})");
+    for (name, mark, end) in [("plain", "", "\n"), ("mark", "\u{feff}", "\n"), ("returns", "", "\r\n"), ("both", "\u{feff}", "\r\n")] {
+        let dir = alone(&format!("fixed-{name}"), "map_unwrap_or", "");
+        // Lines above the call, so that a place without them is far from the right one.
+        let text = |code: &str| {
+            let head = format!("#![allow(clippy::all)]\n#![warn(clippy::map_unwrap_or)]\n{}", "// é\n".repeat(35));
+            format!("{mark}{}", format!("{head}{code}").replace('\n', end))
+        };
+        dir.write("src/far.rs", "pub fn row() -> Option<u8> {\n    None\n}\n").write("src/lib.rs", &text(code));
+        let json = String::from_utf8(dir.nagz(&["--types", "--message-format", "json"]).stdout).expect("utf-8");
+        let line: serde_json::Value = serde_json::from_str(json.lines().next().expect("a finding")).expect("json");
+        let spans = line["children"].as_array().expect("children").iter().flat_map(|c| c["spans"].as_array().expect("spans"));
+        let at = |span: &serde_json::Value, key: &str| usize::try_from(span[key].as_u64().expect("a place")).expect("a size");
+        let whole = text(code);
+        let replaced: Vec<&str> = spans.map(|s| &whole[at(s, "byte_start")..at(s, "byte_end")]).collect();
+        assert!(replaced.contains(&"map") && replaced.contains(&".unwrap_or(0)"), "{name}: {replaced:?}");
+        let out = dir.nagz(&["--types", "--fix", "--allow-no-vcs"]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        assert_eq!(std::fs::read_to_string(dir.0.join("src/lib.rs")).expect("a file"), text(&fixed), "{name}");
+    }
+}
+
 /// One whose receiver has no type has no answer, and neither has one that a macro was given that can't be expanded. No `msrv` below 1.98 asks for
 /// that of an `unwrap_or_default`, and what clippy leaves alone for its text needs none.
 #[test]

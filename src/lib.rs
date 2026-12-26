@@ -77,7 +77,7 @@ pub use change::{Added, Change, Located, items_at, lint_change, lint_located, su
 pub use conf::{CONF_DIR, Outside, conf_dir};
 pub use config::{Config, Level};
 pub use files::{Dir, Files, Listing, Memory};
-pub use fix::{Fixes, fix_tree};
+pub use fix::{Fixes, Found, fix, fix_tree};
 pub use lints::Lint;
 pub use modtree::{Inherited, ModDecl, Summary, summarize};
 pub use preview::{Checked, NotChecked, State};

@@ -52,6 +52,7 @@ use crate::files::Files;
 use crate::modtree::View;
 use crate::needed::Whole;
 use crate::source::{LineIndex, Sites, lint_typed, predicate};
+use crate::suggest::Suggestion;
 use crate::tree::{InCrates, Open, Spot, lint_builds_then, lint_files, on_threads, place_of, with_crates};
 use crate::units::{Built, Part, Units};
 use crate::{Build, Cache, Config, Configuration, Dir, Finding, Level, Lint, Report, cfg, nesting};
@@ -206,6 +207,39 @@ pub fn lint_builds_typed(
         with_crates(whole, base, threads, |files| tiers.answer(whole, build, files, report))
     })?;
     Ok((found, tiers.work))
+}
+
+/// What rust-analyzer leaves out of the text of a file: a byte order mark, and the `\r` of each `\r\n`.
+struct Normal {
+    mark: u32,
+    /// Where in the text without them each `\r` was, in order.
+    returns: Vec<u32>,
+}
+
+impl Normal {
+    fn of(text: &str) -> Normal {
+        let rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let size = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let returns = rest.match_indices("\r\n").enumerate().map(|(before, (at, _))| size(at - before)).collect();
+        Normal { mark: size(text.len() - rest.len()), returns }
+    }
+
+    /// Where in the file the place `at` of the text without them is: before the `\r` of the line's end that is there.
+    fn in_file(&self, at: u32) -> u32 {
+        let before = self.returns.partition_point(|&r| r < at);
+        at + self.mark + u32::try_from(before).unwrap_or(u32::MAX)
+    }
+
+    /// Make the edits of `suggestion`, which are to the text without them, edits to the file. What they write ends its lines as the file does.
+    fn put_back(&self, suggestion: &mut Suggestion) {
+        for edit in &mut suggestion.edits {
+            (edit.start, edit.end) = (self.in_file(edit.start), self.in_file(edit.end));
+            if !self.returns.is_empty() {
+                edit.text = edit.text.replace('\n', "\r\n");
+            }
+        }
+        suggestion.or.iter_mut().for_each(|other| self.put_back(other));
+    }
 }
 
 /// rust-analyzer has no limit of its own for nesting: it takes minutes, or the stack.
@@ -583,6 +617,8 @@ impl Tier {
             let (answer, too_deep) = nesting::watch(|| {
                 let tree = nesting::tree_in(text, year)?;
                 let mut typed = lint_typed(text, &tree, &file.crates, lints, &sites);
+                let normal = Normal::of(file.text);
+                typed.findings.iter_mut().filter_map(|f| f.suggestion.as_mut()).for_each(|s| normal.put_back(s));
                 let unseen = std::mem::take(&mut typed.unseen).into_iter();
                 let unseen: Vec<_> = unseen.map(|(lint, line, name)| (lint, line, Above::of(&name))).collect();
                 Some((typed.findings, typed.made, typed.unknown, unseen))
