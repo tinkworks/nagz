@@ -1,0 +1,225 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(unused_braces)]
+
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct S {
+    pub a: u8,
+}
+pub struct Sized<const N: usize>;
+
+macro_rules! five {
+    () => {
+        5
+    };
+}
+
+fn one(a: u8) -> u8 {
+    a
+}
+fn any<T>(_: T) {}
+
+pub fn conditions(b: bool, x: u8, s: S) {
+    if { b } {} //~ unused_braces
+    if { x == 1 } {} //~ unused_braces
+    if { !b } {} //~ unused_braces
+    while { b } { //~ unused_braces
+        break;
+    }
+}
+
+pub fn conditions_2(b: bool, x: u8, s: S) {
+    if b {
+    } else if { b } { //~ unused_braces
+    }
+    if { b } && b {}
+    if { s == S { a: 1 } } {}
+    if { b == { b } } {} //~ unused_braces
+}
+
+pub fn conditions_3(b: bool, x: u8, s: S) {
+    if { match x { _ => b } } {} //~ unused_braces
+    if { matches!(x, 1) } {} //~ unused_braces
+    if { matches!(x, 1) && b } {}
+    if {
+        b
+    } {}
+}
+
+pub fn conditions_4(b: bool, x: u8, s: S) {
+    if { let y = b; y } {}
+    if let 1 = { x } {}
+    while let 1 = { x } {}
+    match { x } {
+        _ => { x }
+    };
+}
+
+pub fn conditions_5(b: bool, x: u8, s: S) {
+    for i in { 0..1 } {}
+}
+
+pub fn values(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let mut y = { x };
+    y = { x }; //~ unused_braces
+    y += { 1 }; //~ unused_braces
+    y = { x; 1 };
+    x
+}
+
+pub fn values_2(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let mut y = 1;
+    y = unsafe { x };
+    y = 'a: { x };
+    y = const { 1 };
+    let z = list[{ 1 }]; //~ unused_braces
+    x
+}
+
+pub fn values_3(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let closure = || { x };
+    let 1 = ({ x }) else { return 1 };
+    let ref z = { x };
+    let z = loop {
+        break { 1 }; //~ unused_braces
+    };
+    x
+}
+
+pub fn values_4(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let mut y = 1;
+    if b {
+        return { x }; //~ unused_braces
+    }
+    { y } //~ unused_braces
+}
+
+pub fn blocks(x: u8) {
+    { x };
+    { any(x) } //~ unused_braces
+    { any(x); }
+    let y = { { x } }; //~ unused_braces
+    let y = { { println!() } }; //~ unused_braces
+}
+
+pub fn a_block_at_the_end() -> u8 {
+    { 1 } //~ unused_braces
+}
+
+pub fn arguments(x: u8, s: S, m: &Mutex<u8>) {
+    any({ x }); //~ unused_braces
+    any({ 1 }); //~ unused_braces
+    any({ -1 }); //~ unused_braces
+    any({ x + 1 }); //~ unused_braces
+}
+
+pub fn arguments_2(x: u8, s: S, m: &Mutex<u8>) {
+    any({ (x, 1) }); //~ unused_braces
+    any({ [x, 1] }); //~ unused_braces
+    any({ [one(1); 2] });
+    any({ &x }); //~ unused_braces
+}
+
+pub fn arguments_3(x: u8, s: S, m: &Mutex<u8>) {
+    any({ 0..x }); //~ unused_braces
+    any({ x as u16 }); //~ unused_braces
+    any({ S { a: x } }); //~ unused_braces
+    any({ if x == 1 { 1 } else { 2 } }); //~ unused_braces
+}
+
+pub fn arguments_4(x: u8, s: S, m: &Mutex<u8>) {
+    any({ println!() }); //~ unused_braces
+    any({ line!() }); //~ unused_braces
+    any({ cfg!(test) }); //~ unused_braces
+    any({ (x) }); //~ unused_braces
+}
+
+pub fn arguments_5(x: u8, s: S, m: &Mutex<u8>) {
+    x.max({ x }); //~ unused_braces
+    any({ one(1) });
+    any({ s.a });
+    any({ x.max(1) });
+}
+
+pub fn arguments_6(x: u8, s: S, m: &Mutex<u8>) {
+    any({ *m.lock().unwrap() });
+    any({ (one(1), 1) });
+    any({ [one(1), 2] });
+    any({ S { a: one(1) } });
+}
+
+pub fn arguments_7(x: u8, s: S, m: &Mutex<u8>) {
+    any({ vec![1] });
+    any({ format!("a") });
+    any({ &raw const x });
+    any({
+        x
+    });
+}
+
+pub fn arguments_8(x: u8, s: S, m: &Mutex<u8>) {
+    any(unsafe { x });
+    any([{ x }]);
+    any(({ x }, 1));
+}
+
+pub type Three = Sized<{ 3 }>; //~ unused_braces
+pub type Sum = Sized<{ 1 + 2 }>;
+pub type Array = [u8; { 3 }]; //~ unused_braces
+pub type ArrayOfSum = [u8; { 1 + 2 }]; //~ unused_braces
+
+pub fn constants() {
+    any::<Sized<{ 3 }>>(Sized); //~ unused_braces
+    let a = [0; { 3 }]; //~ unused_braces
+    let a = [0; { 1 + 2 }];
+}
+
+#[repr(u8)]
+pub enum Numbered {
+    One = { 1 }, //~ unused_braces
+    Three = { 1 + 2 },
+}
+
+pub const ONE: u8 = { 1 }; //~ unused_braces
+pub static STATIC: u8 = { ONE }; //~ unused_braces
+pub const LONG: u8 = {
+    1
+};
+impl S {
+    pub const ONE: u8 = { 1 };
+}
+pub trait Constant {
+    const ONE: u8 = { 1 };
+}
+
+pub fn in_macros(x: u8, b: bool) {
+    let a = vec![{ 1 }; 2]; //~ unused_braces
+    let a = vec![1; { 2 }]; //~ unused_braces
+    let a = vec![{ five!() }; 2];
+    let a = vec![{ 1 }];
+}
+
+pub fn in_macros_2(x: u8, b: bool) {
+    println!("{}", { x });
+    println!("{}", one({ x })); //~ unused_braces
+    assert!({ b });
+    assert!(if { b } { b } else { b }); //~ unused_braces
+}
+
+pub fn in_macros_3(x: u8, b: bool) {
+    dbg!({ x });
+    assert!(matches!({ x }, 1));
+}
+
+pub fn levels(b: bool, x: u8) {
+    #[allow(unused_braces)]
+    if { b } {}
+    #[allow(unused_braces)]
+    any({ x });
+    #[allow(unused_braces)]
+    {
+        any({ x });
+    }
+}

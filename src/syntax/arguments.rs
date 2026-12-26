@@ -836,6 +836,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     let calls = super::calls::is_on();
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     let (cases, leftovers) = (any_on(super::cases::LINTS), any_on(super::leftovers::LINTS));
+    let unused = any_on(super::unused::LINTS);
     let names = super::naming::is_on();
     // A name that is too short, and what may bind it.
     let (mut short, mut pattern) = (false, matches!(takes, Takes::Pattern));
@@ -905,6 +906,7 @@ fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
             || (calls && super::calls::may_matter(kind, text))
             || (cases && super::cases::may_matter(kind, text, solid))
             || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
+            || (unused && super::unused::may_matter(&token, solid))
             || (names && super::naming::may_matter(kind, solid));
         if found
             || (short && pattern)

@@ -55,6 +55,7 @@ mod test_module;
 mod trait_impls;
 mod underscores;
 mod unicode;
+pub(crate) mod unused;
 pub(crate) mod usages;
 pub(crate) mod uses;
 pub(crate) mod walk;
@@ -371,6 +372,7 @@ static FAMILIES: &[Family] = {
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
         declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
         declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
+        declared("unused", unused::wants, |node, at, sink| unused::check(node, at.config, at.own, at.outside, sink)).of(unused::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));

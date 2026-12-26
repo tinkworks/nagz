@@ -1,0 +1,290 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![allow(irrefutable_let_patterns, unreachable_patterns)]
+#![warn(unused_parens)]
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct S {
+    pub a: u8,
+}
+
+macro_rules! five {
+    () => {
+        5
+    };
+}
+
+fn any<T>(_: T) {}
+
+pub fn conditions(b: bool, x: u8, s: S, o: Option<bool>) {
+    if (b) {} //~ unused_parens
+    if(b) {} //~ unused_parens
+    if (b) && b {}
+    if (s == (S { a: 1 })) {} //~ unused_parens
+}
+
+pub fn conditions_2(b: bool, x: u8, s: S, o: Option<bool>) {
+    if (&S { a: 1 } == &s) {} //~ unused_parens
+    if (S { a: 1 }.a == 1) {}
+    if (s == S { a: 1 }) {}
+    if ({ b } == b) {}
+}
+
+pub fn conditions_3(b: bool, x: u8, s: S, o: Option<bool>) {
+    if (b == { b }) {} //~ unused_parens
+    if (match x { _ => b } && b) {}
+    if (matches!(x, 1)) {} //~ unused_parens
+    if (matches!(x, 1) && b) {}
+}
+
+pub fn conditions_4(b: bool, x: u8, s: S, o: Option<bool>) {
+    if (b && matches!(x, 1)) {} //~ unused_parens
+    if (vec![1] == vec![2]) {} //~ unused_parens
+    if b {
+    } else if (b) { //~ unused_parens
+    }
+    while (b) { //~ unused_parens
+        break;
+    }
+}
+
+pub fn conditions_5(b: bool, x: u8, s: S, o: Option<bool>) {
+    while !(b) {}
+    for i in (0..1) {} //~ unused_parens
+    for i in (0..{ 1 }) {}
+    for i in (0..1).rev() {}
+}
+
+pub fn conditions_6(b: bool, x: u8, s: S, o: Option<bool>) {
+    match (x) { //~ unused_parens
+        _ if (b) => {}
+        _ => {}
+    }
+    match (S { a: 1 }) {
+        _ => {}
+    }
+    if let Some(a) = (o) {} //~ unused_parens
+    if let true = (b && b) {}
+}
+
+pub fn conditions_7(b: bool, x: u8, s: S, o: Option<bool>) {
+    if let 1 = (x + 1) {} //~ unused_parens
+    if let _ = (0..1) {}
+    while let Some(a) = (o) { //~ unused_parens
+        break;
+    }
+    if let Some(a) = (o) && (b) {}
+}
+
+pub fn conditions_8(b: bool, x: u8, s: S, o: Option<bool>) {
+    loop {
+        if (break) {} //~ unused_parens
+    }
+    loop {
+        if (return) {}
+    }
+}
+
+pub fn values(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let mut y = (1); //~ unused_parens
+    let y2 = ((x)); //~ unused_parens
+    let y2 = ( //~ unused_parens
+        x
+    );
+    let y2 = (x as u8 + 1); //~ unused_parens
+    x
+}
+
+pub fn values_2(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let y2 = ({ x } + 1);
+    let y2 = ({ x }.max(1) + 1); //~ unused_parens
+    let y2 = (loop { break 1 } + 1);
+    let y2 = (&raw const x);
+    x
+}
+
+pub fn values_3(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let mut y = 1;
+    let y2 = (y = 1); //~ unused_parens
+    let y2 = -(x as i8);
+    let y2 = (x, );
+    let y2 = [(1), (2)];
+    x
+}
+
+pub fn values_4(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let mut y = 1;
+    let y2 = (0..(1)); //~ unused_parens
+    let y2 = S { a: (1) };
+    y = (1); //~ unused_parens
+    y += (1); //~ unused_parens
+    x
+}
+
+pub fn values_5(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let y2 = list[(1)]; //~ unused_parens
+    let _ = (b) else { return 1 }; //~ unused_parens
+    let true = (b && b) else { return 1 };
+    let true = (b == { b }) else { return 1 };
+    x
+}
+
+pub fn values_6(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let mut y = 1;
+    let y2 = loop {
+        break (1); //~ unused_parens
+    };
+    let y2 = 'a: loop {
+        break 'a (1); //~ unused_parens
+    };
+    let y2 = 'a: loop {
+        break 'a ({ 1 });
+    };
+    let y2 = loop {
+        break (y = 1);
+    };
+    x
+}
+
+pub fn values_7(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let closure = || (x); //~ unused_parens
+    let closure = || -> u8 { (x) }; //~ unused_parens
+    let y2 = match x {
+        0 => (1), //~ unused_parens
+        1 => (1 + 1) * 2,
+        _ => (x + 1), //~ unused_parens
+    };
+    if b {
+        return (1); //~ unused_parens
+    }
+    x
+}
+
+pub fn values_8(b: bool, x: u8, list: [u8; 2], s: S) -> u8 {
+    let mut y = 1;
+    (y) //~ unused_parens
+}
+
+pub fn arguments(x: u8) {
+    any((x)); //~ unused_parens
+    any((x, 1));
+    x.max((1)); //~ unused_parens
+    (any)(x);
+    let y = Some((x + 1)); //~ unused_parens
+}
+
+pub const ONE: u8 = (1); //~ unused_parens
+pub static STATIC: [u8; (2)] = ([1, 2]); //~ unused_parens
+impl S {
+    pub const ONE: u8 = (1);
+}
+
+pub fn patterns(x: Option<u8>, pair: (u8, u8), list: [u8; 2], r: &u8, s: S, (y): u8, &(mut z): &u8) { //~ unused_parens
+    let (a) = 1; //~ unused_parens
+    let (mut a) = 1; //~ unused_parens
+    let (1 | _) = 1;
+    let ((a), b) = pair; //~ unused_parens
+}
+
+pub fn patterns_2(x: Option<u8>, pair: (u8, u8), list: [u8; 2], r: &u8, s: S, (y): u8, &(mut z): &u8) { //~ unused_parens
+    let [(a), b] = list; //~ unused_parens
+    let &(a) = r; //~ unused_parens
+    let &(mut a) = r;
+    let &(ref a) = r; //~ unused_parens
+}
+
+pub fn patterns_3(x: Option<u8>, pair: (u8, u8), list: [u8; 2], r: &u8, s: S, (y): u8, &(mut z): &u8) { //~ unused_parens
+    let &(1 | _) = r;
+    let S { a: (a) } = s; //~ unused_parens
+    let a @ (1 | _) = 1u8;
+    let a @ (_) = 1u8; //~ unused_parens
+}
+
+pub fn patterns_4(x: Option<u8>, pair: (u8, u8), list: [u8; 2], r: &u8, s: S, (y): u8, &(mut z): &u8) { //~ unused_parens
+    if let (Some(a)) = x {} //~ unused_parens
+    for (a) in 0..1 {} //~ unused_parens
+    let closure = |(a): u8| a; //~ unused_parens
+    match x {
+        (None) => {} //~ unused_parens
+        Some((1..=2)) => {}
+        Some((3 | 4)) => {} //~ unused_parens
+        Some(((5))) => {} //~ unused_parens
+        (Some(6)) | None => {} //~ unused_parens
+        _ => {}
+    }
+}
+
+pub fn types<'z>(
+    a: (u8), //~ unused_parens
+    b: &(dyn Send), //~ unused_parens
+    c: &(dyn Send + Sync),
+    d: Box<(dyn Send + Sync)>, //~ unused_parens
+    e: *const (dyn Send + Sync),
+    f: Box<dyn Fn() -> &'z (dyn Send) + Sync>,
+    g: Box<dyn Fn() -> &'z (dyn Send)>, //~ unused_parens
+    h: Box<dyn Fn() -> &'z (dyn Send + Sync)>,
+    i: Box<dyn (Send)>, //~ unused_parens
+    j: Box<dyn (Fn() -> u8) + Send>,
+    k: Box<dyn Send + (Fn() -> u8)>, //~ unused_parens
+    l: &(impl Clone), //~ unused_parens
+    m: impl (Clone), //~ unused_parens
+    n: [u8; (3)], //~ unused_parens
+    o: (for<'a> fn(&'a u8)), //~ unused_parens
+    p: Option<fn(u8) -> (u8)>, //~ unused_parens
+) {
+    let a = a as (u16); //~ unused_parens
+    let b = a as (u8) < 3;
+    let b = 1 + a as (u8) < 3;
+    let b = a as (usize) << 1;
+    let b = 1 < a as (u8); //~ unused_parens
+}
+
+pub fn bounds<T: (Clone)>()
+where
+    (T): Copy, //~ unused_parens
+    (for<'a> fn(&'a u8)): Copy,
+    for<'b> (fn(&'b u8)): Copy, //~ unused_parens
+{
+}
+
+pub fn in_macros(x: u8, b: bool) {
+    assert!((b));
+    assert!(b && (x == 1 || b));
+    assert!(Some((x)).is_some()); //~ unused_parens
+    assert!(matches!((x), 1)); //~ unused_parens
+}
+
+pub fn in_macros_2(x: u8, b: bool) {
+    println!("{}", (x));
+    println!("{}", x.max((1))); //~ unused_parens
+    let a = matches!(x, (1 | 2)); //~ unused_parens
+    let a = matches!((x), 1); //~ unused_parens
+}
+
+pub fn in_macros_3(x: u8, b: bool) {
+    let a = vec![(1)];
+    let a = vec![(1); 2]; //~ unused_parens
+    let a = vec![1; (2)]; //~ unused_parens
+    dbg!((x)); //~ unused_parens
+}
+
+pub fn in_macros_4(x: u8, b: bool) {
+    any(five!());
+}
+
+pub fn levels(b: bool, x: u8) {
+    #[allow(unused_parens)]
+    if (b) {}
+    #[allow(unused_parens)]
+    match x {
+        1 => (()),
+        _ => {}
+    }
+    match x {
+        #[allow(unused_parens)]
+        1 => (()), //~ unused_parens
+        #[allow(unused_parens)]
+        (2) => {}
+        _ => {}
+    }
+}

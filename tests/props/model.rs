@@ -309,10 +309,13 @@ pub(crate) const GENERATED: &[&str] = &[
     "non_camel_case_types",
     "non_snake_case",
     "non_upper_case_globals",
+    "path_statements",
     "redundant_semicolons",
     "unsafe_code",
+    "unused_braces",
     "unused_doc_comments",
     "unused_labels",
+    "unused_parens",
     "while_true",
 ];
 
