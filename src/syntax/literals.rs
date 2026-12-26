@@ -54,6 +54,18 @@ pub(super) fn suffix(text: &str) -> Option<(&str, bool)> {
     Some((suffix, text[..text.len() - suffix.len()].ends_with('_')))
 }
 
+/// The value of the decimal integer `text`; none for a float, `1f32` too, and for one that is in another radix or too large.
+pub(super) fn decimal(text: &str) -> Option<u128> {
+    let number = Number::of(text).filter(|n| n.radix == 10 && !n.float)?;
+    number.integer.replace('_', "").parse().ok()
+}
+
+/// The value of the float `text`, `1f32` too.
+pub(super) fn float(text: &str) -> Option<f64> {
+    let number = Number::of(text).filter(|n| n.radix == 10 && n.float)?;
+    text[..text.len() - number.suffix.len()].replace('_', "").parse().ok()
+}
+
 /// Is an octal digit at `at`?
 pub(super) fn is_octal(text: &str, at: usize) -> bool {
     matches!(text.as_bytes().get(at), Some(b'0'..=b'7'))

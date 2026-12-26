@@ -11,6 +11,8 @@ pub enum Lint {
     AllowAttributesWithoutReason,
     AlmostCompleteRange,
     ApproxConstant,
+    AsConversions,
+    AsUnderscore,
     AwaitHoldingInvalidType,
     AwaitHoldingLock,
     AwaitHoldingRefcellRef,
@@ -22,6 +24,7 @@ pub enum Lint {
     BoxCollection,
     BuiltinTypeShadow,
     ByteCharSlices,
+    CfgNotTest,
     CharsLastCmp,
     CharsNextCmp,
     CheckedConversions,
@@ -32,6 +35,7 @@ pub enum Lint {
     CrateInMacroDef,
     DbgMacro,
     DecimalBitwiseOperands,
+    DecimalLiteralRepresentation,
     DefaultInsteadOfIterEmpty,
     DeprecatedCfgAttr,
     DeprecatedClippyCfgAttr,
@@ -80,6 +84,7 @@ pub enum Lint {
     IfSameThenElse,
     IgnoreWithoutReason,
     ImplHashBorrowWithStrAndBytes,
+    ImplTraitInParams,
     ImpossibleComparisons,
     InconsistentDigitGrouping,
     IndexingSlicing,
@@ -92,6 +97,7 @@ pub enum Lint {
     InitNumberedFields,
     InlineAlways,
     InlineFnWithoutBody,
+    InlineTraitBounds,
     IntPlusOne,
     InvisibleCharacters,
     IsDigitAsciiRadix,
@@ -178,12 +184,14 @@ pub enum Lint {
     PubUse,
     PubWithShorthand,
     PubWithoutShorthand,
+    QuestionMarkUsed,
     RedundantAtRestPattern,
     RedundantComparisons,
     RedundantFieldNames,
     RedundantPattern,
     RedundantStaticLifetimes,
     RefOptionRef,
+    RefPatterns,
     RepeatOnce,
     ReprPackedWithoutAbi,
     ReserveAfterInitialization,
@@ -192,6 +200,8 @@ pub enum Lint {
     SelfAssignment,
     SelfNamedConstructors,
     SelfOnlyUsedInRecursion,
+    SemicolonInsideBlock,
+    SemicolonOutsideBlock,
     SeparatedLiteralSuffix,
     SerdeApiMisuse,
     ShouldPanicWithoutExpect,
@@ -236,6 +246,7 @@ pub enum Lint {
     UnseparatedLiteralSuffix,
     UnusedAsync,
     UnusedAsyncTraitImpl,
+    UnusedRounding,
     UnusedSelf,
     UnusedUnit,
     UnusualByteGroupings,
@@ -269,6 +280,8 @@ impl Lint {
         Lint::AllowAttributesWithoutReason,
         Lint::AlmostCompleteRange,
         Lint::ApproxConstant,
+        Lint::AsConversions,
+        Lint::AsUnderscore,
         Lint::AwaitHoldingInvalidType,
         Lint::AwaitHoldingLock,
         Lint::AwaitHoldingRefcellRef,
@@ -280,6 +293,7 @@ impl Lint {
         Lint::BoxCollection,
         Lint::BuiltinTypeShadow,
         Lint::ByteCharSlices,
+        Lint::CfgNotTest,
         Lint::CharsLastCmp,
         Lint::CharsNextCmp,
         Lint::CheckedConversions,
@@ -290,6 +304,7 @@ impl Lint {
         Lint::CrateInMacroDef,
         Lint::DbgMacro,
         Lint::DecimalBitwiseOperands,
+        Lint::DecimalLiteralRepresentation,
         Lint::DefaultInsteadOfIterEmpty,
         Lint::DeprecatedCfgAttr,
         Lint::DeprecatedClippyCfgAttr,
@@ -338,6 +353,7 @@ impl Lint {
         Lint::IfSameThenElse,
         Lint::IgnoreWithoutReason,
         Lint::ImplHashBorrowWithStrAndBytes,
+        Lint::ImplTraitInParams,
         Lint::ImpossibleComparisons,
         Lint::InconsistentDigitGrouping,
         Lint::IndexingSlicing,
@@ -350,6 +366,7 @@ impl Lint {
         Lint::InitNumberedFields,
         Lint::InlineAlways,
         Lint::InlineFnWithoutBody,
+        Lint::InlineTraitBounds,
         Lint::IntPlusOne,
         Lint::InvisibleCharacters,
         Lint::IsDigitAsciiRadix,
@@ -436,12 +453,14 @@ impl Lint {
         Lint::PubUse,
         Lint::PubWithShorthand,
         Lint::PubWithoutShorthand,
+        Lint::QuestionMarkUsed,
         Lint::RedundantAtRestPattern,
         Lint::RedundantComparisons,
         Lint::RedundantFieldNames,
         Lint::RedundantPattern,
         Lint::RedundantStaticLifetimes,
         Lint::RefOptionRef,
+        Lint::RefPatterns,
         Lint::RepeatOnce,
         Lint::ReprPackedWithoutAbi,
         Lint::ReserveAfterInitialization,
@@ -450,6 +469,8 @@ impl Lint {
         Lint::SelfAssignment,
         Lint::SelfNamedConstructors,
         Lint::SelfOnlyUsedInRecursion,
+        Lint::SemicolonInsideBlock,
+        Lint::SemicolonOutsideBlock,
         Lint::SeparatedLiteralSuffix,
         Lint::SerdeApiMisuse,
         Lint::ShouldPanicWithoutExpect,
@@ -494,6 +515,7 @@ impl Lint {
         Lint::UnseparatedLiteralSuffix,
         Lint::UnusedAsync,
         Lint::UnusedAsyncTraitImpl,
+        Lint::UnusedRounding,
         Lint::UnusedSelf,
         Lint::UnusedUnit,
         Lint::UnusualByteGroupings,
@@ -521,6 +543,8 @@ impl Lint {
             Lint::AllowAttributesWithoutReason => "clippy::allow_attributes_without_reason",
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
             Lint::ApproxConstant => "clippy::approx_constant",
+            Lint::AsConversions => "clippy::as_conversions",
+            Lint::AsUnderscore => "clippy::as_underscore",
             Lint::AwaitHoldingInvalidType => "clippy::await_holding_invalid_type",
             Lint::AwaitHoldingLock => "clippy::await_holding_lock",
             Lint::AwaitHoldingRefcellRef => "clippy::await_holding_refcell_ref",
@@ -532,6 +556,7 @@ impl Lint {
             Lint::BoxCollection => "clippy::box_collection",
             Lint::BuiltinTypeShadow => "clippy::builtin_type_shadow",
             Lint::ByteCharSlices => "clippy::byte_char_slices",
+            Lint::CfgNotTest => "clippy::cfg_not_test",
             Lint::CharsLastCmp => "clippy::chars_last_cmp",
             Lint::CharsNextCmp => "clippy::chars_next_cmp",
             Lint::CheckedConversions => "clippy::checked_conversions",
@@ -542,6 +567,7 @@ impl Lint {
             Lint::CrateInMacroDef => "clippy::crate_in_macro_def",
             Lint::DbgMacro => "clippy::dbg_macro",
             Lint::DecimalBitwiseOperands => "clippy::decimal_bitwise_operands",
+            Lint::DecimalLiteralRepresentation => "clippy::decimal_literal_representation",
             Lint::DefaultInsteadOfIterEmpty => "clippy::default_instead_of_iter_empty",
             Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
             Lint::DeprecatedClippyCfgAttr => "clippy::deprecated_clippy_cfg_attr",
@@ -590,6 +616,7 @@ impl Lint {
             Lint::IfSameThenElse => "clippy::if_same_then_else",
             Lint::IgnoreWithoutReason => "clippy::ignore_without_reason",
             Lint::ImplHashBorrowWithStrAndBytes => "clippy::impl_hash_borrow_with_str_and_bytes",
+            Lint::ImplTraitInParams => "clippy::impl_trait_in_params",
             Lint::ImpossibleComparisons => "clippy::impossible_comparisons",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
             Lint::IndexingSlicing => "clippy::indexing_slicing",
@@ -602,6 +629,7 @@ impl Lint {
             Lint::InitNumberedFields => "clippy::init_numbered_fields",
             Lint::InlineAlways => "clippy::inline_always",
             Lint::InlineFnWithoutBody => "clippy::inline_fn_without_body",
+            Lint::InlineTraitBounds => "clippy::inline_trait_bounds",
             Lint::IntPlusOne => "clippy::int_plus_one",
             Lint::InvisibleCharacters => "clippy::invisible_characters",
             Lint::IsDigitAsciiRadix => "clippy::is_digit_ascii_radix",
@@ -688,12 +716,14 @@ impl Lint {
             Lint::PubUse => "clippy::pub_use",
             Lint::PubWithShorthand => "clippy::pub_with_shorthand",
             Lint::PubWithoutShorthand => "clippy::pub_without_shorthand",
+            Lint::QuestionMarkUsed => "clippy::question_mark_used",
             Lint::RedundantAtRestPattern => "clippy::redundant_at_rest_pattern",
             Lint::RedundantComparisons => "clippy::redundant_comparisons",
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
             Lint::RedundantPattern => "clippy::redundant_pattern",
             Lint::RedundantStaticLifetimes => "clippy::redundant_static_lifetimes",
             Lint::RefOptionRef => "clippy::ref_option_ref",
+            Lint::RefPatterns => "clippy::ref_patterns",
             Lint::RepeatOnce => "clippy::repeat_once",
             Lint::ReprPackedWithoutAbi => "clippy::repr_packed_without_abi",
             Lint::ReserveAfterInitialization => "clippy::reserve_after_initialization",
@@ -702,6 +732,8 @@ impl Lint {
             Lint::SelfAssignment => "clippy::self_assignment",
             Lint::SelfNamedConstructors => "clippy::self_named_constructors",
             Lint::SelfOnlyUsedInRecursion => "clippy::self_only_used_in_recursion",
+            Lint::SemicolonInsideBlock => "clippy::semicolon_inside_block",
+            Lint::SemicolonOutsideBlock => "clippy::semicolon_outside_block",
             Lint::SeparatedLiteralSuffix => "clippy::separated_literal_suffix",
             Lint::SerdeApiMisuse => "clippy::serde_api_misuse",
             Lint::ShouldPanicWithoutExpect => "clippy::should_panic_without_expect",
@@ -739,6 +771,7 @@ impl Lint {
             Lint::UnneededStructPattern => "clippy::unneeded_struct_pattern",
             Lint::UnneededWildcardPattern => "clippy::unneeded_wildcard_pattern",
             Lint::UnnestedOrPatterns => "clippy::unnested_or_patterns",
+            Lint::UnusedRounding => "clippy::unused_rounding",
             // Spelled in two parts so scripts/check-unsafe.sh, which greps for the lint's name, passes.
             Lint::Unreachable => "clippy::unreachable",
             Lint::UnreadableLiteral => "clippy::unreadable_literal",
@@ -810,11 +843,15 @@ impl Lint {
         match self {
             Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
+            | Lint::AsConversions
+            | Lint::AsUnderscore
+            | Lint::CfgNotTest
             | Lint::CheckedConversions
             | Lint::CognitiveComplexity
             | Lint::CollapsibleElseIf
             | Lint::DbgMacro
             | Lint::DecimalBitwiseOperands
+            | Lint::DecimalLiteralRepresentation
             | Lint::DocBrokenLink
             | Lint::DocCommentDoubleSpaceLinebreaks
             | Lint::DocLinkWithQuotes
@@ -828,8 +865,10 @@ impl Lint {
             | Lint::FnParamsExcessiveBools
             | Lint::IfNotElse
             | Lint::IgnoreWithoutReason
+            | Lint::ImplTraitInParams
             | Lint::IndexingSlicing
             | Lint::InlineAlways
+            | Lint::InlineTraitBounds
             | Lint::ItemsAfterStatements
             | Lint::LargeDigitGroups
             | Lint::Linkedlist
@@ -852,9 +891,13 @@ impl Lint {
             | Lint::PubUse
             | Lint::PubWithShorthand
             | Lint::PubWithoutShorthand
+            | Lint::QuestionMarkUsed
             | Lint::RefOptionRef
+            | Lint::RefPatterns
             | Lint::SameFunctionsInIfCondition
             | Lint::SelfOnlyUsedInRecursion
+            | Lint::SemicolonInsideBlock
+            | Lint::SemicolonOutsideBlock
             | Lint::SeparatedLiteralSuffix
             | Lint::ShouldPanicWithoutExpect
             | Lint::SimilarNames
@@ -877,6 +920,7 @@ impl Lint {
             | Lint::UnseparatedLiteralSuffix
             | Lint::UnusedAsync
             | Lint::UnusedAsyncTraitImpl
+            | Lint::UnusedRounding
             | Lint::UnusedSelf
             | Lint::UnwrapUsed
             | Lint::VerboseBitMask
@@ -1234,13 +1278,19 @@ impl Lint {
             Lint::BoxCollection => &["clippy::all", "clippy::perf"],
             Lint::AllowAttributes
             | Lint::AllowAttributesWithoutReason
+            | Lint::AsConversions
+            | Lint::AsUnderscore
+            | Lint::CfgNotTest
             | Lint::CognitiveComplexity
             | Lint::DbgMacro
+            | Lint::DecimalLiteralRepresentation
             | Lint::ElseIfWithoutElse
             | Lint::Exit
             | Lint::ExpectUsed
             | Lint::FieldScopedVisibilityModifiers
+            | Lint::ImplTraitInParams
             | Lint::IndexingSlicing
+            | Lint::InlineTraitBounds
             | Lint::NeedlessRawStrings
             | Lint::NonAsciiLiteral
             | Lint::Panic
@@ -1252,6 +1302,10 @@ impl Lint {
             | Lint::PubUse
             | Lint::PubWithShorthand
             | Lint::PubWithoutShorthand
+            | Lint::QuestionMarkUsed
+            | Lint::RefPatterns
+            | Lint::SemicolonInsideBlock
+            | Lint::SemicolonOutsideBlock
             | Lint::SeparatedLiteralSuffix
             | Lint::SingleCharLifetimeNames
             | Lint::StringSlice
@@ -1263,6 +1317,7 @@ impl Lint {
             | Lint::Unreachable
             | Lint::UnseparatedLiteralSuffix
             | Lint::UnwrapUsed => &["clippy::restriction"],
+            Lint::UnusedRounding => &["clippy::nursery"],
             Lint::CheckedConversions
             | Lint::CollapsibleElseIf
             | Lint::DecimalBitwiseOperands
@@ -1652,6 +1707,17 @@ impl Lint {
             | Lint::UnnecessarySelfImports
             | Lint::UnneededFieldPattern
             | Lint::UnseparatedLiteralSuffix => crate::syntax::restrictions::gap(self),
+            Lint::AsConversions
+            | Lint::AsUnderscore
+            | Lint::CfgNotTest
+            | Lint::DecimalLiteralRepresentation
+            | Lint::ImplTraitInParams
+            | Lint::InlineTraitBounds
+            | Lint::QuestionMarkUsed
+            | Lint::RefPatterns
+            | Lint::SemicolonInsideBlock
+            | Lint::SemicolonOutsideBlock
+            | Lint::UnusedRounding => crate::syntax::usages::gap(self),
             Lint::ExpectUsed
             | Lint::IndexingSlicing
             | Lint::Panic

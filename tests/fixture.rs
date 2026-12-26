@@ -101,9 +101,13 @@ fn every_lint_is_in_the_fixture() {
 }
 
 /// The lints of the attribute, doc and literal families, those that keep code from panicking and those of
-/// `src/syntax/restrictions.rs`, each with its seeded fixture, whose marks real clippy agrees with.
+/// `src/syntax/restrictions.rs` and `src/syntax/usages.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
+    (Lint::AsConversions, include_str!("../fixtures/seeded/as_conversions.rs.txt")),
+    (Lint::AsUnderscore, include_str!("../fixtures/seeded/as_underscore.rs.txt")),
     (Lint::BlanketClippyRestrictionLints, include_str!("../fixtures/seeded/blanket_clippy_restriction_lints.rs.txt")),
+    (Lint::CfgNotTest, include_str!("../fixtures/seeded/cfg_not_test.rs.txt")),
+    (Lint::DecimalLiteralRepresentation, include_str!("../fixtures/seeded/decimal_literal_representation.rs.txt")),
     (Lint::DeprecatedCfgAttr, include_str!("../fixtures/seeded/deprecated_cfg_attr.rs.txt")),
     (Lint::DeprecatedClippyCfgAttr, include_str!("../fixtures/seeded/deprecated_clippy_cfg_attr.rs.txt")),
     (Lint::DeprecatedSemver, include_str!("../fixtures/seeded/deprecated_semver.rs.txt")),
@@ -114,8 +118,10 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used_own.rs.txt")),
     (Lint::FieldScopedVisibilityModifiers, include_str!("../fixtures/seeded/field_scoped_visibility_modifiers.rs.txt")),
     (Lint::FourForwardSlashes, include_str!("../fixtures/seeded/four_forward_slashes.rs.txt")),
+    (Lint::ImplTraitInParams, include_str!("../fixtures/seeded/impl_trait_in_params.rs.txt")),
     (Lint::IndexingSlicing, include_str!("../fixtures/seeded/indexing_slicing.rs.txt")),
     (Lint::InlineFnWithoutBody, include_str!("../fixtures/seeded/inline_fn_without_body.rs.txt")),
+    (Lint::InlineTraitBounds, include_str!("../fixtures/seeded/inline_trait_bounds.rs.txt")),
     (Lint::InvisibleCharacters, include_str!("../fixtures/seeded/invisible_characters.rs.txt")),
     (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
     (Lint::NeedlessDoctestMain, include_str!("../fixtures/seeded/needless_doctest_main.rs.txt")),
@@ -127,7 +133,11 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::PubUse, include_str!("../fixtures/seeded/pub_use.rs.txt")),
     (Lint::PubWithShorthand, include_str!("../fixtures/seeded/pub_with_shorthand.rs.txt")),
     (Lint::PubWithoutShorthand, include_str!("../fixtures/seeded/pub_without_shorthand.rs.txt")),
+    (Lint::QuestionMarkUsed, include_str!("../fixtures/seeded/question_mark_used.rs.txt")),
+    (Lint::RefPatterns, include_str!("../fixtures/seeded/ref_patterns.rs.txt")),
     (Lint::ReprPackedWithoutAbi, include_str!("../fixtures/seeded/repr_packed_without_abi.rs.txt")),
+    (Lint::SemicolonInsideBlock, include_str!("../fixtures/seeded/semicolon_inside_block.rs.txt")),
+    (Lint::SemicolonOutsideBlock, include_str!("../fixtures/seeded/semicolon_outside_block.rs.txt")),
     (Lint::SeparatedLiteralSuffix, include_str!("../fixtures/seeded/separated_literal_suffix.rs.txt")),
     (Lint::SingleCharLifetimeNames, include_str!("../fixtures/seeded/single_char_lifetime_names.rs.txt")),
     (Lint::StringSlice, include_str!("../fixtures/seeded/string_slice.rs.txt")),
@@ -139,6 +149,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::UnneededFieldPattern, include_str!("../fixtures/seeded/unneeded_field_pattern.rs.txt")),
     (Lint::Unreachable, include_str!("../fixtures/seeded/unreachable.rs.txt")),
     (Lint::UnseparatedLiteralSuffix, include_str!("../fixtures/seeded/unseparated_literal_suffix.rs.txt")),
+    (Lint::UnusedRounding, include_str!("../fixtures/seeded/unused_rounding.rs.txt")),
     (Lint::UselessAttribute, include_str!("../fixtures/seeded/useless_attribute.rs.txt")),
 ];
 
@@ -224,6 +235,17 @@ fn the_lints_on_panics_are_found_together() {
     let text = include_str!("../fixtures/seeded/panic_free.rs.txt");
     let mut config = Config::default();
     config.apply_clippy_toml(include_str!("../fixtures/seeded/panic_free.clippy.toml")).expect("the fixture's clippy.toml is valid");
+    let found: BTreeSet<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
+    assert_eq!(found, marks_in(text, "//~"));
+}
+
+/// The options that four of the lints of `src/syntax/usages.rs` read, each with another value than its default.
+#[test]
+fn the_options_of_the_forbidden_usages_are_read() {
+    let text = include_str!("../fixtures/seeded/forbidden_usages_options.rs.txt");
+    let mut config = Config::default();
+    let options = include_str!("../fixtures/seeded/forbidden_usages_options.clippy.toml");
+    config.apply_clippy_toml(options).expect("the fixture's clippy.toml is valid");
     let found: BTreeSet<_> = lint_source(text, &config).into_iter().map(|f| (f.line, f.lint.name().to_string())).collect();
     assert_eq!(found, marks_in(text, "//~"));
 }

@@ -1216,7 +1216,7 @@ fn levels(
         Lint::IndexingSlicing => config.allow_indexing_slicing_in_tests,
         Lint::Panic => config.allow_panic_in_tests,
         // Never in tests, whatever the options say: clippy's `is_in_test`.
-        Lint::DisallowedNames | Lint::ExplicitWrite => true,
+        Lint::DisallowedNames | Lint::ExplicitWrite | Lint::ImplTraitInParams => true,
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
             config.allow_print_in_tests
         }

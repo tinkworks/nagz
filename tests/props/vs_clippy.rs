@@ -120,15 +120,21 @@ const KNOWN: &[Known] = &[
     Known {
         tag: "cfg-target",
         lints: &[
+            "clippy::as_conversions",
+            "clippy::as_underscore",
             "clippy::borrowed_box",
+            "clippy::cfg_not_test",
+            "clippy::decimal_literal_representation",
             "clippy::derive_ord_xor_partial_ord",
             "clippy::derived_hash_with_manual_eq",
             "clippy::else_if_without_else",
             "clippy::field_scoped_visibility_modifiers",
             "clippy::from_over_into",
+            "clippy::impl_trait_in_params",
             "clippy::infallible_try_from",
             "clippy::inherent_to_string",
             "clippy::init_numbered_fields",
+            "clippy::inline_trait_bounds",
             "clippy::linkedlist",
             "clippy::many_single_char_names",
             "clippy::must_use_unit",
@@ -139,13 +145,18 @@ const KNOWN: &[Known] = &[
             "clippy::pub_use",
             "clippy::pub_with_shorthand",
             "clippy::pub_without_shorthand",
+            "clippy::question_mark_used",
+            "clippy::ref_patterns",
             "clippy::self_named_constructors",
+            "clippy::semicolon_inside_block",
+            "clippy::semicolon_outside_block",
             "clippy::separated_literal_suffix",
             "clippy::similar_names",
             "clippy::single_char_lifetime_names",
             "clippy::unnecessary_self_imports",
             "clippy::unneeded_field_pattern",
             "clippy::unseparated_literal_suffix",
+            "clippy::unused_rounding",
         ],
         way: Way::NagzSilent,
         note: "Lint::gap: code under a `cfg` that the target decides (`unix`, `windows`, `target_*`) isn't reported, as nagz can't know the target",
@@ -894,7 +905,7 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
 #[test]
 fn each_snippet_breaks_its_lint_for_both() {
     let groups = ["all", "pedantic", "nursery", "restriction"].map(|g| format!("{g} = {{ level = \"warn\", priority = -1 }}\n")).concat();
-    // Where `ref_patterns` is on, clippy doesn't look for `toplevel_ref_arg`.
+    // Where `ref_patterns` is on, clippy doesn't look for `toplevel_ref_arg`: only its own snippet turns it on.
     let groups = format!("{groups}ref_patterns = \"allow\"\n");
     // Some lints are for some editions.
     let mut missing: BTreeSet<&str> = snippets::SNIPPETS.iter().map(|(lint, _)| *lint).collect();

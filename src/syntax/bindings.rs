@@ -227,9 +227,15 @@ mod tests {
         assert_eq!(places(Lint::ToplevelRefArg, "trait T { fn f(ref a: u8); }\nfn g() { let _ = |ref a: u8| 1; }\n"), []);
     }
 
+    /// How many findings `toplevel_ref_arg` has in `text`, which is on.
+    fn found_of(text: &str, config: &crate::Config) -> usize {
+        crate::lint_source(text, config).iter().filter(|f| f.lint == Lint::ToplevelRefArg).count()
+    }
+
     #[test]
     fn ref_patterns_takes_the_sites_of_toplevel_ref_arg() {
-        let on = |attr: &str| places(Lint::ToplevelRefArg, &format!("{attr}\nfn f(ref a: u8) {{}}\n")).is_empty();
+        // What `ref_patterns` itself finds there is its own.
+        let on = |attr: &str| found_of(&format!("{attr}\nfn f(ref a: u8) {{}}\n"), &crate::Config::default()) == 0;
         assert!(on("#![warn(clippy::ref_patterns)]"));
         assert!(on("#![expect(clippy::ref_patterns)]"));
         assert!(on("#![warn(clippy::restriction)]"));
@@ -239,6 +245,6 @@ mod tests {
         assert!(on("#![cfg_attr(not(docsrs), warn(clippy::ref_patterns))]"));
         let mut config = crate::Config::default();
         config.apply_manifest("[lints.clippy]\nref_patterns = \"warn\"\n", false).expect("valid");
-        assert_eq!(crate::lint_source("fn f(ref a: u8) {}\n", &config).len(), 0);
+        assert_eq!(found_of("fn f(ref a: u8) {}\n", &config), 0);
     }
 }

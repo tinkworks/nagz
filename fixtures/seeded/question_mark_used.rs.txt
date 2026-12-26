@@ -1,0 +1,43 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::question_mark_used)]
+
+fn options(x: Option<Option<u8>>) -> Option<u8> {
+    let a = x?; //~ clippy::question_mark_used
+    let b = x??; //~ clippy::question_mark_used
+    let c = x //~ clippy::question_mark_used
+        ?
+        .map(|y| y + 1);
+    a
+}
+
+fn in_macros(x: Option<u8>, a: u8) -> Option<u8> {
+    let d = || Some(x?); //~ clippy::question_mark_used
+    let e: Vec<u8> = vec![x?, 1]; //~ clippy::question_mark_used
+    assert_eq!(x?, a, "a ? b"); //~ clippy::question_mark_used
+    println!("{:?}", x?); //~ clippy::question_mark_used
+    Some(1)
+}
+
+async fn async_question() -> Result<u8, std::fmt::Error> {
+    let a = async { Ok::<u8, std::fmt::Error>(1) }.await?; //~ clippy::question_mark_used
+    Ok(a)
+}
+
+fn unsized_type<T: ?Sized>(x: &T) {}
+
+macro_rules! written {
+    ($a:expr) => {
+        $a + 1
+    };
+}
+
+#[allow(clippy::question_mark_used)]
+fn allowed(x: Option<u8>) -> Option<u8> {
+    Some(x?)
+}
+
+#[cfg(any())]
+fn gone(x: Option<u8>) -> Option<u8> {
+    Some(x?)
+}

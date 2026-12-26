@@ -1,0 +1,479 @@
+//! Lints that forbid the use of something, wherever it is written, and four on how a block, a bound or a number is: [`LINTS`]. All but
+//! `unused_rounding`, which is in clippy's `nursery`, are of its `restriction` group.
+//!
+//! Ported from their files in clippy (rust-clippy at `rust-1.100.0`). Some are late passes there, but ask for no type: what is
+//! written decides each. They look at what every file has and are off unless something turns them on, so they first ask
+//! whether anything does ([`Demand`]), as those of [`super::restrictions`] do.
+
+use super::items::{is_no_item, visibility};
+use super::literals::{decimal, float, is_expression};
+use super::restrictions::{is_built, is_kept};
+use super::scan::{Demand, wanted};
+use super::{Place, Sink};
+use crate::source::{head_start, own_attr_nodes, own_attrs, predicate};
+use crate::work::counted;
+use crate::{Config, Lint};
+use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericParams, HasTypeBounds};
+use ra_ap_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
+
+/// The lints of this module.
+pub(super) const LINTS: &[Lint] = &[
+    Lint::AsConversions,
+    Lint::AsUnderscore,
+    Lint::CfgNotTest,
+    Lint::DecimalLiteralRepresentation,
+    Lint::ImplTraitInParams,
+    Lint::InlineTraitBounds,
+    Lint::QuestionMarkUsed,
+    Lint::RefPatterns,
+    Lint::SemicolonInsideBlock,
+    Lint::SemicolonOutsideBlock,
+    Lint::UnusedRounding,
+];
+
+const ANY: Demand = Demand::of(LINTS);
+const ON_CASTS: Demand = Demand::of(&[Lint::AsConversions, Lint::AsUnderscore]);
+const ON_BLOCKS: Demand = Demand::of(&[Lint::SemicolonInsideBlock, Lint::SemicolonOutsideBlock]);
+
+/// The kinds of node that [`check`] is for.
+pub(super) fn wants(kind: SyntaxKind) -> bool {
+    use SyntaxKind as K;
+    matches!(kind, K::ATTR | K::CAST_EXPR | K::EXPR_STMT | K::FN | K::IDENT_PAT | K::LITERAL | K::METHOD_CALL_EXPR | K::TRY_EXPR)
+}
+
+/// Run the lints of this module on `node`.
+pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+    use SyntaxKind as K;
+    if !ANY.is_there() {
+        return;
+    }
+    let sink: &mut Sink<'_> = &mut |lint, at: &SyntaxNode, start, message| {
+        if is_built(at, config, outside) {
+            sink(lint, at, start, message);
+        }
+    };
+    match node.kind() {
+        K::ATTR if wanted(Lint::CfgNotTest) => cfg_not_test(node, sink),
+        K::CAST_EXPR if ON_CASTS.is_there() => cast(node, sink),
+        K::EXPR_STMT if ON_BLOCKS.is_there() => block(node, config, sink),
+        K::FN => function(node, config, sink),
+        K::IDENT_PAT if wanted(Lint::RefPatterns) => {
+            if ast::IdentPat::cast(node.clone()).is_some_and(|p| p.ref_token().is_some() && p.mut_token().is_none()) {
+                sink(Lint::RefPatterns, node, head_start(node), "usage of ref pattern".into());
+            }
+        }
+        K::LITERAL if wanted(Lint::DecimalLiteralRepresentation) => number(node, config, sink),
+        K::METHOD_CALL_EXPR if wanted(Lint::UnusedRounding) => rounding(node, sink),
+        K::TRY_EXPR if wanted(Lint::QuestionMarkUsed) => {
+            sink(Lint::QuestionMarkUsed, node, late_start(node), "the `?` operator was used".into());
+        }
+        _ => {}
+    }
+}
+
+/// Can the token have one of these lints find something in the arguments of a macro of std's? `solid` is the kind of the token
+/// before it that is no space. An attribute and a function there are looked at for other lints too.
+pub(super) fn may_matter(kind: SyntaxKind, text: &str, solid: SyntaxKind, config: &Config) -> bool {
+    use SyntaxKind as K;
+    match kind {
+        K::AS_KW => ON_CASTS.is_there(),
+        K::IDENT => is_rounding(text) && wanted(Lint::UnusedRounding),
+        K::INT_NUMBER => wanted(Lint::DecimalLiteralRepresentation) && has_better_hex(text, config),
+        K::QUESTION => wanted(Lint::QuestionMarkUsed),
+        K::REF_KW => wanted(Lint::RefPatterns),
+        // `{ a; }` and `{ a };`.
+        K::R_CURLY => solid == K::SEMICOLON && ON_BLOCKS.is_there(),
+        K::SEMICOLON => solid == K::R_CURLY && ON_BLOCKS.is_there(),
+        _ => false,
+    }
+}
+
+/// Is one of the lints of this module on?
+pub(super) fn is_on() -> bool {
+    ANY.is_there()
+}
+
+/// `#[cfg(not(test))]`, also in an `all`, an `any` or two more `not`s.
+fn cfg_not_test(node: &SyntaxNode, sink: &mut Sink<'_>) {
+    let Some(item) = node.parent() else { return };
+    // The attributes of a macro call go with it when it expands, before clippy looks. A file's own may be the crate's, at which it doesn't look.
+    if matches!(item.kind(), SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::SOURCE_FILE) {
+        return;
+    }
+    let Some(text) = ast::Attr::cast(node.clone()).map(|a| crate::modtree::attr_text(&a)) else { return };
+    if predicate(&text).is_some_and(crate::cfg::excludes_tests) {
+        sink(Lint::CfgNotTest, node, node.text_range().start(), "code is excluded from test builds".into());
+    }
+}
+
+/// The expression `node` with the parentheses around it, which rustc no longer has when clippy's late passes run: they are a part of it then.
+fn with_parentheses(node: &SyntaxNode) -> SyntaxNode {
+    let around = node.ancestors().skip(1).take_while(|n| n.kind() == SyntaxKind::PAREN_EXPR);
+    around.last().unwrap_or_else(|| node.clone())
+}
+
+/// Where a late pass of clippy's finds the expression `node` to start.
+fn late_start(node: &SyntaxNode) -> TextSize {
+    head_start(&with_parentheses(node))
+}
+
+/// `a as T`, and `a as _`.
+fn cast(node: &SyntaxNode, sink: &mut Sink<'_>) {
+    let Some(mut ty) = ast::CastExpr::cast(node.clone()).and_then(|c| c.ty()) else { return };
+    if wanted(Lint::AsConversions) && !looks_made(node) {
+        sink(Lint::AsConversions, node, late_start(node), "using a potentially dangerous silent `as` conversion".into());
+    }
+    if !wanted(Lint::AsUnderscore) {
+        return;
+    }
+    while let ast::Type::ParenType(inner) = &ty {
+        let Some(inner) = inner.ty() else { return };
+        ty = inner;
+    }
+    if matches!(ty, ast::Type::InferType(_)) {
+        sink(Lint::AsUnderscore, node, late_start(node), "using `as _` conversion".into());
+    }
+}
+
+/// Does clippy take the cast for one that a proc macro makes (`is_from_proc_macro`)? It compares what the value starts with, after any `(`
+/// and space, with the text there. That is a number for `line!()`, a name without its `r#` for `r#type`, and no comment.
+fn looks_made(cast: &SyntaxNode) -> bool {
+    let whole = with_parentheses(cast);
+    let mut tokens = std::iter::successors(whole.first_token(), SyntaxToken::next_token);
+    let Some(first) = tokens.find(|t| !matches!(t.kind(), SyntaxKind::WHITESPACE | SyntaxKind::L_PAREN)) else { return false };
+    if first.kind() == SyntaxKind::COMMENT {
+        return true;
+    }
+    if first.kind() == SyntaxKind::IDENT && first.text().starts_with("r#") {
+        return true;
+    }
+    let call = first.parent_ancestors().take_while(|n| n != cast).find_map(ast::MacroCall::cast);
+    let name = call.filter(|c| c.syntax().text_range().start() == first.text_range().start());
+    let name = name.and_then(|c| c.path()?.segment()?.name_ref());
+    name.is_some_and(|n| matches!(n.text(), "column" | "file" | "line"))
+}
+
+fn function(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+    let Some(function) = ast::Fn::cast(node.clone()) else { return };
+    if wanted(Lint::InlineTraitBounds) {
+        bounds(node, &function, config, sink);
+    }
+    if wanted(Lint::ImplTraitInParams) && has_reported_params(node, &function, config) {
+        for param in function.param_list().into_iter().flat_map(|l| l.params()) {
+            let Some(ty) = param.ty().filter(|_| is_kept(param.syntax(), node, config)) else { continue };
+            if !super::any_token(ty.syntax(), |kind, _| kind == SyntaxKind::IMPL_KW as u16) {
+                continue;
+            }
+            for found in counted(ty.syntax().descendants()).filter(|n| n.kind() == SyntaxKind::IMPL_TRAIT_TYPE) {
+                let message = "`impl Trait` used as a function parameter";
+                sink(Lint::ImplTraitInParams, node, found.text_range().start(), message.into());
+            }
+        }
+    }
+}
+
+/// `fn f<T: A>()`, reported at the `<`.
+fn bounds(node: &SyntaxNode, function: &ast::Fn, config: &Config, sink: &mut Sink<'_>) {
+    let Some(generics) = function.generic_param_list() else { return };
+    let has_bounds = |param: &ast::GenericParam| {
+        let list = match param {
+            ast::GenericParam::LifetimeParam(p) => p.type_bound_list(),
+            ast::GenericParam::TypeParam(p) => p.type_bound_list(),
+            ast::GenericParam::ConstParam(_) => None,
+        };
+        list.is_some_and(|l| l.bounds().next().is_some()) && is_kept(param.syntax(), node, config)
+    };
+    if !counted(generics.generic_params()).any(|p| has_bounds(&p))
+        || node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
+        || node.ancestors().any(|a| own_attrs(&a).any(|a| a == "automatically_derived"))
+    {
+        return;
+    }
+    sink(Lint::InlineTraitBounds, node, generics.syntax().text_range().start(), "inline trait bounds used".into());
+}
+
+/// Is `function` one whose `impl Trait`s are reported: `pub` by its own word, or a `pub` trait's when `avoid-breaking-exported-api`
+/// is off?
+fn has_reported_params(node: &SyntaxNode, function: &ast::Fn, config: &Config) -> bool {
+    let is_pub = || visibility(node).is_some_and(|v| v.visibility_inner().is_none());
+    if !is_no_item(node) {
+        return function.body().is_some() && is_pub();
+    }
+    match node.parent().and_then(|list| list.parent()) {
+        Some(around) if around.kind() == SyntaxKind::IMPL => {
+            ast::Impl::cast(around).is_some_and(|i| i.trait_().is_none()) && function.body().is_some() && is_pub()
+        }
+        Some(around) if around.kind() == SyntaxKind::TRAIT => !config.items.avoid_breaking_exported_api && visibility(&around).is_some(),
+        _ => false,
+    }
+}
+
+/// A decimal number that is a power of two or near one, or whose hexadecimal digits are `F`s and `0`s.
+fn number(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+    let Some(token) = node.first_token().filter(|t| t.kind() == SyntaxKind::INT_NUMBER) else { return };
+    if has_better_hex(token.text(), config) && is_expression(node) {
+        let message = "integer literal has a better hexadecimal representation";
+        sink(Lint::DecimalLiteralRepresentation, node, token.text_range().start(), message.into());
+    }
+}
+
+/// Is `text` a decimal integer that `decimal_literal_representation` reports?
+fn has_better_hex(text: &str, config: &Config) -> bool {
+    decimal(text).is_some_and(|value| value >= u128::from(config.literal_representation_threshold) && is_rounder_in_hex(value))
+}
+
+/// clippy's `do_lint` in `literal_representation.rs`.
+fn is_rounder_in_hex(value: u128) -> bool {
+    let digits = format!("{value:X}");
+    let (first, rest) = digits.split_at(1);
+    let all = |digits: &str, digit: char| digits.chars().all(|c| c == digit);
+    match digits.len() {
+        1 => matches!(first, "1" | "2" | "3" | "4" | "7" | "8" | "F"),
+        // A power of two, or one less.
+        2 | 3 => (matches!(first, "1" | "2" | "4" | "8") && all(rest, '0')) || (matches!(first, "1" | "3" | "7" | "F") && all(rest, 'F')),
+        // The last digit may be any.
+        _ => {
+            let middle = &rest[..rest.len() - 1];
+            (matches!(first, "1" | "2" | "4" | "8") && all(middle, '0'))
+                || (matches!(first, "1" | "3" | "7" | "F") && all(middle, 'F'))
+                || (matches!(first, "7" | "F") && rest.chars().all(|c| matches!(c, '0' | 'F')))
+        }
+    }
+}
+
+fn is_rounding(name: &str) -> bool {
+    matches!(name, "ceil" | "floor" | "round")
+}
+
+/// `1.0.ceil()`.
+fn rounding(node: &SyntaxNode, sink: &mut Sink<'_>) {
+    let Some(call) = ast::MethodCallExpr::cast(node.clone()) else { return };
+    let Some(name) = call.name_ref().filter(|n| is_rounding(super::bare(n.text()))) else { return };
+    let Some(ast::Expr::Literal(receiver)) = call.receiver() else { return };
+    if call.arg_list().is_some() && float(receiver.token().text()).is_some_and(|f| f.fract() == 0.0) {
+        let message = format!("used the `{}` method with a whole number float", super::bare(name.text()));
+        sink(Lint::UnusedRounding, node, head_start(node), message.into());
+    }
+}
+
+/// The `;` right after `node`, with nothing but space before it: a comment there hides it from clippy.
+fn semicolon_after(node: &SyntaxNode) -> Option<SyntaxToken> {
+    super::after(node).filter(|t| t.kind() == SyntaxKind::SEMICOLON)
+}
+
+/// A block that is a statement: `{ a; }`, whose `;` may go outside, and `{ a };`, whose `;` may go inside. A finding is of the block, which
+/// has the attributes that are written before the statement.
+fn block(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
+    let Some(statement) = ast::ExprStmt::cast(node.clone()) else { return };
+    let Some(ast::Expr::BlockExpr(block)) = statement.expr() else { return };
+    if !matches!(block.modifier(), None | Some(ast::BlockModifier::Unsafe(_) | ast::BlockModifier::Label(_))) {
+        return;
+    }
+    let Some(list) = block.stmt_list() else { return };
+    let tail = list.tail_expr();
+    let end = block.syntax().text_range().end();
+    let lines_between = |from, to| {
+        let start = node.text_range().start();
+        // Both are in the statement, whose text starts at its first token.
+        node.text().slice(ra_ap_syntax::TextRange::new(from - start, to - start)).contains_char('\n')
+    };
+    if let Some(semicolon) = statement.semicolon_token() {
+        let Some(tail) = tail.filter(|_| wanted(Lint::SemicolonInsideBlock)) else { return };
+        // rustc says of a block with a label that something breaks out of it, whether or not it does.
+        if matches!(block.modifier(), Some(ast::BlockModifier::Label(_)))
+            || [node, block.syntax()].iter().any(|n| own_attr_nodes(n).next().is_some())
+            || !is_kept(tail.syntax(), node, config)
+        {
+            return;
+        }
+        let between = std::iter::successors(block.syntax().last_token().and_then(|t| t.next_token()), SyntaxToken::next_token);
+        if between.take_while(|t| *t != semicolon).any(|t| t.text().contains(')'))
+            || (config.semicolon_inside_block_ignore_singleline && !lines_between(tail.syntax().text_range().end(), end))
+        {
+            return;
+        }
+        let message = "consider moving the `;` inside the block for consistent formatting";
+        sink(Lint::SemicolonInsideBlock, block.syntax(), head_start(block.syntax()), message.into());
+    } else if tail.is_none() && wanted(Lint::SemicolonOutsideBlock) {
+        let Some(ast::Stmt::ExprStmt(last)) = counted(list.statements()).last() else { return };
+        let Some(expression) = last.expr().filter(|_| last.semicolon_token().is_some()) else { return };
+        let Some(semicolon) = semicolon_after(expression.syntax()) else { return };
+        if !is_kept(last.syntax(), node, config)
+            || !is_kept(expression.syntax(), node, config)
+            || (config.semicolon_outside_block_ignore_multiline && lines_between(semicolon.text_range().start(), end))
+        {
+            return;
+        }
+        let message = "consider moving the `;` outside the block for consistent formatting";
+        sink(Lint::SemicolonOutsideBlock, block.syntax(), head_start(block.syntax()), message.into());
+    }
+}
+
+/// What the lints of this module get wrong, which [`Lint::gap`] says.
+pub(crate) fn gap(lint: Lint) -> &'static str {
+    match lint {
+        Lint::CfgNotTest => {
+            "a `cfg` that a `cfg_attr` gives, one with another predicate that is off or that the target decides, and one of a whole file \
+             (`#![cfg(not(test))]`), which are left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; \
+             one that a macro writes or that is in the arguments of a macro that isn't std's"
+        }
+        Lint::ImplTraitInParams | Lint::InlineTraitBounds => {
+            "a function under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, and a parameter under one of \
+             those or under one that `test` decides, which are left alone; a function in a file whose `mod` has a `cfg` that nagz can't tell to be \
+             off here, which is reported; one that a macro writes or that is in the arguments of a macro that isn't std's; one that an attribute \
+             macro rewrites, which is reported as it is written"
+        }
+        Lint::SemicolonInsideBlock | Lint::SemicolonOutsideBlock => {
+            "a block under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, or whose last statement or value is \
+             under one of those or under one that `test` decides, which is left alone; one in a file whose `mod` has a `cfg` that nagz can't tell to be \
+             off here, which is reported; one that ends in the call of a macro that writes no expression, which is reported; one that a macro writes or \
+             that is in the arguments of a macro that isn't std's; with the unstable `stmt_expr_attributes`, a block that has an attribute"
+        }
+        _ => {
+            "code under a `cfg` in its file that is off or that the target decides, or that a `cfg_attr` gives, which is left alone; code \
+             in a file whose `mod` has a `cfg` that nagz can't tell to be off here, which is reported; code that a macro writes, which clippy reports \
+             where it is written when the macro is the crate's own, and that in the arguments of a macro that isn't std's; code that an attribute macro rewrites, \
+             which is reported as it is written"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{found, places};
+    use super::is_rounder_in_hex;
+    use crate::{Config, Level, Lint, lint_source};
+
+    // The places and the answers in these tests are clippy 1.100.1's (2026-12-26), by the fixtures of each lint and on the same lines.
+
+    #[test]
+    fn a_cast_is_found_at_the_value_that_it_starts_with() {
+        let text = "fn f() { let a = x as u16 as u32; b((x + 1) as _, y as *const _); vec![1; n as usize]; }";
+        assert_eq!(places(Lint::AsConversions, text), [(1, 18), (1, 18), (1, 37), (1, 51), (1, 75)]);
+        assert_eq!(places(Lint::AsUnderscore, text), [(1, 37)]);
+        // The parentheses around a cast are a part of it.
+        assert_eq!(places(Lint::AsConversions, "fn f() { (a as u8).b(); ((a as u8) as u16); }"), [(1, 10), (1, 25), (1, 26)]);
+        assert_eq!(places(Lint::QuestionMarkUsed, "fn f() { ((a?)).b(); }"), [(1, 10)]);
+        // clippy compares the start of the text with what it knows the value to be.
+        for (value, count) in [
+            ("line!()", 0),
+            ("(std::column!() + 1)", 0),
+            ("r#type", 0),
+            ("(r#a.b)", 0),
+            ("(/* b */ a)", 0),
+            ("-line!()", 1),
+            ("cfg!(a)", 1),
+            ("a.r#type", 1),
+        ] {
+            assert_eq!(places(Lint::AsConversions, &format!("fn f() {{ let a = {value} as u8; }}")).len(), count, "{value}");
+        }
+        assert_eq!(places(Lint::AsUnderscore, "fn f() { a as (_); }"), [(1, 10)]);
+        assert_eq!(places(Lint::AsConversions, "use a as b;\nextern crate c as d;\nfn f() { <S as T>::g(); }"), []);
+    }
+
+    #[test]
+    fn a_not_around_test_is_found_and_two_are_none() {
+        let count = |predicate: &str| places(Lint::CfgNotTest, &format!("#[cfg({predicate})]\nfn f() {{}}")).len();
+        for predicate in
+            ["not(test)", "all(not(test), not(any()))", "any(any(), not(test))", "not(any(any(), test))", "not(not(not(test)))"]
+        {
+            assert_eq!(count(predicate), 1, "{predicate}");
+        }
+        for predicate in ["test", "not(not(test))", "not(any())", "all(not(test), any())", "all(not(test), unix)"] {
+            assert_eq!(count(predicate), 0, "{predicate}");
+        }
+        assert_eq!(places(Lint::CfgNotTest, "fn f() { if cfg!(not(test)) {}\n#[cfg(not(test))]\na!();\n#[cfg(not(test))] {} }"), [(4, 1)]);
+        assert_eq!(places(Lint::CfgNotTest, "#[cfg(test)]\nmod m { #[cfg(not(test))] fn f() {} }"), []);
+    }
+
+    #[test]
+    fn a_number_is_rounder_in_hexadecimal() {
+        let is_found = |values: &[u128]| values.iter().map(|v| is_rounder_in_hex(*v)).collect::<Vec<_>>();
+        assert_eq!(is_found(&[1, 5, 15, 16, 48, 63, 255, 256, 768, 1023]), [true, false, true, true, false, true, true, true, false, true]);
+        assert_eq!(is_found(&[4096, 16384, 32767, 32783, 32784, 65280, 65281, 49152]), [true, true, true, true, false, true, false, false]);
+        assert_eq!(places(Lint::DecimalLiteralRepresentation, "const A: [u64; 4] = [4096, 65_535u64, 0xffff, 65535.0];"), [(1, 28)]);
+        assert_eq!(
+            places(Lint::DecimalLiteralRepresentation, "#[repr(align(16384))]\nstruct S;\nfn f() { println!(\"{}\", 65535) }"),
+            [(3, 25)]
+        );
+    }
+
+    #[test]
+    fn an_impl_trait_is_a_pub_function_s_and_no_test_s() {
+        let text = "pub fn f(a: impl A, b: &impl B, c: u8) -> impl C {}\nfn g(a: impl A) {}\nimpl S { pub fn h(a: impl A) {} }\nimpl T for S { fn h(a: impl A) {} }\npub trait T { fn h(a: impl A); }\n";
+        assert_eq!(places(Lint::ImplTraitInParams, text), [(1, 13), (1, 25), (3, 22)]);
+        assert_eq!(
+            places(Lint::ImplTraitInParams, "#[test]\nfn t() { pub fn f(a: impl A) {} }\n#[cfg(test)]\nmod m { pub fn f(a: impl A) {} }"),
+            []
+        );
+    }
+
+    #[test]
+    fn a_bound_is_found_at_the_generics() {
+        let text = "fn f<'a, 'b: 'a>() {}\nfn g<T:, U>() where T: A {}\nimpl<T: A> S<T> { fn h<const N: u8, U: ?Sized>() {} }\n";
+        assert_eq!(places(Lint::InlineTraitBounds, text), [(1, 5), (3, 23)]);
+        assert_eq!(places(Lint::InlineTraitBounds, "#[automatically_derived]\nimpl S { fn f<T: A>() {} }"), []);
+    }
+
+    #[test]
+    fn a_question_mark_and_a_ref_are_found_where_they_are() {
+        assert_eq!(places(Lint::QuestionMarkUsed, "fn f<T: ?Sized>() { a.b()?.c??; assert!(d?) }"), [(1, 21), (1, 21), (1, 21), (1, 41)]);
+        assert_eq!(
+            places(Lint::RefPatterns, "fn f(ref a: u8) { let (ref mut b, S { ref c, .. }) = &d; matches!(e, ref g); }"),
+            [(1, 6), (1, 39), (1, 70)]
+        );
+    }
+
+    #[test]
+    fn a_semicolon_is_on_the_other_side_of_the_block() {
+        let inside = |text: &str| places(Lint::SemicolonInsideBlock, &format!("fn f() {{\n{text}\ng() }}"));
+        let outside = |text: &str| places(Lint::SemicolonOutsideBlock, &format!("fn f() {{\n{text}\ng() }}"));
+        for block in ["{ a };", "unsafe { a };", "{ b; if c {} };", "{ a } /* d */ ;"] {
+            assert_eq!((inside(block), outside(block)), (vec![(2, 1)], vec![]), "{block}");
+        }
+        for block in ["{ a; }", "unsafe { a; }", "'l: { a; }", "{ a; ; }", "{ b!(); }"] {
+            assert_eq!((inside(block), outside(block)), (vec![], vec![(2, 1)]), "{block}");
+        }
+        for block in [
+            "{}",
+            "{ a }",
+            "'l: { a };",
+            "({ a });",
+            "{ a } /* ) */ ;",
+            "{ a /* c */; }",
+            "{ let a = 1; }",
+            "const { a; }",
+            "async { a };",
+            "#[allow(b)] { a };",
+            "#[cfg(any())] { a; }",
+            "{ a; #[cfg(unix)] b; }",
+        ] {
+            assert_eq!((inside(block), outside(block)), (vec![], vec![]), "{block}");
+        }
+    }
+
+    #[test]
+    fn a_whole_float_needs_no_rounding() {
+        let text =
+            "fn f() { 1f32.ceil(); -1.0.floor(); 1_0.0_f64.round(); 1e3.round(); 1.5.round(); (1.0).ceil(); 1.0.trunc(); x.ceil(); }";
+        assert_eq!(places(Lint::UnusedRounding, text), [(1, 10), (1, 24), (1, 37), (1, 56)]);
+        assert_eq!(
+            found(Lint::UnusedRounding, "fn f() { 1.0.ceil(); }"),
+            [(1, 10, "used the `ceil` method with a whole number float".to_string())]
+        );
+    }
+
+    /// Nothing turns them on: an attribute in the file does, and so does one for the group of each.
+    #[test]
+    fn a_group_in_the_file_turns_them_on() {
+        let lines = |attribute: &str, lint: Lint| {
+            let text = format!("{attribute}\nfn f() {{ 1.0.ceil() as u8; }}\n");
+            lint_source(&text, &Config::default()).iter().filter(|f| f.lint == lint).map(|f| f.line).collect::<Vec<_>>()
+        };
+        for (lint, group) in [(Lint::AsConversions, "restriction"), (Lint::UnusedRounding, "nursery")] {
+            assert_eq!(lint.default_level(), Level::Allow);
+            assert_eq!(lines("", lint), Vec::<u32>::new());
+            assert_eq!(lines(&format!("#![warn(clippy::{group})]"), lint), [2]);
+        }
+    }
+}
