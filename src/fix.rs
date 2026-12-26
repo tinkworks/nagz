@@ -157,7 +157,7 @@ mod tests {
 
     fn suggestion(edits: &[(u32, u32, &str)]) -> Suggestion {
         let edits = edits.iter().map(|&(start, end, text)| Edit { start, end, text: text.into() }).collect();
-        Suggestion { help: "try".into(), applicability: Applicability::MachineApplicable, edits }
+        Suggestion { help: "try".into(), applicability: Applicability::MachineApplicable, edits, or: Vec::new() }
     }
 
     #[test]

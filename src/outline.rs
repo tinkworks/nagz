@@ -678,10 +678,17 @@ impl Reader<'_> {
                 own = own.and_then(|own| more.as_ref().map(|more| own.then(more)));
             }
             let Some(attrs) = own else { continue };
+            let (suggestion, message) = if c.lint.suggests() {
+                let (config, docs) = (crate::Config::default(), crate::suggest::Docs::default());
+                crate::suggest::beside(c.lint, self.text, (&c.node, c.start), c.message, &config, &docs)
+            } else {
+                (None, c.message)
+            };
             out.push(Item::Gated(Pending {
                 lint: c.lint,
                 at: self.at(c.start),
-                message: c.message,
+                message,
+                suggestion,
                 attrs,
                 when: c.when,
                 gate,

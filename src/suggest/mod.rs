@@ -5,18 +5,24 @@
 //! nothing. [`LINTS`] names the lints that have one here. A finding of theirs in a macro's arguments has none where the arguments
 //! are only tokens to nagz, and neither has one whose edit needs what the file doesn't say: no edit is a guess.
 
+mod attributes;
 mod branches;
 mod control;
 mod docs;
 mod expressions;
 mod items;
 mod lifetimes;
+mod lines;
 mod matches;
+mod numbers;
 mod operators;
 mod prints;
+mod signatures;
+mod statements;
 mod sugg;
 mod texts;
 mod tokens;
+mod types;
 
 pub(crate) use docs::Docs;
 
@@ -64,9 +70,17 @@ pub struct Suggestion {
     pub help: Cow<'static, str>,
     pub applicability: Applicability,
     pub edits: Vec<Edit>,
+    /// What clippy suggests instead of it, in its order: each is a help of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub or: Vec<Suggestion>,
 }
 
 impl Suggestion {
+    /// It and what there is instead of it.
+    pub fn all(&self) -> impl Iterator<Item = &Suggestion> {
+        std::iter::once(self).chain(&self.or)
+    }
+
     /// The line that a person reads: the replacement too, when it is one and on one line, as rustc prints it.
     #[must_use]
     pub fn line(&self) -> String {
@@ -80,7 +94,10 @@ impl Suggestion {
 /// The lints whose findings have a suggestion.
 pub(crate) const LINTS: &[Lint] = &[
     Lint::AllowAttributes,
+    Lint::AlmostCompleteRange,
+    Lint::BlockScrutinee,
     Lint::BlocksInConditions,
+    Lint::BorrowedBox,
     Lint::ByteCharSlices,
     Lint::CharsLastCmp,
     Lint::CharsNextCmp,
@@ -97,13 +114,19 @@ pub(crate) const LINTS: &[Lint] = &[
     Lint::DocCommentDoubleSpaceLinebreaks,
     Lint::DocLazyContinuation,
     Lint::DocMarkdown,
+    Lint::DocNestedRefdefs,
     Lint::DocOverindentedListItems,
+    Lint::DocSuspiciousFootnotes,
     Lint::DoubleComparisons,
     Lint::DoubleParens,
     Lint::ElidableLifetimeNames,
+    Lint::EmptyLineAfterDocComments,
+    Lint::EmptyLineAfterOuterAttr,
     Lint::ExplicitWrite,
+    Lint::ExtraUnusedTypeParameters,
     Lint::FourForwardSlashes,
     Lint::IfNotElse,
+    Lint::InconsistentDigitGrouping,
     Lint::IneffectiveOpenOptions,
     Lint::InfallibleDestructuringMatch,
     Lint::InitNumberedFields,
@@ -111,15 +134,19 @@ pub(crate) const LINTS: &[Lint] = &[
     Lint::IntPlusOne,
     Lint::InvisibleCharacters,
     Lint::ItemsAfterTestModule,
+    Lint::LargeDigitGroups,
     Lint::LegacyNumericConstants,
     Lint::LetWithTypeUnderscore,
     Lint::ManualAssert,
     Lint::ManualAsyncFn,
     Lint::ManualCStrLiterals,
+    Lint::ManualNonExhaustive,
     Lint::ManualRangePatterns,
     Lint::ManualTake,
     Lint::MapUnwrapOr,
     Lint::MatchSingleBinding,
+    Lint::MisrefactoredAssignOp,
+    Lint::MistypedLiteralSuffixes,
     Lint::MustUseUnit,
     Lint::NeedlessArbitrarySelfType,
     Lint::NeedlessBool,
@@ -133,8 +160,12 @@ pub(crate) const LINTS: &[Lint] = &[
     Lint::NeedlessRawStringHashes,
     Lint::NeedlessRawStrings,
     Lint::NeedlessReturn,
+    Lint::NoMangleWithRustAbi,
     Lint::NonAsciiLiteral,
+    Lint::NonMinimalCfg,
     Lint::NonstandardMacroBraces,
+    Lint::OctalEscapes,
+    Lint::OnlyUsedInRecursion,
     Lint::Precedence,
     Lint::PrecedenceBits,
     Lint::PrintLiteral,
@@ -146,21 +177,36 @@ pub(crate) const LINTS: &[Lint] = &[
     Lint::RedundantFieldNames,
     Lint::RedundantPattern,
     Lint::RedundantStaticLifetimes,
+    Lint::RefOptionRef,
+    Lint::ReserveAfterInitialization,
     Lint::SeparatedLiteralSuffix,
+    Lint::ShouldPanicWithoutExpect,
     Lint::SingleComponentPathImports,
     Lint::SingleElementLoop,
+    Lint::SomeFilter,
+    Lint::SuspiciousDocComments,
+    Lint::SuspiciousOpenOptions,
+    Lint::TabsInDocComments,
     Lint::ToplevelRefArg,
     Lint::UnicodeNotNfc,
     Lint::UnnecessaryClippyCfg,
     Lint::UnnecessaryLiteralBound,
+    Lint::UnnecessarySelfImports,
     Lint::UnneededWildcardPattern,
     Lint::UnnestedOrPatterns,
+    Lint::UnreadableLiteral,
     Lint::UnseparatedLiteralSuffix,
+    Lint::UnusedAsyncTraitImpl,
     Lint::UnusedUnit,
+    Lint::UnusualByteGroupings,
+    Lint::UpperCaseAcronyms,
+    Lint::UselessAttribute,
     Lint::UselessConcat,
+    Lint::VerboseBitMask,
     Lint::WriteLiteral,
     Lint::WriteWithNewline,
     Lint::WritelnEmptyString,
+    Lint::ZeroPrefixedLiteral,
     Lint::ZeroPtr,
 ];
 
@@ -224,14 +270,13 @@ pub(crate) fn of(
         Lint::DeprecatedClippyCfgAttr => tokens::cargo_clippy_feature(&at),
         Lint::DisallowedMethods => items::replacement(&at),
         Lint::DocCommentDoubleSpaceLinebreaks => docs::line_breaks(&at),
-        Lint::DocLazyContinuation | Lint::DocMarkdown | Lint::DocOverindentedListItems => docs::text(&at, lint),
+        Lint::DocLazyContinuation | Lint::DocMarkdown | Lint::DocNestedRefdefs | Lint::DocOverindentedListItems => docs::text(&at, lint),
         Lint::DoubleComparisons => operators::double_comparison(&at),
         Lint::DoubleParens => expressions::without_parens(&at, "remove them"),
         Lint::ElidableLifetimeNames | Lint::NeedlessLifetimes => lifetimes::elided(&at),
         Lint::ExplicitWrite => prints::explicit_write(&at),
         Lint::FourForwardSlashes => texts::doc_comments(&at),
         Lint::IfNotElse => branches::swapped(&at),
-        Lint::IneffectiveOpenOptions => operators::write_option(&at),
         Lint::InfallibleDestructuringMatch => matches::destructured(&at),
         Lint::InitNumberedFields => operators::tuple_struct(&at),
         Lint::InlineFnWithoutBody => tokens::inline_attribute(&at),
@@ -282,13 +327,48 @@ pub(crate) fn of(
         Lint::UnusedUnit => control::unused_unit(&at),
         Lint::UselessConcat => texts::concat(&at),
         Lint::ZeroPtr => operators::null_pointer(&at),
-        _ => None,
+        _ => shown(lint, &at),
     }?;
-    if let [one] = out.edits.as_mut_slice() {
-        at.with_line_end(one);
-    }
-    out.edits.sort_by_key(|e| (e.start, e.end));
+    at.finish(&mut out);
+    out.or.iter_mut().for_each(|other| at.finish(other));
     Some(out)
+}
+
+/// [`of`] a lint whose edits `--fix` leaves alone, by clippy.
+fn shown(lint: Lint, at: &At<'_>) -> Option<Suggestion> {
+    match lint {
+        Lint::AlmostCompleteRange => statements::inclusive(at),
+        Lint::BlockScrutinee => statements::scrutinee(at),
+        Lint::BorrowedBox => types::borrowed_box(at),
+        Lint::DocSuspiciousFootnotes => docs::footnote(at),
+        Lint::EmptyLineAfterDocComments | Lint::EmptyLineAfterOuterAttr => lines::empty(at),
+        Lint::ExtraUnusedTypeParameters => signatures::unused_parameters(at),
+        Lint::InconsistentDigitGrouping | Lint::LargeDigitGroups | Lint::UnreadableLiteral | Lint::UnusualByteGroupings => {
+            numbers::grouped(at)
+        }
+        Lint::IneffectiveOpenOptions => operators::write_option(at),
+        Lint::ManualNonExhaustive => signatures::non_exhaustive(at),
+        Lint::MisrefactoredAssignOp => statements::assign_op(at),
+        Lint::MistypedLiteralSuffixes => numbers::mistyped(at),
+        Lint::NoMangleWithRustAbi => signatures::abi(at),
+        Lint::NonMinimalCfg => attributes::minimal_cfg(at),
+        Lint::OctalEscapes => numbers::octal_escape(at),
+        Lint::OnlyUsedInRecursion => signatures::unused_parameter(at),
+        Lint::RefOptionRef => types::option_ref(at),
+        Lint::ReserveAfterInitialization => statements::with_capacity(at),
+        Lint::ShouldPanicWithoutExpect => attributes::expected_panic(at),
+        Lint::SomeFilter => statements::then_some(at),
+        Lint::SuspiciousDocComments => docs::inner(at),
+        Lint::SuspiciousOpenOptions => statements::truncate(at),
+        Lint::TabsInDocComments => docs::tabs(at),
+        Lint::UnnecessarySelfImports => signatures::self_import(at),
+        Lint::UnusedAsyncTraitImpl => signatures::ready(at),
+        Lint::UpperCaseAcronyms => signatures::acronym(at),
+        Lint::UselessAttribute => attributes::inner(at),
+        Lint::VerboseBitMask => statements::trailing_zeros(at),
+        Lint::ZeroPrefixedLiteral => numbers::zero_prefixed(at),
+        _ => None,
+    }
 }
 
 impl At<'_> {
@@ -306,6 +386,13 @@ impl At<'_> {
     fn outermost<N: AstNode>(&self) -> Option<N> {
         let around = self.token()?.parent_ancestors().take_while(|n| n.text_range().start() == self.start || head_start(n) == self.start);
         around.filter_map(N::cast).filter(|n| head_start(n.syntax()) == self.start).last()
+    }
+
+    fn finish(&self, suggestion: &mut Suggestion) {
+        if let [one] = suggestion.edits.as_mut_slice() {
+            self.with_line_end(one);
+        }
+        suggestion.edits.sort_by_key(|e| (e.start, e.end));
     }
 
     /// What the file has in `range`.
@@ -331,6 +418,12 @@ impl At<'_> {
     fn indent(&self, at: TextSize) -> usize {
         let line = &self.text[self.text[..usize::from(at)].rfind('\n').map_or(0, |n| n + 1)..];
         line.find(|c: char| !c.is_whitespace()).unwrap_or(0)
+    }
+
+    /// What the line of `at` is indented with.
+    fn indentation(&self, at: TextSize) -> &str {
+        let line = &self.text[self.text[..usize::from(at)].rfind('\n').map_or(0, |n| n + 1)..];
+        &line[..self.indent(at)]
     }
 
     /// Clippy's `with_leading_whitespace`: `range` and the space before it, but not the end of a line comment, which would
@@ -387,13 +480,26 @@ fn insert(at: TextSize, text: &str) -> Edit {
 /// The suggestion that `--fix` applies.
 #[expect(clippy::unnecessary_wraps, reason = "every caller ends in it, and each may have none")]
 fn sure(help: impl Into<Cow<'static, str>>, edits: Vec<Edit>) -> Option<Suggestion> {
-    Some(Suggestion { help: help.into(), applicability: Applicability::MachineApplicable, edits })
+    Some(Suggestion { help: help.into(), applicability: Applicability::MachineApplicable, edits, or: Vec::new() })
 }
 
 /// A suggestion that `--fix` leaves alone.
 #[expect(clippy::unnecessary_wraps, reason = "as `sure`")]
 fn unsure(applicability: Applicability, help: impl Into<Cow<'static, str>>, edits: Vec<Edit>) -> Option<Suggestion> {
-    Some(Suggestion { help: help.into(), applicability, edits })
+    Some(Suggestion { help: help.into(), applicability, edits, or: Vec::new() })
+}
+
+/// [`unsure`] as most are.
+fn maybe(help: impl Into<Cow<'static, str>>, edits: Vec<Edit>) -> Option<Suggestion> {
+    unsure(Applicability::MaybeIncorrect, help, edits)
+}
+
+/// The first of `all`, with the others instead of it.
+fn either(all: impl IntoIterator<Item = Option<Suggestion>>) -> Option<Suggestion> {
+    let mut all = all.into_iter().flatten();
+    let mut first = all.next()?;
+    first.or.extend(all);
+    Some(first)
 }
 
 #[cfg(test)]

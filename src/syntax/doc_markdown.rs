@@ -105,6 +105,10 @@ pub(crate) enum Fix {
         len: usize,
         markers: String,
     },
+    /// `[]` goes after the `[label]` there, of as many bytes.
+    Label {
+        len: usize,
+    },
     /// As many spaces more go after the `len` bytes there.
     Indent {
         len: usize,
@@ -415,7 +419,12 @@ impl Reader<'_> {
                     if let Some((next, next_range)) = events.peek() {
                         let next_start = if matches!(next, Event::End(TagEnd::BlockQuote)) { next_range.end } else { next_range.start };
                         if let Some(refdef) = self.refdef(range.start..next_start) {
-                            (self.report)(Lint::DocNestedRefdefs, refdef.1, "link reference defined in quote", Fix::None);
+                            (self.report)(
+                                Lint::DocNestedRefdefs,
+                                refdef.1,
+                                "link reference defined in quote",
+                                Fix::Label { len: refdef.0.len() },
+                            );
                         }
                     }
                 }
@@ -503,7 +512,7 @@ impl Reader<'_> {
         let Some((next, next_range)) = next else { return 0 };
         let next_start = if matches!(next, Event::End(TagEnd::Item)) { next_range.end } else { next_range.start };
         if let Some((refdef, at)) = self.refdef(range.start..next_start) {
-            (self.report)(Lint::DocNestedRefdefs, at, "link reference defined in list item", Fix::None);
+            (self.report)(Lint::DocNestedRefdefs, at, "link reference defined in list item", Fix::Label { len: refdef.len() });
             return refdef.start - range.start;
         }
         let mut start = next_range.start;

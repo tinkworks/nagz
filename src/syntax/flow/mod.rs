@@ -17,6 +17,7 @@ mod pure_macros;
 pub(in crate::syntax) mod spanless;
 mod units;
 
+pub(crate) use assignments::{last_reserve, repeated_operand};
 pub(crate) use branches::peel_blocks_with_stmt;
 pub(crate) use options::Flow;
 pub(crate) use patterns::peel_blocks;

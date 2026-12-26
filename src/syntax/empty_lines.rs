@@ -11,7 +11,7 @@ use crate::Lint;
 use crate::modtree::attr_text;
 use crate::source::{cfg_attr, head_start};
 use ra_ap_syntax::ast::{self, AstNode};
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextRange, TextSize};
 
 /// What an attribute is when clippy looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +159,70 @@ fn stops(node: &SyntaxNode) -> Vec<Stop> {
         }
     }
     out
+}
+
+/// Whether the item `node` is there in every build, by its own attributes.
+pub(crate) fn stays(node: &SyntaxNode) -> bool {
+    let is_derive = |a: &str| a.starts_with("derive(");
+    crate::source::own_attrs(node).all(|a| is_derive(&a) || (kind(&a) == Kind::Kept && !a.starts_with("cfg(")))
+}
+
+/// A gap of empty lines between two of an item's attributes and doc comments, or between the last of them and the item.
+pub(crate) struct Gap {
+    /// The attributes and doc comments before it, and after the gap before.
+    pub(crate) before: Vec<SyntaxNode>,
+    /// The empty lines that are together, each from the end of the line before the first of them to that of the last.
+    pub(crate) empty: Vec<TextRange>,
+    /// Whether a comment is in it.
+    pub(crate) comment: bool,
+    /// What is after it: nothing when it is the item.
+    pub(crate) next: Option<SyntaxNode>,
+}
+
+/// The gaps before the item `node`; `None` where the build or a macro has a say in them.
+pub(crate) fn gaps(node: &SyntaxNode) -> Option<Vec<Gap>> {
+    if node.ancestors().skip(1).any(|n| super::items::may_be_rewritten(&n)) {
+        return None;
+    }
+    let start = head_start(node);
+    let mut out = Vec::new();
+    let mut before: Vec<SyntaxNode> = Vec::new();
+    // What is since the last attribute that stays.
+    let (mut empty, mut comment, mut hidden) = (Vec::new(), false, false);
+    let mut close = |before: &mut Vec<SyntaxNode>, empty: &mut Vec<TextRange>, comment: bool, hidden: bool, next: Option<SyntaxNode>| {
+        let empty = std::mem::take(empty);
+        if !(hidden || empty.is_empty() || before.is_empty()) {
+            out.push(Gap { before: std::mem::take(before), empty, comment, next });
+        }
+    };
+    for element in node.children_with_tokens().take_while(|e| e.text_range().start() < start) {
+        match element {
+            NodeOrToken::Token(space) if space.kind() == SyntaxKind::WHITESPACE => {
+                let (text, at) = (space.text(), space.text_range().start());
+                let (Some(first), Some(last)) = (text.find('\n'), text.rfind('\n')) else { continue };
+                if first < last {
+                    let place = |at: usize| TextSize::try_from(at).ok();
+                    empty.push(TextRange::new(at + place(first)?, at + place(last)?));
+                }
+            }
+            NodeOrToken::Token(token) => comment |= token.kind() == SyntaxKind::COMMENT,
+            NodeOrToken::Node(n) => {
+                match ast::Attr::cast(n.clone()).map(|a| kind(&attr_text(&a))) {
+                    None | Some(Kind::Kept) => {}
+                    Some(Kind::Gone) => {
+                        hidden = true;
+                        continue;
+                    }
+                    Some(Kind::Unknown | Kind::When { .. }) => return None,
+                }
+                close(&mut before, &mut empty, comment, hidden, Some(n.clone()));
+                (comment, hidden) = (false, false);
+                before.push(n);
+            }
+        }
+    }
+    close(&mut before, &mut empty, comment, hidden, None);
+    Some(out)
 }
 
 /// The finding. `rewritten` is for when the attributes not known are macros: they are gone, and gave the item back with
