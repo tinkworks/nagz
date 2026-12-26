@@ -2105,7 +2105,7 @@ difference in 12 of its 16 metrics and can't tell for 4.
 Ported from `compiler/rustc_lint/src/unused.rs` of rustc 1.100.1, in `src/syntax/unused.rs`. They are at warn as in rustc, and in preview, and have no suggestion yet.
 
 - rustc looks at parentheses and braces after macros are expanded. nagz knows what std's become (`(matches!(a, 1) && b)` needs its parentheses, `(vec![1] == b)` doesn't: read off real rustc in
-  editions 2018, 2021 and 2024) and says nothing where another macro's call decides.
+  editions 2018, 2021 and 2024, with each form of their arguments, as `todo!()` is a call and `todo!("a")` a block) and says nothing where another macro's call decides.
 - In edition 2024 braces around an argument drop its temporaries early, so `f({ g() })` is left alone there, as rustc does.
 - `path_statements` says "with no effect" where rustc says "drops value", when the type tells.
 - An `allow` on a statement directly in the block of an `if let` holds, which rustc passes over.
@@ -2115,8 +2115,8 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-26, Linux
 | lint | both | nagz only (false positives) | clippy only (false negatives) |
 |---|--:|--:|--:|
 | `path_statements` | 20 | 0 | 0 |
-| `unused_braces` | 54 | 0 | 0 |
-| `unused_parens` | 83 | 0 | 0 |
+| `unused_braces` | 59 | 0 | 0 |
+| `unused_parens` | 90 | 0 | 0 |
 
 **crates.io**: `python3 -I scripts/offline_registry.py run --nagz target/debug/nagz --lints <the 3> --work DIR --target DIR --out result.json -- <182 crates of a local cargo registry>`
 (2026-12-26, Linux, 4 vCPU, clippy 1.100.1); 101 of them build offline. Neither tool finds anything: published crates have none left. So the same crates were compared again with parentheses and braces

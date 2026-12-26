@@ -223,3 +223,16 @@ pub fn levels(b: bool, x: u8) {
         any({ x });
     }
 }
+
+pub fn macros_that_never_return() {
+    any({ panic!() });
+    any({ panic!("a") }); //~ unused_braces
+    any({ todo!() });
+    any({ todo!("a") }); //~ unused_braces
+}
+
+pub fn macros_that_never_return_2() {
+    any({ unreachable!("a") }); //~ unused_braces
+    any({ unimplemented!("a") }); //~ unused_braces
+    any({ dbg!(1, 2) }); //~ unused_braces
+}

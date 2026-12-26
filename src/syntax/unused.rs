@@ -4,7 +4,7 @@
 //! `util/parser.rs`. rustc looks at the parentheses and braces after macros are expanded, so where one matters nagz knows what those of std
 //! become ([`Shape`]), and says nothing for any other.
 
-use super::arguments::{OwnMacros, is_named, is_std, is_wrapper};
+use super::arguments::{OwnMacros, count, is_named, is_std, is_wrapper};
 use super::{Place, Sink, bare};
 use crate::source::head_start;
 use crate::work::{counted, step};
@@ -314,20 +314,27 @@ enum Shape {
     Call,
     /// A literal, with the place of the call itself.
     Place,
-    /// Another literal.
+    /// Another literal, or a tuple.
     Literal,
     /// It isn't one of std's that nagz knows.
     Unknown,
 }
 
-/// What std's macros become was read off real rustc 1.100.1, in the editions 2018, 2021 and 2024.
+/// What std's macros become was read off real rustc 1.100.1, in the editions 2018, 2021 and 2024, with each form of arguments: none, a string,
+/// a string with values, and more than one value.
 fn shape(call: &ast::MacroExpr, own: &OwnMacros<'_>) -> Shape {
     let Some(call) = call.macro_call() else { return Shape::Unknown };
     let Some(name) = call.path().and_then(|p| p.segment()?.name_ref()) else { return Shape::Unknown };
+    let arguments = || call.token_tree().and_then(|tree| count(tree.syntax(), own.year));
     let shape = match bare(name.text()) {
+        // `panicking::panic("..")` with nothing to say, and a block that formats with something.
+        "todo" | "unimplemented" | "unreachable" if arguments() == Some(0) => Shape::Call,
+        "panic" if own.year >= 2021 && arguments() == Some(0) => Shape::Call,
+        // `dbg!(a, b)` is `(dbg!(a), dbg!(b))`.
+        "dbg" if arguments().is_none_or(|count| count > 1) => Shape::Literal,
         "assert" | "assert_eq" | "assert_ne" | "dbg" | "debug_assert" | "debug_assert_eq" | "debug_assert_ne" | "eprint" | "eprintln"
-        | "matches" | "panic" | "print" | "println" | "try" => Shape::Block,
-        "format" | "format_args" | "option_env" | "todo" | "unimplemented" | "unreachable" | "vec" | "write" | "writeln" => Shape::Call,
+        | "matches" | "panic" | "print" | "println" | "todo" | "try" | "unimplemented" | "unreachable" => Shape::Block,
+        "format" | "format_args" | "option_env" | "vec" | "write" | "writeln" => Shape::Call,
         "column" | "file" | "line" => Shape::Place,
         "cfg" | "concat" | "env" | "include_bytes" | "include_str" | "module_path" | "stringify" => Shape::Literal,
         _ => Shape::Unknown,
@@ -690,8 +697,8 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
              statement has no effect, as only the type tells"
         }
         Lint::UnusedBraces => {
-            "braces that a macro writes or that are in another macro's arguments, and those around a macro that isn't one of std's that nagz knows; a block \
-             that a `cfg` leaves one value"
+            "braces that a macro writes or that are in another macro's arguments, and those around a macro that isn't one of std's that nagz knows; those \
+             around an `option_env!` of a name that isn't set, as an argument in edition 2024; a block that a `cfg` leaves one value"
         }
         _ => {
             "parentheses that a macro writes or that are in another macro's arguments, and those around a macro that isn't one of std's that nagz knows; \
@@ -742,6 +749,16 @@ mod tests {
             assert_eq!(columns(lint, "a = (m!()); a = { m!() }; if (a == m!()) {} let a = (m!() + 1);"), NONE);
         }
         assert_eq!(columns(Lint::UnusedParens, "let a = (vec![1]); if (matches!(a, b) && c) {} if (c && matches!(a, b)) {}"), [9, 51]);
+        // What some become hangs on their arguments, and on the edition.
+        let of = |text: &str, year| found(Lint::UnusedParens, &format!("fn f() {{ if ({text} || b) {{}} }}"), year).len();
+        for name in ["todo", "unimplemented", "unreachable"] {
+            assert_eq!(
+                [of(&format!("{name}!()"), 2024), of(&format!("{name}!(\"a\")"), 2024), of(&format!("{name}!(\"{{}}\", a)"), 2018)],
+                [1, 0, 0]
+            );
+        }
+        assert_eq!([of("panic!()", 2018), of("panic!()", 2021), of("panic!(\"a\")", 2021)], [0, 1, 0]);
+        assert_eq!([of("dbg!()", 2024), of("dbg!(a,)", 2024), of("dbg!(a, b)", 2024)], [0, 0, 1]);
         // One that has the name of one of std's.
         assert_eq!(found(Lint::UnusedParens, "macro_rules! vec { () => { {} } }\nfn f() { let a = (vec![] + 1); }", 2024), []);
     }

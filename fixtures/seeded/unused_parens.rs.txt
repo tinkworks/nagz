@@ -288,3 +288,22 @@ pub fn levels(b: bool, x: u8) {
         _ => {}
     }
 }
+
+pub fn macros_that_never_return(b: bool) {
+    if (todo!("a") || b) {}
+    if (todo!() || b) {} //~ unused_parens
+    if (panic!("a") || b) {}
+    if (panic!() || b) {} //~ unused_parens
+}
+
+pub fn macros_that_never_return_2(b: bool) {
+    let x = (unreachable!("a") || b);
+    let x = (unreachable!() || b); //~ unused_parens
+    let x = (unimplemented!("a{}", b) || b);
+    let x = (unimplemented!() || b); //~ unused_parens
+}
+
+pub fn a_macro_of_two(x: u8) {
+    let y = (dbg!(x, 2) == (1, 2)); //~ unused_parens
+    let y = (dbg!(x) == 1);
+}

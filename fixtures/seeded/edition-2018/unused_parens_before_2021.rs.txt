@@ -1,0 +1,11 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+// Before edition 2021 `panic!()` is a block, and from it a call.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(unused_parens)]
+
+pub fn macros_that_never_return(b: bool) {
+    if (panic!() || b) {}
+    if (b || panic!()) {} //~ unused_parens
+    if (todo!("a") || b) {}
+    if (todo!() || b) {} //~ unused_parens
+}
