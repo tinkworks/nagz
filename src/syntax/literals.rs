@@ -5,6 +5,7 @@ use super::{Place, Sink, arguments};
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{SyntaxKind, SyntaxNode, TextSize};
+use std::borrow::Cow;
 
 pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     let Some(token) = ast::Literal::cast(node.clone()).map(|l| l.token()) else { return };
@@ -114,6 +115,24 @@ pub(crate) fn grouped(text: &str) -> Option<String> {
 /// The number `text`, which ends in a suffix without its letter, with that.
 pub(crate) fn with_letter(text: &str) -> Option<String> {
     Number::of(text)?.with_letter()
+}
+
+/// What clippy says of the hexadecimal number `text` in both cases.
+pub(crate) fn in_one_case(text: &str) -> Option<Cow<'static, str>> {
+    let suffix = Number::of(text)?.suffix;
+    let digits = text.strip_prefix("0x")?.strip_suffix(suffix)?;
+    let (digits, suffix) =
+        if suffix.is_empty() { (digits, String::new()) } else { (digits.strip_suffix('_').unwrap_or(digits), format!("_{suffix}")) };
+    Some(format!("consider using `0x{}{suffix}` or `0x{}{suffix}`", digits.to_lowercase(), digits.to_uppercase()).into())
+}
+
+/// What clippy says of the decimal number `text` that is taken for its bits.
+pub(crate) fn in_other_bases(text: &str) -> Option<Cow<'static, str>> {
+    let number = Number::of(text)?;
+    let value: u128 = number.integer.replace('_', "").parse().ok()?;
+    let to = |digits: String| grouped(&format!("{digits}{}", number.suffix));
+    let (binary, hex, octal) = (to(format!("{value:#b}"))?, to(format!("{value:#x}"))?, to(format!("{value:#o}"))?);
+    Some(format!("use binary ({binary}), hex ({hex}), or octal ({octal}) notation for better readability").into())
 }
 
 /// A number as it is written.

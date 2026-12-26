@@ -11,6 +11,7 @@ use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, ArithOp, AstNode, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize};
 use spanless::peel;
+use std::borrow::Cow;
 
 /// The first Rust that has `TryFrom` (`checked_conversions`).
 const TRY_FROM: u32 = 34;
@@ -518,6 +519,25 @@ fn legacy_import(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>
             sink(Lint::LegacyNumericConstants, node, leaf.at, message.into());
         }
     }
+}
+
+/// What clippy says to do about the import at `at` of the `use` `node`.
+pub(crate) fn help_for_legacy_import(node: &SyntaxNode, at: TextSize) -> Option<Cow<'static, str>> {
+    let mut leaves = Vec::new();
+    imports(&ast::Use::cast(node.clone())?.use_tree()?, &[], &mut leaves);
+    let leaf = leaves.into_iter().find(|leaf| leaf.at == at)?;
+    if leaf.name.as_deref() == Some("_") {
+        return Some("remove this import".into());
+    }
+    if let Some((module, name)) = legacy_const(&leaf.path) {
+        let constant = format!("the associated constant `{module}::{name}`");
+        return Some(format!("remove this import and use {constant} from the primitive type instead").into());
+    }
+    if !leaf.glob {
+        return Some("remove this import".into());
+    }
+    let module = leaf.path.last()?;
+    Some(format!("remove this import and use associated constants `{module}::<CONST>` from the primitive type instead").into())
 }
 
 /// The module and the name of the constant of std's that the path `node` leads to, when it isn't written as `u32::MAX` already.
