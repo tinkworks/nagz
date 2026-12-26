@@ -52,6 +52,19 @@ class Suggestions(unittest.TestCase):
         self.assertEqual(wrong, {("src/lib.rs", 2, 1, "clippy::a")})
         self.assertEqual(missing, {("src/lib.rs", 3, 1, "clippy::a")})
 
+    def test_help_without_an_edit_is_compared_by_itself(self):
+        def said(line, *helps):
+            link = "for further information visit https://rust-lang.github.io/rust-clippy/x"
+            finding = self.finding(line, (1, 2, "x"))
+            finding["children"] = [{"level": "help", **finding["children"][0]}, {"level": "note", "message": "a note", "spans": []}]
+            finding["children"] += [{"level": "help", "message": m, "spans": []} for m in (*helps, link)]
+            return finding
+        theirs, ours = sb.helps([said(1, "a", "b"), said(2, "a"), said(3, "a"), said(4)]), sb.helps([said(1, "a", "b"), said(2, "b"), said(3), said(4, "a")])
+        self.assertEqual(theirs["src/lib.rs", 1, 1, "clippy::a"], ["a", "b"])
+        wrong, missing = sb.compare_helps(theirs, ours)
+        self.assertEqual({at[1] for at in wrong}, {2, 4})
+        self.assertEqual({at[1] for at in missing}, {3})
+
 
 class Compiled(unittest.TestCase):
     def test_what_clippy_read_is_the_files_of_the_dep_info_and_the_manifest(self):

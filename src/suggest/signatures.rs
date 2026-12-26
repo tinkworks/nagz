@@ -32,13 +32,28 @@ pub(super) fn abi(at: &At<'_>) -> Option<Suggestion> {
 /// Without the type parameters that the finding names.
 pub(super) fn unused_parameters(at: &At<'_>) -> Option<Suggestion> {
     let function = ast::Fn::cast(at.node.clone())?;
-    let (names, help) = if let Some((_, names)) = at.said.split_once("in function definition: ") {
-        (names.split(", ").collect(), "consider removing the parameters")
-    } else {
-        (vec![at.said.split('`').nth(1)?], "consider removing the parameter")
-    };
-    let places = crate::signatures::places_of_unused(&function, &names)?;
-    maybe(help, places.into_iter().map(|place| edit(place, "")).collect())
+    let places = crate::signatures::places_of_unused(&function, &unused(at.said)?)?;
+    maybe(remove_unused(at.said), places.into_iter().map(|place| edit(place, "")).collect())
+}
+
+/// The names of the parameters in what the finding says.
+fn unused(said: &str) -> Option<Vec<&str>> {
+    match said.split_once(LIST) {
+        Some((_, names)) => Some(names.split(", ").collect()),
+        None => Some(vec![said.split('`').nth(1)?]),
+    }
+}
+
+const LIST: &str = "in function definition: ";
+
+pub(super) fn remove_unused(said: &str) -> &'static str {
+    if said.contains(LIST) { "consider removing the parameters" } else { "consider removing the parameter" }
+}
+
+/// Does a where-clause bound one of the parameters that the finding names? Without them it would be left with nothing to bound.
+pub(super) fn has_a_where_bound(at: &At<'_>) -> bool {
+    let function = ast::Fn::cast(at.node.clone());
+    function.zip(unused(at.said)).is_some_and(|(function, names)| crate::signatures::is_bound_in_a_where(&function, &names))
 }
 
 /// `a` as `_a`.

@@ -75,8 +75,9 @@ pub(crate) use idioms::{
     parenthesized, peel_parens, zero_to,
 };
 pub(crate) use idioms::{gap, is_null_call};
-pub(crate) use literals::{grouped, with_letter};
+pub(crate) use literals::{grouped, in_one_case, in_other_bases, with_letter};
 pub(crate) use macro_calls::usual as usual_brace;
+pub(crate) use numbers::help_for_legacy_import;
 #[cfg(feature = "types")]
 pub(crate) use uses::{is_trait_of, say_disallowed};
 

@@ -306,8 +306,9 @@ fn found(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) -> Found {
 pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, out: &mut Vec<(PathBuf, Finding)>) {
     for ((path, At { line, column }), levels) in found(krate, config, texts) {
         crate::work::found(Lint::MacroMetavarsInUnsafe);
-        let finding =
-            |level| Finding { lint: Lint::MacroMetavarsInUnsafe, level, line, column, message: MESSAGE.to_string(), suggestion: None };
+        let lint = Lint::MacroMetavarsInUnsafe;
+        let suggestion = crate::suggest::always_of(lint);
+        let finding = |level| Finding { lint, level, line, column, message: MESSAGE.to_string(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(|level| (path.clone(), finding(level))));
     }
 }

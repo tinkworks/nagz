@@ -129,6 +129,8 @@ pub struct Config {
     pub allow_print_in_tests: bool,
     /// The crate root has `#![no_std]`.
     pub no_std: bool,
+    /// Or one of the package's roots names it, maybe under a `cfg_attr`.
+    pub(crate) names_no_std: bool,
     /// The package's edition: 2015 when its `Cargo.toml` has none, and 2024 for a file without one.
     pub edition: u16,
     /// The edition of a root manifest's `[workspace.package]`, which a member takes with `.workspace = true`.
@@ -290,6 +292,7 @@ impl Default for Config {
             allow_dbg_in_tests: false,
             allow_print_in_tests: false,
             no_std: false,
+            names_no_std: false,
             edition: 2024,
             workspace_package: None,
             lint_fractions: true,
@@ -603,6 +606,7 @@ impl Config {
         let (levels, no_std) = crate::source::crate_attrs(root_source);
         self.crate_levels.extend(levels);
         self.no_std |= no_std;
+        self.names_no_std |= root_source.contains("no_std");
     }
 
     /// This without the levels [`Config::allow_from_crate_root`] added: what a walk from a crate's root, which reads

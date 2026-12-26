@@ -150,7 +150,10 @@ nearest directory's `include!` is for tests and another module loads the file. T
 
 For 115 of its lints (`LINTS` in `src/suggest/mod.rs`) nagz says what clippy would write instead: a `= help:` line under the finding, and in `json` a
 child with clippy's `help`, `suggested_replacement` and `suggestion_applicability` for each edit, which is what rustfix reads. Where clippy
-has more than one for a finding, as `12` and `0o12` for `012`, each has a line and a child. The rest of #108's lints have none yet.
+has more than one for a finding, as `12` and `0o12` for `012`, each has a line and a child.
+
+Clippy also says what to do without an edit: "consider refactoring to an associated function". nagz has that help for 41 more lints (`ALONE` in
+`src/suggest/helps.rs`), and beside the edits of those of the 115 that clippy has it for. It is a `= help:` line and a child with no spans, before those with an edit.
 
 `nagz --fix` applies the suggestions that clippy marks as machine-applicable, of the findings that the run would report, and then reports what is
 left, with the exit code of that. Like `cargo clippy --fix`:
@@ -221,7 +224,18 @@ Some lints whose edits clippy marks as machine-applicable have none here at all:
 of the glob), `from_over_into` (its help has the path of the type in the crate), and `missing_enforced_import_renames`, whose edit leaves every use of
 the old name behind. `cargo clippy --fix` takes such an edit back when the crate no longer compiles, and nagz can't. The help of the last is in what the finding says.
 
-`scripts/scoreboard.py fixtures --check` compares each suggestion on the fixtures with clippy's, help and edits, and what `cargo clippy --fix` and
+There is no help without an edit where clippy has one:
+
+- `from_over_into`, `inherent_to_string` and `inherent_to_string_shadow_display`: it has the path of the type in the crate, or turns on what the crate defines;
+- `octal_escapes`: clippy says that `\0` is always null for the first of a crate only;
+- `empty_loop` in a package with `no_std` in its `src/lib.rs`, its `src/main.rs` or the file: clippy says something else in a crate that has it;
+- `unneeded_field_pattern` in a macro's arguments, and where a field has an attribute;
+- `must_use_unit` beside an attribute that may be a macro;
+- what `--types` alone finds, as `await_holding_lock`.
+
+Nor does nagz have clippy's notes, as "if this value is `None`, it will panic".
+
+`scripts/scoreboard.py fixtures --check` compares each suggestion on the fixtures with clippy's, help and edits, the help without an edit, and what `cargo clippy --fix` and
 `nagz --fix` write of the fixtures of each lint, with that lint alone on. One that differs fails it, and it lists where nagz has none.
 
 ### Leave files out
