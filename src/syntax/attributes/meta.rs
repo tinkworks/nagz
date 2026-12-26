@@ -188,18 +188,15 @@ fn parse(pieces: &[Piece]) -> Option<Meta> {
 }
 
 fn whole(pieces: &[Piece]) -> Option<Meta> {
-    let mut parser = Parser { pieces, at: 0, depth: 0 };
+    let mut parser = Parser { pieces, at: 0 };
     let meta = parser.meta()?;
     (parser.at == pieces.len()).then_some(meta)
 }
 
-/// How deep one meta item may be in another: a longer chain is no attribute that clippy has anything to say of either.
-const DEEPEST: usize = 64;
-
+/// It recurses for each level, of which rustc takes any number: [`crate::nesting`] refuses a file with too many.
 struct Parser<'p> {
     pieces: &'p [Piece],
     at: usize,
-    depth: usize,
 }
 
 impl Parser<'_> {
@@ -245,16 +242,6 @@ impl Parser<'_> {
     }
 
     fn meta(&mut self) -> Option<Meta> {
-        if self.depth >= DEEPEST {
-            return None;
-        }
-        self.depth += 1;
-        let meta = self.meta_inside();
-        self.depth -= 1;
-        meta
-    }
-
-    fn meta_inside(&mut self) -> Option<Meta> {
         let start = self.peek()?.range;
         let mut path = Vec::new();
         if self.path_separator() {
@@ -306,8 +293,11 @@ fn is_literal(text: &str) -> bool {
         || is_prefixed_string(text)
 }
 
-/// `r"a"`, `r#"a"#`, `b"a"`, `br"a"`, `c"a"`, `b'a'`.
+/// `r"a"`, `r#"a"#`, `b"a"`, `br"a"`, `c"a"`, `b'a'`, and not `r#a`, which is a name.
 fn is_prefixed_string(text: &str) -> bool {
+    if text.strip_prefix("r#").is_some_and(|rest| !rest.starts_with(['"', '#'])) {
+        return false;
+    }
     let rest = text.trim_start_matches(['b', 'c', 'r']);
     rest.len() < text.len() && text.len() - rest.len() <= 2 && rest.starts_with(['"', '#', '\''])
 }
@@ -336,6 +326,9 @@ mod tests {
         assert!(attr("#[a(b,)]").meta.is_some());
         assert_eq!(attr("#[unsafe(no_mangle)]").meta.expect("unwrapped").path, ["no_mangle"]);
         assert_eq!(attr("#[must_use = \"a\\u{62}\\x63\"]").meta.expect("a value").value_str().as_deref(), Some("abc"));
+        let raw = attr("#[a(r#all(), r#b = 1, r#\"c\"#, r##\"d\"##)]").meta.expect("a list");
+        let names: Vec<_> = raw.list().expect("a list").iter().map(|item| item.meta().and_then(Meta::ident)).collect();
+        assert_eq!(names, [Some("all"), Some("b"), None, None]);
         assert_eq!(attr("#[a(-1, true)]").meta.expect("a list").list().map(<[_]>::len), Some(2));
     }
 

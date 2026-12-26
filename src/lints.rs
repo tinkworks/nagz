@@ -1679,7 +1679,9 @@ impl Lint {
                  out, which clippy never loads"
             }
             Lint::DeprecatedClippyCfgAttr | Lint::NonMinimalCfg | Lint::UnnecessaryClippyCfg => {
-                "an attribute in a module file that a `cfg` leaves out, which clippy never loads"
+                "an attribute in a file that rustc doesn't read as a module here, which is reported where nagz can't tell that: its `mod` is under a \
+                 `cfg` that nagz can't tell to be off here, or an `include!` loads it and a macro or an `include!` of a path that isn't written \
+                 out may load any file"
             }
             Lint::DeprecatedSemver | Lint::UselessAttribute => {
                 "an attribute that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
@@ -1695,7 +1697,9 @@ impl Lint {
                  on a feature or a target, are left out of the comparison; an `#![..]` of a module's file against an attribute on its \
                  `mod` declaration, in another file"
             }
-            Lint::FourForwardSlashes => "an item under a `cfg` that nagz can't tell to be off here, which is reported",
+            Lint::FourForwardSlashes => {
+                "an item under a `cfg` that nagz can't tell to be off here, which is reported; one in a macro's arguments that the macro hands on whole"
+            }
             Lint::InlineFnWithoutBody | Lint::ReprPackedWithoutAbi => {
                 "an item that a `macro_rules!` body writes, which clippy reports where it is written when the macro is called; a \
                  `cfg_attr` that depends on a feature or a target"

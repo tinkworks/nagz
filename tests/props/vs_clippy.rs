@@ -570,6 +570,86 @@ fn a_file_that_a_macros_mod_loads_has_the_levels_on_the_mod() {
     }
 }
 
+/// #136: clippy looks for the lints that run before a file is expanded in the files that a `mod` loads. An `include!` is still a call then, so
+/// what it loads has none of them, and a file that both load has them once.
+#[test]
+fn a_file_that_an_include_loads_has_no_lint_that_runs_before_macros() {
+    let code = "#[cfg_attr(rustfmt, rustfmt_skip)]\npub fn a() {}\n#[cfg_attr(feature = \"cargo-clippy\", allow(dead_code))]\npub fn b() {}\n\
+                #[cfg(all())]\npub fn c() {}\n#[cfg_attr(clippy, allow(clippy::todo))]\npub fn d() {}\npub fn e() -> Vec<u8> {\n    vec!{1, 2}\n}\n\
+                pub fn f() -> u8 {\n    return 1;\n}\n";
+    let manifest = format!("{MANIFEST_2021}[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+    let deeper = format!("{code}pub mod deep;\n");
+    // The root, the file that it includes, one that that file's `mod` loads, and in which of the two clippy has the early ones.
+    for (root, file, below, early) in [
+        ("pub mod m { include!(\"part.rs\"); }\n", code, None, &[][..]),
+        ("pub mod m { include!(concat!(\"pa\", \"rt.rs\")); }\n", code, None, &[]),
+        ("pub mod part;\npub mod m { include!(\"part.rs\"); }\n", code, None, &["src/part.rs"]),
+        ("pub mod m { include!(\"part.rs\"); }\n", &deeper, Some("src/deep.rs"), &["src/deep.rs"]),
+        ("pub fn g() { #[path = \"part.rs\"] pub mod part; part::a(); }\n", code, None, &["src/part.rs"]),
+    ] {
+        let files = [("Cargo.toml", &*manifest), ("src/lib.rs", root), ("src/part.rs", file)].into_iter().chain(below.map(|b| (b, code)));
+        let files = files.map(|(path, text)| (path.to_string(), text.to_string())).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{root}: it doesn't compile:\n{e}"));
+        assert_eq!(ours, theirs, "{root}");
+        for (lint, only) in [
+            ("clippy::deprecated_cfg_attr", true),
+            ("clippy::deprecated_clippy_cfg_attr", true),
+            ("clippy::non_minimal_cfg", true),
+            ("clippy::nonstandard_macro_braces", true),
+            ("clippy::unnecessary_clippy_cfg", true),
+            ("clippy::needless_return", false),
+        ] {
+            let has: BTreeSet<&str> = theirs.iter().filter(|f| f.2 == lint).map(|f| f.0.as_str()).collect();
+            let all = std::iter::once("src/part.rs").chain(below).collect();
+            assert_eq!(has, if only { early.iter().copied().collect() } else { all }, "{lint} at {root}");
+        }
+    }
+}
+
+/// #136: the difference that `scoreboard/proven.toml` explains for three lints. rustc never reads the file of a `mod` that a `cfg` leaves
+/// out, so clippy has nothing there. nagz can't tell that this one is left out, as the build script may turn the feature on, and what it
+/// reports is what clippy has in the build with the feature.
+#[test]
+fn an_attribute_in_a_file_that_clippy_never_reads_is_as_wrong_as_in_one_that_it_does() {
+    let module = include_str!("../more-correct/off_module.rs.txt");
+    let run = |default: &str| {
+        let manifest =
+            format!("{MANIFEST_2021}[features]\ndefault = [{default}]\non = []\n[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+        let files = [
+            ("Cargo.toml", &*manifest),
+            ("build.rs", "fn main() {}\n"),
+            ("src/lib.rs", "#[cfg(feature = \"on\")]\npub mod off;\n"),
+            ("src/off.rs", module),
+        ];
+        let files = files.map(|(path, text)| (path.to_string(), text.to_string())).into_iter().collect();
+        compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"))
+    };
+    let (off, ours) = run("");
+    let (on, ours_on) = run("\"on\"");
+    assert_eq!(off, BTreeSet::new());
+    assert_eq!((&ours, &ours_on), (&on, &on));
+    let lints: Vec<&str> = on.iter().map(|f| f.2.as_str()).collect();
+    assert_eq!(lints, ["clippy::non_minimal_cfg", "clippy::deprecated_clippy_cfg_attr", "clippy::unnecessary_clippy_cfg"]);
+}
+
+/// #136: a name in an attribute may be raw, and rustc sets no limit on how deep a `cfg` nests.
+#[test]
+fn an_attribute_with_raw_names_or_many_levels_is_read_as_clippy_reads_it() {
+    let lib = format!(
+        "#[cfg(r#all())]\npub fn a() {{}}\n#[r#cfg(any(r#unix))]\npub fn b() {{}}\n#[cfg_attr(clippy, r#allow(clippy::todo))]\npub fn c() {{}}\n\
+         #[cfg_attr(r#clippy, allow(r#clippy::todo))]\npub fn d() {{}}\n#[cfg_attr(r#feature = \"cargo-clippy\", allow(dead_code))]\npub fn e() {{}}\n\
+         #[cfg({}unix{})]\npub fn f() {{}}\n",
+        "all(".repeat(100),
+        ")".repeat(100)
+    );
+    let manifest = format!("{MANIFEST_2021}[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines: BTreeSet<u32> = theirs.iter().map(|f| f.1).collect();
+    assert_eq!(lines, [1, 3, 5, 7, 9, 11].into(), "{theirs:?}");
+}
+
 /// #42: seed 72 at 300 cases. rustc takes a primitive's name that a `use` gives to a module for the primitive.
 #[test]
 fn a_primitive_keeps_its_name_beside_a_module_that_a_use_calls_so() {
