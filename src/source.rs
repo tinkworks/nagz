@@ -1476,7 +1476,9 @@ pub(crate) fn needs_test(attr: &str) -> bool {
     let cfg = attr.strip_prefix("cfg(").and_then(|rest| rest.strip_suffix(')'));
     match cfg {
         Some(of) => {
-            of == "test" || (of.contains("test") && cfg::together([of]) == Some(true) && cfg::together([of, "not(test)"]) == Some(false))
+            let none = &cfg::MaybeSet::default();
+            let together = |of: &[&str]| cfg::together(of.iter().copied(), none);
+            of == "test" || (of.contains("test") && together(&[of]) == Some(true) && together(&[of, "not(test)"]) == Some(false))
         }
         None => !attr.starts_with("cfg_attr(") && is_test_attr(attr),
     }

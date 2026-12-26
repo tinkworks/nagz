@@ -1432,8 +1432,7 @@ outside tests only when a member of the workspace, or a package that one depends
 `has_x`: a `rustflags` in cargo's configuration (`CARGO_HOME`'s too) or the environment, or the
 package's build script. nagz doesn't see which names a script sets, so any name counts beside one, which can be a finding too many;
 only those of other tools, such as `fuzzing`, `coverage` or `docsrs`, don't unless the script's own text has the name. `feature = "cargo-clippy"`, which clippy once set, is off in a package that doesn't declare
-that feature. The lints that wait for the whole crate
-(`missing_safety_doc`, `module_inception`, `macro_metavars_in_unsafe`, `unused_async` of a `pub` function) say nothing of code under one all the same. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
+that feature. A target with `required-features` counts only when all of them are on. `dep/x` is on when the
 dependency has `x` on: nagz sees that for a package in the tree, and assumes it for one from a registry.
 A `cfg_attr` for a feature or a target sets its level where its predicate is known to hold here, and only for code that the same
 run has: `#![cfg_attr(not(feature = "x"), forbid(unsafe_code))]` says nothing of code under `cfg(feature = "x")`. The target is

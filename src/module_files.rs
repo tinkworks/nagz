@@ -121,7 +121,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
 /// `definition_in_module_root`: what each `mod.rs` defines, however the crate loads it. The outline of a file doesn't say where its items are, so
 /// those files alone are parsed for it, and only where something turns it on.
 fn definitions(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut Add<'_>) {
-    let lint = Lint::DefinitionInModuleRoot;
+    let (lint, may) = (Lint::DefinitionInModuleRoot, &krate.may_be_set);
     for load in krate.loads.iter().filter(|load| load.file.ends_with("mod.rs")) {
         let module = &krate.modules[load.module];
         let Some(text) = texts.read(&load.file) else { continue };
@@ -140,7 +140,7 @@ fn definitions(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut 
                 if child.kind() == SyntaxKind::MODULE {
                     continue;
                 }
-                let Some(own) = attrs_of(metas(&child)) else { continue };
+                let Some(own) = attrs_of(metas(&child, may), may) else { continue };
                 let attrs = around.then(&own);
                 if defines(&child) {
                     let (line, column) = lines.position(&text, head_start(&child));

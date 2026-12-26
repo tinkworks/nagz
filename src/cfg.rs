@@ -71,6 +71,44 @@ fn settled(atom: &str) -> Option<bool> {
     }
 }
 
+/// The names that [`settled`] has off and that something in a package may set all the same, as its features say ([`of_cfg`]): `docsrs` where
+/// its build script has the name. Of a file that says none of them nothing hangs on these.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MaybeSet(Vec<String>);
+
+impl MaybeSet {
+    /// Those of a package with the features `on`.
+    pub(crate) fn of(on: &BTreeSet<String>) -> MaybeSet {
+        let names = on.iter().filter_map(|name| name.strip_prefix("cfg:"));
+        MaybeSet(names.filter(|name| settled(name) == Some(false)).map(String::from).collect())
+    }
+
+    /// Those that `text` has.
+    pub(crate) fn named_in(&self, text: &str) -> MaybeSet {
+        MaybeSet(self.0.iter().filter(|name| text.contains(name.as_str())).cloned().collect())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// [`settled`], but for these.
+    fn settled(&self, atom: &str) -> Option<bool> {
+        settled(atom).filter(|_| !self.0.iter().any(|name| name == atom))
+    }
+
+    /// [`known`] where these may be set.
+    pub(crate) fn known(&self, text: &str) -> Option<bool> {
+        eval(&parse(&read(text)), &|atom| self.settled(atom))
+    }
+}
+
+impl std::fmt::Display for MaybeSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.join(","))
+    }
+}
+
 /// The feature that clippy once set in every package, and that nothing does now.
 pub(crate) const OLD_CLIPPY: &str = "cargo-clippy";
 
@@ -475,11 +513,11 @@ pub(crate) fn known_in(text: &str, on: &BTreeSet<String>) -> Option<bool> {
     eval(&parse(&read(text)), &|atom| settled_in(atom, on))
 }
 
-fn atoms<'a>(cfg: &Cfg<'a>, out: &mut BTreeSet<&'a str>) {
+fn atoms<'a>(cfg: &Cfg<'a>, may: &MaybeSet, out: &mut BTreeSet<&'a str>) {
     match cfg {
-        Cfg::All(of) | Cfg::Any(of) => of.iter().for_each(|c| atoms(c, out)),
-        Cfg::Not(of) => atoms(of, out),
-        Cfg::Atom(name) if settled(name).is_none() => {
+        Cfg::All(of) | Cfg::Any(of) => of.iter().for_each(|c| atoms(c, may, out)),
+        Cfg::Not(of) => atoms(of, may, out),
+        Cfg::Atom(name) if may.settled(name).is_none() => {
             out.insert(name);
         }
         Cfg::Atom(_) => {}
@@ -554,47 +592,47 @@ pub(crate) fn spend(fuel: &Cell<usize>, cases: usize) -> bool {
     left.is_some()
 }
 
-/// Can one build of clippy's have every predicate in `texts`? `None` when there are too many names to try, or `fuel`
+/// Can one build of clippy's have every predicate in `texts`, where the names of `may` may be set? `None` when there are too many names to try, or `fuel`
 /// (one for each case tried) has too little left: which answer is then the safe one, the caller knows.
-pub(crate) fn together_within<'a>(texts: impl IntoIterator<Item = &'a str>, fuel: &Cell<usize>) -> Option<bool> {
+pub(crate) fn together_within<'a>(texts: impl IntoIterator<Item = &'a str>, may: &MaybeSet, fuel: &Cell<usize>) -> Option<bool> {
     let read: Vec<Cow<'_, str>> = texts.into_iter().map(read).collect();
     let all = Cfg::All(read.iter().map(|t| parse(t)).collect());
     let mut names = BTreeSet::new();
-    atoms(&all, &mut names);
+    atoms(&all, may, &mut names);
     let names: Vec<&str> = names.into_iter().collect();
     if names.len() > MAX_ATOMS || !spend(fuel, 1 << names.len()) {
         return None;
     }
     Some((0u32..1 << names.len()).any(|case| {
         let on = |i: usize| case >> i & 1 == 1;
-        let value = |atom: &str| settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
+        let value = |atom: &str| may.settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
         possible(&names, on) && eval(&all, &value) == Some(true)
     }))
 }
 
 /// [`together_within`], with as much as it takes.
-pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<bool> {
-    together_within(texts, &Cell::new(usize::MAX))
+pub(crate) fn together<'a>(texts: impl IntoIterator<Item = &'a str>, may: &MaybeSet) -> Option<bool> {
+    together_within(texts, may, &Cell::new(usize::MAX))
 }
 
 /// Whether every build of clippy's that has all the predicates in `premise` has all of `conclusion`. Only a proof says
 /// yes: too many names to try, too little `fuel`, or one build that has the one and lacks the other, say no. A name that
-/// isn't known is one that a build may or may not have, so it implies only itself.
-pub(crate) fn implies(premise: &[&str], conclusion: &[&str], fuel: &Cell<usize>) -> bool {
+/// isn't known, those of `may` too, is one that a build may or may not have, so it implies only itself.
+pub(crate) fn implies(premise: &[&str], conclusion: &[&str], may: &MaybeSet, fuel: &Cell<usize>) -> bool {
     let (premise, conclusion): (Vec<Cow<'_, str>>, Vec<Cow<'_, str>>) =
         (premise.iter().copied().map(read).collect(), conclusion.iter().copied().map(read).collect());
     let (premise, conclusion) =
         (Cfg::All(premise.iter().map(|t| parse(t)).collect()), Cfg::All(conclusion.iter().map(|t| parse(t)).collect()));
     let mut names = BTreeSet::new();
-    atoms(&premise, &mut names);
-    atoms(&conclusion, &mut names);
+    atoms(&premise, may, &mut names);
+    atoms(&conclusion, may, &mut names);
     let names: Vec<&str> = names.into_iter().collect();
     if names.len() > MAX_ATOMS || !spend(fuel, 1 << names.len()) {
         return false;
     }
     (0u32..1 << names.len()).all(|case| {
         let on = |i: usize| case >> i & 1 == 1;
-        let value = |atom: &str| settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
+        let value = |atom: &str| may.settled(atom).or_else(|| names.iter().position(|n| *n == atom).map(on));
         !possible(&names, on) || eval(&premise, &value) != Some(true) || eval(&conclusion, &value) == Some(true)
     })
 }
@@ -659,7 +697,7 @@ pub(crate) fn targets_with<'a>(texts: impl IntoIterator<Item = &'a str>) -> Targ
     let plain: Vec<String> = texts.into_iter().map(plain).collect();
     let all = Cfg::All(plain.iter().map(|t| parse(t)).collect());
     let mut names = BTreeSet::new();
-    atoms(&all, &mut names);
+    atoms(&all, &MaybeSet::default(), &mut names);
     let table = table();
     let free: Vec<&str> = names.into_iter().filter(|n| of_the_profile(n).is_none() && !table.keys.contains(key(n))).collect();
     if free.len() > MAX_ATOMS {
@@ -702,7 +740,7 @@ pub(crate) fn targets_with<'a>(texts: impl IntoIterator<Item = &'a str>) -> Targ
 /// The names that are not settled in `cfg`.
 fn names_in<'a>(cfg: &Cfg<'a>) -> BTreeSet<&'a str> {
     let mut names = BTreeSet::new();
-    atoms(cfg, &mut names);
+    atoms(cfg, &MaybeSet::default(), &mut names);
     names
 }
 
@@ -873,8 +911,8 @@ mod tests {
             let text = format!("feature={value}");
             assert_eq!(holds_with(&text, false, &on), Some(true), "{text}");
             assert_eq!(holds_with(&format!("any(not(test),{text})"), true, &on), Some(true), "{text}");
-            assert_eq!(together([text.as_str(), r#"feature="x""#]), Some(true), "{text}");
-            assert!(implies(&[text.as_str()], &[r#"feature="x""#], &Cell::new(usize::MAX)), "{text}");
+            assert_eq!(together([text.as_str(), r#"feature="x""#], &MaybeSet::default()), Some(true), "{text}");
+            assert!(implies(&[text.as_str()], &[r#"feature="x""#], &MaybeSet::default(), &Cell::new(usize::MAX)), "{text}");
         }
         assert_eq!(known(r#"not(any(docsrs,feature=r"x"))"#), None);
         assert_eq!(string(r#"r"u.rs""#).as_deref(), Some("u.rs"));
@@ -961,14 +999,14 @@ mod tests {
     #[test]
     fn too_many_names_to_try_are_no_answer() {
         let any = |n: usize| format!("any({})", (0..n).map(|i| format!("feature=\"{i}\"")).collect::<Vec<_>>().join(","));
-        assert_eq!(super::together([any(12).as_str()]), Some(true));
-        assert_eq!(super::together([any(13).as_str()]), None);
-        assert_eq!(super::together([any(12).as_str(), "unix"]), None);
+        assert_eq!(super::together([any(12).as_str()], &MaybeSet::default()), Some(true));
+        assert_eq!(super::together([any(13).as_str()], &MaybeSet::default()), None);
+        assert_eq!(super::together([any(12).as_str(), "unix"], &MaybeSet::default()), None);
     }
 
     #[test]
     fn predicates_of_one_build_hold_together() {
-        let together = |texts: &[&str]| super::together(texts.iter().copied()) == Some(true);
+        let together = |texts: &[&str]| super::together(texts.iter().copied(), &MaybeSet::default()) == Some(true);
         assert!(together(&[]));
         assert!(together(&["unix", "target_os=\"linux\"", "test"]));
         assert!(together(&["feature=\"a\"", "feature=\"b\""]));
@@ -988,7 +1026,7 @@ mod tests {
     #[test]
     fn a_predicate_implies_what_every_build_that_has_it_has() {
         let fuel = Cell::new(usize::MAX);
-        let implies = |one: &[&str], other: &[&str]| super::implies(one, other, &fuel);
+        let implies = |one: &[&str], other: &[&str]| super::implies(one, other, &MaybeSet::default(), &fuel);
         assert!(implies(&["unix"], &["unix"]));
         assert!(implies(&["unix"], &[]));
         assert!(implies(&["target_os=\"linux\""], &["unix"]));
@@ -1013,14 +1051,14 @@ mod tests {
         let any = |n: usize| format!("any({})", (0..n).map(|i| format!("feature=\"{i}\"")).collect::<Vec<_>>().join(","));
         let (some, more) = (any(12), any(13));
         let fuel = Cell::new(usize::MAX);
-        assert!(super::implies(&[some.as_str()], &[some.as_str()], &fuel));
-        assert!(!super::implies(&[more.as_str()], &[more.as_str()], &fuel));
+        assert!(super::implies(&[some.as_str()], &[some.as_str()], &MaybeSet::default(), &fuel));
+        assert!(!super::implies(&[more.as_str()], &[more.as_str()], &MaybeSet::default(), &fuel));
         // Nor with too little to spend.
         let little = Cell::new(100);
-        assert!(!super::implies(&["feature=\"a\""], &["feature=\"a\""], &Cell::new(1)));
-        assert!(super::implies(&["feature=\"a\""], &["feature=\"a\""], &little));
+        assert!(!super::implies(&["feature=\"a\""], &["feature=\"a\""], &MaybeSet::default(), &Cell::new(1)));
+        assert!(super::implies(&["feature=\"a\""], &["feature=\"a\""], &MaybeSet::default(), &little));
         assert_eq!(little.get(), 98);
-        assert_eq!(together_within(["feature=\"a\""], &Cell::new(1)), None);
+        assert_eq!(together_within(["feature=\"a\""], &MaybeSet::default(), &Cell::new(1)), None);
     }
 }
 
@@ -1157,5 +1195,28 @@ mod props {
         .seed(20_261_220)
         .failure_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tear-failures").to_string_lossy().into_owned())
         .check();
+    }
+
+    #[test]
+    fn a_name_that_may_be_set_is_neither_on_nor_off_and_the_others_stay_off() {
+        let on = [ANY_NAME, "docsrs", "cfg:feature=x", "cfg:has_x", "cfg:docsrs"].map(String::from).into_iter().collect();
+        let (may, none) = (MaybeSet::of(&on), MaybeSet::default());
+        assert_eq!((may.to_string(), may.is_empty(), none.is_empty()), ("docsrs".to_string(), false, true));
+        assert!(may.named_in("#[cfg(loom)]").is_empty() && may.named_in("#[cfg(docsrs)]") == may);
+        // Without them, what `known` has.
+        for (text, with) in [
+            ("docsrs", None),
+            ("not(docsrs)", None),
+            ("loom", Some(false)),
+            ("all(docsrs,loom)", Some(false)),
+            ("any(docsrs,not(loom))", Some(true)),
+            ("clippy", Some(true)),
+        ] {
+            assert_eq!((may.known(text), none.known(text)), (with, super::known(text)), "{text}");
+        }
+        assert_eq!((super::together(["docsrs"], &may), super::together(["docsrs"], &none)), (Some(true), Some(false)));
+        assert_eq!(super::together(["docsrs", "not(docsrs)"], &may), Some(false));
+        let implies = |may: &MaybeSet| super::implies(&["unix"], &["not(docsrs)"], may, &Cell::new(usize::MAX));
+        assert_eq!((implies(&may), implies(&none)), (false, true));
     }
 }

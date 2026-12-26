@@ -60,6 +60,7 @@ const BODIES: &[&str] = &[
     "pub fn t() { p::Instant::now(); println!(\"{:?}\", p::x::Instant::now()); }\n",
     // What a build script may turn on, for a lint that says nothing where it doesn't.
     OLD,
+    "#[cfg(docsrs)]\npub mod d {\n    pub mod d {}\n    pub unsafe fn u() {}\n    pub async fn rest() {}\n}\n",
 ];
 
 const OLD: &str = "#[cfg(docsrs)]\n#[deprecated(since = \"x\")]\npub fn old() {}\n";

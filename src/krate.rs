@@ -3,6 +3,7 @@
 //!
 //! [`crate::modtree`] keeps what a file inherits, once per file; here a file is a module each time one loads it.
 
+use crate::cfg::MaybeSet;
 use crate::files::{Files, normalize};
 use crate::outline::{At, Attrs, Item, Mod, Outline};
 use crate::targets::Builds;
@@ -58,6 +59,8 @@ pub(crate) struct Crate<'a> {
     pub(crate) cut: BTreeSet<PathBuf>,
     /// Edition 2015, where the path of a `use` starts at the root.
     pub(crate) edition_2015: bool,
+    /// The names of other tools that something in its package may set, as its outlines were made with.
+    pub(crate) may_be_set: MaybeSet,
     /// Those of its target.
     pub(crate) builds: Builds,
     /// Its files that something else may load too ([`crate::modtree::View::elsewhere`]).
