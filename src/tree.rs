@@ -74,8 +74,10 @@ pub struct Report {
     /// linted, as nothing says that the run compiles them.
     pub unloaded: Vec<String>,
     /// What such a run finds that hangs on a `cfg` which nagz can't evaluate, and each target of which it can't tell whether the run
-    /// builds it, by the file. In any run, the calls that may be of a disallowed method by what another crate hands on.
+    /// builds it, by the file.
     pub undecided: Vec<(String, String)>,
+    /// The calls that may be of a disallowed method by what another crate hands on, by the file. With `--types` there are none.
+    pub maybe_disallowed: Vec<(String, String)>,
     /// What came of each path of [`Config::skip`], in its order, and then of each other one in the root's manifest.
     pub skips: Vec<Skip>,
     /// Path (relative to the root) and finding, in path then source order.
@@ -147,7 +149,7 @@ impl Report {
             (&self.cut, CUT),
         ];
         let all = lists.into_iter().flat_map(|(paths, why)| paths.iter().map(move |p| (p.clone(), why.to_string())));
-        all.chain(self.refused.iter().chain(&self.untyped).chain(&self.undecided).cloned()).collect()
+        all.chain(self.refused.iter().chain(&self.untyped).chain(&self.undecided).chain(&self.maybe_disallowed).cloned()).collect()
     }
 }
 
@@ -1613,7 +1615,7 @@ fn lint_units<E>(
     };
     let (mut report, open) = run(units.clone())?;
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
-    report.undecided.extend(units.unsure().iter().map(|(path, why)| (shown(path), why.clone())));
+    report.undecided = units.unsure().iter().map(|(path, why)| (shown(path), why.clone())).collect();
     // What the cache answered asked for no predicate.
     if crate::cfg::unknown_so_far() == before && report.hits == 0 && !open.is_unsure {
         return Ok(report);
@@ -1657,7 +1659,7 @@ impl Report {
         }
         for (what, lines) in open {
             let lines = lines.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-            self.undecided.push((path.to_string(), format!("whether, on line {lines}, {what}")));
+            self.maybe_disallowed.push((path.to_string(), format!("whether, on line {lines}, {what}")));
         }
     }
 
@@ -1685,6 +1687,7 @@ impl Report {
         for (all, more) in [
             (&mut self.refused, other.refused),
             (&mut self.untyped, other.untyped),
+            (&mut self.maybe_disallowed, other.maybe_disallowed),
             (&mut self.warnings, other.warnings),
             (&mut self.guessed, other.guessed),
         ] {

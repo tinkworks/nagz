@@ -88,10 +88,6 @@ fn path(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> Opti
 /// What the run says of `path` when the crate that it starts in may hand on a configured function by it, and nagz can't tell
 /// ([`crate::reexports::UNDECIDED`]).
 fn undecided(path: &[String], node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> Option<String> {
-    // Types say what it is.
-    if config.types {
-        return None;
-    }
     let (mut items, is_missing) = config.reexports.may_be(path)?;
     let entry = items.find_map(|item| entry(config, item)).filter(|_| !hides_a_crate(node, outside, &path[0]))?;
     let why = if is_missing {

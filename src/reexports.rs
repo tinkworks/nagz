@@ -48,7 +48,7 @@ pub(crate) struct Unsure {
 }
 
 /// How the message of a finding starts that stands for a call of which nagz can't tell what it is: the run says it among what it
-/// didn't check ([`crate::Report::undecided`]), and it is no finding there.
+/// didn't check ([`crate::Report::maybe_disallowed`]), and it is no finding there.
 pub(crate) const UNDECIDED: char = '\0';
 
 impl Reexports {
