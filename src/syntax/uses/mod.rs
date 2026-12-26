@@ -23,6 +23,8 @@ mod unused_self;
 
 #[cfg(feature = "types")]
 pub(crate) use disallowed::say as say_disallowed;
+#[cfg(feature = "types")]
+pub(crate) use listed::is_trait_of;
 
 use super::arguments::{Inner, OwnMacros};
 use super::{Place, Sink};

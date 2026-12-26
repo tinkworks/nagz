@@ -641,7 +641,7 @@ times are from before that change.
 
 ### Types
 
-`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_methods`, `clippy::modulo_one`,
+`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_methods`, `clippy::disallowed_types`, `clippy::modulo_one`,
 `clippy::chars_next_cmp`, `clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`,
 `clippy::identity_op`, `clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::out_of_bounds_indexing`,
 `clippy::absurd_extreme_comparisons`, `clippy::bad_bit_mask`, `clippy::ineffective_bit_mask`, `clippy::manual_range_contains`,
@@ -659,7 +659,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 `clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
 `clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All 37 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 38 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
 - **Seventeen have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
   `unneeded_struct_pattern` for what a path names in any crate, and `erasing_op`, `identity_op`, `iterator_step_by_zero`, `iter_skip_zero`, `iter_nth_zero` and
@@ -692,6 +692,9 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   has none, and with no list at all nothing is loaded for it. What a macro writes is reported as below, and what a proc macro does at its call,
   which a `macro_rules!` may have. Nothing says what a proc macro writes, so with a list each body that names one is read, and each that calls a macro
   when a `macro_rules!` names one.
+- **`disallowed_types`:** a type, a bound, a `use` of one item and the type in `Vec::new` count by the item that they name, so by an alias
+  of a `use` in any file or crate too; a `type` is an item of its own. As in clippy, nothing is said of a `use` in a `{ .. }`, of the trait of an `impl`, of an
+  `Enum::Variant`, of `T::Item` (`<T as Iterator>::Item` counts) or of `Self`, and an attribute on a parameter has no say. It infers no types.
 - **What a future keeps:** clippy asks rustc, and rust-analyzer lowers no `.await`. So nagz follows the guards in an `async` body by
   rustc's rules: how long each temporary lives, in the edition of the code that has it, and what moves or borrows a guard. A guard that was
   borrowed and then given to `drop` is a finding, as for clippy: rustc keeps its place. The levels are those of the `async` body, so an
@@ -721,7 +724,8 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target than those of the run, as with `cargo clippy
   --all-targets`. And five that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
-  or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`); an `explicit_write` whose result a block names
+  or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`), and so a disallowed type that one of these writes (the `Vec` of a `vec![]`; `fmt::Formatter`,
+  `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; an `explicit_write` whose result a block names
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; an `expect` that a proc
   macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
@@ -754,6 +758,10 @@ random workspaces.
 
 Without the flag nagz has 3,777 of the 4,010 places that clippy reports on mek, and 312 that it doesn't. `--types` beats
 clippy only where nothing is built, and it isn't the check for every edit: each run reads the whole workspace again.
+
+`disallowed_types` with 35 common types listed (`String`, `Option`, `bool`, `fmt::Formatter`, ..), on a cloud VM with 4 cores (x86_64 Linux), 2026-12-25, against
+`cargo clippy --all-targets --workspace -- -W clippy::disallowed_types`: on nagz at 4a422a3 it has 13,081 of clippy's 13,562 findings, and on tinkworks/waaagh at d0ff878
+3,600 of 4,048, with none that clippy doesn't have. The others are the kinds under "Not seen".
 
 ### Which engine answers a lint
 

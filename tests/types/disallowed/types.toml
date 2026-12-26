@@ -1,0 +1,10 @@
+disallowed-types = [
+  "std::collections::HashMap",
+  "dep::Alias", "dep::Own", "dep::Tr", "dep::Tr::Out", "dep::En", "std::iter::Iterator::Item",
+  "char", "names::Local", "names::inner::Deep", "std::option::Option", "std::io::Read",
+  "std::ops::Fn",
+  "dep::sub::Again",
+  { path = "std::time::Instant", reason = "first" },
+  { path = "std::time::Instant", reason = "last" },
+  "str", "missing::HashMap", "std::vec", "core::cell::Cell", "names::Aliased",
+]
