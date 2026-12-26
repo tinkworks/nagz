@@ -14,7 +14,7 @@ mod borrows;
 pub(crate) mod branches;
 pub(crate) mod cognitive;
 pub(crate) mod declarations;
-mod doc_breaks;
+pub(crate) mod doc_breaks;
 pub(crate) mod doc_markdown;
 mod docs;
 mod empty_lines;
@@ -65,7 +65,7 @@ use std::sync::LazyLock;
 #[cfg(feature = "types")]
 pub(crate) use arguments::printed;
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
-pub(crate) use flow::peel_blocks_with_stmt;
+pub(crate) use flow::{peel_blocks, peel_blocks_with_stmt};
 #[cfg(feature = "types")]
 pub(crate) use idioms::{
     C_STR_LITERALS, CMP_NULL, CONCAT, ENDS_WITH, FROM_BYTES, FROM_PTR, MANUALLY, MODULO_MINUS_ONE, MODULO_ONE, PARENS, STARTS_WITH,
@@ -73,6 +73,7 @@ pub(crate) use idioms::{
     parenthesized, peel_parens, zero_to,
 };
 pub(crate) use idioms::{gap, is_null_call};
+pub(crate) use macro_calls::usual as usual_brace;
 #[cfg(feature = "types")]
 pub(crate) use uses::{is_trait_of, say_disallowed};
 

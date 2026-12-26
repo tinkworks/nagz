@@ -14,7 +14,7 @@
 //! - `listed_macros`: what calls a macro of its `disallowed-macros`;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
-//! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map`, `results` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
 //! - `map_unwrap_or`: that lint, whose receiver the text may not tell;
 //! - `memory`: the most of it that a run may take;
 //! - `same`: whether two expressions are the same to clippy;
@@ -40,6 +40,7 @@ pub(crate) mod made;
 mod manual_map;
 pub(crate) mod map_unwrap_or;
 mod memory;
+mod results;
 mod same;
 pub(crate) mod shapes;
 pub(crate) mod spans;
@@ -89,18 +90,23 @@ pub const TYPED: &[Lint] = &[
     Lint::IdentityOp,
     Lint::ImpossibleComparisons,
     Lint::IneffectiveBitMask,
+    Lint::IsDigitAsciiRadix,
     Lint::IterNthZero,
     Lint::IterSkipZero,
     Lint::IteratorStepByZero,
     Lint::ManualMap,
     Lint::ManualRangeContains,
     Lint::MapUnwrapOr,
+    Lint::MinMax,
     Lint::ModuloOne,
     Lint::OutOfBoundsIndexing,
     Lint::RedundantComparisons,
+    Lint::RepeatOnce,
     Lint::ReversedEmptyRanges,
+    Lint::SuspiciousSplitn,
     Lint::UnneededStructPattern,
     Lint::UnwrapUsed,
+    Lint::ZeroDividedByZero,
 ];
 
 /// Why nothing was checked.

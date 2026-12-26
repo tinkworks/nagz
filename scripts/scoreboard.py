@@ -659,15 +659,20 @@ NEEDS_TYPES = {
     "clippy::identity_op",
     "clippy::impossible_comparisons",
     "clippy::ineffective_bit_mask",
+    "clippy::is_digit_ascii_radix",
     "clippy::iter_nth_zero",
     "clippy::iter_skip_zero",
     "clippy::iterator_step_by_zero",
     "clippy::manual_map",
     "clippy::manual_range_contains",
+    "clippy::min_max",
     "clippy::out_of_bounds_indexing",
     "clippy::redundant_comparisons",
+    "clippy::repeat_once",
     "clippy::reversed_empty_ranges",
+    "clippy::suspicious_splitn",
     "clippy::unneeded_struct_pattern",
+    "clippy::zero_divided_by_zero",
 }
 
 

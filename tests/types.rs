@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 40] = [
+const LINTS: [&str; 45] = [
     "clippy::absurd_extreme_comparisons",
     "clippy::approx_constant",
     "clippy::await_holding_lock",
@@ -24,6 +24,7 @@ const LINTS: [&str; 40] = [
     "clippy::identity_op",
     "clippy::impossible_comparisons",
     "clippy::ineffective_bit_mask",
+    "clippy::is_digit_ascii_radix",
     "clippy::iter_nth_zero",
     "clippy::iter_skip_zero",
     "clippy::iterator_step_by_zero",
@@ -31,6 +32,7 @@ const LINTS: [&str; 40] = [
     "clippy::manual_map",
     "clippy::manual_range_contains",
     "clippy::map_unwrap_or",
+    "clippy::min_max",
     "clippy::modulo_one",
     "clippy::needless_parens_on_range_literals",
     "clippy::out_of_bounds_indexing",
@@ -38,13 +40,16 @@ const LINTS: [&str; 40] = [
     "clippy::print_with_newline",
     "clippy::println_empty_string",
     "clippy::redundant_comparisons",
+    "clippy::repeat_once",
     "clippy::reversed_empty_ranges",
+    "clippy::suspicious_splitn",
     "clippy::unneeded_struct_pattern",
     "clippy::unwrap_used",
     "clippy::useless_concat",
     "clippy::write_literal",
     "clippy::write_with_newline",
     "clippy::writeln_empty_string",
+    "clippy::zero_divided_by_zero",
     "clippy::zero_ptr",
 ];
 
@@ -507,6 +512,86 @@ fn a_pair_without_an_answer_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, BTreeSet::from(["2", "3", "4", "10", "16", "17", "18", "19", "24"]), "{err}");
+}
+
+/// The lints on a result that is always the same, and on the number that a method of a string, a slice or a `char` is given, on in nagz.
+const RESULTS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::is_digit_ascii_radix\", \"clippy::min_max\", \
+                       \"clippy::repeat_once\", \"clippy::suspicious_splitn\", \"clippy::zero_divided_by_zero\"]\n";
+
+/// Their seeded fixtures, each kind of value, number and receiver, and what macros make of all that.
+#[test]
+fn the_lints_on_results_and_numbers_are_clippys() {
+    let marked = [
+        ("is_digit_ascii_radix", include_str!("../fixtures/seeded/is_digit_ascii_radix.rs.txt")),
+        ("min_max", include_str!("../fixtures/seeded/min_max.rs.txt")),
+        ("repeat_once", include_str!("../fixtures/seeded/repeat_once.rs.txt")),
+        ("suspicious_splitn", include_str!("../fixtures/seeded/suspicious_splitn.rs.txt")),
+        ("zero_divided_by_zero", include_str!("../fixtures/seeded/zero_divided_by_zero.rs.txt")),
+    ];
+    let dir = Dir::new("results");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    let members = "[\"far\", \"far_results\", \"old\", \"one\", \"pm\"]";
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = {members}\nresolver = \"3\"\n\n{RESULTS}"));
+    member("far", "");
+    member("far_results", "");
+    member("one", "[dependencies]\nfar.path = \"../far\"\nfar_results.path = \"../far_results\"\npm.path = \"../pm\"\n");
+    member("pm", "[lib]\nproc-macro = true\n");
+    // `char::is_ascii_digit` came later than this. The `clippy.toml` of nagz would go before it.
+    dir.write("old/Cargo.toml", "[package]\nname = \"old\"\nversion = \"0.0.0\"\nedition = \"2015\"\n")
+        .write("old/clippy.toml", "msrv = \"1.23\"\n")
+        .write("old/src/lib.rs", "pub fn f(c: char) -> bool {\n    let _ = \"a\".repeat(1);\n    c.is_digit(10)\n}\n");
+    let mut lib = "#![allow(unused, clippy::all)]\n#![warn(clippy::is_digit_ascii_radix, clippy::min_max, clippy::repeat_once)]\n\
+                   #![warn(clippy::suspicious_splitn, clippy::zero_divided_by_zero)]\npub mod macros;\npub mod results;\npub mod strings;\n"
+        .to_owned();
+    for (name, text) in marked {
+        dir.write(&format!("one/src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("one/src/lib.rs", &lib)
+        .write("one/src/macros.rs", include_str!("types/made/results.rs.txt"))
+        .write("one/src/results.rs", include_str!("types/results.rs.txt"))
+        .write("one/src/strings.rs", include_str!("types/strings.rs.txt"))
+        .write("far/src/lib.rs", include_str!("types/comparisons_far.rs.txt"))
+        .write("far_results/src/lib.rs", include_str!("types/results_far.rs.txt"))
+        .write("pm/src/lib.rs", include_str!("types/bounds_macros.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("one/src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+        assert!(marks(&file, text).len() > 9, "{file}");
+    }
+    for (file, least) in [("macros", 30), ("results", 80), ("strings", 100)] {
+        assert!(lines_of(&ours, &format!("one/src/{file}.rs")).len() > least, "{file}: {ours:#?}");
+    }
+    assert_eq!(lines_of(&ours, "old/").len(), 1, "{ours:#?}");
+}
+
+/// A bound or a number that has no value, a receiver without a type, and arguments that no macro takes: what looks like a finding is said, and
+/// nothing else is.
+#[test]
+fn a_result_without_an_answer_is_said() {
+    let lib = "use std::cmp::{max, min};\n\n\
+               pub fn no_type(v: missing::V) {\n    let _ = v.max(9).min(1);\n    let _ = v.repeat(1);\n    let _ = v.is_digit(10);\n    \
+               let _ = v.splitn(0, 'a');\n    let _ = v.max(1).min(9);\n    let _ = v.repeat(2);\n    let _ = v.is_digit(8);\n    \
+               let _ = v.splitn(2, 'a');\n}\n\n\
+               pub fn no_value(x: u8, s: &str) {\n    let _ = s.splitn(missing::NONE, 'a');\n    let _ = s.repeat(missing::ONCE);\n    \
+               let _ = min(1, max(x, missing::high()));\n}\n\n\
+               pub fn no_macro(x: u8, s: &str) {\n    missing!(min(1, max(9, x)));\n    missing!(a, x.max(9).min(1));\n    \
+               missing!(0.0 / 0.0);\n    missing!(s.repeat(1));\n    missing!('a'.is_digit(16));\n    missing!(s.splitn(0, 'a'));\n    \
+               missing!(min(9, max(1, x)), 0.0 / 1.0, s.repeat(2), 'a'.is_digit(8), s.splitn(2, 'a'), f(1, g(9, x)));\n}\n";
+    let dir = Dir::new("results-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{RESULTS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["4", "5", "6", "7", "15", "16", "21", "22", "23", "24", "25", "26"]), "{err}");
 }
 
 /// The lints on what a future keeps, which only types answer, on in nagz.

@@ -448,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reason_and_the_replacement_are_in_the_message() {
+    fn the_reason_is_in_the_message_and_the_replacement_is_suggested() {
         let with = |reason: Option<&str>, replacement: Option<&str>| {
             let entry = DisallowedPath {
                 path: "std::env::var".into(),
@@ -456,15 +456,15 @@ mod tests {
                 replacement: replacement.map(String::from),
                 allow_invalid: false,
             };
-            found_with(vec![entry], "fn f() { std::env::var(\"A\"); }\n").remove(0).2
+            // The second is in the arguments of a macro, where there is no suggestion yet: the message has the help.
+            let mut found = found_with(vec![entry], "fn f() { std::env::var(\"A\"); dbg!(std::env::var(\"A\")); }\n");
+            (found.remove(0).2, found.remove(0).2)
         };
-        assert_eq!(with(None, None), "use of a disallowed method `std::env::var`");
-        assert_eq!(with(Some("no env"), None), "use of a disallowed method `std::env::var`\n  = note: no env");
-        assert_eq!(
-            with(Some("use ours"), Some("ours::var")),
-            "use of a disallowed method `std::env::var`\n  = help: use ours: `ours::var`"
-        );
-        assert_eq!(with(None, Some("ours::var")), "use of a disallowed method `std::env::var`\n  = help: use: `ours::var`");
+        let said = |more: &str| format!("use of a disallowed method `std::env::var`{more}");
+        assert_eq!(with(None, None), (said(""), said("")));
+        assert_eq!(with(Some("no env"), None), (said("\n  = note: no env"), said("\n  = note: no env")));
+        assert_eq!(with(Some("use ours"), Some("ours::var")), (said(""), said("\n  = help: use ours: `ours::var`")));
+        assert_eq!(with(None, Some("ours::var")), (said(""), said("\n  = help: use: `ours::var`")));
     }
 
     #[test]

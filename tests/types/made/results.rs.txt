@@ -1,0 +1,89 @@
+//! What macros make of a `min` of a `max`, and of a `0.0` divided by another.
+use std::cmp::{max, max as hi, min, min as lo};
+macro_rules! undone { ($x:expr) => { min(1, max(9, $x)) }; }
+macro_rules! undone_by { ($x:expr, $a:expr, $b:expr) => { min($a, max($b, $x)) }; }
+macro_rules! undone_m { ($x:expr) => { $x.max(9).min(1) }; }
+macro_rules! undone_m_by { ($x:expr, $b:expr) => { $x.max($b).min(1) }; }
+macro_rules! renamed { ($x:expr) => { lo(1, hi(9, $x)) }; }
+macro_rules! low { ($x:expr) => { min(1, $x) }; }
+macro_rules! high { ($x:expr) => { max(9, $x) }; }
+macro_rules! low_of_high { ($x:expr) => { min(1, high!($x)) }; }
+macro_rules! call { ($f:ident, $a:expr, $b:expr) => { $f($a, $b) }; }
+macro_rules! one { () => { 1 }; }
+macro_rules! nine { () => { 9 }; }
+macro_rules! own { () => { min(one!(), max(nine!(), 3)) }; }
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! paren { ($e:expr) => { ($e) }; }
+macro_rules! nan { () => { 0.0 / 0.0 }; }
+macro_rules! nan_of { ($a:expr) => { $a / 0.0 }; }
+macro_rules! nan_by { ($a:expr, $b:expr) => { $a / $b }; }
+macro_rules! nan_lit { ($a:literal, $b:literal) => { $a / $b }; }
+macro_rules! nan_in { () => { (0.0 / (0.0)) }; }
+macro_rules! nan_sub { () => { 0.0 / (1.0 - 1.0) }; }
+macro_rules! nan_block { () => { { 0.0 } / { 0.0 } }; }
+macro_rules! nested { () => { nan!() }; }
+macro_rules! zero { () => { 0.0 }; }
+macro_rules! op { ($a:expr, $o:tt, $b:expr) => { $a $o $b }; }
+macro_rules! func { ($n:ident) => { pub fn $n(x: u8) -> f64 { let _ = x.max(9).min(1); 0.0 / 0.0 } }; }
+macro_rules! konst { ($n:ident) => { pub const $n: f64 = 0.0 / 0.0; }; }
+func!(made);
+konst!(MADE);
+pub fn f(x: u8, y: &u8) {
+    let _ = undone!(x);
+    let _ = undone!(x + 1);
+    let _ = undone!(3);
+    let _ = undone_by!(x, 1, 9);
+    let _ = undone_by!(x, 1, 9 - 1);
+    let _ = undone_m!(x);
+    let _ = undone_m_by!(x, 9);
+    let _ = renamed!(x);
+    let _ = low!(max(9, x));
+    let _ = low!(high!(x));
+    let _ = min(1, high!(x));
+    let _ = low!(x).max(9);
+    let _ = low_of_high!(x);
+    let _ = call!(min, 1, max(9, x));
+    let _ = call!(min, 1, call!(max, 9, x));
+    let _ = own!();
+    let _ = min(one!(), max(9, x));
+    let _ = min(1, max(nine!(), x));
+    let _ = min(1, max(9, nine!()));
+    let _ = min(same!(1), max(same!(9), same!(x)));
+    let _ = same!(min(1, max(9, x)));
+    let _ = min(1, same!(max(9, x)));
+    let _ = min(1, paren!(max(9, x)));
+    let _ = paren!(min(1, max(9, x)));
+    let _ = far::far_same!(min(1, max(9, x)));
+    let _ = far_results::far_undone!(x);
+    let _ = pm::give!(min(1, max(9, x)));
+    let _ = pm::give!(x.max(9).min(1));
+    println!("{}", min(1, max(9, x)));
+    assert_eq!(min(1, max(9, x)), 1);
+    let _ = vec![x.max(9).min(1); 2];
+}
+pub fn g() {
+    let _: f64 = nan!();
+    let _: f32 = nan!();
+    let _: f64 = nan!() + 1.0;
+    let _: f64 = nan_of!(0.0);
+    let _: f64 = nan_by!(0.0, 0.0);
+    let _: f64 = nan_lit!(0.0, 0.0);
+    let _: f64 = nan_in!();
+    let _: f64 = nan_sub!();
+    let _: f64 = nan_block!();
+    let _: f64 = nested!();
+    let _: f64 = zero!() / zero!();
+    let _: f64 = zero!() / 0.0;
+    let _: f64 = op!(0.0, /, 0.0);
+    let _: f64 = same!(0.0 / 0.0);
+    let _: f64 = same!(0.0) / same!(0.0);
+    let _: f64 = paren!(0.0 / 0.0);
+    let _: f64 = far::far_same!(0.0 / 0.0);
+    let _: f64 = far_results::far_nan!();
+    let _: f64 = pm::give!(0.0 / 0.0);
+    println!("{} {}", 0.0 / 0.0, nan!() / 1.0);
+    let _ = [0.0 / 0.0, nan!()];
+    let _ = vec![0.0 / 0.0; 2];
+    #[allow(clippy::min_max, clippy::zero_divided_by_zero)]
+    { let _: f64 = nan!(); let _ = undone!(3); }
+}

@@ -45,7 +45,7 @@ pub(crate) enum No {
 
 /// Clippy's `Constant`.
 #[derive(Clone, Debug)]
-enum Value<'db> {
+pub(super) enum Value<'db> {
     /// The bits of the type's width; the others are 0.
     Int(u128),
     Bool(bool),
@@ -81,6 +81,11 @@ impl Value<'_> {
             (Value::Repeat(l, many), Value::Repeat(r, times)) => many == times && l.is_one(r),
             (l, r) => is_same_float(l, r),
         }
+    }
+
+    /// Whether this is an `f32` or an `f64` that is `0.0`, and not `-0.0`.
+    pub(super) fn is_zero_float(&self) -> bool {
+        matches!(self, Value::F32(f) if f.to_bits() == 0) || matches!(self, Value::F64(f) if f.to_bits() == 0)
     }
 }
 
@@ -132,6 +137,7 @@ pub(super) fn may_compare(body: &ExpressionStore, expr: ExprId) -> bool {
             may_compare(body, *expr)
         }
         Expr::Index { base, .. } => may_compare(body, *base),
+        Expr::Block { statements, tail: Some(tail), .. } => statements.is_empty() && may_compare(body, *tail),
         Expr::BinaryOp { lhs, rhs, op: Some(op) } => {
             !matches!(op, BinaryOp::Assignment { .. }) && may_compare(body, *lhs) && may_compare(body, *rhs)
         }
@@ -198,18 +204,19 @@ impl<'db> Consts<'db> {
         }
     }
 
+    /// The local value of `expr`, one from a file or from the definition of the macro `within`: clippy's `eval_local` with that context.
+    pub(super) fn locally(&self, expr: ExprId, within: Option<(&'db Spans, MacroCallId)>) -> Result<Value<'db>> {
+        self.within.set(within);
+        self.is_local.set(true);
+        let value = self.expr(expr);
+        self.within.set(None);
+        if self.is_local.replace(false) { value } else { Err(No::Constant) }
+    }
+
     /// Whether `left` and `right`, both from one file or both from the definition of the macro `within`, have local values that are one: an
     /// equality of clippy's `Constant`s.
     pub(super) fn are_one(&self, left: ExprId, right: ExprId, within: Option<(&'db Spans, MacroCallId)>) -> Result<bool> {
-        self.within.set(within);
-        let local = |expr: ExprId| {
-            self.is_local.set(true);
-            let value = self.expr(expr);
-            if self.is_local.replace(false) { value } else { Err(No::Constant) }
-        };
-        let values = (local(left), local(right));
-        self.within.set(None);
-        match values {
+        match (self.locally(left, within), self.locally(right, within)) {
             (Ok(left), Ok(right)) => Ok(left.is_one(&right)),
             (Err(No::Constant), _) | (_, Err(No::Constant)) => Ok(false),
             _ => Err(No::Answer),
@@ -305,7 +312,8 @@ impl<'db> Consts<'db> {
         self.order_of(self.infer.expr_ty(one), &l, &r)
     }
 
-    fn order_of(&self, ty: Ty<'db>, one: &Value<'db>, other: &Value<'db>) -> Result<Option<std::cmp::Ordering>> {
+    /// [`Consts::order`] of two values, by the type `ty` of what they are compared for.
+    pub(super) fn order_of(&self, ty: Ty<'db>, one: &Value<'db>, other: &Value<'db>) -> Result<Option<std::cmp::Ordering>> {
         // The first pair that isn't equal decides, and then the lengths do.
         let first = |tys: &mut dyn Iterator<Item = Ty<'db>>, l: &[Value<'db>], r: &[Value<'db>]| {
             for ((l, r), ty) in l.iter().zip(r).zip(tys) {

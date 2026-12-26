@@ -159,7 +159,7 @@ pub(super) fn assert(at: &At<'_>) -> Option<Suggestion> {
     let comments: String = tokens.filter_map(ast::AnyComment::cast).map(|c| format!("{}\n", c.syntax().text().trim_end())).collect();
     let end = if is_statement(&outer) { ";" } else { "" };
     let new = format!("{comments}assert!({}, {args}){end}", !Sugg::of(at, &this.condition()?)?);
-    sure("replace `if`-then-`panic!` with `assert!`", vec![edit(range, reindented(&new, at.indent(range.start())))])
+    sure("replace `if`-then-`panic!` with `assert!`", vec![edit(range, reindented(&new, at.indent(range.start()))?)])
 }
 
 /// `if flag { flag = false; true } else { false }` as `std::mem::take(&mut flag)`.
@@ -186,7 +186,7 @@ pub(super) fn swapped(at: &At<'_>) -> Option<Suggestion> {
     };
     let new = format!("if {cond} {} else {}", source(other.syntax()), source(this.then_branch()?.syntax()));
     let range = outer.text_range();
-    sure("try", vec![edit(range, reindented(&new, at.indent(range.start())))])
+    sure("try", vec![edit(range, reindented(&new, at.indent(range.start()))?)])
 }
 
 /// `if { a } {}` as `if a {}`, and `if { b(); a } {}` as `let res = { b(); a }; if res {}`.
@@ -202,7 +202,7 @@ pub(super) fn block_condition(at: &At<'_>) -> Option<Suggestion> {
     let range = cond.syntax().text_range();
     if at.said.starts_with("omit") {
         let value = block.stmt_list()?.tail_expr()?;
-        let new = reindented(at.source(value.syntax().text_range()), indent);
+        let new = reindented(at.source(value.syntax().text_range()), indent)?;
         return (!matches!(value, ast::Expr::MacroExpr(_))).then(|| sure("remove the braces", vec![edit(range, new)]))?;
     }
     // A `let` goes before a statement or the end of a block; and is the only thing there with that name.
@@ -213,6 +213,6 @@ pub(super) fn block_condition(at: &At<'_>) -> Option<Suggestion> {
     if outer != *at.node || !is_in_block || has_res || ast::AnyHasAttrs::cast(at.node.clone())?.attrs().next().is_some() {
         return None;
     }
-    let new = format!("let res = {}; {keyword} res", reindented(at.source(block.syntax().text_range()), indent));
+    let new = format!("let res = {}; {keyword} res", reindented(at.source(block.syntax().text_range()), indent)?);
     sure("use a binding instead", vec![edit(span(outer.text_range().start(), range.end())?, new)])
 }

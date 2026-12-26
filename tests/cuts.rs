@@ -54,7 +54,8 @@ fn pieces() -> Vec<String> {
 /// The four on the value of a constant (#111), whose functions are short for it, left it 49 again: 3.2% more.
 /// The four on a comparison with a constant (#111), of three statements a function at most, took 0.4% more.
 /// The four on two comparisons and on the 0 of an iterator (#111), as short, took 0.8% more.
-const BUDGET: u64 = 25_900_000;
+/// The five on a result that is always the same and on a method's number (#111), as short, took 0.8% more.
+const BUDGET: u64 = 26_100_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

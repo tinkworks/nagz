@@ -263,7 +263,7 @@ fn typed_suggestion(
 ) -> Option<Suggestion> {
     let config = crates.first().filter(|_| lint == Lint::MapUnwrapOr)?.config;
     let call = node.descendants().find(|n| n.kind() == SyntaxKind::METHOD_CALL_EXPR)?;
-    crate::suggest::of(lint, text, (&call, start), message, config)
+    crate::suggest::of(lint, text, (&call, start), message, config, &crate::suggest::Docs::default())
 }
 
 /// The minor version of Rust 1 without which `lint` has nothing to say of the call of `name`, or 0.
@@ -765,7 +765,7 @@ fn lint_for(
     let config = crates[at].config;
     let mut out = Vec::new();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
-    let mut shadow = crate::syntax::shadows::Shadow::default();
+    let (mut shadow, docs) = (crate::syntax::shadows::Shadow::default(), crate::suggest::Docs::default());
     let mut report = |lint: Lint, node: &SyntaxNode, start: TextSize, message: String, inner: &tokens::Scope| {
         crate::work::found(lint);
         if inner.constant && is_allowed_in_consts(lint, config) {
@@ -778,7 +778,7 @@ fn lint_for(
             return;
         }
         let (line, column) = lines.position(text, start);
-        let suggestion = metered("suggestions", || crate::suggest::of(lint, text, (node, start), &message, config));
+        let (suggestion, message) = metered("suggestions", || crate::suggest::beside(lint, text, (node, start), message, config, &docs));
         let finding = |level| Finding { lint, level, line, column, message: message.clone(), suggestion: suggestion.clone() };
         out.extend(levels.into_iter().map(finding));
     };

@@ -198,7 +198,7 @@ fn is_the_name(path: &ast::PathExpr, name: &str) -> bool {
 }
 
 /// clippy's `peel_blocks`: the expression of a block that has nothing else, and that isn't `unsafe`.
-pub(super) fn peel_blocks(mut e: ast::Expr) -> Option<ast::Expr> {
+pub(crate) fn peel_blocks(mut e: ast::Expr) -> Option<ast::Expr> {
     loop {
         e = peel_parens(e);
         let ast::Expr::BlockExpr(block) = &e else { return Some(e) };

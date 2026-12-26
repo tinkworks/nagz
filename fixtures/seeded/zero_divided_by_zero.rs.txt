@@ -1,0 +1,57 @@
+//! What `zero_divided_by_zero` finds: a `0.0` divided by another, both written there.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::zero_divided_by_zero)]
+
+const ZERO: f64 = 0.0;
+
+macro_rules! nan {
+    () => {
+        0.0 / 0.0 //~ clippy::zero_divided_by_zero
+    };
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+fn literals() {
+    let _ = 0.0 / 0.0; //~ clippy::zero_divided_by_zero
+    let _ = 0.0f32 / 0.0; //~ clippy::zero_divided_by_zero
+    let _ = 0f64 / 0e3; //~ clippy::zero_divided_by_zero
+}
+
+fn folded(x: f64) {
+    let _ = (0.0) / (1.0 - 1.0); //~ clippy::zero_divided_by_zero
+    let _ = 0.0 / -(-0.0); //~ clippy::zero_divided_by_zero
+    let _ = x + (0.0 / 0.0); //~ clippy::zero_divided_by_zero
+}
+
+fn more(x: f64) {
+    let _ = 0.0 / 0.0 * x; //~ clippy::zero_divided_by_zero
+    let _ = { 0.0 } / if true { 0.0 } else { x }; //~ clippy::zero_divided_by_zero
+    let _ = 0.0
+        / 0.0; //~^ clippy::zero_divided_by_zero
+}
+
+fn in_macros() {
+    let _: f32 = nan!();
+    let _ = same!(0.0 / 0.0); //~ clippy::zero_divided_by_zero
+    println!("{}", 0.0 / 0.0); //~ clippy::zero_divided_by_zero
+}
+
+fn fine(x: f64) {
+    let _ = 0.0 / 2.0;
+    let _ = 2.0 / 0.0;
+    let _ = 0.0 / -0.0;
+}
+
+fn fine_2(x: f64) {
+    let _ = ZERO / ZERO;
+    let _ = 0.0 / x;
+    let _ = 0.0 * 0.0;
+}
+
+#[allow(clippy::zero_divided_by_zero)]
+fn allowed() {
+    let _ = 0.0 / 0.0;
+}
