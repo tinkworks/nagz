@@ -391,6 +391,65 @@ fn a_loop_that_keeps_a_temporary_is_left() {
     }
 }
 
+/// Before edition 2024, the temporaries of a block's last expression are dropped after its variables, which rustc refuses (E0597) when one
+/// borrows the variable. Which of these it refuses is from rustc 1.100.1, with a `RefCell` in `x`.
+#[test]
+fn a_loop_whose_last_expression_keeps_a_temporary_is_left_before_edition_2024() {
+    let lint = Lint::SingleElementLoop;
+    let in_edition = |edition| {
+        let mut config = only(lint);
+        config.flow.edition = edition;
+        config
+    };
+    let of = |body: &str| format!("fn f() {{ for x in [a] {{ {body} }} }}\n");
+    let is_written = |body: &str, edition| {
+        let text = of(body);
+        assert_eq!(fixed_with(lint, &text, &in_edition(edition)).0, format!("fn f() {{ {{\nlet x = a; {body} }} }}\n"), "{edition}");
+    };
+    let kept = [
+        "x.borrow_mut().push(1)",
+        "(x.borrow_mut().push(1))",
+        "*x.borrow_mut() = b",
+        "x.borrow_mut()[0] = 1",
+        "g(h(&x).len())",
+        "g(&h(&x))",
+        "n = x.borrow().len()",
+        "n = h(&x) == b",
+        "{ x.borrow_mut().push(1) }",
+        "unsafe { x.borrow_mut().push(1) }",
+        "if let Some(y) = x.borrow_mut().pop() { g(y) }",
+        "match x.borrow_mut().pop() { _ => {} }",
+        "let r = &x; r.borrow_mut().push(1)",
+        "m!(x)",
+    ];
+    for body in kept {
+        for edition in [2018, 2021] {
+            // Before edition 2021, clippy says nothing of `[a]` by itself.
+            let text = if edition < 2021 { of(body).replace("[a]", "[a].iter()") } else { of(body) };
+            assert_eq!(suggested(lint, &text, &in_edition(edition)), (Vec::new(), 1), "{edition}: {text}");
+        }
+        is_written(body, 2024);
+    }
+    let dropped = [
+        "x.borrow_mut().push(1);",
+        "g(&x)",
+        "g(h(&x))",
+        "x.push(1)",
+        "n += 1",
+        "if t { x.borrow_mut().push(1) }",
+        "if x.borrow().is_empty() { n = 1 }",
+        "match n { _ => x.borrow_mut().push(1) }",
+        "t = t && x.borrow().is_empty()",
+        "g(|| x.borrow().len())",
+        "println!(\"{:?}\", x.borrow())",
+        "assert!(x.borrow().is_empty())",
+    ];
+    for body in dropped {
+        is_written(body, 2021);
+        is_written(body, 2024);
+    }
+}
+
 /// Clippy writes no `;` after a call in a `macro_rules!`: `println! { "a" } g()` would be `println!( "a" ) g()`.
 #[test]
 fn a_call_in_braces_in_a_macro_is_only_changed_before_a_semicolon() {

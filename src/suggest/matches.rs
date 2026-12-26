@@ -98,6 +98,10 @@ pub(super) fn single_element(at: &At<'_>) -> Option<Suggestion> {
     let name = at.source(pat.syntax().text_range());
     let name = if matches!(pat, ast::Pat::OrPat(_)) { format!("({name})") } else { name.to_string() };
     let list = this.loop_body()?.stmt_list()?;
+    // Before edition 2024, what a block's last expression borrows is dropped after the block's variables.
+    if at.config.flow.edition < 2024 && list.tail_expr().is_some_and(|tail| may_keep_a_temporary(tail, false)) {
+        return None;
+    }
     let body = at.source(list.syntax().text_range()).strip_prefix('{')?.strip_suffix('}')?;
     let first = list.syntax().children().find(|n| n.kind() != SyntaxKind::ATTR)?;
     let indent = " ".repeat(at.indent(head_start(&first)));
@@ -142,6 +146,60 @@ fn may_borrow_a_temporary(element: &SyntaxNode) -> bool {
         _ => true,
     };
     !element.descendants().all(is_fine)
+}
+
+/// Whether `e`, at the end of a block, may have a temporary that lives as long as the whole of `e`, as the guard in `a.lock().push(b)` does.
+/// The value of `e` is one itself where it `is_borrowed`, and moves on elsewhere.
+fn may_keep_a_temporary(e: ast::Expr, is_borrowed: bool) -> bool {
+    let borrows = |e: Option<ast::Expr>| e.is_some_and(|e| may_keep_a_temporary(e, true));
+    let moves = |e: Option<ast::Expr>| e.is_some_and(|e| may_keep_a_temporary(e, false));
+    let Some(e) = peel_parens(e) else { return true };
+    match &e {
+        // Their conditions, bodies and arms drop their own.
+        ast::Expr::ForExpr(_)
+        | ast::Expr::WhileExpr(_)
+        | ast::Expr::LoopExpr(_)
+        | ast::Expr::ClosureExpr(_)
+        | ast::Expr::Literal(_)
+        | ast::Expr::PathExpr(_) => false,
+        ast::Expr::IfExpr(i) => {
+            let lets = i.condition().into_iter().flat_map(|c| c.syntax().descendants().filter_map(ast::LetExpr::cast));
+            lets.into_iter().any(|l| borrows(l.expr()))
+        }
+        ast::Expr::MatchExpr(m) => borrows(m.expr()),
+        ast::Expr::BlockExpr(b) if b.async_token().is_none() && b.gen_token().is_none() => {
+            b.stmt_list().and_then(|l| l.tail_expr()).is_some_and(|tail| may_keep_a_temporary(tail, is_borrowed))
+        }
+        // What another macro writes isn't known.
+        ast::Expr::MacroExpr(m) => {
+            let name = m.macro_call().and_then(|call| call.path()?.segment()?.name_ref());
+            !name.is_some_and(|n| matches!(n.text(), "print" | "println" | "eprint" | "eprintln" | "assert"))
+        }
+        ast::Expr::RefExpr(r) => borrows(r.expr()),
+        ast::Expr::FieldExpr(f) => borrows(f.expr()),
+        ast::Expr::IndexExpr(i) => borrows(i.base()) || moves(i.index()),
+        ast::Expr::PrefixExpr(p) if p.op_kind() == Some(ast::UnaryOp::Deref) => borrows(p.expr()),
+        ast::Expr::BinExpr(b) => match b.op_kind() {
+            // The right side drops its own.
+            Some(ast::BinaryOp::LogicOp(_)) => moves(b.lhs()),
+            Some(ast::BinaryOp::CmpOp(_)) => borrows(b.lhs()) || borrows(b.rhs()),
+            Some(ast::BinaryOp::Assignment { .. }) => borrows(b.lhs()) || moves(b.rhs()),
+            _ => is_borrowed || moves(b.lhs()) || moves(b.rhs()),
+        },
+        ast::Expr::MethodCallExpr(call) => {
+            is_borrowed || borrows(call.receiver()) || call.arg_list().into_iter().flat_map(|l| l.args()).any(|a| moves(Some(a)))
+        }
+        ast::Expr::CallExpr(call) => {
+            is_borrowed || borrows(call.expr()) || call.arg_list().into_iter().flat_map(|l| l.args()).any(|a| moves(Some(a)))
+        }
+        // A value made of others, or one of a kind that is rare here: any call in it counts.
+        _ => {
+            is_borrowed
+                || e.syntax().descendants().any(|n| {
+                    matches!(n.kind(), SyntaxKind::CALL_EXPR | SyntaxKind::METHOD_CALL_EXPR | SyntaxKind::MACRO_EXPR | SyntaxKind::REF_EXPR)
+                })
+        }
+    }
 }
 
 fn binds_as_loosely_as_a_reference(e: &ast::Expr) -> bool {

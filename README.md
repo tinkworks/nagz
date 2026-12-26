@@ -197,6 +197,7 @@ A finding has no suggestion here, though clippy has one, where that turns on wha
 - `single_element_loop` on `&mut [a]` or `[a].iter_mut()`: the array has a copy of the variable `a`, and clippy's `let x = &mut a` changes `a` itself;
   on `[a].into_iter()` before edition 2021, where it gives a `&a` and clippy writes `let x = a`;
   and where a call, a macro or an operator's result is borrowed inside the element, as in `[String::from("a").as_str()]`: the loop keeps it to its end, and a `let` drops it;
+  and before edition 2024, where the body ends in an expression that may keep a temporary, as in `{ x.borrow_mut().push(1) }` with no `;`: it would outlive `x`;
 - `unnested_or_patterns` on a range that needs its parentheses, after a `&` or, as `1..`, in a slice: clippy drops them;
   and where rustc's printer would write what isn't touched in another way: a macro, generic arguments, or more than 78 characters.
 

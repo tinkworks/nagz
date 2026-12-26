@@ -263,7 +263,7 @@ fn typed_suggestion(
 ) -> Option<Suggestion> {
     let config = crates.first().filter(|_| lint == Lint::MapUnwrapOr)?.config;
     let call = node.descendants().find(|n| n.kind() == SyntaxKind::METHOD_CALL_EXPR)?;
-    crate::suggest::of(lint, text, (&call, start), message, config)
+    crate::suggest::of(lint, text, (&call, start), message, config, &crate::suggest::Docs::default())
 }
 
 /// The minor version of Rust 1 without which `lint` has nothing to say of the call of `name`, or 0.
