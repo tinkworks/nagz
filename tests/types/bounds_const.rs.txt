@@ -1,0 +1,10 @@
+#![allow(unused, unconditional_panic, clippy::all)]
+#![warn(clippy::out_of_bounds_indexing)]
+pub const fn cf(a: [u8; 4]) -> u8 { a[4] }
+pub const fn cr(a: &[u8; 4]) -> &[u8] { let _ = a[4]; a }
+pub fn plain(a: [u8; 4]) -> u8 { const X: u8 = { let a = [1u8, 2]; if false { a[7] } else { 0 } }; let _ = &a[5..]; a[4] }
+pub static ST: fn([u8; 2]) -> u8 = |a| a[2];
+pub fn blk(a: [u8; 4]) { const { let a = [1u8]; if false { a[7]; } } let f = || a[4]; }
+macro_rules! m { ($a:expr) => { $a[4] }; }
+pub const fn mm(a: [u8; 4]) -> u8 { m!(a) }
+pub fn mn(a: [u8; 4]) -> u8 { m!(a) }

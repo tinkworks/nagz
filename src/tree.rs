@@ -1386,6 +1386,31 @@ pub fn lint_builds(
     cache: &mut Cache,
     threads: usize,
 ) -> Result<(Report, Vec<Vec<usize>>), String> {
+    lint_builds_then(source, base, configurations, cache, threads, &mut |_, _, _, _| Ok(Open::default()))
+}
+
+/// What hangs on something that nagz can't tell, beside the predicates that [`crate::cfg`] was asked for.
+#[derive(Default)]
+pub(crate) struct Open {
+    /// Whether anything may, so that the run where it is on is needed too.
+    pub(crate) is_unsure: bool,
+    /// The findings that do, which aren't in the report.
+    pub(crate) findings: Vec<(String, Finding)>,
+}
+
+/// What a run over one build of a tree does with the report, which it may change: it gets the tree with its [`Units`], the configuration
+/// and the flags.
+pub(crate) type Then<'a, E> = dyn FnMut(&Whole<'_>, &Config, &Build, &mut Report) -> Result<Open, E> + 'a;
+
+/// [`lint_builds`], with `then` after each run, before what two runs find is compared.
+pub(crate) fn lint_builds_then<E: From<String>>(
+    source: &dyn Files,
+    base: &Config,
+    configurations: &[Configuration],
+    cache: &mut Cache,
+    threads: usize,
+    then: &mut Then<'_, E>,
+) -> Result<(Report, Vec<Vec<usize>>), E> {
     let mut merged: BTreeMap<Spot, (Finding, BTreeSet<usize>)> = BTreeMap::new();
     let mut out: Option<Report> = None;
     // Only what runs take in turn is kept: one configuration for one target may need a second run too.
@@ -1397,7 +1422,7 @@ pub fn lint_builds(
             let runs = Units::of_build(&whole, build, base.build_target.as_deref()).map_err(named)?;
             let mut files = 0;
             for units in runs {
-                let mut report = lint_units(source, base, units, cache, threads);
+                let mut report = lint_units(source, base, (units, build), cache, threads, then)?;
                 files += report.files;
                 for (path, finding) in std::mem::take(&mut report.findings) {
                     let place = (PathBuf::from(&path), finding.line, finding.column, finding.lint, finding.level, finding.message.clone());
@@ -1409,15 +1434,15 @@ pub fn lint_builds(
                 }
             }
             if files == 0 {
-                return Err(named("cargo compiles no Rust file of the tree with these flags".into()));
+                return Err(named("cargo compiles no Rust file of the tree with these flags".into()).into());
             }
         }
         Ok(())
     };
-    let done: Result<(), String> = each();
+    let done: Result<(), E> = each();
     cache.forget_trees();
     done?;
-    let mut report = out.ok_or("no configuration is given")?;
+    let mut report = out.ok_or_else(|| "no configuration is given".to_string())?;
     let mut of = Vec::new();
     for ((path, ..), (finding, at)) in merged {
         report.findings.push((path.to_string_lossy().into_owned(), finding));
@@ -1427,31 +1452,39 @@ pub fn lint_builds(
 }
 
 /// A finding, in the order in which they are printed.
-type Spot = (PathBuf, u32, u32, Lint, crate::Level, String);
+pub(crate) type Spot = (PathBuf, u32, u32, Lint, crate::Level, String);
 
 const UNDECIDED: &str = "on a `cfg` that nagz can't evaluate: a name that a build script, `RUSTFLAGS` or a profile may set, or one that the \
                          target decides and that isn't known without `--target`";
 
 /// What clippy finds in `units`. A finding that is there only when each predicate that isn't known holds, or only when none does,
 /// is none, and said to be undecided.
-fn lint_units(source: &dyn Files, base: &Config, units: Units, cache: &mut Cache, threads: usize) -> Report {
+fn lint_units<E>(
+    source: &dyn Files,
+    base: &Config,
+    (units, build): (Units, &Build),
+    cache: &mut Cache,
+    threads: usize,
+    then: &mut Then<'_, E>,
+) -> Result<Report, E> {
     let mut base = base.clone();
     base.build_target = units.target().cloned();
     let before = crate::cfg::unknown_so_far();
     let mut run = |units: Units| {
         let mut whole = Whole::of_run(source, &base);
         whole.units = Some(units);
-        lint_scoped(&whole, &base, cache, threads, None).0
+        let mut report = lint_scoped(&whole, &base, cache, threads, None).0;
+        then(&whole, &base, build, &mut report).map(|open| (report, open))
     };
-    let mut report = run(units.clone());
+    let (mut report, open) = run(units.clone())?;
     let shown = |path: &Path| path.strip_prefix(source.root()).unwrap_or(path).to_string_lossy().into_owned();
     report.undecided = units.unsure().iter().map(|(path, why)| (shown(path), why.clone())).collect();
     // What the cache answered asked for no predicate.
-    if crate::cfg::unknown_so_far() == before && report.hits == 0 {
-        return report;
+    if crate::cfg::unknown_so_far() == before && report.hits == 0 && !open.is_unsure {
+        return Ok(report);
     }
-    let mut other = run(units.where_unknown_is_on());
-    let (mut undecided, mut kept) = (Vec::new(), Vec::new());
+    let (mut other, open) = run(units.where_unknown_is_on())?;
+    let (mut undecided, mut kept) = (open.findings, Vec::new());
     let of_other: BTreeSet<Spot> = other.findings.iter().map(place_of).collect();
     for found in std::mem::take(&mut report.findings) {
         if of_other.contains(&place_of(&found)) { &mut kept } else { &mut undecided }.push(found);
@@ -1468,10 +1501,10 @@ fn lint_units(source: &dyn Files, base: &Config, units: Units, cache: &mut Cache
         let lines = lines.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
         (path, format!("whether `{lint}` is there depends, for line {lines}, {UNDECIDED}"))
     }));
-    report
+    Ok(report)
 }
 
-fn place_of((path, f): &(String, Finding)) -> Spot {
+pub(crate) fn place_of((path, f): &(String, Finding)) -> Spot {
     (PathBuf::from(path), f.line, f.column, f.lint, f.level, f.message.clone())
 }
 

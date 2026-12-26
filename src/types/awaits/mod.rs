@@ -113,10 +113,7 @@ fn of_body(of: &Of<'_>, lints: &[Lint], (coroutine, root, source): (ExprId, Expr
                     let verdict = message.map_or(Verdict::Unknown, Verdict::Fires);
                     let attrs = attrs.clone();
                     let (key, within) = (range.end(), Some(within.1));
-                    out.sites.push((
-                        file,
-                        Site { lint, range, key, verdict, allowing: None, within, constant: false, attrs, paths: Paths::default() },
-                    ));
+                    out.sites.push((file, Site { within, attrs, ..Site::of(lint, range, key, verdict) }));
                 }
                 _ => out.made.push((
                     within.0,

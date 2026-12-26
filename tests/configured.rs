@@ -157,6 +157,38 @@ fn a_module_with_no_file_counts_only_where_it_is_compiled() {
     assert!(stderr.contains("there is no file for `mod w`"), "{stderr}");
 }
 
+/// As `cargo clippy` 1.100.1 has it (2026-12-25): rustc keeps the attributes of a crate that are above the `cfg` which leaves it out.
+#[test]
+fn the_head_of_a_crate_that_a_cfg_leaves_out_is_linted() {
+    let manifest = package("[features]\nx = []\n").replace("unwrap_used", "doc_markdown = \"warn\"\nunwrap_used");
+    let code = "//! a_b\n/// a_b\nfn f(o: Option<u8>) -> u8 { o.unwrap() }\n";
+    let head = |above: &str, cfg: &str, below: &str| format!("//! a_b\n{above}#![{cfg}]\n{below}{code}");
+    let module = head("", "cfg(windows)", "");
+    let files = [
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", "mod m;\n".to_string()),
+        // Not of a module: its `mod` goes with it.
+        ("src/m.rs", module.clone()),
+        ("tests/plain.rs", module),
+        ("tests/given.rs", head("", "cfg_attr(unix, cfg(windows))", "")),
+        ("tests/second.rs", head("#![cfg(unix)]\n//! a_b\n", "cfg(windows)", "")),
+        // A level counts when it is above the `cfg`, and one below doesn't.
+        ("tests/allowed.rs", head("#![allow(clippy::doc_markdown)]\n", "cfg(windows)", "#![warn(clippy::doc_markdown)]\n")),
+        ("tests/later.rs", head("", "cfg(windows)", "#![allow(clippy::doc_markdown)]\n")),
+        ("tests/feature.rs", head("", "cfg(feature = \"x\")", "")),
+    ];
+    let dir = Dir::new(&files.each_ref().map(|(path, text)| (*path, text.as_str())));
+    let off = ["tests/given.rs:1", "tests/later.rs:1", "tests/plain.rs:1", "tests/second.rs:1", "tests/second.rs:3"];
+    let with = |feature: &[&str]| {
+        let mut all: Vec<String> = off.iter().chain(feature).map(ToString::to_string).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(dir.found("--target x86_64-unknown-linux-gnu --all-targets"), with(&["tests/feature.rs:1"]));
+    let on = ["tests/feature.rs:1", "tests/feature.rs:3", "tests/feature.rs:4", "tests/feature.rs:5"];
+    assert_eq!(dir.found("--target x86_64-unknown-linux-gnu --all-targets --features x"), with(&on));
+}
+
 #[test]
 fn a_cfg_that_is_not_known_is_an_error_and_no_finding() {
     let lib = under(&["has_x", "not(has_x)", "unix", "feature = \"f\""]);
@@ -315,8 +347,8 @@ fn what_cargo_refuses_is_a_bad_argument() {
         ("--lib=x", "--lib takes no value"),
         ("--features", "--features needs a feature"),
         ("--lib --base HEAD", "take no --base"),
-        ("--lib --fix", "take no --base, --types, --fix"),
-        ("--config-set none.toml --fix", "take no --base, --types, --fix"),
+        ("--lib --fix", "take no --base, --fix"),
+        ("--config-set none.toml --fix", "take no --base, --fix"),
         ("--lib --check-cfg-off", "--check-cfg-off"),
         ("--config-set none.toml", "none.toml"),
     ] {

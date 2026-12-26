@@ -120,7 +120,7 @@ pub struct Config {
     pub allow_panic_in_tests: bool,
     /// `allow-indexing-slicing-in-tests` in clippy.toml: `indexing_slicing` is silent in test code.
     pub allow_indexing_slicing_in_tests: bool,
-    /// `suppress-restriction-lint-in-const` in clippy.toml: `indexing_slicing` is silent in constants and `const fn`s.
+    /// `suppress-restriction-lint-in-const` in clippy.toml: `indexing_slicing` and `out_of_bounds_indexing` are silent in constants and `const fn`s.
     pub suppress_restriction_lint_in_const: bool,
     /// `allow-dbg-in-tests` in clippy.toml: `dbg_macro` is silent in test code.
     pub allow_dbg_in_tests: bool,

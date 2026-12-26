@@ -7,7 +7,9 @@ use ra_ap_ide_db::base_db::salsa::Durability;
 use ra_ap_ide_db::base_db::{self, FileSet, SourceDatabase, SourceRoot};
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
 use ra_ap_paths::{AbsPathBuf, Utf8PathBuf};
-use ra_ap_project_model::{CargoConfig, CfgOverrides, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource};
+use ra_ap_project_model::{
+    CargoConfig, CargoFeatures, CfgOverrides, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource,
+};
 use ra_ap_vfs::Vfs;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -19,6 +21,44 @@ pub(crate) struct Build<'a> {
     /// Every target, with `cfg(test)`, as `cargo clippy --all-targets` has it.
     pub(crate) tests: bool,
     pub(crate) threads: usize,
+    /// What flags of cargo's say of it: none has the default features, for the target that cargo builds for.
+    pub(crate) flags: Option<Flags>,
+}
+
+/// What a run with flags of cargo's tells cargo here. Which of the crates it compiles, and with which features, [`crate::units`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Flags {
+    /// `host-tuple` for this machine.
+    pub(crate) target: String,
+    pub(crate) features: Vec<String>,
+    pub(crate) all_features: bool,
+    pub(crate) no_default_features: bool,
+    pub(crate) profile: Option<String>,
+    /// Whether the profile has `debug_assertions`: for the packages outside of the tree, as those in it have a word of their own.
+    pub(crate) debug_assertions: bool,
+    pub(crate) locked: bool,
+    pub(crate) offline: bool,
+}
+
+impl Flags {
+    fn set(self, config: &mut CargoConfig) {
+        config.target = Some(self.target);
+        // rust-analyzer gives `cargo check` the features that a package has by that very name, and `cargo metadata` all.
+        let of_a_package = self.features.iter().filter(|f| f.contains('/')).flat_map(|f| ["--features".to_owned(), f.clone()]);
+        config.extra_args = of_a_package.chain(self.profile.into_iter().flat_map(|p| ["--profile".to_owned(), p])).collect();
+        // For `cargo check`, and for `cargo metadata`, which has its own.
+        let of_the_lock = [(self.locked, "--locked"), (self.offline, "--offline")].into_iter().filter(|(given, _)| *given);
+        config.metadata_extra_args = of_the_lock.map(|(_, flag)| flag.to_owned()).collect();
+        config.extra_args.extend(config.metadata_extra_args.iter().cloned());
+        config.features = if self.all_features {
+            CargoFeatures::All
+        } else {
+            CargoFeatures::Selected { features: self.features, no_default_features: self.no_default_features }
+        };
+        if !self.debug_assertions {
+            config.cfg_overrides.global = CfgDiff::new(Vec::new(), vec![debug_assertions()]);
+        }
+    }
 }
 
 pub(crate) fn debug_assertions() -> CfgAtom {
@@ -51,13 +91,16 @@ pub(crate) fn workspace(root: &Path, build: &Build<'_>) -> Result<Workspace, Str
         global: CfgDiff::new(vec![debug_assertions()], Vec::new()),
         selective: build.without.iter().map(|&name| (name.to_owned(), CfgDiff::new(Vec::new(), vec![debug_assertions()]))).collect(),
     };
-    let config = CargoConfig {
+    let mut config = CargoConfig {
         all_targets: build.tests,
         set_test: build.tests,
         sysroot: Some(RustLibSource::Discover),
         cfg_overrides,
         ..CargoConfig::default()
     };
+    if let Some(flags) = build.flags.clone() {
+        flags.set(&mut config);
+    }
     let manifest = ProjectManifest::from_manifest_file(path.join("Cargo.toml")).map_err(|e| load("the manifest", &e))?;
     let mut workspace = ProjectWorkspace::load(manifest, &config, &|_| {}).map_err(|e| load("the workspace", &format!("{e:#}")))?;
     if let ProjectWorkspaceKind::Cargo { error: Some(e), .. } = &workspace.kind {

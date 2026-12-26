@@ -25,16 +25,18 @@ that nagz has suggestions for: with --check, one that differs fails the run. Whe
 repository, and each line after it is one clippy run as `DIR: ARGS`, the workspace's directory and the arguments that
 the repository's own CI gives (`.: --all-targets --profile ci` when there is none). It fetches the commit into
 DIR/NAME (default nagz-checkouts in the system's temporary directory; never below this repository, whose clippy.toml
-clippy would read for a checkout that has none), runs clippy as each line says and nagz in each directory, and joins
-the runs. Where one of them sets features, nagz gets `--check-cfg-off`: by itself it says nothing of code that a run with
-the default features leaves out. It does that twice:
+clippy would read for a checkout that has none), runs clippy as each line says and nagz with the same arguments, and compares the two
+run by run: a finding that nagz gives in a run whose build leaves its code out is a false one, though clippy gives it in
+another. It does that twice:
 - levels: at the repository's own lint levels.
 - force-warn: every ported lint at every place it fires, one an attribute or Cargo.toml allows too (rustc's
-  --force-warn). Only files clippy compiled count here, since nagz also reads the code of the targets and features
-  that no run builds. Repositories allow most of their sites, so this is what shows a miss among them.
+  --force-warn). Repositories allow most of their sites, so this is what shows a miss among them.
+What nagz names as unchecked, since it hangs on a `cfg` that it can't evaluate (exit 4), is counted beside the table. Where clippy
+gives such a finding, it is one that only clippy gives.
 scoreboard/NAME.json is the recorded result, every disagreeing site by name, for each kind of host it was recorded
 on: what a `cfg` turns off differs between them. --check fails when a lint has a disagreeing site that the record
-doesn't, when fewer findings agree than it says, or when it has none for this host. A lint ported since the record
+doesn't, when fewer findings agree than it says, when more are unchecked, or when it has none for this host, and prints the record that --update would
+write to stderr. A lint ported since the record
 was made is named and not checked: --update, which writes this host's record, adds it.
 One corpus that can't be fetched or built fails the run, after the others ran. `corpora` prints the names as JSON.
 
@@ -153,15 +155,23 @@ def compiled(root, stdout):
     return found | {"Cargo.toml"}
 
 
-def only_lints(returncode, stderr):
+def only_lints(returncode, stderr, undecided=None):
     """Whether all that nagz didn't check (exit 4) is lints it doesn't port, which the comparison leaves out: `AT_DENY` in
-    src/preview.rs has the words."""
+    src/preview.rs has the words. With the set `undecided`, also the places that hang on a `cfg` it can't evaluate (`UNDECIDED` in
+    src/tree.rs), which are added to it."""
     errors = [line for line in stderr.splitlines() if line.startswith("error: ")]
-    return returncode == 4 and bool(errors) and all("it has these lints at deny, and nagz didn't check them" in e for e in errors)
+    for e in errors:
+        m = re.match(r"error: (.+) wasn't checked: whether `([^`]+)` is there depends, for line ([\d, ]+), on a `cfg` that nagz can't evaluate", e)
+        if m and undecided is not None:
+            undecided |= {(m[1], int(line), m[2]) for line in m[3].split(", ")}
+        elif "it has these lints at deny, and nagz didn't check them" not in e:
+            return False
+    return returncode == 4 and bool(errors)
 
 
-def nagz(root, binary, extra=(), soft=False):
-    """nagz's (file, line, lint) set, of the lints in preview too; with soft, None when it failed rather than ending the run."""
+def nagz(root, binary, extra=(), soft=False, undecided=None):
+    """nagz's (file, line, lint) set, of the lints in preview too; with soft, None when it failed rather than ending the run. `undecided`
+    is `only_lints`'s."""
     r = subprocess.run([str(binary), str(root), "--preview", "all", *extra], capture_output=True, text=True)
     found, path = set(), None
     for line in r.stdout.splitlines():
@@ -171,7 +181,7 @@ def nagz(root, binary, extra=(), soft=False):
         m = re.match(r"\s+= note: `([^`]+)`", line)
         if m and path:
             found.add((path[0], path[1], m[1]))
-    if r.returncode not in (0, 1) and not only_lints(r.returncode, r.stderr):
+    if r.returncode not in (0, 1) and not only_lints(r.returncode, r.stderr, undecided):
         if soft:
             print(f"  nagz failed ({r.returncode}): {r.stderr.strip()[-400:]}", file=sys.stderr)
             return None
@@ -312,6 +322,15 @@ def table(clip, ngz):
         e["nagz_only_at"].sort()
         e["clippy_only_at"].sort()
     return dict(sorted(lints.items()))
+
+
+def joined(pairs):
+    """One (clippy, nagz) pair of finding sets for `table`, from the pair of each run. A finding counts as agreed only when no
+    run disagrees on it: one that nagz gives in a run whose build leaves its code out is nagz's alone, though clippy gives it in another."""
+    wrong = {x for theirs, ours in pairs for x in ours - theirs}
+    missed = {x for theirs, ours in pairs for x in theirs - ours} - wrong
+    found = {x for pair in pairs for one in pair for x in one}
+    return found - wrong, found - missed
 
 
 def markdown(title, meta, lints):
@@ -518,11 +537,17 @@ def host():
 
 def worse(want, got):
     """What got worse between two results of one corpus, by level set and lint. A lint ported since the record was made
-    has nothing to be worse than."""
+    has nothing to be worse than, and neither has what nagz names as unchecked where the record is from before 2026-12-25, when
+    nagz ran without the flags of clippy's run and left nothing unchecked: those findings count as agreed."""
     none, bad = {"both": 0, "nagz_only": [], "clippy_only": []}, []
     for kind in ("levels", "force-warn"):
         for lint in want["lints"]:
             w, g = want[kind].get(lint, none), got[kind].get(lint, none)
+            unchecked = got["unchecked"][kind].get(lint, [])
+            if "unchecked" not in want:
+                g = {**g, "both": g["both"] + len(unchecked)}
+            elif new := sorted(set(unchecked) - set(want["unchecked"][kind].get(lint, []))):
+                bad.append(f"{kind} {lint}: {len(new)} newly unchecked: {', '.join(new[:20])}")
             if g["both"] < w["both"]:
                 bad.append(f"{kind} {lint}: {w['both']} findings agreed, now {g['both']}")
             for side in ("nagz_only", "clippy_only"):
@@ -533,30 +558,39 @@ def worse(want, got):
 
 
 def compare(name, args, binary):
-    """Runs both tools on one corpus and returns its result: {levels | force-warn: {lint: table entry}}."""
+    """Runs both tools on one corpus and returns its result: {levels | force-warn: {lint: table entry}}. An entry's `unchecked_at` is those
+    of its `clippy_only_at` that nagz named as unchecked in every run where it misses them."""
     commit, repository, runs = read_pin(name)
     root = (pathlib.Path(args.checkouts) / name).resolve()
     checkout(root, commit, repository)
     lints, result = sorted(ported()), {}
     for kind, force in (("levels", []), ("force-warn", [x for l in lints for x in ("--force-warn", l)])):
-        clip, ngz, files = set(), set(), set()
-        for where in dict.fromkeys(d for d, _ in runs):
-            def at_root(path):
-                return path if where == "." else f"{where}/{path}"
-            here = [f for d, f in runs if d == where]
-            # nagz says nothing of code that a default run leaves out, and a run with other features has some of it.
-            whole = ["--check-cfg-off"] if any("features" in flag for flags in here for flag in flags) else []
-            for flags in here:
-                out, found = run_clippy_in(root / where, [*flags, "-j", str(args.jobs), *(["--", *force] if force else [])])
-                clip |= {(at_root(f), l, lint) for f, l, lint in found if lint in lints}
-                files |= {at_root(f) for f in compiled(root / where, out)} if force else set()
-            ngz |= {(at_root(f), l, lint) for f, l, lint in nagz(root / where, binary, [*whole, *force])}
-        corpus = f"{repository} at {commit[:12]}, {host()}"
-        if force:
-            clip, ngz = ({x for x in found if x[0] in files} for found in (clip, ngz))
-            corpus += f", --force-warn, the {len(files)} files clippy compiled"
-        result[kind] = write(pathlib.Path(args.out), f"{name}-{kind}", f"{name}, {kind}", corpus, table(clip, ngz))["lints"]
+        pairs, unchecked, silent = [], set(), set()
+        for where, flags in runs:
+            def at_root(found):
+                return {(f if where == "." else f"{where}/{f}", l, lint) for f, l, lint in found if lint in lints}
+            theirs = run_clippy_in(root / where, [*flags, "-j", str(args.jobs), *(["--", *force] if force else [])])[1]
+            undecided = set()
+            pairs.append((at_root(theirs), at_root(nagz(root / where, binary, [*flags, *force], undecided=undecided))))
+            unchecked |= at_root(undecided)
+            silent |= pairs[-1][0] - pairs[-1][1] - at_root(undecided)
+        corpus = f"{repository} at {commit[:12]}, {host()}, {len(runs)} clippy run{'s' * (len(runs) > 1)}" + ", --force-warn" * bool(force)
+        if unchecked:
+            corpus += f", {len(unchecked)} findings that nagz named as unchecked (exit 4: a `cfg` it can't evaluate)"
+        result[kind] = write(pathlib.Path(args.out), f"{name}-{kind}", f"{name}, {kind}", corpus, table(*joined(pairs)))["lints"]
+        for lint, e in result[kind].items():
+            e["unchecked_at"] = sorted({f"{f}:{l}" for f, l, of in unchecked - silent if of == lint} & set(e["clippy_only_at"]))
     return result
+
+
+def recorded(result):
+    """What scoreboard/NAME.json keeps of `compare`'s result for this host."""
+    out = {"lints": sorted(ported()), "unchecked": {}}
+    for kind, lints in result.items():
+        out[kind] = {lint: {"both": e["both"], "nagz_only": e["nagz_only_at"], "clippy_only": sorted(set(e["clippy_only_at"]) - set(e["unchecked_at"]))}
+                     for lint, e in lints.items()}
+        out["unchecked"][kind] = {lint: e["unchecked_at"] for lint, e in lints.items() if e["unchecked_at"]}
+    return out
 
 
 def foreign_settings(checkouts):
@@ -585,28 +619,30 @@ def corpus(args):
     for name in names:
         print(f"{name}..", file=sys.stderr, flush=True)
         try:
-            result = compare(name, args, binary)
+            got = recorded(compare(name, args, binary))
         except Failed as e:
             bad.append(f"{name}: no result: {e}")
             continue
-        got = {kind: {lint: {"both": e["both"], "nagz_only": e["nagz_only_at"], "clippy_only": e["clippy_only_at"]} for lint, e in lints.items()}
-               for kind, lints in result.items()}
         path = REPO / f"scoreboard/{name}.json"
         record = json.loads(path.read_text()) if path.is_file() else {}
         commit = read_pin(name)[0]
         if args.update:
             # A record of another commit says nothing about this one, on any host.
             record = record if record.get("commit") == commit else {"commit": commit, "hosts": {}}
-            record["hosts"][host()] = {"lints": sorted(ported()), **got}
+            record["hosts"][host()] = got
             path.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
         if args.check:
+            before = len(bad)
             if record.get("commit") != commit or host() not in record.get("hosts", {}):
                 bad.append(f"{name}: scoreboard/{name}.json has no result for {commit[:12]} on {host()}: run with --update there and commit it")
             else:
                 want = record["hosts"][host()]
                 bad += [f"{name}: {x}" for x in worse(want, got)]
-                if new := sorted(ported() - set(want["lints"])):
-                    print(f"{name}: ported since the record, so not checked: {', '.join(new)} (--update records them)")
+                if since := sorted(ported() - set(want["lints"])):
+                    print(f"{name}: ported since the record, so not checked: {', '.join(since)} (--update records them)")
+            if len(bad) > before:
+                # For whoever has no such host: what --update would write there.
+                print(f"{name}: the record of this run: {json.dumps({'commit': commit, 'hosts': {host(): got}}, sort_keys=True, separators=(',', ':'))}", file=sys.stderr)
     if bad:
         sys.exit("failed:\n  " + "\n  ".join(bad))
     if args.check:
@@ -615,12 +651,17 @@ def corpus(args):
 
 # The lints that only a run with --types answers: Lint::needs_types.
 NEEDS_TYPES = {
+    "clippy::absurd_extreme_comparisons",
     "clippy::await_holding_lock",
     "clippy::await_holding_refcell_ref",
+    "clippy::bad_bit_mask",
     "clippy::erasing_op",
     "clippy::identity_op",
+    "clippy::ineffective_bit_mask",
     "clippy::iterator_step_by_zero",
     "clippy::manual_map",
+    "clippy::manual_range_contains",
+    "clippy::out_of_bounds_indexing",
     "clippy::reversed_empty_ranges",
     "clippy::unneeded_struct_pattern",
 }

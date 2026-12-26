@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 /// A lint this tool ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Lint {
+    AbsurdExtremeComparisons,
     AllowAttributes,
     AllowAttributesWithoutReason,
     AlmostCompleteRange,
@@ -13,6 +14,7 @@ pub enum Lint {
     AwaitHoldingInvalidType,
     AwaitHoldingLock,
     AwaitHoldingRefcellRef,
+    BadBitMask,
     BlanketClippyRestrictionLints,
     BlockScrutinee,
     BlocksInConditions,
@@ -80,6 +82,7 @@ pub enum Lint {
     ImplHashBorrowWithStrAndBytes,
     InconsistentDigitGrouping,
     IndexingSlicing,
+    IneffectiveBitMask,
     IneffectiveOpenOptions,
     InfallibleDestructuringMatch,
     InfallibleTryFrom,
@@ -108,6 +111,7 @@ pub enum Lint {
     ManualMap,
     ManualNonExhaustive,
     ManualNoopWaker,
+    ManualRangeContains,
     ManualRangePatterns,
     ManualTake,
     ManySingleCharNames,
@@ -149,6 +153,7 @@ pub enum Lint {
     OnlyUsedInRecursion,
     OptionEnvUnwrap,
     OptionOption,
+    OutOfBoundsIndexing,
     Panic,
     PanicInResultFn,
     PartialPubFields,
@@ -250,6 +255,7 @@ macro_rules! in_arguments {
 impl Lint {
     /// Every ported lint.
     pub const ALL: &'static [Lint] = &[
+        Lint::AbsurdExtremeComparisons,
         Lint::AllowAttributes,
         Lint::AllowAttributesWithoutReason,
         Lint::AlmostCompleteRange,
@@ -257,6 +263,7 @@ impl Lint {
         Lint::AwaitHoldingInvalidType,
         Lint::AwaitHoldingLock,
         Lint::AwaitHoldingRefcellRef,
+        Lint::BadBitMask,
         Lint::BlanketClippyRestrictionLints,
         Lint::BlockScrutinee,
         Lint::BlocksInConditions,
@@ -324,6 +331,7 @@ impl Lint {
         Lint::ImplHashBorrowWithStrAndBytes,
         Lint::InconsistentDigitGrouping,
         Lint::IndexingSlicing,
+        Lint::IneffectiveBitMask,
         Lint::IneffectiveOpenOptions,
         Lint::InfallibleDestructuringMatch,
         Lint::InfallibleTryFrom,
@@ -352,6 +360,7 @@ impl Lint {
         Lint::ManualMap,
         Lint::ManualNonExhaustive,
         Lint::ManualNoopWaker,
+        Lint::ManualRangeContains,
         Lint::ManualRangePatterns,
         Lint::ManualTake,
         Lint::ManySingleCharNames,
@@ -393,6 +402,7 @@ impl Lint {
         Lint::OnlyUsedInRecursion,
         Lint::OptionEnvUnwrap,
         Lint::OptionOption,
+        Lint::OutOfBoundsIndexing,
         Lint::Panic,
         Lint::PanicInResultFn,
         Lint::PartialPubFields,
@@ -488,6 +498,7 @@ impl Lint {
     #[expect(clippy::too_many_lines, reason = "one arm for each lint")]
     pub fn name(self) -> &'static str {
         match self {
+            Lint::AbsurdExtremeComparisons => "clippy::absurd_extreme_comparisons",
             Lint::AllowAttributes => "clippy::allow_attributes",
             Lint::AllowAttributesWithoutReason => "clippy::allow_attributes_without_reason",
             Lint::AlmostCompleteRange => "clippy::almost_complete_range",
@@ -495,6 +506,7 @@ impl Lint {
             Lint::AwaitHoldingInvalidType => "clippy::await_holding_invalid_type",
             Lint::AwaitHoldingLock => "clippy::await_holding_lock",
             Lint::AwaitHoldingRefcellRef => "clippy::await_holding_refcell_ref",
+            Lint::BadBitMask => "clippy::bad_bit_mask",
             Lint::BlanketClippyRestrictionLints => "clippy::blanket_clippy_restriction_lints",
             Lint::BlockScrutinee => "clippy::block_scrutinee",
             Lint::BlocksInConditions => "clippy::blocks_in_conditions",
@@ -562,6 +574,7 @@ impl Lint {
             Lint::ImplHashBorrowWithStrAndBytes => "clippy::impl_hash_borrow_with_str_and_bytes",
             Lint::InconsistentDigitGrouping => "clippy::inconsistent_digit_grouping",
             Lint::IndexingSlicing => "clippy::indexing_slicing",
+            Lint::IneffectiveBitMask => "clippy::ineffective_bit_mask",
             Lint::IneffectiveOpenOptions => "clippy::ineffective_open_options",
             Lint::InfallibleDestructuringMatch => "clippy::infallible_destructuring_match",
             Lint::InfallibleTryFrom => "clippy::infallible_try_from",
@@ -590,6 +603,7 @@ impl Lint {
             Lint::ManualMap => "clippy::manual_map",
             Lint::ManualNonExhaustive => "clippy::manual_non_exhaustive",
             Lint::ManualNoopWaker => "clippy::manual_noop_waker",
+            Lint::ManualRangeContains => "clippy::manual_range_contains",
             Lint::ManualRangePatterns => "clippy::manual_range_patterns",
             Lint::ManualTake => "clippy::manual_take",
             Lint::ManySingleCharNames => "clippy::many_single_char_names",
@@ -631,6 +645,7 @@ impl Lint {
             Lint::OnlyUsedInRecursion => "clippy::only_used_in_recursion",
             Lint::OptionEnvUnwrap => "clippy::option_env_unwrap",
             Lint::OptionOption => "clippy::option_option",
+            Lint::OutOfBoundsIndexing => "clippy::out_of_bounds_indexing",
             Lint::Panic => "clippy::panic",
             Lint::PanicInResultFn => "clippy::panic_in_result_fn",
             Lint::PartialPubFields => "clippy::partial_pub_fields",
@@ -735,12 +750,17 @@ impl Lint {
     pub fn needs_types(self) -> bool {
         matches!(
             self,
-            Lint::AwaitHoldingLock
+            Lint::AbsurdExtremeComparisons
+                | Lint::AwaitHoldingLock
                 | Lint::AwaitHoldingRefcellRef
+                | Lint::BadBitMask
                 | Lint::ErasingOp
                 | Lint::IdentityOp
+                | Lint::IneffectiveBitMask
                 | Lint::IteratorStepByZero
                 | Lint::ManualMap
+                | Lint::ManualRangeContains
+                | Lint::OutOfBoundsIndexing
                 | Lint::ReversedEmptyRanges
                 | Lint::UnneededStructPattern
         )
@@ -825,12 +845,15 @@ impl Lint {
             | Lint::UnwrapUsed
             | Lint::VerboseBitMask
             | Lint::WildcardImports => Level::Allow,
-            Lint::ApproxConstant
+            Lint::AbsurdExtremeComparisons
+            | Lint::ApproxConstant
+            | Lint::BadBitMask
             | Lint::DeprecatedSemver
             | Lint::DeriveOrdXorPartialOrd
             | Lint::DerivedHashWithManualEq
             | Lint::ErasingOp
             | Lint::ImplHashBorrowWithStrAndBytes
+            | Lint::IneffectiveBitMask
             | Lint::InherentToStringShadowDisplay
             | Lint::InlineFnWithoutBody
             | Lint::InvisibleCharacters
@@ -841,6 +864,7 @@ impl Lint {
             | Lint::MutFromRef
             | Lint::NonsensicalOpenOptions
             | Lint::OptionEnvUnwrap
+            | Lint::OutOfBoundsIndexing
             | Lint::PossibleMissingComma
             | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
@@ -910,6 +934,7 @@ impl Lint {
             | Lint::ManualMap
             | Lint::ManualNonExhaustive
             | Lint::ManualNoopWaker
+            | Lint::ManualRangeContains
             | Lint::ManualRangePatterns
             | Lint::ManualTake
             | Lint::MatchSingleBinding
@@ -1024,12 +1049,15 @@ impl Lint {
             | Lint::UnneededWildcardPattern
             | Lint::UselessConcat
             | Lint::ZeroPrefixedLiteral => &["clippy::all", "clippy::complexity"],
-            Lint::ApproxConstant
+            Lint::AbsurdExtremeComparisons
+            | Lint::ApproxConstant
+            | Lint::BadBitMask
             | Lint::DeprecatedSemver
             | Lint::DeriveOrdXorPartialOrd
             | Lint::DerivedHashWithManualEq
             | Lint::ErasingOp
             | Lint::ImplHashBorrowWithStrAndBytes
+            | Lint::IneffectiveBitMask
             | Lint::InherentToStringShadowDisplay
             | Lint::InlineFnWithoutBody
             | Lint::InvisibleCharacters
@@ -1040,6 +1068,7 @@ impl Lint {
             | Lint::MutFromRef
             | Lint::NonsensicalOpenOptions
             | Lint::OptionEnvUnwrap
+            | Lint::OutOfBoundsIndexing
             | Lint::PossibleMissingComma
             | Lint::ReversedEmptyRanges
             | Lint::SelfAssignment
@@ -1075,6 +1104,7 @@ impl Lint {
             | Lint::ManualAsyncFn
             | Lint::ManualMap
             | Lint::ManualNonExhaustive
+            | Lint::ManualRangeContains
             | Lint::MissingEnforcedImportRenames
             | Lint::MissingSafetyDoc
             | Lint::MixedAttributesStyle
@@ -1289,12 +1319,17 @@ impl Lint {
                  a macro named after tests is on and that isn't one; code under a `cfg` that nagz can't tell to be off here is reported",
                 in_arguments!()
             ),
-            Lint::AwaitHoldingLock
+            Lint::AbsurdExtremeComparisons
+            | Lint::AwaitHoldingLock
             | Lint::AwaitHoldingRefcellRef
+            | Lint::BadBitMask
             | Lint::ErasingOp
             | Lint::IdentityOp
+            | Lint::IneffectiveBitMask
             | Lint::IteratorStepByZero
             | Lint::ManualMap
+            | Lint::ManualRangeContains
+            | Lint::OutOfBoundsIndexing
             | Lint::ReversedEmptyRanges
             | Lint::UnneededStructPattern => {
                 "it has findings with `--types` alone; and there none in a file that a build script writes, in code that rust-analyzer can't \

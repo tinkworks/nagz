@@ -89,6 +89,7 @@ pub(super) fn token_of(node: &SyntaxNode) -> Option<SyntaxToken> {
     match node.kind() {
         SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node.clone())?.op_token(),
         SyntaxKind::RANGE_EXPR => ast::RangeExpr::cast(node.clone())?.op_token(),
+        SyntaxKind::INDEX_EXPR => ast::IndexExpr::cast(node.clone())?.l_brack_token(),
         SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node.clone())?.name_ref()?.syntax().first_token(),
         _ => None,
     }
@@ -132,20 +133,7 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                 let range = around.filter(|((of, _), _)| of == file).map_or(*range, |((_, around), _)| around.cover(*range));
                 let attrs = attrs(of.db, node.clone());
                 let key = range.end();
-                out.sites.push((
-                    *file,
-                    Site {
-                        lint,
-                        range,
-                        key,
-                        verdict,
-                        allowing: None,
-                        within: None,
-                        constant: false,
-                        attrs,
-                        paths: super::disallowed::Paths::default(),
-                    },
-                ));
+                out.sites.push((*file, Site { attrs, ..Site::of(lint, range, key, verdict) }));
             }
         }
     }
@@ -498,7 +486,7 @@ fn may_erase(body: &ExpressionStore, op: ArithOp, left: ExprId, right: ExprId) -
 }
 
 /// Clippy's `same_type_modulo_regions`.
-fn is_same(a: Ty<'_>, b: Ty<'_>) -> bool {
+pub(super) fn is_same(a: Ty<'_>, b: Ty<'_>) -> bool {
     let args = |a: GenericArgs<'_>, b: GenericArgs<'_>| {
         a.types().count() == b.types().count()
             && a.types().zip(b.types()).all(|(a, b)| is_same(a, b))

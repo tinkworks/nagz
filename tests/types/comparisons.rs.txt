@@ -1,0 +1,212 @@
+//! Comparisons with constants of each kind, in each place of the code.
+#![allow(unused_comparisons, unused_parens, overflowing_literals)]
+use std::num::Wrapping;
+pub const ZERO: u8 = 0;
+pub const TOP: u8 = u8::MAX;
+pub const LETTER: char = 'a';
+pub const WORD: &str = "b";
+pub const EMPTY: &str = "";
+pub const HALF: f32 = 0.5;
+pub const FLOATS: [f64; 2] = [0.0, 1.0];
+pub const PAIR: (u8, u8) = (1, 2);
+pub const ON: bool = true;
+pub static LOW: u8 = 0;
+pub struct Limits { pub low: i32, pub high: i32 }
+pub const LIMITS: Limits = Limits { low: -5, high: 5 };
+trait Bounded { const MIN: u8; const MAX: u8 = 255; fn f(x: u8) -> bool { x < Self::MIN || x > Self::MAX } }
+impl Bounded for u8 { const MIN: u8 = 0; }
+pub fn generic<const N: usize>(x: usize) -> bool { x < N || x >= 0 && x <= N }
+pub fn absurd(x: u8, y: i8, z: usize, w: isize, b: bool, r: &u8, l: i128, m: u128) {
+    let _ = x < 0;
+    let _ = x < ZERO;
+    let _ = x <= ZERO;
+    let _ = x > TOP;
+    let _ = x >= 255;
+    let _ = x > 254;
+    let _ = x >= 1;
+    let _ = 0 <= x;
+    let _ = 0 < x;
+    let _ = 255 < x;
+    let _ = y < -128;
+    let _ = y < i8::MIN;
+    let _ = y <= -127;
+    let _ = y > 127;
+    let _ = y >= !127;
+    let _ = y >= 0;
+    let _ = y > 0x7f;
+    let _ = z < 0;
+    let _ = z >= usize::MIN;
+    let _ = z <= usize::MAX;
+    let _ = z <= u64::MAX as usize;
+    let _ = z as u64 <= u64::MAX;
+    let _ = z as u64 >= 0;
+    let _ = x as u64 >= 0;
+    let _ = x as usize >= 0;
+    let _ = w as usize >= 0;
+    let _ = w >= isize::MIN;
+    let _ = w > isize::MAX;
+    let _ = b < false;
+    let _ = b <= true;
+    let _ = b > ON;
+    let _ = b >= false;
+    let _ = r < &0;
+    let _ = *r < 0;
+    let _ = l < i128::MIN;
+    let _ = l > i128::MAX;
+    let _ = m > u128::MAX;
+    let _ = m > 340282366920938463463374607431768211455;
+    let _ = (x) < (0);
+    let _ = ((x < 0));
+    let _ = 0 < 0;
+    let _ = 255u8 < 255;
+    let _ = x < LOW;
+    let _ = x < { 0 };
+    let _ = x < const { 0 };
+    let _ = x < if ON { 0 } else { 1 };
+    let _ = x < b'\0';
+    let _ = b'\xff' < x;
+    let _ = Wrapping(x) < Wrapping(0);
+    let _ = x == 0;
+    let _ = x < <u8 as Bounded>::MIN;
+    let _ = x < std::u8::MIN;
+    let _ = x < u8::min_value();
+    let _ = y > i8::max_value();
+    let _ = x < [0, 0][0];
+    if x < 0 && y < 5 || x > 255 {}
+    while x < 0 {}
+}
+pub fn masks(x: u32, y: i32, r: &u32, u: u8) {
+    const FLAG: u32 = 4;
+    let _ = x & FLAG == 1;
+    let _ = x & FLAG == FLAG;
+    let _ = x & 1 > 1;
+    let _ = x & 1 >= 2;
+    let _ = x & 1 < 2;
+    let _ = x & 1 <= 1;
+    let _ = 2 <= x & 1;
+    let _ = 1 & x >= 2;
+    let _ = 2 > 1 & x;
+    let _ = x & 0 > 0;
+    let _ = x & 0 >= 0;
+    let _ = y & 0 >= 0;
+    let _ = y & 0 < -1;
+    let _ = y & 1 < 2;
+    let _ = y | 1 == -1;
+    let _ = y | -1 == 1;
+    let _ = y & -2 == 1;
+    let _ = x | 4 < 4;
+    let _ = x | 4 >= 4;
+    let _ = x | 1 < 8;
+    let _ = x ^ 1 < 8;
+    let _ = x ^ 0 < 0;
+    let _ = x | 1 < 0;
+    let _ = x | 0 < 8;
+    let _ = x ^ 0 >= 0;
+    let _ = x ^ 7 > 7;
+    let _ = x | u32::MAX > u32::MAX;
+    let _ = x ^ u32::MAX > u32::MAX;
+    let _ = x | 1 <= 3;
+    let _ = r & 1 == 2;
+    let _ = r & &1 == 2;
+    let _ = (x & 1) == (2);
+    let _ = (x & 1 == 2);
+    let _ = x & 1 == 2 & 6;
+    let _ = 2 & 6 == x & 1;
+    let _ = 6 & 2 == 1 & 5;
+    let _ = x & 1 & 2 == 4;
+    let _ = 1 & 2 & x == 4;
+    let _ = u & b'a' == b'b';
+    let _ = x & (1 << 3) == 1 << 4;
+    let _ = x & !0 == 3;
+    let _ = true & false == true;
+    let _ = ON & ON == false;
+    let _ = x & 1 == 1 + 1;
+    let _ = !x & 1 == 2;
+    if x & 1 == 2 || x | 1 == 2 {}
+    assert!(x & 1 == 2);
+    assert_eq!(x & 1 == 2, true);
+}
+pub fn ranges(x: i32, u: u8, c: char, f: f32, d: f64, s: &str, r: &i32, t: (u8, u8), a: [u8; 2], af: [f64; 2], o: Option<i32>, b: bool) {
+    let _ = x >= 1 && x < 9;
+    let _ = x >= LIMITS.low && x <= LIMITS.high;
+    let _ = x >= 9 && x < 1;
+    let _ = (x >= 1) & (x < 9);
+    let _ = (x < 1) | (x > 9);
+    let _ = u >= 0 && u <= 255;
+    let _ = u >= ZERO && u <= TOP;
+    let _ = c >= 'a' && c <= 'z';
+    let _ = c < 'a' || c > 'z';
+    let _ = c < 'a' || 'z' <= c;
+    let _ = c >= LETTER && c <= 'z';
+    let _ = f >= 0.0 && f <= 1.0;
+    let _ = f >= HALF && f < 1.0;
+    let _ = f < 0.0 || f > 1.0;
+    let _ = f >= -HALF && f < HALF;
+    let _ = f >= f32::MIN && f < f32::MAX;
+    let _ = d >= 0.0 && d <= std::f64::consts::PI;
+    let _ = d >= f64::NAN && d <= 1.0;
+    let _ = d >= FLOATS[0] && d <= FLOATS[1];
+    let _ = d >= [0.0, 1.0][0] && d <= [0.0, 1.0][1];
+    let _ = d >= [0.5, 0.5][x as usize] && d <= 1.0;
+    let _ = s >= "a" && s <= "z";
+    let _ = s >= EMPTY && s < WORD;
+    let _ = s >= "a" && s <= WORD;
+    let _ = s > "z" || s < "a";
+    let _ = r >= &1 && r < &9;
+    let _ = *r >= 1 && *r < 9;
+    let _ = t >= (1, 2) && t < (1, 5);
+    let _ = t >= (1, 2) && t < (1, 2);
+    let _ = t >= PAIR && t < (1, 5);
+    let _ = t < (1, 2) || t >= (2, 0);
+    let _ = a >= [1, 2] && a < [2, 1];
+    let _ = a >= [1; 2] && a < [2; 2];
+    let _ = a >= [1; 2] && a < [2, 2];
+    let _ = af >= FLOATS && af < [1.0, 0.0];
+    let _ = b >= false && b < true;
+    let _ = b < false || b >= true;
+    let _ = x >= -10 && x <= 10;
+    let _ = x >= i32::MIN && x <= -2;
+    let _ = x >= -2147483648 && x <= -2;
+    let _ = x >= 1 && x < 9 && b;
+    let _ = b && x >= 1 && x < 9;
+    let _ = b && (x >= 1 && x < 9);
+    let _ = b && (x >= 1) && (x < 9);
+    let _ = (b && x >= 1) && x < 9;
+    let _ = (b && (x >= 1)) && x < 9;
+    let _ = b || x < 1 || x > 9 || b;
+    let _ = b && x >= 1 || x < 9;
+    let _ = b && x < 1 /* ( */ && x >= 0;
+    let _ = x >= 1 && b && x < 9;
+    let _ = x >= 1 && u < 9;
+    let _ = x + 1 >= 1 && x + 1 < 9;
+    let _ = { x } >= 1 && { x } < 9;
+    let _ = (x) >= (1) && ((x)) < 9;
+    let _ = 1 <= x && 9 > x;
+    let _ = 0x1 <= x && x <= 1_000;
+    let _ = LOW <= u && u <= 9;
+    if let Some(x) = o && x >= 1 && x < 9 {}
+    if let Some(x) = o { let y = x >= 1 && x < 9; let x = 1; let z = x >= 1 && y; }
+    match x { n if n >= 1 && n < 9 => {} _ => {} }
+    let _ = |x: i32| x >= 1 && x < 9;
+    let _ = matches!(o, Some(x) if x >= 1 && x < 9);
+    assert!(x >= 1 && x < 9);
+    assert!(x >= 1 && x < 9, "{}", x < 1 || x > 9);
+    debug_assert!(!(x >= 1 && x < 9));
+    let _ = [0; { let x = 3; (x >= 1 && x < 9) as usize }];
+    let _ = const { let x = 3; x >= 1 && x < 9 };
+    let _ = o.map_or(false, |x| x >= 1 && x < 9);
+    #[allow(clippy::manual_range_contains)]
+    let _ = x >= 1 && x < 9;
+    #[expect(clippy::manual_range_contains)]
+    let _ = x >= 1 && x < 9;
+}
+pub const fn constant(x: i32) -> bool { let f = |x: i32| x >= 1 && x < 9; x >= 1 && x < 9 }
+pub static S: bool = LETTER as u32 & 1 == 2;
+pub const K: fn(i32) -> bool = |x| x >= 1 && x < 9;
+impl Limits { pub fn has(&self) -> bool { self.low >= 1 && self.low < 9 } }
+pub trait Within { fn within(self) -> bool; }
+impl Within for i32 { fn within(self) -> bool { self >= 1 && self < 9 } }
+#[clippy::msrv = "1.34"]
+pub fn old(x: i32) -> bool { x >= 1 && x < 9 }
+pub enum E { A = 1, B = (3 & 1 == 2) as isize }
+pub type T = [u8; (1u8 < 0) as usize];

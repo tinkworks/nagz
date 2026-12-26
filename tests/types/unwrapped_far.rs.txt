@@ -1,0 +1,83 @@
+//! What another file has: the text of the calls in `unwrapped.rs` doesn't say what these give.
+use std::collections::HashMap;
+
+pub type Opt<T> = Option<T>;
+pub type Flag = bool;
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub names: Vec<String>,
+    pub size: Opt<u32>,
+    pub at: Result<u32, String>,
+}
+
+impl Default for Row {
+    fn default() -> Row {
+        Row { names: Vec::new(), size: None, at: Ok(1) }
+    }
+}
+
+impl Row {
+    pub fn margin(&self, _: &str) -> Opt<u32> {
+        self.size
+    }
+    pub fn name(&self) -> Option<&String> {
+        self.names.first()
+    }
+    pub fn next(&mut self) -> Option<String> {
+        self.names.pop()
+    }
+    pub fn read(&self) -> Result<u32, String> {
+        self.at.clone()
+    }
+    pub fn grow(&mut self) -> u32 {
+        self.names.clear();
+        1
+    }
+}
+
+/// Has the methods, and is neither an `Option` nor a `Result`.
+pub struct Own(pub u32);
+
+impl Own {
+    pub fn map(self, f: impl Fn(u32) -> u32) -> Own {
+        Own(f(self.0))
+    }
+    pub fn unwrap_or(self, _: u32) -> u32 {
+        self.0
+    }
+    pub fn unwrap_or_else(self, _: impl Fn() -> u32) -> u32 {
+        self.0
+    }
+    pub fn unwrap_or_default(self) -> u32 {
+        self.0
+    }
+}
+
+/// Has an `Option` with `map` alone.
+pub struct Half;
+
+impl Half {
+    pub fn map(self, _: impl Fn(u32) -> u32) -> Option<u32> {
+        None
+    }
+}
+
+pub struct Inside {
+    pub rows: HashMap<u32, Row>,
+}
+
+impl std::ops::Deref for Inside {
+    type Target = HashMap<u32, Row>;
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
+impl std::ops::DerefMut for Inside {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.rows
+    }
+}
+
+pub const LEAST: Option<u32> = None;

@@ -1,18 +1,19 @@
 //! The value of a constant expression as clippy computes it: a port of `ConstEvalCtxt` in its `clippy_utils/src/consts.rs`
 //! (1.100.0), which folds a few kinds of expression and asks the compiler for the named constants. What clippy doesn't fold
-//! has no value here either (a cast, a call, an element of an array), however constant it is.
+//! has no value here either (a cast, a call, an element of an array but a float), however constant it is.
 
 use ra_ap_hir_def::expr_store::path::Path as HirPath;
 use ra_ap_hir_def::expr_store::{ExpressionStore, ExpressionStoreSourceMap};
 use ra_ap_hir_def::hir::type_ref::TypeRef;
-use ra_ap_hir_def::hir::{ArithOp, BinaryOp, CmpOp, Expr, ExprId, Literal, LogicOp, Ordering, UnaryOp};
+use ra_ap_hir_def::hir::{ArithOp, Array, BinaryOp, CmpOp, Expr, ExprId, Literal, LogicOp, Ordering, UnaryOp};
 use ra_ap_hir_def::resolver::{HasResolver, TypeNs, ValueNs};
 use ra_ap_hir_def::{AdtId, ConstId, ExpressionStoreOwnerId, HasModule, ItemContainerId, Lookup, VariantId};
-use ra_ap_hir_ty::db::HirDatabase;
+use ra_ap_hir_ty::consteval::try_const_usize;
+use ra_ap_hir_ty::db::{GeneralConstId, HirDatabase};
 use ra_ap_hir_ty::method_resolution::{CandidateId, lookup_impl_const};
 use ra_ap_hir_ty::next_solver::infer::DbInternerInferExt;
 use ra_ap_hir_ty::next_solver::{Const, ConstKind, DbInterner, GenericArgs, Ty, TyKind, TypingMode};
-use ra_ap_hir_ty::{InferenceResult, ParamEnvAndCrate};
+use ra_ap_hir_ty::{InferenceResult, MemoryMap, ParamEnvAndCrate};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, ast};
 use std::cell::Cell;
@@ -52,6 +53,13 @@ enum Value<'db> {
     /// An `f32` or an `f64`, which an `if` may compare; clippy folds no other float.
     F32(f32),
     F64(f64),
+    /// That of a literal: clippy has no value for a named one.
+    Char(char),
+    Str(Box<str>),
+    /// The elements of an array that is written out, or of a named one of floats.
+    List(Vec<Value<'db>>),
+    Repeat(Box<Value<'db>>, u128),
+    Tuple(Vec<Value<'db>>),
 }
 
 type Result<T> = std::result::Result<T, No>;
@@ -91,6 +99,21 @@ pub(crate) fn may_fold(body: &ExpressionStore, expr: ExprId) -> bool {
         Expr::Block { statements, tail: Some(tail), .. } => statements.is_empty() && may_fold(body, *tail),
         Expr::Call { args, .. } => args.is_empty(),
         _ => false,
+    }
+}
+
+/// [`may_fold`] for a value that is compared with another, which may be a tuple or an array too.
+pub(super) fn may_compare(body: &ExpressionStore, expr: ExprId) -> bool {
+    match &body[expr] {
+        Expr::Tuple { exprs } | Expr::Array(Array::ElementList { elements: exprs }) => exprs.iter().all(|e| may_compare(body, *e)),
+        Expr::Array(Array::Repeat { initializer: expr, .. }) | Expr::Ref { expr, .. } | Expr::UnaryOp { expr, .. } => {
+            may_compare(body, *expr)
+        }
+        Expr::Index { base, .. } => may_compare(body, *base),
+        Expr::BinaryOp { lhs, rhs, op: Some(op) } => {
+            !matches!(op, BinaryOp::Assignment { .. }) && may_compare(body, *lhs) && may_compare(body, *rhs)
+        }
+        _ => may_fold(body, expr),
     }
 }
 
@@ -193,6 +216,82 @@ impl<'db> Consts<'db> {
         }
     }
 
+    /// The bits of `expr`, if its value is an integer.
+    pub(super) fn bits(&self, expr: ExprId) -> Result<u128> {
+        match self.expr(expr)? {
+            Value::Int(bits) => Ok(bits),
+            _ => Err(No::Constant),
+        }
+    }
+
+    /// Which end of its type the value of `expr` is, for an integer and a `bool`: `Less` for the least, `Greater` for the greatest.
+    pub(super) fn extreme(&self, expr: ExprId) -> Result<Option<std::cmp::Ordering>> {
+        use std::cmp::Ordering as O;
+        let value = self.expr(expr)?;
+        let ty = self.infer.expr_ty(expr);
+        match (value, self.width(ty)) {
+            (Value::Bool(b), _) if matches!(ty.inner().internee, TyKind::Bool) => Ok(Some(if b { O::Greater } else { O::Less })),
+            (Value::Int(bits), Some(int)) => {
+                let (least, greatest) = int.ends();
+                Ok(if bits == least { Some(O::Less) } else { (bits == greatest).then_some(O::Greater) })
+            }
+            _ if super::bodies::is_unknown(ty) => Err(No::Answer),
+            _ => Ok(None),
+        }
+    }
+
+    /// Clippy's `Constant::partial_cmp` for the values of two expressions, by the type of the first. None when they have no order.
+    pub(super) fn order(&self, one: ExprId, other: ExprId) -> Result<Option<std::cmp::Ordering>> {
+        let (l, r) = match (self.expr(one), self.expr(other)) {
+            (Ok(l), Ok(r)) => (l, r),
+            (Err(No::Constant), _) | (_, Err(No::Constant)) => return Err(No::Constant),
+            _ => return Err(No::Answer),
+        };
+        self.order_of(self.infer.expr_ty(one), &l, &r)
+    }
+
+    fn order_of(&self, ty: Ty<'db>, one: &Value<'db>, other: &Value<'db>) -> Result<Option<std::cmp::Ordering>> {
+        // The first pair that isn't equal decides, and then the lengths do.
+        let first = |tys: &mut dyn Iterator<Item = Ty<'db>>, l: &[Value<'db>], r: &[Value<'db>]| {
+            for ((l, r), ty) in l.iter().zip(r).zip(tys) {
+                match self.order_of(ty, l, r)? {
+                    Some(std::cmp::Ordering::Equal) => {}
+                    decided => return Ok(decided),
+                }
+            }
+            Ok(Some(l.len().cmp(&r.len())))
+        };
+        let kind = ty.inner().internee;
+        Ok(match (one, other) {
+            (Value::Str(l), Value::Str(r)) => Some(l.cmp(r)),
+            (Value::Char(l), Value::Char(r)) => Some(l.cmp(r)),
+            (Value::Bool(l), Value::Bool(r)) => Some(l.cmp(r)),
+            (Value::F32(l), Value::F32(r)) => l.partial_cmp(r),
+            (Value::F64(l), Value::F64(r)) => l.partial_cmp(r),
+            (Value::Int(l), Value::Int(r)) => {
+                let int = self.width(ty).ok_or_else(|| unless_known(ty))?;
+                Some(if int.signed { int.extended(*l).cmp(&int.extended(*r)) } else { l.cmp(r) })
+            }
+            (Value::Tuple(l), Value::Tuple(r)) => match kind {
+                TyKind::Tuple(of) if of.len() == l.len() && l.len() == r.len() => first(&mut of.iter(), l, r)?,
+                _ => None,
+            },
+            (Value::List(l), Value::List(r)) => match kind {
+                TyKind::Array(of, _) | TyKind::Slice(of) => first(&mut std::iter::repeat(of), l, r)?,
+                _ => None,
+            },
+            (Value::Repeat(l, many), Value::Repeat(r, times)) => match kind {
+                TyKind::Array(of, _) => self.order_of(of, l, r)?.map(|order| order.then(many.cmp(times))),
+                _ => None,
+            },
+            (Value::Ref(l), Value::Ref(r)) => match kind {
+                TyKind::Ref(_, of, _) => self.order_of(of, l, r)?,
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
     fn width(&self, ty: Ty<'_>) -> Option<Width> {
         let pointer = || self.db.target_data_layout_or_default(self.def.krate(self.db)).pointer_size().bits();
         let (signed, bits) = match ty.inner().internee {
@@ -215,6 +314,8 @@ impl<'db> Consts<'db> {
                 Literal::Int(n, _) => Ok(Value::Int(n.cast_unsigned())),
                 Literal::Uint(n, _) => Ok(Value::Int(*n)),
                 Literal::Bool(b) => Ok(Value::Bool(*b)),
+                Literal::Char(c) => Ok(Value::Char(*c)),
+                Literal::String(text) => Ok(Value::Str(text.as_str().into())),
                 Literal::Float(f, _) => match self.infer.expr_ty(expr).inner().internee {
                     TyKind::Float(of) if of.bit_width() == 32 => f.to_string().parse().map(Value::F32).map_err(|_| No::Answer),
                     TyKind::Float(of) if of.bit_width() == 64 => f.to_string().parse().map(Value::F64).map_err(|_| No::Answer),
@@ -225,6 +326,15 @@ impl<'db> Consts<'db> {
             },
             Expr::Path(path) => self.path(expr, path),
             Expr::Ref { expr, .. } => Ok(Value::Ref(Box::new(self.expr(*expr)?))),
+            Expr::Tuple { exprs } => self.all(exprs).map(Value::Tuple),
+            Expr::Array(Array::ElementList { elements }) => self.all(elements).map(Value::List),
+            Expr::Array(Array::Repeat { initializer, .. }) => {
+                let ty = self.infer.expr_ty(expr);
+                let TyKind::Array(_, times) = ty.inner().internee else { return Err(unless_known(ty)) };
+                let times = length(self.db, times)?;
+                Ok(Value::Repeat(Box::new(self.expr(*initializer)?), times))
+            }
+            Expr::Index { base, index } => self.element(*base, *index),
             Expr::UnaryOp { expr: of, op } => {
                 let value = self.expr(*of)?;
                 self.unary(*op, value, self.infer.expr_ty(expr))
@@ -253,6 +363,22 @@ impl<'db> Consts<'db> {
             }
             _ => Err(No::Constant),
         }
+    }
+
+    fn all(&self, exprs: &[ExprId]) -> Result<Vec<Value<'db>>> {
+        exprs.iter().map(|e| self.expr(*e)).collect()
+    }
+
+    /// Clippy's `index`: an element of an array that is written out, only if it is a float. All that are the same are any of them.
+    fn element(&self, base: ExprId, index: ExprId) -> Result<Value<'db>> {
+        let (list, index) = (self.expr(base), self.expr(index));
+        let Value::List(list) = list? else { return Err(No::Constant) };
+        let found = match index {
+            Ok(Value::Int(at)) => usize::try_from(at).ok().and_then(|at| list.get(at)),
+            Err(No::Answer) => return Err(No::Answer),
+            _ => list.first().filter(|one| list.iter().all(|other| is_same_float(one, other))),
+        };
+        found.filter(|of| matches!(of, Value::F32(_) | Value::F64(_))).cloned().ok_or(No::Constant)
     }
 
     fn env(&self) -> ParamEnvAndCrate<'db> {
@@ -322,7 +448,11 @@ impl<'db> Consts<'db> {
             return Err(No::Constant);
         }
         match self.db.const_eval(id, args, Some(env)) {
-            Ok(made) => value(&made.memory, made.ty),
+            Ok(made) => match made.ty.inner().internee {
+                TyKind::Ref(_, of, _) if of.is_str() => text(&made.memory, &made.memory_map).ok_or(No::Answer),
+                TyKind::Array(of, _) if matches!(of.inner().internee, TyKind::Float(_)) => floats(&made.memory, of),
+                _ => value(&made.memory, made.ty),
+            },
             Err(_) if has_generic(args) => Err(No::Constant),
             Err(_) => Err(No::Answer),
         }
@@ -421,6 +551,35 @@ fn value<'db>(bytes: &[u8], ty: Ty<'db>) -> Result<Value<'db>> {
     }
 }
 
+/// The `&str` of the bytes of its pointer and its length.
+fn text<'db>(bytes: &[u8], map: &MemoryMap<'_>) -> Option<Value<'db>> {
+    let (at, length) = bytes.split_at_checked(bytes.len() / 2)?;
+    let number = |bytes: &[u8]| {
+        let mut wide = [0; 8];
+        wide.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        usize::try_from(u64::from_le_bytes(wide)).ok()
+    };
+    let length = number(length)?;
+    let text = map.get(number(at)?, length).filter(|text| text.len() == length)?;
+    std::str::from_utf8(text).ok().map(|text| Value::Str(text.into()))
+}
+
+/// The elements, of the type `of`, of an array of floats.
+fn floats<'db>(bytes: &[u8], of: Ty<'db>) -> Result<Value<'db>> {
+    let TyKind::Float(float_type) = of.inner().internee else { return Err(No::Constant) };
+    let size = usize::try_from(float_type.bit_width() / 8).map_err(|_| No::Answer)?;
+    bytes.chunks(size).map(|bytes| float(bytes, of)).collect::<Result<_>>().map(Value::List)
+}
+
+/// Clippy's `==` for two floats: `0.0` isn't `-0.0`, and no NaN is one.
+fn is_same_float(one: &Value<'_>, other: &Value<'_>) -> bool {
+    match (one, other) {
+        (Value::F32(l), Value::F32(r)) => l.to_bits() == r.to_bits() && !l.is_nan(),
+        (Value::F64(l), Value::F64(r)) => l.to_bits() == r.to_bits() && !l.is_nan(),
+        _ => false,
+    }
+}
+
 /// The value of the bytes of a float of the type `ty`.
 fn float<'db>(bytes: &[u8], ty: Ty<'_>) -> Result<Value<'db>> {
     let wide = |bytes: &[u8]| bytes.try_into().map(f64::from_le_bytes);
@@ -482,6 +641,16 @@ fn is_generic_const(of: Const<'_>) -> bool {
     }
 }
 
+/// The length of an array, as rustc has it for a type: none that a parameter is in.
+pub(super) fn length<'db>(db: &'db RootDatabase, of: Const<'db>) -> Result<u128> {
+    // rust-analyzer would take the default of a trait's own constant for its value.
+    let is_named = matches!(of.inner().internee, ConstKind::Unevaluated(named) if matches!(named.def.0, GeneralConstId::ConstId(_)));
+    if is_named && is_generic_const(of) {
+        return Err(No::Constant);
+    }
+    try_const_usize(db, of).ok_or(if is_generic_const(of) { No::Constant } else { No::Answer })
+}
+
 fn has_generic(args: GenericArgs<'_>) -> bool {
     args.types().any(is_generic) || args.consts().any(is_generic_const)
 }
@@ -513,6 +682,11 @@ impl Width {
     /// The greatest of a signed type.
     fn max(self) -> i128 {
         i128::MAX >> (128 - self.bits)
+    }
+
+    /// The bits of the least number and of the greatest.
+    fn ends(self) -> (u128, u128) {
+        if self.signed { (self.clipped((!self.max()).cast_unsigned()), self.max().cast_unsigned()) } else { (0, self.clipped(u128::MAX)) }
     }
 
     fn fits(self, n: i128) -> bool {
@@ -593,6 +767,14 @@ mod tests {
             assert_eq!(made(true, 32, op, 1, -1), none);
             assert_eq!(made(false, 32, op, 1, 32), none);
         }
+    }
+
+    #[test]
+    fn a_type_has_two_ends() {
+        let ends = |signed, bits| Width { signed, bits }.ends();
+        assert_eq!((ends(false, 8), ends(true, 8)), ((0, 0xff), (0x80, 0x7f)));
+        assert_eq!(ends(true, 128), (1 << 127, u128::MAX >> 1));
+        assert_eq!(ends(false, 128), (0, u128::MAX));
     }
 
     #[test]

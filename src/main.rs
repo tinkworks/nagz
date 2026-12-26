@@ -32,12 +32,13 @@
 //! for `--cache-max-age` days (14) goes, but not the newest set of its levels and version of nagz; then the least recently used
 //! goes until the file has at most `--cache-max-size` MiB (32). A file that isn't a cache of nagz is left as it is.
 //!
-//! With `--types`, in a build with the `types` feature, `unwrap_used`, `expect_used`, `disallowed_methods`, `modulo_one`,
+//! With `--types`, in a build with the `types` feature, `unwrap_used`, `expect_used`, `disallowed_methods`, `disallowed_types`, `map_unwrap_or`, `modulo_one`,
 //! `chars_next_cmp` and `chars_last_cmp` are answered with the types of the workspace, which it loads, in place of the syntax. To `approx_constant`,
 //! `cmp_null`, `default_instead_of_iter_empty`, `explicit_write`, `manual_c_str_literals`, `needless_parens_on_range_literals`,
 //! `useless_concat`, `zero_ptr` and the six on the format string of `print!` and `write!` it adds what macros make. No level is another,
 //! and none of the lints is on for it.
-//! `await_holding_lock`, `await_holding_refcell_ref`, `erasing_op`, `identity_op`, `iterator_step_by_zero`, `manual_map`,
+//! `absurd_extreme_comparisons`, `await_holding_lock`, `await_holding_refcell_ref`, `bad_bit_mask`, `erasing_op`, `identity_op`,
+//! `ineffective_bit_mask`, `iterator_step_by_zero`, `manual_map`, `manual_range_contains`, `out_of_bounds_indexing`,
 //! `reversed_empty_ranges` and `unneeded_struct_pattern` are checked with it alone.
 //!
 //! With `--fix` it first writes what clippy would for the findings whose suggestion is machine-applicable, as `cargo clippy --fix`
@@ -230,10 +231,8 @@ impl Args {
         if given && self.config_set.is_some() {
             return Err("--config-set has cargo's flags in its file: it takes none beside it".into());
         }
-        if self.base.is_some() || self.types || self.fix || self.config.check_cfg_off {
-            return Err(
-                "cargo's flags and --config-set go with a run on the tree: they take no --base, --types, --fix or --check-cfg-off".into()
-            );
+        if self.base.is_some() || self.fix || self.config.check_cfg_off {
+            return Err("cargo's flags and --config-set go with a run on the tree: they take no --base, --fix or --check-cfg-off".into());
         }
         Ok(())
     }
@@ -425,11 +424,16 @@ fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
     } else if *build != Build::default() || config_set.is_some() {
         let one = || Ok(vec![Configuration { name: String::new(), build: build.clone() }]);
         let set = config_set.as_deref().map_or_else(one, read_set);
-        let found = set.and_then(|set| Ok((lint_builds(&Dir::new(root), config, &set, cache, threads)?, set)));
-        let ((report, places), set) = found.unwrap_or_else(|why| {
+        let refuse = |why: String| -> ! {
             eprintln!("nagz: {why}");
             std::process::exit(2);
-        });
+        };
+        let set = set.unwrap_or_else(|why| refuse(why));
+        let (report, places) = if types {
+            builds_with_types(root, config, &set, cache, threads)
+        } else {
+            lint_builds(&Dir::new(root), config, &set, cache, threads).unwrap_or_else(|why| refuse(why))
+        };
         of = in_configurations(&places, &set);
         report
     } else if types {
@@ -594,11 +598,33 @@ fn change(root: &Path, rev: &str, format: Format, config: &Config, cache: &mut C
 /// `--types`: the report with the answers of types, and a line on stderr that says what they cost.
 #[cfg(feature = "types")]
 fn with_types(root: &Path, config: &Config, cache: &mut Cache, threads: usize) -> nagz::Report {
-    use nagz::types::{Error, lint_tree_typed};
-    let (report, work) = lint_tree_typed(root, config, cache, threads).unwrap_or_else(|e| {
-        eprintln!("nagz --types: {e}");
-        std::process::exit(if matches!(e, Error::Argument(_)) { 2 } else { 4 });
-    });
+    let (report, work) = nagz::types::lint_tree_typed(root, config, cache, threads).unwrap_or_else(|e| no_types(&e));
+    note_work(work);
+    report
+}
+
+/// The same for what `set` compiles; with each finding, the configurations that have it.
+#[cfg(feature = "types")]
+fn builds_with_types(
+    root: &Path,
+    config: &Config,
+    set: &[Configuration],
+    cache: &mut Cache,
+    threads: usize,
+) -> (nagz::Report, Vec<Vec<usize>>) {
+    let (found, work) = nagz::types::lint_builds_typed(root, config, set, cache, threads).unwrap_or_else(|e| no_types(&e));
+    note_work(work);
+    found
+}
+
+#[cfg(feature = "types")]
+fn no_types(e: &nagz::types::Error) -> ! {
+    eprintln!("nagz --types: {e}");
+    std::process::exit(if matches!(e, nagz::types::Error::Argument(_)) { 2 } else { 4 });
+}
+
+#[cfg(feature = "types")]
+fn note_work(work: Option<nagz::types::Work>) {
     if let Some(work) = work {
         eprintln!(
             "types: load_ms={} infer_ms={} crates={} bodies={} inferred={}",
@@ -611,11 +637,20 @@ fn with_types(root: &Path, config: &Config, cache: &mut Cache, threads: usize) -
     } else {
         eprintln!("note: --types: no lint on types is on, so nothing was loaded for them");
     }
-    report
 }
 
 #[cfg(not(feature = "types"))]
 fn with_types(_: &Path, _: &Config, _: &mut Cache, _: usize) -> nagz::Report {
+    no_types()
+}
+
+#[cfg(not(feature = "types"))]
+fn builds_with_types(_: &Path, _: &Config, _: &[Configuration], _: &mut Cache, _: usize) -> (nagz::Report, Vec<Vec<usize>>) {
+    no_types()
+}
+
+#[cfg(not(feature = "types"))]
+fn no_types() -> ! {
     eprintln!("--types needs a nagz built with `--features types`");
     std::process::exit(2);
 }
