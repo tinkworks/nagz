@@ -11,9 +11,11 @@
 
 use super::bodies::{Found, Site, Verdict, attrs, in_file, is_unknown, last_name};
 use super::made::{Made, Of};
-use super::spans::{At, Expansion, expression, tokens};
+use super::spans::{At, Expansion, Spans, expression, tokens};
 use super::stores;
+use crate::config::DisallowedPath;
 use crate::{Config, Lint};
+use ra_ap_hir_def::builtin_type::BuiltinType;
 use ra_ap_hir_def::expr_store::path::Path as HirPath;
 use ra_ap_hir_def::hir::{Expr, ExprId};
 use ra_ap_hir_def::item_scope::{ImportOrExternCrate, ImportOrGlob};
@@ -39,14 +41,37 @@ use std::sync::Arc;
 /// Configured paths, as written.
 pub(crate) type Paths = Arc<[Arc<str>]>;
 
-/// The lints of a run, and what `disallowed_methods` looks for when it is one of them.
+/// What the crates of a run list for one lint.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct List {
+    /// The paths that any of them has.
+    paths: Vec<Arc<str>>,
+    /// The names that they end in, and the others that a `use .. as` gives their items.
+    pub(super) names: HashSet<String>,
+    /// What a file's `use .. as` makes of the last name of a path, with the names that it may be of.
+    renamed: HashMap<String, HashSet<String>>,
+}
+
+impl List {
+    fn of<'a>(entries: impl Iterator<Item = &'a DisallowedPath>) -> List {
+        let mut known: HashSet<&str> = HashSet::new();
+        let paths: Vec<Arc<str>> = entries.map(|entry| entry.path.as_str()).filter(|path| known.insert(path)).map(Arc::from).collect();
+        List { names: paths.iter().map(|path| last(path).to_owned()).collect(), paths, renamed: HashMap::new() }
+    }
+
+    /// The paths that end in `name`: what is listed of a name that has no answer.
+    pub(super) fn ending_in(&self, name: &str) -> Paths {
+        let of = self.renamed.get(name);
+        self.paths.iter().filter(|path| last(path) == name || of.is_some_and(|of| of.contains(last(path)))).cloned().collect()
+    }
+}
+
+/// The lints of a run, and what `disallowed_methods` and `disallowed_types` look for when they are among them.
 #[derive(Clone, Default)]
 pub(crate) struct Wanted {
     lints: Vec<Lint>,
-    /// The paths that any crate of the run lists.
-    paths: Vec<Arc<str>>,
-    /// The names that they end in, and the others that a `use .. as` gives their items.
-    names: HashSet<String>,
+    methods: List,
+    pub(super) types: List,
     /// The names of the proc macros that are called with a `!`, and of what macros define: what one writes is in no text.
     calls: HashSet<String>,
     /// Those of the ones in an attribute or a `derive`.
@@ -62,19 +87,32 @@ impl Deref for Wanted {
 
 impl Wanted {
     pub(crate) fn new<'a>(lints: Vec<Lint>, configs: impl Iterator<Item = &'a Config>) -> Wanted {
-        let mut paths: Vec<Arc<str>> = Vec::new();
-        if lints.contains(&Lint::DisallowedMethods) {
-            let mut known: HashSet<&str> = HashSet::new();
-            let listed = configs.flat_map(|config| &config.disallowed_methods).map(|entry| entry.path.as_str());
-            paths.extend(listed.filter(|path| known.insert(path)).map(Arc::from));
+        let configs: Vec<&Config> = configs.collect();
+        let list = |lint: Lint, of: fn(&Config) -> &Vec<DisallowedPath>| {
+            List::of(configs.iter().filter(|_| lints.contains(&lint)).flat_map(|config| of(config)))
+        };
+        let methods = list(Lint::DisallowedMethods, |config| &config.disallowed_methods);
+        let types = list(Lint::DisallowedTypes, |config| &config.disallowed_types);
+        Wanted { lints, methods, types, ..Wanted::default() }
+    }
+
+    /// Counts the names that the `use .. as`s of a file with `text` give to listed types: one may be of something that rust-analyzer doesn't find.
+    pub(super) fn add_renamed(&mut self, text: &str) {
+        let is_listed = |word: &str| self.types.paths.iter().any(|path| last(path) == word);
+        if self.types.paths.is_empty() || !words(text).any(|word| word == "as") || !words(text).any(is_listed) {
+            return;
         }
-        let names = paths.iter().map(|path| last(path).to_owned()).collect();
-        Wanted { lints, paths, names, ..Wanted::default() }
+        let Some(file) = crate::nesting::tree(text) else { return };
+        let names: HashSet<&str> = self.types.paths.iter().map(|path| last(path)).collect();
+        for (name, of) in crate::source::renamed(&file, &names) {
+            self.types.names.insert(name.clone());
+            self.types.renamed.entry(name).or_default().extend(of);
+        }
     }
 
     /// Whether `other` looks for the same, before a workspace was read for it.
     pub(super) fn is_as(&self, other: &Wanted) -> bool {
-        self.lints == other.lints && self.paths == other.paths
+        self.lints == other.lints && self.methods == other.methods && self.types == other.types
     }
 
     /// These for the lints that `keep` takes.
@@ -86,12 +124,17 @@ impl Wanted {
     pub(crate) fn is_named_in(&self, text: &str) -> bool {
         let has = |names: &HashSet<String>| !names.is_empty() && words(text).any(|word| names.contains(word));
         // Those of attributes and derives are common words.
-        has(&self.names) || has(&self.calls) || (text.contains('#') && has(&self.attributes))
+        has(&self.methods.names) || has(&self.types.names) || has(&self.calls) || (text.contains('#') && has(&self.attributes))
     }
 
-    /// The paths that end in `name`: what is listed of a call that has no answer.
-    fn ending_in(&self, name: &str) -> Paths {
-        self.paths.iter().filter(|path| last(path) == name).cloned().collect()
+    /// Whether `text` has the name of a listed type as a word.
+    pub(super) fn is_type_named_in(&self, text: &str) -> bool {
+        !self.types.names.is_empty() && words(text).any(|word| self.types.names.contains(word))
+    }
+
+    /// Whether nothing is listed.
+    fn has_no_list(&self) -> bool {
+        self.methods.paths.is_empty() && self.types.paths.is_empty()
     }
 }
 
@@ -116,21 +159,29 @@ struct Known {
     /// The names of those items where they are defined, as a method has no other, each with the types whose own `impl`s have one. None
     /// is for what else has one: a trait's is any type's.
     names: HashMap<String, HashSet<Option<AdtId>>>,
+    /// The types and traits that `disallowed-types` names.
+    types: HashMap<ModuleDefId, Paths>,
 }
 
 impl Items {
+    /// The configured paths that name the type or trait `item` for `krate`.
+    pub(super) fn of_type(&self, krate: Crate, item: ModuleDefId) -> Option<Paths> {
+        self.0.get(&krate)?.types.get(&item).cloned()
+    }
+
     /// Looks up the paths of `wanted` for `crates`, and puts the other names of their items in it, and those of the proc macros.
     pub(super) fn of(db: &RootDatabase, crates: &[Crate], wanted: &mut Wanted) -> Items {
         let mut out = Items::default();
-        if wanted.paths.is_empty() {
+        if wanted.has_no_list() {
             return out;
         }
         for &krate in crates {
             let loaded = loaded(db, krate);
             let mut items: HashMap<CallableDefId, Vec<Arc<str>>> = HashMap::new();
             let mut names: HashMap<String, HashSet<Option<AdtId>>> = HashMap::new();
-            for path in &wanted.paths {
-                for (item, of) in (Lookup { db, krate, loaded: &loaded }).path(path) {
+            let lookup = Lookup { db, krate, loaded: &loaded };
+            for path in &wanted.methods.paths {
+                for (item, of) in lookup.path(path) {
                     names.entry(name_of(db, item)).or_default().insert(of);
                     let paths = items.entry(item).or_default();
                     if !paths.contains(path) {
@@ -138,8 +189,15 @@ impl Items {
                     }
                 }
             }
+            let mut types: HashMap<ModuleDefId, Vec<Arc<str>>> = HashMap::new();
+            for path in &wanted.types.paths {
+                for item in lookup.types(path) {
+                    types.entry(item).or_default().push(Arc::clone(path));
+                }
+            }
             let items = items.into_iter().map(|(item, paths)| (item, Paths::from(paths))).collect();
-            out.0.insert(krate, Known { items, names });
+            let types = types.into_iter().map(|(item, paths)| (item, Paths::from(paths))).collect();
+            out.0.insert(krate, Known { items, names, types });
         }
         // Only what a module has can be imported by another name.
         let is_importable = |item: &CallableDefId| match item {
@@ -148,11 +206,16 @@ impl Items {
         };
         let importable: HashSet<CallableDefId> =
             out.0.values().flat_map(|known| known.items.keys()).copied().filter(is_importable).collect();
+        let types: HashSet<ModuleDefId> = out.0.values().flat_map(|known| known.types.keys()).copied().collect();
         for krate in all_crates(db).iter().filter(|k| !k.data(db).origin.is_lang()) {
             for (_, module) in crate_def_map(db, *krate).modules() {
                 if !importable.is_empty() {
                     let named = module.scope.values().filter(|(_, item)| callable(db, item.def).is_some_and(|i| importable.contains(&i)));
-                    wanted.names.extend(named.map(|(name, _)| name.as_str().to_owned()));
+                    wanted.methods.names.extend(named.map(|(name, _)| name.as_str().to_owned()));
+                }
+                if !types.is_empty() {
+                    let named = module.scope.types().filter(|(_, item)| types.contains(&item.def));
+                    wanted.types.names.extend(named.map(|(name, _)| name.as_str().to_owned()));
                 }
                 let macros = module.scope.macros().map(|(name, item)| (name, item.def));
                 let legacy = module.scope.legacy_macros().flat_map(|(name, all)| all.iter().map(move |of| (name, *of)));
@@ -245,7 +308,7 @@ fn links_std(db: &RootDatabase, krate: Crate) -> bool {
 /// An item, and the type whose own `impl` has it.
 type Listed = (CallableDefId, Option<AdtId>);
 
-/// Clippy's `lookup_path`, for the functions.
+/// Clippy's `lookup_path`, for the functions and for the types.
 struct Lookup<'a> {
     db: &'a RootDatabase,
     /// The one that is linted: of its own modules clippy sees less.
@@ -264,6 +327,35 @@ impl Lookup<'_> {
         }
         if let (Some(ty), false) = (primitive(root), rest.contains("::")) {
             with_incoherent_inherent_impls(self.db, self.krate, &ty, |impls| out.extend(self.of_impls(impls, rest).map(|f| (f, None))));
+        }
+        out
+    }
+
+    /// The types and traits that `path` names, an associated type too. A path of one name is a primitive type's.
+    fn types(&self, path: &str) -> Vec<ModuleDefId> {
+        let Some((root, rest)) = path.split_once("::") else {
+            return BuiltinType::by_name(&Name::new_root(path)).map(ModuleDefId::BuiltinType).into_iter().collect();
+        };
+        let is_root = |k: &&Crate| k.extra_data(self.db).display_name.as_ref().is_some_and(|name| name.crate_name().as_str() == root);
+        let of_crate = |krate: &Crate| {
+            let (mut base, mut path) = (crate_def_map(self.db, *krate).root_module_id().into(), rest);
+            while let Some((segment, more)) = path.split_once("::") {
+                (base, path) = (self.child(base, segment)?, more);
+            }
+            match base {
+                ModuleDefId::TraitId(of) => of.trait_items(self.db).items.iter().find_map(|(name, item)| match item {
+                    AssocItemId::TypeAliasId(t) if name.as_str() == path => Some((*t).into()),
+                    _ => None,
+                }),
+                _ => self.child(base, path),
+            }
+        };
+        let is_type = |item: &ModuleDefId| matches!(item, ModuleDefId::AdtId(_) | ModuleDefId::TraitId(_) | ModuleDefId::TypeAliasId(_));
+        let mut out: Vec<ModuleDefId> = Vec::new();
+        for item in self.loaded.iter().filter(is_root).filter_map(of_crate).filter(is_type) {
+            if !out.contains(&item) {
+                out.push(item);
+            }
         }
         out
     }
@@ -399,7 +491,7 @@ pub(super) fn read(of: &Of<'_>, items: &Items, wanted: &Wanted, out: &mut Found)
             _ => None,
         };
         let is_path = matches!(expr, Expr::Path(_));
-        let Some(name) = name.filter(|name| wanted.names.contains(*name) || (is_path && has_items)) else { continue };
+        let Some(name) = name.filter(|name| wanted.methods.names.contains(*name) || (is_path && has_items)) else { continue };
         // What lowering made up, as for a `for` or a `?`, has another node or none.
         let Ok(source) = of.map.expr_syntax(id) else { continue };
         let node = source.map(|ptr| ptr.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(of.db)));
@@ -414,31 +506,50 @@ pub(super) fn read(of: &Of<'_>, items: &Items, wanted: &Wanted, out: &mut Found)
         };
         let paths = match named {
             Ok(item) => item.and_then(|item| known.items.get(&item)).cloned(),
-            Err(NoAnswer) => Some(wanted.ending_in(name)),
+            Err(NoAnswer) => Some(wanted.methods.ending_in(name)),
         };
         let verdict = match (&paths, &named) {
             (None, _) => Verdict::Quiet,
             (Some(_), Ok(_)) => Verdict::Fires(""),
             (Some(_), Err(NoAnswer)) => Verdict::Unknown,
         };
-        let key = written(of, &node, &token).0.1.start();
-        let place = place(of, &node, &token, is_path);
-        let attrs = || attrs(of.db, node.clone());
-        let paths_of = || paths.clone().unwrap_or_default();
+        let key = written(of.db, of.spans, &node, &token).0.1.start();
+        let place = place(of.db, of.spans, &node, &token, is_path);
+        Said { lint: Lint::DisallowedMethods, node, place, key, verdict, within: None, paths: paths.unwrap_or_default() }.put(of.db, out);
+    }
+}
+
+/// What one of the lints has to say of `node`.
+pub(super) struct Said {
+    pub(super) lint: Lint,
+    pub(super) node: InFile<SyntaxNode>,
+    /// What [`place`] gives.
+    pub(super) place: Option<(At, bool)>,
+    /// See [`Site::key`].
+    pub(super) key: TextSize,
+    pub(super) verdict: Verdict,
+    /// See [`Site::within`].
+    pub(super) within: Option<TextRange>,
+    pub(super) paths: Paths,
+}
+
+impl Said {
+    pub(super) fn put(self, db: &RootDatabase, out: &mut Found) {
+        let Said { lint, node, place, key, verdict, within, paths } = self;
         if let Some((at, false)) = place {
-            let site = Site { attrs: attrs(), paths: paths_of(), ..Site::of(Lint::DisallowedMethods, at.1, key, verdict) };
+            let site = Site { within, attrs: attrs(db, node), paths, ..Site::of(lint, at.1, key, verdict) };
             out.sites.push((at.0, site));
         } else if verdict != Verdict::Quiet {
-            let (file, call) = in_file(of.db, node.file_id, node.value.text_range());
+            let (file, call) = in_file(db, node.file_id, node.value.text_range());
             let made = Made {
-                lint: Lint::DisallowedMethods,
+                lint,
                 at: place.map(|(at, _)| at),
                 message: (verdict != Verdict::Unknown).then(|| "".into()),
                 since: 0,
                 call,
                 constant: false,
-                attrs: attrs(),
-                paths: paths_of(),
+                attrs: attrs(db, node),
+                paths,
             };
             out.made.push((file, made));
         }
@@ -456,10 +567,10 @@ fn name_token(node: &SyntaxNode) -> Option<SyntaxToken> {
 
 /// Where clippy points for the call at `node`, and whether a macro wrote that: at the method's name `token`, or at all of a path, whose last
 /// name it is. None when this can't tell.
-fn place(of: &Of<'_>, node: &InFile<SyntaxNode>, token: &SyntaxToken, is_path: bool) -> Option<(At, bool)> {
-    let (at, by_macro) = written(of, node, token);
-    let within = node.file_id.macro_file().map(|call| Expansion { db: of.db, spans: of.spans, call });
-    let by_proc_macro = |token: &SyntaxToken| within.as_ref()?.by_proc_macro(token).map(|at| with_dollar(of.db, at));
+pub(super) fn place(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>, token: &SyntaxToken, is_path: bool) -> Option<(At, bool)> {
+    let (at, by_macro) = written(db, spans, node, token);
+    let within = node.file_id.macro_file().map(|call| Expansion { db, spans, call });
+    let by_proc_macro = |token: &SyntaxToken| within.as_ref()?.by_proc_macro(token).map(|at| with_dollar(db, at));
     // What a proc macro writes may have the place of an argument, or be beside a token of one.
     let of_proc_macro = |token: &SyntaxToken| by_proc_macro(token).or_else(|| Some(within.as_ref()?.written(token)));
     if !is_path {
@@ -474,8 +585,8 @@ fn place(of: &Of<'_>, node: &InFile<SyntaxNode>, token: &SyntaxToken, is_path: b
         return Some((at, true));
     }
     // What one macro writes and hands to another is an argument there, and no file's.
-    let (at, by_definition) = expression(of.db, of.spans, node)?;
-    Some((with_dollar(of.db, at), by_definition || by_macro))
+    let (at, by_definition) = expression(db, spans, node)?;
+    Some((with_dollar(db, at), by_definition || by_macro))
 }
 
 /// `at`, with the `$` when it starts at a `$crate`: rust-analyzer has only the name.
@@ -488,13 +599,13 @@ pub(super) fn with_dollar(db: &RootDatabase, at: At) -> At {
 }
 
 /// Where `token`, in what `node` is of, is written, and whether a macro wrote it.
-fn written(of: &Of<'_>, node: &InFile<SyntaxNode>, token: &SyntaxToken) -> (At, bool) {
+pub(super) fn written(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>, token: &SyntaxToken) -> (At, bool) {
     match node.file_id.macro_file() {
         Some(call) => {
-            let within = Expansion { db: of.db, spans: of.spans, call };
+            let within = Expansion { db, spans, call };
             (within.written(token), !within.writers(token).is_empty())
         }
-        None => ((node.file_id.original_file(of.db).file_id(of.db), token.text_range()), false),
+        None => ((node.file_id.original_file(db).file_id(db), token.text_range()), false),
     }
 }
 
@@ -554,7 +665,7 @@ fn of_path(of: &Of<'_>, known: &Known, id: ExprId, path: &HirPath, out: &mut Fou
 
 /// Whether the `macro_rules!` `definition` of a crate that isn't linted may write one of the names.
 pub(super) fn is_named_by_others(db: &RootDatabase, crates: &[Crate], wanted: &Wanted) -> bool {
-    if wanted.names.is_empty() {
+    if wanted.has_no_list() {
         return false;
     }
     let is_definition = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);
@@ -576,7 +687,6 @@ pub(super) fn is_named_by_others(db: &RootDatabase, crates: &[Crate], wanted: &W
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DisallowedPath;
 
     fn wanted(lint: Lint, paths: &[&str]) -> Wanted {
         let entry = |path: &&str| DisallowedPath { path: (*path).to_owned(), reason: None, replacement: None, allow_invalid: false };
@@ -595,7 +705,7 @@ mod tests {
         for text in ["", "know()", "now_or_never()", "nowé()", "Instant"] {
             assert!(!of.is_named_in(text), "{text}");
         }
-        assert_eq!(&*of.ending_in("now"), [Arc::from("std::time::Instant::now")]);
+        assert_eq!(&*of.methods.ending_in("now"), [Arc::from("std::time::Instant::now")]);
     }
 
     /// What a proc macro writes is in no text, so its name counts too; an attribute's only where there is one.

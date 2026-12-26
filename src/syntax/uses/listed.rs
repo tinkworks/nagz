@@ -46,17 +46,21 @@ fn type_entry<'a>(path: &ast::Path, node: &SyntaxNode, config: &'a Config, outsi
     (!starts_with_generic(path, node, outside)).then_some(entry)
 }
 
-/// A path that is written as a type, or as a bound.
-fn written<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) -> Option<&'a DisallowedPath> {
+/// Whether the type `node` is the trait of an `impl` or of `<T as Trait>`, which clippy doesn't look at.
+pub(crate) fn is_trait_of(node: &SyntaxNode) -> bool {
     let near = |t: Option<SyntaxToken>, step: fn(&SyntaxToken) -> Option<SyntaxToken>| {
         std::iter::successors(t, step).find(|t| !t.kind().is_trivia()).map(|t| t.kind())
     };
-    let parent = node.parent()?.kind();
-    // The trait of an `impl` and of `<T as Trait>`, which clippy doesn't look at.
-    let of_impl = parent == SyntaxKind::IMPL && near(node.last_token()?.next_token(), SyntaxToken::next_token) == Some(SyntaxKind::FOR_KW);
-    let of_cast =
-        parent != SyntaxKind::CAST_EXPR && near(node.first_token()?.prev_token(), SyntaxToken::prev_token) == Some(SyntaxKind::AS_KW);
-    if of_impl || of_cast {
+    let parent = node.parent().map(|n| n.kind());
+    let after = || near(node.last_token().and_then(|t| t.next_token()), SyntaxToken::next_token);
+    let before = || near(node.first_token().and_then(|t| t.prev_token()), SyntaxToken::prev_token);
+    (parent == Some(SyntaxKind::IMPL) && after() == Some(SyntaxKind::FOR_KW))
+        || (parent != Some(SyntaxKind::CAST_EXPR) && before() == Some(SyntaxKind::AS_KW))
+}
+
+/// A path that is written as a type, or as a bound.
+fn written<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) -> Option<&'a DisallowedPath> {
+    if is_trait_of(node) {
         return None;
     }
     type_entry(&ast::PathType::cast(node.clone())?.path()?, node, config, outside)
