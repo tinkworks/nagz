@@ -1,0 +1,67 @@
+//! What `iter_skip_zero` finds: `skip` of an iterator with a 0 that is written there.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::iter_skip_zero)]
+
+const NONE: usize = 0;
+
+struct NotIterator;
+
+impl NotIterator {
+    fn skip(&self, _: u32) {}
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! skipped {
+    ($a:expr, $b:expr) => {
+        $a.skip($b)
+    };
+}
+
+fn skipped(v: Vec<u8>, n: usize) {
+    let _ = v.iter().skip(0); //~ clippy::iter_skip_zero
+    let _ = "abc".chars().skip(0usize); //~ clippy::iter_skip_zero
+    let _ = (1..).skip((0)); //~ clippy::iter_skip_zero
+}
+
+fn skipped_2(v: Vec<u8>, n: usize) {
+    let _ = v.iter().skip(2 - 2); //~ clippy::iter_skip_zero
+    let _ = v.iter().skip(usize::MIN); //~ clippy::iter_skip_zero
+    let _ = v.iter().skip({ 0 }); //~ clippy::iter_skip_zero
+}
+
+fn of_any<I: Iterator<Item = u8>>(i: I, d: Box<dyn Iterator<Item = u8>>) {
+    let _ = i.skip(0); //~ clippy::iter_skip_zero
+    let _ = d
+        .skip(0,); //~ clippy::iter_skip_zero
+}
+
+fn in_macros(v: Vec<u8>) {
+    let _ = same!(v.iter().skip(0)); //~ clippy::iter_skip_zero
+    let _ = v.iter().skip(same!(0)); //~ clippy::iter_skip_zero
+    let _ = skipped!(v.iter(), 0);
+}
+
+fn fine(v: Vec<u8>, n: usize) {
+    let _ = v.iter().skip(1);
+    let _ = v.iter().skip(NONE);
+    let _ = v.iter().skip(n);
+}
+
+fn fine_2(v: Vec<u8>, n: usize) {
+    let _ = Iterator::skip(v.iter(), 0);
+    NotIterator.skip(0);
+}
+
+impl NotIterator {
+    fn method(v: Vec<u8>) {
+        let _ = v.iter().skip(0); //~ clippy::iter_skip_zero
+    }
+}
+
+#[allow(clippy::iter_skip_zero)]
+fn allowed(v: Vec<u8>) {
+    let _ = v.iter().skip(0);
+}
