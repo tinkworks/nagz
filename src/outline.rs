@@ -569,7 +569,7 @@ impl Reader<'_> {
 
     /// `node` as a finding, if its docs may lack a safety section.
     fn undocumented(&self, node: &SyntaxNode, attrs: &Attrs, public: bool) -> Option<Undocumented> {
-        let docs = safety_doc::docs(&metas(node, self.may))?;
+        let docs = safety_doc::docs(&metas(node, self.may), self.may)?;
         Some(Undocumented { at: self.at(head_start(node)), attrs: attrs.clone(), public, docs })
     }
 

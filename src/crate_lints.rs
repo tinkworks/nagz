@@ -600,6 +600,19 @@ pub(crate) mod tests {
         assert_eq!(found(&[("src/lib.rs", lib), ("build.rs", script)], Lint::MissingSafetyDoc), ["src/lib.rs:2", "src/lib.rs:5"]);
     }
 
+    /// Clippy 1.100.1 reports `f` with `docsrs` set and without it, as each build has one of its fences, and `g` only with it (2026-12-26).
+    #[test]
+    fn docs_that_no_build_has_dont_count_for_the_section() {
+        let fenced = |other: &str, name: &str| {
+            let first = "#[cfg_attr(docsrs, doc = \"```\")]";
+            format!("{first}\n{other}/// # Safety\n/// let x = 1;\n/// ```\npub unsafe fn {name}() {{}}\n")
+        };
+        let lib = fenced("#[cfg_attr(not(docsrs), doc = \"```ignore\")]\n", "f") + &fenced("", "g");
+        let script = "fn main() {\n    println!(\"cargo::rustc-cfg=docsrs\");\n}\n";
+        assert_eq!(found(&[("src/lib.rs", &lib), ("build.rs", script)], Lint::MissingSafetyDoc), ["src/lib.rs:6"]);
+        assert_eq!(found(&[("src/lib.rs", &lib)], Lint::MissingSafetyDoc), ["src/lib.rs:6"]);
+    }
+
     /// What a file that the docs include says counts in the builds that include it. Clippy 1.100.1 reports lines 2 and 5 with `docsrs` set
     /// and without it, and lines 7 and 10 only without it (2026-12-26).
     #[test]

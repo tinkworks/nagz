@@ -6,7 +6,7 @@
 //! `check-private-items` is on. Clippy also looks at unsafe fields, which the pinned compiler doesn't accept.
 
 use crate::builds::Having;
-use crate::cfg;
+use crate::cfg::{self, MaybeSet};
 use crate::krate::Crate;
 use crate::modtree::squeeze;
 use crate::names::Names;
@@ -45,8 +45,9 @@ type Conditional = (Option<String>, Piece);
 pub(crate) struct Docs(Vec<Conditional>);
 
 impl Docs {
-    /// Whether there is no safety section, reading the included files; one that can't be read may have it.
-    fn missing(&self, file: &Path, read: &dyn Fn(&Path) -> Option<String>) -> bool {
+    /// Whether there is no safety section, reading the included files; one that can't be read may have it. `may` are the names of other
+    /// tools that something in the package may set.
+    fn missing(&self, file: &Path, may: &MaybeSet, read: &dyn Fn(&Path) -> Option<String>) -> bool {
         let dir = file.parent().unwrap_or(Path::new(""));
         let texts = self.0.iter().map(|(when, piece)| {
             let (kind, text) = match piece {
@@ -55,13 +56,13 @@ impl Docs {
             };
             Some((when.as_deref(), kind, text))
         });
-        self.0.is_empty() || texts.collect::<Option<Vec<_>>>().is_some_and(|texts| !may_have_section(&texts))
+        self.0.is_empty() || texts.collect::<Option<Vec<_>>>().is_some_and(|texts| !may_have_section(&texts, may))
     }
 }
 
-/// Whether a build may have a safety section in the docs `texts`, each with the predicate that it is under: one that has any of the
-/// predicates and lacks the others. Too many to try may have it.
-fn may_have_section(texts: &[(Option<&str>, Kind, String)]) -> bool {
+/// Whether a build may have a safety section in the docs `texts`, each with the predicate that it is under: one that has some of the
+/// predicates and lacks the others, unless no build can. Too many to try may have it.
+fn may_have_section(texts: &[(Option<&str>, Kind, String)], may: &MaybeSet) -> bool {
     let predicates: BTreeSet<&str> = texts.iter().filter_map(|(when, ..)| *when).collect();
     let predicates: Vec<&str> = predicates.into_iter().collect();
     let has_section = |build: u32| {
@@ -69,15 +70,20 @@ fn may_have_section(texts: &[(Option<&str>, Kind, String)]) -> bool {
         let there = texts.iter().filter(|(when, ..)| when.is_none_or(is_on));
         has_safety_heading(&markdown(there.map(|(_, kind, text)| (*kind, text.clone())).collect()))
     };
-    predicates.len() > MOST_CONDITIONAL || (0..1 << predicates.len()).any(has_section)
+    // `a` and `not(a)` are never both off.
+    let is_possible = |build: u32| {
+        let each = predicates.iter().enumerate().map(|(i, p)| if build >> i & 1 == 1 { (*p).to_string() } else { format!("not({p})") });
+        cfg::together(each.collect::<Vec<_>>().iter().map(String::as_str), may) != Some(false)
+    };
+    predicates.len() > MOST_CONDITIONAL || (0..1 << predicates.len()).any(|build| has_section(build) && is_possible(build))
 }
 
 /// Docs under more predicates than this are too many to try: 2^4 builds.
 const MOST_CONDITIONAL: usize = 4;
 
 /// The docs of an item with these attributes; `None` when they have a safety section, may have one that nagz
-/// can't see, or are ones clippy doesn't judge.
-pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
+/// can't see, or are ones clippy doesn't judge. `may` are the names that the `metas` were read with.
+pub(crate) fn docs(metas: &[Meta], may: &MaybeSet) -> Option<Docs> {
     let mut pieces: Vec<Conditional> = Vec::new();
     for meta in metas {
         match meta {
@@ -108,7 +114,7 @@ pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
     let texts = pieces
         .iter()
         .filter_map(|(when, p)| if let Piece::Text(kind, text) = p { Some((when.as_deref(), *kind, text.clone())) } else { None });
-    (!may_have_section(&texts.collect::<Vec<_>>())).then(Docs::default)
+    (!may_have_section(&texts.collect::<Vec<_>>(), may)).then(Docs::default)
 }
 
 /// The value of a `#[doc = ..]`: a string, `include_str!` of one or `concat!` of some. `None` for another macro's.
@@ -332,7 +338,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, read: &dyn Fn(&Path) -> 
                 &levels,
             );
             crate::work::found(Lint::MissingSafetyDoc);
-            let found = !levels.is_empty() && looked_at() && u.docs.missing(module.file, read);
+            let found = !levels.is_empty() && looked_at() && u.docs.missing(module.file, &krate.may_be_set, read);
             let At { line, column } = u.at;
             let finding = |level| Finding { lint: Lint::MissingSafetyDoc, level, line, column, message: message.into(), suggestion: None };
             let findings = levels.into_iter().filter(|_| found).map(finding).collect();
@@ -427,7 +433,18 @@ mod tests {
         assert!(!missing("/// # Safety\n/// x\n#[cfg_attr(unix, doc = \"text\")]"));
         // One part makes the other code, or no code.
         assert!(!missing("#[cfg_attr(unix, doc = \"```\")]\n/// # Safety"));
-        assert!(!missing("/// ```\n#[cfg_attr(unix, doc = \"```\")]\n#[cfg_attr(windows, doc = \"# Safety\")]"));
+        let after_a_fence = |cfg: &str| format!("/// ```\n#[cfg_attr(unix, doc = \"```\")]\n#[cfg_attr({cfg}, doc = \"# Safety\")]");
+        assert!(!missing(&after_a_fence("test")));
+        // No target is both.
+        assert!(missing(&after_a_fence("windows")));
+        // Each build has one of the two fences, or a fence wherever it has the heading.
+        let fenced =
+            |a: &str, b: &str| format!("#[cfg_attr({a}, doc = \"```\")]\n#[cfg_attr({b}, doc = \"```ignore\")]\n/// # Safety\n/// ```");
+        assert!(missing(&fenced("unix", "not(unix)")));
+        assert!(!missing(&fenced("unix", "windows")));
+        let in_a_fence = |a: &str, b: &str| format!("#[cfg_attr({a}, doc = \"```\")]\n#[cfg_attr({b}, doc = \"# Safety\")]");
+        assert!(missing(&in_a_fence("unix", "all(unix, test)")));
+        assert!(!missing(&in_a_fence("all(unix, test)", "unix")));
         // Too many to try.
         let under =
             |predicates: usize| (0..predicates).map(|i| format!("#[cfg_attr(feature = \"{i}\", doc = \"text\")]\n")).collect::<String>();
