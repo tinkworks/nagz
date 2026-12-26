@@ -101,18 +101,34 @@ impl Suggestion {
     /// The lines that a person reads, one for each help: but one with an edit that says what another without one does, which clippy
     /// gives to tools alone.
     pub fn lines(&self) -> impl Iterator<Item = String> {
-        let is_said = |s: &Suggestion| !s.edits.is_empty() && self.before.iter().any(|before| before.starts_with(&*s.help));
         // The second line of one goes under the first.
         let before = self.before.iter().map(|help| help.replace('\n', "\n          "));
-        before.chain(self.all().filter(move |s| !is_said(s)).map(Suggestion::line))
+        before.chain(self.all().filter(|s| !self.has_said(s)).map(Suggestion::line))
+    }
+
+    /// Whether `one` of these has an edit and says what a help before them does.
+    fn has_said(&self, one: &Suggestion) -> bool {
+        !one.edits.is_empty() && self.before.iter().any(|before| before.starts_with(&*one.help))
+    }
+
+    /// What a person reads of it, as help without an edit.
+    #[cfg(feature = "types")]
+    pub(crate) fn without_edits(self) -> Option<Suggestion> {
+        let after = self.all().filter(|s| !self.has_said(s)).map(|s| s.with_replacement().map_or_else(|| s.help.clone(), Cow::from));
+        Suggestion::said(self.before.iter().cloned().chain(after).collect())
     }
 
     /// The line that a person reads: the replacement too, when it is one and on one line, as rustc prints it.
     #[must_use]
     pub fn line(&self) -> String {
+        self.with_replacement().unwrap_or_else(|| self.help.replace('\n', "\n          "))
+    }
+
+    /// The help and the replacement, when that is one and on one line.
+    fn with_replacement(&self) -> Option<String> {
         match self.edits.as_slice() {
-            [one] if !one.text.is_empty() && !one.text.contains('\n') => format!("{}: `{}`", self.help, one.text.trim()),
-            _ => self.help.replace('\n', "\n          "),
+            [one] if !one.text.is_empty() && !one.text.contains('\n') => Some(format!("{}: `{}`", self.help, one.text.trim())),
+            _ => None,
         }
     }
 }

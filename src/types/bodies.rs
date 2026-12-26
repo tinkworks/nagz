@@ -13,6 +13,7 @@
 use super::builds::{Options, Run};
 use super::consts::{self, Consts, Int, No};
 use super::disallowed::{self, Items, Paths, Wanted};
+use super::included::{self, Place};
 use super::made::{self, Made};
 use super::memory::Limit;
 use super::shapes::{has_cfg, may_have, shapes};
@@ -37,7 +38,7 @@ use ra_ap_hir_def::{
     AdtId, AssocItemId, CallableDefId, DefWithBodyId, EnumId, ExpressionStoreOwnerId as Owner, GenericDefId, HasModule, Lookup,
     ModuleDefId, VariantId,
 };
-use ra_ap_hir_expand::{HirFileId, InFile, MacroCallKind};
+use ra_ap_hir_expand::{EditionedFileId, HirFileId, InFile, MacroCallKind};
 use ra_ap_hir_ty::InferenceResult;
 
 use ra_ap_hir_ty::method_resolution::CandidateId;
@@ -171,6 +172,8 @@ pub(super) struct Found {
     /// What couldn't be read of it: where, and why.
     gaps: Vec<(FileId, TextRange, String)>,
     nested: Vec<Owner>,
+    /// What it includes.
+    included: Vec<(FileId, Place)>,
     pub(super) inferred: bool,
 }
 
@@ -202,6 +205,8 @@ pub(crate) struct Answers {
     pub(crate) gaps: Vec<(FileId, TextRange, String)>,
     /// The `cfg`s of the crates that have each file as a module.
     pub(crate) owners: HashMap<FileId, Vec<Arc<Options>>>,
+    /// Where each file that an `include!`, or a `mod` of a crate with a build script, loads is loaded, with the `cfg`s of the crate.
+    pub(crate) included: HashMap<FileId, Vec<(Place, Arc<Options>)>>,
     pub(crate) bodies: usize,
     pub(crate) inferred: usize,
 }
@@ -218,7 +223,12 @@ impl Answers {
                 *file = to(*file)?;
             }
         }
+        let mut included = keys(self.included, &to)?;
+        for (place, _) in included.values_mut().flatten() {
+            place.by = to(place.by)?;
+        }
         Some(Answers {
+            included,
             sites: keys(self.sites, &to)?,
             made,
             looked_at: keys(self.looked_at, &to)?,
@@ -229,7 +239,8 @@ impl Answers {
     }
 
     /// Puts what one body gives with these, and gives the items in it that have code of their own.
-    fn take(&mut self, found: Found) -> Vec<Owner> {
+    fn take(&mut self, found: Found, options: &Arc<Options>) -> Vec<Owner> {
+        self.include(found.included, options);
         self.inferred += usize::from(found.inferred);
         self.gaps.extend(found.gaps);
         for (file, at) in found.looked_at {
@@ -251,6 +262,16 @@ impl Answers {
         found.nested
     }
 
+    /// Puts what a crate with these `options` includes with these.
+    fn include(&mut self, included: Vec<(FileId, Place)>, options: &Arc<Options>) {
+        for (file, place) in included {
+            let places = self.included.entry(file).or_default();
+            if !places.iter().any(|(known, of)| *known == place && Arc::ptr_eq(of, options)) {
+                places.push((place, Arc::clone(options)));
+            }
+        }
+    }
+
     /// Puts `more`, of another build of the same crates, with these.
     pub(super) fn add(&mut self, more: Answers) {
         fn join<T: PartialEq>(to: &mut HashMap<FileId, Vec<T>>, from: HashMap<FileId, Vec<T>>) {
@@ -266,6 +287,7 @@ impl Answers {
         join(&mut self.sites, more.sites);
         join(&mut self.made, more.made);
         join(&mut self.owners, more.owners);
+        join(&mut self.included, more.included);
         for (file, all) in more.looked_at {
             self.looked_at.entry(file).or_default().extend(all);
         }
@@ -292,13 +314,14 @@ pub(super) fn read(
     // A macro of one crate may be called in another.
     let writes = disallowed::is_named_by_others(db, crates, lints)
         || each(db, crates, threads, limit, |db, krate| macros_may_write(db, *krate, lints))?.into_iter().any(|w| w.unwrap_or(true));
+    let options: HashMap<Crate, Arc<Options>> = crates.iter().map(|k| (*k, Arc::new(Options::of(db, *k, run)))).collect();
     for (krate, list) in crates.iter().zip(each(db, crates, threads, limit, |db, krate| list_crate(db, *krate, lints, writes))?) {
         match list {
-            Ok(List { files, defs, bodies, gaps }) => {
-                let options = Arc::new(Options::of(db, *krate, run));
+            Ok(List { files, defs, bodies, gaps, included }) => {
                 for file in files {
-                    out.owners.entry(file).or_default().push(Arc::clone(&options));
+                    out.owners.entry(file).or_default().push(Arc::clone(&options[krate]));
                 }
+                out.include(included, &options[krate]);
                 out.bodies += bodies;
                 out.gaps.extend(gaps);
                 todo.extend(defs);
@@ -319,7 +342,7 @@ pub(super) fn read(
     for (krate, found) in crates.iter().zip(each(db, crates, threads, limit, uses)?) {
         match found {
             Ok(found) => {
-                out.take(found);
+                out.take(found, &options[krate]);
             }
             Err(why) => {
                 let why = format!("rust-analyzer panicked on the `use`s and macros of the crate: {why}");
@@ -331,7 +354,7 @@ pub(super) fn read(
         let mut nested = Vec::new();
         for (def, found) in todo.iter().zip(each(db, &todo, threads, limit, |db, def| body(db, *def, lints, &items, &spans))?) {
             match found {
-                Ok(found) => nested.extend(out.take(found)),
+                Ok(found) => nested.extend(out.take(found, &options[&def.krate(db)])),
                 Err(why) => {
                     let root = def.krate(db).data(db).root_file_id;
                     let (file, range) = catch_unwind(AssertUnwindSafe(|| written(db, *def))).unwrap_or((root, TextRange::default()));
@@ -399,26 +422,32 @@ struct List {
     /// How many there are.
     bodies: usize,
     gaps: Vec<(FileId, TextRange, String)>,
+    /// What its items include.
+    included: Vec<(FileId, Place)>,
 }
 
 /// The files of the modules of `map`.
-pub(super) fn files_of(db: &RootDatabase, map: &DefMap) -> HashSet<FileId> {
-    map.modules().map(|(_, m)| m.definition_source(db).file_id.original_file(db).file_id(db)).collect()
+fn files_of_modules(db: &RootDatabase, map: &DefMap) -> HashSet<EditionedFileId> {
+    map.modules().map(|(_, m)| m.definition_source(db).file_id.original_file(db)).collect()
+}
+
+/// The files with the items of `map`: those of its modules, and what they include.
+pub(super) fn files_of(db: &RootDatabase, map: &DefMap) -> HashSet<EditionedFileId> {
+    files_of_modules(db, map).into_iter().chain(included::files(db, map)).collect()
 }
 
 /// Whether `krate` defines a macro that may write something of `lints`.
 fn macros_may_write(db: &RootDatabase, krate: Crate, lints: &Wanted) -> bool {
     let is_definition = |n: &SyntaxNode| matches!(n.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF);
-    crate_def_map(db, krate).modules().any(|(_, module)| {
-        let file = HirFileId::from(module.definition_source(db).file_id.original_file(db));
-        let root = file.parse_or_expand(db);
+    files_of(db, crate_def_map(db, krate)).into_iter().any(|file| {
+        let root = HirFileId::from(file).parse_or_expand(db);
         let text = root.text();
         // Most files define none.
         text.to_string().contains("macro")
             && root.descendants().filter(is_definition).any(|n| {
                 made::may_write(&n, lints) || {
                     let text = n.text().to_string();
-                    lints.is_named_in(&text) || lints.renames_an_end_in(&text)
+                    lints.is_named_in(&text) || lints.renames_an_end_in(&text) || text.contains("include!")
                 }
             })
     })
@@ -434,7 +463,9 @@ fn may_make(file: HirFileId, code: &SyntaxNode, lints: &Wanted, writes: bool) ->
 
 fn list_crate(db: &RootDatabase, krate: Crate, lints: &Wanted, writes: bool) -> List {
     let map = crate_def_map(db, krate);
-    let files = files_of(db, map);
+    let files = files_of_modules(db, map).into_iter().map(|file| file.file_id(db)).collect();
+    let mut included = included::modules(db, krate, map);
+    included.extend(included::places(db, included::macro_calls(db, map)));
     let gaps = unexpanded(db, map, lints);
     let mut defs = Vec::new();
     bodies_of(db, map, &mut defs);
@@ -450,7 +481,7 @@ fn list_crate(db: &RootDatabase, krate: Crate, lints: &Wanted, writes: bool) -> 
                 NodeOrToken::Token(_) => true,
             }
     });
-    List { files: files.into_iter().collect(), defs, bodies, gaps }
+    List { files, defs, bodies, gaps, included }
 }
 
 /// The macro calls among the items of `map` that rust-analyzer can't expand and that may have a call to find.
@@ -603,6 +634,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     let of = made::Of { db, def, body, map, spans };
     listed(&of, items, lints, &mut out);
     out.gaps.extend(unexpanded_in(db, map, lints));
+    out.included.extend(included::places(db, map.expansions().map(|(_, call)| *call)));
     // Most types have no constant.
     if body.expr_roots().next().is_none() {
         return out;
@@ -611,6 +643,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
         bodies_of(db, scope, &mut out.nested);
         listed_types::uses(db, scope, items, lints, spans, &mut out);
         out.gaps.extend(unexpanded(db, scope, lints));
+        out.included.extend(included::places(db, included::macro_calls(db, scope)));
     }
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;

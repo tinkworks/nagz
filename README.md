@@ -127,7 +127,7 @@ is linted. Any other file that no crate is seen to load, such as a `src/old.rs`,
 the levels and the `cfg(test)` of any module. When it has a finding, a `note:` on stderr names it; the exit code doesn't change.
 `--skip` leaves such files out.
 
-nagz runs no build script and reads nothing that one wrote. When a module has `include!(concat!(env!("OUT_DIR"), "/cases.rs"))`, the
+Without `--types`, nagz runs no build script and reads nothing that one wrote ("Types" says what it does with the flag). When a module has `include!(concat!(env!("OUT_DIR"), "/cases.rs"))`, the
 `mod`s that load its files may be in there, so nagz **guesses**: a file of the package that no crate is seen to load, and that no other code names, gets the levels
 and the `cfg(test)` above that `include!` when it is
 
@@ -811,6 +811,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   rust-analyzer ran the script. A package outside of the workspace has the features that all members together ask of it. Each
   configuration and target is loaded for itself, and read in two ways where `debug_assertions`, `panic` or a feature isn't known: a finding that is
   there in one of them alone, as where a `cfg` in another crate decides a type, is an error (exit code 4) and not a finding.
+- **What a build script writes** to `OUT_DIR` is linted for these 45 lints, as clippy does: a file that an `include!` loads, by a macro such as
+  `tonic::include_proto!` too, and one that a `mod` in such a file does. It has the levels, the `cfg`s and the `clippy.toml` of the place that loads
+  it. A finding there is by its path from the directory (`target/debug/build/<package>/<hash>/out/made.rs`), or by its whole path when cargo's `target` is
+  elsewhere, and has help but no edit: the next build writes the file again. A lint that only an attribute in such a file turns on isn't checked.
 - **What has no answer is an error** (exit code 4, with the file and line): a receiver, an operand or an `Option` without a type, a divisor or a bound whose
   constant rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, a place in a macro's
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that
@@ -821,8 +825,8 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; a disallowed macro that one of std's calls (the `cfg!` of a `debug_assert!`, which
   clippy reports in std's source), and `#[test]` itself, listed as `core::prelude::v1::test`; an `explicit_write` whose result a block names
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; an `expect` that a proc
-  macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and a call in a file that a build script
-  writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
+  macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and an `include!` in a function that a macro
+  of a crate outside of the workspace writes, when nothing else in that function is looked at.
 
 `tests/types.rs` compares it with clippy, on the fixtures of the twenty-two lints that need types too: in the scoreboard, whose runs are
 without `--types`, clippy alone has what they mark. The runs below are of `unwrap_used` and `expect_used` alone. On an

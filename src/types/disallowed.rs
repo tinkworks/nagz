@@ -773,7 +773,7 @@ pub(super) fn is_named_by_others(db: &RootDatabase, crates: &[Crate], wanted: &W
     let all = all_crates(db);
     let others = all.iter().filter(|k| !k.data(db).origin.is_lang() && !crates.contains(k));
     others.flat_map(|k| super::bodies::files_of(db, crate_def_map(db, *k))).any(|file| {
-        let text = db.file_text(file).text(db);
+        let text = db.file_text(file.file_id(db)).text(db);
         // Most files define none, and aren't parsed.
         text.contains("macro_rules")
             && wanted.is_named_in(text)
