@@ -171,7 +171,7 @@ It fixes what the run with the same options finds, and goes with all of them but
 
 - With `--base <rev>` it is what the change adds, so a hook can run it on code that has findings already. Findings are counted by lint, file and item, as in any
   such run: when a function has more of a lint than at the base, all that it has are the change's, the old ones too, and all are fixed. A change that isn't committed needs
-  `--allow-dirty`. nagz commits nothing.
+  `--allow-dirty`. nagz commits nothing. What the base had isn't known where nagz couldn't check it, so there it fixes nothing, and exits with 1 or 4.
 - With cargo's flags or `--config-set` it is what those configurations compile. Code that they leave out stays as it is, as with `cargo clippy --fix`.
 - With `--types` it is what types answer too. Of what they alone find, `map_unwrap_or` has an edit. Each round loads the workspace again, which is most of what
   such a run takes.

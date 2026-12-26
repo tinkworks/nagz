@@ -46,10 +46,18 @@ impl<T> Found for (Report, T) {
     }
 }
 
-/// What the change adds, and nothing that was there before it.
+/// What the change adds, and nothing that was there before it: where the base wasn't checked nobody knows, so nothing there is fixed.
 impl Found for Change {
     fn found(&self) -> impl Iterator<Item = (&str, &Finding)> {
-        self.added.iter().map(|added| (added.at.path.as_str(), &added.at.finding))
+        let is_known = |path: &str| {
+            !self.unchecked_base.iter().any(|(unchecked, _)| {
+                // A manifest or a `clippy.toml` gives the levels of what is below it.
+                let unchecked = Path::new(unchecked);
+                let below = unchecked.extension().filter(|e| *e == "toml").and_then(|_| unchecked.parent());
+                Path::new(path).starts_with(below.unwrap_or(unchecked))
+            })
+        };
+        self.added.iter().filter(move |added| is_known(&added.at.path)).map(|added| (added.at.path.as_str(), &added.at.finding))
     }
 }
 

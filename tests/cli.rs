@@ -3144,6 +3144,24 @@ fn fix_with_a_base_says_what_would_not_parse() {
     assert!(err.contains("error: src/a.rs wasn't fixed: it wouldn't parse"), "{err}");
 }
 
+/// All that a file has counts as added when the base's wasn't checked, so none of it is fixed. The same goes for the files of a manifest.
+#[test]
+fn fix_with_a_base_leaves_what_the_base_does_not_tell() {
+    for (path, broken) in [("src/a.rs", &b"// \xff\n"[..]), ("Cargo.toml", b"[package\n")] {
+        let d = to_fix();
+        let good = std::fs::read(d.0.join(path)).unwrap();
+        std::fs::write(d.0.join(path), broken).unwrap();
+        d.git(&["commit", "-qam", "b"]);
+        std::fs::write(d.0.join(path), good).unwrap();
+        let before = std::fs::read_to_string(d.0.join("src/a.rs")).unwrap();
+        let out = d.nagz(&[&FIX[..], &["--base", "HEAD", "--allow-dirty"]].concat());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(4), "{path}: {err}");
+        assert!(err.contains(&format!("error: {path} wasn't checked at the base")) && !err.contains("fixed "), "{path}: {err}");
+        assert_eq!(std::fs::read_to_string(d.0.join("src/a.rs")).unwrap(), before, "{path}");
+    }
+}
+
 /// Code that the flags leave out isn't linted, so it isn't fixed either.
 #[test]
 fn fix_with_cargo_s_flags_fixes_what_they_compile() {
