@@ -426,17 +426,7 @@ pub(super) fn read(of: &Of<'_>, items: &Items, wanted: &Wanted, out: &mut Found)
         let attrs = || attrs(of.db, node.clone());
         let paths_of = || paths.clone().unwrap_or_default();
         if let Some((at, false)) = place {
-            let site = Site {
-                lint: Lint::DisallowedMethods,
-                range: at.1,
-                key,
-                verdict,
-                allowing: None,
-                within: None,
-                constant: false,
-                attrs: attrs(),
-                paths: paths_of(),
-            };
+            let site = Site { attrs: attrs(), paths: paths_of(), ..Site::of(Lint::DisallowedMethods, at.1, key, verdict) };
             out.sites.push((at.0, site));
         } else if verdict != Verdict::Quiet {
             let (file, call) = in_file(of.db, node.file_id, node.value.text_range());

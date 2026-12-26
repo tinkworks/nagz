@@ -13,6 +13,7 @@
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
 //! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
+//! - `map_unwrap_or`: that lint, whose receiver the text may not tell;
 //! - `shapes`: where code looks like a finding of theirs;
 //! - `spans`: where rustc says that what a macro makes is;
 //! - `stores`: the code of an item that is in its types, beside its body.
@@ -31,6 +32,7 @@ pub(crate) mod disallowed;
 pub(crate) mod load;
 pub(crate) mod made;
 mod manual_map;
+pub(crate) mod map_unwrap_or;
 pub(crate) mod shapes;
 pub(crate) mod spans;
 mod stores;
@@ -77,6 +79,7 @@ pub const TYPED: &[Lint] = &[
     Lint::IteratorStepByZero,
     Lint::ManualMap,
     Lint::ManualRangeContains,
+    Lint::MapUnwrapOr,
     Lint::ModuloOne,
     Lint::OutOfBoundsIndexing,
     Lint::ReversedEmptyRanges,
