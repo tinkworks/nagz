@@ -4,6 +4,17 @@ use crate::{Finding, Level, Suggestion};
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// What is before a help line in the text of a finding.
+pub(crate) const HELP: &str = "\n  = help: ";
+
+/// What a finding says beside what it suggests: some messages have the help, for where there is no suggestion.
+pub(crate) fn without_help(mut message: String, suggests: bool) -> String {
+    if suggests && let Some(at) = message.find(HELP) {
+        message.truncate(at);
+    }
+    message
+}
+
 /// The values of cargo's `--message-format` that nagz reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Format {
@@ -30,7 +41,7 @@ impl Format {
 /// suggests is in a `= help:` line after that.
 #[must_use]
 pub fn human(path: &str, f: &Finding, note: &str) -> String {
-    let help = f.suggestion.as_ref().map_or_else(String::new, |s| format!("  = help: {}\n", s.line()));
+    let help = f.suggestion.iter().flat_map(Suggestion::all).map(|s| format!("  = help: {}\n", s.line())).collect::<String>();
     format!("{}: {}\n  --> {path}:{}:{}\n  = note: `{}`{note}\n{help}", f.level.word(), f.message, f.line, f.column, f.lint.name())
 }
 
@@ -44,7 +55,8 @@ pub fn line(format: Format, root: &Path, path: &str, f: &Finding, note: &str) ->
     }
     let text = std::fs::read_to_string(root.join(path)).ok();
     let byte = text.as_deref().and_then(|text| byte_offset(text, f.line, f.column));
-    let children: Vec<Value> = f.suggestion.iter().zip(&text).map(|(s, text)| child(s, path, text)).collect();
+    let children: Vec<Value> =
+        text.iter().flat_map(|text| f.suggestion.iter().flat_map(Suggestion::all).map(|s| child(s, path, text))).collect();
     let level = if f.level >= Level::Deny { "error" } else { "warning" };
     json!({
         "$message_type": "diagnostic",
@@ -146,7 +158,7 @@ fn byte_offset(text: &str, line: u32, column: u32) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Format, byte_offset, line_of};
+    use super::{Format, byte_offset, human, line, line_of};
     use crate::{Applicability, Edit, Finding, Level, Lint, Suggestion};
     use std::path::Path;
 
@@ -160,9 +172,28 @@ mod tests {
     }
 
     #[test]
+    fn each_suggestion_is_a_line_and_a_child() {
+        let to = |help: &'static str, text: &str| Suggestion {
+            help: help.into(),
+            applicability: Applicability::MaybeIncorrect,
+            edits: vec![Edit { start: 0, end: 3, text: text.into() }],
+            or: Vec::new(),
+        };
+        let suggestion = Suggestion { or: vec![to("or", "b")], ..to("try", "a") };
+        let (lint, level) = (Lint::ZeroPrefixedLiteral, Level::Warn);
+        let found = Finding { lint, level, line: 1, column: 1, message: "c".into(), suggestion: Some(suggestion) };
+        assert!(human("d.rs", &found, "").ends_with("\n  = help: try: `a`\n  = help: or: `b`\n"));
+        let text = line(Format::Json, Path::new(env!("CARGO_MANIFEST_DIR")), "src/diagnostic.rs", &found, "");
+        let json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let new: Vec<_> =
+            json["children"].as_array().expect("a list").iter().map(|c| c["spans"][0]["suggested_replacement"].as_str()).collect();
+        assert_eq!(new, [Some("a"), Some("b")]);
+    }
+
+    #[test]
     fn the_configurations_come_after_what_clippy_suggests() {
         let edits = vec![Edit { start: 0, end: 3, text: String::new() }];
-        let suggestion = Suggestion { help: "remove it".into(), applicability: Applicability::MachineApplicable, edits };
+        let suggestion = Suggestion { help: "remove it".into(), applicability: Applicability::MachineApplicable, edits, or: Vec::new() };
         let (lint, level) = (Lint::NeedlessReturn, Level::Warn);
         let found = Finding { lint, level, line: 1, column: 1, message: "unneeded".into(), suggestion: Some(suggestion) };
         let text = line_of(Format::Json, Path::new(env!("CARGO_MANIFEST_DIR")), "src/diagnostic.rs", &found, "all, wasm");

@@ -1,10 +1,13 @@
 //! The lints that ask for the value of a constant and for the type beside it, by the rules of clippy 1.100.1: `identity_op` and
-//! `erasing_op` (`operators/`), `iterator_step_by_zero` (`methods/`) and `reversed_empty_ranges` (`ranges.rs`).
+//! `erasing_op` (`operators/`), `iterator_step_by_zero`, `iter_skip_zero`, `iter_nth_zero`, `repeat_once`, `is_digit_ascii_radix` and
+//! `suspicious_splitn` (`methods/`) and `reversed_empty_ranges` (`ranges.rs`).
 //!
-//! The two on operators take a value only from the expression itself (`ConstEvalCtxt::eval_local`): `x + ZERO` is no finding. The
-//! others take that of a named constant too. Only `reversed_empty_ranges` looks at what a macro's definition writes.
+//! The two on operators and those on `skip`, `nth`, `repeat` and `is_digit` take a value only from the expression itself (`ConstEvalCtxt::eval_local`): `x + ZERO`
+//! is no finding. The others take that of a named constant too. Only `reversed_empty_ranges` looks at what a macro's definition writes.
 
 use super::bodies::{Site, Verdict, attrs, is_unknown, written_at};
+use super::bounds::{is_taken_for_a_proc_macro_s, node_of};
+use super::comparisons::has_its_end;
 use super::consts::{self, Consts, Int, Local, No};
 use super::made::{Of, Seen};
 use super::spans::{expression, has_parens, without_parens};
@@ -12,26 +15,41 @@ use super::stores;
 use crate::Lint;
 use ra_ap_hir_def::expr_store::Body;
 use ra_ap_hir_def::expr_store::ExpressionStore;
+use ra_ap_hir_def::expr_store::path::Path;
 use ra_ap_hir_def::hir::type_ref::TypeRef;
-use ra_ap_hir_def::hir::{ArithOp, BinaryOp, Expr, ExprId, Statement};
+use ra_ap_hir_def::hir::{ArithOp, Array, BinaryOp, Expr, ExprId, Literal, Statement};
 use ra_ap_hir_def::lang_item::lang_items;
 use ra_ap_hir_def::resolver::{HasResolver, TypeNs};
-use ra_ap_hir_def::signatures::FunctionSignature;
-use ra_ap_hir_def::{ExpressionStoreOwnerId, FunctionId, HasModule, ItemContainerId, Lookup};
+use ra_ap_hir_def::signatures::{FunctionSignature, ImplSignature, StructSignature};
+use ra_ap_hir_def::{AdtId, DefWithBodyId, ExpressionStoreOwnerId, FunctionId, GenericDefId, HasModule, ItemContainerId, Lookup};
 use ra_ap_hir_expand::InFile;
 use ra_ap_hir_ty::next_solver::{GenericArgs, Ty, TyKind};
-use ra_ap_syntax::ast::RangeItem;
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, ast};
+use ra_ap_syntax::ast::{HasArgList, RangeItem};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::FileId;
 use std::cmp::Ordering;
 
 /// The lints that are answered here.
-pub(super) const LINTS: [Lint; 4] = [Lint::ErasingOp, Lint::IdentityOp, Lint::IteratorStepByZero, Lint::ReversedEmptyRanges];
+pub(super) const LINTS: &[Lint] = &[
+    Lint::ErasingOp,
+    Lint::IdentityOp,
+    Lint::IsDigitAsciiRadix,
+    Lint::IterNthZero,
+    Lint::IterSkipZero,
+    Lint::IteratorStepByZero,
+    Lint::RepeatOnce,
+    Lint::ReversedEmptyRanges,
+    Lint::SuspiciousSplitn,
+];
 
 const IDENTITY: &str = "this operation has no effect";
 const ERASING: &str = "this operation will always return zero. This is likely not the intended outcome";
 const STEP: &str = "`Iterator::step_by(0)` will panic at runtime";
+const SKIP: &str = "usage of `.skip(0)`";
+const NTH: &str = "called `.nth(0)` on a `std::iter::Iterator`, when `.next()` is equivalent";
 const EMPTY: &str = "this range is empty so it will yield no values";
+/// The local value of a `0`.
+const NONE: Local = Local { bits: 0, refs: 0 };
 const REVERSED_INDEX: &str = "this range is reversed and using it to index a slice will panic at run-time";
 
 /// What one body gives.
@@ -49,10 +67,13 @@ pub(super) struct Found {
 #[derive(Clone, Copy)]
 enum Look {
     Operator(ArithOp, ExprId, ExprId),
-    /// `receiver.step_by(by)`.
+    /// `receiver.step_by(by)`, or the like of another lint.
     Step {
+        lint: Lint,
         receiver: ExprId,
         by: ExprId,
+        /// The pattern of a `splitn(by, pattern)`.
+        more: Option<ExprId>,
     },
     Range {
         start: ExprId,
@@ -64,8 +85,9 @@ impl Look {
     fn of(expr: &Expr, kind: impl FnOnce() -> Option<SyntaxKind>) -> Option<Look> {
         let (start, end) = match expr {
             Expr::BinaryOp { lhs, rhs, op: Some(BinaryOp::ArithOp(op)) } => return Some(Look::Operator(*op, *lhs, *rhs)),
-            Expr::MethodCall { receiver, method_name, args, .. } if method_name.as_str() == "step_by" && args.len() == 1 => {
-                return Some(Look::Step { receiver: *receiver, by: args[0] });
+            Expr::MethodCall { receiver, method_name, args, .. } => {
+                let lint = by_number(method_name.as_str(), args.len())?;
+                return Some(Look::Step { lint, receiver: *receiver, by: args[0], more: args.get(1).copied() });
             }
             // What lowering makes of a range.
             Expr::RecordLit { fields, .. } if fields.len() == 2 => (fields[0].expr, fields[1].expr),
@@ -78,9 +100,41 @@ impl Look {
     fn lints(self) -> &'static [Lint] {
         match self {
             Look::Operator(..) => &[Lint::ErasingOp, Lint::IdentityOp],
+            Look::Step { lint: Lint::IterNthZero, .. } => &[Lint::IterNthZero],
+            Look::Step { lint: Lint::IterSkipZero, .. } => &[Lint::IterSkipZero],
+            Look::Step { lint: Lint::RepeatOnce, .. } => &[Lint::RepeatOnce],
+            Look::Step { lint: Lint::IsDigitAsciiRadix, .. } => &[Lint::IsDigitAsciiRadix],
+            Look::Step { lint: Lint::SuspiciousSplitn, .. } => &[Lint::SuspiciousSplitn],
             Look::Step { .. } => &[Lint::IteratorStepByZero],
             Look::Range { .. } => &[Lint::ReversedEmptyRanges],
         }
+    }
+}
+
+/// The lint on a method with this name and so many arguments, of which the first is a number.
+pub(super) fn by_number(method: &str, args: usize) -> Option<Lint> {
+    match (method, args) {
+        ("is_digit", 1) => Some(Lint::IsDigitAsciiRadix),
+        ("nth", 1) => Some(Lint::IterNthZero),
+        ("repeat", 1) => Some(Lint::RepeatOnce),
+        ("rsplitn" | "rsplitn_mut" | "splitn" | "splitn_mut", 2) => Some(Lint::SuspiciousSplitn),
+        ("skip", 1) => Some(Lint::IterSkipZero),
+        ("step_by", 1) => Some(Lint::IteratorStepByZero),
+        _ => None,
+    }
+}
+
+/// Whether the number `n` is one that `lint`, of [`by_number`], looks for.
+pub(super) fn is_looked_for(lint: Lint, n: Int) -> bool {
+    let n = match n {
+        Int::Unsigned(n) => n,
+        Int::Signed(n) => n.cast_unsigned(),
+    };
+    match lint {
+        Lint::IsDigitAsciiRadix => matches!(n, 10 | 16),
+        Lint::RepeatOnce => n == 1,
+        Lint::SuspiciousSplitn => n <= 1,
+        _ => n == 0,
     }
 }
 
@@ -91,6 +145,7 @@ pub(super) fn token_of(node: &SyntaxNode) -> Option<SyntaxToken> {
         SyntaxKind::RANGE_EXPR => ast::RangeExpr::cast(node.clone())?.op_token(),
         SyntaxKind::INDEX_EXPR => ast::IndexExpr::cast(node.clone())?.l_brack_token(),
         SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node.clone())?.name_ref()?.syntax().first_token(),
+        SyntaxKind::CALL_EXPR => ast::CallExpr::cast(node.clone())?.arg_list()?.l_paren_token(),
         _ => None,
     }
 }
@@ -133,11 +188,25 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                 let range = around.filter(|((of, _), _)| of == file).map_or(*range, |((_, around), _)| around.cover(*range));
                 let attrs = attrs(of.db, node.clone());
                 let key = range.end();
-                out.sites.push((*file, Site { attrs, ..Site::of(lint, range, key, verdict) }));
+                // Clippy points at what is skipped.
+                let range = match look {
+                    Look::Step { lint: Lint::IterSkipZero, by, .. } => argument(of, by, *file).unwrap_or(range),
+                    _ => range,
+                };
+                // `char::is_ascii_digit` is of 1.24.
+                let since = if lint == Lint::IsDigitAsciiRadix { 24 } else { 0 };
+                out.sites.push((*file, Site { attrs, since, ..Site::of(lint, range, key, verdict) }));
             }
         }
     }
     out
+}
+
+/// Where the argument `by` is, with the parentheses around it, if that is in `file`.
+fn argument(of: &Of<'_>, by: ExprId, file: FileId) -> Option<TextRange> {
+    let (node, _, range) = written_at(of.db, of.map, by)?;
+    let around = expression(of.db, of.spans, &node).filter(|((at, _), _)| *at == file);
+    Some(around.map_or(range, |((_, around), _)| around.cover(range)))
 }
 
 /// A range that a macro's definition wrote, or a part of.
@@ -195,14 +264,30 @@ impl<'a> Asker<'a> {
                     out.push((Lint::IdentityOp, verdict(of(&|consts| self.is_identity(consts, op, left, right)), IDENTITY)));
                 }
             }
-            Look::Step { receiver, by } => {
-                let is_zero = consts::literal(body, by).map(is_zero);
+            Look::Step { lint, receiver, by, more } => {
+                let is_it = consts::literal(body, by).map(|n| is_looked_for(lint, n));
                 let is_made = |e| written_at(self.of.db, self.of.map, e).is_none() || self.of.is_of_a_definition(e, true);
-                if is_zero != Some(false) && consts::may_fold(body, by) && !is_made(by) && !is_made(receiver) {
-                    out.push((
-                        Lint::IteratorStepByZero,
-                        verdict(consts().map_or(Err(No::Answer), |consts| self.steps_by_zero(&consts, by)), STEP),
-                    ));
+                let may_be = match lint {
+                    Lint::IteratorStepByZero | Lint::SuspiciousSplitn => consts::may_fold(body, by),
+                    Lint::IterNthZero => consts::may_be_local(body, by) && self.is_in_an_item(),
+                    _ => consts::may_be_local(body, by),
+                };
+                if is_it != Some(false) && may_be && ![receiver, by].into_iter().chain(more).any(is_made) {
+                    let said = |answer: Answer, message: &'static str| answer.map(|found| found.then_some(message));
+                    let answer = consts().map_or(Err(No::Answer), |consts| match lint {
+                        Lint::IterNthZero => said(self.takes_the_first(&consts, receiver, by, &is_made), NTH),
+                        Lint::IterSkipZero => said(self.skips_none(&consts, by), SKIP),
+                        Lint::RepeatOnce => self.repeats_once(&consts, receiver, by),
+                        Lint::IsDigitAsciiRadix => is_ascii_radix(&consts, receiver, by),
+                        Lint::SuspiciousSplitn => self.splits_none(&consts, receiver, by),
+                        _ => said(self.steps_by_zero(&consts, by), STEP),
+                    });
+                    let verdict = match answer {
+                        Ok(Some(message)) => Verdict::Fires(message),
+                        Ok(None) | Err(No::Constant) => Verdict::Quiet,
+                        Err(No::Answer) => Verdict::Unknown,
+                    };
+                    out.push((lint, verdict));
                 }
             }
             Look::Range { start, end } => {
@@ -226,7 +311,7 @@ impl<'a> Asker<'a> {
     fn erases(&self, consts: &Consts<'a>, op: ArithOp, left: ExprId, right: ExprId) -> Answer {
         let whole = consts.infer.expr_ty(self.id).strip_references();
         let one = |zero: ExprId, other: ExprId| {
-            if consts.local(zero)? != (Local { bits: 0, refs: 0 }) {
+            if consts.local(zero)? != NONE {
                 return Ok(false);
             }
             let other = consts.infer.expr_ty(other).strip_references();
@@ -344,10 +429,125 @@ impl<'a> Asker<'a> {
         if !is_zero(consts.int(by)?) {
             return Ok(false);
         }
-        match consts.infer.method_resolution(self.id) {
-            Some((method, _)) => Ok(self.is_of_iterator(method)),
-            None => Err(No::Answer),
+        self.calls_iterator(consts)
+    }
+
+    fn calls_iterator(&self, consts: &Consts<'a>) -> Answer {
+        consts.infer.method_resolution(self.id).map(|(method, _)| self.is_of_iterator(method)).ok_or(No::Answer)
+    }
+
+    /// Clippy's `iter_skip_zero`.
+    fn skips_none(&self, consts: &Consts<'a>, by: ExprId) -> Answer {
+        Ok(consts.local(by)? == NONE && self.calls_iterator(consts)? && !self.is_a_proc_macro_s())
+    }
+
+    /// Whether clippy takes the call for a proc macro's: one with a comment after the argument too.
+    fn is_a_proc_macro_s(&self) -> bool {
+        let Some(node) = node_of(self.of, self.id) else { return false };
+        let has = |is_start| has_its_end(self.of, (self.id, &node), is_start);
+        is_taken_for_a_proc_macro_s(self.of, &node) || !(has(true) && has(false))
+    }
+
+    /// Clippy's `iter_nth_zero`, for a call in an item's own body ([`Asker::is_in_an_item`]).
+    fn takes_the_first(&self, consts: &Consts<'a>, receiver: ExprId, by: ExprId, is_made: &dyn Fn(ExprId) -> bool) -> Answer {
+        if consts.local(by)? != NONE || !self.calls_iterator(consts)? {
+            return Ok(false);
         }
+        // What is called before it may have a lint of its own then.
+        match &self.of.body[receiver] {
+            Expr::MethodCall { receiver: on, method_name, args, .. } if args.is_empty() && !is_made(*on) => match method_name.as_str() {
+                "bytes" | "cloned" => Ok(false),
+                "iter" | "iter_mut" => Ok(!self.is_a_list(consts, *on)?),
+                _ => Ok(true),
+            },
+            _ => Ok(true),
+        }
+    }
+
+    /// Clippy's `repeat_once`, which asks for no more of the method than its name.
+    fn repeats_once(&self, consts: &Consts<'a>, receiver: ExprId, by: ExprId) -> Result<Option<&'static str>, No> {
+        if consts.local(by)? != (Local { bits: 1, refs: 0 }) {
+            return Ok(None);
+        }
+        let ty = consts.infer.expr_ty(receiver).strip_references();
+        let string = lang_items(self.of.db, self.of.def.krate(self.of.db)).String;
+        Ok(match ty.inner().internee {
+            _ if is_unknown(ty) => return Err(No::Answer),
+            _ if ty.is_str() => Some("calling `repeat(1)` on str"),
+            TyKind::Array(..) | TyKind::Slice(_) => Some("calling `repeat(1)` on slice"),
+            _ if matches!(ty.as_adt(), Some((AdtId::StructId(of), _)) if Some(of) == string) => {
+                Some("calling `repeat(1)` on a string literal")
+            }
+            _ => None,
+        })
+    }
+
+    /// Clippy's `suspicious_splitn`.
+    fn splits_none(&self, consts: &Consts<'a>, receiver: ExprId, by: ExprId) -> Result<Option<&'static str>, No> {
+        let body = self.of.body;
+        let Expr::MethodCall { method_name, .. } = &body[self.id] else { return Ok(None) };
+        let message = match (method_name.as_str(), consts.bits(by)?) {
+            ("rsplitn", 0) => "`rsplitn` called with `0` splits",
+            ("rsplitn", 1) => "`rsplitn` called with `1` split",
+            ("rsplitn_mut", 0) => "`rsplitn_mut` called with `0` splits",
+            ("rsplitn_mut", 1) => "`rsplitn_mut` called with `1` split",
+            ("splitn", 0) => "`splitn` called with `0` splits",
+            ("splitn", 1) => "`splitn` called with `1` split",
+            ("splitn_mut", 0) => "`splitn_mut` called with `0` splits",
+            ("splitn_mut", 1) => "`splitn_mut` called with `1` split",
+            _ => return Ok(None),
+        };
+        // What is empty is split on purpose.
+        let is_empty = match &body[receiver] {
+            Expr::Literal(Literal::String(text)) => text.as_str().is_empty(),
+            Expr::Array(Array::ElementList { elements }) => elements.is_empty(),
+            _ => false,
+        };
+        let (method, _) = consts.infer.method_resolution(self.id).ok_or(No::Answer)?;
+        Ok((!is_empty && self.is_of_a_list_or_text(method)).then_some(message))
+    }
+
+    /// Whether `method` is in an `impl [T]` or an `impl str` that is no trait's.
+    fn is_of_a_list_or_text(&self, method: FunctionId) -> bool {
+        let db = self.of.db;
+        let ItemContainerId::ImplId(of) = method.lookup(db).container else { return false };
+        let signature = ImplSignature::of(db, of);
+        let is_text = |path: &Path| path.segments().len() == 1 && path.segments().last().is_some_and(|s| s.name.as_str() == "str");
+        signature.target_trait.is_none()
+            && match &signature.store[signature.self_ty] {
+                TypeRef::Slice(_) => true,
+                TypeRef::Path(path) => is_text(path),
+                _ => false,
+            }
+    }
+
+    /// Whether `expr` is a `Vec`, a `VecDeque` or a slice, or is taken for one to call a method on it.
+    fn is_a_list(&self, consts: &Consts<'a>, expr: ExprId) -> Answer {
+        let db = self.of.db;
+        let ty = consts.infer.expr_ty(expr).strip_references();
+        if is_unknown(ty) {
+            return Err(No::Answer);
+        }
+        let adjusted = consts.infer.type_of_expr_with_adjust(expr).map(Ty::strip_references);
+        let is_vec = matches!(ty.as_adt(), Some((AdtId::StructId(of), _)) if of.krate(db).data(db).origin.is_lang()
+            && matches!(StructSignature::of(db, of).name.as_str(), "Vec" | "VecDeque"));
+        Ok(is_vec || matches!(adjusted.unwrap_or(ty).inner().internee, TyKind::Slice(_)))
+    }
+
+    /// Whether what has the expression is an item, and not one of an `impl` or a trait: clippy looks for `nth(0)` nowhere else.
+    fn is_in_an_item(&self) -> bool {
+        let db = self.of.db;
+        let container = match self.of.def {
+            ExpressionStoreOwnerId::Body(DefWithBodyId::FunctionId(f)) | ExpressionStoreOwnerId::Signature(GenericDefId::FunctionId(f)) => {
+                f.lookup(db).container
+            }
+            ExpressionStoreOwnerId::Body(DefWithBodyId::ConstId(c)) | ExpressionStoreOwnerId::Signature(GenericDefId::ConstId(c)) => {
+                c.lookup(db).container
+            }
+            ExpressionStoreOwnerId::Signature(GenericDefId::TypeAliasId(t)) => t.lookup(db).container,
+            _ => return true,
+        };
+        !matches!(container, ItemContainerId::ImplId(_) | ItemContainerId::TraitId(_))
     }
 
     fn is_of_iterator(&self, method: FunctionId) -> bool {
@@ -388,6 +588,18 @@ impl<'a> Asker<'a> {
             _ => Verdict::Fires(EMPTY),
         }
     }
+}
+
+/// Clippy's `is_digit_ascii_radix`.
+fn is_ascii_radix(consts: &Consts<'_>, receiver: ExprId, by: ExprId) -> Result<Option<&'static str>, No> {
+    let message = match consts.local(by)? {
+        Local { bits: 10, refs: 0 } => "use of `char::is_digit` with literal radix of 10",
+        Local { bits: 16, refs: 0 } => "use of `char::is_digit` with literal radix of 16",
+        _ => return Ok(None),
+    };
+    let own = consts.infer.expr_ty(receiver);
+    let ty = consts.infer.type_of_expr_with_adjust(receiver).unwrap_or(own).strip_references();
+    if is_unknown(ty) { Err(No::Answer) } else { Ok(matches!(ty.inner().internee, TyKind::Char).then_some(message)) }
 }
 
 /// The answer of `one`, or that of `other` when it isn't yes.

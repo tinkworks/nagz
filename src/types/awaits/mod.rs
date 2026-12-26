@@ -125,6 +125,7 @@ fn of_body(of: &Of<'_>, lints: &[Lint], (coroutine, root, source): (ExprId, Expr
                         call: within.1,
                         constant: false,
                         attrs: attrs.clone(),
+                        of_crate: false,
                         paths: Paths::default(),
                     },
                 )),

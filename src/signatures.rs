@@ -10,7 +10,7 @@ use crate::outline::type_path;
 use crate::source::head_start;
 use crate::syntax::{Name, Std, resolve, segments, which};
 use ra_ap_syntax::ast::{self, HasGenericArgs, HasGenericParams, HasName, HasTypeBounds};
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::collections::HashSet;
 
 pub(crate) fn candidates(item: &SyntaxNode, out: &mut Vec<Candidate>) {
@@ -277,6 +277,35 @@ fn extra_unused_type_parameters(f: &ast::Fn, via: Via, out: &mut Vec<Candidate>)
             spare: true,
         });
     }
+}
+
+/// Where the parameters `names` of `f` are, as clippy takes them out: `None` where a where-clause bounds one of them.
+pub(crate) fn places_of_unused(f: &ast::Fn, names: &[&str]) -> Option<Vec<TextRange>> {
+    let list = f.generic_param_list()?;
+    let params: Vec<ast::GenericParam> = list.generic_params().collect();
+    let named = |p: &ast::GenericParam| matches!(p, ast::GenericParam::TypeParam(p) if p.name().is_some_and(|n| names.contains(&n.text())));
+    let extra: Vec<usize> = (0..params.len()).filter(|&i| named(&params[i])).collect();
+    let all: HashSet<String> = names.iter().map(|n| (*n).to_string()).collect();
+    if extra.len() != names.len() || names.iter().any(|name| bound_traits(f, name, &all).1) {
+        return None;
+    }
+    if extra.len() == params.len() {
+        return Some(vec![list.syntax().text_range()]);
+    }
+    // As in [`report_start`].
+    let mut end: Option<usize> = None;
+    let place = |&i: &usize| {
+        let this = span_of(&params[i])?;
+        let (from, to) = match params.get(i + 1) {
+            Some(next) if end != Some(i + 1) => (this.lo, span_of(next)?.lo),
+            _ => {
+                end = Some(i);
+                (span_of(params.get(i.checked_sub(1)?)?)?.hi_with_bounds, this.hi_with_bounds)
+            }
+        };
+        (from <= to).then(|| TextRange::new(from, to))
+    };
+    extra.iter().rev().map(place).collect()
 }
 
 /// How many of a function's extra parameters with traits are split between reported and left out, each way a candidate.

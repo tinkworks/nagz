@@ -1,0 +1,5 @@
+//! Macros that another crate calls, with a finding of their own.
+#[macro_export]
+macro_rules! far_undone { ($x:expr) => { ::std::cmp::min(1, ::std::cmp::max(9, $x)) }; }
+#[macro_export]
+macro_rules! far_nan { () => { 0.0 / 0.0 }; }

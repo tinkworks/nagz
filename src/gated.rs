@@ -17,7 +17,7 @@ use crate::syntax::impls::{Renamed, Written, names_of};
 use crate::syntax::uses::mentions::Scan;
 use crate::syntax::uses::unused_async::Values;
 use crate::texts::{Texts, Wanted};
-use crate::{Config, Finding, Lint};
+use crate::{Config, Finding, Lint, Suggestion};
 use ra_ap_syntax::ast::{self, HasVisibility, VisibilityKind};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, TextSize};
 use serde::{Deserialize, Serialize};
@@ -123,6 +123,9 @@ pub(crate) struct Pending {
     pub lint: Lint,
     pub at: At,
     pub message: String,
+    /// What clippy would write instead, which the text says that is gone when the exports are asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Suggestion>,
     /// The attributes from the module to the node that sets the level.
     pub attrs: Attrs,
     pub when: When,
@@ -411,7 +414,10 @@ pub(crate) fn check<'w>(
             let At { line, column } = p.at;
             crate::work::found(p.lint);
             out.extend(levels.into_iter().map(|level| {
-                (module.file.to_path_buf(), Finding { lint: p.lint, level, line, column, message: p.message.clone(), suggestion: None })
+                (
+                    module.file.to_path_buf(),
+                    Finding { lint: p.lint, level, line, column, message: p.message.clone(), suggestion: p.suggestion.clone() },
+                )
             }));
         }
     }

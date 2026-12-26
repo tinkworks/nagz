@@ -65,6 +65,8 @@ pub(crate) struct Made {
     /// Where the call is, or the arguments when it is all from there: this has the levels.
     pub(crate) call: TextRange,
     pub(crate) constant: bool,
+    /// See [`super::bodies::Site::of_crate`].
+    pub(crate) of_crate: bool,
     /// See [`super::bodies::Site::attrs`].
     pub(crate) attrs: Vec<String>,
     /// See [`super::bodies::Site::paths`].
@@ -461,6 +463,7 @@ pub(super) fn may_write(definition: &SyntaxNode, lints: &[Lint]) -> bool {
         || (has(Lint::ModuloOne) && text.contains('%'))
         || (has(super::bounds::LINT) && text.contains('['))
         || super::shapes::may_write_a_comparison(&text, &lints)
+        || super::shapes::may_write_a_result(&text, &lints)
         || ((has(Lint::NeedlessParensOnRangeLiterals) || has(Lint::ReversedEmptyRanges)) && text.contains(".."))
 }
 

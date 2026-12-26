@@ -234,7 +234,7 @@ def fixed(lint, members, edition, config, binary):
     does, and those that nagz says an edit would break: clippy, told to keep such code, writes them. A fixture may not compile once it is
     fixed: it is there to be linted."""
     left, broken, alone = [], set(), ["-A", "clippy::all", "-W", lint]
-    for fix in (["cargo", "clippy", "--fix", "--allow-no-vcs", "--broken-code", "--all-targets", "--quiet", "--", "--cap-lints=warn", "-A", "unused", "-A", "mismatched_lifetime_syntaxes", *alone],
+    for fix in (["cargo", "clippy", "--fix", "--allow-no-vcs", "--broken-code", "--all-targets", "--quiet", "--", "--cap-lints=warn", "-A", "unused", "-A", "mismatched_lifetime_syntaxes", "-A", "missing_abi", *alone],
                 [str(binary), ".", "--fix", "--allow-no-vcs", "--preview", lint, *alone]):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
@@ -657,13 +657,22 @@ NEEDS_TYPES = {
     "clippy::bad_bit_mask",
     "clippy::erasing_op",
     "clippy::identity_op",
+    "clippy::impossible_comparisons",
     "clippy::ineffective_bit_mask",
+    "clippy::is_digit_ascii_radix",
+    "clippy::iter_nth_zero",
+    "clippy::iter_skip_zero",
     "clippy::iterator_step_by_zero",
     "clippy::manual_map",
     "clippy::manual_range_contains",
+    "clippy::min_max",
     "clippy::out_of_bounds_indexing",
+    "clippy::redundant_comparisons",
+    "clippy::repeat_once",
     "clippy::reversed_empty_ranges",
+    "clippy::suspicious_splitn",
     "clippy::unneeded_struct_pattern",
+    "clippy::zero_divided_by_zero",
 }
 
 

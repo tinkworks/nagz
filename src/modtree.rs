@@ -846,6 +846,8 @@ pub(crate) struct View {
     pub(crate) builds: Builds,
     /// Where the attributes of the `mod` that loads it start in `above`; `None` for a crate's root.
     pub(crate) of_mod: Option<usize>,
+    /// How many of the first in `above` are the crate's own, when `of_mod` has a place: of a root, all are, and the file's own.
+    pub(crate) of_crate: usize,
     /// No module above it is `pub` and its crate is of edition 2018 or later: where clippy looks for
     /// `single_component_path_imports`.
     pub(crate) private: bool,
@@ -954,6 +956,7 @@ impl View {
             above,
             builds: self.builds,
             of_mod,
+            of_crate: self.of_mod.map_or(self.above.attrs.len() + summary.inner.attrs.len(), |_| self.of_crate),
             private: true,
             open: false,
             hidden: false,
@@ -1038,6 +1041,7 @@ impl ModTree {
                     above: start,
                     builds: target.builds,
                     of_mod: None,
+                    of_crate: 0,
                     private: !target.edition_2015,
                     open: true,
                     hidden: false,
@@ -1255,8 +1259,9 @@ impl ModTree {
             let tests: &[bool] = if test { &[true] } else { &[false, true] };
             tests.iter().any(|&test| summary.cfgs.iter().chain(cfgs).all(|cfg| may_have(cfg, test, on)))
         };
-        let View { above: mut here, builds, private, open, mod_rs, host, unsure, .. } = view;
+        let View { above: mut here, builds, of_mod, of_crate, private, open, mod_rs, host, unsure, .. } = view;
         here.attrs.extend(summary.inner.attrs.iter().cloned());
+        let of_crate = of_mod.map_or(here.attrs.len(), |_| of_crate);
         here.test |= summary.inner.test;
         here.test_code |= summary.inner.test_code;
         around.push(file.to_path_buf());
@@ -1279,6 +1284,7 @@ impl ModTree {
                 above,
                 builds,
                 of_mod: Some(here.attrs.len() + decl.above.attrs.len() - decl.own),
+                of_crate,
                 private: private && !decl.public,
                 open: open && decl.open,
                 hidden: decl.hidden,
@@ -1523,6 +1529,7 @@ mod tests {
                 above: Inherited::default(),
                 builds: Builds::Both,
                 of_mod: None,
+                of_crate: 0,
                 private: true,
                 open: false,
                 hidden: false,

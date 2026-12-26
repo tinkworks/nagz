@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 35] = [
+const LINTS: [&str; 45] = [
     "clippy::absurd_extreme_comparisons",
     "clippy::approx_constant",
     "clippy::await_holding_lock",
@@ -15,31 +15,41 @@ const LINTS: [&str; 35] = [
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
     "clippy::default_instead_of_iter_empty",
+    "clippy::disallowed_macros",
     "clippy::disallowed_methods",
     "clippy::disallowed_types",
     "clippy::erasing_op",
     "clippy::expect_used",
     "clippy::explicit_write",
     "clippy::identity_op",
+    "clippy::impossible_comparisons",
     "clippy::ineffective_bit_mask",
+    "clippy::is_digit_ascii_radix",
+    "clippy::iter_nth_zero",
+    "clippy::iter_skip_zero",
     "clippy::iterator_step_by_zero",
     "clippy::manual_c_str_literals",
     "clippy::manual_map",
     "clippy::manual_range_contains",
     "clippy::map_unwrap_or",
+    "clippy::min_max",
     "clippy::modulo_one",
     "clippy::needless_parens_on_range_literals",
     "clippy::out_of_bounds_indexing",
     "clippy::print_literal",
     "clippy::print_with_newline",
     "clippy::println_empty_string",
+    "clippy::redundant_comparisons",
+    "clippy::repeat_once",
     "clippy::reversed_empty_ranges",
+    "clippy::suspicious_splitn",
     "clippy::unneeded_struct_pattern",
     "clippy::unwrap_used",
     "clippy::useless_concat",
     "clippy::write_literal",
     "clippy::write_with_newline",
     "clippy::writeln_empty_string",
+    "clippy::zero_divided_by_zero",
     "clippy::zero_ptr",
 ];
 
@@ -105,6 +115,10 @@ fn clippy_with(dir: &Dir, flags: &[&str]) -> Findings {
         let span = message["spans"].as_array().expect("spans").iter().find(|s| s["is_primary"] == true).expect("a primary span");
         let (level, text) = (message["level"].as_str().expect("a level"), message["message"].as_str().expect("a message"));
         let file = span["file_name"].as_str().expect("a file");
+        // What a macro of std's calls is in std, and none of ours (README, "Types").
+        if lint == "clippy::disallowed_macros" && file.contains("/library/") {
+            continue;
+        }
         let place = format!("{level}: {text} at {file}:{}:{} by {lint}", span["line_start"], span["column_start"]);
         found.insert((place, span["byte_end"].as_u64().expect("an end")));
     }
@@ -426,6 +440,158 @@ fn a_comparison_without_an_answer_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, BTreeSet::from(["2", "3", "8", "9", "10", "15", "16", "17"]), "{err}");
+}
+
+/// The lints on two comparisons of one thing, and on the 0 of an iterator's `skip` and `nth`, on in nagz.
+const PAIRS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::impossible_comparisons\", \"clippy::redundant_comparisons\", \
+                     \"clippy::iter_nth_zero\", \"clippy::iter_skip_zero\"]\n";
+
+/// Their seeded fixtures, two expressions of each kind that are the same or aren't, and what macros make of all that.
+#[test]
+fn the_lints_on_pairs_and_iterators_are_clippys() {
+    let marked = [
+        ("impossible_comparisons", include_str!("../fixtures/seeded/impossible_comparisons.rs.txt")),
+        ("iter_nth_zero", include_str!("../fixtures/seeded/iter_nth_zero.rs.txt")),
+        ("iter_skip_zero", include_str!("../fixtures/seeded/iter_skip_zero.rs.txt")),
+        ("redundant_comparisons", include_str!("../fixtures/seeded/redundant_comparisons.rs.txt")),
+    ];
+    let dir = Dir::new("pairs");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = [\"far\", \"one\", \"pm\"]\nresolver = \"3\"\n\n{PAIRS}"));
+    member("far", "");
+    member("one", "[dependencies]\nfar.path = \"../far\"\npm.path = \"../pm\"\n");
+    member("pm", "[lib]\nproc-macro = true\n");
+    let mut lib = "#![allow(unused, clippy::all)]\n#![warn(clippy::impossible_comparisons, clippy::redundant_comparisons)]\n\
+                   #![warn(clippy::iter_nth_zero, clippy::iter_skip_zero)]\npub mod iters;\npub mod macros;\npub mod pairs;\n"
+        .to_owned();
+    for (name, text) in marked {
+        dir.write(&format!("one/src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("one/src/lib.rs", &lib)
+        .write("one/src/iters.rs", include_str!("types/iters.rs.txt"))
+        .write("one/src/macros.rs", include_str!("types/made/pairs.rs.txt"))
+        .write("one/src/pairs.rs", include_str!("types/pairs.rs.txt"))
+        .write("far/src/lib.rs", include_str!("types/comparisons_far.rs.txt"))
+        .write("pm/src/lib.rs", include_str!("types/bounds_macros.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("one/src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+        assert!(marks(&file, text).len() > 9, "{file}");
+    }
+    for (file, least) in [("iters", 60), ("macros", 30), ("pairs", 100)] {
+        assert!(lines_of(&ours, &format!("one/src/{file}.rs")).len() > least, "{file}: {ours:#?}");
+    }
+}
+
+/// A comparison or a call of what has no type, or with what has no value, two that only a value makes the same, and arguments that no macro
+/// takes: what looks like a finding is said, and nothing else is.
+#[test]
+fn a_pair_without_an_answer_is_said() {
+    let lib = "pub fn no_type(v: missing::V) {\n    let _ = v < 1 && v > 2;\n    let _ = v.skip(0);\n    let _ = v.nth(0);\n    \
+               let _ = v > 1 && v < 2;\n    let _ = v.skip(1);\n}\n\n\
+               pub fn no_value(x: u8, y: u8) {\n    let _ = x < 1 && x < missing::HIGH;\n    let _ = x < 1 && y < missing::HIGH;\n    \
+               let _ = x < 1 && x < missing::high();\n}\n\n\
+               pub fn no_macro(x: u8, y: u8, v: Vec<u8>) {\n    missing!(x < 1 && x > 2);\n    missing!(x < 1 && 2 > x);\n    \
+               missing!(v.iter().skip(0));\n    missing!(a, v.iter().nth(0));\n    \
+               missing!(x > 1 && x < 2, x < 1 && y < 2, v.iter().skip(1), v.iter().nth(n));\n}\n\n\
+               pub fn lengths(q: *const u8) {\n    \
+               let _ = (q as *const [u8; 2] as usize) < 1 && (q as *const [u8; 1 + 1] as usize) < 2;\n    \
+               let _ = (q as *const [u8; 2] as usize) < 1 && (q as *const [u8; 3] as usize) < 2;\n}\n";
+    let dir = Dir::new("pairs-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{PAIRS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["2", "3", "4", "10", "16", "17", "18", "19", "24"]), "{err}");
+}
+
+/// The lints on a result that is always the same, and on the number that a method of a string, a slice or a `char` is given, on in nagz.
+const RESULTS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::is_digit_ascii_radix\", \"clippy::min_max\", \
+                       \"clippy::repeat_once\", \"clippy::suspicious_splitn\", \"clippy::zero_divided_by_zero\"]\n";
+
+/// Their seeded fixtures, each kind of value, number and receiver, and what macros make of all that.
+#[test]
+fn the_lints_on_results_and_numbers_are_clippys() {
+    let marked = [
+        ("is_digit_ascii_radix", include_str!("../fixtures/seeded/is_digit_ascii_radix.rs.txt")),
+        ("min_max", include_str!("../fixtures/seeded/min_max.rs.txt")),
+        ("repeat_once", include_str!("../fixtures/seeded/repeat_once.rs.txt")),
+        ("suspicious_splitn", include_str!("../fixtures/seeded/suspicious_splitn.rs.txt")),
+        ("zero_divided_by_zero", include_str!("../fixtures/seeded/zero_divided_by_zero.rs.txt")),
+    ];
+    let dir = Dir::new("results");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    let members = "[\"far\", \"far_results\", \"old\", \"one\", \"pm\"]";
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = {members}\nresolver = \"3\"\n\n{RESULTS}"));
+    member("far", "");
+    member("far_results", "");
+    member("one", "[dependencies]\nfar.path = \"../far\"\nfar_results.path = \"../far_results\"\npm.path = \"../pm\"\n");
+    member("pm", "[lib]\nproc-macro = true\n");
+    // `char::is_ascii_digit` came later than this. The `clippy.toml` of nagz would go before it.
+    dir.write("old/Cargo.toml", "[package]\nname = \"old\"\nversion = \"0.0.0\"\nedition = \"2015\"\n")
+        .write("old/clippy.toml", "msrv = \"1.23\"\n")
+        .write("old/src/lib.rs", "pub fn f(c: char) -> bool {\n    let _ = \"a\".repeat(1);\n    c.is_digit(10)\n}\n");
+    let mut lib = "#![allow(unused, clippy::all)]\n#![warn(clippy::is_digit_ascii_radix, clippy::min_max, clippy::repeat_once)]\n\
+                   #![warn(clippy::suspicious_splitn, clippy::zero_divided_by_zero)]\npub mod macros;\npub mod results;\npub mod strings;\n"
+        .to_owned();
+    for (name, text) in marked {
+        dir.write(&format!("one/src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("one/src/lib.rs", &lib)
+        .write("one/src/macros.rs", include_str!("types/made/results.rs.txt"))
+        .write("one/src/results.rs", include_str!("types/results.rs.txt"))
+        .write("one/src/strings.rs", include_str!("types/strings.rs.txt"))
+        .write("far/src/lib.rs", include_str!("types/comparisons_far.rs.txt"))
+        .write("far_results/src/lib.rs", include_str!("types/results_far.rs.txt"))
+        .write("pm/src/lib.rs", include_str!("types/bounds_macros.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("one/src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+        assert!(marks(&file, text).len() > 9, "{file}");
+    }
+    for (file, least) in [("macros", 30), ("results", 80), ("strings", 100)] {
+        assert!(lines_of(&ours, &format!("one/src/{file}.rs")).len() > least, "{file}: {ours:#?}");
+    }
+    assert_eq!(lines_of(&ours, "old/").len(), 1, "{ours:#?}");
+}
+
+/// A bound or a number that has no value, a receiver without a type, and arguments that no macro takes: what looks like a finding is said, and
+/// nothing else is.
+#[test]
+fn a_result_without_an_answer_is_said() {
+    let lib = "use std::cmp::{max, min};\n\n\
+               pub fn no_type(v: missing::V) {\n    let _ = v.max(9).min(1);\n    let _ = v.repeat(1);\n    let _ = v.is_digit(10);\n    \
+               let _ = v.splitn(0, 'a');\n    let _ = v.max(1).min(9);\n    let _ = v.repeat(2);\n    let _ = v.is_digit(8);\n    \
+               let _ = v.splitn(2, 'a');\n}\n\n\
+               pub fn no_value(x: u8, s: &str) {\n    let _ = s.splitn(missing::NONE, 'a');\n    let _ = s.repeat(missing::ONCE);\n    \
+               let _ = min(1, max(x, missing::high()));\n}\n\n\
+               pub fn no_macro(x: u8, s: &str) {\n    missing!(min(1, max(9, x)));\n    missing!(a, x.max(9).min(1));\n    \
+               missing!(0.0 / 0.0);\n    missing!(s.repeat(1));\n    missing!('a'.is_digit(16));\n    missing!(s.splitn(0, 'a'));\n    \
+               missing!(min(9, max(1, x)), 0.0 / 1.0, s.repeat(2), 'a'.is_digit(8), s.splitn(2, 'a'), f(1, g(9, x)));\n}\n";
+    let dir = Dir::new("results-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{RESULTS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["4", "5", "6", "7", "15", "16", "21", "22", "23", "24", "25", "26"]), "{err}");
 }
 
 /// The lints on what a future keeps, which only types answer, on in nagz.
@@ -1089,6 +1255,32 @@ fn other_modes_and_directories_are_refused() {
     assert!(stderr(&inner).contains("no Cargo.toml"), "{}", stderr(&inner));
 }
 
+/// A run over its limit on memory has no findings, rather than some, and one under it has all.
+#[test]
+fn a_run_over_its_memory_is_said() {
+    let dir = Dir::library("memory", "pub fn f() {\n    Some(1).unwrap();\n}\n");
+    // rust-analyzer has more than this once std is read.
+    let over = dir.nagz(&["--types", "--max-memory", "16"]);
+    assert_eq!(over.status.code(), Some(4), "{}", stderr(&over));
+    assert!(stderr(&over).contains("over the 16 MiB of --max-memory, so nothing was checked"), "{}", stderr(&over));
+    assert!(over.stdout.is_empty(), "{}", String::from_utf8_lossy(&over.stdout));
+    let configured = dir.nagz(&["--types", "--workspace", "--max-memory", "16"]);
+    assert_eq!(configured.status.code(), Some(4), "{}", stderr(&configured));
+    assert!(configured.stdout.is_empty(), "{}", String::from_utf8_lossy(&configured.stdout));
+    let under = dir.nagz(&["--types", "--max-memory", "100000"]);
+    assert_eq!((under.status.code(), nagz(&under).len()), (Some(0), 1), "{}", stderr(&under));
+}
+
+#[test]
+fn a_limit_on_memory_that_would_not_hold_is_refused() {
+    let dir = Dir::library("memory-refused", "pub fn f() {}\n");
+    for args in
+        [&["--max-memory", "4096"][..], &["--types", "--max-memory", "0"], &["--types", "--max-memory", "4G"], &["--types", "--max-memory"]]
+    {
+        assert_eq!(dir.nagz(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
 /// What clippy.toml's `disallowed-methods` names, by what a receiver's type and a path say.
 const DISALLOWED: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_methods\"]\n";
 
@@ -1216,6 +1408,50 @@ fn a_renamed_type_in_a_package_that_is_no_member_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, ["2", "3", "4"], "{err}");
+}
+
+/// Each kind of macro and of place for its call, by each kind of name for it, and whose levels it has.
+#[test]
+fn disallowed_macros_are_clippys() {
+    let dir = Dir::new("disallowed-macros");
+    let head = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n");
+    let on = "[workspace]\n\n[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_macros\"]\n\n[lints.clippy]\ndisallowed_macros = \"warn\"\n\n";
+    dir.write("Cargo.toml", &format!("{}{on}[dependencies]\ndep.path = \"dep\"\nm.path = \"m\"\n", head("names")));
+    dir.write("dep/Cargo.toml", &head("dep")).write("dep/src/lib.rs", include_str!("types/disallowed/listed_macros_dep.rs.txt"));
+    dir.write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", head("m")));
+    dir.write("m/src/lib.rs", include_str!("types/disallowed/listed_macros_procs.rs.txt"));
+    dir.write("src/lib.rs", include_str!("types/disallowed/listed_macros.rs.txt"))
+        .write("src/more.rs", include_str!("types/disallowed/listed_macros_more.rs.txt"))
+        .write("clippy.toml", include_str!("types/disallowed/listed_macros.toml"));
+    is_clippys(&dir, 175);
+    // The crate's own levels in a build of its tests alone, for what only that has and for what both have.
+    let lib = "#![cfg_attr(test, allow(clippy::disallowed_macros))]\npub fn f(x: u8) -> bool {\n    println!();\n    matches!(x, 1)\n}\n\n\
+               #[cfg(test)]\nmod tests;\n";
+    dir.write("src/lib.rs", lib).write("src/tests.rs", "#[test]\nfn t() {\n    println!();\n    assert!(matches!(1, 1));\n}\n");
+    is_clippys(&dir, 2);
+}
+
+/// A call by a listed name that rust-analyzer has no macro for, or that no loaded crate has, is no clean answer.
+#[test]
+fn a_disallowed_macro_without_an_answer_is_said() {
+    let lib = "use missing::shout as say;\n\npub fn a_path() {\n    missing::shout!();\n}\n\npub fn renamed() {\n    say!();\n}\n\n\
+               missing::shout!();\n\n#[cfg(any())]\npub fn left_out() {\n    missing::shout!();\n}\n\npub fn other() {\n    shout();\n    println!();\n}\n\nfn shout() {}\n";
+    let dir = Dir::new("disallowed-macro-unknown");
+    let on = "[workspace.metadata.nagz]\npreview = [\"clippy::disallowed_macros\"]\n";
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{on}")).write("src/lib.rs", lib);
+    dir.write("clippy.toml", "disallowed-macros = [\"std::shout\"]\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["11", "4", "8"]), "{err}");
+    // A file that no crate of the workspace has.
+    dir.write("src/lib.rs", "").write("tool/Cargo.toml", &PACKAGE.replace("one", "tool").replace("[workspace]\n", ""));
+    dir.write("tool/src/lib.rs", "pub fn f() {\n    std::shout!();\n}\n");
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert!(err.contains("line 2") && err.contains("clippy::disallowed_macros"), "{err}");
 }
 
 /// The repro of #110: the syntax has the call on a variable, and only the types the one on a field. The reason goes with both.

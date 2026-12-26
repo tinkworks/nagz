@@ -130,3 +130,9 @@ pub(super) fn wildcards(at: &At<'_>) -> Option<Suggestion> {
     };
     sure(if count == 1 { "remove it" } else { "remove them" }, vec![edit(range, "")])
 }
+
+/// `Some(1) | Some(2)` as `Some(1 | 2)`.
+pub(super) fn nested_or_pattern(at: &At<'_>) -> Option<Suggestion> {
+    let (range, new) = crate::syntax::branches::nested_or_pattern(at.node)?;
+    (range.start() == at.start).then(|| sure("nest the patterns", vec![edit(range, new)]))?
+}

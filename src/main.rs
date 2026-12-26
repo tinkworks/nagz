@@ -2,7 +2,7 @@
 //! `nagz [root] [--features F].. [--all-features] [--no-default-features] [--target T].. [-p NAME].. [--workspace [--exclude NAME]..] [--lib] [--bins] [--bin NAME].. [--tests] [--examples] [--benches] [--all-targets] [--profile NAME|--release] [--locked] [the options above, but --base and --check-cfg-off]`
 //! `nagz [root] --config-set FILE [the options above, but cargo's, --fix, --base and --check-cfg-off]`
 //! `nagz [root] --fix [--allow-dirty] [--allow-no-vcs] [the options above, but cargo's, --config-set and --base]`
-//! `nagz [root] --types [the options above, but --base and --skip]`
+//! `nagz [root] --types [--max-memory MIB] [the options above, but --base and --skip]`
 //! `nagz [root] --doc-links [--document-private-items] [--package NAME].. [-D warnings]`
 //! `nagz --version`
 //!
@@ -32,14 +32,15 @@
 //! for `--cache-max-age` days (14) goes, but not the newest set of its levels and version of nagz; then the least recently used
 //! goes until the file has at most `--cache-max-size` MiB (32). A file that isn't a cache of nagz is left as it is.
 //!
-//! With `--types`, in a build with the `types` feature, `unwrap_used`, `expect_used`, `disallowed_methods`, `disallowed_types`, `map_unwrap_or`, `modulo_one`,
+//! With `--types`, in a build with the `types` feature, `unwrap_used`, `expect_used`, `disallowed_macros`, `disallowed_methods`, `disallowed_types`, `map_unwrap_or`, `modulo_one`,
 //! `chars_next_cmp` and `chars_last_cmp` are answered with the types of the workspace, which it loads, in place of the syntax. To `approx_constant`,
 //! `cmp_null`, `default_instead_of_iter_empty`, `explicit_write`, `manual_c_str_literals`, `needless_parens_on_range_literals`,
 //! `useless_concat`, `zero_ptr` and the six on the format string of `print!` and `write!` it adds what macros make. No level is another,
 //! and none of the lints is on for it.
 //! `absurd_extreme_comparisons`, `await_holding_lock`, `await_holding_refcell_ref`, `bad_bit_mask`, `erasing_op`, `identity_op`,
-//! `ineffective_bit_mask`, `iterator_step_by_zero`, `manual_map`, `manual_range_contains`, `out_of_bounds_indexing`,
-//! `reversed_empty_ranges` and `unneeded_struct_pattern` are checked with it alone.
+//! `impossible_comparisons`, `ineffective_bit_mask`, `is_digit_ascii_radix`, `iter_nth_zero`, `iter_skip_zero`, `iterator_step_by_zero`,
+//! `manual_map`, `manual_range_contains`, `min_max`, `out_of_bounds_indexing`, `redundant_comparisons`, `repeat_once`,
+//! `reversed_empty_ranges`, `suspicious_splitn`, `unneeded_struct_pattern` and `zero_divided_by_zero` are checked with it alone.
 //!
 //! With `--fix` it first writes what clippy would for the findings whose suggestion is machine-applicable, as `cargo clippy --fix`
 //! does, and prints what is left. It refuses a tree with changes that aren't committed, unless `--allow-dirty` says otherwise, and one that git
@@ -79,6 +80,8 @@ struct Args {
     cache_file: Option<PathBuf>,
     limits: Limits,
     threads: Option<usize>,
+    /// In bytes.
+    max_memory: Option<u64>,
     config: Config,
     base: Option<String>,
     format: Format,
@@ -124,6 +127,12 @@ impl Args {
                 "--threads" => {
                     let n = value("a number")?;
                     out.threads = Some(n.parse().map_err(|_| format!("--threads {n}: not a number"))?);
+                }
+                "--max-memory" => {
+                    let size = value("a number of MiB")?;
+                    let mib: u32 =
+                        size.parse().ok().filter(|&n| n > 0).ok_or_else(|| format!("--max-memory {size}: not a number of MiB above 0"))?;
+                    out.max_memory = Some(u64::from(mib) << 20);
                 }
                 "--force-warn" => {
                     let name = value("a lint")?;
@@ -202,6 +211,9 @@ impl Args {
         if self.types && (self.base.is_some() || self.doc_links || !self.config.skip.is_empty()) {
             return Err("--types reads the whole workspace: it takes no --base, --doc-links or --skip".into());
         }
+        if self.max_memory.is_some() && !self.types {
+            return Err("--max-memory goes with --types".into());
+        }
         if self.fix && (self.base.is_some() || self.types || self.doc_links) {
             return Err("--fix fixes what a run on the whole tree finds: it takes no --base, --types or --doc-links".into());
         }
@@ -263,6 +275,7 @@ fn main() {
         cache_file,
         limits,
         threads,
+        max_memory,
         mut config,
         base,
         format,
@@ -306,7 +319,7 @@ fn main() {
     let (cache_file, cache) = cache_file.map(|path| CacheFile::load(&path)).unzip();
     let mut cache: Cache = cache.unwrap_or_default();
     let loaded = started.elapsed();
-    let run = Run { format, threads, types, fix, allow_dirty, allow_no_vcs, build, config_set, started, loaded };
+    let run = Run { format, threads, max_memory, types, fix, allow_dirty, allow_no_vcs, build, config_set, started, loaded };
     let code = if let Some(rev) = base {
         change(&root, &rev, format, &config, &mut cache, threads).unwrap_or_else(|e| {
             eprintln!("nagz --base: {e}");
@@ -391,6 +404,7 @@ fn note_fixes(fixes: &Fixes) {
 struct Run {
     format: Format,
     threads: usize,
+    max_memory: Option<u64>,
     types: bool,
     fix: bool,
     allow_dirty: bool,
@@ -405,7 +419,7 @@ struct Run {
 
 /// Lint the tree at `root`, after fixing it with `--fix`: print what is found; the code to exit with.
 fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
-    let Run { format, threads, types, fix, allow_dirty, allow_no_vcs, started, loaded, ref build, ref config_set } = *run;
+    let Run { format, threads, max_memory, types, fix, allow_dirty, allow_no_vcs, started, loaded, ref build, ref config_set } = *run;
     if let Err(e) = std::fs::read_dir(root) {
         eprintln!("{}: not a directory that can be read: {e}", root.display());
         std::process::exit(2);
@@ -430,14 +444,14 @@ fn whole(root: &Path, config: &Config, cache: &mut Cache, run: &Run) -> i32 {
         };
         let set = set.unwrap_or_else(|why| refuse(why));
         let (report, places) = if types {
-            builds_with_types(root, config, &set, cache, threads)
+            builds_with_types(root, config, &set, cache, (threads, max_memory))
         } else {
             lint_builds(&Dir::new(root), config, &set, cache, threads).unwrap_or_else(|why| refuse(why))
         };
         of = in_configurations(&places, &set);
         report
     } else if types {
-        with_types(root, config, cache, threads)
+        with_types(root, config, cache, (threads, max_memory))
     } else {
         lint_tree(root, config, cache, threads)
     };
@@ -597,8 +611,9 @@ fn change(root: &Path, rev: &str, format: Format, config: &Config, cache: &mut C
 
 /// `--types`: the report with the answers of types, and a line on stderr that says what they cost.
 #[cfg(feature = "types")]
-fn with_types(root: &Path, config: &Config, cache: &mut Cache, threads: usize) -> nagz::Report {
-    let (report, work) = nagz::types::lint_tree_typed(root, config, cache, threads).unwrap_or_else(|e| no_types(&e));
+fn with_types(root: &Path, config: &Config, cache: &mut Cache, (threads, max_memory): (usize, Option<u64>)) -> nagz::Report {
+    let (report, work) =
+        nagz::types::lint_tree_typed(root, config, cache, &nagz::types::Resources { threads, max_memory }).unwrap_or_else(|e| no_types(&e));
     note_work(work);
     report
 }
@@ -610,9 +625,10 @@ fn builds_with_types(
     config: &Config,
     set: &[Configuration],
     cache: &mut Cache,
-    threads: usize,
+    (threads, max_memory): (usize, Option<u64>),
 ) -> (nagz::Report, Vec<Vec<usize>>) {
-    let (found, work) = nagz::types::lint_builds_typed(root, config, set, cache, threads).unwrap_or_else(|e| no_types(&e));
+    let (found, work) = nagz::types::lint_builds_typed(root, config, set, cache, &nagz::types::Resources { threads, max_memory })
+        .unwrap_or_else(|e| no_types(&e));
     note_work(work);
     found
 }
@@ -626,8 +642,10 @@ fn no_types(e: &nagz::types::Error) -> ! {
 #[cfg(feature = "types")]
 fn note_work(work: Option<nagz::types::Work>) {
     if let Some(work) = work {
+        // The proc macro server and cargo aren't in it.
+        let peak = nagz::types::peak_memory().map_or_else(String::new, |bytes| format!(" peak_mib={}", bytes >> 20));
         eprintln!(
-            "types: load_ms={} infer_ms={} crates={} bodies={} inferred={}",
+            "types: load_ms={} infer_ms={} crates={} bodies={} inferred={}{peak}",
             work.load.as_millis(),
             work.infer.as_millis(),
             work.crates,
@@ -640,12 +658,12 @@ fn note_work(work: Option<nagz::types::Work>) {
 }
 
 #[cfg(not(feature = "types"))]
-fn with_types(_: &Path, _: &Config, _: &mut Cache, _: usize) -> nagz::Report {
+fn with_types(_: &Path, _: &Config, _: &mut Cache, _: (usize, Option<u64>)) -> nagz::Report {
     no_types()
 }
 
 #[cfg(not(feature = "types"))]
-fn builds_with_types(_: &Path, _: &Config, _: &[Configuration], _: &mut Cache, _: usize) -> (nagz::Report, Vec<Vec<usize>>) {
+fn builds_with_types(_: &Path, _: &Config, _: &[Configuration], _: &mut Cache, _: (usize, Option<u64>)) -> (nagz::Report, Vec<Vec<usize>>) {
     no_types()
 }
 

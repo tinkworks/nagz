@@ -87,7 +87,7 @@ jobs:
         with:
           sha: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest@0.9.152
       - if: ${{ !inputs.test }}
@@ -143,7 +143,7 @@ jobs:
         id: setup
         with:
           sha: ${{ inputs.ref }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest@0.9.152
       - run: rustup component add rust-src
@@ -176,7 +176,7 @@ jobs:
         with:
           sha: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest@0.9.152
       # The stack limits of src/nesting.rs are for a debug build, where a call takes the most stack. The `ci` profile
@@ -196,6 +196,7 @@ jobs:
           python3 -I scripts/test_ci_failures.py
           python3 -I scripts/test_proofs.py
           python3 -I scripts/test_engines.py
+          python3 -I scripts/test_cold.py
       # nagz on its own source, with the binary that the step above built. It fails on a finding (exit 1), and when nagz
       # couldn't check something (4) or git couldn't answer (3). A finding that clippy doesn't give is a bug of nagz: fix it
       # there or file it, and don't allow it in the source.
@@ -280,7 +281,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit, and the main it was merged into
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny@0.22.2,cargo-shear@1.14.1,shellcheck@0.11.0,typos@1.53.0,zizmor@1.33.1
       - name: Install actionlint

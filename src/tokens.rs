@@ -296,6 +296,8 @@ pub(crate) struct Scope {
     pub(crate) shadow: Option<Lint>,
     /// The finding is in the head of the file, on its own attributes or docs: how many of its `#![..]`s are above it.
     pub(crate) head: Option<usize>,
+    /// The levels are those of the crate itself: clippy looks at the attributes of a crate before it goes into it.
+    pub(crate) of_crate: bool,
     /// The finding is only one where clippy has this lint at allow.
     #[cfg(feature = "types")]
     pub(crate) allowing: Option<crate::config::Aside>,

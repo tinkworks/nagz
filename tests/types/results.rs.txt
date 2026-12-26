@@ -1,0 +1,195 @@
+//! `min` and `max` of each kind of value, and floats divided, in each place of the code.
+use std::cmp::{max, max as hi, min, min as lo, Reverse};
+use std::cmp;
+pub const ONE: u8 = 1;
+pub const NINE: u8 = 9;
+pub const ZERO: f64 = 0.0;
+pub const LETTER: char = 'c';
+pub static LOW: u8 = 0;
+pub struct Not(u8);
+impl Not { pub fn min(self, _: u8) -> Not { self } pub fn max(self, _: u8) -> Not { self } }
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+pub struct Own(u8);
+pub trait Ends: Sized { fn max(self, _: u8, _: u8) -> u8 { 1 } fn least(self) -> u8 { 1 } }
+impl Ends for Own {}
+pub struct Hand(u8);
+impl PartialEq for Hand { fn eq(&self, _: &Hand) -> bool { true } }
+impl Eq for Hand {}
+impl PartialOrd for Hand { fn partial_cmp(&self, o: &Hand) -> Option<cmp::Ordering> { Some(self.cmp(o)) } }
+impl Ord for Hand { fn cmp(&self, _: &Hand) -> cmp::Ordering { cmp::Ordering::Equal } fn max(self, _: Hand) -> Hand { self } }
+pub mod own { pub fn max(a: u8, _: u8) -> u8 { a } pub mod cmp { pub fn max(a: u8, _: u8) -> u8 { a } } }
+pub fn functions(x: u8, y: u8, i: i8) {
+    let _ = min(1, max(9, x));
+    let _ = min(1, max(x, 9));
+    let _ = min(max(9, x), 1);
+    let _ = max(9, min(1, x));
+    let _ = max(9, min(9, x));
+    let _ = min(9, max(9, x));
+    let _ = min(9, max(1, x));
+    let _ = max(1, min(9, x));
+    let _ = min(1, min(9, x));
+    let _ = min(1, max(9, 9));
+    let _ = min(1, max(x, y));
+    let _ = min(x, max(9, y));
+    let _ = min(ONE, max(9, x));
+    let _ = min(1, max(NINE, x));
+    let _ = min(1, max(9, NINE));
+    let _ = min(1, max(NINE, 9));
+    let _ = min(1, max(LOW, 9));
+    let _ = min(u8::MIN, max(u8::MAX, x));
+    let _ = min(std::u8::MIN, max(std::u8::MAX, x));
+    let _ = min(i8::MIN, max(i8::max_value(), i));
+    let _ = min(-9, max(-1, i));
+    let _ = min(-1, max(-9, i));
+    let _ = min(-1, max(1, i));
+    let _ = lo(1, hi(9, x));
+    let _ = cmp::min(1, std::cmp::max(9, x));
+    let _ = core::cmp::min::<u8>(1, core::cmp::max(9, x));
+    let _ = min(1, own::max(9, x));
+    let _ = min(1, own::cmp::max(9, x));
+    let _ = min(1, Ord::max(9, x));
+    let _ = min(1, <u8 as Ord>::max(9, x));
+    let _ = min(1, { max(9, x) });
+    let _ = min({ 1 }, max({ 9 }, x));
+    let _ = min({ let _ = 1; 1 }, max(9, x));
+    let _ = min(1, (max(9, x)));
+    let _ = (min((1), max((9), x)));
+    let _ = min(1, max(9, x) + 1);
+    let _ = min(1, max(9, x + 1));
+    let _ = min(1 + 1, max(9 - 1, x));
+    let _ = min(if true { 1 } else { x }, max(9, x));
+    let _ = min(1u8 as u8, max(9, x));
+    let _ = min(!0, max(0, x));
+    let _ = min(0, max(!0, x));
+    let _ = min(1, max(9, min(1, max(9, x))));
+    let min = |a: u8, _: u8| a;
+    let _ = min(1, max(9, x));
+    let f: fn(u8, u8) -> u8 = max;
+    let _ = lo(1, f(9, x));
+}
+pub fn methods(x: u8, i: i64, o: Own, r: &u8, n: u8) {
+    let _ = x.min(1).max(9);
+    let _ = x.max(9).min(1);
+    let _ = x.min(9).max(1);
+    let _ = x.max(1).min(9);
+    let _ = 1.min(x.max(9));
+    let _ = 1u8.min(9.max(x));
+    let _ = r.max(&9).min(&1);
+    let _ = (*r).max(9).min(1);
+    let _ = (&x).max(&1).min(&9);
+    let _ = i.max(-1).min(-9);
+    let _ = i.max(-9).min(-1);
+    let _ = max(x.min(1), 9);
+    let _ = min(x, 1).max(9);
+    let _ = Not(1).min(1).max(9);
+    let _ = Ends::max(o, 1, 9).min(1);
+    let _ = Ord::max(o, Own(9)).min(Own(1));
+    let _ = Hand(1).max(Hand(9));
+    let _ = o.least().max(9).min(1);
+    let _ = Reverse(x).max(Reverse(9)).min(Reverse(1));
+    let _ = (x as usize).max(9).min(1);
+    let _ = x.max(9).clone().min(1);
+    let _ = x.clamp(9, 9).min(1);
+    let _ = [1, 2].into_iter().max().min(Some(1));
+    let _ = [x].iter().map(|x| *x.max(&9).min(&1)).max();
+}
+pub fn generic<T: Ord + From<u8>, U: Ord>(t: T, u: U, v: U, w: &str) {
+    let _ = t.max(T::from(9)).min(T::from(1));
+    let _ = u.max(v);
+    let _ = w.max("9").min("1");
+}
+pub fn values(f: f32, d: f64, s: &str, c: char, b: bool, p: (u8, i8), a: [u8; 2], u: u128) {
+    let _ = f.max(9.0).min(1.0);
+    let _ = f.max(1.0).min(9.0);
+    let _ = d.max(9.0).min(1.0);
+    let _ = d.max(0.0).min(-0.0);
+    let _ = d.max(-0.0).min(0.0);
+    let _ = d.max(f64::NAN).min(1.0);
+    let _ = d.max(f64::INFINITY).min(1.0);
+    let _ = d.max(f64::MAX).min(f64::MIN);
+    let _ = d.max(std::f64::consts::PI).min(1.0);
+    let _ = d.max(ZERO).min(-1.0);
+    let _ = d.max(9.0 * 2.0).min(1.0 / 2.0);
+    let _ = f32::min(1.0, f32::max(9.0, f));
+    let _ = 1.0f32.min(f.max(9.0));
+    let _ = 1.0_f64.min(d.max(9.0));
+    let _ = s.max("z").min("a");
+    let _ = min("a", max("z", s));
+    let _ = min("a", max("", s));
+    let _ = min(c, 'a').max('z');
+    let _ = min(c, 'z').max('a');
+    let _ = min(c, 'a').max(LETTER);
+    let _ = min(false, max(true, b));
+    let _ = min(true, max(false, b));
+    let _ = min((1, -1), max((1, 1), p));
+    let _ = min((1, 1), max((1, -1), p));
+    let _ = min([1, 2], max([1, 3], a));
+    let _ = min([1, 3], max([1, 2], a));
+    let _ = min([1; 2], max([9; 2], a));
+    let _ = min([1; 2], max([9, 9], a));
+    let _ = min({ (1, 1) }, max((9, 1), p));
+    let _ = min(&(1, 1), max(&(9, 1), &p));
+    let _ = min(Some(1), max(Some(9), Some(u)));
+    let _ = min(u128::MAX, max(u128::MAX, u));
+    let _ = min(0, max(u128::MAX, u));
+    let _ = min(b'a', max(b'z', a[0]));
+    let _ = min(b"a", max(b"z", b"c"));
+    let _ = min("a".len(), max(9, a.len()));
+}
+pub fn floats(x: f64, y: f32, n: u8) {
+    let _ = 0.0 / 0.0;
+    let _ = 0. / 0.;
+    let _: f32 = 0.0 / 0.0;
+    let _ = 0f32 / 0f32;
+    let _ = 0.0_f64 / 0.0;
+    let _ = 0e5 / 0E-5;
+    let _ = 0.0 / 0.0 / 0.0;
+    let _ = (0.0 / 0.0) / 0.0;
+    let _ = 0.0 / (0.0 / 0.0);
+    let _ = (0.0) / ((0.0));
+    let _ = (0.0 / 0.0);
+    let _ = -0.0 / 0.0;
+    let _ = -(0.0 / 0.0);
+    let _ = -(-0.0) / 0.0;
+    let _ = 0.0 / -0.0;
+    let _ = (0.0 * 2.0) / (1.0 - 1.0);
+    let _ = (0.0 * -2.0) / 0.0;
+    let _ = 0.0 % 0.0;
+    let _ = 0.0 / 1.0;
+    let _ = 1.0 / 0.0;
+    let _ = x / 0.0;
+    let _ = 0.0 / y;
+    let _ = ZERO / 0.0;
+    let _ = 0.0 / ZERO;
+    let _ = f64::MIN / f64::MAX;
+    let _ = (f64::MAX - f64::MAX) / 0.0;
+    let _ = { 0.0 } / { 0.0 };
+    let _ = { let z = 0.0; z } / 0.0;
+    let _ = *&0.0 / 0.0;
+    let _ = &0.0 / &0.0;
+    let _ = 0.0 / &0.0;
+    let _ = [0.0][0] / 0.0;
+    let _ = [0.0, 1.0][1] / 0.0;
+    let _ = [0.0, 0.0][n as usize] / 0.0;
+    let _ = if true { 0.0 } else { 1.0 } / 0.0;
+    let _ = (if false { 0.0 } else { 1.0 }) / 0.0;
+    let _ = 0.0 as f64 / 0.0;
+    let _ = 1e-999 / 0.0;
+    let mut z = 0.0;
+    z /= 0.0;
+    let _ = const { 0.0 / 0.0 };
+    let _ = const { 0.0 } / 0.0;
+    let _ = 0.0
+        /
+        0.0;
+    #[allow(clippy::zero_divided_by_zero, clippy::min_max)]
+    { let _ = 0.0 / 0.0; let _ = min(1, max(9, n)); }
+}
+pub static S: f64 = 0.0 / 0.0;
+pub const K: f64 = 0.0 / 0.0;
+pub const fn nan() -> f64 { 0.0 / 0.0 }
+trait Has { const K: f32 = 0.0 / 0.0; fn d(x: u8) -> u8 { x.min(1).max(9) } }
+impl Has for u8 { const K: f32 = 0.0 / 0.0 + 1.0; }
+pub enum Kind { A = { let _ = 0.0 / 0.0; 1 } }
+#[cfg(test)]
+mod t { #[test] fn t() { let _ = 0.0 / 0.0; let _ = std::cmp::min(1, 9.max(super::ONE)); } }

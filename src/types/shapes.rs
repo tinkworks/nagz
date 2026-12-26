@@ -5,10 +5,11 @@
 //! it tells from an expression has none.
 
 use super::bounds;
-use super::comparisons::{self, Compared, judge};
+use super::comparisons::{self, Compared, Order, judge, paired};
 use super::constants::{self, Neutral, ordering, sides, token_of};
 use super::consts::Int;
 use super::made::calls_a_macro;
+use super::results;
 use crate::Lint;
 use ra_ap_hir_def::hir::{ArithOp as Op, CmpOp as Compares, Ordering as Direction};
 use ra_ap_syntax::ast::{self, ArithOp, HasArgList, HasAttrs, RangeItem};
@@ -26,6 +27,14 @@ pub(super) fn may_have(text: &str, lint: Lint) -> bool {
                 || ["MIN", "MAX"].iter().any(|name| text.contains(name))
         }
         Lint::IteratorStepByZero => text.contains("step_by"),
+        Lint::IsDigitAsciiRadix => text.contains("is_digit"),
+        Lint::RepeatOnce => text.contains("repeat"),
+        Lint::SuspiciousSplitn => text.contains("splitn"),
+        // A macro may have the other. One that has another name is `Wanted`'s to find.
+        Lint::MinMax => text.contains("min") || text.contains("max"),
+        Lint::ZeroDividedByZero => text.contains('0') && divides(text),
+        Lint::IterNthZero => text.contains("nth"),
+        Lint::IterSkipZero => text.contains("skip"),
         // A macro may put the brackets after something else.
         Lint::OutOfBoundsIndexing => {
             text.match_indices('[').any(|(at, _)| indexes(&text[..at])) || (text.contains('[') && calls_a_macro(text))
@@ -37,6 +46,7 @@ pub(super) fn may_have(text: &str, lint: Lint) -> bool {
         }
         // A macro may make the two comparisons.
         Lint::ManualRangeContains => text.contains(['&', '|']) && (orders(text) || calls_a_macro(text)),
+        Lint::ImpossibleComparisons | Lint::RedundantComparisons => text.contains("&&") && (orders(text) || calls_a_macro(text)),
         Lint::UnneededStructPattern => text.match_indices('{').any(|(at, _)| is_empty_brace(&text[at + 1..]) && !after_a_head(&text[..at])),
         _ => false,
     }
@@ -53,8 +63,24 @@ pub(super) fn may_write_a_comparison(definition: &str, lints: &[Lint]) -> bool {
         Lint::BadBitMask | Lint::IneffectiveBitMask => may_have(definition, *lint),
         // The comparisons may be in the arguments.
         Lint::ManualRangeContains => definition.contains(['&', '|']),
+        Lint::ImpossibleComparisons | Lint::RedundantComparisons => definition.contains("&&"),
         _ => false,
     })
+}
+
+/// Whether the `macro_rules!` with the text `definition` may write a finding of [`results::LINTS`] among `lints`: the values may be in the
+/// arguments.
+pub(super) fn may_write_a_result(definition: &str, lints: &[Lint]) -> bool {
+    lints.iter().any(|lint| match lint {
+        Lint::MinMax => may_have(definition, *lint),
+        Lint::ZeroDividedByZero => divides(definition),
+        _ => false,
+    })
+}
+
+/// Whether `text` has a `/` that isn't a comment's.
+fn divides(text: &str) -> bool {
+    text.match_indices('/').any(|(at, _)| !text[..at].ends_with(['/', '*']) && !text[at + 1..].starts_with(['/', '*']))
 }
 
 /// Whether the `{` before `rest` closes with nothing in it but `..`.
@@ -115,7 +141,7 @@ pub(crate) fn shapes(root: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, SyntaxToke
                     add(Lint::ManualMap, keyword, node.text_range().end());
                 }
             }
-            K::BIN_EXPR | K::INDEX_EXPR | K::METHOD_CALL_EXPR | K::RANGE_EXPR => {
+            K::BIN_EXPR | K::CALL_EXPR | K::INDEX_EXPR | K::METHOD_CALL_EXPR | K::RANGE_EXPR => {
                 for lint in of_values(&node) {
                     add(lint, token_of(&node), token_of(&node).map_or_else(TextSize::default, |t| t.text_range().start()));
                 }
@@ -177,11 +203,14 @@ enum Value {
     No,
 }
 
-/// The lints of [`constants::LINTS`] and [`comparisons::LINTS`], and [`bounds::LINT`], that `node` looks like a finding of.
+/// The lints of [`constants::LINTS`], [`comparisons::LINTS`] and [`results::LINTS`], and [`bounds::LINT`], that `node` looks like a finding of.
 fn of_values(node: &SyntaxNode) -> Vec<Lint> {
     match ast::Expr::cast(node.clone()) {
         Some(ast::Expr::BinExpr(e)) => {
             let mut out = of_comparisons(&e);
+            if e.op_kind() == Some(ast::BinaryOp::ArithOp(ArithOp::Div)) && [e.lhs(), e.rhs()].into_iter().all(may_be_zero_float) {
+                out.push(Lint::ZeroDividedByZero);
+            }
             let (Some(left), Some(right), Some(ast::BinaryOp::ArithOp(op))) = (e.lhs(), e.rhs(), e.op_kind()) else { return out };
             let (left, right) = (value(left, false), value(right, false));
             let may_be = |value: Value, neutral: Neutral| match value {
@@ -204,16 +233,21 @@ fn of_values(node: &SyntaxNode) -> Vec<Lint> {
             out.extend(found.into_iter().filter_map(|(found, lint)| found.then_some(lint)));
             out
         }
-        Some(ast::Expr::MethodCallExpr(e)) if e.name_ref().is_some_and(|name| name.text() == "step_by") => {
+        Some(ast::Expr::MethodCallExpr(e)) => {
+            if may_be_undone(&ast::Expr::from(e.clone())) {
+                return vec![Lint::MinMax];
+            }
             let mut args = e.arg_list().into_iter().flat_map(|list| list.args());
-            let (Some(by), None) = (args.next(), args.next()) else { return Vec::new() };
-            let may_be_zero = match value(by, true) {
-                Value::Is(n) => Neutral::Zero.may_be(n),
+            let (Some(by), more) = (args.next(), args.count()) else { return Vec::new() };
+            let Some(lint) = e.name_ref().and_then(|name| constants::by_number(name.text(), more + 1)) else { return Vec::new() };
+            let may_be_it = match value(by, matches!(lint, Lint::IteratorStepByZero | Lint::SuspiciousSplitn)) {
+                Value::Is(n) => constants::is_looked_for(lint, n),
                 Value::Any => true,
                 Value::No => false,
             };
-            if may_be_zero { vec![Lint::IteratorStepByZero] } else { Vec::new() }
+            if may_be_it { vec![lint] } else { Vec::new() }
         }
+        Some(e @ ast::Expr::CallExpr(_)) if may_be_undone(&e) => vec![Lint::MinMax],
         Some(ast::Expr::IndexExpr(e)) => {
             let may_be = |e: Option<ast::Expr>, least: u128| match e.map(|e| value(e, true)) {
                 Some(Value::Is(Int::Unsigned(n))) => n >= least,
@@ -251,6 +285,65 @@ fn of_values(node: &SyntaxNode) -> Vec<Lint> {
     }
 }
 
+/// `e` as a `min` or a `max` of two: whether it is a `max`, and the two. A function that a `use` gave another name counts only when that has one
+/// of the two in it.
+fn end(e: &ast::Expr) -> Option<(bool, [ast::Expr; 2])> {
+    match without_parens(e.clone())? {
+        ast::Expr::MethodCallExpr(e) => {
+            let mut args = e.arg_list()?.args();
+            let (one, None) = (args.next()?, args.next()) else { return None };
+            Some((results::is_max(e.name_ref()?.text())?, [e.receiver()?, one]))
+        }
+        ast::Expr::CallExpr(e) => {
+            let mut args = e.arg_list()?.args();
+            let (one, other, None) = (args.next()?, args.next()?, args.next()) else { return None };
+            let Some(ast::Expr::PathExpr(callee)) = e.expr() else { return None };
+            let name = callee.path()?.segment()?.name_ref()?.text().to_ascii_lowercase();
+            (name.contains("max") != name.contains("min")).then_some((name.contains("max"), [one, other]))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `e` looks like a finding of `min_max`.
+fn may_be_undone(e: &ast::Expr) -> bool {
+    let Some((outer_is_max, [left, right])) = end(e) else { return false };
+    [(&left, &right), (&right, &left)].into_iter().any(|(bound, other)| {
+        let Some((_, inner)) = end(other).filter(|(is_max, _)| *is_max != outer_is_max) else { return false };
+        inner.into_iter().any(|inner| match (local(bound.clone()), local(inner)) {
+            (Value::No, _) | (_, Value::No) => false,
+            (Value::Is(outer), Value::Is(inner)) => results::is_always_outer(outer_is_max, ordering(outer, inner)),
+            _ => true,
+        })
+    })
+}
+
+/// [`ordered`] for a value that no name but one of std's counts in.
+fn local(e: ast::Expr) -> Value {
+    let is_named = |name: ast::NameRef| !matches!(name.text(), "MIN" | "MAX") && !name.text().contains(char::is_lowercase);
+    if e.syntax().descendants().filter_map(ast::NameRef::cast).any(is_named) { Value::No } else { ordered(e) }
+}
+
+/// Whether `e` may be a `0.0`.
+fn may_be_zero_float(e: Option<ast::Expr>) -> bool {
+    let float = |e: &ast::Literal| {
+        let digits = match e.kind() {
+            ast::LiteralKind::FloatNumber(n) => n.value_string(),
+            ast::LiteralKind::IntNumber(n) if matches!(n.suffix(), Some("f32" | "f64")) => n.value_string(),
+            _ => return None,
+        };
+        digits.parse::<f64>().ok()
+    };
+    match e.and_then(without_parens) {
+        Some(ast::Expr::Literal(e)) => float(&e) == Some(0.0),
+        Some(e) => {
+            let has_a_float = e.syntax().descendants().filter_map(ast::Literal::cast).any(|e| float(&e).is_some());
+            has_a_float && !matches!(local(e), Value::No)
+        }
+        None => false,
+    }
+}
+
 /// The lints of [`comparisons::LINTS`] that `e` looks like a finding of.
 fn of_comparisons(e: &ast::BinExpr) -> Vec<Lint> {
     let (Some(left), Some(right), Some(op)) = (e.lhs(), e.rhs(), e.op_kind()) else { return Vec::new() };
@@ -269,13 +362,20 @@ fn of_comparisons(e: &ast::BinExpr) -> Vec<Lint> {
                 out.extend(of_mask(&right, &left, compared.swapped()));
             }
         }
-        ast::BinaryOp::LogicOp(_) | ast::BinaryOp::ArithOp(ArithOp::BitAnd | ArithOp::BitOr) if !in_const_fn(e.syntax()) => {
+        ast::BinaryOp::LogicOp(_) | ast::BinaryOp::ArithOp(ArithOp::BitAnd | ArithOp::BitOr) => {
+            if op == ast::BinaryOp::LogicOp(ast::LogicOp::And) {
+                out.extend(of_pair(&left, &right));
+            }
+            if in_const_fn(e.syntax()) {
+                return out;
+            }
             let Some((name, last, is_below)) = bound(right) else { return out };
             let mut first = Some(left);
             while let Some(e) = first {
                 let is_other = |(other, value, side): (String, Value, bool)| other == name && side != is_below && may_differ(value, last);
                 if bound(e.clone()).is_some_and(is_other) {
-                    return vec![Lint::ManualRangeContains];
+                    out.push(Lint::ManualRangeContains);
+                    return out;
                 }
                 first = match without_parens(e) {
                     Some(ast::Expr::BinExpr(e)) if e.op_kind() == Some(op) => e.rhs(),
@@ -286,6 +386,43 @@ fn of_comparisons(e: &ast::BinExpr) -> Vec<Lint> {
         _ => {}
     }
     out
+}
+
+/// The lints on two comparisons of one thing that `left && right` looks like a finding of.
+fn of_pair(left: &ast::Expr, right: &ast::Expr) -> Vec<Lint> {
+    let mut out: Vec<Lint> = Vec::new();
+    for (name, one, value) in against(left) {
+        for (other_name, other, other_value) in against(right) {
+            let found = match (value, other_value) {
+                _ if name != other_name => Vec::new(),
+                (Value::Is(a), Value::Is(b)) => paired(one, other, ordering(a, b)).into_iter().map(|(lint, _)| lint).collect(),
+                _ if one.is_less == other.is_less => vec![Lint::RedundantComparisons],
+                _ => vec![Lint::ImpossibleComparisons],
+            };
+            out.extend(found);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// `e` as a comparison with what may be a constant, on either side: the names in what is compared with it, how, and the constant. Two that
+/// are the same to clippy have the same names, but for those of constants.
+fn against(e: &ast::Expr) -> Vec<(Vec<String>, Order, Value)> {
+    let Some(ast::Expr::BinExpr(e)) = without_parens(e.clone()) else { return Vec::new() };
+    let Some(ast::BinaryOp::CmpOp(ast::CmpOp::Ord { ordering, strict })) = e.op_kind() else { return Vec::new() };
+    let (Some(left), Some(right)) = (e.lhs(), e.rhs()) else { return Vec::new() };
+    let op = Order { is_less: ordering == ast::Ordering::Less, strict };
+    let names = |e: &ast::Expr| {
+        let names = e.syntax().descendants().filter_map(ast::NameRef::cast).map(|name| name.text().to_string());
+        let mut names: Vec<String> = names.filter(|name| name.contains(|c: char| c.is_lowercase() || c.is_ascii_digit())).collect();
+        names.sort_unstable();
+        names
+    };
+    let sides = [(&left, op, right.clone()), (&right, op.turned(), left.clone())];
+    let sides = sides.into_iter().map(|(compared, op, value)| (names(compared), op, ordered(value)));
+    sides.filter(|(.., value)| !matches!(value, Value::No)).collect()
 }
 
 /// Whether two bounds may make a range: a number and itself make none that clippy reports.
@@ -451,8 +588,8 @@ fn value(e: ast::Expr, named: bool) -> Value {
 fn values_in_tokens(tree: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, TextSize)> {
     const BEFORE: &str = "fn f() { let _ = ";
     let text = tree.text().to_string();
-    if !constants::LINTS.iter().chain(&comparisons::LINTS).chain([&bounds::LINT]).any(|lint| lints.contains(lint) && may_have(&text, *lint))
-    {
+    let mut all = constants::LINTS.iter().chain(comparisons::LINTS).chain(results::LINTS).chain([&bounds::LINT]);
+    if !all.any(|lint| lints.contains(lint) && may_have(&text, *lint)) {
         return Vec::new();
     }
     let Some(file) = crate::nesting::tree(&format!("{BEFORE}{text}; }}")) else { return Vec::new() };
@@ -688,7 +825,7 @@ mod tests {
         let text = format!("fn f() {{ {text}; }}");
         let tree = crate::nesting::tree(&text).expect("a tree");
         let found: Vec<Lint> =
-            shapes(tree.syntax(), &[&constants::LINTS[..], &[bounds::LINT]].concat()).into_iter().map(|(lint, ..)| lint).collect();
+            shapes(tree.syntax(), &[constants::LINTS, &[bounds::LINT]].concat()).into_iter().map(|(lint, ..)| lint).collect();
         // A body without the text of a lint isn't read for it.
         assert!(found.iter().all(|lint| may_have(&text, *lint)), "{text}: {found:?}");
         found
@@ -697,7 +834,9 @@ mod tests {
     #[test]
     fn a_value_that_may_matter_is_seen_and_no_other() {
         use Lint::{
-            ErasingOp as Erases, IdentityOp as Is, IteratorStepByZero as Step, OutOfBoundsIndexing as Index, ReversedEmptyRanges as Range,
+            ErasingOp as Erases, IdentityOp as Is, IsDigitAsciiRadix as Digit, IterNthZero as Nth, IterSkipZero as Skip,
+            IteratorStepByZero as Step, OutOfBoundsIndexing as Index, RepeatOnce as Once, ReversedEmptyRanges as Range,
+            SuspiciousSplitn as Split,
         };
         for (text, lints) in [
             ("x + 0", &[Is][..]),
@@ -718,6 +857,26 @@ mod tests {
             ("v.step_by(N)", &[Step]),
             ("v.step_by(2)", &[]),
             ("v.step_by(n)", &[]),
+            ("v.skip(0)", &[Skip]),
+            ("v.skip(1 - 1)", &[Skip]),
+            ("v.skip(N)", &[]),
+            ("v.nth((0))", &[Nth]),
+            ("v.nth(1)", &[]),
+            ("v.take(0)", &[]),
+            ("s.repeat(1)", &[Once]),
+            ("s.repeat(3 - 2)", &[Once]),
+            ("s.repeat(2)", &[]),
+            ("s.repeat(N)", &[]),
+            ("repeat(1)", &[]),
+            ("c.is_digit(10)", &[Digit]),
+            ("c.is_digit((0x10))", &[Digit]),
+            ("c.is_digit(8)", &[]),
+            ("c.is_digit(TEN)", &[]),
+            ("s.splitn(0, p)", &[Split]),
+            ("s.rsplitn_mut(N, p)", &[Split]),
+            ("s.splitn(2, p)", &[]),
+            ("s.splitn(n, p)", &[]),
+            ("s.splitn(0)", &[]),
             ("3..1", &[Range]),
             ("1..3", &[]),
             ("1..1", &[]),
@@ -745,18 +904,68 @@ mod tests {
         assert_eq!(on_values("macro_rules! m { () => { x + 0 }; }"), []);
     }
 
+    #[test]
+    fn a_result_that_may_be_constant_is_seen_and_no_other() {
+        use Lint::{MinMax as Bounds, ZeroDividedByZero as Nan};
+        for (text, lints) in [
+            ("min(1, max(9, x))", &[Bounds][..]),
+            ("std::cmp::max(my_min(x, 1), 9)", &[Bounds]),
+            ("x.max(9).min(1)", &[Bounds]),
+            ("1.min((x.max(9)))", &[Bounds]),
+            ("min(-1, x.max(1))", &[Bounds]),
+            ("x.max(1.5).min(0.5)", &[Bounds]),
+            ("s.max(\"z\").min(\"a\")", &[Bounds]),
+            ("x.max(9).min(u8::MIN)", &[Bounds]),
+            ("min(9, max(1, x))", &[]),
+            ("x.max(9).max(1)", &[]),
+            ("x.max(y).min(1)", &[]),
+            ("x.max(HIGH).min(1)", &[]),
+            ("x.max(9).min(LOW)", &[]),
+            ("f(1, g(9, x))", &[]),
+            ("max(1, 2, min(x, 3))", &[]),
+            ("0.0 / 0.0", &[Nan]),
+            ("(0.) / 0f32", &[Nan]),
+            ("0e3 / -(-0.0)", &[Nan]),
+            ("0.0 / (1.0 - 1.0)", &[Nan]),
+            ("0.0 / 1.0", &[]),
+            ("0 / 0", &[]),
+            ("0.0 * 0.0", &[]),
+            ("0.0 / x", &[]),
+            ("ZERO / 0.0", &[]),
+            ("0.0 / (ZERO + 0.0)", &[]),
+        ] {
+            let found = |text: String| {
+                let text = format!("fn f() {{ {text}; }}");
+                let tree = crate::nesting::tree(&text).expect("a tree");
+                let found: Vec<Lint> = shapes(tree.syntax(), results::LINTS).into_iter().map(|(lint, ..)| lint).collect();
+                assert!(found.iter().all(|lint| may_have(&text, *lint)), "{text}: {found:?}");
+                found
+            };
+            assert_eq!(found(text.to_owned()), lints, "{text}");
+            assert_eq!(found(format!("m!(a, {text})")), lints, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_comment_divides_nothing() {
+        assert!(!divides("// 0.0 */ a /* b */") && divides("0.0/0.0") && divides("// a\n0.0 / 0.0"));
+    }
+
     /// The lints on comparisons that `text`, an expression, has the shape of.
     fn on_comparisons(text: &str) -> Vec<Lint> {
         let text = format!("fn f() {{ {text}; }}");
         let tree = crate::nesting::tree(&text).expect("a tree");
-        let found: Vec<Lint> = shapes(tree.syntax(), &comparisons::LINTS).into_iter().map(|(lint, ..)| lint).collect();
+        let found: Vec<Lint> = shapes(tree.syntax(), comparisons::LINTS).into_iter().map(|(lint, ..)| lint).collect();
         assert!(found.iter().all(|lint| may_have(&text, *lint)), "{text}: {found:?}");
         found
     }
 
     #[test]
     fn a_comparison_that_may_matter_is_seen_and_no_other() {
-        use Lint::{AbsurdExtremeComparisons as Absurd, BadBitMask as Bad, IneffectiveBitMask as Vain, ManualRangeContains as Range};
+        use Lint::{
+            AbsurdExtremeComparisons as Absurd, BadBitMask as Bad, ImpossibleComparisons as Never, IneffectiveBitMask as Vain,
+            ManualRangeContains as Range, RedundantComparisons as Twice,
+        };
         for (text, lints) in [
             ("x >= 0", &[Absurd][..]),
             ("x > 0", &[]),
@@ -783,10 +992,15 @@ mod tests {
             ("x < 1.5 || x > -2.5", &[Range]),
             ("x < 1 || x > LIMIT", &[Range, Absurd]),
             ("a && x >= 'a' && x <= 'z'", &[Range]),
-            ("v >= (1, 2) && v < (1, 5)", &[Range]),
+            ("v >= (1, 2) && v < (1, 5)", &[Never, Range]),
             ("x >= 1 && y < 9", &[]),
-            ("x >= 1 && x > 9", &[]),
+            ("x >= 1 && x > 9", &[Twice]),
             ("x >= 9 && x <= 9", &[]),
+            ("x < 1 && x > 9", &[Never, Range]),
+            ("(1 > x) && (x > LIMIT)", &[Never, Range, Absurd]),
+            ("v[i + 1] < 4 && v[1 + i] < 5", &[Twice]),
+            ("t.0 < 4 && t.1 < 5", &[]),
+            ("x < 4 & x < 5", &[]),
             ("x >= y && x < 9", &[]),
             ("x.a >= 1 && x.a < 9", &[]),
             ("x >= 1 || a && x < 9", &[]),

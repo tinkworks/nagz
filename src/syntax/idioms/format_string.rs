@@ -3,6 +3,8 @@
 //! Ported from `rustc_parse_format` and `make_format_args` (1.100.1), as far as the lints on `print!` and `write!`
 //! need. A string that rustc refuses (a brace that isn't closed, an unknown trait) is none: the code doesn't compile.
 
+use std::ops::Range;
+
 /// Where a placeholder takes its argument from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Position {
@@ -19,6 +21,14 @@ pub(super) struct Hole {
     /// The `Display` trait and no option: `{}`, `{0}`, `{name}`, `{:}`. These are the placeholders that a literal could
     /// have been written in.
     pub(super) plain: bool,
+    /// Where it is, with its braces, in characters.
+    pub(super) at: Range<usize>,
+    /// Where the index is that it says: the `1` of `{1}`.
+    pub(super) number: Option<Range<usize>>,
+    /// Its precision is an argument of its own, before the value: `{:.*}`.
+    pub(super) star: bool,
+    /// Its width or its precision is the argument at an index: `{:1$}`.
+    pub(super) counted: bool,
 }
 
 #[derive(Debug)]
@@ -37,7 +47,7 @@ pub(super) fn parse(input: &str) -> Option<Vec<Piece>> {
 }
 
 fn pieces(input: &str) -> Result<Vec<Piece>, Refused> {
-    let mut parser = Parser { chars: input.chars().collect(), at: 0, next_argument: 0 };
+    let mut parser = Parser { chars: input.chars().collect(), at: 0, next_argument: 0, star: false, counted: false };
     let mut out: Vec<Piece> = Vec::new();
     let text = |out: &mut Vec<Piece>, more: &str| match out.last_mut() {
         Some(Piece::Text(last)) => last.push_str(more),
@@ -50,11 +60,13 @@ fn pieces(input: &str) -> Result<Vec<Piece>, Refused> {
                 if parser.consume('{') {
                     text(&mut out, "{");
                 } else {
-                    let hole = parser.argument()?;
+                    let start = parser.at - 1;
+                    let mut hole = parser.argument()?;
                     parser.skip_space();
                     if !parser.consume('}') {
                         return Err(Refused);
                     }
+                    hole.at = start..parser.at;
                     out.push(Piece::Hole(hole));
                 }
             }
@@ -83,6 +95,9 @@ struct Parser {
     at: usize,
     /// The index that the next `{}` takes.
     next_argument: usize,
+    /// Of the placeholder that is read: [`Hole::star`] and [`Hole::counted`].
+    star: bool,
+    counted: bool,
 }
 
 /// A name's first character: an identifier's, as far as `char` knows it.
@@ -138,7 +153,10 @@ impl Parser {
 
     /// What is inside the braces.
     fn argument(&mut self) -> Result<Hole, Refused> {
+        (self.star, self.counted) = (false, false);
+        let start = self.at;
         let position = self.position()?;
+        let number = matches!(position, Some(Position::Index(_))).then_some(start..self.at);
         self.skip_space();
         let (plain, display) = self.format()?;
         // Resolved after the spec, so that `{:.*}` takes the precision before the value.
@@ -147,7 +165,7 @@ impl Parser {
             self.next_argument += 1;
             Position::Index(index)
         });
-        Ok(Hole { argument, plain: plain && display })
+        Ok(Hole { argument, plain: plain && display, at: 0..0, number, star: self.star, counted: self.counted })
     }
 
     /// The argument's index or name, which is none when it takes the next one.
@@ -186,6 +204,7 @@ impl Parser {
         if self.consume('0') {
             // `0$` is a width.
             have_width = self.consume('$');
+            self.counted |= have_width;
             plain = false;
         }
         if !have_width {
@@ -194,6 +213,7 @@ impl Parser {
         if self.consume('.') {
             if self.consume('*') {
                 self.next_argument += 1;
+                self.star = true;
                 plain = false;
             } else {
                 plain &= !self.count()?;
@@ -222,7 +242,7 @@ impl Parser {
     /// Is there a width or a precision here: a number, `n$` or `name$`?
     fn count(&mut self) -> Result<bool, Refused> {
         if self.integer()?.is_some() {
-            self.consume('$');
+            self.counted |= self.consume('$');
             return Ok(true);
         }
         let start = self.at;
