@@ -967,6 +967,18 @@ impl View {
             below: BTreeMap::new(),
         }
     }
+
+    /// How a file is had that an `include!` loads, in a file that is had as `self`: `of_file` are that one's `#![..]`s, and `around` the
+    /// attributes around the `include!`, as [`attr_text`] writes them.
+    #[cfg(feature = "types")]
+    pub(crate) fn included(&self, of_file: &[String], around: &[String]) -> View {
+        let mut above = self.above.clone();
+        kept_texts(of_file, &mut above);
+        let of_crate = if self.of_mod.is_none() { above.attrs.len() } else { self.of_crate };
+        kept_texts(around, &mut above);
+        let of_mod = Some(above.attrs.len());
+        View { above, of_mod, of_crate, private: true, open: false, hidden: false, mod_rs: true, below: BTreeMap::new(), ..*self }
+    }
 }
 
 /// More ways for a package to have a file than this are too many to lint it for. No package written by hand comes near it,
