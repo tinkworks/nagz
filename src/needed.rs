@@ -214,6 +214,8 @@ pub(crate) struct Whole<'f> {
     vendored: HashSet<PathBuf>,
     /// [`Config::conf_dir`](crate::Config::conf_dir).
     conf_dir: Option<PathBuf>,
+    /// [`Config::cargo_home`](crate::Config::cargo_home).
+    pub(crate) cargo_home: Option<PathBuf>,
     /// [`Config::environment`](crate::Config::environment).
     pub(crate) environment: Features,
     /// What a run with flags of cargo's compiles; `None` for the run that nagz takes when it is told none.
@@ -250,6 +252,7 @@ impl<'f> Whole<'f> {
             members,
             vendored,
             conf_dir: None,
+            cargo_home: None,
             environment: Features::new(),
             units: None,
             conf_outside: OnceLock::new(),
@@ -297,7 +300,12 @@ impl<'f> Whole<'f> {
 
     /// The tree of `source` in a run with the configuration `base`, which says what of the environment counts.
     pub(crate) fn of_run(source: &'f dyn Files, base: &Config) -> Whole<'f> {
-        Whole { conf_dir: base.conf_dir.clone(), environment: base.environment.clone(), ..Whole::new(source) }
+        Whole {
+            conf_dir: base.conf_dir.clone(),
+            cargo_home: base.cargo_home.clone(),
+            environment: base.environment.clone(),
+            ..Whole::new(source)
+        }
     }
 
     /// Where the configuration is that clippy reads for the package in `dir`.
