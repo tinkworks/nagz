@@ -1,0 +1,151 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::min_ident_chars)]
+
+use std::fmt as f; //~ clippy::min_ident_chars
+use std::fmt::{self as q, Debug as D, Display, Write as _}; //~ clippy::min_ident_chars
+extern crate core as r;
+
+struct S { //~ clippy::min_ident_chars
+    a: u8, //~ clippy::min_ident_chars
+    i: u8,
+    ab: u8,
+}
+struct Tuple(u8, u16);
+enum E { //~ clippy::min_ident_chars
+    A, //~ clippy::min_ident_chars
+    B(u8), //~ clippy::min_ident_chars
+    C { d: u8 }, //~ clippy::min_ident_chars
+    j,
+}
+union U { //~ clippy::min_ident_chars
+    b: u8, //~ clippy::min_ident_chars
+}
+const G: u8 = 1; //~ clippy::min_ident_chars
+const _: u8 = 1;
+static H: u8 = 1; //~ clippy::min_ident_chars
+type K<T> = Option<T>; //~ clippy::min_ident_chars
+mod m {} //~ clippy::min_ident_chars
+macro_rules! v { //~ clippy::min_ident_chars
+    () => {};
+}
+
+fn o<T, const N: usize>(a: T, n: u8) {} //~ clippy::min_ident_chars
+fn generic<T, const N: usize>(b: T, (c, _d): (u8, u8), mut e: u8) {} //~ clippy::min_ident_chars
+
+trait T { //~ clippy::min_ident_chars
+    const A: u8; //~ clippy::min_ident_chars
+    type B; //~ clippy::min_ident_chars
+    fn c(&self, d: u8, long: u8); //~ clippy::min_ident_chars
+    fn provided(e: u8) {} //~ clippy::min_ident_chars
+}
+
+impl T for S {
+    const A: u8 = 1;
+    type B = u8;
+    fn c(&self, d: u8, l: u8) { //~ clippy::min_ident_chars
+        let g = 1; //~ clippy::min_ident_chars
+    }
+    fn provided(h: u8) {} //~ clippy::min_ident_chars
+}
+
+impl S {
+    const M: u8 = 1; //~ clippy::min_ident_chars
+    fn p(&self, q: u8) {} //~ clippy::min_ident_chars
+}
+
+impl std::fmt::Display for S {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for S {
+    fn fmt(&self, g: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { //~ clippy::min_ident_chars
+        Ok(())
+    }
+}
+
+impl PartialEq for S {
+    fn eq(&self, o: &S) -> bool { //~ clippy::min_ident_chars
+        true
+    }
+}
+
+impl std::hash::Hash for S {
+    fn hash<H1: std::hash::Hasher>(&self, h: &mut H1) {} //~ clippy::min_ident_chars
+}
+
+impl std::ops::Add for S {
+    type Output = S;
+    fn add(self, o: S) -> S { //~ clippy::min_ident_chars
+        self
+    }
+}
+
+impl std::ops::AddAssign for S {
+    fn add_assign(&mut self, o: S) {} //~ clippy::min_ident_chars
+}
+
+impl From<u8> for S {
+    fn from(v: u8) -> S { //~ clippy::min_ident_chars
+        loop {}
+    }
+}
+
+impl TryFrom<u16> for S {
+    type Error = ();
+    fn try_from(v: u16) -> Result<S, ()> { //~ clippy::min_ident_chars
+        Err(())
+    }
+}
+
+impl std::future::Future for S {
+    type Output = ();
+    fn poll(self: std::pin::Pin<&mut Self>, c: &mut std::task::Context<'_>) -> std::task::Poll<()> { //~ clippy::min_ident_chars
+        std::task::Poll::Pending
+    }
+}
+
+unsafe extern "C" {
+    fn t(a: u8);
+    static u: u8;
+}
+type Pointer = fn(a: u8) -> u8;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn w1(a: u8) {} //~ clippy::min_ident_chars
+#[unsafe(no_mangle)]
+pub extern "C" fn k() {}
+
+fn body(first: Option<u8>) {
+    let a = 1; //~ clippy::min_ident_chars
+    let (b, x) = (1, 2); //~ clippy::min_ident_chars
+    let é = 1; //~ clippy::min_ident_chars
+    let r#c = 1;
+    let _d = 1;
+    if let Some(e) = first {} //~ clippy::min_ident_chars
+    while let Some(g) = first {} //~ clippy::min_ident_chars
+    for h in 0..1 {} //~ clippy::min_ident_chars
+    match first {
+        Some(k) if k > 1 => {} //~ clippy::min_ident_chars
+        Some(G) => {}
+        l @ None => {} //~ clippy::min_ident_chars
+        _ => {}
+    }
+    let S { a, i: m, .. } = S { a: 1, i: 2, ab: 3 }; //~ clippy::min_ident_chars
+    let closure = |o: u8, (p, _): (u8, u8)| o; //~ clippy::min_ident_chars
+    #[allow(clippy::min_ident_chars)]
+    let s = 1;
+}
+
+fn in_arguments(first: Option<u8>) {
+    assert!([1].iter().all(|a| *a == 1)); //~ clippy::min_ident_chars
+    println!("{}", { let b = 1; b }); //~ clippy::min_ident_chars
+    matches!(first, Some(c) if c > 1); //~ clippy::min_ident_chars
+    let made = vec![[1].iter().map(|d| *d).count()]; //~ clippy::min_ident_chars
+}
+
+async fn later(a: u8, (b, c): (u8, u8)) { //~ clippy::min_ident_chars
+    let d = 1; //~ clippy::min_ident_chars
+}
