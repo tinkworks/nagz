@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 35] = [
+const LINTS: [&str; 36] = [
     "clippy::absurd_extreme_comparisons",
     "clippy::approx_constant",
     "clippy::await_holding_lock",
@@ -27,6 +27,7 @@ const LINTS: [&str; 35] = [
     "clippy::manual_c_str_literals",
     "clippy::manual_map",
     "clippy::manual_range_contains",
+    "clippy::map_unwrap_or",
     "clippy::modulo_one",
     "clippy::needless_parens_on_range_literals",
     "clippy::out_of_bounds_indexing",
@@ -935,6 +936,54 @@ fn what_the_syntax_misses_is_clippys() {
     dir.write("src/plain.rs", call).write("src/solaris.rs", call);
     is_clippys(&dir, 5);
     assert!(nagz(&dir.nagz(&[])).is_empty());
+}
+
+/// What an `include!` loads, and what it loads itself.
+const UNWRAPPED_AND_INCLUDED: &str = r#"pub fn included(row: &unwrapped_far::Row, text: String, other: String) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_else(|| 0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_default();
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(include!("one.rs"));
+    let _ = row.margin("a").map(|_| "").unwrap_or(concat!("a", "b"));
+    let _ = row.margin("a").map(|_| text.clone()).unwrap_or(text);
+    let _ = row.margin("a").map(|_| String::new()).unwrap_or(other);
+}
+"#;
+
+/// `map_unwrap_or`, whose receiver another file may give: what clippy says, by the rules that it has for a variable that is used twice, for
+/// what a macro makes and for each `msrv`.
+#[test]
+fn a_map_that_is_unwrapped_is_clippys() {
+    let dir = alone("unwrapped", "map_unwrap_or", "pub mod unwrapped;\npub mod unwrapped_far;\ninclude!(\"included.rs\");\n");
+    dir.write("src/unwrapped.rs", include_str!("types/unwrapped.rs.txt"));
+    dir.write("src/unwrapped_far.rs", include_str!("types/unwrapped_far.rs.txt"));
+    // Code that an `include!` loads is written there, and no macro's.
+    dir.write("src/included.rs", UNWRAPPED_AND_INCLUDED).write("src/one.rs", "1\n");
+    is_clippys(&dir, 80);
+    let found = lines_of(&nagz(&dir.nagz(&["--types"])), "src/included.rs");
+    assert_eq!(found.len(), 5, "{found:?}");
+    // Clippy's suggestion is there, as without types.
+    let out = String::from_utf8(dir.nagz(&["--types"]).stdout).expect("utf-8");
+    assert!(out.matches("help: use `map_or(<a>, <f>)` instead").count() > 15, "{out}");
+}
+
+/// One whose receiver has no type has no answer, and neither has one that a macro was given that can't be expanded. No `msrv` below 1.98 asks for
+/// that of an `unwrap_or_default`, and what clippy leaves alone for its text needs none.
+#[test]
+fn a_map_that_is_unwrapped_without_an_answer_is_said() {
+    let code = "pub fn f() {\n    missing::thing().map(|x| x).unwrap_or(0);\n    missing::thing().map(|x| x).unwrap_or_default();\n    \
+                missing!(Some(1).map(|x| x).unwrap_or_else(|| 1));\n    missing::thing().unwrap_or(0);\n    \
+                missing::thing().map(|x| x).unwrap_or(vec![]);\n    Some(1).map(|x| x).unwrap_or(missing::thing());\n}\n\n\
+                #[clippy::msrv = \"1.97\"]\npub fn g() {\n    missing::thing().map(|x| x).unwrap_or_default();\n    \
+                missing::thing().map(|x| x).unwrap_or(0);\n}\n\n\
+                #[allow(clippy::map_unwrap_or)]\npub fn h() {\n    missing::thing().map(|x| x).unwrap_or(0);\n}\n";
+    let dir = alone("unwrapped-gaps", "map_unwrap_or", code);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    // The code starts on line 3.
+    assert_eq!((out.status.code(), file_lines(&nagz(&out))), (Some(4), in_lib([9])), "{err}");
+    let lines: Vec<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, ["4", "5", "6", "15"], "{err}");
 }
 
 /// Nothing is loaded when no lint on types is on, and a workspace that would not load is fine then.

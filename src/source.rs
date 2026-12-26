@@ -143,8 +143,8 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
     let attrs = AttrsAbove::default();
     let macros = LazyCell::new(|| macros_making_tests(file.syntax()));
     let mut out = Typed::default();
-    let at_levels = |lint: Lint, node: &SyntaxNode, scope: &tokens::Scope| {
-        let asked = crates.iter().enumerate().filter(|(_, of)| !(scope.constant && is_allowed_in_consts(lint, of.config)));
+    let at_levels = |lint: Lint, node: &SyntaxNode, scope: &tokens::Scope, msrv: (u32, Option<u32>)| {
+        let asked = crates.iter().enumerate().filter(|(_, of)| looks_at(of.config, lint, node, scope.constant, msrv));
         asked.flat_map(|(at, _)| levels(lint, node, &attrs.of(node), scope, (crates, at), &macros)).collect::<BTreeSet<Level>>()
     };
     // What each crate says of an item that `is_named` finds in its list, at its levels there.
@@ -161,7 +161,8 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         let Some(node) = node_at(file, site.range) else { continue };
         // What is in a macro's arguments has no node of its own: it is where the call is.
         let call = around_macros(&node);
-        let exact = call.is_some()
+        let in_macro = call.is_some();
+        let exact = in_macro
             || site.within.is_some()
             || is_listed(site.lint)
             || matches!(site.lint, Lint::ReversedEmptyRanges | Lint::UnneededStructPattern);
@@ -186,13 +187,15 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             }
             continue;
         }
-        let found = at_levels(site.lint, &node, &scope);
+        let found = at_levels(site.lint, &node, &scope, (site.since, site.until));
         match site.verdict {
             Verdict::Quiet => {}
             Verdict::Unknown if found.is_empty() => {}
             Verdict::Unknown => out.unknown.push((site.lint, line)),
             Verdict::Fires(message) => {
-                let finding = |level| Finding { lint: site.lint, level, line, column, message: message.into(), suggestion: None };
+                let suggestion = if in_macro { None } else { typed_suggestion(site.lint, text, (&node, start), message, crates) };
+                let finding =
+                    |level| Finding { lint: site.lint, level, line, column, message: message.into(), suggestion: suggestion.clone() };
                 out.findings.extend(found.into_iter().map(finding));
             }
         }
@@ -211,11 +214,7 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
             }
             continue;
         }
-        let having = crates.iter().enumerate().filter(|(_, of)| {
-            !(made.constant && is_allowed_in_consts(made.lint, of.config)) && crate::syntax::msrv_has(&node, of.config, made.since)
-        });
-        let found: BTreeSet<Level> =
-            having.flat_map(|(at, _)| levels(made.lint, &node, &attrs.of(&node), &scope, (crates, at), &macros)).collect();
+        let found = at_levels(made.lint, &node, &scope, (made.since, None));
         match (&made.message, made.at) {
             (Some(message), Some(at)) => out.made.extend(found.into_iter().map(|level| (at, made.lint, level, message.clone()))),
             _ if found.is_empty() => {}
@@ -232,7 +231,7 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         let call = around_macros(&within);
         let node = call.unwrap_or(within);
         let scope = tokens::Scope { constant: tokens::in_const_context(&node), ..tokens::Scope::default() };
-        if !at_levels(lint, &node, &scope).is_empty() {
+        if !at_levels(lint, &node, &scope, (since(lint, &name), None)).is_empty() {
             out.unseen.push((lint, lines.position(text, name.text_range().start()).0, name));
         }
     }
@@ -242,6 +241,36 @@ pub(crate) fn lint_typed(text: &str, file: &SourceFile, crates: &[Crates<'_>], l
         }
     }
     out
+}
+
+/// Whether `lint` looks at `node` in a crate with `config`: its `msrv` has to allow `since`, and not `until` if there is one, as a [`Site`] has
+/// them.
+#[cfg(feature = "types")]
+fn looks_at(config: &Config, lint: Lint, node: &SyntaxNode, constant: bool, (since, until): (u32, Option<u32>)) -> bool {
+    let has = |version: u32| crate::syntax::msrv_has(node, config, version);
+    !(constant && is_allowed_in_consts(lint, config)) && has(since) && until.is_none_or(|until| !has(until))
+}
+
+/// What clippy suggests for a finding of the types that is at `node` and starts at `start`: for the one lint whose findings take the place of
+/// some that the syntax tier has with a suggestion.
+#[cfg(feature = "types")]
+fn typed_suggestion(
+    lint: Lint,
+    text: &str,
+    (node, start): (&SyntaxNode, TextSize),
+    message: &str,
+    crates: &[Crates<'_>],
+) -> Option<Suggestion> {
+    let config = crates.first().filter(|_| lint == Lint::MapUnwrapOr)?.config;
+    let call = node.descendants().find(|n| n.kind() == SyntaxKind::METHOD_CALL_EXPR)?;
+    crate::suggest::of(lint, text, (&call, start), message, config)
+}
+
+/// The minor version of Rust 1 without which `lint` has nothing to say of the call of `name`, or 0.
+#[cfg(feature = "types")]
+fn since(lint: Lint, name: &SyntaxToken) -> u32 {
+    let is_default = lint == Lint::MapUnwrapOr && name.text() == "unwrap_or_default";
+    if is_default { crate::types::map_unwrap_or::MAP_OR_DEFAULT } else { 0 }
 }
 
 /// The smallest node of `file` that has all of `range`.
@@ -463,6 +492,7 @@ fn asked_of(token: SyntaxToken, start: TextSize) -> Option<(Lint, SyntaxToken, T
     match token.kind() {
         SyntaxKind::PERCENT => is_remainder(&token).then_some((Lint::ModuloOne, token, start)),
         SyntaxKind::IDENT if token.text() == "chars" => Some((compared_chars(&token)?, token, start)),
+        SyntaxKind::IDENT if token.text().starts_with("unwrap_or") => Some((Lint::MapUnwrapOr, token.clone(), unwrapped_map(&token)?)),
         SyntaxKind::IDENT => {
             let (lint, end) = named_call(&token)?;
             Some((lint, token, end))
@@ -530,6 +560,41 @@ fn named_call(name: &SyntaxToken) -> Option<(Lint, TextSize)> {
     let call = callee.syntax().ancestors().skip(1).find(|n| n.kind() != K::PAREN_EXPR).and_then(ast::CallExpr::cast)?;
     let is_callee = call.expr().is_some_and(|e| e.syntax().text_range().contains_range(callee.syntax().text_range()));
     (is_callee && call.arg_list().as_ref().is_some_and(takes_one)).then(|| (lint, call.syntax().text_range().end()))
+}
+
+/// The end of the call that `name` is of, if it is `.map(..).unwrap_or(..)` or has one of the other ends that `map_unwrap_or` looks at.
+#[cfg(feature = "types")]
+fn unwrapped_map(name: &SyntaxToken) -> Option<TextSize> {
+    use SyntaxKind as K;
+    let takes = match name.text() {
+        "unwrap_or" | "unwrap_or_else" => 1,
+        "unwrap_or_default" => 0,
+        _ => return None,
+    };
+    let parent = name.parent()?;
+    if parent.kind() == K::TOKEN_TREE {
+        let args = past_trivia(name.next_sibling_or_token(), SyntaxElement::next_sibling_or_token)?.into_node().filter(is_parenthesized)?;
+        // `. map ( .. ) .`, from its end.
+        let mut last = Some(NodeOrToken::Token(name.clone()));
+        let mut step = || {
+            last = past_trivia(last.as_ref()?.prev_sibling_or_token(), SyntaxElement::prev_sibling_or_token);
+            last.clone()
+        };
+        step().filter(|e| e.kind() == K::DOT)?;
+        step()?.into_node().filter(is_parenthesized)?;
+        step()?.into_token().filter(|t| t.text() == "map")?;
+        step().filter(|e| e.kind() == K::DOT)?;
+        return is_in_arguments(&parent).then(|| args.text_range().end());
+    }
+    let has = |call: &ast::MethodCallExpr, takes: usize| call.arg_list().is_some_and(|args| args.args().count() == takes);
+    let call = ast::MethodCallExpr::cast(parent.parent()?).filter(|call| has(call, takes))?;
+    let mut map = call.receiver()?;
+    while let ast::Expr::ParenExpr(inner) = map {
+        map = inner.expr()?;
+    }
+    let ast::Expr::MethodCallExpr(map) = map else { return None };
+    let is_map = map.name_ref().is_some_and(|name| name.text() == "map") && has(&map, 1);
+    is_map.then(|| call.syntax().text_range().end())
 }
 
 /// Whether `tree` is tokens in `( )`.

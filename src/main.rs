@@ -32,7 +32,7 @@
 //! for `--cache-max-age` days (14) goes, but not the newest set of its levels and version of nagz; then the least recently used
 //! goes until the file has at most `--cache-max-size` MiB (32). A file that isn't a cache of nagz is left as it is.
 //!
-//! With `--types`, in a build with the `types` feature, `unwrap_used`, `expect_used`, `disallowed_macros`, `disallowed_methods`, `disallowed_types`, `modulo_one`,
+//! With `--types`, in a build with the `types` feature, `unwrap_used`, `expect_used`, `disallowed_macros`, `disallowed_methods`, `disallowed_types`, `map_unwrap_or`, `modulo_one`,
 //! `chars_next_cmp` and `chars_last_cmp` are answered with the types of the workspace, which it loads, in place of the syntax. To `approx_constant`,
 //! `cmp_null`, `default_instead_of_iter_empty`, `explicit_write`, `manual_c_str_literals`, `needless_parens_on_range_literals`,
 //! `useless_concat`, `zero_ptr` and the six on the format string of `print!` and `write!` it adds what macros make. No level is another,

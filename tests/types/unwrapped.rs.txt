@@ -1,0 +1,291 @@
+//! `map_unwrap_or` where the types say it, and where they say that it is none.
+use crate::unwrapped_far::{Flag, Half, Inside, LEAST, Opt, Own, Row};
+use std::cell::RefCell;
+use std::sync::Mutex;
+
+pub fn receivers(row: &Row, own: fn() -> Own, all: Vec<Row>) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_else(|| 0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_default();
+    let _ = row.read().map(|x| x + 1).unwrap_or(0);
+    let _ = row.read().map(|x| x + 1).unwrap_or_else(|_| 0);
+    let _ = row.read().map(|x| x + 1).unwrap_or_default();
+    let _ = own().map(|x| x + 1).unwrap_or(0);
+    let _ = own().map(|x| x + 1).unwrap_or_else(|| 0);
+    let _ = own().map(|x| x + 1).unwrap_or_default();
+    let _ = Half.map(|x| x + 1).unwrap_or(0);
+    let _ = all.iter().max_by_key(|r| r.size).map(|r| r.names.len()).unwrap_or(0);
+    let _ = (row.margin("a").map(|x| x + 1)).unwrap_or(0);
+    let _ = (row.margin("a").map(|x| x + 1).unwrap_or(0)) + 1;
+    let _ = Option::map(row.size, |x| x + 1).unwrap_or(0);
+    let _ = Option::unwrap_or(row.size.map(|x| x + 1), 0);
+    let _ = (&&row.size).map(|x| x + 1).unwrap_or(0);
+    let _ = row.margin("a").map::<u32, _>(|x| x + 1).unwrap_or(0);
+    let _ = row.margin("a").and_then(|x| x.checked_add(1)).unwrap_or(0);
+    let _ = all.iter().map(|r| r.names.len()).max().unwrap_or(0);
+    let _ = all.iter().map(|r| r.margin("a").map(|x| x + 1).unwrap_or(0)).sum::<u32>();
+}
+
+pub fn says(row: &Row) -> bool {
+    let _ = row.margin("a").map(|x| Some(x + 1)).unwrap_or(None);
+    let _ = row.margin("a").map(|x| Some(x + 1)).unwrap_or(Option::None);
+    let _ = row.margin("a").map(|x| Some(x + 1)).unwrap_or(Opt::None);
+    let _ = row.margin("a").map(|x| Some(x + 1)).unwrap_or(LEAST);
+    let _ = row.read().map(|x| Some(x + 1)).unwrap_or(None);
+    let _ = row.margin("a").map(|x| x > 1).unwrap_or(true);
+    let _ = row.margin("a").map(|x| x > 1).unwrap_or((false));
+    let _ = row.margin("a").map(|x| x > 1).unwrap_or({ false });
+    let _ = row.read().map(|x| x > 1).unwrap_or(false);
+    let _: Flag = row.margin("a").map(|x| x > 1).unwrap_or_default();
+    let _ = row.margin("a").map(|x| vec![x]).unwrap_or_default();
+    let _ = row.margin("a").map(|x| (x > 1, 1)).unwrap_or_default();
+    row.margin("a").map(|x| x > 1).unwrap_or_default()
+}
+
+/// Of a type that isn't `Copy`, what `unwrap_or` moves mustn't be used before.
+pub fn moves(row: Row, text: String, list: Vec<u8>, one: &str) {
+    let _ = Some("a").map(|p| format!("{p}.{text}")).unwrap_or(text);
+    let text = String::new();
+    let _ = Some("a").map(|p| format!("{p}.")).unwrap_or(text);
+    let text = String::new();
+    let _ = Some("a").map(|p| format!("{}.", p)).unwrap_or(text.clone());
+    let _ = Some("a").map(|p| format!("{}.", p)).unwrap_or(String::from(&text));
+    let _ = Some("a").map(|p| format!("{}.", p)).unwrap_or({ text.clone() });
+    println!("{text}");
+    let _ = Some("a").map(|p| format!("{}.", p)).unwrap_or({ text });
+    let _ = list.get(0..1).map(|s| s.to_vec()).unwrap_or(list);
+    let _ = row.name().map(|s| s.clone()).unwrap_or(one.to_owned());
+    let _ = row.name().map(|s| s.clone()).unwrap_or_else(|| one.to_owned());
+    let _ = row.name().map(|s| s.as_str()).unwrap_or(one);
+    let _ = row.name().map(|s| s.clone()).unwrap_or(row.names[0].clone());
+    let other = Row::default();
+    let _ = Some(1).map(|_| Row::default()).unwrap_or(other);
+    let names = Row::default().names;
+    let in_closure = || Some(1).map(|_| vec![]).unwrap_or(names.clone());
+    in_closure();
+    names.len();
+    let in_closure = || {
+        names.len();
+        Some(1).map(|_| vec![]).unwrap_or({ names.clone() })
+    };
+    in_closure();
+    let _ = Some(1).map(|_| Row::default()).unwrap_or({
+        let names = vec![];
+        Row { names, size: None, at: Ok(1) }
+    });
+    let size = Some(1);
+    println!("{size:?}");
+    let _ = Some(1).map(|_| Row::default()).unwrap_or(Row { names: vec![], size, at: Ok(1) });
+    let _ = Some(1).map(|_| (|| 1) as fn() -> u8).unwrap_or(|| 2);
+}
+
+pub fn generic<T, C: Copy>(a: Option<T>, t: T, b: Option<C>, c: C, d: &T) {
+    let _ = &t;
+    let _ = &c;
+    let _ = a.as_ref().map(|x| x).unwrap_or(d);
+    let _ = a.map(|x| x).unwrap_or(t);
+    let _ = b.map(|x| x).unwrap_or(c);
+}
+
+/// `map_or_else` would borrow a variable twice.
+pub fn mutates(mut row: Row, mut inside: Inside, cell: &RefCell<Row>, lock: &Mutex<Row>, by: &mut Row) {
+    let _ = row.next().map(|s| s.len()).unwrap_or_else(|| row.names.len());
+    let _ = row.next().map(|s| s.len() as u32).unwrap_or_else(|| row.grow());
+    let _ = row.name().map(|s| s.len() as u32).unwrap_or_else(|| 1);
+    let _ = row.names.first_mut().map(|s| s.len()).unwrap_or_else(|| {
+        row.size = None;
+        1
+    });
+    let _ = row.names.first_mut().map(|s| s.len()).unwrap_or_else(|| {
+        row.size.is_some();
+        1
+    });
+    let _ = by.next().map(|s| s.len() as u32).unwrap_or_else(|| by.grow());
+    let _ = by.names.first_mut().map(|s| s.len()).unwrap_or_else(|| {
+        by.names.push(String::new());
+        1
+    });
+    let _ = inside.get_mut(&1).map(|r| r.names.len()).unwrap_or_else(|| {
+        inside.insert(1, Row::default());
+        1
+    });
+    let _ = inside.rows.get_mut(&1).map(|r| r.names.len()).unwrap_or_else(|| {
+        inside.remove(&1);
+        1
+    });
+    let _ = inside.get(&1).map(|r| r.names.len()).unwrap_or_else(|| {
+        inside.rows.clear();
+        1
+    });
+    let _ = cell.borrow_mut().next().map(|s| s.len()).unwrap_or_else(|| cell.borrow_mut().names.len());
+    let _ = lock.lock().unwrap().next().map(|s| s.len()).unwrap_or_else(|| lock.lock().unwrap().names.len());
+    let mut count = 0;
+    let _ = { count += 1; row.next() }.map(|s| s.len()).unwrap_or_else(|| { count = 2; 1 });
+    let _ = { count += 1; row.next() }.map(|s| s.len()).unwrap_or_else(|| count);
+    let _ = row.names.get_mut(count).map(|s| s.len()).unwrap_or_else(|| { count += 1; 1 });
+    let mut numbers = [1, 2];
+    let _ = Some(&mut numbers[count]).map(|n| *n).unwrap_or_else(|| { count += 1; 1 });
+    let _ = Some(&mut numbers[0]).map(|n| *n).unwrap_or_else(|| { numbers[1] = 1; 1 });
+    let _ = (match numbers { [ref mut a, _] => Some(a) }).map(|n| *n).unwrap_or_else(|| { numbers[1] = 1; 1 });
+    let _ = (match &numbers { [a, _] => Some(a) }).map(|n| *n).unwrap_or_else(|| { numbers[1] = 1; 1 });
+    let _ = (if let Some(n) = by.size.as_mut() { Some(n) } else { None }).map(|n| *n).unwrap_or_else(|| by.grow());
+    let _ = (match by { Row { size, .. } => size.as_mut() }).map(|n| *n).unwrap_or_else(|| by.grow());
+    let mut next = || row.next().map(|s| s.len() as u32).unwrap_or_else(|| row.grow());
+    next();
+    let mut take = Some(1);
+    let _ = std::mem::take(&mut take).map(|x| x + 1).unwrap_or_else(|| { take = None; 1 });
+    let _ = (|| { take = None; Some(1) })().map(|x| x + 1).unwrap_or_else(|| { take = None; 1 });
+    let _ = (|| take)().map(|x| x + 1).unwrap_or_else(|| { take = None; 1 });
+}
+
+fn zero() -> u32 {
+    0
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+macro_rules! expr {
+    ($e:expr) => { $e };
+}
+macro_rules! block {
+    ($e:expr) => {{ $e }};
+}
+macro_rules! ends {
+    ($e:expr, $a:expr) => { $e.map(|x| x + 1).unwrap_or($a) };
+}
+macro_rules! starts {
+    ($e:expr) => { $e.map(|x| x + 1) };
+}
+macro_rules! with_text {
+    ($text:ident) => { Some("a").map(|p| format!("{p}{}", $text)) };
+}
+macro_rules! says {
+    ($text:ident) => { println!("{}", $text) };
+}
+
+pub fn macros(row: &Row, text: String, other: String) {
+    let _ = same!(row.margin("a").map(|x| x + 1).unwrap_or(0));
+    let _ = expr!(row.margin("a").map(|x| x + 1).unwrap_or(0));
+    let _ = same!((row.margin("a").map(|x| x + 1).unwrap_or(0)));
+    let _ = expr!((row.margin("a").map(|x| x + 1)).unwrap_or(0));
+    let _ = block!(row.margin("a").map(|x| x + 1).unwrap_or_default());
+    let _ = expr!(row.margin("a")).map(|x| x + 1).unwrap_or(0);
+    let _ = block!(row.margin("a")).map(|x| x + 1).unwrap_or(0);
+    let _ = block!(row.margin("a").map(|x| x + 1)).unwrap_or(0);
+    let _ = block!(row.margin("a").map(|x| x + 1)).unwrap_or_else(zero);
+    let _ = row.margin("a").map(block!(|x| x + 1)).unwrap_or(0);
+    let _ = row.margin("a").map(expr!(|x| x + 1)).unwrap_or(0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(expr!(0));
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(block!(0));
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_else(block!(zero));
+    let _ = row.margin("a").map(|x| vec![x]).unwrap_or(vec![]);
+    let _ = row.margin("a").map(|_| 1..2).unwrap_or(1..2);
+    let _ = row.margin("a").map(|_| "").unwrap_or(concat!("a", "b"));
+    let _ = row.margin("a").map(|_| 1).unwrap_or(line!());
+    let _ = same!(row.margin("a").map(|_| 1).unwrap_or(column!()));
+    let _ = row.margin("a").map(|_| "").unwrap_or(file!());
+    let _ = row.margin("a").map(|_| "").unwrap_or(stringify!(a));
+    let _ = row.margin("a").map(|_| "").unwrap_or(module_path!());
+    let _ = row.margin("a").map(|_| "").unwrap_or(env!("CARGO_PKG_NAME"));
+    let _ = row.margin("a").map(|_| "").unwrap_or(concat!("a"));
+    let _ = row.margin("a").map(|_| None).unwrap_or(option_env!("NO_SUCH"));
+    let _ = row.margin("a").map(|_| false).unwrap_or(cfg!(windows));
+    let _ = row.margin("a").map(|_| (1..2)).unwrap_or((1..2));
+    let _ = row.margin("a").map(|_| 1..=2).unwrap_or(1..=2);
+    let _ = row.margin("a").map(|_| ..).unwrap_or(..);
+    let _ = row.margin("a").map(|_| 1..).unwrap_or(1..);
+    let _ = row.margin("a").map(|_| ..1).unwrap_or(..1);
+    let _ = row.margin("a").map(|_| 1..2).unwrap_or_else(|| 1..2);
+    let _ = ends!(row.margin("a"), 0);
+    let _ = starts!(row.margin("a")).unwrap_or(0);
+    println!("{} {}", row.margin("a").map(|x| x + 1).unwrap_or(0), row.margin("a").map(|x| x + 1).unwrap_or_default());
+    assert!(row.margin("a").map(|x| x > 1).unwrap_or(false));
+    assert_eq!(row.margin("a").map(|x| x + 1).unwrap_or(0), 1, "{}", row.read().map(|x| x + 1).unwrap_or_else(|_| 1));
+    let _ = with_text!(text).unwrap_or(text);
+    says!(other);
+    let _ = row.margin("a").map(|_| String::new()).unwrap_or(other);
+}
+
+/// A text to be formatted that names the variable, before it and not.
+pub fn formats(row: &Row, a: String, b: String) {
+    println!("{a}");
+    let _ = row.margin("a").map(|_| String::new()).unwrap_or(a);
+    let _ = row.margin("a").map(|_| String::new()).unwrap_or(b);
+    let a = String::new();
+    let _ = row.margin("a").map(|_| String::new()).unwrap_or({ format!("{a}"); a });
+}
+
+pub async fn waits(row: &Row, text: String) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(0);
+    let _ = async {
+        let _ = Some(1).map(|_| String::new()).unwrap_or(text.clone());
+        text.len();
+        let _ = Some(1).map(|_| String::new()).unwrap_or({ text });
+    };
+}
+
+pub fn tries(row: &Row, other: Option<Option<u32>>) -> Option<u32> {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(row.size?);
+    let _ = other?.map(|x| x + 1).unwrap_or(0);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(if row.size.is_some() { 1 } else { 2 });
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(return None);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(match row.size { Some(x) => x, None => 2 });
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(unsafe { 1 });
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(loop { break 1 });
+    let _ = row.margin("a").map(|_| ()).unwrap_or(for _ in 0..1 {});
+    let _ = row.margin("a").map(|_| ()).unwrap_or(while false {});
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(-1i32 as u32);
+    None
+}
+
+pub static LATER: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| Row::default().margin("a").map(|x| x + 1).unwrap_or(0));
+
+pub async fn awaited(row: &Row, later: impl Future<Output = Option<u32>>) {
+    let _ = later.await.map(|x| x + 1).unwrap_or(std::future::ready(1).await);
+}
+
+#[clippy::msrv = "1.40"]
+pub fn before_1_41(row: &Row) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(0);
+    let _ = row.read().map(|x| x + 1).unwrap_or(0);
+    let _ = row.read().map(|x| x + 1).unwrap_or_else(|_| 0);
+    let _ = row.margin("a").map(|x| x > 1).unwrap_or(false);
+    let _ = row.read().map(|x| x > 1).unwrap_or(false);
+}
+
+#[clippy::msrv = "1.69"]
+pub fn before_1_70(row: &Row) {
+    let _ = row.margin("a").map(|x| x > 1).unwrap_or(false);
+    let _ = row.read().map(|x| x > 1).unwrap_or(false);
+}
+
+#[clippy::msrv = "1.97"]
+pub fn before_1_98(row: &Row) {
+    let _ = row.margin("a").map(|x| x > 1).unwrap_or(false);
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or_default();
+    let _ = row.read().map(|x| x + 1).unwrap_or_default();
+}
+
+#[allow(clippy::map_unwrap_or)]
+pub fn allowed(row: &Row) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(0);
+}
+
+#[cfg(not(test))]
+pub fn without_test(row: &Row) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(0);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn with_test() {
+        assert_eq!(super::Row::default().margin("a").map(|x| x + 1).unwrap_or(1), 1);
+    }
+}
+
+pub fn includes(row: &Row) {
+    let _ = row.margin("a").map(|x| x + 1).unwrap_or(include!("one.rs"));
+    let _ = row.margin("a").map(|_| "").unwrap_or(include_str!("one.rs"));
+}

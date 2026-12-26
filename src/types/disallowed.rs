@@ -621,9 +621,8 @@ impl Said {
     pub(super) fn put(self, db: &RootDatabase, out: &mut Found) {
         let Said { lint, node, place, key, verdict, within, of_crate, paths } = self;
         if let Some((at, false)) = place {
-            let attrs = attrs(db, node);
-            out.sites
-                .push((at.0, Site { lint, range: at.1, key, verdict, allowing: None, within, constant: false, of_crate, attrs, paths }));
+            let site = Site { within, of_crate, attrs: attrs(db, node), paths, ..Site::of(lint, at.1, key, verdict) };
+            out.sites.push((at.0, site));
         } else if verdict != Verdict::Quiet {
             let (file, call) = leveled(db, node.file_id, node.value.text_range());
             let made = Made {
