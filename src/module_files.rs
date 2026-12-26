@@ -1,5 +1,6 @@
 //! The lints on how a crate lays out its modules: `inline_modules`, `mod_module_files` and `self_named_module_files`, ported from clippy's
-//! `module_style.rs` at its `rust-1.100.0` tag, and `too_long_first_doc_paragraph` on the docs in a module's file; and rustc's `non_snake_case` on the name of a module that is in a file.
+//! `module_style.rs` at its `rust-1.100.0` tag, `definition_in_module_root`, from its `definition_in_module_root.rs`, and `too_long_first_doc_paragraph` on the docs in a module's file;
+//! and rustc's `non_snake_case` on the name of a module that is in a file.
 //!
 //! They need what a crate's `mod`s load ([`Crate`]). An inline module of tests is left alone, and so is what a `#[path]` puts elsewhere.
 
@@ -7,9 +8,14 @@ use crate::cfg;
 use crate::gated::{builds_of, levels_in, levels_of};
 use crate::krate::{Crate, Load};
 use crate::names::Names;
-use crate::outline::{At, Attrs, Item};
+use crate::nesting;
+use crate::outline::{At, Attrs, Item, attrs_of, metas};
+use crate::source::{LineIndex, head_start, own_attrs};
 use crate::syntax::exported_docs::TOO_LONG;
+use crate::texts::Texts;
+use crate::work::counted;
 use crate::{Config, Finding, Level, Lint};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -28,12 +34,17 @@ struct Around {
 }
 
 /// Every finding in a crate, with its file. `root` is the tree's, which a message's path leaves out.
-pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut Vec<(PathBuf, Finding)>) {
+pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root: &Path, out: &mut Vec<(PathBuf, Finding)>) {
     let on = |lint| config.on.has(lint);
-    if ![Lint::InlineModules, Lint::ModModuleFiles, Lint::NonSnakeCase, Lint::SelfNamedModuleFiles, Lint::TooLongFirstDocParagraph]
-        .into_iter()
-        .any(on)
-    {
+    let of_this_file = [
+        Lint::DefinitionInModuleRoot,
+        Lint::InlineModules,
+        Lint::ModModuleFiles,
+        Lint::NonSnakeCase,
+        Lint::SelfNamedModuleFiles,
+        Lint::TooLongFirstDocParagraph,
+    ];
+    if !of_this_file.into_iter().any(on) {
         return;
     }
     let mut add = |file: &Path, lint: Lint, at: At, message: &str, levels: BTreeSet<Level>| {
@@ -102,6 +113,58 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, root: &Path, out: &mut V
     if on(Lint::TooLongFirstDocParagraph) {
         long_docs(krate, config, &mut add);
     }
+    if on(Lint::DefinitionInModuleRoot) {
+        definitions(krate, config, texts, &mut add);
+    }
+}
+
+/// `definition_in_module_root`: what each `mod.rs` defines, however the crate loads it. The outline of a file doesn't say where its items are, so
+/// those files alone are parsed for it, and only where something turns it on.
+fn definitions(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, add: &mut Add<'_>) {
+    let lint = Lint::DefinitionInModuleRoot;
+    for load in krate.loads.iter().filter(|load| load.file.ends_with("mod.rs")) {
+        let module = &krate.modules[load.module];
+        let Some(text) = texts.read(&load.file) else { continue };
+        // Where the lint is allowed only an attribute in the file turns it on, and that names it or its group: no other file is parsed.
+        let is_on = !levels_of(krate, config, lint, module, &Attrs::default()).is_empty();
+        if !is_on && !["definition_in_module_root", "restriction"].iter().any(|name| text.contains(name)) {
+            continue;
+        }
+        let Some(file) = nesting::tree_in(&text, config.edition) else { continue };
+        let lines = LineIndex::new(&text);
+        // Each with the attributes of what is around it.
+        let mut todo: Vec<(SyntaxNode, Attrs)> = vec![(file.syntax().clone(), Attrs::default())];
+        while let Some((node, around)) = todo.pop() {
+            for child in counted(node.children()) {
+                // An inline module has no file of its own, and what is in one is left alone.
+                if child.kind() == SyntaxKind::MODULE {
+                    continue;
+                }
+                let Some(own) = attrs_of(metas(&child)) else { continue };
+                let attrs = around.then(&own);
+                if defines(&child) {
+                    let (line, column) = lines.position(&text, head_start(&child));
+                    let levels = levels_of(krate, config, lint, module, &attrs);
+                    add(&load.file, lint, At { line, column }, "definition in module root file", levels);
+                }
+                todo.push((child, attrs));
+            }
+        }
+    }
+}
+
+/// Is `node` an item that defines something, and none of a trait's, an `impl`'s or an `extern` block's? A macro that other crates may call is for
+/// the root of its own.
+fn defines(node: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    if node.parent().is_some_and(|list| matches!(list.kind(), K::ASSOC_ITEM_LIST | K::EXTERN_ITEM_LIST)) {
+        return false;
+    }
+    match node.kind() {
+        K::CONST | K::ENUM | K::EXTERN_BLOCK | K::FN | K::IMPL | K::STATIC | K::STRUCT | K::TRAIT | K::TYPE_ALIAS | K::UNION => true,
+        K::MACRO_DEF | K::MACRO_RULES => !own_attrs(node).any(|a| a == "macro_export" || a.starts_with("macro_export(")),
+        _ => false,
+    }
 }
 
 /// `too_long_first_doc_paragraph` in the files of modules.
@@ -141,6 +204,9 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         Lint::InlineModules => {
             "a module in a function's body, which is left alone in most files; one that is in the arguments of a macro; one in a file that a macro's \
              `mod` loads"
+        }
+        Lint::DefinitionInModuleRoot => {
+            "an item that is in the arguments of a macro, in a file that a macro's `mod` loads or under an attribute that a macro replaces it for"
         }
         _ => {
             "a file that a `mod` in a macro loads; a workspace that isn't at the root of what nagz reads, whose directory the message has and \
@@ -220,5 +286,49 @@ mod tests {
             assert_eq!(of(a), NONE, "{a}");
         }
         assert_eq!(found(&[("src/lib.rs", "mod a;"), ("src/a/mod.rs", "mod b;"), ("src/a/b.rs", "")], Lint::SelfNamedModuleFiles), NONE);
+    }
+
+    #[test]
+    fn what_a_mod_rs_defines_is_found() {
+        let of = |text: &str| {
+            let files = [("src/lib.rs", "mod a;\nstruct S;"), ("src/a/mod.rs", text), ("src/a/b.rs", "struct S;")];
+            found(&files, Lint::DefinitionInModuleRoot)
+        };
+        for item in [
+            "struct A;",
+            "enum A {}",
+            "union A { a: u8 }",
+            "fn f() {}",
+            "const _: () = ();",
+            "static A: u8 = 1;",
+            "impl A {}",
+            "trait A { fn f(); }",
+            "type A = u8;",
+            "extern \"C\" { fn f(); }",
+            "macro_rules! m { () => {} }",
+        ] {
+            assert_eq!(of(item), ["src/a/mod.rs:1"], "{item}");
+        }
+        for item in [
+            "mod b;",
+            "pub use b::S;",
+            "extern crate alloc;",
+            "m!();",
+            "mod c { struct A; fn f() { struct B; } }",
+            "#[macro_export]\nmacro_rules! m { () => {} }",
+            "#[cfg(any())]\nstruct A;",
+            "#[allow(clippy::definition_in_module_root)]\nfn f() { struct A; }",
+        ] {
+            assert_eq!(of(item), NONE, "{item}");
+        }
+        // An attribute on an item turns it on for what is in it, in a crate that allows it.
+        let files = [("src/lib.rs", "mod a;"), ("src/a/mod.rs", "struct A;\n#[warn(clippy::definition_in_module_root)]\nstruct B;")];
+        assert_eq!(found_in(&files, Lint::DefinitionInModuleRoot), ["src/a/mod.rs:3"]);
+        // One in a body is an item of the file too.
+        assert_eq!(of("impl A {\nfn f() {\nstruct B;\nmod c { struct D; }\n}\n}"), ["src/a/mod.rs:1", "src/a/mod.rs:3"]);
+        assert_eq!(
+            found(&[("src/lib.rs", "#[path = \"a/mod.rs\"]\nmod b;"), ("src/a/mod.rs", "struct A;")], Lint::DefinitionInModuleRoot),
+            ["src/a/mod.rs:1"]
+        );
     }
 }

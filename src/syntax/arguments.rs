@@ -45,15 +45,25 @@ fn takes(name: &str) -> Option<Takes> {
     })
 }
 
+/// Is `name` that of a macro of std's that takes values, an array or a pattern?
+pub(super) fn is_known(name: &str) -> bool {
+    takes(name).is_some()
+}
+
 /// How deep one call's arguments may be in another's: each level is parsed again.
 const DEEPEST: usize = 8;
 
 /// Where the call around the arguments starts in their text. What is in them starts after it.
-const CALL_AT: u32 = 7;
+pub(super) const CALL_AT: u32 = 7;
 
 /// Is `node` the call that this put around the arguments of `outside`?
 pub(super) fn is_wrapper(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
     outside.is_some() && node.text_range().start() == TextSize::from(CALL_AT) && node.kind() == SyntaxKind::CALL_EXPR
+}
+
+/// Is `node` the `match` that this made of the arguments of `outside`, a `matches!`?
+pub(super) fn is_the_match_of_a_macro(node: &SyntaxNode, outside: Option<&Place<'_>>) -> bool {
+    outside.is_some() && node.text_range().start() == TextSize::from(CALL_AT) && node.kind() == SyntaxKind::MATCH_EXPR
 }
 
 /// The macro's arguments, when `node` is a whole one.
@@ -541,19 +551,25 @@ pub(crate) struct Values {
 /// What `call` evaluates, when it is of one of std's macros and parses as its arguments: none for a macro that drops
 /// its tokens. `None` when what becomes of the tokens isn't known.
 pub(crate) fn values(call: &ast::MacroCall, own: &OwnMacros<'_>) -> Option<Values> {
+    values_and_shift(call, own).map(|(values, _)| values)
+}
+
+/// [`values`], and how far a place in their tree is from its place in the tree of `call`.
+pub(super) fn values_and_shift(call: &ast::MacroCall, own: &OwnMacros<'_>) -> Option<(Values, i64)> {
     let (name, tree) = name_and_tree(call.syntax())?;
     if !is_std(call, own) {
         return None;
     }
     let mut out = Values { nodes: Vec::new(), captured: Vec::new() };
     if matches!(bare(name.text()), "concat" | "stringify") {
-        return Some(out);
+        return Some((out, 0));
     }
     let takes = takes(bare(name.text()))?;
-    let (root, _) = parse(&tree, takes, own.year)?;
+    let (root, shift) = parse(&tree, takes, own.year)?;
+    let moved = i64::from(u32::from(tree.text_range().start())) - i64::from(u32::from(shift));
     let Takes::Values(format) = takes else {
         out.nodes.push(root);
-        return Some(out);
+        return Some((out, moved));
     };
     let wrapper = root.descendants().filter(|n| n.text_range().start() == TextSize::from(CALL_AT)).find_map(ast::CallExpr::cast)?;
     let mut named = Vec::new();
@@ -571,11 +587,11 @@ pub(crate) fn values(call: &ast::MacroCall, own: &OwnMacros<'_>) -> Option<Value
         }
     }
     out.captured.retain(|c| !named.contains(c));
-    Some(out)
+    Some((out, moved))
 }
 
 /// The names in a format string's `{name}`, `{:width$}` and `{:.precision$}`.
-fn names_in_format(string: &str) -> Vec<String> {
+pub(super) fn names_in_format(string: &str) -> Vec<String> {
     let is_name = |s: &str| s.starts_with(|c: char| c == '_' || c.is_alphabetic());
     let mut out = Vec::new();
     let mut rest = string;
@@ -621,7 +637,7 @@ pub(super) fn check(
     });
     let Some(takes) = takes(bare(name.text())) else { return };
     let printing = super::idioms::print::format_index(bare(name.text())).is_some();
-    let walk = may_find(tree, config)
+    let walk = may_find(tree, takes, config)
         || super::flow::may_find(name.text(), tree, config)
         || super::uses::may_find(tree, config, own, outside.is_none());
     if depth >= DEEPEST || !(walk || printing) || !ast::MacroCall::cast(call.clone()).is_some_and(|m| is_std(&m, own)) {
@@ -802,7 +818,7 @@ fn only_comma(tree: &SyntaxNode) -> Option<SyntaxToken> {
 }
 
 /// Can there be a finding in `tree`? Most arguments have none, and those aren't parsed. It may say yes for nothing.
-fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
+fn may_find(tree: &SyntaxNode, takes: Takes, config: &Config) -> bool {
     use SyntaxKind as K;
     let (mut shift, mut arithmetic, mut at_least, mut one, mut rest, mut wild) = (false, false, false, false, false, false);
     // A bitwise operator, and a decimal number that `decimal_bitwise_operands` may take for one.
@@ -820,6 +836,9 @@ fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
     let calls = super::calls::is_on();
     let any_on = |lints: &[Lint]| lints.iter().any(|lint| config.on.has(*lint));
     let (cases, leftovers) = (any_on(super::cases::LINTS), any_on(super::leftovers::LINTS));
+    let names = super::naming::is_on();
+    // A name that is too short, and what may bind it.
+    let (mut short, mut pattern) = (false, matches!(takes, Takes::Pattern));
     for token in tree.descendants_with_tokens().filter_map(NodeOrToken::into_token).skip(1) {
         let (kind, text) = (token.kind(), token.text());
         // A `&`, `*` or `-` after a value is an operator of two sides.
@@ -874,6 +893,10 @@ fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
             }
         };
         dbg |= kind == K::IDENT && text == "dbg";
+        if names {
+            short |= kind == K::IDENT && super::naming::is_short(text, config);
+            pattern |= super::naming::brings_a_pattern(kind, infix);
+        }
         let found = found
             || (dbg && !text.is_ascii())
             || (restricted && super::restrictions::may_matter(kind, text, last, solid))
@@ -881,8 +904,16 @@ fn may_find(tree: &SyntaxNode, config: &Config) -> bool {
             || (constructs && super::constructs::may_matter(kind, text, solid))
             || (calls && super::calls::may_matter(kind, text))
             || (cases && super::cases::may_matter(kind, text, solid))
-            || (leftovers && super::leftovers::may_matter(kind, text, last, solid));
-        if found || ((shift || bits > 0) && arithmetic) || (at_least && one) || ((rest || binds) && wild) || equals > 1 || (masks && wide) {
+            || (leftovers && super::leftovers::may_matter(kind, text, last, solid))
+            || (names && super::naming::may_matter(kind, solid));
+        if found
+            || (short && pattern)
+            || ((shift || bits > 0) && arithmetic)
+            || (at_least && one)
+            || ((rest || binds) && wild)
+            || equals > 1
+            || (masks && wide)
+        {
             return true;
         }
         counted = infix && last != kind;

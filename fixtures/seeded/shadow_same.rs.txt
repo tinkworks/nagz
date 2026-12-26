@@ -1,0 +1,59 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::shadow_same)]
+
+struct Pair {
+    left: u8,
+    right: u8,
+}
+
+fn values(held: u8) {
+    let held = held; //~ clippy::shadow_same
+    let held = (held); //~ clippy::shadow_same
+    let held = { held }; //~ clippy::shadow_same
+    let held = unsafe { held }; //~ clippy::shadow_same
+    let held = 'l: { held }; //~ clippy::shadow_same
+    let mut held = &held; //~ clippy::shadow_same
+    let held = &mut held; //~ clippy::shadow_same
+    let held = &**held; //~ clippy::shadow_same
+}
+
+fn patterns(held: u8) {
+    let ref held = held; //~ clippy::shadow_same
+    let &held = held; //~ clippy::shadow_same
+    let held @ _ = held; //~ clippy::shadow_same
+    let (held) = held; //~ clippy::shadow_same
+    let (held, _) = (held, 1);
+    let Pair { left, .. } = Pair { left: 1, right: 2 };
+}
+
+fn matched(held: u8, other: Option<u8>) {
+    match held {
+        held if held > 1 => {} //~ clippy::shadow_same
+        held => {} //~ clippy::shadow_same
+    }
+    if let held = held {} //~ clippy::shadow_same
+    if let Some(other) = other {
+        let other = other; //~ clippy::shadow_same
+    }
+}
+
+fn in_arguments(held: u8) {
+    assert!({ let held = held; held > 1 }); //~ clippy::shadow_same
+    let made = vec![{ let held = &held; *held }]; //~ clippy::shadow_same
+}
+
+async fn later(held: u8, mut other: u8) {
+    let held = held; //~ clippy::shadow_same
+    let other = other; //~ clippy::shadow_same
+    let made = async { let held = held; held }; //~ clippy::shadow_same
+}
+
+fn others(held: u8) {
+    let new = held;
+    let held = held + 1;
+    let held = 1;
+    let held = { let inner = held; inner };
+    #[allow(clippy::shadow_same)]
+    let held = held;
+}

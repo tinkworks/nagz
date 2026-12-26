@@ -55,7 +55,7 @@ fn statements(a: u8) {
     if a == 1 {}
     /// On a macro.
     //~^ unused_doc_comments
-    given!(let x = 6;);
+    given!(let y = 6;);
     /// On a block.
     //~^ unused_doc_comments
     {}

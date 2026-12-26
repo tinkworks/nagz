@@ -388,7 +388,7 @@ pub(crate) fn metas(node: &SyntaxNode) -> Vec<Meta> {
 const HANDED_DOWN: &[&str] = &["allow", "cfg", "deny", "doc", "expect", "forbid", "test", "warn"];
 
 /// What `metas` hand down; `None` when a `cfg` among them is off in every clippy run.
-fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
+pub(crate) fn attrs_of(metas: Vec<Meta>) -> Option<Attrs> {
     let mut out = Attrs::default();
     for meta in metas {
         let Meta::Attr(when, meta) = meta else { continue };

@@ -59,8 +59,9 @@ fn pieces() -> Vec<String> {
 /// The bodies and types of `from_over_into`'s fixture that its suggestions turn on (#108), as short, took 0.8% more.
 /// The nine fixtures of the lints on what a few constructs say (#112), of four statements a function at most, took 1.5% more.
 /// The eight of the lints on docs and on the layout of modules (#112), whose docs are long, took 3% more.
+/// The eight of the lints on names, shadowing and `mod.rs` (#112), of long functions, left the thinnest piece 49 cuts: 2.9% more.
 /// The eight of rustc's own lints (#113), of a few statements a function, took 1.1% more.
-const BUDGET: u64 = 28_300_000;
+const BUDGET: u64 = 28_800_000;
 
 /// The fewest cuts of a long piece that the budget may leave: below it the fixtures have outgrown the budget, and the
 /// test says so rather than cut them ever more thinly. Every ending is cut however thin the rest is, so the floor is a

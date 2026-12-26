@@ -1,9 +1,12 @@
 //! The `clippy.toml` options of the lints that read the names of things: `disallowed-names`,
-//! `enum-variant-name-threshold`, `upper-case-acronyms-aggressive`, `avoid-breaking-exported-api`,
+//! `allowed-idents-below-min-chars` and the two beside it, `enum-variant-name-threshold`, `upper-case-acronyms-aggressive`, `avoid-breaking-exported-api`,
 //! `allow-private-module-inception`, `warn-unsafe-macro-metavars-in-private-macros` and `msrv`, read as clippy 1.100.1's `conf.rs` does.
 
 /// The names clippy disallows when `disallowed-names` says nothing.
 const DEFAULT_DISALLOWED_NAMES: &[&str] = &["foo", "baz", "quux"];
+
+/// The names of one character that clippy allows when `allowed-idents-below-min-chars` says nothing.
+const DEFAULT_ALLOWED_IDENTS: &[&str] = &["i", "j", "x", "y", "z", "w", "n"];
 
 /// The options of this family.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +24,12 @@ pub(crate) struct ItemOptions {
     pub(crate) allow_private_module_inception: bool,
     /// `warn-unsafe-macro-metavars-in-private-macros`: `macro_metavars_in_unsafe` looks at macros that no other crate may call too.
     pub(crate) metavars_in_private_macros: bool,
+    /// `min-ident-chars-threshold`: a name with as many characters, or fewer, is too short for `min_ident_chars`.
+    pub(crate) min_ident_chars_threshold: u64,
+    /// `allowed-idents-below-min-chars`: the names that are fine all the same.
+    pub(crate) allowed_idents_below_min_chars: Vec<String>,
+    /// `min-ident-chars-lint-trait-impl`: the names that an `impl` has from its trait are looked at too.
+    pub(crate) min_ident_chars_lint_trait_impl: bool,
     /// `msrv` is before Rust 1.40, which has `#[non_exhaustive]`.
     pub(crate) no_non_exhaustive: bool,
 }
@@ -34,6 +43,9 @@ impl Default for ItemOptions {
             avoid_breaking_exported_api: true,
             allow_private_module_inception: false,
             metavars_in_private_macros: false,
+            min_ident_chars_threshold: 1,
+            allowed_idents_below_min_chars: DEFAULT_ALLOWED_IDENTS.iter().map(ToString::to_string).collect(),
+            min_ident_chars_lint_trait_impl: false,
             no_non_exhaustive: false,
         }
     }
@@ -46,16 +58,7 @@ impl ItemOptions {
         // clippy reads the old name `blacklisted-names` as this one, and refuses the two together.
         let names = doc.get("disallowed-names").or_else(|| doc.get("blacklisted-names"));
         if let Some(words) = names.and_then(toml::Value::as_array) {
-            // `".."` stands for the defaults, and a list without it replaces them.
-            let mut names = Vec::new();
-            for word in words.iter().filter_map(toml::Value::as_str) {
-                if word == ".." {
-                    names.extend(DEFAULT_DISALLOWED_NAMES.iter().map(ToString::to_string));
-                } else {
-                    names.push(word.to_string());
-                }
-            }
-            self.disallowed_names = names;
+            self.disallowed_names = with_defaults(words, DEFAULT_DISALLOWED_NAMES);
         }
         if let Some(count) = doc.get("enum-variant-name-threshold").and_then(toml::Value::as_integer).and_then(|i| u64::try_from(i).ok()) {
             self.enum_variant_name_threshold = count;
@@ -72,10 +75,32 @@ impl ItemOptions {
         if let Some(b) = flag("warn-unsafe-macro-metavars-in-private-macros") {
             self.metavars_in_private_macros = b;
         }
+        if let Some(count) = doc.get("min-ident-chars-threshold").and_then(toml::Value::as_integer).and_then(|i| u64::try_from(i).ok()) {
+            self.min_ident_chars_threshold = count;
+        }
+        if let Some(words) = doc.get("allowed-idents-below-min-chars").and_then(toml::Value::as_array) {
+            self.allowed_idents_below_min_chars = with_defaults(words, DEFAULT_ALLOWED_IDENTS);
+        }
+        if let Some(b) = flag("min-ident-chars-lint-trait-impl") {
+            self.min_ident_chars_lint_trait_impl = b;
+        }
         if let Some(version) = doc.get("msrv").and_then(toml::Value::as_str) {
             self.no_non_exhaustive = crate::config::is_before(version, 40);
         }
     }
+}
+
+/// The names in `words`, where `".."` stands for the `defaults`: a list without it replaces them.
+fn with_defaults(words: &[toml::Value], defaults: &[&str]) -> Vec<String> {
+    let mut names = Vec::new();
+    for word in words.iter().filter_map(toml::Value::as_str) {
+        if word == ".." {
+            names.extend(defaults.iter().map(ToString::to_string));
+        } else {
+            names.push(word.to_string());
+        }
+    }
+    names
 }
 
 #[cfg(test)]
@@ -97,6 +122,16 @@ mod tests {
         assert_eq!(apply("disallowed-names = []").unwrap().disallowed_names, [""; 0]);
         assert!(apply("disallowed-names = \"a\"").is_err());
         assert!(apply("disallowed-names = [1]").is_err());
+    }
+
+    #[test]
+    fn the_names_that_may_be_short_replace_the_defaults_or_join_them() {
+        let of = |text: &str| apply(text).unwrap().allowed_idents_below_min_chars;
+        assert_eq!(of("allowed-idents-below-min-chars = [\"a\"]"), ["a"]);
+        assert_eq!(of("allowed-idents-below-min-chars = [\"..\", \"a\"]"), ["i", "j", "x", "y", "z", "w", "n", "a"]);
+        let options = apply("min-ident-chars-threshold = 3\nmin-ident-chars-lint-trait-impl = true").unwrap();
+        assert_eq!((options.min_ident_chars_threshold, options.min_ident_chars_lint_trait_impl), (3, true));
+        assert!(apply("min-ident-chars-threshold = -1").is_err());
     }
 
     /// clippy 1.100.1 (2026-12-21) warns of `blacklisted-names` and reads it as `disallowed-names`, `..` and all: with
