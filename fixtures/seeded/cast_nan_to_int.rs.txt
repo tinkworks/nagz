@@ -1,0 +1,56 @@
+//! What `cast_nan_to_int` finds: a NaN that is cast to an integer, which gives 0.
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::cast_nan_to_int)]
+
+const NOTHING: f64 = f64::NAN;
+const ONE: f64 = 1.0;
+
+type Int = i32;
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! cast {
+    ($x:expr) => {
+        $x as u8 //~ clippy::cast_nan_to_int
+    };
+}
+
+fn named() {
+    let _ = f32::NAN as u8; //~ clippy::cast_nan_to_int
+    let _ = NOTHING as usize; //~ clippy::cast_nan_to_int
+    let _ = -std::f64::NAN as i128; //~ clippy::cast_nan_to_int
+}
+
+fn computed() {
+    let _ = (0.0_f32 / -0.0) as u32; //~ clippy::cast_nan_to_int
+    let _ = (f64::INFINITY * 0.0) as i64; //~ clippy::cast_nan_to_int
+    let _ = (f32::INFINITY - f32::INFINITY) as isize; //~ clippy::cast_nan_to_int
+}
+
+fn more() {
+    let _ = (NOTHING + ONE) as Int; //~ clippy::cast_nan_to_int
+    let _ = { f64::NAN } as u16; //~ clippy::cast_nan_to_int
+    let _ = (1.0 % 0.0) as i8; //~ clippy::cast_nan_to_int
+    let _ = same!(f64::NAN as u64); //~ clippy::cast_nan_to_int
+    let _ = cast!(f64::NAN);
+}
+
+fn fine(x: f64) {
+    let _ = ONE as u8;
+    let _ = (1.0_f32 / 0.0) as usize;
+    let _ = (x / 0.0) as usize;
+}
+
+fn fine_2() {
+    let _ = f64::NAN as f32;
+    let _ = f64::NAN.max(1.0) as u8;
+    let nan = f64::NAN;
+    let _ = nan as u8;
+}
+
+#[allow(clippy::cast_nan_to_int)]
+fn allowed() {
+    let _ = f64::NAN as u8;
+}

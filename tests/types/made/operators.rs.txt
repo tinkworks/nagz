@@ -1,0 +1,148 @@
+//! What macros make of a part of a second, of remainders, of shifts and of casts.
+use std::time::Duration;
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+macro_rules! paren { ($e:expr) => { ($e) }; }
+macro_rules! op { ($a:expr, $o:tt, $b:expr) => { $a $o $b }; }
+macro_rules! four { () => { 4 }; }
+macro_rules! k { () => { 1_000 }; }
+macro_rules! nan { () => { f64::NAN }; }
+macro_rules! millis { ($d:expr) => { $d.subsec_nanos() / 1_000_000 }; }
+macro_rules! by { ($d:expr, $n:expr) => { $d.subsec_nanos() / $n }; }
+macro_rules! by_k { ($e:expr) => { $e / 1_000 }; }
+macro_rules! by_lit { ($d:ident, $n:literal) => { $d.subsec_nanos() / $n }; }
+macro_rules! own_k { ($d:expr) => { $d.subsec_nanos() / k!() }; }
+macro_rules! euclid { ($x:expr) => { (($x % 4) + 4) % 4 }; }
+macro_rules! euclid_id { ($x:ident) => { (($x % 4) + 4) % 4 }; }
+macro_rules! euclid_by { ($x:expr, $n:expr) => { (($x % $n) + $n) % $n }; }
+macro_rules! euclid_tt { ($x:tt $n:tt) => { (($x % $n) + $n) % $n }; }
+macro_rules! euclid_path { ($x:ident, $m:path) => { (($x % $m) + $m) % $m }; }
+macro_rules! euclid_in { ($x:ident) => { euclid_id!($x) }; }
+macro_rules! euclid_own { () => {{ let x: i32 = 5; ((x % 4) + 4) % 4 }}; }
+macro_rules! rem { ($a:expr, $b:expr) => { $a % $b }; }
+macro_rules! rem_4 { ($a:expr) => { $a % 4 }; }
+macro_rules! add_4 { ($a:expr) => { ($a + 4) }; }
+macro_rules! func { ($n:ident) => { pub fn $n(x: i32, y: u8, d: Duration) { let _ = ((x % 4) + 4) % 4; let _ = (y >> 3) | (y << 5); let _ = d.subsec_nanos() / 1_000; let _ = f32::NAN as i32; } }; }
+macro_rules! rotate { ($x:expr) => { ($x << 3) | ($x >> 5) }; }
+macro_rules! rotate_by { ($x:expr, $n:expr) => { ($x << $n) | ($x >> (8 - $n)) }; }
+macro_rules! rotate_id { ($x:ident, $a:literal, $b:literal) => { ($x << $a) | ($x >> $b) }; }
+macro_rules! shl { ($x:expr, $n:expr) => { $x << $n }; }
+macro_rules! shr { ($x:expr, $n:expr) => { $x >> $n }; }
+macro_rules! or { ($a:expr, $b:expr) => { $a | $b }; }
+macro_rules! inner { ($e:expr) => { $e.inner }; }
+macro_rules! cast { ($x:expr) => { $x as u8 }; }
+macro_rules! cast_ty { ($x:expr, $t:ty) => { $x as $t }; }
+macro_rules! cast_id { ($x:expr, $t:ident) => { $x as $t }; }
+macro_rules! cast_own { () => { f64::NAN as u8 }; }
+macro_rules! cast_of { () => { nan!() as u8 }; }
+macro_rules! zeros { () => { (0.0 / 0.0) as u8 }; }
+func!(made);
+pub struct Wrapper { inner: u8 }
+pub fn seconds(d: Duration) {
+    let _ = millis!(d);
+    let _ = millis!(&d);
+    let _ = by!(d, 1_000);
+    let _ = by!(d, 7);
+    let _ = by_k!(d.subsec_nanos());
+    let _ = by_k!((d.subsec_nanos()));
+    let _ = by_lit!(d, 1_000);
+    let _ = own_k!(d);
+    let _ = d.subsec_nanos() / k!();
+    let _ = d.subsec_nanos() / same!(1_000);
+    let _ = same!(d.subsec_nanos()) / 1_000;
+    let _ = same!(d.subsec_nanos() / 1_000);
+    let _ = same!(d).subsec_nanos() / 1_000;
+    let _ = op!(d.subsec_nanos(), /, 1_000);
+    let _ = paren!(d.subsec_nanos()) / 1_000;
+    let _ = paren!(d.subsec_nanos() / 1_000);
+    let _ = far_operators::far_millis!(d);
+    let _ = pm::give!(d.subsec_nanos() / 1_000);
+    println!("{}", d.subsec_nanos() / 1_000);
+    assert!(d.subsec_nanos() / 1_000 > 4);
+}
+pub fn euclids(x: i32) {
+    let _ = euclid!(x);
+    let _ = euclid!(x + 1);
+    let _ = euclid_id!(x);
+    let _ = euclid_by!(x, 4);
+    let _ = euclid_tt!(x 4);
+    let _ = euclid_own!();
+    let _ = euclid_path!(x, i32::MAX);
+    let _ = euclid_in!(x);
+    let _ = euclid_id!(x) + euclid_id!(x);
+    let _ = ((x % four!()) + 4) % 4;
+    let _ = ((x % 4) + four!()) % 4;
+    let _ = ((x % 4) + 4) % four!();
+    let _ = ((x % 4) + 4) % same!(4);
+    let _ = ((same!(x) % 4) + 4) % 4;
+    let _ = (same!(x % 4) + 4) % 4;
+    let _ = (paren!(x % 4) + 4) % 4;
+    let _ = same!((x % 4) + 4) % 4;
+    let _ = same!(((x % 4) + 4) % 4);
+    let _ = paren!(((x % 4) + 4) % 4);
+    let _ = (rem!(x, 4) + 4) % 4;
+    let _ = (rem_4!(x) + 4) % 4;
+    let _ = rem!((x % 4) + 4, 4);
+    let _ = rem_4!((x % 4) + 4);
+    let _ = rem_4!(add_4!(x % 4));
+    let _ = op!(x % 4 + 4, %, 4);
+    let _ = far_operators::far_euclid!(x);
+    let _ = far_operators::far_cast!(((x % 4) + 4) % 4);
+    let _ = far::far_same!(((x % 4) + 4) % 4);
+    let _ = pm::give!(((x % 4) + 4) % 4);
+    println!("{}", ((x % 4) + 4) % 4);
+    assert_eq!(((x % 4) + 4) % 4, 1);
+    let _ = vec![((x % 4) + 4) % 4; 2];
+    same! { let y: i32 = 5; let _ = ((y % 4) + 4) % 4; }
+}
+pub fn rotations(x: u8, s: u32, w: Wrapper) {
+    let _ = rotate!(x);
+    let _ = rotate!(x + 1);
+    let _ = rotate_by!(x, 3);
+    let _ = rotate_by!(x, s);
+    let _ = rotate_id!(x, 3, 5);
+    let _ = shl!(x, 3) | (x >> 5);
+    let _ = shl!(x, 3) | shr!(x, 5);
+    let _ = or!(x << 3, x >> 5);
+    let _ = or!((x << 3), (x >> 5));
+    let _ = op!(x << 3, |, x >> 5);
+    let _ = same!((x << 3) | (x >> 5));
+    let _ = same!(x << 3) | (x >> 5);
+    let _ = (same!(x) << 3) | (x >> 5);
+    let _ = (same!(x) << 3) | (same!(x) >> 5);
+    let _ = (x << same!(3)) | (x >> 5);
+    let _ = (inner!(w) << 3) | (inner!(w) >> 5);
+    let _ = (inner!(w) << 3) | (w.inner >> 5);
+    let _ = (x << w.inner) | (x >> (8 - w.inner));
+    let _ = (x << inner!(w)) | (x >> (8 - inner!(w)));
+    let _ = (x << inner!(w)) | (x >> (8 - w.inner));
+    let _ = far_operators::far_rotate!(x);
+    let _ = far::far_same!((x << 3) | (x >> 5));
+    let _ = pm::give!((x << 3) | (x >> 5));
+    println!("{}", (x << 3) | (x >> 5));
+}
+pub fn casts() {
+    let _ = cast!(f64::NAN);
+    let _ = cast!(0.0 / 0.0);
+    let _ = cast!(1.0);
+    let _ = cast_ty!(f64::NAN, u8);
+    let _ = cast_id!(f64::NAN, u8);
+    let _ = cast_own!();
+    let _ = cast_of!();
+    let _ = zeros!();
+    let _ = nan!() as u8;
+    let _ = same!(f64::NAN) as u8;
+    let _ = same!(f64::NAN as u8);
+    let _ = paren!(f64::NAN) as u8;
+    let _ = paren!(f64::NAN as u8);
+    let _ = (nan!() + 1.0) as u8;
+    let _ = f64::NAN as same!(u8);
+    let _ = far_operators::far_nan!();
+    let _ = far_operators::far_cast!(f64::NAN);
+    let _ = far::far_same!(f64::NAN as u8);
+    let _ = pm::give!(f64::NAN as u8);
+    let _ = [f64::NAN as u8, cast_own!()];
+    println!("{}", f64::NAN as u8);
+    #[allow(clippy::cast_nan_to_int, clippy::manual_rotate)]
+    { let _ = cast_own!(); let _ = rotate!(3u8); }
+}
+pm::operate!();

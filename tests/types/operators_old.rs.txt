@@ -1,0 +1,8 @@
+//! What a crate with an `msrv` of 1.51 has: `rem_euclid`, but not in a constant.
+#![allow(unused, clippy::all)]
+#![warn(clippy::manual_rem_euclid)]
+pub fn f(x: i32) -> i32 { ((x % 4) + 4) % 4 }
+pub const fn g(x: i32) -> i32 { ((x % 4) + 4) % 4 }
+pub const N: i32 = { let x: i32 = 5; ((x % 4) + 4) % 4 };
+pub const F: fn(i32) -> i32 = |x: i32| ((x % 4) + 4) % 4;
+pub fn h() -> [u8; { let x: usize = 7; ((x % 4) + 4) % 4 }] { let _ = [0; { let x: usize = 7; ((x % 4) + 4) % 4 }]; [0; 3] }

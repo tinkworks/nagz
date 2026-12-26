@@ -9,7 +9,7 @@ use super::comparisons::{self, Compared, Order, judge, paired};
 use super::constants::{self, Neutral, ordering, sides, token_of};
 use super::consts::Int;
 use super::made::calls_a_macro;
-use super::results;
+use super::{operators, results};
 use crate::Lint;
 use ra_ap_hir_def::hir::{ArithOp as Op, CmpOp as Compares, Ordering as Direction};
 use ra_ap_syntax::ast::{self, ArithOp, HasArgList, HasAttrs, RangeItem};
@@ -33,6 +33,15 @@ pub(super) fn may_have(text: &str, lint: Lint) -> bool {
         // A macro may have the other. One that has another name is `Wanted`'s to find.
         Lint::MinMax => text.contains("min") || text.contains("max"),
         Lint::ZeroDividedByZero => text.contains('0') && divides(text),
+        // A macro may divide, add or shift.
+        Lint::DurationSubsec => text.contains("subsec_"),
+        Lint::ManualRemEuclid => text.contains('%') && (text.contains('+') || calls_a_macro(text)),
+        Lint::ManualRotate => {
+            let (left, right) = (text.contains("<<"), text.contains(">>"));
+            (left && right) || ((left || right) && calls_a_macro(text))
+        }
+        // What is cast may be a constant of any name.
+        Lint::CastNanToInt => text.contains("as"),
         Lint::IterNthZero => text.contains("nth"),
         Lint::IterSkipZero => text.contains("skip"),
         // A macro may put the brackets after something else.
@@ -74,6 +83,18 @@ pub(super) fn may_write_a_result(definition: &str, lints: &[Lint]) -> bool {
     lints.iter().any(|lint| match lint {
         Lint::MinMax => may_have(definition, *lint),
         Lint::ZeroDividedByZero => divides(definition),
+        _ => false,
+    })
+}
+
+/// Whether the `macro_rules!` with the text `definition` may write a finding of [`operators::LINTS`] among `lints`: the operands may be in the
+/// arguments.
+pub(super) fn may_write_an_operation(definition: &str, lints: &[Lint]) -> bool {
+    lints.iter().any(|lint| match lint {
+        Lint::DurationSubsec => definition.contains("subsec_"),
+        Lint::ManualRemEuclid => definition.contains('%'),
+        Lint::ManualRotate => definition.contains("<<") || definition.contains(">>"),
+        Lint::CastNanToInt => may_have(definition, *lint),
         _ => false,
     })
 }
@@ -141,7 +162,7 @@ pub(crate) fn shapes(root: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, SyntaxToke
                     add(Lint::ManualMap, keyword, node.text_range().end());
                 }
             }
-            K::BIN_EXPR | K::CALL_EXPR | K::INDEX_EXPR | K::METHOD_CALL_EXPR | K::RANGE_EXPR => {
+            K::BIN_EXPR | K::CALL_EXPR | K::CAST_EXPR | K::INDEX_EXPR | K::METHOD_CALL_EXPR | K::RANGE_EXPR => {
                 for lint in of_values(&node) {
                     add(lint, token_of(&node), token_of(&node).map_or_else(TextSize::default, |t| t.text_range().start()));
                 }
@@ -203,7 +224,8 @@ enum Value {
     No,
 }
 
-/// The lints of [`constants::LINTS`], [`comparisons::LINTS`] and [`results::LINTS`], and [`bounds::LINT`], that `node` looks like a finding of.
+/// The lints of [`constants::LINTS`], [`comparisons::LINTS`], [`results::LINTS`] and [`operators::LINTS`], and [`bounds::LINT`], that `node` looks
+/// like a finding of.
 fn of_values(node: &SyntaxNode) -> Vec<Lint> {
     match ast::Expr::cast(node.clone()) {
         Some(ast::Expr::BinExpr(e)) => {
@@ -211,6 +233,7 @@ fn of_values(node: &SyntaxNode) -> Vec<Lint> {
             if e.op_kind() == Some(ast::BinaryOp::ArithOp(ArithOp::Div)) && [e.lhs(), e.rhs()].into_iter().all(may_be_zero_float) {
                 out.push(Lint::ZeroDividedByZero);
             }
+            out.extend(of_operators(&e));
             let (Some(left), Some(right), Some(ast::BinaryOp::ArithOp(op))) = (e.lhs(), e.rhs(), e.op_kind()) else { return out };
             let (left, right) = (value(left, false), value(right, false));
             let may_be = |value: Value, neutral: Neutral| match value {
@@ -232,6 +255,12 @@ fn of_values(node: &SyntaxNode) -> Vec<Lint> {
             let found = [(erases, Lint::ErasingOp), (is_identity, Lint::IdentityOp)];
             out.extend(found.into_iter().filter_map(|(found, lint)| found.then_some(lint)));
             out
+        }
+        Some(ast::Expr::CastExpr(e)) => {
+            // Any other name may be a type's that is an integer.
+            let is_a_float = matches!(e.ty().map(|ty| ty.syntax().text().to_string()).as_deref(), Some("f16" | "f32" | "f64" | "f128"));
+            let may_be = !is_a_float && e.expr().is_some_and(may_be_nan);
+            if may_be { vec![Lint::CastNanToInt] } else { Vec::new() }
         }
         Some(ast::Expr::MethodCallExpr(e)) => {
             if may_be_undone(&ast::Expr::from(e.clone())) {
@@ -344,6 +373,97 @@ fn may_be_zero_float(e: Option<ast::Expr>) -> bool {
     }
 }
 
+/// Whether `e` may be a NaN: a constant with that in its name, or what is made of a float or of an infinity. A constant with another name
+/// isn't taken for one: most casts of a name are of an integer.
+fn may_be_nan(e: ast::Expr) -> bool {
+    let e = without_parens(e);
+    let Some(e) = e.filter(|e| !matches!(e, ast::Expr::Literal(_)) && !matches!(ordered(e.clone()), Value::No)) else { return false };
+    let names: Vec<String> = e.syntax().descendants().filter_map(ast::NameRef::cast).map(|name| name.text().to_uppercase()).collect();
+    let is_named = |of: &str| names.iter().any(|name| name.contains(of));
+    let is_a_float = |e: ast::Literal| match e.kind() {
+        ast::LiteralKind::FloatNumber(_) => true,
+        ast::LiteralKind::IntNumber(n) => matches!(n.suffix(), Some("f32" | "f64")),
+        _ => false,
+    };
+    let computes = e.syntax().descendants().any(|n| n.kind() == K::BIN_EXPR);
+    is_named("NAN") || (computes && (is_named("INF") || e.syntax().descendants().filter_map(ast::Literal::cast).any(is_a_float)))
+}
+
+/// The lints of [`operators::LINTS`] on two operands that `e` looks like a finding of.
+fn of_operators(e: &ast::BinExpr) -> Option<Lint> {
+    let (left, right, ast::BinaryOp::ArithOp(op)) = (e.lhs()?, e.rhs()?, e.op_kind()?) else { return None };
+    match op {
+        ArithOp::Div => {
+            let Some(ast::Expr::MethodCallExpr(call)) = without_parens(left) else { return None };
+            let name = call.name_ref()?.text().to_string();
+            let may_be = match local(right) {
+                Value::Is(Int::Unsigned(by)) => operators::subsec(&name, by).is_some(),
+                Value::Any => matches!(name.as_str(), "subsec_micros" | "subsec_nanos"),
+                Value::Is(Int::Signed(_)) | Value::No => false,
+            };
+            (may_be && call.arg_list()?.args().next().is_none()).then_some(Lint::DurationSubsec)
+        }
+        ArithOp::Rem => is_euclids(left, &right).then_some(Lint::ManualRemEuclid),
+        ArithOp::Add | ArithOp::BitOr => rotates(left, right).then_some(Lint::ManualRotate),
+        _ => None,
+    }
+}
+
+/// `e` as an operation: its operands and what it does with them.
+fn operation(e: ast::Expr) -> Option<(ast::Expr, ArithOp, ast::Expr)> {
+    let Some(ast::Expr::BinExpr(e)) = without_parens(e) else { return None };
+    let ast::BinaryOp::ArithOp(op) = e.op_kind()? else { return None };
+    Some((e.lhs()?, op, e.rhs()?))
+}
+
+/// Whether `left % by` looks like a `(x % c + c) % c`.
+fn is_euclids(left: ast::Expr, by: &ast::Expr) -> bool {
+    let Some((one, ArithOp::Add, other)) = operation(left) else { return false };
+    let is_by = |e: &ast::Expr| match (local(e.clone()), local(by.clone())) {
+        (Value::Is(one), Value::Is(by)) => one == by && matches!(by, Int::Unsigned(1..)),
+        (Value::No, _) | (_, Value::No) => false,
+        _ => true,
+    };
+    [(&one, &other), (&other, &one)].into_iter().any(|(added, rest)| {
+        let Some((of, ArithOp::Rem, first)) = operation(rest.clone()) else { return false };
+        let is_a_name =
+            matches!(without_parens(of), Some(ast::Expr::PathExpr(e)) if e.path().is_some_and(|path| path.qualifier().is_none()));
+        is_a_name && is_by(added) && is_by(&first)
+    })
+}
+
+/// Whether `left | right` looks like the two shifts of a rotation.
+fn rotates(left: ast::Expr, right: ast::Expr) -> bool {
+    let (Some((shifted, one, left)), Some((with, other, right))) = (operation(left), operation(right)) else { return false };
+    if !matches!((one, other), (ArithOp::Shl, ArithOp::Shr) | (ArithOp::Shr, ArithOp::Shl)) || names(&shifted) != names(&with) {
+        return false;
+    }
+    let widths = || [8, 16, 32, 64, 128].into_iter();
+    let by_numbers = match (local(left.clone()), local(right.clone())) {
+        (Value::Is(Int::Unsigned(one)), Value::Is(Int::Unsigned(other))) => widths().any(|bits| operators::is_all_of(bits, one, other)),
+        (Value::No, _) | (_, Value::No) => false,
+        _ => true,
+    };
+    let leaves = |rest: &ast::Expr, amount: &ast::Expr| {
+        let Some((from, op, less)) = operation(rest.clone()) else { return false };
+        let may_be = match local(from) {
+            Value::Is(Int::Unsigned(from)) => widths().any(|bits| operators::is_the_rest(bits, from, lowered(op))),
+            Value::Is(Int::Signed(_)) | Value::No => false,
+            Value::Any => matches!(op, ArithOp::Sub | ArithOp::BitXor),
+        };
+        may_be && names(&less) == names(amount)
+    };
+    by_numbers || leaves(&right, &left) || leaves(&left, &right)
+}
+
+/// The names in `e` but for those of constants: two expressions that are the same to clippy have the same.
+fn names(e: &ast::Expr) -> Vec<String> {
+    let names = e.syntax().descendants().filter_map(ast::NameRef::cast).map(|name| name.text().to_string());
+    let mut names: Vec<String> = names.filter(|name| name.contains(|c: char| c.is_lowercase() || c.is_ascii_digit())).collect();
+    names.sort_unstable();
+    names
+}
+
 /// The lints of [`comparisons::LINTS`] that `e` looks like a finding of.
 fn of_comparisons(e: &ast::BinExpr) -> Vec<Lint> {
     let (Some(left), Some(right), Some(op)) = (e.lhs(), e.rhs(), e.op_kind()) else { return Vec::new() };
@@ -414,12 +534,6 @@ fn against(e: &ast::Expr) -> Vec<(Vec<String>, Order, Value)> {
     let Some(ast::BinaryOp::CmpOp(ast::CmpOp::Ord { ordering, strict })) = e.op_kind() else { return Vec::new() };
     let (Some(left), Some(right)) = (e.lhs(), e.rhs()) else { return Vec::new() };
     let op = Order { is_less: ordering == ast::Ordering::Less, strict };
-    let names = |e: &ast::Expr| {
-        let names = e.syntax().descendants().filter_map(ast::NameRef::cast).map(|name| name.text().to_string());
-        let mut names: Vec<String> = names.filter(|name| name.contains(|c: char| c.is_lowercase() || c.is_ascii_digit())).collect();
-        names.sort_unstable();
-        names
-    };
     let sides = [(&left, op, right.clone()), (&right, op.turned(), left.clone())];
     let sides = sides.into_iter().map(|(compared, op, value)| (names(compared), op, ordered(value)));
     sides.filter(|(.., value)| !matches!(value, Value::No)).collect()
@@ -588,7 +702,7 @@ fn value(e: ast::Expr, named: bool) -> Value {
 fn values_in_tokens(tree: &SyntaxNode, lints: &[Lint]) -> Vec<(Lint, TextSize)> {
     const BEFORE: &str = "fn f() { let _ = ";
     let text = tree.text().to_string();
-    let mut all = constants::LINTS.iter().chain(comparisons::LINTS).chain(results::LINTS).chain([&bounds::LINT]);
+    let mut all = constants::LINTS.iter().chain(comparisons::LINTS).chain(results::LINTS).chain(operators::LINTS).chain([&bounds::LINT]);
     if !all.any(|lint| lints.contains(lint) && may_have(&text, *lint)) {
         return Vec::new();
     }
@@ -902,6 +1016,54 @@ mod tests {
             assert_eq!(on_values(&format!("m!(a, n!({text}))")), lints, "{text}");
         }
         assert_eq!(on_values("macro_rules! m { () => { x + 0 }; }"), []);
+    }
+
+    #[test]
+    fn an_operation_that_a_method_may_do_is_seen_and_no_other() {
+        use Lint::{CastNanToInt as Nan, DurationSubsec as Part, ManualRemEuclid as Euclid, ManualRotate as Rotate};
+        let found = |text: &str| {
+            let tree = crate::nesting::tree(text).expect("a tree");
+            let found: Vec<Lint> = shapes(tree.syntax(), operators::LINTS).into_iter().map(|(lint, ..)| lint).collect();
+            assert!(found.iter().all(|lint| may_have(text, *lint)), "{text}: {found:?}");
+            found
+        };
+        for (text, lints) in [
+            ("d.subsec_nanos() / 1_000", &[Part][..]),
+            ("(d.subsec_micros()) / (999 + 1)", &[Part]),
+            ("d.subsec_micros() / 1_000_000", &[]),
+            ("d.subsec_nanos() / N", &[]),
+            ("d.subsec_nanos() / n", &[]),
+            ("d.subsec_millis() / 1_000", &[]),
+            ("((x % 4) + 4) % 4", &[Euclid]),
+            ("(4 + x % 4) % (2 + 2)", &[Euclid]),
+            ("((x % 4) + 4) % 5", &[]),
+            ("((x % 4) + n) % 4", &[]),
+            ("((a.b % 4) + 4) % 4", &[]),
+            ("((x % -4) + -4) % -4", &[]),
+            ("(x % 4) + 4", &[]),
+            ("(x << 8) | (x >> 24)", &[Rotate]),
+            ("(x >> 3) + (x << 5)", &[Rotate]),
+            ("(x << s) | (x >> (32 - s))", &[Rotate]),
+            ("(x >> (31 ^ s)) | (x << s)", &[Rotate]),
+            ("(x << 8) | (x >> 23)", &[]),
+            ("(x << 8) | (x << 24)", &[]),
+            ("(x << 8) | (y >> 24)", &[]),
+            ("(x << s) | (x >> (32 - t))", &[]),
+            ("(x << s) | (x >> (30 - s))", &[]),
+            ("(x << s) | (x >> t)", &[]),
+            ("f64::NAN as u8", &[Nan]),
+            ("(0.0 / 0.0) as Int", &[Nan]),
+            ("(f64::INFINITY - f64::INFINITY) as u8", &[Nan]),
+            ("f64::NAN as f32", &[]),
+            ("f64::INFINITY as u8", &[]),
+            ("N as u8", &[]),
+            ("(A + 1) as u8", &[]),
+            ("1.5 as u8", &[]),
+            ("(x / 0.0) as u8", &[]),
+        ] {
+            assert_eq!(found(&format!("fn f() {{ let _ = {text}; }}")), lints, "{text}");
+            assert_eq!(found(&format!("fn f() {{ m!({text}); }}")), lints, "m!({text})");
+        }
     }
 
     #[test]

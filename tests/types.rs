@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const LINTS: [&str; 45] = [
+const LINTS: [&str; 49] = [
     "clippy::absurd_extreme_comparisons",
     "clippy::approx_constant",
     "clippy::await_holding_lock",
     "clippy::await_holding_refcell_ref",
     "clippy::bad_bit_mask",
+    "clippy::cast_nan_to_int",
     "clippy::chars_last_cmp",
     "clippy::chars_next_cmp",
     "clippy::cmp_null",
@@ -18,6 +19,7 @@ const LINTS: [&str; 45] = [
     "clippy::disallowed_macros",
     "clippy::disallowed_methods",
     "clippy::disallowed_types",
+    "clippy::duration_subsec",
     "clippy::erasing_op",
     "clippy::expect_used",
     "clippy::explicit_write",
@@ -31,6 +33,8 @@ const LINTS: [&str; 45] = [
     "clippy::manual_c_str_literals",
     "clippy::manual_map",
     "clippy::manual_range_contains",
+    "clippy::manual_rem_euclid",
+    "clippy::manual_rotate",
     "clippy::map_unwrap_or",
     "clippy::min_max",
     "clippy::modulo_one",
@@ -592,6 +596,83 @@ fn a_result_without_an_answer_is_said() {
     assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
     let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
     assert_eq!(lines, BTreeSet::from(["4", "5", "6", "7", "15", "16", "21", "22", "23", "24", "25", "26"]), "{err}");
+}
+
+/// The lints on the numbers beside an operator, and on a NaN that is cast, on in nagz.
+const OPERATORS: &str = "[workspace.metadata.nagz]\npreview = [\"clippy::cast_nan_to_int\", \"clippy::duration_subsec\", \
+                         \"clippy::manual_rem_euclid\", \"clippy::manual_rotate\"]\n";
+
+/// Their seeded fixtures, each kind of operand and place, what macros make of all that, and a crate that is older than `rem_euclid` in constants.
+#[test]
+fn the_lints_on_operators_are_clippys() {
+    let marked = [
+        ("cast_nan_to_int", include_str!("../fixtures/seeded/cast_nan_to_int.rs.txt")),
+        ("duration_subsec", include_str!("../fixtures/seeded/duration_subsec.rs.txt")),
+        ("manual_rem_euclid", include_str!("../fixtures/seeded/manual_rem_euclid.rs.txt")),
+        ("manual_rotate", include_str!("../fixtures/seeded/manual_rotate.rs.txt")),
+    ];
+    let dir = Dir::new("operators");
+    let member = |name: &str, rest: &str| {
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        dir.write(&format!("{name}/Cargo.toml"), &format!("{head}{rest}"));
+    };
+    let members = "[\"far\", \"far_operators\", \"old\", \"one\", \"pm\"]";
+    dir.write("Cargo.toml", &format!("[workspace]\nmembers = {members}\nresolver = \"3\"\n\n{OPERATORS}"));
+    member("far", "");
+    member("far_operators", "");
+    member("one", "[dependencies]\nfar.path = \"../far\"\nfar_operators.path = \"../far_operators\"\npm.path = \"../pm\"\n");
+    member("pm", "[lib]\nproc-macro = true\n");
+    // A constant can't call `rem_euclid` before 1.52. The `clippy.toml` of nagz would go before this one.
+    dir.write("old/Cargo.toml", "[package]\nname = \"old\"\nversion = \"0.0.0\"\nedition = \"2018\"\n")
+        .write("old/clippy.toml", "msrv = \"1.51\"\n")
+        .write("old/src/lib.rs", include_str!("types/operators_old.rs.txt"));
+    let mut lib = "#![allow(unused, arithmetic_overflow, unconditional_panic, clippy::all)]\n\
+                   #![warn(clippy::cast_nan_to_int, clippy::duration_subsec, clippy::manual_rem_euclid, clippy::manual_rotate)]\n\
+                   pub mod macros;\npub mod operators;\n"
+        .to_owned();
+    for (name, text) in marked {
+        dir.write(&format!("one/src/{name}.rs"), text);
+        lib += &format!("pub mod {name};\n");
+    }
+    dir.write("one/src/lib.rs", &lib)
+        .write("one/src/macros.rs", include_str!("types/made/operators.rs.txt"))
+        .write("one/src/operators.rs", include_str!("types/operators.rs.txt"))
+        .write("far/src/lib.rs", include_str!("types/comparisons_far.rs.txt"))
+        .write("far_operators/src/lib.rs", include_str!("types/operators_far.rs.txt"))
+        .write("pm/src/lib.rs", include_str!("types/bounds_macros.rs.txt"));
+    let out = dir.nagz(&["--types"]);
+    let (ours, clippys) = (nagz(&out), clippy(&dir));
+    assert_eq!(places(&ours), places(&clippys), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, text) in marked {
+        let file = format!("one/src/{name}.rs");
+        assert_eq!(lines_of(&ours, &file), marks(&file, text), "{file}");
+        assert!(marks(&file, text).len() > 9, "{file}");
+    }
+    for (file, least) in [("macros", 60), ("operators", 110)] {
+        assert!(lines_of(&ours, &format!("one/src/{file}.rs")).len() > least, "{file}: {ours:#?}");
+    }
+    let of_old = lines_of(&ours, "old/");
+    assert_eq!(of_old, BTreeSet::from([4, 7].map(|line| format!("old/src/lib.rs:{line} by clippy::manual_rem_euclid"))));
+}
+
+/// Operands that have no type or no value, and arguments that no macro takes: what looks like a finding is said, and nothing else is.
+#[test]
+fn an_operator_without_an_answer_is_said() {
+    let lib = "pub fn no_type(v: missing::V) {\n    let _ = v.subsec_nanos() / 1_000;\n    let _ = (v << 3) | (v >> 29);\n    \
+               let _ = v.subsec_nanos() / 7;\n    let _ = (v << 3) | (v << 29);\n    let _ = ((v % 4) + 4) % 5;\n}\n\n\
+               pub fn no_value() {\n    let _ = missing::NOT as u8;\n    let _ = (missing::NOT + 1.0) as u8;\n    let _ = 1.0 as u8;\n}\n\n\
+               pub fn no_macro(d: std::time::Duration, x: i32, y: u8, s: u32) {\n    missing!(d.subsec_nanos() / 1_000);\n    \
+               missing!(((x % 4) + 4) % 4);\n    missing!((y << 3) | (y >> 5));\n    missing!((y << s) | (y >> (8 - s)));\n    \
+               missing!(f64::NAN as u8);\n    missing!(a, (0.0 / 0.0) as u8);\n    \
+               missing!(d.subsec_nanos() / 9, ((x % 4) + 3) % 4, (y << 3) | (y >> 4), x as u8, X as u8, f64::NAN as f32);\n}\n";
+    let dir = Dir::new("operators-unknown");
+    dir.write("Cargo.toml", &format!("{PACKAGE}\n{OPERATORS}")).write("src/lib.rs", lib);
+    let out = dir.nagz(&["--types"]);
+    let err = stderr(&out);
+    assert_eq!((out.status.code(), nagz(&out)), (Some(4), Findings::new()), "{err}");
+    let lines: BTreeSet<&str> = err.lines().filter_map(|l| l.split_once("line ")?.1.split(':').next()).collect();
+    assert_eq!(lines, BTreeSet::from(["2", "3", "10", "11", "16", "17", "18", "19", "20", "21"]), "{err}");
 }
 
 /// The lints on what a future keeps, which only types answer, on in nagz.

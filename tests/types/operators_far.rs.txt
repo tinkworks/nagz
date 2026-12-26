@@ -1,0 +1,15 @@
+//! Macros that another crate calls, with a finding of their own, and what they are made of.
+pub type FarInt = u8;
+#[cfg(not(windows))]
+pub type FarCfg = u8;
+pub const FAR_NAN: f32 = f32::NAN;
+#[macro_export]
+macro_rules! far_euclid { ($x:ident) => { (($x % 4) + 4) % 4 }; }
+#[macro_export]
+macro_rules! far_rotate { ($x:expr) => {{ let x: u8 = $x; (x >> 3) | (x << 5) }}; }
+#[macro_export]
+macro_rules! far_millis { ($d:expr) => { $d.subsec_nanos() / 1_000_000 }; }
+#[macro_export]
+macro_rules! far_nan { () => { f64::NAN as u8 }; }
+#[macro_export]
+macro_rules! far_cast { ($x:expr) => { $x as u8 }; }

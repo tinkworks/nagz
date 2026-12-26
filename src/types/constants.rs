@@ -142,6 +142,7 @@ pub(super) fn is_looked_for(lint: Lint, n: Int) -> bool {
 pub(super) fn token_of(node: &SyntaxNode) -> Option<SyntaxToken> {
     match node.kind() {
         SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node.clone())?.op_token(),
+        SyntaxKind::CAST_EXPR => ast::CastExpr::cast(node.clone())?.as_token(),
         SyntaxKind::RANGE_EXPR => ast::RangeExpr::cast(node.clone())?.op_token(),
         SyntaxKind::INDEX_EXPR => ast::IndexExpr::cast(node.clone())?.l_brack_token(),
         SyntaxKind::METHOD_CALL_EXPR => ast::MethodCallExpr::cast(node.clone())?.name_ref()?.syntax().first_token(),

@@ -22,6 +22,7 @@ pub enum Lint {
     BoxCollection,
     BuiltinTypeShadow,
     ByteCharSlices,
+    CastNanToInt,
     CharsLastCmp,
     CharsNextCmp,
     CheckedConversions,
@@ -56,6 +57,7 @@ pub enum Lint {
     DuplicateMod,
     DuplicateUnderscoreArgument,
     DuplicatedAttributes,
+    DurationSubsec,
     ElidableLifetimeNames,
     ElseIfWithoutElse,
     EmptyDocs,
@@ -117,6 +119,8 @@ pub enum Lint {
     ManualNoopWaker,
     ManualRangeContains,
     ManualRangePatterns,
+    ManualRemEuclid,
+    ManualRotate,
     ManualTake,
     ManySingleCharNames,
     MapUnwrapOr,
@@ -280,6 +284,7 @@ impl Lint {
         Lint::BoxCollection,
         Lint::BuiltinTypeShadow,
         Lint::ByteCharSlices,
+        Lint::CastNanToInt,
         Lint::CharsLastCmp,
         Lint::CharsNextCmp,
         Lint::CheckedConversions,
@@ -314,6 +319,7 @@ impl Lint {
         Lint::DuplicateMod,
         Lint::DuplicateUnderscoreArgument,
         Lint::DuplicatedAttributes,
+        Lint::DurationSubsec,
         Lint::ElidableLifetimeNames,
         Lint::ElseIfWithoutElse,
         Lint::EmptyDocs,
@@ -375,6 +381,8 @@ impl Lint {
         Lint::ManualNoopWaker,
         Lint::ManualRangeContains,
         Lint::ManualRangePatterns,
+        Lint::ManualRemEuclid,
+        Lint::ManualRotate,
         Lint::ManualTake,
         Lint::ManySingleCharNames,
         Lint::MapUnwrapOr,
@@ -532,6 +540,7 @@ impl Lint {
             Lint::BoxCollection => "clippy::box_collection",
             Lint::BuiltinTypeShadow => "clippy::builtin_type_shadow",
             Lint::ByteCharSlices => "clippy::byte_char_slices",
+            Lint::CastNanToInt => "clippy::cast_nan_to_int",
             Lint::CharsLastCmp => "clippy::chars_last_cmp",
             Lint::CharsNextCmp => "clippy::chars_next_cmp",
             Lint::CheckedConversions => "clippy::checked_conversions",
@@ -566,6 +575,7 @@ impl Lint {
             Lint::DuplicateMod => "clippy::duplicate_mod",
             Lint::DuplicateUnderscoreArgument => "clippy::duplicate_underscore_argument",
             Lint::DuplicatedAttributes => "clippy::duplicated_attributes",
+            Lint::DurationSubsec => "clippy::duration_subsec",
             Lint::ElidableLifetimeNames => "clippy::elidable_lifetime_names",
             Lint::ElseIfWithoutElse => "clippy::else_if_without_else",
             Lint::EmptyDocs => "clippy::empty_docs",
@@ -627,6 +637,8 @@ impl Lint {
             Lint::ManualNoopWaker => "clippy::manual_noop_waker",
             Lint::ManualRangeContains => "clippy::manual_range_contains",
             Lint::ManualRangePatterns => "clippy::manual_range_patterns",
+            Lint::ManualRemEuclid => "clippy::manual_rem_euclid",
+            Lint::ManualRotate => "clippy::manual_rotate",
             Lint::ManualTake => "clippy::manual_take",
             Lint::ManySingleCharNames => "clippy::many_single_char_names",
             Lint::MapUnwrapOr => "clippy::map_unwrap_or",
@@ -781,6 +793,8 @@ impl Lint {
                 | Lint::AwaitHoldingLock
                 | Lint::AwaitHoldingRefcellRef
                 | Lint::BadBitMask
+                | Lint::CastNanToInt
+                | Lint::DurationSubsec
                 | Lint::ErasingOp
                 | Lint::IdentityOp
                 | Lint::ImpossibleComparisons
@@ -791,6 +805,8 @@ impl Lint {
                 | Lint::IteratorStepByZero
                 | Lint::ManualMap
                 | Lint::ManualRangeContains
+                | Lint::ManualRemEuclid
+                | Lint::ManualRotate
                 | Lint::MinMax
                 | Lint::OutOfBoundsIndexing
                 | Lint::RedundantComparisons
@@ -922,6 +938,7 @@ impl Lint {
             | Lint::BoxCollection
             | Lint::BuiltinTypeShadow
             | Lint::ByteCharSlices
+            | Lint::CastNanToInt
             | Lint::CharsLastCmp
             | Lint::CharsNextCmp
             | Lint::CmpNull
@@ -944,6 +961,7 @@ impl Lint {
             | Lint::DuplicateMod
             | Lint::DuplicateUnderscoreArgument
             | Lint::DuplicatedAttributes
+            | Lint::DurationSubsec
             | Lint::EmptyDocs
             | Lint::EmptyLineAfterDocComments
             | Lint::EmptyLineAfterOuterAttr
@@ -979,6 +997,8 @@ impl Lint {
             | Lint::ManualNoopWaker
             | Lint::ManualRangeContains
             | Lint::ManualRangePatterns
+            | Lint::ManualRemEuclid
+            | Lint::ManualRotate
             | Lint::ManualTake
             | Lint::MatchSingleBinding
             | Lint::MisrefactoredAssignOp
@@ -1064,6 +1084,7 @@ impl Lint {
             | Lint::DeprecatedCfgAttr
             | Lint::DoubleComparisons
             | Lint::DoubleParens
+            | Lint::DurationSubsec
             | Lint::ExcessiveNesting
             | Lint::ExplicitWrite
             | Lint::ExtraUnusedLifetimes
@@ -1074,6 +1095,7 @@ impl Lint {
             | Lint::ManualCStrLiterals
             | Lint::ManualNoopWaker
             | Lint::ManualRangePatterns
+            | Lint::ManualRemEuclid
             | Lint::ManualTake
             | Lint::MatchSingleBinding
             | Lint::NeedlessArbitrarySelfType
@@ -1159,6 +1181,7 @@ impl Lint {
             | Lint::ManualMap
             | Lint::ManualNonExhaustive
             | Lint::ManualRangeContains
+            | Lint::ManualRotate
             | Lint::MissingEnforcedImportRenames
             | Lint::MissingSafetyDoc
             | Lint::MixedAttributesStyle
@@ -1201,6 +1224,7 @@ impl Lint {
             | Lint::AwaitHoldingRefcellRef
             | Lint::BlanketClippyRestrictionLints
             | Lint::BlockScrutinee
+            | Lint::CastNanToInt
             | Lint::CrateInMacroDef
             | Lint::DeprecatedClippyCfgAttr
             | Lint::DocNestedRefdefs
@@ -1377,6 +1401,8 @@ impl Lint {
             | Lint::AwaitHoldingLock
             | Lint::AwaitHoldingRefcellRef
             | Lint::BadBitMask
+            | Lint::CastNanToInt
+            | Lint::DurationSubsec
             | Lint::ErasingOp
             | Lint::IdentityOp
             | Lint::ImpossibleComparisons
@@ -1387,6 +1413,8 @@ impl Lint {
             | Lint::IteratorStepByZero
             | Lint::ManualMap
             | Lint::ManualRangeContains
+            | Lint::ManualRemEuclid
+            | Lint::ManualRotate
             | Lint::MinMax
             | Lint::OutOfBoundsIndexing
             | Lint::RedundantComparisons
