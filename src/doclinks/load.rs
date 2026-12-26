@@ -178,7 +178,7 @@ pub(super) fn load(root: &Path, packages: &[String], args: &config::Flags) -> Re
     let asserts = |p: &Package| args.profile.debug_assertions(&manifest, &p.name, metadata.workspace_members.contains(&p.id));
     let without: Vec<&Package> = metadata.packages.iter().filter(|p| !asserts(p)).collect();
     let names: Vec<&str> = without.iter().map(|p| p.name.as_str()).collect();
-    let build = Build { without: &names, tests: false, threads: 1 };
+    let build = Build { without: &names, tests: false, threads: 1, flags: None };
     let (mut db, vfs) = database(&metadata.workspace_root, &build).map_err(Error::Load)?;
     let cfgs = cfg_args(&args.rustdoc);
     let mut crates = Vec::new();

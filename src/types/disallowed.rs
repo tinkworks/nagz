@@ -72,6 +72,11 @@ impl Wanted {
         Wanted { lints, paths, names, ..Wanted::default() }
     }
 
+    /// Whether `other` looks for the same, before a workspace was read for it.
+    pub(super) fn is_as(&self, other: &Wanted) -> bool {
+        self.lints == other.lints && self.paths == other.paths
+    }
+
     /// These for the lints that `keep` takes.
     pub(super) fn only(&self, keep: impl Fn(Lint) -> bool) -> Wanted {
         Wanted { lints: self.lints.iter().copied().filter(|lint| keep(*lint)).collect(), ..self.clone() }

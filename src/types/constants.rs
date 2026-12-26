@@ -499,7 +499,7 @@ fn may_erase(body: &ExpressionStore, op: ArithOp, left: ExprId, right: ExprId) -
 }
 
 /// Clippy's `same_type_modulo_regions`.
-fn is_same(a: Ty<'_>, b: Ty<'_>) -> bool {
+pub(super) fn is_same(a: Ty<'_>, b: Ty<'_>) -> bool {
     let args = |a: GenericArgs<'_>, b: GenericArgs<'_>| {
         a.types().count() == b.types().count()
             && a.types().zip(b.types()).all(|(a, b)| is_same(a, b))

@@ -150,7 +150,7 @@ impl Expansion<'_> {
     }
 
     /// The macro whose definition wrote `token`: none for what a file has.
-    fn writer(&self, token: &SyntaxToken) -> Option<MacroCallId> {
+    pub(super) fn writer(&self, token: &SyntaxToken) -> Option<MacroCallId> {
         self.call.expansion_span_map(self.db).span_at(token.text_range().start()).ctx.outer_expn(self.db).map(MacroCallId::from)
     }
 
@@ -307,6 +307,14 @@ impl Expansion<'_> {
     /// The expansion that `file` is, if it is one.
     fn around(&self, file: HirFileId) -> Option<Expansion<'_>> {
         file.macro_file().map(|call| Expansion { db: self.db, spans: self.spans, call })
+    }
+
+    /// The macro whose definition rustc has the expression `node` in, or none for a file: its `SyntaxContext`.
+    pub(super) fn context(&self, node: &SyntaxNode) -> Option<MacroCallId> {
+        match self.place(node) {
+            Some((_, true)) => Some(self.call),
+            _ => self.writer(&self.written_tokens(node).into_iter().next()?),
+        }
     }
 
     /// Whether the definition has a `$name:ident` or a `$name:path` for `token`: rustc has what that begins in the definition.
