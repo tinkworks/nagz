@@ -1,0 +1,69 @@
+//! What `impossible_comparisons` finds: two comparisons of one thing with constants that no value of it is between.
+#![allow(dead_code, unused, unused_comparisons, unused_parens, clippy::all)]
+#![warn(clippy::impossible_comparisons)]
+
+const LOW: i32 = 4;
+const HIGH: i32 = 5;
+
+struct Code {
+    n: i32,
+}
+
+macro_rules! same {
+    ($($t:tt)*) => { $($t)* };
+}
+
+macro_rules! never {
+    ($x:ident) => { $x < 1 && $x > 9 }; //~ clippy::impossible_comparisons
+}
+
+fn numbers(x: i32) {
+    let _ = x < 4 && x > 5; //~ clippy::impossible_comparisons
+    let _ = x > 5 && x <= 4; //~ clippy::impossible_comparisons
+    let _ = 4 >= x && 5 < x; //~ clippy::impossible_comparisons
+}
+
+fn numbers_2(x: i32) {
+    let _ = x < LOW && x > HIGH; //~ clippy::impossible_comparisons
+    let _ = x < 5 && x > 5; //~ clippy::impossible_comparisons
+    let _ = x >= 5 && x < 5; //~ clippy::impossible_comparisons
+}
+
+fn other_types(f: f64, s: &str, a: [u8; 2]) {
+    let _ = f < 0.5 && f > 1.5; //~ clippy::impossible_comparisons
+    let _ = s < "a" && s > "b"; //~ clippy::impossible_comparisons
+    let _ = a < [1, 2] && a > [2, 1]; //~ clippy::impossible_comparisons
+}
+
+fn of_more_than_a_variable(c: &Code, v: &[i32], i: usize) {
+    let _ = c.n < 4 && c.n > 5; //~ clippy::impossible_comparisons
+    let _ = v[i + 1] < 4 && v[1 + i] > 5; //~ clippy::impossible_comparisons
+    let _ = (-c.n as i64) < 4 && (-c.n as i64) > 5; //~ clippy::impossible_comparisons
+}
+
+fn in_macros(x: i32) {
+    let _ = never!(x);
+    let _ = same!(x < 4 && x > 5); //~ clippy::impossible_comparisons
+    let _ = same!(x) < 4 && x > 5; //~ clippy::impossible_comparisons
+}
+
+fn fine(x: i32, y: i32, v: &[i32]) {
+    let _ = x > 4 && x < 5;
+    let _ = x <= 5 && x >= 5;
+    let _ = x < 4 || x > 5;
+}
+
+fn fine_2(x: i32, y: i32, v: &[i32]) {
+    let _ = x < 4 && y > 5;
+    let _ = v.len() < 4 && v.len() > 5;
+    let _ = x < 4 && x == 5;
+}
+
+const fn constant(x: i32) -> bool {
+    x < 4 && x > 5 //~ clippy::impossible_comparisons
+}
+
+#[allow(clippy::impossible_comparisons)]
+fn allowed(x: i32) {
+    let _ = x < 4 && x > 5;
+}

@@ -7,3 +7,5 @@ macro_rules! far_mask { ($x:expr) => { $x & 1 == 2 }; }
 macro_rules! far_absurd { ($x:expr) => { $x < 0 }; }
 #[macro_export]
 macro_rules! far_same { ($($t:tt)*) => { $($t)* }; }
+#[macro_export]
+macro_rules! far_pair { ($x:expr) => {{ let x = $x; x < 1 && x > 9 }}; }
