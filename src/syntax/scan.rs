@@ -38,7 +38,7 @@ pub(crate) struct Names {
     /// `Option as ..` is somewhere: an import that gives `Option` another name.
     pub(crate) option_renamed: bool,
     /// Which of [`ON_DEMAND`] the file names, a bit for each: an attribute that sets the level of one does.
-    on_demand: u32,
+    on_demand: u64,
     /// Four slashes are in a token: every comment that starts with them, which nearly no file has, and some strings.
     pub(crate) four_slashes: bool,
 }
@@ -47,15 +47,20 @@ pub(crate) struct Names {
 /// don't look where nothing does ([`wanted`]).
 pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::AsConversions,
+    Lint::AsPointerUnderscore,
     Lint::AsUnderscore,
     Lint::CfgNotTest,
     Lint::DecimalLiteralRepresentation,
     Lint::ElseIfWithoutElse,
+    Lint::EmptyDrop,
+    Lint::EmptyStructsWithBrackets,
     Lint::ExpectUsed,
     Lint::FieldScopedVisibilityModifiers,
     Lint::ImplTraitInParams,
     Lint::IndexingSlicing,
     Lint::InlineTraitBounds,
+    Lint::MapErrIgnore,
+    Lint::MissingAssertMessage,
     Lint::Panic,
     Lint::PanicInResultFn,
     Lint::PartialPubFields,
@@ -64,12 +69,16 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::PubWithShorthand,
     Lint::PubWithoutShorthand,
     Lint::QuestionMarkUsed,
+    Lint::RedundantTestPrefix,
     Lint::RefPatterns,
     Lint::SemicolonInsideBlock,
     Lint::SemicolonOutsideBlock,
     Lint::SeparatedLiteralSuffix,
     Lint::SingleCharLifetimeNames,
+    Lint::StringLitCharsAny,
     Lint::StringSlice,
+    Lint::SuspiciousXorUsedAsPow,
+    Lint::TestsOutsideTestModule,
     Lint::Unimplemented,
     Lint::UnnecessarySelfImports,
     Lint::UnneededFieldPattern,
@@ -79,10 +88,10 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
 ];
 
 /// All of [`ON_DEMAND`].
-const ALL_ON_DEMAND: u32 = on_demand(ON_DEMAND);
+const ALL_ON_DEMAND: u64 = on_demand(ON_DEMAND);
 
 /// The bits of `lints`. One that isn't in [`ON_DEMAND`] doesn't compile where this is a constant.
-const fn on_demand(lints: &[Lint]) -> u32 {
+const fn on_demand(lints: &[Lint]) -> u64 {
     let mut bits = 0;
     let mut i = 0;
     while i < lints.len() {
@@ -98,7 +107,7 @@ const fn on_demand(lints: &[Lint]) -> u32 {
 
 /// Some of [`ON_DEMAND`], to ask of all of them at once: a constant.
 #[derive(Clone, Copy)]
-pub(crate) struct Demand(u32);
+pub(crate) struct Demand(u64);
 
 impl Demand {
     pub(crate) const fn of(lints: &[Lint]) -> Demand {
@@ -140,7 +149,7 @@ pub(crate) fn wanted(lint: Lint) -> bool {
 }
 
 /// Which of [`ON_DEMAND`] `word` names after `clippy::`.
-fn named_on_demand(word: &str) -> u32 {
+fn named_on_demand(word: &str) -> u64 {
     // The groups that they are in.
     if matches!(word, "nursery" | "restriction") {
         return ALL_ON_DEMAND;

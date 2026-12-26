@@ -1,0 +1,81 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::missing_assert_message)]
+
+const A: () = assert!(1 == 1); //~ clippy::missing_assert_message
+
+const fn constant(a: bool) {
+    assert!(a); //~ clippy::missing_assert_message
+    debug_assert!(a); //~ clippy::missing_assert_message
+}
+
+fn values(a: u8, b: (u8, u8)) {
+    assert_eq!(a, 1); //~ clippy::missing_assert_message
+    assert_ne!(b, (1, 2),); //~ clippy::missing_assert_message
+    debug_assert_eq!(a, 1); //~ clippy::missing_assert_message
+    debug_assert_ne!(a, 2); //~ clippy::missing_assert_message
+}
+
+fn messages(a: bool, b: u8) {
+    assert!(a, "a");
+    assert!(a, "");
+    assert_eq!(b, 1, "b is {}", b);
+    debug_assert_ne!(b, 2, "{b}");
+}
+
+fn commas(a: Vec<(u8, u8)>) {
+    assert!(a.iter().all(|(b, c)| b == c)); //~ clippy::missing_assert_message
+    assert!(a.iter().fold(true, |b, c| b && c.0 == 1)); //~ clippy::missing_assert_message
+    assert!(std::collections::HashMap::<u8, u8>::new().is_empty()); //~ clippy::missing_assert_message
+    assert!(a.is_empty(),); //~ clippy::missing_assert_message
+}
+
+fn paths(a: bool) {
+    std::assert!(a); //~ clippy::missing_assert_message
+    core::assert_eq!(a, true); //~ clippy::missing_assert_message
+    assert![a]; //~ clippy::missing_assert_message
+    assert! { a } //~ clippy::missing_assert_message
+}
+
+fn places(a: bool) {
+    let b = || assert!(a); //~ clippy::missing_assert_message
+    let c = Some(assert!(a)); //~ clippy::missing_assert_message
+    if a { assert!(a) } //~ clippy::missing_assert_message
+    #[allow(unused)] assert!(a); //~ clippy::missing_assert_message
+}
+
+fn in_arguments(a: bool) {
+    let b = vec![{ assert!(a); 1 }]; //~ clippy::missing_assert_message
+    let c = vec![(assert!(a), 1)]; //~ clippy::missing_assert_message
+    println!("{}", { assert!(a); 1 }); //~ clippy::missing_assert_message
+}
+
+fn whole_arguments(a: bool) {
+    let b = vec![assert!(a)];
+    let c = dbg!(assert!(a));
+    println!("{:?}", assert!(a));
+    let d = matches!(assert!(a), ());
+}
+
+async fn asked(a: impl Future<Output = bool>, b: bool) {
+    assert!(a.await); //~ clippy::missing_assert_message
+    assert_eq!(b, if b { panic!("b") } else { true }); //~ clippy::missing_assert_message
+}
+
+#[test]
+fn a_test() {
+    assert!(1 == 1);
+    fn inner(a: bool) { assert!(a) }
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper(a: bool) { assert!(a) }
+}
+
+#[cfg(all(test, not(any())))]
+mod other_tests {
+    fn helper(a: bool) {
+        assert!(a); //~ clippy::missing_assert_message
+    }
+}

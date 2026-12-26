@@ -10,6 +10,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ),
     ("clippy::approx_constant", "pub fn f_N() -> f64 {\n    3.1415926\n}"),
     ("clippy::as_conversions", "pub fn f_N(x: u8) -> u32 {\n    x as u32\n}"),
+    ("clippy::as_pointer_underscore", "pub fn f_N(x: &u8) -> *const u8 {\n    x as *const _\n}"),
     ("clippy::as_underscore", "pub fn f_N(x: u8) -> u32 {\n    x as _\n}"),
     ("clippy::block_scrutinee", "pub fn f_N(x: u8) -> u8 {\n    match { x } {\n        0 => 1,\n        _ => 2,\n    }\n}"),
     (
@@ -48,9 +49,11 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
         "clippy::else_if_without_else",
         "pub fn f_N(a: bool, b: bool) {\n    if a {\n        f_N(b, a);\n    } else if b {\n        f_N(a, a);\n    }\n}",
     ),
+    ("clippy::empty_drop", "pub struct D_N;\n---\nimpl Drop for D_N {\n    fn drop(&mut self) {}\n}"),
     ("clippy::empty_line_after_doc_comments", "/// Docs.\n\npub fn f_N() {}"),
     ("clippy::empty_line_after_outer_attr", "#[inline]\n\npub fn f_N() {}"),
     ("clippy::empty_loop", "pub fn f_N() {\n    loop {}\n}"),
+    ("clippy::empty_structs_with_brackets", "pub struct S_N {}"),
     (
         "clippy::enum_glob_use",
         "mod eg_N {\n    pub enum Eg {\n        Aa,\n        Bb,\n    }\n}\n---\npub fn f_N(e: eg_N::Eg) -> u8 {\n    use self::eg_N::Eg::*;\n    match e {\n        Aa => 1,\n        Bb => 2,\n    }\n}",
@@ -101,8 +104,10 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
         "clippy::manual_take",
         "pub fn f_N(mut x: bool) -> bool {\n    let y = if x {\n        x = false;\n        true\n    } else {\n        false\n    };\n    x || y\n}",
     ),
+    ("clippy::map_err_ignore", "pub fn f_N(x: Result<u8, u8>) -> Result<u8, u16> {\n    x.map_err(|_| 1)\n}"),
     ("clippy::match_single_binding", "pub fn f_N(x: u8) -> u8 {\n    match x {\n        y => y + 1,\n    }\n}"),
     ("clippy::misrefactored_assign_op", "pub fn f_N(mut a: u8, b: u8) -> u8 {\n    a += a + b;\n    a\n}"),
+    ("clippy::missing_assert_message", "pub fn f_N(x: u8) {\n    assert!(x > 1);\n}"),
     ("clippy::mistyped_literal_suffixes", "pub fn f_N() -> f32 {\n    1E2_32\n}"),
     ("clippy::mixed_case_hex_literals", "pub fn f_N() -> u32 {\n    0x1aB\n}"),
     ("clippy::modulo_one", "pub fn f_N(x: u8) -> u8 {\n    x % 1\n}"),
@@ -159,6 +164,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
         "pub fn f_N(o: Option<u8>) -> u8 {\n    match o {\n        Some(x @ _) => x,\n        None => 0,\n    }\n}",
     ),
     ("clippy::redundant_static_lifetimes", "pub const C_N: &'static str = \"a\";"),
+    ("clippy::redundant_test_prefix", "#[test]\nfn test_f_N() {}"),
     (
         "clippy::ref_patterns",
         "#[warn(clippy::ref_patterns)]\npub fn f_N(x: &Option<u8>) -> u8 {\n    match *x {\n        Some(ref y) => *y,\n        None => 0,\n    }\n}",
@@ -178,6 +184,7 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
     ("clippy::similar_names", "pub fn f_N() -> u8 {\n    let hello = 1;\n    let hallo = 2;\n    hello + hallo\n}"),
     ("clippy::single_char_lifetime_names", "pub struct S_N<'a>(pub &'a u8);"),
     ("clippy::single_element_loop", "pub fn f_N() {\n    for x in &[1u8] {\n        let _ = x;\n    }\n}"),
+    ("clippy::string_lit_chars_any", "pub fn f_N(c: char) -> bool {\n    \"abc\".chars().any(|x| x == c)\n}"),
     ("clippy::string_slice", "pub fn f_N(s: &str) -> &str {\n    &s[1..]\n}"),
     ("clippy::struct_excessive_bools", "struct S_N {\n    a: bool,\n    b: bool,\n    c: bool,\n    d: bool,\n}"),
     (
@@ -191,8 +198,10 @@ pub(crate) const SNIPPETS: &[(&str, &str)] = &[
         "pub struct S_N(pub u8);\n---\nimpl ::std::ops::AddAssign for S_N {\n    fn add_assign(&mut self, o: Self) {\n        self.0 -= o.0;\n    }\n}",
     ),
     ("clippy::suspicious_unary_op_formatting", "pub fn f_N(a: i32) -> bool {\n    a >- 30\n}"),
+    ("clippy::suspicious_xor_used_as_pow", "pub fn f_N() -> u32 {\n    2 ^ 16\n}"),
     ("clippy::tabs_in_doc_comments", "/// a\tb\npub fn f_N() {}"),
     ("clippy::test_attr_in_doctest", "/// ```\n/// #[test]\n/// fn t() {}\n/// ```\npub fn f_N() {}"),
+    ("clippy::tests_outside_test_module", "#[test]\nfn f_N() {}"),
     (
         "clippy::to_string_trait_impl",
         "pub struct S_N;\n---\nimpl ToString for S_N {\n    fn to_string(&self) -> String {\n        String::new()\n    }\n}",

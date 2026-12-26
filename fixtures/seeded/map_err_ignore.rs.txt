@@ -1,0 +1,60 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::map_err_ignore)]
+
+use std::io::Write;
+use std::task::Poll;
+
+type Outcome = Result<u8, u8>;
+
+fn plain(a: Outcome) {
+    let b = a.map_err(|_| ()); //~ clippy::map_err_ignore
+    let c = a.map_err(|_: u8| -> u8 { 1 }); //~ clippy::map_err_ignore
+    let d = (a).map_err((|(_)| 1)); //~ clippy::map_err_ignore
+}
+
+fn chains(a: Result<Outcome, u8>) -> Outcome {
+    let b = "1".parse::<u8>().map_err(|_| 1u8)?; //~ clippy::map_err_ignore
+    let c = a?
+        .map(|b| b)
+        .map_err(|_| 1u8); //~ clippy::map_err_ignore
+    a?.map_err(|_| 1u8) //~ clippy::map_err_ignore
+}
+
+async fn awaited(a: impl Future<Output = Outcome>) {
+    let b = a.await.map_err(|_| 1); //~ clippy::map_err_ignore
+}
+
+fn in_arguments(a: Outcome) {
+    println!("{:?}", a.map_err(|_| 1)); //~ clippy::map_err_ignore
+}
+
+fn named(a: Outcome) {
+    let b = a.map_err(|_error| 1);
+    let c = a.map_err(|error| error);
+    let d = a.map_err(u32::from);
+}
+
+fn other_closures(a: Outcome) {
+    let b = a.map_err(move |_| 1);
+    let c = a.map_err({ |_| 1 });
+    let d = a.map_err(async |_| 1);
+    let e = Result::map_err(a, |_| 1);
+}
+
+fn of_a_macro(a: Outcome, w: &mut Vec<u8>) {
+    let b = write!(w, "a").map_err(|_| 1);
+    let c = dbg!(a).map_err(|_| 1);
+}
+
+struct Ready;
+
+impl Ready {
+    fn poll_ready(&self) -> Poll<Outcome> {
+        Poll::Ready(Ok(1))
+    }
+}
+
+fn polled(a: Ready) {
+    let b = a.poll_ready().map_err(|_| 1);
+}

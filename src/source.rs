@@ -59,7 +59,7 @@ pub fn lint_source(text: &str, config: &Config) -> Vec<Finding> {
 /// As [`lint_source_with`] does.
 #[must_use]
 pub fn lint_source_in(text: &str, config: &Config, in_test_file: bool) -> Vec<Finding> {
-    lint_source_with(text, config, &Inherited { attrs: Vec::new(), test: in_test_file, test_code: in_test_file })
+    lint_source_with(text, config, &Inherited { test: in_test_file, test_code: in_test_file, ..Inherited::default() })
 }
 
 /// [`lint_source`] for a file that inherits `above` from the modules that declare it: their
@@ -1224,7 +1224,7 @@ fn levels(
         Lint::IndexingSlicing => config.allow_indexing_slicing_in_tests,
         Lint::Panic => config.allow_panic_in_tests,
         // Never in tests, whatever the options say: clippy's `is_in_test`.
-        Lint::DisallowedNames | Lint::ExplicitWrite | Lint::ImplTraitInParams => true,
+        Lint::DisallowedNames | Lint::ExplicitWrite | Lint::ImplTraitInParams | Lint::MissingAssertMessage => true,
         Lint::PrintLiteral | Lint::PrintStderr | Lint::PrintStdout | Lint::PrintWithNewline | Lint::PrintlnEmptyString => {
             config.allow_print_in_tests
         }
@@ -1270,6 +1270,7 @@ fn levels(
         // clippy leaves a build script's prints to it: that is how it talks to cargo.
         if (lint == Lint::SingleComponentPathImports && !view.private)
             || (lint == Lint::PrintStdout && view.builds == Builds::Script)
+            || (lint == Lint::TestsOutsideTestModule && (view.above.cfg_test || own.iter().chain(&*inner.attrs).any(|a| is_cfg_test(a))))
             || (lint == Lint::PubUnderscoreFields && !view.open && !crates[at].config.item_lints.all_pub_fields)
             || (view.hidden && node.kind() == SyntaxKind::SOURCE_FILE && crate::syntax::is_doc_lint(lint))
         {
@@ -1459,6 +1460,11 @@ pub(crate) fn is_test_attr(attr: &str) -> bool {
         Some(rest) => cfg::split(rest).into_iter().skip(1).any(is_test_attr),
         None => attr == "cfg(test)" || attr_name(attr).contains("test"),
     }
+}
+
+/// Is the attribute `#[cfg(test)]`, with nothing more in the `cfg`, or a `cfg_attr` that gives it?
+pub(crate) fn is_cfg_test(attr: &str) -> bool {
+    attr == "cfg(test)" || cfg_attr(attr).is_some_and(|(_, given)| given.into_iter().any(is_cfg_test))
 }
 
 /// Is the attribute `#[test]`, or one such as `#[tokio::test]` that writes it: is what it is on in a test build alone?
