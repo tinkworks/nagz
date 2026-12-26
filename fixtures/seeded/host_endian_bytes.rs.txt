@@ -1,0 +1,48 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::host_endian_bytes)]
+
+fn methods(a: u16, b: &i128, c: f32) {
+    let x = a.to_ne_bytes(); //~ clippy::host_endian_bytes
+    let x = (*b).to_ne_bytes(); //~ clippy::host_endian_bytes
+    let x = c.to_ne_bytes(); //~ clippy::host_endian_bytes
+    let x = 1u8.to_ne_bytes().len(); //~ clippy::host_endian_bytes
+}
+
+fn functions(a: [u8; 4]) {
+    let x = u32::from_ne_bytes(a); //~ clippy::host_endian_bytes
+    let x = <u32>::from_ne_bytes(a); //~ clippy::host_endian_bytes
+    let x = Some(a).map(f32::from_ne_bytes); //~ clippy::host_endian_bytes
+    let x = i32::to_ne_bytes(1); //~ clippy::host_endian_bytes
+}
+
+type Id = u32;
+
+fn of_an_alias(a: Id) {
+    let x = Id::from_ne_bytes([0; 4]); //~ clippy::host_endian_bytes
+    let x = a.to_ne_bytes(); //~ clippy::host_endian_bytes
+}
+
+trait Read { fn read(a: [u8; 4]) -> Self; fn write(self) -> [u8; 4]; }
+
+impl Read for u32 {
+    fn read(a: [u8; 4]) -> Self { Self::from_ne_bytes(a) } //~ clippy::host_endian_bytes
+    fn write(self) -> [u8; 4] { self.to_ne_bytes() } //~ clippy::host_endian_bytes
+}
+
+fn in_arguments(a: u8, b: Vec<u16>) {
+    println!("{:?} {:?}", a.to_ne_bytes(), u8::from_ne_bytes([1])); //~ clippy::host_endian_bytes
+    let x = vec![b[0].to_ne_bytes()]; //~ clippy::host_endian_bytes
+    let x = b.iter().flat_map(|v| v.to_ne_bytes()); //~ clippy::host_endian_bytes
+}
+
+struct Own(u8);
+
+impl Own {
+    fn from_ne_bytes(a: [u8; 1]) -> Own { Own(a[0]) }
+}
+
+fn of_another_type(a: [u8; 1]) {
+    let x = Own::from_ne_bytes(a);
+    let x = a.to_vec();
+}

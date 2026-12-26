@@ -12,6 +12,7 @@ mod bit_masks;
 pub(crate) mod blocks;
 mod borrows;
 pub(crate) mod branches;
+pub(crate) mod calls;
 pub(crate) mod cognitive;
 pub(crate) mod constructs;
 pub(crate) mod declarations;
@@ -360,6 +361,7 @@ static FAMILIES: &[Family] = {
         declared("usages", usages::wants, |node, at, sink| usages::check(node, at.config, at.outside, sink)).of(usages::LINTS),
         declared("constructs", constructs::wants, |node, at, sink| constructs::check(node, at.config, at.outside, sink))
             .of(constructs::LINTS),
+        declared("calls", calls::wants, |node, at, sink| calls::check(node, at.config, at.outside, sink)).of(calls::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));
@@ -631,7 +633,7 @@ mod tests {
     }
 
     /// `lint`'s places in `text` with `config`, the other lints allowed.
-    fn places_with(lint: Lint, text: &str, mut config: Config) -> Vec<(u32, u32)> {
+    pub(super) fn places_with(lint: Lint, text: &str, mut config: Config) -> Vec<(u32, u32)> {
         for &other in Lint::ALL {
             config.set(other, Level::Allow);
         }

@@ -68,7 +68,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 
 /// Is code that `node` is in checked: what a build has, and with `--check-cfg-off` what the run here is known to leave out? What nagz can't
 /// tell of isn't.
-fn is_checked(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
+pub(super) fn is_checked(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
     if is_built(node, config, outside) {
         return true;
     }

@@ -12,6 +12,7 @@ bindings = { allocations = 6107, calls = 1330, lints = ["clippy::disallowed_name
 bit_masks = { allocations = 780, calls = 279, lints = ["clippy::decimal_bitwise_operands"] }
 branches = { allocations = 5112, calls = 810, lints = ["clippy::same_functions_in_if_condition", "clippy::unnested_or_patterns"], why = "over the budget when it was set (2026-12-21): the conditions of each `if` against each other, and the patterns of each arm, `let` and parameter for or-patterns that can be nested" }
 builtin_type_shadow = { allocations = 4, calls = 3, lints = ["clippy::builtin_type_shadow"] }
+calls = { allocations = 1962, calls = 3169, lints = ["clippy::big_endian_bytes", "clippy::create_dir", "clippy::empty_enums", "clippy::host_endian_bytes", "clippy::little_endian_bytes", "clippy::map_with_unused_argument_over_ranges", "clippy::string_lit_as_bytes", "clippy::try_err"] }
 casts_and_ranges = { allocations = 50, calls = 9, lints = ["clippy::needless_parens_on_range_literals", "clippy::zero_ptr"] }
 collapsible_else_if = { allocations = 606, calls = 92, lints = ["clippy::collapsible_else_if"] }
 comparisons = { allocations = 1326, calls = 187, lints = ["clippy::chars_last_cmp", "clippy::chars_next_cmp", "clippy::cmp_null", "clippy::modulo_one"] }
@@ -99,4 +100,5 @@ unused_async = { allocations = 1157, calls = 120, lints = ["clippy::unused_async
 unused_self = { allocations = 3519, calls = 120, lints = ["clippy::unused_self"], why = "over the budget when it was set (2026-12-20): looks for `self` in the body of each method that takes it" }
 unwrap_and_bytes = { allocations = 6691, calls = 1430, lints = ["clippy::byte_char_slices", "clippy::expect_used", "clippy::unwrap_used"], why = "over the budget when it was set (2026-12-20): reads the receiver and the arguments of each method call" }
 usages = { allocations = 9824, calls = 2638, lints = ["clippy::as_conversions", "clippy::as_underscore", "clippy::cfg_not_test", "clippy::decimal_literal_representation", "clippy::impl_trait_in_params", "clippy::inline_trait_bounds", "clippy::question_mark_used", "clippy::ref_patterns", "clippy::semicolon_inside_block", "clippy::semicolon_outside_block", "clippy::unused_rounding"] }
+use_debug = { allocations = 11, calls = 2, lints = ["clippy::use_debug"] }
 useless_concat = { allocations = 0, calls = 93, lints = ["clippy::useless_concat"], why = "the lints of batch 12 look for `|`, `&&`, `max_value` and `if` in the arguments of std's macros, so more calls are read (2026-12-21)" }
