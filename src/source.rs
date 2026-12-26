@@ -794,7 +794,7 @@ fn lint_for(
     let outside = tokens::Scope::default();
     crate::work::metered("names_scan", || {
         let above = || crates[at].views.iter().flat_map(|v| &v.above.attrs);
-        crate::syntax::scan::enter(file.syntax(), |lint| config.may_report(lint, above()));
+        crate::syntax::scan::enter(file.syntax(), crates[at].seen, |lint| config.may_report(lint, above()));
     });
     let names = tokens::Names::new(own.year);
     for node in walk::nodes(file.syntax(), |kind| wants(kind) || crate::syntax::wants(kind)) {
@@ -1170,12 +1170,12 @@ fn complexity(ty: &ast::Type, parameter: bool, config: &Config, at: &mut Sink<'_
 }
 
 /// Is `node` an item of an `impl Trait for T`?
-fn in_trait_impl(node: &SyntaxNode) -> bool {
+pub(crate) fn in_trait_impl(node: &SyntaxNode) -> bool {
     node.parent().and_then(|list| list.parent()).and_then(ast::Impl::cast).is_some_and(|i| i.trait_().is_some())
 }
 
 /// Is `node` an item of an `extern` block, which declares and doesn't define?
-fn in_extern_block(node: &SyntaxNode) -> bool {
+pub(crate) fn in_extern_block(node: &SyntaxNode) -> bool {
     node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXTERN_ITEM_LIST)
 }
 

@@ -30,6 +30,18 @@ cp "$here/rust-toolchain.toml" "$work/"
 (cd "$work" && cargo clippy --all-targets --message-format=json --quiet > "$work/out.json" 2> "$work/err.txt") || { cat "$work/err.txt" >&2; exit 1; }
 python3 -I - "$work/out.json" "$work/src" <<'PY'
 import json, os, sys
+# rustc's own lints that nagz ports.
+RUSTC = {
+    "ellipsis_inclusive_range_patterns",
+    "non_camel_case_types",
+    "non_snake_case",
+    "non_upper_case_globals",
+    "redundant_semicolons",
+    "unsafe_code",
+    "unused_doc_comments",
+    "unused_labels",
+    "while_true",
+}
 marks = set()
 for name in sorted(os.listdir(sys.argv[2])):
     if name == "lib.rs":
@@ -45,7 +57,7 @@ for line in open(sys.argv[1]):
     if m.get("reason") != "compiler-message":
         continue
     c = m["message"].get("code")
-    if not c or not (c["code"].startswith("clippy::") or c["code"] == "unsafe_code"):
+    if not c or not (c["code"].startswith("clippy::") or c["code"] in RUSTC):
         continue
     spans = [s for s in m["message"]["spans"] if s["is_primary"]]
     found.add((os.path.basename(spans[0]["file_name"]), spans[0]["line_start"], c["code"]))
@@ -268,8 +280,7 @@ wanted = {m[2] for m in marks} | {
     "clippy::writeln_empty_string",
     "clippy::zero_prefixed_literal",
     "clippy::zero_ptr",
-    "unsafe_code",
-}
+} | RUSTC
 found = {f for f in found if f[2] in wanted}
 for f in sorted(marks - found): print("marked, clippy silent:", f)
 for f in sorted(found - marks): print("clippy fires, unmarked:", f)

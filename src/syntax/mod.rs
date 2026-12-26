@@ -13,6 +13,7 @@ pub(crate) mod blocks;
 mod borrows;
 pub(crate) mod branches;
 pub(crate) mod calls;
+pub(crate) mod cases;
 pub(crate) mod cognitive;
 pub(crate) mod constructs;
 pub(crate) mod declarations;
@@ -29,6 +30,7 @@ pub(crate) mod imports;
 mod invisible;
 pub(crate) mod item_lints;
 mod items;
+pub(crate) mod leftovers;
 pub(crate) mod lifetimes;
 mod literals;
 mod macro_calls;
@@ -367,6 +369,8 @@ static FAMILIES: &[Family] = {
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
             .of(shadowing::LINTS),
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
+        declared("cases", cases::wants, |node, at, sink| cases::check(node, at.config, at.own, at.outside, sink)).of(cases::LINTS),
+        declared("leftovers", leftovers::wants, |node, at, sink| leftovers::check(node, at.config, sink)).of(leftovers::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));

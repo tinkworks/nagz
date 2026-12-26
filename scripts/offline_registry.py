@@ -60,6 +60,15 @@ def rewrite_manifest(crate):
     open(crate + "/Cargo.toml", "w").write("\n".join(out) + "\n")
 
 
+# rustc's own lints that nagz ports, which have no `clippy::`.
+RUSTC = {"ellipsis_inclusive_range_patterns", "non_camel_case_types", "non_snake_case", "non_upper_case_globals", "redundant_semicolons",
+         "unsafe_code", "unused_doc_comments", "unused_labels", "while_true"}
+
+
+def full(lint):
+    return lint if lint in RUSTC else "clippy::" + lint
+
+
 def clippy_findings(stdout, lints):
     """What clippy's JSON says about `lints`, and whether the build finished."""
     found, finished = set(), False
@@ -71,7 +80,7 @@ def clippy_findings(stdout, lints):
         finished = m.get("success", finished) if m.get("reason") == "build-finished" else finished
         msg = m.get("message")
         code = (msg or {}).get("code") or {}
-        if m.get("reason") == "compiler-message" and code.get("code", "")[8:] in lints and code["code"].startswith("clippy::"):
+        if m.get("reason") == "compiler-message" and code.get("code", "") in map(full, lints):
             for s in msg["spans"]:
                 if s["is_primary"] and s["file_name"].startswith("src/"):
                     found.add((s["file_name"], s["line_start"], s["column_start"], code["code"], msg["message"]))
@@ -80,13 +89,13 @@ def clippy_findings(stdout, lints):
 
 
 def nagz_findings(nagz, crate, lints):
-    cmd = [nagz, crate, "--preview", "all", "--check-cfg-off"] + [x for lint in lints for x in ("--force-warn", "clippy::" + lint)]
+    cmd = [nagz, crate, "--preview", "all", "--check-cfg-off"] + [x for lint in lints for x in ("--force-warn", full(lint))]
     lines = subprocess.run(cmd, capture_output=True, text=True).stdout.splitlines()
     found = set()
     for i, line in enumerate(lines):
         m = re.match(r"\s+--> (src/\S+):(\d+):(\d+)", line)
-        lint = re.search(r"`(clippy::\w+)`", lines[i + 1]) if m and i + 1 < len(lines) else None
-        if lint and lint[1][8:] in lints:
+        lint = re.search(r"`((?:clippy::)?\w+)`", lines[i + 1]) if m and i + 1 < len(lines) else None
+        if lint and lint[1] in map(full, lints):
             found.add((m[1], int(m[2]), int(m[3]), lint[1], lines[i - 1].split(": ", 1)[1]))
     return found
 
@@ -113,7 +122,7 @@ def run(args):
 
         def clippy(targets, features):
             cmd = ["cargo", "clippy", "--offline", *targets, *features, "--message-format=json", "--quiet", "--", "-A", "clippy::all"]
-            cmd += [x for lint in args.lints for x in ("--force-warn", "clippy::" + lint)]
+            cmd += [x for lint in args.lints for x in ("--force-warn", full(lint))]
             return subprocess.run(cmd, cwd=crate, env=env, capture_output=True, text=True, timeout=900)
 
         try:
@@ -231,12 +240,12 @@ def table(args):
             continue
         files = {}
         for lint, key in [(x, "both") for x in v["both"]] + [(x, "missed") for x in v["missed"]]:
-            rows[lint[3][8:]][key] += 1
+            rows[lint[3].removeprefix("clippy::")][key] += 1
         for x in v["extra"] + v["unread"]:
             if x[0] not in files:
                 files[x[0]] = open(os.path.join(matches[0], x[0]), errors="replace").read().split("\n")
             why = "unread" if x in v["unread"] else explained_by(files[x[0]], x[1]) or declared_under(matches[0], x[0]) or "unexplained"
-            rows[x[3][8:]][why] += 1
+            rows[x[3].removeprefix("clippy::")][why] += 1
     print(f"{len(result)} crates, {len(built)} built offline, {sum(v['files_read'] for v in built.values())} files read\n")
     print("| lint | both | nagz only: `cfg` off | nagz only: test code | nagz only: file not read | nagz only: unexplained | clippy only |")
     print("|---|--:|--:|--:|--:|--:|--:|")

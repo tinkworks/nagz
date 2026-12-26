@@ -616,6 +616,14 @@ mod tests {
         assert_eq!((ALGORITHM, summary.as_str()), (90, PINNED), "raise ALGORITHM, then pin the new summary");
     }
 
+    /// As [`a_summary_of_another_shape_has_another_algorithm`], for what the crate's pass reads: #254 added the place of a module's odd name
+    /// under the number that main had taken for something else, and an outline of main's hid the finding.
+    #[test]
+    fn an_outline_of_another_shape_has_another_algorithm() {
+        let outline = serde_json::to_string(&outline("mod oddName;\n", 2024)).expect("an outline serializes");
+        assert_eq!((ALGORITHM, outline.as_str()), (90, PINNED_OUTLINE), "raise ALGORITHM, then pin the new outline");
+    }
+
     /// The day `n` of the tests' clock.
     fn day(n: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_hours(24 * (20_000 + n))
@@ -860,4 +868,6 @@ mod tests {
         r#"{"inline":["a"],"inline_paths":[],"name":"b","path":null,"cfg_paths":[],"above":{"attrs":[],"test":true,"test_code":true,"cfg_test":true},"own":0,"public":false,"macro_use":false,"cfgs":["not(unix)","test"],"open":false,"hidden":false},"#,
         r#"{"inline":[],"inline_paths":[],"name":"c","path":"c.rs","cfg_paths":[],"above":{"attrs":[],"test":false,"test_code":false,"cfg_test":false},"own":0,"public":true,"macro_use":false,"cfgs":[],"open":true,"hidden":false}],"in_macros":[],"made":[],"macros":{"open":[],"by_attribute":[],"exported":false,"others":false},"loaders":{"paths":[],"names":[],"made":false,"any":false},"has_rules":false}"#,
     );
+
+    const PINNED_OUTLINE: &str = r#"{"attrs":{"levels":[],"cfg":[],"hidden":false,"test":false},"items":[{"Mod":{"name":"oddName","vis":"Private","attrs":{"levels":[],"cfg":[],"hidden":false,"test":false},"start":{"line":1,"column":1},"head":{"line":1,"column":1},"odd_name":{"line":1,"column":5},"paths":[],"items":null}}]}"#;
 }
