@@ -60,7 +60,7 @@ def findings(text):
 
 
 def compare(nagz, folder, target, max_memory):
-    """The rows of a workspace, and whether both tools have the same findings."""
+    """The rows of a workspace, and whether both tools have the same findings. `target` is for this workspace alone."""
     env = {**os.environ, "CARGO_INCREMENTAL": "0", "CARGO_TERM_COLOR": "never"}
     subprocess.run(["cargo", "fetch", "--quiet"], cwd=folder, env=env, check=True)
     on = [word for lint in LINTS for word in ("--preview", lint, "--force-warn", lint)]
@@ -72,7 +72,7 @@ def compare(nagz, folder, target, max_memory):
     }
     rows, found = [], {}
     for tool, command in tools.items():
-        here = {**env, "CARGO_TARGET_DIR": str(target / f"{folder.name}-{tool.split()[-1].strip('-')}")}
+        here = {**env, "CARGO_TARGET_DIR": str(target / tool.split()[-1].strip("-"))}
         for built in ("nothing", "dependencies"):
             if built == "dependencies":
                 subprocess.run(["cargo", "clean", "--offline", "--quiet", "--workspace"], cwd=folder, env=here, check=True)
@@ -100,7 +100,8 @@ def main():
     parser.add_argument("--max-memory", type=int)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=args.target) as target:
-        done = [compare(args.nagz.resolve(), folder.resolve(), pathlib.Path(target).resolve(), args.max_memory) for folder in args.dirs]
+        done = [compare(args.nagz.resolve(), folder.resolve(), pathlib.Path(target).resolve() / str(n), args.max_memory)
+                for n, folder in enumerate(args.dirs)]
     print("| | | built before | seconds | peak memory |\n| --- | --- | --- | ---: | ---: |")
     for name, tool, built, seconds, peak in (row for rows, _ in done for row in rows):
         print(f"| {name} | `{tool}` | {built} | {seconds:.1f} | {peak / 2**30:.1f} GB |")
