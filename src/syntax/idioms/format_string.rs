@@ -29,6 +29,8 @@ pub(super) struct Hole {
     pub(super) star: bool,
     /// Its width or its precision is the argument at an index: `{:1$}`.
     pub(super) counted: bool,
+    /// The `Debug` trait: `{:?}`, `{:#?}`, `{:x?}`.
+    pub(super) debug: bool,
 }
 
 #[derive(Debug)]
@@ -47,7 +49,7 @@ pub(super) fn parse(input: &str) -> Option<Vec<Piece>> {
 }
 
 fn pieces(input: &str) -> Result<Vec<Piece>, Refused> {
-    let mut parser = Parser { chars: input.chars().collect(), at: 0, next_argument: 0, star: false, counted: false };
+    let mut parser = Parser { chars: input.chars().collect(), at: 0, next_argument: 0, star: false, counted: false, debug: false };
     let mut out: Vec<Piece> = Vec::new();
     let text = |out: &mut Vec<Piece>, more: &str| match out.last_mut() {
         Some(Piece::Text(last)) => last.push_str(more),
@@ -98,6 +100,8 @@ struct Parser {
     /// Of the placeholder that is read: [`Hole::star`] and [`Hole::counted`].
     star: bool,
     counted: bool,
+    /// Of the same: [`Hole::debug`].
+    debug: bool,
 }
 
 /// A name's first character: an identifier's, as far as `char` knows it.
@@ -153,7 +157,7 @@ impl Parser {
 
     /// What is inside the braces.
     fn argument(&mut self) -> Result<Hole, Refused> {
-        (self.star, self.counted) = (false, false);
+        (self.star, self.counted, self.debug) = (false, false, false);
         let start = self.at;
         let position = self.position()?;
         let number = matches!(position, Some(Position::Index(_))).then_some(start..self.at);
@@ -165,7 +169,7 @@ impl Parser {
             self.next_argument += 1;
             Position::Index(index)
         });
-        Ok(Hole { argument, plain: plain && display, at: 0..0, number, star: self.star, counted: self.counted })
+        Ok(Hole { argument, plain: plain && display, at: 0..0, number, star: self.star, counted: self.counted, debug: self.debug })
     }
 
     /// The argument's index or name, which is none when it takes the next one.
@@ -221,13 +225,14 @@ impl Parser {
         }
         let display = if self.consume('x') || self.consume('X') {
             // `x?` and `X?` are Debug's.
-            self.consume('?');
+            self.debug = self.consume('?');
             false
         } else if self.consume('?') {
             // `?#`, `?x` and `?X` are refused.
             if matches!(self.peek(), Some('#' | 'x' | 'X')) {
                 return Err(Refused);
             }
+            self.debug = true;
             false
         } else {
             let word = self.word()?;

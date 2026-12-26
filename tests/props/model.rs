@@ -94,6 +94,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::as_conversions",
     "clippy::as_pointer_underscore",
     "clippy::as_underscore",
+    "clippy::big_endian_bytes",
     "clippy::blanket_clippy_restriction_lints",
     "clippy::block_scrutinee",
     "clippy::blocks_in_conditions",
@@ -108,6 +109,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::cmp_null",
     "clippy::collapsible_else_if",
     "clippy::collapsible_if",
+    "clippy::create_dir",
     "clippy::dbg_macro",
     "clippy::decimal_bitwise_operands",
     "clippy::decimal_literal_representation",
@@ -128,6 +130,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::else_if_without_else",
     "clippy::empty_docs",
     "clippy::empty_drop",
+    "clippy::empty_enums",
     "clippy::empty_line_after_doc_comments",
     "clippy::empty_line_after_outer_attr",
     "clippy::empty_loop",
@@ -142,6 +145,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::fn_params_excessive_bools",
     "clippy::four_forward_slashes",
     "clippy::from_over_into",
+    "clippy::host_endian_bytes",
     "clippy::if_not_else",
     "clippy::if_same_then_else",
     "clippy::ignore_without_reason",
@@ -165,12 +169,14 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::let_with_type_underscore",
     "clippy::linkedlist",
     "clippy::lint_groups_priority",
+    "clippy::little_endian_bytes",
     "clippy::macro_metavars_in_unsafe",
     "clippy::manual_assert",
     "clippy::manual_range_patterns",
     "clippy::manual_take",
     "clippy::many_single_char_names",
     "clippy::map_err_ignore",
+    "clippy::map_with_unused_argument_over_ranges",
     "clippy::match_single_binding",
     "clippy::misrefactored_assign_op",
     "clippy::missing_assert_message",
@@ -243,6 +249,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::similar_names",
     "clippy::single_char_lifetime_names",
     "clippy::single_element_loop",
+    "clippy::string_lit_as_bytes",
     "clippy::string_lit_chars_any",
     "clippy::string_slice",
     "clippy::struct_excessive_bools",
@@ -260,6 +267,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::todo",
     "clippy::too_many_arguments",
     "clippy::toplevel_ref_arg",
+    "clippy::try_err",
     "clippy::type_complexity",
     "clippy::undocumented_unsafe_blocks",
     "clippy::unimplemented",
@@ -274,6 +282,7 @@ pub(crate) const GENERATED: &[&str] = &[
     "clippy::unusual_byte_groupings",
     "clippy::unwrap_used",
     "clippy::upper_case_acronyms",
+    "clippy::use_debug",
     "clippy::useless_attribute",
     "clippy::useless_concat",
     "clippy::write_literal",
@@ -1773,7 +1782,7 @@ fn module(depth: u8) -> Gen<Vec<Item>> {
         ));
     }
     // The snippets come on top, so that they leave the other kinds of code as frequent as they are.
-    gens::tuple((gens::vec(gens::frequency(item), 1..=6), gens::vec(snippet(), 0..=3))).map(|(mut items, snippets)| {
+    gens::tuple((gens::vec(gens::frequency(item), 1..=6), gens::vec(snippet(), 0..=4))).map(|(mut items, snippets)| {
         items.extend(snippets);
         items
     })

@@ -1,0 +1,51 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::map_with_unused_argument_over_ranges)]
+
+fn ignored(n: usize) {
+    let a = (0..3).map(|_| 1); //~ clippy::map_with_unused_argument_over_ranges
+    let a = (0..n).map(|_| n); //~ clippy::map_with_unused_argument_over_ranges
+    let a = (1..=n).map(|_x| n + 1); //~ clippy::map_with_unused_argument_over_ranges
+    let a = (0..3).map(|x| { let y = 1; y }); //~ clippy::map_with_unused_argument_over_ranges
+}
+
+fn written(n: u8) {
+    let a: Vec<u8> = (0..n).map(|_| rand()).collect(); //~ clippy::map_with_unused_argument_over_ranges
+    let a = ((0u8..n)).map((move |_: u8| n)); //~ clippy::map_with_unused_argument_over_ranges
+    let a = (0x1..10) //~ clippy::map_with_unused_argument_over_ranges
+        .map(|_| 1);
+    let a = (5..2).map(|_| -> u8 { 2 }).rev(); //~ clippy::map_with_unused_argument_over_ranges
+}
+
+fn rand() -> u8 { 4 }
+
+fn used(n: usize) {
+    let a = (0..3).map(|x| x);
+    let a = (0..3).map(|x| format!("{x}"));
+    let a = (0..3).map(|x| vec![x; 2]);
+    let a = (0..3).map(|x| move || x);
+}
+
+fn starts(n: i32) {
+    let a = (n..3).map(|_| 1);
+    let a = (-1..3).map(|_| 1);
+    let a = (0..).map(|_| 1).take(2);
+    let a = ('a'..'z').map(|_| 1);
+}
+
+fn others(n: usize) {
+    let a = [1, 2].iter().map(|_| 1);
+    let a = (0..3).map(drop);
+    let a = (0..3).filter(|_| true);
+    let a = (0..3).rev().map(|_| 1);
+}
+
+fn in_arguments(n: usize) {
+    println!("{}", (0..n).map(|_| 1).sum::<usize>()); //~ clippy::map_with_unused_argument_over_ranges
+    let a = vec![(0..n).map(|_| 2)]; //~ clippy::map_with_unused_argument_over_ranges
+}
+
+#[clippy::msrv = "1.27"]
+fn old(n: usize) {
+    let a = (0..n).map(|_| rand());
+}

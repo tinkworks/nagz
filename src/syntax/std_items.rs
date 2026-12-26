@@ -57,6 +57,7 @@ pub(crate) enum Std {
     Infallible,
     Display,
     Drop,
+    Debug,
 }
 
 /// The paths of each, after the crate's name: the first is where it is defined or the one its prelude gives.
@@ -114,6 +115,7 @@ const TABLE: &[(Std, &[&str], bool)] = &[
     (Std::Infallible, &["convert::Infallible"], false),
     (Std::Display, &["fmt::Display"], false),
     (Std::Drop, &["ops::Drop"], true),
+    (Std::Debug, &["fmt::Debug"], false),
 ];
 
 /// std, and the two crates it is made of that have the same items.
