@@ -5,7 +5,9 @@
 //! (1.100.1). clippy's early passes see code after macros are expanded. This sees what is written, and of macros the
 //! arguments of std's ([`arguments`]).
 
+pub(crate) mod absolute_paths;
 pub(crate) mod arguments;
+pub(crate) mod asm;
 mod attributes;
 mod bindings;
 mod bit_masks;
@@ -23,6 +25,7 @@ mod empty_lines;
 mod expressions;
 pub(crate) mod flow;
 mod formatting;
+pub(crate) mod groupings;
 mod idioms;
 pub(crate) mod impls;
 pub(crate) mod imports;
@@ -69,6 +72,7 @@ use std::sync::LazyLock;
 /// What the types say in the same words.
 #[cfg(feature = "types")]
 pub(crate) use arguments::printed;
+pub(crate) use doc_markdown::is_rewritten;
 /// What the lints of [`idioms`] get wrong, which [`Lint::gap`] says.
 pub(crate) use docs::{Footnote, Footnotes, exported as exported_docs, footnotes, gap as docs_gap};
 pub(crate) use empty_lines::{Gap, gaps, stays};
@@ -144,6 +148,9 @@ pub(crate) fn lint(
     } else if let Some((name, tree)) = arguments::name_and_tree(node) {
         if name.text() == "dbg" {
             dbg_call(node, own, &mut sink);
+        }
+        if [Lint::InlineAsmX86AttSyntax, Lint::InlineAsmX86IntelSyntax].into_iter().any(|lint| config.on.has(lint)) {
+            metered("inline_asm", || asm::check(node, &name, &tree, config, own, &mut sink));
         }
         metered("nonstandard_macro_braces", || macro_calls::braces(node, &name, &tree, config, &mut sink));
         arguments::check(node, &name, &tree, config, own, None, &mut |lint, start, message, attrs| {
@@ -367,6 +374,9 @@ static FAMILIES: &[Family] = {
         declared("shadowing", shadowing::wants, |node, at, sink| shadowing::check(node, at.config, at.own, at.outside, sink))
             .of(shadowing::LINTS),
         declared("naming", naming::wants, |node, at, sink| naming::check(node, at.config, at.outside, sink)).of(naming::LINTS),
+        declared("absolute_paths", absolute_paths::wants, |node, at, sink| absolute_paths::check(node, at.config, at.outside, sink))
+            .of(absolute_paths::LINTS),
+        declared("groupings", groupings::wants, |node, at, sink| groupings::check(node, at.config, at.outside, sink)).of(groupings::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));

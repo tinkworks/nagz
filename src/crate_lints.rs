@@ -12,10 +12,10 @@ use crate::modtree::{Inherited, ModDecl};
 use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
 use crate::safety_doc::Site;
 use crate::source::predicate;
-use crate::targets::{Target, built};
+use crate::targets::{Kind, Target, built};
 use crate::texts::{Texts, Wanted};
 use crate::tree::on_threads;
-use crate::{Cache, Config, Finding, duplicate_mod, gated, item_names, metavars, module_files, nesting, safety_doc};
+use crate::{Cache, Config, Finding, duplicate_mod, exported_items, gated, item_names, metavars, module_files, nesting, safety_doc};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -54,6 +54,7 @@ impl Root {
         krate.edition_2015 = self.target.edition_2015;
         krate.builds = self.target.builds;
         krate.entry = self.target.entry;
+        krate.proc_macro = self.target.host && self.target.kind == Kind::Lib;
         krate
     }
 }
@@ -130,7 +131,8 @@ pub(crate) fn lint_packages(
     let both: Vec<(&Root, &Crate<'_>)> = roots.iter().zip(&crates).collect();
     let found = on_threads(&both, threads, |(root, krate)| {
         let wanted = || names[root.package].get_or_init(|| of_package(root.package));
-        lint_crate(krate, &root.config, &texts, &tree, &wanted)
+        let above = start(&root.target, &root.config);
+        lint_crate(krate, &root.config, &Start { root: &root.target.root, above: &above, files }, &texts, &tree, &wanted)
     });
     for (key, of, scan) in texts.new_scans() {
         cache.insert_scan(key, of, scan);
@@ -213,7 +215,11 @@ fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
 pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
     let root = PathBuf::from("lib.rs");
     let one = crate::outline::outline_of(text, file);
-    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) {
+    let demands = || {
+        exported_items::LINTS.iter().any(|&lint| config.on.has(lint) && config.may_report(lint, above.attrs.iter()))
+            || exported_items::may_name_one(text)
+    };
+    if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) && !demands() {
         return Vec::new();
     }
     let outlines = HashMap::from([(root.clone(), one)]);
@@ -224,7 +230,8 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     let krate = Crate::walk(&root, &above, &outlines, &files);
     let (texts, wanted) = (Texts::new(&files, None), OnceLock::new());
     let wanted = || wanted.get_or_init(|| Wanted::new(gated::unnamed(&krate, config)));
-    let (sites, duplicates, _) = lint_crate(&krate, config, &texts, &Tree::new(&files, &texts), &wanted);
+    let start = Start { root: &root, above: &above, files: &files };
+    let (sites, duplicates, _) = lint_crate(&krate, config, &start, &texts, &Tree::new(&files, &texts), &wanted);
     safety_doc::settle(sites).into_iter().chain(duplicates).map(|(_, f)| f).collect()
 }
 
@@ -238,10 +245,19 @@ fn waits_for_the_crate(items: &[Item]) -> bool {
     })
 }
 
+/// How a crate is walked.
+struct Start<'a> {
+    root: &'a Path,
+    /// What its root inherits.
+    above: &'a Attrs,
+    files: &'a dyn Files,
+}
+
 /// The places that may lack safety docs, and the modules that are loaded twice.
 fn lint_crate<'w>(
     krate: &Crate<'_>,
     config: &Config,
+    start: &Start<'_>,
     texts: &Texts<'_>,
     tree: &Tree<'_>,
     wanted: &dyn Fn() -> &'w Wanted,
@@ -250,8 +266,18 @@ fn lint_crate<'w>(
     safety_doc::check(krate, config, &|path| texts.read(path).map(Cow::into_owned), &mut sites);
     duplicate_mod::check(krate, config, tree.root(), &mut duplicates);
     crate::work::metered("exports", || {
-        gated::check(krate, config, texts, tree, wanted, &mut duplicates, &mut by_macro);
+        gated::check(krate, config, texts, tree, wanted, None, &mut duplicates, &mut by_macro);
         item_names::module_inception(krate, config, &mut duplicates);
+    });
+    crate::work::metered("exported_items", || {
+        let Some(outlines) = exported_items::outlines(krate, config, texts) else { return };
+        let mut again = Crate::walk(start.root, start.above, &outlines, start.files);
+        again.edition_2015 = krate.edition_2015;
+        again.builds = krate.builds;
+        again.entry = krate.entry;
+        again.proc_macro = krate.proc_macro;
+        again.elsewhere = again.modules.iter().map(|m| m.file).filter(|file| krate.elsewhere.contains(file)).collect();
+        gated::check(&again, config, texts, tree, wanted, Some(exported_items::LINTS), &mut duplicates, &mut by_macro);
     });
     crate::work::metered("module_files", || module_files::check(krate, config, texts, tree.root(), &mut duplicates));
     crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));

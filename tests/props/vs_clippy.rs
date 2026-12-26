@@ -123,6 +123,7 @@ const KNOWN: &[Known] = &[
     Known {
         tag: "cfg-target",
         lints: &[
+            "clippy::absolute_paths",
             "clippy::as_conversions",
             "clippy::as_pointer_underscore",
             "clippy::as_underscore",
@@ -175,6 +176,7 @@ const KNOWN: &[Known] = &[
             "clippy::single_char_lifetime_names",
             "clippy::string_lit_as_bytes",
             "clippy::string_lit_chars_any",
+            "clippy::suspicious_operation_groupings",
             "clippy::suspicious_xor_used_as_pow",
             "clippy::tests_outside_test_module",
             "clippy::try_err",
@@ -908,6 +910,9 @@ fn known_differences_still_happen() {
     }
 }
 
+/// The lints whose snippets are items that the crate has to export.
+const EXPORTED: &[&str] = &["clippy::exhaustive_enums", "clippy::exhaustive_structs", "clippy::missing_errors_doc"];
+
 /// Each snippet in a module of its own under `attr`, so that a name is only its own snippet's; and the line where each one's starts, with
 /// its lint.
 fn every_snippet(attr: &str) -> (String, Vec<(usize, &'static str)>) {
@@ -917,7 +922,9 @@ fn every_snippet(attr: &str) -> (String, Vec<(usize, &'static str)>) {
         let n = u32::try_from(ix).expect("a small number");
         starts.push((lib.lines().count() + 1, *lint));
         let text = snippets::items(u8::try_from(ix).expect("at most 256 snippets"), n).concat().join("\n");
-        lib += &format!("{attr}mod n{n} {{\n{text}\n}}\n");
+        // A lint on what a crate exports has nothing to find in a private module.
+        let vis = if EXPORTED.contains(lint) { "pub " } else { "" };
+        lib += &format!("{attr}{vis}mod n{n} {{\n{text}\n}}\n");
     }
     (lib, starts)
 }
@@ -980,10 +987,21 @@ fn code_that_is_off_has_the_findings_of_clippy_or_with_the_setting_all_of_them()
         // What nagz can't tell of a target's `cfg` it can't tell of this one, whatever the setting.
         let gap = KNOWN.iter().find(|k| k.tag == "cfg-target").expect("an entry");
         let new: Vec<String> = only(&less, &more).into_iter().filter(|lint| !gap.lints.contains(&lint.as_str())).collect();
-        // This one waits for the whole crate, so it takes another tool's name for off all the same (README, `any(test, has_x)`; #197).
-        let silent: &[&str] = if cfg == "docsrs" { &["clippy::macro_metavars_in_unsafe"] } else { &[] };
+        // These wait for the whole crate, so they take another tool's name for off all the same (README, `any(test, has_x)`; #197).
+        let silent: &[&str] = if cfg == "docsrs" {
+            &[
+                "clippy::exhaustive_enums",
+                "clippy::exhaustive_structs",
+                "clippy::macro_metavars_in_unsafe",
+                "clippy::missing_errors_doc",
+                "clippy::missing_inline_in_public_items",
+            ]
+        } else {
+            &[]
+        };
         assert_eq!(new, silent, "{cfg} with a build script");
-        assert!(of_lib(&found).len() * 2 > all.len(), "{cfg}: {}", of_lib(&found).len());
+        // Another tool's name takes what waits for the crate with it (`silent`).
+        assert!(of_lib(&found).len() * 5 > all.len() * 2, "{cfg}: {} of {}", of_lib(&found).len(), all.len());
     }
     // Clippy's build has `debug_assertions` or hasn't, by a profile that nagz doesn't read.
     let lib = "#[cfg(not(debug_assertions))]\npub fn f() -> u8 {\n    return 1;\n}\n";

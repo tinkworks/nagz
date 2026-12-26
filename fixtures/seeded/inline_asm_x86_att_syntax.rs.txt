@@ -1,0 +1,31 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![cfg(target_arch = "x86_64")]
+#![warn(clippy::inline_asm_x86_att_syntax)]
+
+use std::arch::{asm, global_asm};
+
+global_asm!("nop", options(att_syntax)); //~ clippy::inline_asm_x86_att_syntax
+global_asm!("nop");
+
+fn body() {
+    unsafe {
+        asm!("nop", options(att_syntax)); //~ clippy::inline_asm_x86_att_syntax
+        asm!("nop", options(nomem, att_syntax)); //~ clippy::inline_asm_x86_att_syntax
+        std::arch::asm!("", options(att_syntax, nostack), options(nomem)); //~ clippy::inline_asm_x86_att_syntax
+        asm!("nop");
+        asm!("nop", options(nomem));
+        let mut a: u64 = 1;
+        asm!( //~ clippy::inline_asm_x86_att_syntax
+            "mov {}, {}",
+            in(reg) a,
+            lateout(reg) a,
+            options(att_syntax),
+        );
+        #[allow(clippy::inline_asm_x86_att_syntax)]
+        {
+            asm!("nop", options(att_syntax));
+        }
+    }
+    unsafe { core::arch::asm!("", options(att_syntax)) } //~ clippy::inline_asm_x86_att_syntax
+}

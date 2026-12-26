@@ -104,6 +104,7 @@ fn every_lint_is_in_the_fixture() {
 /// The lints of the attribute, doc and literal families, those that keep code from panicking and those of
 /// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs`, `src/syntax/calls.rs`, `src/syntax/shadowing.rs` and `src/syntax/naming.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
+    (Lint::AbsolutePaths, include_str!("../fixtures/seeded/absolute_paths.rs.txt")),
     (Lint::AsConversions, include_str!("../fixtures/seeded/as_conversions.rs.txt")),
     (Lint::AsPointerUnderscore, include_str!("../fixtures/seeded/as_pointer_underscore.rs.txt")),
     (Lint::AsUnderscore, include_str!("../fixtures/seeded/as_underscore.rs.txt")),
@@ -124,6 +125,8 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::EmptyDrop, include_str!("../fixtures/seeded/empty_drop.rs.txt")),
     (Lint::EmptyEnums, include_str!("../fixtures/seeded/empty_enums.rs.txt")),
     (Lint::EmptyStructsWithBrackets, include_str!("../fixtures/seeded/empty_structs_with_brackets.rs.txt")),
+    (Lint::ExhaustiveEnums, include_str!("../fixtures/seeded/exhaustive_enums.rs.txt")),
+    (Lint::ExhaustiveStructs, include_str!("../fixtures/seeded/exhaustive_structs.rs.txt")),
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used.rs.txt")),
     (Lint::ExpectUsed, include_str!("../fixtures/seeded/expect_used_own.rs.txt")),
     (Lint::FieldScopedVisibilityModifiers, include_str!("../fixtures/seeded/field_scoped_visibility_modifiers.rs.txt")),
@@ -131,6 +134,8 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::HostEndianBytes, include_str!("../fixtures/seeded/host_endian_bytes.rs.txt")),
     (Lint::ImplTraitInParams, include_str!("../fixtures/seeded/impl_trait_in_params.rs.txt")),
     (Lint::IndexingSlicing, include_str!("../fixtures/seeded/indexing_slicing.rs.txt")),
+    (Lint::InlineAsmX86AttSyntax, include_str!("../fixtures/seeded/inline_asm_x86_att_syntax.rs.txt")),
+    (Lint::InlineAsmX86IntelSyntax, include_str!("../fixtures/seeded/inline_asm_x86_intel_syntax.rs.txt")),
     (Lint::InlineFnWithoutBody, include_str!("../fixtures/seeded/inline_fn_without_body.rs.txt")),
     (Lint::InlineModules, include_str!("../fixtures/seeded/inline_modules.rs.txt")),
     (Lint::InlineTraitBounds, include_str!("../fixtures/seeded/inline_trait_bounds.rs.txt")),
@@ -141,6 +146,8 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::MapWithUnusedArgumentOverRanges, include_str!("../fixtures/seeded/map_with_unused_argument_over_ranges.rs.txt")),
     (Lint::MinIdentChars, include_str!("../fixtures/seeded/min_ident_chars.rs.txt")),
     (Lint::MissingAssertMessage, include_str!("../fixtures/seeded/missing_assert_message.rs.txt")),
+    (Lint::MissingErrorsDoc, include_str!("../fixtures/seeded/missing_errors_doc.rs.txt")),
+    (Lint::MissingInlineInPublicItems, include_str!("../fixtures/seeded/missing_inline_in_public_items.rs.txt")),
     (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
     (Lint::NeedlessDoctestMain, include_str!("../fixtures/seeded/needless_doctest_main.rs.txt")),
     (Lint::NonMinimalCfg, include_str!("../fixtures/seeded/non_minimal_cfg.rs.txt")),
@@ -168,6 +175,7 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::StringLitCharsAny, include_str!("../fixtures/seeded/string_lit_chars_any.rs.txt")),
     (Lint::StringSlice, include_str!("../fixtures/seeded/string_slice.rs.txt")),
     (Lint::SuspiciousDocComments, include_str!("../fixtures/seeded/suspicious_doc_comments.rs.txt")),
+    (Lint::SuspiciousOperationGroupings, include_str!("../fixtures/seeded/suspicious_operation_groupings.rs.txt")),
     (Lint::SuspiciousXorUsedAsPow, include_str!("../fixtures/seeded/suspicious_xor_used_as_pow.rs.txt")),
     (Lint::TestAttrInDoctest, include_str!("../fixtures/seeded/test_attr_in_doctest.rs.txt")),
     (Lint::TestsOutsideTestModule, include_str!("../fixtures/seeded/tests_outside_test_module.rs.txt")),

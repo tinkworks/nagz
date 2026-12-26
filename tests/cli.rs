@@ -2397,7 +2397,7 @@ fn a_renamed_std_macro_is_left_alone_where_another_file_may_have_the_name() {
 fn restriction_on_the_command_line_is_a_finding_that_a_later_allow_keeps() {
     // clippy 1.100.1 (2026-12-21): `-W clippy::restriction` warns of itself, and a later `-A clippy::restriction` doesn't
     // take that back.
-    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "pub fn named() {}\n")];
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", "fn named() {}\n")];
     let want = ["warning blanket_clippy_restriction_lints src/lib.rs:1"];
     same_as_clippy(&files, &["-W", "clippy::restriction"], &want, false);
     same_as_clippy(&files, &["-Wclippy::restriction", "-A", "clippy::restriction"], &want, false);

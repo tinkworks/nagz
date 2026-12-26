@@ -16,6 +16,35 @@ macro_rules! exports {
     };
 }
 
+/// The gap of one of the lints that say what an exported item lacks.
+pub(crate) fn of_exported(lint: Lint) -> &'static str {
+    match lint {
+        Lint::ExhaustiveEnums | Lint::ExhaustiveStructs => {
+            concat!(
+                "an item that a macro writes, or that an attribute may rewrite; a private field under a `cfg` that is off, which counts here; a `pub` item in a file that no `mod` \
+             reaches has no finding",
+                exports!()
+            )
+        }
+        Lint::MissingErrorsDoc => {
+            concat!(
+                "a function that a macro writes, or whose docs a macro may give or change; an alias of `Result` that has another name, and a function that returns a future of one \
+             without being an `async fn`; a type `Result` of another crate, or one that a macro writes, is taken for std's or an alias of it; with `check-private-items`, a function that nothing can export and that returns a \
+             `Result` which its file alone doesn't show to be std's; a `pub` item in a file that no `mod` reaches has no finding",
+                exports!()
+            )
+        }
+        Lint::MissingInlineInPublicItems => {
+            concat!(
+                "a function that a macro writes, or that an attribute may rewrite, and one in an `impl` in a function's body; an `impl` of a trait for a type that a macro \
+             writes; a `pub` item in a file that no `mod` reaches has no finding",
+                exports!()
+            )
+        }
+        _ => "",
+    }
+}
+
 /// The gap of one of the lints that name items, their names or their `impl`s.
 pub(crate) fn of(lint: Lint) -> &'static str {
     match lint {

@@ -1,0 +1,220 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all, clippy::unused_async)]
+#![warn(clippy::missing_errors_doc)]
+
+use std::{fmt, io};
+
+type Alias<T> = Result<T, ()>;
+
+pub fn no_docs() -> Result<(), ()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+/// Docs.
+pub fn no_section() -> Result<(), ()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+/// # Errors
+///
+/// None.
+pub fn has_a_section() -> Result<(), ()> {
+    Ok(())
+}
+
+/// ## Errors
+pub fn has_a_lower_one() -> Result<(), ()> {
+    Ok(())
+}
+
+/// Errors
+pub fn has_no_heading() -> Result<(), ()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+/// # Errors and more
+pub fn another_heading() -> Result<(), ()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+#[doc = "# Errors"]
+pub fn by_an_attribute() -> Result<(), ()> {
+    Ok(())
+}
+
+/// Docs.
+#[doc(hidden)]
+pub fn hidden() -> Result<(), ()> {
+    Ok(())
+}
+
+/// Docs.
+pub fn of_io() -> io::Result<()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+/// Docs.
+pub fn of_fmt() -> fmt::Result { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+/// Docs.
+pub fn by_its_path() -> ::std::result::Result<(), ()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+/// Docs.
+pub async fn future() -> Result<(), ()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+/// Docs.
+pub fn in_another() -> Option<Result<(), ()>> {
+    None
+}
+
+/// Docs.
+fn private() -> Result<(), ()> {
+    Ok(())
+}
+
+pub struct Public;
+struct Private;
+
+impl Public {
+    /// Docs.
+    pub fn method(&self) -> Result<(), ()> { //~ clippy::missing_errors_doc
+        Ok(())
+    }
+
+    /// # Errors
+    pub fn has_a_section(&self) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn private(&self) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+impl Private {
+    /// Docs.
+    pub fn method(&self) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+pub trait Trait {
+    type Result;
+
+    /// Docs.
+    fn required() -> Result<(), ()>; //~ clippy::missing_errors_doc
+
+    /// Docs.
+    fn provided() -> Result<(), ()> { //~ clippy::missing_errors_doc
+        Ok(())
+    }
+
+    /// Docs.
+    fn associated() -> Self::Result;
+
+    /// Docs.
+    fn future() -> impl Future<Output = Result<(), ()>>;
+}
+
+trait Hidden {
+    /// Docs.
+    fn required() -> Result<(), ()>;
+}
+
+impl Trait for Public {
+    type Result = Result<(), ()>;
+
+    /// Docs.
+    fn required() -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn associated() -> Self::Result {
+        Ok(())
+    }
+
+    async fn future() -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+#[doc(hidden)]
+pub mod no_docs {
+    /// Docs.
+    pub fn in_a_hidden_module() -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+pub mod own {
+    /// An alias of std's.
+    pub type Result<T> = std::result::Result<T, ()>;
+
+    /// Docs.
+    pub fn aliased() -> Result<()> { //~ clippy::missing_errors_doc
+        Ok(())
+    }
+}
+
+pub mod uses {
+    use super::own::Result;
+
+    /// Docs.
+    pub fn imported() -> Result<()> { //~ clippy::missing_errors_doc
+        Ok(())
+    }
+
+    /// Docs.
+    pub fn by_a_path() -> super::own::Result<()> { //~ clippy::missing_errors_doc
+        Ok(())
+    }
+}
+
+pub mod other {
+    /// None of std's.
+    pub enum Result<T> {
+        A(T),
+    }
+
+    /// Docs.
+    pub fn another_type() -> Result<()> {
+        Result::A(())
+    }
+
+    /// Docs.
+    pub fn std_s() -> std::result::Result<(), ()> { //~ clippy::missing_errors_doc
+        Ok(())
+    }
+}
+
+/// Docs.
+#[allow(clippy::missing_errors_doc)]
+pub fn allowed() -> Result<(), ()> {
+    Ok(())
+}
+
+/// Docs.
+pub fn main() -> Result<(), ()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+/// A name that ends with `Result`.
+pub type ParseResult<T> = Result<T, ()>;
+
+/// Docs.
+pub fn by_an_alias() -> ParseResult<()> { //~ clippy::missing_errors_doc
+    Ok(())
+}
+
+pub struct TestResult;
+
+/// Docs.
+pub fn none_of_std_s() -> TestResult {
+    TestResult
+}

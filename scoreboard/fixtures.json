@@ -1,16 +1,21 @@
 {
+  "clippy::absolute_paths": {
+    "both": 268,
+    "nagz_only": 0,
+    "clippy_only": 4
+  },
   "clippy::absurd_extreme_comparisons": {
     "both": 0,
     "nagz_only": 0,
     "clippy_only": 23
   },
   "clippy::allow_attributes": {
-    "both": 499,
+    "both": 508,
     "nagz_only": 0,
     "clippy_only": 15
   },
   "clippy::allow_attributes_without_reason": {
-    "both": 752,
+    "both": 769,
     "nagz_only": 0,
     "clippy_only": 17
   },
@@ -270,7 +275,7 @@
     "clippy_only": 0
   },
   "clippy::doc_paragraphs_missing_punctuation": {
-    "both": 100,
+    "both": 101,
     "nagz_only": 0,
     "clippy_only": 2
   },
@@ -325,7 +330,7 @@
     "clippy_only": 0
   },
   "clippy::empty_enums": {
-    "both": 9,
+    "both": 10,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -345,7 +350,7 @@
     "clippy_only": 0
   },
   "clippy::empty_structs_with_brackets": {
-    "both": 13,
+    "both": 14,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -368,6 +373,16 @@
     "both": 32,
     "nagz_only": 0,
     "clippy_only": 0
+  },
+  "clippy::exhaustive_enums": {
+    "both": 62,
+    "nagz_only": 0,
+    "clippy_only": 3
+  },
+  "clippy::exhaustive_structs": {
+    "both": 227,
+    "nagz_only": 0,
+    "clippy_only": 2
   },
   "clippy::exit": {
     "both": 9,
@@ -395,7 +410,7 @@
     "clippy_only": 0
   },
   "clippy::field_scoped_visibility_modifiers": {
-    "both": 18,
+    "both": 19,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -504,15 +519,25 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "clippy::inline_asm_x86_att_syntax": {
+    "both": 8,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
+  "clippy::inline_asm_x86_intel_syntax": {
+    "both": 13,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
   "clippy::inline_fn_without_body": {
     "both": 6,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::inline_modules": {
-    "both": 374,
+    "both": 388,
     "nagz_only": 0,
-    "clippy_only": 7
+    "clippy_only": 9
   },
   "clippy::inline_trait_bounds": {
     "both": 90,
@@ -535,7 +560,7 @@
     "clippy_only": 11
   },
   "clippy::items_after_statements": {
-    "both": 43,
+    "both": 44,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -580,9 +605,9 @@
     "clippy_only": 1
   },
   "clippy::let_underscore_untyped": {
-    "both": 822,
+    "both": 831,
     "nagz_only": 0,
-    "clippy_only": 140
+    "clippy_only": 142
   },
   "clippy::let_with_type_underscore": {
     "both": 8,
@@ -660,7 +685,7 @@
     "clippy_only": 0
   },
   "clippy::many_single_char_names": {
-    "both": 265,
+    "both": 266,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -690,9 +715,9 @@
     "clippy_only": 0
   },
   "clippy::min_ident_chars": {
-    "both": 3205,
+    "both": 3252,
     "nagz_only": 0,
-    "clippy_only": 39
+    "clippy_only": 41
   },
   "clippy::min_max": {
     "both": 0,
@@ -705,7 +730,7 @@
     "clippy_only": 0
   },
   "clippy::missing_assert_message": {
-    "both": 185,
+    "both": 187,
     "nagz_only": 0,
     "clippy_only": 3
   },
@@ -713,6 +738,16 @@
     "both": 14,
     "nagz_only": 0,
     "clippy_only": 0
+  },
+  "clippy::missing_errors_doc": {
+    "both": 35,
+    "nagz_only": 0,
+    "clippy_only": 2
+  },
+  "clippy::missing_inline_in_public_items": {
+    "both": 1219,
+    "nagz_only": 0,
+    "clippy_only": 10
   },
   "clippy::missing_safety_doc": {
     "both": 45,
@@ -845,7 +880,7 @@
     "clippy_only": 0
   },
   "clippy::no_mangle_with_rust_abi": {
-    "both": 14,
+    "both": 15,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -905,7 +940,7 @@
     "clippy_only": 0
   },
   "clippy::partial_pub_fields": {
-    "both": 33,
+    "both": 35,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -955,7 +990,7 @@
     "clippy_only": 0
   },
   "clippy::print_stdout": {
-    "both": 418,
+    "both": 420,
     "nagz_only": 0,
     "clippy_only": 5
   },
@@ -975,12 +1010,12 @@
     "clippy_only": 0
   },
   "clippy::pub_use": {
-    "both": 62,
+    "both": 66,
     "nagz_only": 0,
     "clippy_only": 3
   },
   "clippy::pub_with_shorthand": {
-    "both": 58,
+    "both": 60,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1209,6 +1244,11 @@
     "nagz_only": 0,
     "clippy_only": 0
   },
+  "clippy::suspicious_operation_groupings": {
+    "both": 14,
+    "nagz_only": 0,
+    "clippy_only": 0
+  },
   "clippy::suspicious_splitn": {
     "both": 0,
     "nagz_only": 0,
@@ -1280,7 +1320,7 @@
     "clippy_only": 0
   },
   "clippy::undocumented_unsafe_blocks": {
-    "both": 88,
+    "both": 92,
     "nagz_only": 0,
     "clippy_only": 3
   },
@@ -1355,12 +1395,12 @@
     "clippy_only": 4
   },
   "clippy::unused_async": {
-    "both": 48,
+    "both": 49,
     "nagz_only": 0,
     "clippy_only": 0
   },
   "clippy::unused_async_trait_impl": {
-    "both": 5,
+    "both": 6,
     "nagz_only": 0,
     "clippy_only": 0
   },
@@ -1370,7 +1410,7 @@
     "clippy_only": 0
   },
   "clippy::unused_self": {
-    "both": 88,
+    "both": 93,
     "nagz_only": 0,
     "clippy_only": 1
   },
@@ -1450,7 +1490,7 @@
     "clippy_only": 0
   },
   "unsafe_code": {
-    "both": 42,
+    "both": 53,
     "nagz_only": 0,
     "clippy_only": 0
   }

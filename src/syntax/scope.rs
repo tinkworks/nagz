@@ -150,8 +150,10 @@ pub(super) enum Own {
     Parameter,
     /// No scope gives it, but for a glob that isn't of std, if `globs` says there is one.
     Nothing { globs: bool },
-    /// An import, a name that a macro may write, or one that two items have (under `cfg`s).
+    /// An import, or a name that two items have (under `cfg`s).
     Unclear,
+    /// A name that is in a macro's call or definition, which may write an item with it.
+    InAMacro,
 }
 
 /// What gives the name `name` in the scopes around `at`.
@@ -169,7 +171,7 @@ pub(super) fn own(name: &str, at: &SyntaxNode) -> Own {
             match table.types.get(name).map(Vec::as_slice) {
                 Some([Entry::Here(item)]) => return Own::Item(item.clone()),
                 Some(_) => return Own::Unclear,
-                None if table.from_macros.contains(name) => return Own::Unclear,
+                None if table.from_macros.contains(name) => return Own::InAMacro,
                 None => {}
             }
             let of_std = |glob: &Vec<String>| matches!(glob.first().map(String::as_str), Some("std" | "core" | "alloc"));
