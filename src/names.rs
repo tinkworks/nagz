@@ -709,8 +709,13 @@ impl<'c, 'a> Names<'c, 'a> {
             }
         }
         let none = format!("not(any({}))", cfgs.join(","));
-        let together = self
-            .spending(|fuel| cfg::together_within(self.krate.modules[m].attrs.cfg.iter().map(String::as_str).chain([none.as_str()]), fuel));
+        let together = self.spending(|fuel| {
+            cfg::together_within(
+                self.krate.modules[m].attrs.cfg.iter().map(String::as_str).chain([none.as_str()]),
+                &self.krate.may_be_set,
+                fuel,
+            )
+        });
         Some((none, together))
     }
 
@@ -905,7 +910,8 @@ impl<'c, 'a> Names<'c, 'a> {
         if let Some(&known) = self.proofs.borrow().get(&key) {
             return known;
         }
-        let never = self.spending(|fuel| cfg::together_within(cfgs.iter().map(String::as_str), fuel)) == Some(false);
+        let never =
+            self.spending(|fuel| cfg::together_within(cfgs.iter().map(String::as_str), &self.krate.may_be_set, fuel)) == Some(false);
         self.remember(key, never);
         never
     }
@@ -920,7 +926,7 @@ impl<'c, 'a> Names<'c, 'a> {
             return known;
         }
         let (on, then): (Vec<&str>, Vec<&str>) = (premise.iter().map(String::as_str).collect(), needs.iter().map(String::as_str).collect());
-        let beats = self.spending(|fuel| cfg::implies(&on, &then, fuel));
+        let beats = self.spending(|fuel| cfg::implies(&on, &then, &self.krate.may_be_set, fuel));
         self.remember(key, beats);
         beats
     }

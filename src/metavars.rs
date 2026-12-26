@@ -279,7 +279,7 @@ fn found(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>) -> Found {
         for call in named.calls.iter().filter(|c| c.name == *name) {
             let (from, Some(given)) = (&files[call.file], call.call.token_tree()) else { continue };
             // `None`: the call is in no build.
-            let Some(attrs) = attrs_between(&call.node, &mut said) else { continue };
+            let Some(attrs) = attrs_between(&call.node, &krate.may_be_set, &mut said) else { continue };
             if builds_of(krate, config, &krate.modules[from.module], &attrs).is_empty() {
                 continue;
             }

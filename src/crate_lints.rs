@@ -4,12 +4,13 @@
 //! finds something to look at. A file that no target of its package loads isn't compiled, so it has no finding here.
 
 use crate::builds::NEVER;
+use crate::cfg::MaybeSet;
 use crate::files::{Files, Memory, normalize};
 use crate::gated::ByMacro;
 use crate::hidden::Tree;
 use crate::krate::Crate;
 use crate::modtree::{Inherited, ModDecl};
-use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline};
+use crate::outline::{Attrs, Item, Mod, Outline, Vis, may_have_path, may_need_safety_docs, outline_in};
 use crate::safety_doc::Site;
 use crate::source::predicate;
 use crate::targets::{Target, built};
@@ -40,6 +41,53 @@ pub(crate) struct Source<'a> {
     pub(crate) elsewhere: bool,
 }
 
+/// The outlines of the packages' files. Two packages may set other names of other tools' ([`MaybeSet`]), and a file that a crate of each loads
+/// may have other items in one, so those of each set are by themselves.
+struct Outlines {
+    /// Each set, and its outlines by path.
+    sets: Vec<(MaybeSet, HashMap<PathBuf, Outline>)>,
+    /// The set of each package.
+    of: Vec<usize>,
+}
+
+impl Outlines {
+    fn new(packages: &[Package<'_>]) -> Outlines {
+        let mut sets: Vec<(MaybeSet, HashMap<PathBuf, Outline>)> = Vec::new();
+        let mut set_of = |config: &Config| {
+            let may = MaybeSet::of(&config.features);
+            sets.iter().position(|(set, _)| *set == may).unwrap_or_else(|| {
+                sets.push((may, HashMap::new()));
+                sets.len() - 1
+            })
+        };
+        let of = packages.iter().map(|(_, config)| set_of(config)).collect();
+        Outlines { sets, of }
+    }
+
+    /// Those that the crates of `package` are made of.
+    fn of(&self, package: usize) -> &HashMap<PathBuf, Outline> {
+        &self.sets[self.of[package]].1
+    }
+
+    /// Loads each of `files`, which go with a package, unless its set has it.
+    fn load(
+        &mut self,
+        files: impl Iterator<Item = (usize, PathBuf)>,
+        mut load: impl FnMut(Vec<PathBuf>, &MaybeSet, &mut HashMap<PathBuf, Outline>),
+    ) {
+        let mut wanted = vec![BTreeSet::new(); self.sets.len()];
+        for (package, file) in files {
+            wanted[self.of[package]].insert(file);
+        }
+        for ((may, outlines), mut files) in self.sets.iter_mut().zip(wanted) {
+            files.retain(|file| !outlines.contains_key(file));
+            if !files.is_empty() {
+                load(files.into_iter().collect(), may, outlines);
+            }
+        }
+    }
+}
+
 /// A crate of a package.
 struct Root {
     target: Target,
@@ -49,8 +97,9 @@ struct Root {
 }
 
 impl Root {
-    fn walk<'a>(&'a self, outlines: &'a HashMap<PathBuf, Outline>, files: &dyn Files) -> Crate<'a> {
-        let mut krate = Crate::walk(&self.target.root, &start(&self.target, &self.config), outlines, files);
+    fn walk<'a>(&'a self, outlines: &'a Outlines, files: &dyn Files) -> Crate<'a> {
+        let mut krate = Crate::walk(&self.target.root, &start(&self.target, &self.config), outlines.of(self.package), files);
+        krate.may_be_set = outlines.sets[outlines.of[self.package]].0.clone();
         krate.edition_2015 = self.target.edition_2015;
         krate.builds = self.target.builds;
         krate.entry = self.target.entry;
@@ -77,26 +126,26 @@ pub(crate) fn lint_packages(
     let dirs: HashMap<&Path, usize> = packages.iter().enumerate().map(|(i, (dir, _))| (*dir, i)).collect();
     let package_of = |file: &Path| file.ancestors().skip(1).find_map(|d| dirs.get(d).copied());
     let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
-    let mut outlines = HashMap::new();
-    let looked_at = sources.iter().zip(&scans).filter(|(_, scan)| scan.0 || scan.1).map(|(s, _)| s.path.to_path_buf());
+    let mut outlines = Outlines::new(packages);
+    let placed = |s: &Source<'_>| Some((package_of(s.path)?, s.path.to_path_buf()));
+    let looked_at = sources.iter().zip(&scans).filter(|(_, scan)| scan.0 || scan.1).filter_map(|(s, _)| placed(s));
     let year_of = |file: &Path| package_of(file).map_or(2024, |p| packages[p].1.edition);
-    let mut load = |paths: Vec<PathBuf>, outlines: &mut HashMap<PathBuf, Outline>| {
-        too_deep.extend(load(paths, &by_path, &made, &year_of, files, cache, threads, outlines));
+    let mut load = |paths: Vec<PathBuf>, may: &MaybeSet, outlines: &mut HashMap<PathBuf, Outline>| {
+        too_deep.extend(load(paths, &by_path, &made, (&year_of, may), files, cache, threads, outlines));
     };
-    load(looked_at.collect(), &mut outlines);
+    outlines.load(looked_at, &mut load);
     let mut chosen = may_load_twice(sources, &outlines, files, &package_of);
     // What a crate exports decides some findings of any file, so every package is looked at.
     chosen.extend(0..packages.len());
     for s in sources {
         if let Some(package) = package_of(s.path)
-            && outlines.get(s.path).is_some_and(|o| any_undocumented(&o.items, packages[package].1.check_private_items))
+            && outlines.of(package).get(s.path).is_some_and(|o| any_undocumented(&o.items, packages[package].1.check_private_items))
         {
             chosen.insert(package);
         }
     }
     // At once, where the rounds below would take one for each level of modules.
-    let more = sources.iter().filter(|s| !outlines.contains_key(s.path) && package_of(s.path).is_some_and(|p| chosen.contains(&p)));
-    load(more.map(|s| s.path.to_path_buf()).collect(), &mut outlines);
+    outlines.load(sources.iter().filter_map(placed).filter(|(package, _)| chosen.contains(package)), &mut load);
     let roots: Vec<Root> = chosen
         .into_iter()
         .flat_map(|package| {
@@ -113,11 +162,12 @@ pub(crate) fn lint_packages(
         for krate in &mut crates {
             krate.elsewhere = krate.modules.iter().map(|m| m.file).filter(|f| by_path.get(f).is_some_and(|s| s.elsewhere)).collect();
         }
-        let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
+        let of_each = roots.iter().zip(&crates).flat_map(|(root, c)| c.missing.iter().map(|file| (root.package, file.clone())));
+        let missing: Vec<(usize, PathBuf)> = of_each.filter(|(package, file)| !outlines.of(*package).contains_key(file)).collect();
         if missing.is_empty() {
             break crates;
         }
-        load(missing.into_iter().collect(), &mut outlines);
+        outlines.load(missing.into_iter(), &mut load);
     };
     let texts = Texts::new(files, Some((&by_path, &*cache)));
     let tree = Tree::new(files, &texts);
@@ -167,22 +217,25 @@ pub(crate) fn not_in_pub_modules(
     cache: &mut Cache,
     threads: usize,
 ) -> (HashSet<PathBuf>, Vec<PathBuf>) {
-    let dirs: HashSet<&Path> = packages.iter().map(|(dir, _)| *dir).collect();
-    let of: BTreeSet<&Path> = candidates.iter().filter_map(|f| f.ancestors().skip(1).find(|d| dirs.contains(d))).collect();
+    let dirs: HashMap<&Path, usize> = packages.iter().enumerate().map(|(i, (dir, _))| (*dir, i)).collect();
+    let package_of = |file: &Path| file.ancestors().skip(1).find_map(|d| dirs.get(d).copied());
+    let of: BTreeSet<usize> = candidates.iter().filter_map(|f| package_of(f)).collect();
     let by_path: HashMap<&Path, &Source<'_>> = sources.iter().map(|s| (s.path, s)).collect();
-    let roots: Vec<Target> = of.into_iter().flat_map(|dir| built(dir, files)).filter(|t| !t.edition_2015).collect();
-    let (mut outlines, mut too_deep) = (HashMap::new(), Vec::new());
-    let year_of = |file: &Path| {
-        let dir = file.ancestors().skip(1).find(|d| dirs.contains(d));
-        dir.and_then(|d| packages.iter().find(|(p, _)| *p == d)).map_or(2024, |(_, config)| config.edition)
-    };
+    let targets = of.into_iter().flat_map(|package| built(packages[package].0, files).into_iter().map(move |target| (package, target)));
+    let roots: Vec<(usize, Target)> = targets.filter(|(_, t)| !t.edition_2015).collect();
+    let (mut outlines, mut too_deep) = (Outlines::new(packages), Vec::new());
+    let year_of = |file: &Path| package_of(file).map_or(2024, |p| packages[p].1.edition);
     loop {
-        let crates: Vec<Crate<'_>> = roots.iter().map(|t| Crate::walk(&t.root, &Attrs::default(), &outlines, files)).collect();
-        let missing: BTreeSet<PathBuf> = crates.iter().flat_map(|c| &c.missing).filter(|p| !outlines.contains_key(*p)).cloned().collect();
+        let walks = roots.iter().map(|(package, t)| Crate::walk(&t.root, &Attrs::default(), outlines.of(*package), files));
+        let crates: Vec<Crate<'_>> = walks.collect();
+        let of_each = roots.iter().zip(&crates).flat_map(|((package, _), c)| c.missing.iter().map(|file| (*package, file.clone())));
+        let missing: Vec<(usize, PathBuf)> = of_each.filter(|(package, file)| !outlines.of(*package).contains_key(file)).collect();
         if missing.is_empty() {
             return (crates.iter().flat_map(private_files).collect(), too_deep);
         }
-        too_deep.extend(load(missing.into_iter().collect(), &by_path, made, &year_of, files, cache, threads, &mut outlines));
+        outlines.load(missing.into_iter(), |paths, may, outlines| {
+            too_deep.extend(load(paths, &by_path, made, (&year_of, may), files, cache, threads, outlines));
+        });
     }
 }
 
@@ -212,7 +265,8 @@ fn private_files(krate: &Crate<'_>) -> HashSet<PathBuf> {
 /// The findings of a file that is a whole crate, `file` its parse.
 pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &Config, above: &Inherited) -> Vec<Finding> {
     let root = PathBuf::from("lib.rs");
-    let one = crate::outline::outline_of(text, file);
+    let may = MaybeSet::of(&config.features);
+    let one = crate::outline::outline_of(text, file, &may);
     if !may_need_safety_docs(text) && !waits_for_the_crate(&one.items) {
         return Vec::new();
     }
@@ -221,7 +275,8 @@ pub(crate) fn lint_alone(text: &str, file: &ra_ap_syntax::SourceFile, config: &C
     let (cfgs, levels): (Vec<_>, Vec<_>) = above.attrs.iter().partition(|a| predicate(a).is_some());
     let cfg = cfgs.into_iter().filter_map(|a| predicate(a)).map(String::from).collect();
     let above = Attrs { levels: levels.into_iter().cloned().collect(), cfg, test: above.test, hidden: false };
-    let krate = Crate::walk(&root, &above, &outlines, &files);
+    let mut krate = Crate::walk(&root, &above, &outlines, &files);
+    krate.may_be_set = may;
     let (texts, wanted) = (Texts::new(&files, None), OnceLock::new());
     let wanted = || wanted.get_or_init(|| Wanted::new(gated::unnamed(&krate, config)));
     let (sites, duplicates, _) = lint_crate(&krate, config, &texts, &Tree::new(&files, &texts), &wanted);
@@ -287,7 +342,7 @@ fn path_targets(items: &[Item], dirs: &[PathBuf], top: bool, files: &dyn Files, 
 /// a package for nothing, since it doesn't know which crate a file is in.
 fn may_load_twice(
     sources: &[Source<'_>],
-    outlines: &HashMap<PathBuf, Outline>,
+    outlines: &Outlines,
     files: &dyn Files,
     package_of: &dyn Fn(&Path) -> Option<usize>,
 ) -> BTreeSet<usize> {
@@ -299,7 +354,8 @@ fn may_load_twice(
         [dir, inside]
     };
     for s in sources {
-        let (Some(package), Some(outline)) = (package_of(s.path), outlines.get(s.path)) else { continue };
+        let Some(package) = package_of(s.path) else { continue };
+        let Some(outline) = outlines.of(package).get(s.path) else { continue };
         // By `mod`: the two places that one may name aren't two loads.
         let mut targets = Vec::new();
         let mut twice = !path_targets(&outline.items, &dirs_of(s.path), true, files, &mut targets);
@@ -353,14 +409,14 @@ fn any_undocumented(items: &[Item], private: bool) -> bool {
     })
 }
 
-/// Put the outlines of `paths` in `outlines`, from the cache, `made` or a parse. A file that can't be read has an empty one,
-/// and so has one that nests too deep: the answer is which those are.
+/// Put the outlines of `paths` in `outlines`, from the cache, `made` or a parse. Each is read in the edition that `year_of` gives, where the
+/// names of `may` may be set. A file that can't be read has an empty one, and so has one that nests too deep: the answer is which those are.
 #[expect(clippy::too_many_arguments, reason = "what the two callers share")]
 fn load(
     paths: Vec<PathBuf>,
     sources: &HashMap<&Path, &Source<'_>>,
     made: &HashMap<&str, Outline>,
-    year_of: &(dyn Fn(&Path) -> u16 + Sync),
+    (year_of, may): (&(dyn Fn(&Path) -> u16 + Sync), &MaybeSet),
     files: &dyn Files,
     cache: &mut Cache,
     threads: usize,
@@ -383,10 +439,16 @@ fn load(
         if !as_2024 {
             key = format!("{key}@{year}");
         }
-        let ((outline, new), too_deep) = nesting::watch(|| match (known.outline(&key), made.get(key.as_str()).filter(|_| as_2024)) {
+        // So is one in which a name of another tool's may be set.
+        let may = may.named_in(text);
+        if !may.is_empty() {
+            key = format!("{key}+{may}");
+        }
+        let is_made = as_2024 && may.is_empty();
+        let ((outline, new), too_deep) = nesting::watch(|| match (known.outline(&key), made.get(key.as_str()).filter(|_| is_made)) {
             (Some(o), _) => (o.clone(), false),
             (None, Some(o)) => (o.clone(), true),
-            (None, None) => (outline(text, year), true),
+            (None, None) => (outline_in(text, year, &may), true),
         });
         Some((key, outline, new, too_deep))
     });
@@ -505,6 +567,47 @@ pub(crate) mod tests {
         assert_eq!(of(""), ["tests/common.rs:1"]);
         assert_eq!(of("autotests = false\n[[test]]\nname = \"it\"\npath = \"tests/it.rs\"\n"), [""; 0]);
         assert_eq!(of("autotests = false\n[lib]\npath = \"lib.rs\"\n"), ["m.rs:1"]);
+    }
+
+    /// #197: clippy 1.100.1 reports each of these where the build script prints `docsrs`, and none where it doesn't (2026-12-26).
+    #[test]
+    fn code_under_another_tools_name_waits_for_whether_the_build_script_sets_it() {
+        let code = "pub unsafe fn f() {}\npub mod m {\n    pub mod m {}\n}\npub async fn g() {}\npub struct S;\nimpl S {\n    pub unsafe fn h() {}\n}\n";
+        let inline = format!("#[cfg(docsrs)]\npub mod here {{\n{code}}}\n#[cfg(docsrs)]\npub mod there;\n#[cfg(loom)]\npub mod never;\n");
+        let manifest = "[package]\nname = \"a\"\nedition = \"2024\"\n[lints.clippy]\nunused_async = \"warn\"\n";
+        let prints = |line: &str| format!("fn main() {{\n    println!(\"cargo::{line}\");\n}}\n");
+        let (sets, tells) = (prints("rustc-cfg=docsrs"), prints("rustc-check-cfg=cfg(docsrs)"));
+        let of = |lint: Lint, script: &str| {
+            let files = [("src/lib.rs", inline.as_str()), ("src/there.rs", code), ("src/never.rs", code), ("build.rs", script)];
+            found(&[&files[..], &[("Cargo.toml", manifest)]].concat(), lint)
+        };
+        for (lint, lines) in [(Lint::MissingSafetyDoc, &[1, 8][..]), (Lint::ModuleInception, &[3]), (Lint::UnusedAsync, &[5])] {
+            let in_lib = lines.iter().map(|line| format!("src/lib.rs:{}", line + 2));
+            let both: Vec<String> = in_lib.chain(lines.iter().map(|line| format!("src/there.rs:{line}"))).collect();
+            assert_eq!(of(lint, &sets), both, "{lint:?}");
+            assert_eq!(of(lint, &tells), [""; 0], "{lint:?}");
+            assert_eq!(of(lint, "fn main() {}\n"), [""; 0], "{lint:?}");
+        }
+    }
+
+    /// The file is in both crates, and only one of them may have what is under the name.
+    #[test]
+    fn a_file_of_two_packages_has_the_items_that_each_may_have() {
+        let manifest = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n{more}");
+        let (root, member) = (manifest("a", "[workspace]\nmembers = [\"m\"]\n"), manifest("m", ""));
+        let shared = "#[cfg(docsrs)]\npub unsafe fn f() {}\n#[cfg(not(docsrs))]\npub unsafe fn g() {}\n";
+        let (script, by_path) =
+            ("fn main() { println!(\"cargo::rustc-cfg=docsrs\"); }\n", "#[path = \"../../shared.rs\"]\npub mod shared;\n");
+        let of = |scripts: &[&str]| {
+            let mut files = vec![("Cargo.toml", root.as_str()), ("m/Cargo.toml", &member), ("shared.rs", shared)];
+            files.extend([("src/lib.rs", "#[path = \"../shared.rs\"]\npub mod shared;\n"), ("m/src/lib.rs", by_path)]);
+            files.extend(scripts.iter().map(|path| (*path, script)));
+            found(&files, Lint::MissingSafetyDoc)
+        };
+        assert_eq!(of(&[]), ["shared.rs:4"]);
+        for scripts in [&["build.rs"][..], &["m/build.rs"], &["build.rs", "m/build.rs"]] {
+            assert_eq!(of(scripts), ["shared.rs:2", "shared.rs:4"], "{scripts:?}");
+        }
     }
 
     #[test]
