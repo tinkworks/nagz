@@ -1,0 +1,73 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, nonstandard_style, clippy::all)]
+#![warn(clippy::shadow_unrelated)]
+
+const small: u8 = 1;
+
+struct Pair {
+    left: u8,
+    right: u8,
+}
+
+fn values(held: u8, pair: Pair) {
+    let held = 1; //~ clippy::shadow_unrelated
+    let held; //~ clippy::shadow_unrelated
+    held = 1;
+    let held = { let held = 5; held }; //~ clippy::shadow_unrelated
+    let held = pair.left; //~ clippy::shadow_unrelated
+    let left = 1;
+    let Pair { left, right: held } = pair; //~ clippy::shadow_unrelated
+}
+
+fn scopes(held: Option<u8>) {
+    { let inner = 1; }
+    let inner = 2;
+    if let Some(new) = held { let one = 1; } else { let new = 1; let one = 2; }
+    match held { Some(new) if new > 1 => {} Some(new) => {} None => {} }
+    match Some(1) { Some(held) => { let held = 1; } None => {} } //~ clippy::shadow_unrelated
+    let Some(new) = held else { let held = 1; return }; //~ clippy::shadow_unrelated
+    for held in 0..1 { for held in 0..held {} } //~ clippy::shadow_unrelated
+    fn apart(held: u8) { let inner = 1; }
+    const APART: u8 = { let held = 1; held };
+    let made = const { let held = 1; held };
+    match 1 { small => {} _ => {} }
+}
+
+fn closures(held: u8) {
+    let made = |held: u8| held; //~ clippy::shadow_unrelated
+    let made = Some(1).map(|held| held); //~ clippy::shadow_unrelated
+    let made = (|held: u8| held)(2); //~ clippy::shadow_unrelated
+}
+
+trait Given {
+    fn declared(&self, held: u8);
+    fn provided(&self, held: u8) {
+        let held = 1; //~ clippy::shadow_unrelated
+    }
+}
+
+fn in_arguments(held: u8) {
+    assert!({ let held = 1; true }); //~ clippy::shadow_unrelated
+    println!("{}", { let held = 2; held }); //~ clippy::shadow_unrelated
+    let made = vec![format!("{}", { let held = 2; held })]; //~ clippy::shadow_unrelated
+    let held = stringify!(held); //~ clippy::shadow_unrelated
+    let held = format!("{{held}} held"); //~ clippy::shadow_unrelated
+}
+
+async fn later((held, other): (u8, u8)) {
+    let held = 1; //~ clippy::shadow_unrelated
+    let made = async { let other = 1; }; //~ clippy::shadow_unrelated
+}
+
+fn others(held: u8) {
+    let _ = 1;
+    let _ = 2;
+    let held = held;
+    let held = held + 1;
+    #[cfg(any())]
+    let held = 1;
+    #[allow(clippy::shadow_unrelated)]
+    let held = 1;
+}
+
+static MADE: u8 = { let held = 1; let held = 2; held }; //~ clippy::shadow_unrelated

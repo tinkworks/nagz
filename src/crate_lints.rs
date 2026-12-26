@@ -253,7 +253,7 @@ fn lint_crate<'w>(
         gated::check(krate, config, texts, tree, wanted, &mut duplicates, &mut by_macro);
         item_names::module_inception(krate, config, &mut duplicates);
     });
-    crate::work::metered("module_files", || module_files::check(krate, config, tree.root(), &mut duplicates));
+    crate::work::metered("module_files", || module_files::check(krate, config, texts, tree.root(), &mut duplicates));
     crate::work::metered("macro_metavars", || metavars::check(krate, config, texts, &mut duplicates));
     (sites, duplicates, by_macro)
 }

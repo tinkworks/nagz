@@ -40,6 +40,7 @@ pub enum Lint {
     DecimalBitwiseOperands,
     DecimalLiteralRepresentation,
     DefaultInsteadOfIterEmpty,
+    DefinitionInModuleRoot,
     DeprecatedCfgAttr,
     DeprecatedClippyCfgAttr,
     DeprecatedSemver,
@@ -120,6 +121,7 @@ pub enum Lint {
     JustUnderscoresAndDigits,
     LargeDigitGroups,
     LegacyNumericConstants,
+    LetUnderscoreUntyped,
     LetWithTypeUnderscore,
     Linkedlist,
     LintGroupsPriority,
@@ -141,6 +143,7 @@ pub enum Lint {
     MapUnwrapOr,
     MapWithUnusedArgumentOverRanges,
     MatchSingleBinding,
+    MinIdentChars,
     MinMax,
     MisrefactoredAssignOp,
     MissingAssertMessage,
@@ -201,6 +204,8 @@ pub enum Lint {
     PubWithShorthand,
     PubWithoutShorthand,
     QuestionMarkUsed,
+    RcBuffer,
+    RcMutex,
     RedundantAtRestPattern,
     RedundantComparisons,
     RedundantFieldNames,
@@ -222,6 +227,9 @@ pub enum Lint {
     SemicolonOutsideBlock,
     SeparatedLiteralSuffix,
     SerdeApiMisuse,
+    ShadowReuse,
+    ShadowSame,
+    ShadowUnrelated,
     ShouldPanicWithoutExpect,
     SimilarNames,
     SingleCharLifetimeNames,
@@ -335,6 +343,7 @@ impl Lint {
         Lint::DecimalBitwiseOperands,
         Lint::DecimalLiteralRepresentation,
         Lint::DefaultInsteadOfIterEmpty,
+        Lint::DefinitionInModuleRoot,
         Lint::DeprecatedCfgAttr,
         Lint::DeprecatedClippyCfgAttr,
         Lint::DeprecatedSemver,
@@ -415,6 +424,7 @@ impl Lint {
         Lint::JustUnderscoresAndDigits,
         Lint::LargeDigitGroups,
         Lint::LegacyNumericConstants,
+        Lint::LetUnderscoreUntyped,
         Lint::LetWithTypeUnderscore,
         Lint::Linkedlist,
         Lint::LintGroupsPriority,
@@ -436,6 +446,7 @@ impl Lint {
         Lint::MapUnwrapOr,
         Lint::MapWithUnusedArgumentOverRanges,
         Lint::MatchSingleBinding,
+        Lint::MinIdentChars,
         Lint::MinMax,
         Lint::MisrefactoredAssignOp,
         Lint::MissingAssertMessage,
@@ -496,6 +507,8 @@ impl Lint {
         Lint::PubWithShorthand,
         Lint::PubWithoutShorthand,
         Lint::QuestionMarkUsed,
+        Lint::RcBuffer,
+        Lint::RcMutex,
         Lint::RedundantAtRestPattern,
         Lint::RedundantComparisons,
         Lint::RedundantFieldNames,
@@ -517,6 +530,9 @@ impl Lint {
         Lint::SemicolonOutsideBlock,
         Lint::SeparatedLiteralSuffix,
         Lint::SerdeApiMisuse,
+        Lint::ShadowReuse,
+        Lint::ShadowSame,
+        Lint::ShadowUnrelated,
         Lint::ShouldPanicWithoutExpect,
         Lint::SimilarNames,
         Lint::SingleCharLifetimeNames,
@@ -624,6 +640,7 @@ impl Lint {
             Lint::DecimalBitwiseOperands => "clippy::decimal_bitwise_operands",
             Lint::DecimalLiteralRepresentation => "clippy::decimal_literal_representation",
             Lint::DefaultInsteadOfIterEmpty => "clippy::default_instead_of_iter_empty",
+            Lint::DefinitionInModuleRoot => "clippy::definition_in_module_root",
             Lint::DeprecatedCfgAttr => "clippy::deprecated_cfg_attr",
             Lint::DeprecatedClippyCfgAttr => "clippy::deprecated_clippy_cfg_attr",
             Lint::DeprecatedSemver => "clippy::deprecated_semver",
@@ -704,6 +721,7 @@ impl Lint {
             Lint::JustUnderscoresAndDigits => "clippy::just_underscores_and_digits",
             Lint::LargeDigitGroups => "clippy::large_digit_groups",
             Lint::LegacyNumericConstants => "clippy::legacy_numeric_constants",
+            Lint::LetUnderscoreUntyped => "clippy::let_underscore_untyped",
             Lint::LetWithTypeUnderscore => "clippy::let_with_type_underscore",
             Lint::Linkedlist => "clippy::linkedlist",
             Lint::LintGroupsPriority => "clippy::lint_groups_priority",
@@ -725,6 +743,7 @@ impl Lint {
             Lint::MapUnwrapOr => "clippy::map_unwrap_or",
             Lint::MapWithUnusedArgumentOverRanges => "clippy::map_with_unused_argument_over_ranges",
             Lint::MatchSingleBinding => "clippy::match_single_binding",
+            Lint::MinIdentChars => "clippy::min_ident_chars",
             Lint::MinMax => "clippy::min_max",
             Lint::MisrefactoredAssignOp => "clippy::misrefactored_assign_op",
             Lint::MissingAssertMessage => "clippy::missing_assert_message",
@@ -785,6 +804,8 @@ impl Lint {
             Lint::PubWithShorthand => "clippy::pub_with_shorthand",
             Lint::PubWithoutShorthand => "clippy::pub_without_shorthand",
             Lint::QuestionMarkUsed => "clippy::question_mark_used",
+            Lint::RcBuffer => "clippy::rc_buffer",
+            Lint::RcMutex => "clippy::rc_mutex",
             Lint::RedundantAtRestPattern => "clippy::redundant_at_rest_pattern",
             Lint::RedundantComparisons => "clippy::redundant_comparisons",
             Lint::RedundantFieldNames => "clippy::redundant_field_names",
@@ -806,6 +827,9 @@ impl Lint {
             Lint::SemicolonOutsideBlock => "clippy::semicolon_outside_block",
             Lint::SeparatedLiteralSuffix => "clippy::separated_literal_suffix",
             Lint::SerdeApiMisuse => "clippy::serde_api_misuse",
+            Lint::ShadowReuse => "clippy::shadow_reuse",
+            Lint::ShadowSame => "clippy::shadow_same",
+            Lint::ShadowUnrelated => "clippy::shadow_unrelated",
             Lint::ShouldPanicWithoutExpect => "clippy::should_panic_without_expect",
             Lint::SimilarNames => "clippy::similar_names",
             Lint::SingleCharLifetimeNames => "clippy::single_char_lifetime_names",
@@ -933,6 +957,7 @@ impl Lint {
             | Lint::DbgMacro
             | Lint::DecimalBitwiseOperands
             | Lint::DecimalLiteralRepresentation
+            | Lint::DefinitionInModuleRoot
             | Lint::DocBrokenLink
             | Lint::DocCommentDoubleSpaceLinebreaks
             | Lint::DocIncludeWithoutCfg
@@ -960,6 +985,7 @@ impl Lint {
             | Lint::InlineTraitBounds
             | Lint::ItemsAfterStatements
             | Lint::LargeDigitGroups
+            | Lint::LetUnderscoreUntyped
             | Lint::Linkedlist
             | Lint::LittleEndianBytes
             | Lint::MacroUseImports
@@ -968,6 +994,7 @@ impl Lint {
             | Lint::MapErrIgnore
             | Lint::MapUnwrapOr
             | Lint::MapWithUnusedArgumentOverRanges
+            | Lint::MinIdentChars
             | Lint::MissingAssertMessage
             | Lint::ModModuleFiles
             | Lint::NeedlessRawStringHashes
@@ -986,6 +1013,8 @@ impl Lint {
             | Lint::PubWithShorthand
             | Lint::PubWithoutShorthand
             | Lint::QuestionMarkUsed
+            | Lint::RcBuffer
+            | Lint::RcMutex
             | Lint::RedundantTestPrefix
             | Lint::RefOptionRef
             | Lint::RefPatterns
@@ -995,6 +1024,9 @@ impl Lint {
             | Lint::SemicolonInsideBlock
             | Lint::SemicolonOutsideBlock
             | Lint::SeparatedLiteralSuffix
+            | Lint::ShadowReuse
+            | Lint::ShadowSame
+            | Lint::ShadowUnrelated
             | Lint::ShouldPanicWithoutExpect
             | Lint::SimilarNames
             | Lint::SingleCharLifetimeNames
@@ -1391,6 +1423,7 @@ impl Lint {
             | Lint::CreateDir
             | Lint::DbgMacro
             | Lint::DecimalLiteralRepresentation
+            | Lint::DefinitionInModuleRoot
             | Lint::DocIncludeWithoutCfg
             | Lint::DocParagraphsMissingPunctuation
             | Lint::ElseIfWithoutElse
@@ -1404,9 +1437,11 @@ impl Lint {
             | Lint::IndexingSlicing
             | Lint::InlineModules
             | Lint::InlineTraitBounds
+            | Lint::LetUnderscoreUntyped
             | Lint::LittleEndianBytes
             | Lint::MapErrIgnore
             | Lint::MapWithUnusedArgumentOverRanges
+            | Lint::MinIdentChars
             | Lint::MissingAssertMessage
             | Lint::ModModuleFiles
             | Lint::NeedlessRawStrings
@@ -1421,12 +1456,17 @@ impl Lint {
             | Lint::PubWithShorthand
             | Lint::PubWithoutShorthand
             | Lint::QuestionMarkUsed
+            | Lint::RcBuffer
+            | Lint::RcMutex
             | Lint::RedundantTestPrefix
             | Lint::RefPatterns
             | Lint::SelfNamedModuleFiles
             | Lint::SemicolonInsideBlock
             | Lint::SemicolonOutsideBlock
             | Lint::SeparatedLiteralSuffix
+            | Lint::ShadowReuse
+            | Lint::ShadowSame
+            | Lint::ShadowUnrelated
             | Lint::SingleCharLifetimeNames
             | Lint::StringLitCharsAny
             | Lint::StringSlice
@@ -1642,6 +1682,8 @@ impl Lint {
             | Lint::ModuleInception
             | Lint::MutFromRef
             | Lint::PartialeqNeImpl
+            | Lint::RcBuffer
+            | Lint::RcMutex
             | Lint::SerdeApiMisuse
             | Lint::SuspiciousArithmeticImpl
             | Lint::SuspiciousOpAssignImpl
@@ -1872,7 +1914,11 @@ impl Lint {
             | Lint::DocParagraphsMissingPunctuation
             | Lint::TooLongFirstDocParagraph
             | Lint::UnnecessarySafetyDoc => crate::syntax::docs_gap(self),
-            Lint::InlineModules | Lint::ModModuleFiles | Lint::SelfNamedModuleFiles => crate::module_files::gap(self),
+            Lint::DefinitionInModuleRoot | Lint::InlineModules | Lint::ModModuleFiles | Lint::SelfNamedModuleFiles => {
+                crate::module_files::gap(self)
+            }
+            Lint::LetUnderscoreUntyped | Lint::MinIdentChars => crate::syntax::naming::gap(self),
+            Lint::ShadowReuse | Lint::ShadowSame | Lint::ShadowUnrelated => crate::syntax::shadowing::GAP,
             Lint::ExpectUsed
             | Lint::IndexingSlicing
             | Lint::Panic

@@ -93,16 +93,16 @@ fn every_lint_is_in_the_fixture() {
     let named: BTreeSet<_> = fixtures().iter().flat_map(|(_, text)| marks_in(text, "//~")).map(|(_, l)| l).chain(seeded_lints()).collect();
     // A file that a crate loads twice takes more than the fixture's one file: fixtures/seeded/duplicate_mod.rs.txt. One
     // that is about the edition (fixtures/seeded/edition-2021/) or an option of clippy.toml needs a crate of its own.
-    // The marks of `mod_module_files` are in the files that its fixture loads.
+    // The marks of `definition_in_module_root` and `mod_module_files` are in the files that their fixtures load.
     // `macro_use_imports` needs the macros of another crate, and nagz says nothing without them.
-    let own_crate = [Lint::BlockScrutinee, Lint::MacroUseImports, Lint::ModModuleFiles];
+    let own_crate = [Lint::BlockScrutinee, Lint::DefinitionInModuleRoot, Lint::MacroUseImports, Lint::ModModuleFiles];
     let one_file = Lint::ALL.iter().filter(|l| !own_crate.contains(l));
     let all: BTreeSet<_> = one_file.map(|l| l.name().to_string()).collect();
     assert_eq!(named, all);
 }
 
 /// The lints of the attribute, doc and literal families, those that keep code from panicking and those of
-/// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs` and `src/syntax/calls.rs`, each with its seeded fixture, whose marks real clippy agrees with.
+/// `src/syntax/restrictions.rs`, `src/syntax/usages.rs`, `src/syntax/constructs.rs`, `src/syntax/calls.rs`, `src/syntax/shadowing.rs` and `src/syntax/naming.rs`, each with its seeded fixture, whose marks real clippy agrees with.
 const SEEDED: &[(Lint, &str)] = &[
     (Lint::AsConversions, include_str!("../fixtures/seeded/as_conversions.rs.txt")),
     (Lint::AsPointerUnderscore, include_str!("../fixtures/seeded/as_pointer_underscore.rs.txt")),
@@ -135,9 +135,11 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::InlineModules, include_str!("../fixtures/seeded/inline_modules.rs.txt")),
     (Lint::InlineTraitBounds, include_str!("../fixtures/seeded/inline_trait_bounds.rs.txt")),
     (Lint::InvisibleCharacters, include_str!("../fixtures/seeded/invisible_characters.rs.txt")),
+    (Lint::LetUnderscoreUntyped, include_str!("../fixtures/seeded/let_underscore_untyped.rs.txt")),
     (Lint::LittleEndianBytes, include_str!("../fixtures/seeded/little_endian_bytes.rs.txt")),
     (Lint::MapErrIgnore, include_str!("../fixtures/seeded/map_err_ignore.rs.txt")),
     (Lint::MapWithUnusedArgumentOverRanges, include_str!("../fixtures/seeded/map_with_unused_argument_over_ranges.rs.txt")),
+    (Lint::MinIdentChars, include_str!("../fixtures/seeded/min_ident_chars.rs.txt")),
     (Lint::MissingAssertMessage, include_str!("../fixtures/seeded/missing_assert_message.rs.txt")),
     (Lint::MixedAttributesStyle, include_str!("../fixtures/seeded/mixed_attributes_style.rs.txt")),
     (Lint::NeedlessDoctestMain, include_str!("../fixtures/seeded/needless_doctest_main.rs.txt")),
@@ -150,12 +152,17 @@ const SEEDED: &[(Lint, &str)] = &[
     (Lint::PubWithShorthand, include_str!("../fixtures/seeded/pub_with_shorthand.rs.txt")),
     (Lint::PubWithoutShorthand, include_str!("../fixtures/seeded/pub_without_shorthand.rs.txt")),
     (Lint::QuestionMarkUsed, include_str!("../fixtures/seeded/question_mark_used.rs.txt")),
+    (Lint::RcBuffer, include_str!("../fixtures/seeded/rc_buffer.rs.txt")),
+    (Lint::RcMutex, include_str!("../fixtures/seeded/rc_mutex.rs.txt")),
     (Lint::RedundantTestPrefix, include_str!("../fixtures/seeded/redundant_test_prefix.rs.txt")),
     (Lint::RefPatterns, include_str!("../fixtures/seeded/ref_patterns.rs.txt")),
     (Lint::ReprPackedWithoutAbi, include_str!("../fixtures/seeded/repr_packed_without_abi.rs.txt")),
     (Lint::SemicolonInsideBlock, include_str!("../fixtures/seeded/semicolon_inside_block.rs.txt")),
     (Lint::SemicolonOutsideBlock, include_str!("../fixtures/seeded/semicolon_outside_block.rs.txt")),
     (Lint::SeparatedLiteralSuffix, include_str!("../fixtures/seeded/separated_literal_suffix.rs.txt")),
+    (Lint::ShadowReuse, include_str!("../fixtures/seeded/shadow_reuse.rs.txt")),
+    (Lint::ShadowSame, include_str!("../fixtures/seeded/shadow_same.rs.txt")),
+    (Lint::ShadowUnrelated, include_str!("../fixtures/seeded/shadow_unrelated.rs.txt")),
     (Lint::SingleCharLifetimeNames, include_str!("../fixtures/seeded/single_char_lifetime_names.rs.txt")),
     (Lint::StringLitAsBytes, include_str!("../fixtures/seeded/string_lit_as_bytes.rs.txt")),
     (Lint::StringLitCharsAny, include_str!("../fixtures/seeded/string_lit_chars_any.rs.txt")),
