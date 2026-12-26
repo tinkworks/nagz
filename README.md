@@ -2,7 +2,7 @@
 
 A standalone Rust linter that matches clippy's findings, on rust-analyzer's parser. This is its first tier: the
 lints that need a parse and nothing else (or no more than what the syntax settles), 268 of clippy's and rustc's, with a content-hash cache. A lint is checked by default
-only once it is proven to be as correct as clippy's, and none is yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
+only once it is proven to be as correct as clippy's, as few are yet: a codebase turns the others on ("Proven and preview", below). Design, tiers and the
 measurements behind them: [docs/nagz.md in tinkworks/mek](https://github.com/tinkworks/mek/blob/main/docs/nagz.md).
 
 The owner's decision (tinkworks/mek#363): keep iterating until nagz matches clippy, and trade no coverage for
@@ -295,7 +295,7 @@ Each lint is in one of two states (the owner's decision, #136):
 - **preview**: ported, and not shown to be. It reports nothing, even when `[lints]`, an attribute, `-W` or `--force-warn` names
   it, until the codebase turns it on. A lint is in preview until `PROVEN` in `src/proven.rs` has it.
 
-Today no lint is proven, so all 231 are in preview, with the eight that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
+The table below ("Each lint, its state ..") has which are which: nearly all are in preview, with those that only `--types` checks ("Types"). A codebase says which it wants in the `Cargo.toml` of its root:
 
 ```toml
 [workspace.metadata.nagz]                  # [package.metadata.nagz] when the root is one package
@@ -318,7 +318,8 @@ A run says which lints it left out, so that a pass isn't taken for more than it 
   or put it in `off` when clippy checks it. For rustc's lints this counts those nagz ports, as cargo checks the others;
 - the lints in preview that are on for clippy by a group or by default are a note with their number;
 - the lints that are turned on and that only `--types` checks are a note with their names, in a run without it;
-- a run with no lint on is an error (exit 4), as it checked nothing;
+- a run with no lint on is an error (exit 4), as it checked nothing. With no table and no option, the proven lints are on, so such a run passes when they find
+  nothing: the notes say how many others clippy would have checked;
 - a lint that only an attribute in the code names isn't counted.
 
 A lint in preview costs little when it is off: a family of `src/syntax/` isn't run when none of its lints is on (`of` in `FAMILIES`).
@@ -344,6 +345,311 @@ What keeps each of the others in preview, and how many lints each reason keeps t
 ```bash
 cargo test --lib keeps_each_lint -- --ignored --nocapture
 ```
+
+The ported lints by their state, as that check sorts them. A test holds the table to it, and `cargo test --lib write_the_readmes_table -- --ignored`
+writes it. "gap" is what `Lint::gap` says of the lint, and `known: ..` an entry of `KNOWN` in `tests/props/vs_clippy.rs`:
+
+<details>
+<summary>Each lint, its state and what keeps it in preview</summary>
+
+<!-- lints by state: begin -->
+
+| lint | state | what keeps it in preview |
+|---|---|---|
+| `clippy::deprecated_clippy_cfg_attr` | **proven** | |
+| `clippy::non_minimal_cfg` | **proven** | |
+| `clippy::unnecessary_clippy_cfg` | **proven** | |
+| `clippy::absurd_extreme_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::allow_attributes` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-attr-other |
+| `clippy::allow_attributes_without_reason` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-attr-other |
+| `clippy::almost_complete_range` | preview | gap |
+| `clippy::approx_constant` | preview | gap |
+| `clippy::as_conversions` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
+| `clippy::as_pointer_underscore` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::as_underscore` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::await_holding_invalid_type` | preview | gap; nothing generated |
+| `clippy::await_holding_lock` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::await_holding_refcell_ref` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::bad_bit_mask` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::big_endian_bytes` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::blanket_clippy_restriction_lints` | preview | gap; known: cfg-attr-other |
+| `clippy::block_scrutinee` | preview | gap |
+| `clippy::blocks_in_conditions` | preview | gap |
+| `clippy::borrowed_box` | preview | gap; known: cfg-target; known: glob-in-module |
+| `clippy::box_collection` | preview | gap; known: glob-in-module |
+| `clippy::builtin_type_shadow` | preview | gap |
+| `clippy::byte_char_slices` | preview | gap |
+| `clippy::cfg_not_test` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::chars_last_cmp` | preview | gap |
+| `clippy::chars_next_cmp` | preview | gap |
+| `clippy::checked_conversions` | preview | gap |
+| `clippy::cmp_null` | preview | gap |
+| `clippy::cognitive_complexity` | preview | a difference on a corpus; gap; nothing generated |
+| `clippy::collapsible_else_if` | preview | gap |
+| `clippy::collapsible_if` | preview | gap |
+| `clippy::crate_in_macro_def` | preview | gap; nothing generated |
+| `clippy::create_dir` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::dbg_macro` | preview | gap |
+| `clippy::decimal_bitwise_operands` | preview | a difference on a corpus; gap |
+| `clippy::decimal_literal_representation` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::default_instead_of_iter_empty` | preview | gap; nothing generated |
+| `clippy::definition_in_module_root` | preview | a corpus compared without it; gap |
+| `clippy::deprecated_cfg_attr` | preview | gap; nothing generated |
+| `clippy::deprecated_semver` | preview | gap; nothing generated |
+| `clippy::derive_ord_xor_partial_ord` | preview | gap; known: cfg-target |
+| `clippy::derived_hash_with_manual_eq` | preview | gap; known: cfg-target |
+| `clippy::disallowed_fields` | preview | gap; nothing generated |
+| `clippy::disallowed_macros` | preview | gap; nothing generated |
+| `clippy::disallowed_methods` | preview | a difference on a corpus; gap; nothing generated |
+| `clippy::disallowed_names` | preview | gap |
+| `clippy::disallowed_types` | preview | gap; nothing generated |
+| `clippy::doc_broken_link` | preview | gap; nothing generated |
+| `clippy::doc_comment_double_space_linebreaks` | preview | gap; nothing generated |
+| `clippy::doc_include_without_cfg` | preview | a corpus compared without it; gap |
+| `clippy::doc_lazy_continuation` | preview | gap |
+| `clippy::doc_link_code` | preview | a corpus compared without it; gap |
+| `clippy::doc_link_with_quotes` | preview | gap |
+| `clippy::doc_markdown` | preview | a difference on a corpus; gap |
+| `clippy::doc_nested_refdefs` | preview | gap; nothing generated |
+| `clippy::doc_overindented_list_items` | preview | gap |
+| `clippy::doc_paragraphs_missing_punctuation` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::doc_suspicious_footnotes` | preview | gap; nothing generated |
+| `clippy::double_comparisons` | preview | gap |
+| `clippy::double_parens` | preview | gap |
+| `clippy::duplicate_mod` | preview | gap; known: twice-cfg |
+| `clippy::duplicate_underscore_argument` | preview | gap |
+| `clippy::duplicated_attributes` | preview | gap; known: cfg-attr-other; known: mod-attr-and-inner |
+| `clippy::elidable_lifetime_names` | preview | a difference on a corpus; gap; known: glob-in-module |
+| `clippy::else_if_without_else` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::empty_docs` | preview | gap |
+| `clippy::empty_drop` | preview | a corpus compared without it; gap; known: cfg-target; known: glob-in-module |
+| `clippy::empty_enums` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::empty_line_after_doc_comments` | preview | gap |
+| `clippy::empty_line_after_outer_attr` | preview | gap |
+| `clippy::empty_loop` | preview | gap |
+| `clippy::empty_structs_with_brackets` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::enum_glob_use` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import |
+| `clippy::enum_variant_names` | preview | gap |
+| `clippy::erasing_op` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::excessive_nesting` | preview | gap; nothing generated |
+| `clippy::exit` | preview | a difference on a corpus; gap; nothing generated |
+| `clippy::expect_used` | preview | a difference on a corpus; gap |
+| `clippy::explicit_write` | preview | gap |
+| `clippy::extra_unused_lifetimes` | preview | gap; known: glob-in-module |
+| `clippy::extra_unused_type_parameters` | preview | gap |
+| `clippy::field_scoped_visibility_modifiers` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::fn_params_excessive_bools` | preview | gap |
+| `clippy::four_forward_slashes` | preview | gap |
+| `clippy::from_over_into` | preview | gap; known: cfg-target; known: glob-in-module |
+| `clippy::host_endian_bytes` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::identity_op` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::if_not_else` | preview | gap |
+| `clippy::if_same_then_else` | preview | gap |
+| `clippy::ignore_without_reason` | preview | gap |
+| `clippy::impl_hash_borrow_with_str_and_bytes` | preview | gap; nothing generated |
+| `clippy::impl_trait_in_params` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::impossible_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::inconsistent_digit_grouping` | preview | gap |
+| `clippy::indexing_slicing` | preview | a difference in the fixtures; a difference on a corpus; gap; known: index:inferred |
+| `clippy::ineffective_bit_mask` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::ineffective_open_options` | preview | gap |
+| `clippy::infallible_destructuring_match` | preview | gap |
+| `clippy::infallible_try_from` | preview | gap; known: cfg-target |
+| `clippy::inherent_to_string` | preview | gap; known: cfg-target; known: glob-in-module |
+| `clippy::inherent_to_string_shadow_display` | preview | gap; nothing generated |
+| `clippy::init_numbered_fields` | preview | gap; known: cfg-target; known: glob-in-module |
+| `clippy::inline_always` | preview | gap |
+| `clippy::inline_fn_without_body` | preview | gap |
+| `clippy::inline_modules` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::inline_trait_bounds` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::int_plus_one` | preview | gap |
+| `clippy::invisible_characters` | preview | gap; nothing generated |
+| `clippy::is_digit_ascii_radix` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::items_after_statements` | preview | a difference on a corpus; gap |
+| `clippy::items_after_test_module` | preview | gap |
+| `clippy::iter_nth_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::iter_skip_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::iterator_step_by_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::just_underscores_and_digits` | preview | gap |
+| `clippy::large_digit_groups` | preview | gap |
+| `clippy::legacy_numeric_constants` | preview | gap; known: glob-in-module |
+| `clippy::let_underscore_untyped` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
+| `clippy::let_with_type_underscore` | preview | gap |
+| `clippy::linkedlist` | preview | gap; known: cfg-target; known: glob-in-module |
+| `clippy::lint_groups_priority` | preview | gap |
+| `clippy::little_endian_bytes` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::macro_metavars_in_unsafe` | preview | a corpus compared without it; gap |
+| `clippy::macro_use_imports` | preview | a difference in the fixtures; gap; nothing generated |
+| `clippy::main_recursion` | preview | gap; nothing generated |
+| `clippy::manual_assert` | preview | gap |
+| `clippy::manual_async_fn` | preview | gap; nothing generated |
+| `clippy::manual_c_str_literals` | preview | gap; nothing generated |
+| `clippy::manual_map` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::manual_non_exhaustive` | preview | gap; nothing generated |
+| `clippy::manual_noop_waker` | preview | gap; nothing generated |
+| `clippy::manual_range_contains` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::manual_range_patterns` | preview | gap |
+| `clippy::manual_take` | preview | gap |
+| `clippy::many_single_char_names` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::map_err_ignore` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::map_unwrap_or` | preview | a difference on a corpus; gap; known: map-unwrap-or:unsettled; nothing generated |
+| `clippy::map_with_unused_argument_over_ranges` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::match_single_binding` | preview | gap |
+| `clippy::min_ident_chars` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
+| `clippy::min_max` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::misrefactored_assign_op` | preview | gap |
+| `clippy::missing_assert_message` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
+| `clippy::missing_enforced_import_renames` | preview | gap; nothing generated |
+| `clippy::missing_safety_doc` | preview | gap; known: safety:macro-writes-fn |
+| `clippy::mistyped_literal_suffixes` | preview | gap |
+| `clippy::mixed_attributes_style` | preview | gap; known: cfg-attr-other |
+| `clippy::mixed_case_hex_literals` | preview | gap |
+| `clippy::mod_module_files` | preview | a corpus compared without it; gap |
+| `clippy::module_inception` | preview | gap |
+| `clippy::modulo_one` | preview | gap |
+| `clippy::multi_assignments` | preview | gap |
+| `clippy::multiple_bound_locations` | preview | gap |
+| `clippy::must_use_unit` | preview | gap; known: cfg-target |
+| `clippy::mut_from_ref` | preview | gap |
+| `clippy::needless_arbitrary_self_type` | preview | gap |
+| `clippy::needless_bool` | preview | gap |
+| `clippy::needless_bool_assign` | preview | gap |
+| `clippy::needless_borrowed_reference` | preview | gap |
+| `clippy::needless_doctest_main` | preview | gap |
+| `clippy::needless_else` | preview | gap |
+| `clippy::needless_ifs` | preview | gap |
+| `clippy::needless_lifetimes` | preview | gap; known: glob-in-module |
+| `clippy::needless_parens_on_range_literals` | preview | gap |
+| `clippy::needless_pub_self` | preview | gap |
+| `clippy::needless_range_loop` | preview | gap |
+| `clippy::needless_raw_string_hashes` | preview | gap |
+| `clippy::needless_raw_strings` | preview | gap |
+| `clippy::needless_return` | preview | gap; known: return:in-closure |
+| `clippy::new_ret_no_self` | preview | gap; known: cfg-target |
+| `clippy::no_mangle_with_rust_abi` | preview | gap; known: cfg-target |
+| `clippy::non_ascii_literal` | preview | a difference on a corpus; gap |
+| `clippy::nonsensical_open_options` | preview | gap |
+| `clippy::nonstandard_macro_braces` | preview | gap |
+| `clippy::octal_escapes` | preview | gap |
+| `clippy::only_used_in_recursion` | preview | gap |
+| `clippy::option_env_unwrap` | preview | gap |
+| `clippy::option_option` | preview | a difference on a corpus; gap; known: glob-in-module |
+| `clippy::out_of_bounds_indexing` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::panic` | preview | a difference on a corpus; gap |
+| `clippy::panic_in_result_fn` | preview | a difference on a corpus; gap |
+| `clippy::partial_pub_fields` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::partialeq_ne_impl` | preview | gap; known: glob-in-module |
+| `clippy::permissions_set_readonly_false` | preview | gap |
+| `clippy::pointers_in_nomem_asm_block` | preview | gap; nothing generated |
+| `clippy::possible_missing_comma` | preview | gap |
+| `clippy::possible_missing_else` | preview | gap |
+| `clippy::precedence` | preview | gap |
+| `clippy::precedence_bits` | preview | a difference on a corpus; gap |
+| `clippy::print_literal` | preview | gap |
+| `clippy::print_stderr` | preview | a difference on a corpus; gap |
+| `clippy::print_stdout` | preview | a difference in the fixtures; a difference on a corpus; gap |
+| `clippy::print_with_newline` | preview | gap |
+| `clippy::println_empty_string` | preview | gap |
+| `clippy::pub_underscore_fields` | preview | gap; known: cfg-target; nothing generated |
+| `clippy::pub_use` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-target; nothing generated |
+| `clippy::pub_with_shorthand` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::pub_without_shorthand` | preview | gap; known: cfg-target |
+| `clippy::question_mark_used` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::rc_buffer` | preview | a corpus compared without it; gap; known: glob-in-module |
+| `clippy::rc_mutex` | preview | a corpus compared without it; gap; known: glob-in-module |
+| `clippy::redundant_at_rest_pattern` | preview | gap |
+| `clippy::redundant_comparisons` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::redundant_field_names` | preview | gap |
+| `clippy::redundant_pattern` | preview | gap |
+| `clippy::redundant_static_lifetimes` | preview | gap |
+| `clippy::redundant_test_prefix` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::ref_option_ref` | preview | gap; known: glob-in-module; nothing generated |
+| `clippy::ref_patterns` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::repeat_once` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::repr_packed_without_abi` | preview | gap |
+| `clippy::reserve_after_initialization` | preview | gap |
+| `clippy::reversed_empty_ranges` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::same_functions_in_if_condition` | preview | gap |
+| `clippy::self_assignment` | preview | a difference on a corpus; gap |
+| `clippy::self_named_constructors` | preview | gap; known: cfg-target |
+| `clippy::self_named_module_files` | preview | a corpus compared without it; a difference in the fixtures; gap |
+| `clippy::self_only_used_in_recursion` | preview | gap; nothing generated |
+| `clippy::semicolon_inside_block` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::semicolon_outside_block` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::separated_literal_suffix` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::serde_api_misuse` | preview | gap; nothing generated |
+| `clippy::shadow_reuse` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::shadow_same` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::shadow_unrelated` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::should_panic_without_expect` | preview | gap |
+| `clippy::similar_names` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::single_char_lifetime_names` | preview | a difference on a corpus; gap; known: cfg-target |
+| `clippy::single_component_path_imports` | preview | gap; nothing generated |
+| `clippy::single_element_loop` | preview | gap |
+| `clippy::some_filter` | preview | gap; nothing generated |
+| `clippy::string_lit_as_bytes` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::string_lit_chars_any` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::string_slice` | preview | a difference on a corpus; gap |
+| `clippy::struct_excessive_bools` | preview | gap |
+| `clippy::struct_field_names` | preview | a difference on a corpus; gap; nothing generated |
+| `clippy::suspicious_arithmetic_impl` | preview | gap |
+| `clippy::suspicious_assignment_formatting` | preview | gap |
+| `clippy::suspicious_doc_comments` | preview | gap |
+| `clippy::suspicious_else_formatting` | preview | gap; nothing generated |
+| `clippy::suspicious_op_assign_impl` | preview | gap |
+| `clippy::suspicious_open_options` | preview | gap |
+| `clippy::suspicious_splitn` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::suspicious_unary_op_formatting` | preview | gap |
+| `clippy::suspicious_xor_used_as_pow` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::tabs_in_doc_comments` | preview | gap |
+| `clippy::test_attr_in_doctest` | preview | gap |
+| `clippy::tests_outside_test_module` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::to_string_trait_impl` | preview | gap; known: glob-in-module |
+| `clippy::todo` | preview | gap |
+| `clippy::too_long_first_doc_paragraph` | preview | a corpus compared without it; gap |
+| `clippy::too_many_arguments` | preview | gap |
+| `clippy::too_many_lines` | preview | a difference on a corpus; gap; nothing generated |
+| `clippy::toplevel_ref_arg` | preview | gap |
+| `clippy::try_err` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::type_complexity` | preview | a difference on a corpus; gap |
+| `clippy::undocumented_unsafe_blocks` | preview | a difference in the fixtures; a difference on a corpus; gap |
+| `clippy::unicode_not_nfc` | preview | gap; nothing generated |
+| `clippy::unimplemented` | preview | gap |
+| `clippy::unnecessary_literal_bound` | preview | gap; nothing generated |
+| `clippy::unnecessary_safety_doc` | preview | a corpus compared without it; gap |
+| `clippy::unnecessary_self_imports` | preview | gap; known: cfg-target; nothing generated |
+| `clippy::unneeded_field_pattern` | preview | gap; known: cfg-target |
+| `clippy::unneeded_struct_pattern` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::unneeded_wildcard_pattern` | preview | gap |
+| `clippy::unnested_or_patterns` | preview | gap; nothing generated |
+| `clippy::unreachable` | preview | gap |
+| `clippy::unreadable_literal` | preview | a difference on a corpus; gap |
+| `unsafe_code` | preview | a difference on a corpus; gap; known: safety:macro-writes-fn |
+| `clippy::unsafe_removed_from_name` | preview | gap; nothing generated |
+| `clippy::unseparated_literal_suffix` | preview | a difference in the fixtures; a difference on a corpus; gap; known: cfg-target |
+| `clippy::unused_async` | preview | a difference on a corpus; gap; nothing generated |
+| `clippy::unused_async_trait_impl` | preview | gap; nothing generated |
+| `clippy::unused_rounding` | preview | a corpus compared without it; gap; known: cfg-target |
+| `clippy::unused_self` | preview | a difference in the fixtures; a difference on a corpus; gap; known: expect:user-type; known: self:pub-method; nothing generated |
+| `clippy::unused_unit` | preview | gap |
+| `clippy::unusual_byte_groupings` | preview | gap |
+| `clippy::unwrap_used` | preview | a difference on a corpus; gap; known: unwrap:user-type |
+| `clippy::upper_case_acronyms` | preview | gap |
+| `clippy::use_debug` | preview | a corpus compared without it; a difference in the fixtures; gap; known: cfg-target |
+| `clippy::useless_attribute` | preview | gap; known: cfg-attr-other |
+| `clippy::useless_concat` | preview | gap |
+| `clippy::verbose_bit_mask` | preview | gap; nothing generated |
+| `clippy::wildcard_imports` | preview | a difference in the fixtures; a difference on a corpus; gap; known: import; nothing generated |
+| `clippy::write_literal` | preview | gap |
+| `clippy::write_with_newline` | preview | gap |
+| `clippy::writeln_empty_string` | preview | gap |
+| `clippy::zero_divided_by_zero` | preview | a corpus compared without it; a difference in the fixtures; gap; nothing generated |
+| `clippy::zero_prefixed_literal` | preview | gap |
+| `clippy::zero_ptr` | preview | gap |
+
+<!-- lints by state: end -->
+
+</details>
 
 A difference is allowed only where clippy is wrong, and the table then has, for each, the smallest code that shows it, why
 clippy is wrong, the test that holds nagz to it, and the issue at clippy's. When a new record of the scoreboard has a difference that
@@ -461,7 +767,7 @@ kind of machine):
 ### Use it in a repository
 
 The goal is nagz in place of clippy in every tinkworks repository and in simee. It isn't there yet: it ports 268 lints,
-all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
+nearly all in preview, so today it runs beside the clippy step, with a table that says which lints it checks ("Proven and preview"), and **removing that step would lose checks**. What clippy's step does that
 nagz doesn't:
 
 - Every other lint, and what a ported lint misses: "Which repositories can switch" below has the failures of CI that
@@ -1132,7 +1438,8 @@ groups are off until a manifest, an attribute or the command line (`-W clippy::p
 before attributes) turns them on.
 
 The five lints that clippy runs before it applies a `cfg` (`deprecated_cfg_attr`, `deprecated_clippy_cfg_attr`, `non_minimal_cfg`,
-`nonstandard_macro_braces` and `unnecessary_clippy_cfg`) run on each file as rustc loads it, before the file is expanded. Beside the
+`nonstandard_macro_braces` and `unnecessary_clippy_cfg`) run on each file as rustc loads it, before the file is expanded. In a
+file that only an `include!` loads, or that nothing is seen to load, clippy has none of them and nagz reports them: a build script or a proc macro may load it by a `mod` too. Beside the
 manifest and the command line, they have the levels on the `mod` that loads the file, in a `cfg_attr` too, and those in the file that
 aren't in a `cfg_attr`; a crate's own `#![cfg_attr(..)]` counts in its root. A level further out, on the crate or on a module around that `mod`, doesn't reach them. The same goes for a `mod` in
 the tokens of a macro's call, where nagz takes the macro to hand on the attributes written on it.

@@ -216,10 +216,10 @@ mod tests {
     }
 
     #[test]
-    fn a_meta_item_deeper_than_rustc_reads_is_left_alone() {
+    fn a_meta_item_is_read_however_deep_it_is() {
         let deep = |n: usize| format!("#[cfg({}unix{})]\nfn f() {{}}\n", "all(".repeat(n), ")".repeat(n));
         assert_eq!(places(Lint::NonMinimalCfg, &deep(10)).len(), 10);
-        assert_eq!(places(Lint::NonMinimalCfg, &deep(100)), []);
+        assert_eq!(places(Lint::NonMinimalCfg, &deep(300)).len(), 300);
     }
 
     #[test]

@@ -577,6 +577,68 @@ fn a_file_that_a_macros_mod_loads_has_the_levels_on_the_mod() {
     }
 }
 
+/// #136: the difference that `scoreboard/proven.toml` explains for three lints, in each way that there is one. rustc reads no file as a module
+/// that a `cfg` leaves out, that only an `include!` loads (a call still, when clippy looks for these) or that nothing loads, so clippy has
+/// nothing there. nagz can't tell that a build script or a proc macro doesn't load it, and what it reports is what clippy has once a `mod` does.
+#[test]
+fn an_attribute_in_a_file_that_clippy_never_reads_is_as_wrong_as_in_one_that_it_does() {
+    let module = include_str!("../more-correct/off_module.rs.txt");
+    let manifest = format!("{MANIFEST_2021}[features]\non = []\n[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+    let run = |root: &str, script: &str| {
+        let files = [("Cargo.toml", &*manifest), ("build.rs", script), ("src/lib.rs", root), ("src/part.rs", module)];
+        let files = files.map(|(path, text)| (path.to_string(), text.to_string())).into_iter().collect();
+        compare(&files).unwrap_or_else(|e| panic!("{root}: it doesn't compile:\n{e}"))
+    };
+    let (read, ours) = run("pub mod part;\n", "fn main() {}\n");
+    assert_eq!(ours, read);
+    let lints: Vec<&str> = read.iter().map(|f| f.2.as_str()).collect();
+    assert_eq!(lints, ["clippy::non_minimal_cfg", "clippy::deprecated_clippy_cfg_attr", "clippy::unnecessary_clippy_cfg"]);
+    for root in ["#[cfg(feature = \"on\")]\npub mod part;\n", "pub mod m {\n    include!(\"part.rs\");\n}\n", ""] {
+        assert_eq!(run(root, "fn main() {}\n"), (BTreeSet::new(), read.clone()), "{root}");
+    }
+}
+
+/// #136: a build script's `mod` loads a file that an `include!` loads as well: clippy has the lints that run before macros there, by the `mod`.
+#[test]
+fn a_file_that_an_include_and_a_build_script_s_mod_load_keeps_its_findings() {
+    let module = include_str!("../more-correct/off_module.rs.txt");
+    let script = "fn main() {\n    let (from, to) = (std::env::var(\"CARGO_MANIFEST_DIR\").unwrap(), std::env::var(\"OUT_DIR\").unwrap());\n    \
+                  std::fs::write(format!(\"{to}/g.rs\"), format!(\"#[path = {:?}] pub mod made;\", format!(\"{from}/src/part.rs\"))).unwrap();\n}\n";
+    let made = "include!(concat!(env!(\"OUT_DIR\"), \"/g.rs\"));\n";
+    let manifest = format!("{MANIFEST_2021}[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+    for (root, more) in [
+        // The one file, and another of its name.
+        (format!("{made}pub mod m {{\n    include!(\"part.rs\");\n}}\n"), &[][..]),
+        (format!("{made}pub mod inc;\n"), &[("src/inc/mod.rs", "include!(\"part.rs\");\n"), ("src/inc/part.rs", "pub fn other() {}\n")]),
+    ] {
+        let files = [("Cargo.toml", &*manifest), ("build.rs", script), ("src/lib.rs", &*root), ("src/part.rs", module)];
+        let files = files.iter().chain(more).map(|(path, text)| ((*path).to_string(), (*text).to_string())).collect();
+        let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("{root}: it doesn't compile:\n{e}"));
+        let of_it = |all: &BTreeSet<Found>| {
+            all.iter().filter(|f| f.0.ends_with("src/part.rs")).map(|f| (f.1, f.2.clone())).collect::<BTreeSet<_>>()
+        };
+        assert_eq!((of_it(&ours), of_it(&theirs).len()), (of_it(&theirs), 3), "{root}");
+    }
+}
+
+/// #136: a name in an attribute may be raw, and rustc sets no limit on how deep a `cfg` nests.
+#[test]
+fn an_attribute_with_raw_names_or_many_levels_is_read_as_clippy_reads_it() {
+    let lib = format!(
+        "#[cfg(r#all())]\npub fn a() {{}}\n#[r#cfg(any(r#unix))]\npub fn b() {{}}\n#[cfg_attr(clippy, r#allow(clippy::todo))]\npub fn c() {{}}\n\
+         #[cfg_attr(r#clippy, allow(r#clippy::todo))]\npub fn d() {{}}\n#[cfg_attr(r#feature = \"cargo-clippy\", allow(dead_code))]\npub fn e() {{}}\n\
+         #[cfg({}unix{})]\npub fn f() {{}}\n",
+        "all(".repeat(100),
+        ")".repeat(100)
+    );
+    let manifest = format!("{MANIFEST_2021}[lints.rust]\nunexpected_cfgs = \"allow\"\n[workspace]\n");
+    let files = [("Cargo.toml".to_string(), manifest), ("src/lib.rs".to_string(), lib)].into_iter().collect();
+    let (theirs, ours) = compare(&files).unwrap_or_else(|e| panic!("it doesn't compile:\n{e}"));
+    assert_eq!(ours, theirs);
+    let lines: BTreeSet<u32> = theirs.iter().map(|f| f.1).collect();
+    assert_eq!(lines, [1, 3, 5, 7, 9, 11].into(), "{theirs:?}");
+}
+
 /// #42: seed 72 at 300 cases. rustc takes a primitive's name that a `use` gives to a module for the primitive.
 #[test]
 fn a_primitive_keeps_its_name_beside_a_module_that_a_use_calls_so() {

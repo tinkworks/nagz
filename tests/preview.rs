@@ -30,6 +30,11 @@ fn with(names: &[&str]) -> Config {
     config
 }
 
+/// How many lints are on in a run that turns none on.
+fn proven() -> usize {
+    Lint::ALL.iter().filter(|l| l.state() == State::Proven).count()
+}
+
 /// The reasons that a run isn't a clean answer, without their paths.
 fn reasons(report: &Report) -> String {
     report.unchecked().into_iter().map(|(path, why)| format!("{path}: {why}\n")).collect()
@@ -50,7 +55,7 @@ fn no_level_turns_a_lint_in_preview_on() {
 fn the_root_s_manifest_turns_one_on_at_its_level() {
     let one = run(&format!("{LINTS}[workspace.metadata.nagz]\npreview = [\"clippy::todo\"]\n"), LIB, &Config::default());
     assert_eq!(one.findings.iter().map(|(_, f)| (f.lint, f.level)).collect::<Vec<_>>(), [(Lint::Todo, Level::Deny)]);
-    assert_eq!(one.lints.on, 1);
+    assert_eq!(one.lints.on, proven() + 1);
     // A root with no `[workspace]` may have it under its package.
     let one = run(&format!("{LINTS}[package.metadata.nagz]\npreview = [\"clippy::todo\"]\n"), LIB, &Config::default());
     assert_eq!(found(&one), ["clippy::todo"]);
@@ -235,9 +240,8 @@ fn an_old_name_is_the_lint_s_everywhere() {
 #[test]
 fn a_run_with_no_lint_on_is_no_clean_answer() {
     let report = run("", "pub fn f() {}\n", &Config::default());
-    let proven = Lint::ALL.iter().filter(|l| l.state() == State::Proven).count();
-    assert_eq!(report.lints.on, proven);
-    assert_eq!(report.unchecked().is_empty(), proven > 0, "{}", reasons(&report));
+    assert_eq!(report.lints.on, proven());
+    assert_eq!(report.unchecked().is_empty(), proven() > 0, "{}", reasons(&report));
     assert_eq!(run("", "pub fn f() {}\n", &with(&["clippy::todo"])).unchecked(), []);
 }
 
@@ -269,6 +273,18 @@ fn the_cache_knows_whether_code_that_is_off_was_checked() {
     assert_eq!(lint("", &mut cache), (1, 0));
 }
 
+/// With no table and no option, a proven lint is checked at the level that clippy has it at, until `off` leaves it to clippy.
+#[test]
+fn a_proven_lint_is_checked_by_default() {
+    let lib = "#[cfg(all())]\npub fn a() {}\n#[cfg_attr(feature = \"cargo-clippy\", allow(dead_code))]\npub fn b() {}\n\
+               #[cfg_attr(clippy, allow(clippy::todo))]\npub fn c() {}\n";
+    let all = ["clippy::non_minimal_cfg", "clippy::deprecated_clippy_cfg_attr", "clippy::unnecessary_clippy_cfg"];
+    let report = run("", lib, &Config::default());
+    assert_eq!((found(&report), report.findings.iter().all(|(_, f)| f.level == Level::Warn)), (all.to_vec(), true));
+    assert_eq!(found(&run("[lints.clippy]\nnon_minimal_cfg = \"allow\"\n", lib, &Config::default())), all[1..]);
+    assert_eq!(found(&run("[package.metadata.nagz]\noff = [\"clippy::non_minimal_cfg\"]\n", lib, &Config::default())), all[1..]);
+}
+
 /// A change that turns a lint on adds every finding of it, as one that raises a level does.
 #[test]
 fn a_change_that_turns_a_lint_on_adds_its_findings() {
@@ -277,7 +293,7 @@ fn a_change_that_turns_a_lint_on_adds_its_findings() {
     let change = lint_change(&before, &after, &[PathBuf::from("Cargo.toml")], &Config::default(), &mut Cache::default(), 1);
     assert_eq!(change.added.iter().map(|a| a.at.finding.lint).collect::<Vec<_>>(), [Lint::Todo]);
     assert_eq!((change.unchecked, change.unchecked_base), (vec![], vec![]));
-    assert_eq!(change.lints.on, 1);
+    assert_eq!(change.lints.on, proven() + 1);
 }
 
 #[test]
@@ -310,5 +326,5 @@ fn the_binary_says_it_and_exits_4() {
         results[0].1.contains("error: Cargo.toml wasn't checked: it has these lints at deny, and nagz didn't check them: `clippy::todo`")
     );
     assert!(results[1].1.contains("note: 1 of the lints that this run names weren't checked: `clippy::unwrap_used` (preview)"));
-    assert!(results[1].1.contains(" lints=1 "));
+    assert!(results[1].1.contains(&format!(" lints={} ", proven() + 1)));
 }

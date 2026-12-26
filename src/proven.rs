@@ -8,7 +8,7 @@
 use crate::Lint;
 
 /// The proven lints, one on each line.
-pub(crate) const PROVEN: &[Lint] = &[];
+pub(crate) const PROVEN: &[Lint] = &[Lint::DeprecatedClippyCfgAttr, Lint::NonMinimalCfg, Lint::UnnecessaryClippyCfg];
 
 #[cfg(test)]
 mod tests {
@@ -16,7 +16,7 @@ mod tests {
     use crate::Lint;
     use serde::Deserialize;
     use serde_json::Value;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
     /// How many crates of crates.io a lint has to be compared on.
@@ -233,20 +233,9 @@ mod tests {
     #[ignore = "prints a table and checks nothing"]
     fn what_keeps_each_lint_in_preview() {
         let world = world();
-        // The evidence that a lint would bring.
-        let evidence = Evidence {
-            toolchain: world.toolchain.clone(),
-            date: "-".into(),
-            command: "-".into(),
-            crates: CRATES,
-            both: 1,
-            ..Evidence::default()
-        };
         let mut by_reason: BTreeMap<String, Vec<(&str, usize)>> = BTreeMap::new();
         for &lint in Lint::ALL.iter().filter(|lint| !PROVEN.contains(lint)) {
-            let mut reasons: Vec<String> = judge(lint.name(), lint.gap(), &evidence, &world).iter().map(|why| kind(why)).collect();
-            reasons.sort();
-            reasons.dedup();
+            let reasons = reasons(lint, &world);
             for reason in &reasons {
                 by_reason.entry(reason.clone()).or_default().push((lint.name(), reasons.len()));
             }
@@ -256,6 +245,59 @@ mod tests {
         for (reason, lints) in &by_reason {
             println!("| {reason} | {} | {} |", lints.len(), lints.iter().filter(|(_, n)| *n == 1).count());
         }
+    }
+
+    /// What keeps `lint` in preview, each kind once: none for one that lacks only the comparison on crates.io.
+    fn reasons(lint: Lint, world: &World) -> Vec<String> {
+        // The evidence that it would bring.
+        let evidence = Evidence {
+            toolchain: world.toolchain.clone(),
+            date: "-".into(),
+            command: "-".into(),
+            crates: CRATES,
+            both: 1,
+            ..Evidence::default()
+        };
+        let reasons: BTreeSet<String> = judge(lint.name(), lint.gap(), &evidence, world).iter().map(|why| kind(why)).collect();
+        reasons.into_iter().collect()
+    }
+
+    const TABLE: [&str; 2] = ["<!-- lints by state: begin -->\n\n", "\n<!-- lints by state: end -->\n"];
+
+    /// The README's table of the lints by their state: a line for each, so that two pull requests seldom meet in it.
+    fn table() -> String {
+        use std::fmt::Write as _;
+        let world = world();
+        let mut out = String::from("| lint | state | what keeps it in preview |\n|---|---|---|\n");
+        let (proven, preview): (Vec<Lint>, Vec<Lint>) = Lint::ALL.iter().partition(|lint| PROVEN.contains(lint));
+        for lint in proven {
+            let _ = writeln!(out, "| `{}` | **proven** | |", lint.name());
+        }
+        for lint in preview {
+            let reasons = reasons(lint, &world);
+            let why = if reasons.is_empty() { "not compared on crates.io".to_string() } else { reasons.join("; ") };
+            let _ = writeln!(out, "| `{}` | preview | {why} |", lint.name());
+        }
+        out
+    }
+
+    /// The README sorts every ported lint into the two states, and says of each in preview why.
+    #[test]
+    fn the_readme_has_each_lint_with_its_state() {
+        let readme = read("README.md");
+        let there = within(&readme, TABLE[0], TABLE[1]);
+        let differs = there.lines().zip(table().lines()).find(|(a, b)| a != b).map(|(a, b)| format!("{a}\n{b}"));
+        assert!(there == table(), "run `cargo test --lib write_the_readmes_table -- --ignored`; the first line that differs: {differs:?}");
+    }
+
+    #[test]
+    #[ignore = "writes the README"]
+    fn write_the_readmes_table() {
+        let readme = read("README.md");
+        let (before, rest) = readme.split_once(TABLE[0]).expect("where the table begins");
+        let (_, after) = rest.split_once(TABLE[1]).expect("where the table ends");
+        let new = [before, TABLE[0], &table(), TABLE[1], after].concat();
+        std::fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"), new).expect("the README is written");
     }
 
     /// The kind of thing that `why`, a line of [`judge`], says is missing.
@@ -334,11 +376,11 @@ mod tests {
         let files = std::fs::read_dir(seeded).expect("the fixtures").map(|f| f.expect("a fixture").path());
         let manifests =
             files.filter(|f| f.to_string_lossy().ends_with(".toml.txt")).map(|f| std::fs::read_to_string(f).expect("a fixture"));
-        let marked: std::collections::BTreeSet<String> = manifests
+        let marked: BTreeSet<String> = manifests
             .flat_map(|text| text.lines().filter_map(|l| Some(l.split_once("#~ ")?.1.trim().to_string())).collect::<Vec<_>>())
             .collect();
         assert!(!marked.is_empty());
-        assert_eq!(world().of_the_manifest.into_iter().collect::<std::collections::BTreeSet<_>>(), marked);
+        assert_eq!(world().of_the_manifest.into_iter().collect::<BTreeSet<_>>(), marked);
     }
 
     /// An entry for any lint is about code, so not about one whose findings are in a manifest; an entry that names that one is.

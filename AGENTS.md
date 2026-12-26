@@ -26,6 +26,7 @@ A standalone Rust linter that matches clippy's findings, on rust-analyzer's pars
   real clippy agrees with; a lint clippy reports on the simee corpus gets a seeded one, ported or not.
 - A new lint is in preview, with nothing to do for it. It is proven when it is in `PROVEN` and has its evidence
   (README, "Proven and preview"): its own pull request.
+  The README's table has each lint's state and what keeps it in preview: when one changes, `cargo test --lib write_the_readmes_table -- --ignored` writes it.
 - A lint pull request shows what its lints cost: the work table that CI prints in the run's summary (the test `speed`), and
   the table of `scripts/speed.py table` with main's release build as `--before`. A lint is called through
   `work::metered`, has its name in one line of `tests/speed/record.toml` and stays in the budget there, or says `why` (README, "Speed").
@@ -86,6 +87,7 @@ template, so a bump is made there and copied out, never here.
   changes without a run of `scripts/proofs.sh update`, which needs elan.
 - `fixtures/` — Rust files (`*.rs.txt`) with `//~ lint` marks: where real clippy fires. `fixtures/seeded/` holds one
   seeded defect set per lint clippy reports on simee or nagz ports since; a directory beside one holds the files it loads.
+- `tests/more-correct/` — the smallest code of each difference in which nagz is right and clippy isn't (`explained` in `scoreboard/proven.toml`).
 - `src/speed.rs`, `tests/speed/` — the speed guard: the work of each lint on a fixed corpus, and its record.
 - `scripts/speed.py` — two builds timed in turn, and what the pinned perf-report says of the difference, for a pull request (`test_speed_verdicts.py` tests it with the real one); the check that the record only rises with a reason; and
   `targets`, the owner's speed targets (`tests/speed/targets.toml`) in instructions that valgrind counts, which CI's job `speed` runs.
