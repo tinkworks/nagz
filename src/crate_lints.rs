@@ -600,6 +600,20 @@ pub(crate) mod tests {
         assert_eq!(found(&[("src/lib.rs", lib), ("build.rs", script)], Lint::MissingSafetyDoc), ["src/lib.rs:2", "src/lib.rs:5"]);
     }
 
+    /// What a file that the docs include says counts in the builds that include it. Clippy 1.100.1 reports lines 2 and 5 with `docsrs` set
+    /// and without it, and lines 7 and 10 only without it (2026-12-26).
+    #[test]
+    fn included_docs_under_another_tools_name_are_read_for_the_section() {
+        let lib = "#[cfg_attr(docsrs, doc = include_str!(\"text.md\"))]\npub unsafe fn f() {}\n#[doc = include_str!(\"text.md\")]\n#[cfg_attr(docsrs, doc = \"text\")]\npub unsafe fn g() {}\n#[cfg_attr(docsrs, doc = include_str!(\"safety.md\"))]\npub unsafe fn h() {}\n#[doc = include_str!(\"text.md\")]\n#[cfg_attr(docsrs, doc = \"# Safety\")]\npub unsafe fn i() {}\n";
+        let script = "fn main() {\n    println!(\"cargo::rustc-cfg=docsrs\");\n}\n";
+        let files = [("src/lib.rs", lib), ("src/text.md", "Text.\n"), ("src/safety.md", "# Safety\n\nNone.\n")];
+        let lines = |lines: &[u32]| lines.iter().map(|line| format!("src/lib.rs:{line}")).collect::<Vec<_>>();
+        assert_eq!(found(&files, Lint::MissingSafetyDoc), lines(&[2, 5, 7, 10]));
+        assert_eq!(found(&[&files[..], &[("build.rs", script)]].concat(), Lint::MissingSafetyDoc), lines(&[2, 5]));
+        let without_text = [files[0], files[2], ("build.rs", script)];
+        assert_eq!(found(&without_text, Lint::MissingSafetyDoc), [""; 0], "a file that can't be read may have it");
+    }
+
     /// The file is in both crates, and only one of them may have what is under the name.
     #[test]
     fn a_file_of_two_packages_has_the_items_that_each_may_have() {

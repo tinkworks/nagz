@@ -17,7 +17,7 @@ use ra_ap_syntax::ast::{self, AttrKind};
 use ra_ap_syntax::{AstNode, AstToken, NodeOrToken};
 use serde::{Deserialize, Serialize};
 use std::cell::LazyCell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// How a piece of documentation is written.
@@ -37,37 +37,48 @@ enum Piece {
     Include(String),
 }
 
+/// A piece, and the predicate of the `cfg_attr` around it when a clippy run doesn't settle it.
+type Conditional = (Option<String>, Piece);
+
 /// Docs that have no safety section, as far as their file says: the pieces, when some of them are in other files.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Docs(Vec<Piece>);
+pub(crate) struct Docs(Vec<Conditional>);
 
 impl Docs {
     /// Whether there is no safety section, reading the included files; one that can't be read may have it.
     fn missing(&self, file: &Path, read: &dyn Fn(&Path) -> Option<String>) -> bool {
-        if self.0.is_empty() {
-            return true;
-        }
         let dir = file.parent().unwrap_or(Path::new(""));
-        let pieces: Option<Vec<(Kind, String)>> = self
-            .0
-            .iter()
-            .map(|p| match p {
-                Piece::Text(kind, text) => Some((*kind, text.clone())),
-                Piece::Include(path) => Some((Kind::Raw, read(&dir.join(path))?)),
-            })
-            .collect();
-        pieces.is_some_and(|p| !has_safety_heading(&markdown(p)))
+        let texts = self.0.iter().map(|(when, piece)| {
+            let (kind, text) = match piece {
+                Piece::Text(kind, text) => (*kind, text.clone()),
+                Piece::Include(path) => (Kind::Raw, read(&dir.join(path))?),
+            };
+            Some((when.as_deref(), kind, text))
+        });
+        self.0.is_empty() || texts.collect::<Option<Vec<_>>>().is_some_and(|texts| !may_have_section(&texts))
     }
 }
 
-/// Docs with more conditional parts than this are too many to try: 2^4 builds.
+/// Whether a build may have a safety section in the docs `texts`, each with the predicate that it is under: one that has any of the
+/// predicates and lacks the others. Too many to try may have it.
+fn may_have_section(texts: &[(Option<&str>, Kind, String)]) -> bool {
+    let predicates: BTreeSet<&str> = texts.iter().filter_map(|(when, ..)| *when).collect();
+    let predicates: Vec<&str> = predicates.into_iter().collect();
+    let has_section = |build: u32| {
+        let is_on = |when: &str| predicates.iter().position(|p| *p == when).is_some_and(|i| build >> i & 1 == 1);
+        let there = texts.iter().filter(|(when, ..)| when.is_none_or(is_on));
+        has_safety_heading(&markdown(there.map(|(_, kind, text)| (*kind, text.clone())).collect()))
+    };
+    predicates.len() > MOST_CONDITIONAL || (0..1 << predicates.len()).any(has_section)
+}
+
+/// Docs under more predicates than this are too many to try: 2^4 builds.
 const MOST_CONDITIONAL: usize = 4;
 
 /// The docs of an item with these attributes; `None` when they have a safety section, may have one that nagz
 /// can't see, or are ones clippy doesn't judge.
 pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
-    // Each with whether a `cfg` that nagz can't settle has it.
-    let mut pieces: Vec<(bool, Piece)> = Vec::new();
+    let mut pieces: Vec<Conditional> = Vec::new();
     for meta in metas {
         match meta {
             Meta::Doc(comment) => {
@@ -77,10 +88,10 @@ pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
                     return None;
                 }
                 let kind = if comment.shape().is_block() { Kind::Block } else { Kind::Line };
-                pieces.push((false, Piece::Text(kind, comment.text().replace("\r\n", "\n").trim_end_matches('\r').to_string())));
+                pieces.push((None, Piece::Text(kind, comment.text().replace("\r\n", "\n").trim_end_matches('\r').to_string())));
             }
             Meta::Attr(when, ast::Meta::KeyValueMeta(kv)) if kv.path().is_some_and(|p| p.syntax().text() == "doc") => {
-                pieces.push((when.is_some(), doc_value(&kv.expr()?)?));
+                pieces.push((when.clone(), doc_value(&kv.expr()?)?));
             }
             Meta::Attr(_, ast::Meta::TokenTreeMeta(m)) if m.path().is_some_and(|p| p.syntax().text() == "doc") => {
                 let list = squeeze(m.token_tree()?.syntax());
@@ -91,25 +102,13 @@ pub(crate) fn docs(metas: &[Meta]) -> Option<Docs> {
             Meta::Attr(..) => {}
         }
     }
-    let conditional = pieces.iter().filter(|(when, _)| *when).count();
     if pieces.iter().any(|(_, p)| matches!(p, Piece::Include(_))) {
-        // The file is read later, and only as every build has it.
-        return (conditional == 0).then(|| Docs(pieces.into_iter().map(|(_, p)| p).collect()));
+        return Some(Docs(pieces));
     }
-    if conditional > MOST_CONDITIONAL {
-        return None;
-    }
-    // A finding only where no build has the section, whichever of the conditional parts it has.
-    let has_section = |build: u32| {
-        let mut nth = 0;
-        let text = pieces.iter().filter_map(|(when, piece)| {
-            let is_there = !when || build >> nth & 1 == 1;
-            nth += u32::from(*when);
-            if let (true, Piece::Text(kind, text)) = (is_there, piece) { Some((*kind, text.clone())) } else { None }
-        });
-        has_safety_heading(&markdown(text.collect()))
-    };
-    (!(0..1 << conditional).any(has_section)).then(Docs::default)
+    let texts = pieces
+        .iter()
+        .filter_map(|(when, p)| if let Piece::Text(kind, text) = p { Some((when.as_deref(), *kind, text.clone())) } else { None });
+    (!may_have_section(&texts.collect::<Vec<_>>())).then(Docs::default)
 }
 
 /// The value of a `#[doc = ..]`: a string, `include_str!` of one or `concat!` of some. `None` for another macro's.
@@ -430,7 +429,11 @@ mod tests {
         assert!(!missing("#[cfg_attr(unix, doc = \"```\")]\n/// # Safety"));
         assert!(!missing("/// ```\n#[cfg_attr(unix, doc = \"```\")]\n#[cfg_attr(windows, doc = \"# Safety\")]"));
         // Too many to try.
-        assert!(!missing(&"#[cfg_attr(unix, doc = \"text\")]\n".repeat(MOST_CONDITIONAL + 1)));
+        let under =
+            |predicates: usize| (0..predicates).map(|i| format!("#[cfg_attr(feature = \"{i}\", doc = \"text\")]\n")).collect::<String>();
+        assert!(missing(&under(MOST_CONDITIONAL)) && !missing(&under(MOST_CONDITIONAL + 1)));
+        // Under one predicate, each part is there or none is.
+        assert!(missing(&"#[cfg_attr(unix, doc = \"text\")]\n".repeat(20)));
     }
 
     #[test]
