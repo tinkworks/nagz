@@ -62,7 +62,17 @@ import argparse, concurrent.futures, difflib, json, os, pathlib, posixpath, re, 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 TOOLCHAIN = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 # rustc lints beside clippy's that nagz ports.
-RUSTC_LINTS = {"unsafe_code"}
+RUSTC_LINTS = {
+    "ellipsis_inclusive_range_patterns",
+    "non_camel_case_types",
+    "non_snake_case",
+    "non_upper_case_globals",
+    "redundant_semicolons",
+    "unsafe_code",
+    "unused_doc_comments",
+    "unused_labels",
+    "while_true",
+}
 # The fixtures whose module isn't `pub`: clippy doesn't look for `single_component_path_imports` in a `pub` one. A
 # `pub use` exports their items all the same, which `missing_safety_doc` needs.
 PRIVATE = {"single_component_path_imports", "violations"}
@@ -504,9 +514,9 @@ def fixtures(args):
         marks[name] = {(line, lint) for _, line, lint in want_m}
     same, differ = compare_fixes(files, marks, suggested, missing, binary)
     print(f"suggestions: {len(suggested)} lints; {len(wrong)} that aren't clippy's; none where clippy has one in {len(missing)} fixtures: "
-          + ", ".join(sorted(f"{lint.split('::')[1]} in {name}" for name, lint in missing)))
+          + ", ".join(sorted(f"{lint.split('::')[-1]} in {name}" for name, lint in missing)))
     print(f"help without an edit: none where clippy has one in {len(unhelped)} fixtures: "
-          + ", ".join(sorted(f"{lint.split('::')[1]} in {name}" for name, lint in unhelped)))
+          + ", ".join(sorted(f"{lint.split('::')[-1]} in {name}" for name, lint in unhelped)))
     print(f"--fix: {same} fixtures as `cargo clippy --fix` writes them, {len(differ)} not")
     for x in wrong + differ: print(x)
     result = table(clip, ngz)

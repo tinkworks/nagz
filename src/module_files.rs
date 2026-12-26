@@ -1,5 +1,6 @@
 //! The lints on how a crate lays out its modules: `inline_modules`, `mod_module_files` and `self_named_module_files`, ported from clippy's
-//! `module_style.rs` at its `rust-1.100.0` tag, `definition_in_module_root`, from its `definition_in_module_root.rs`, and `too_long_first_doc_paragraph` on the docs in a module's file.
+//! `module_style.rs` at its `rust-1.100.0` tag, `definition_in_module_root`, from its `definition_in_module_root.rs`, and `too_long_first_doc_paragraph` on the docs in a module's file;
+//! and rustc's `non_snake_case` on the name of a module that is in a file.
 //!
 //! They need what a crate's `mod`s load ([`Crate`]). An inline module of tests is left alone, and so is what a `#[path]` puts elsewhere.
 
@@ -39,6 +40,7 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
         Lint::DefinitionInModuleRoot,
         Lint::InlineModules,
         Lint::ModModuleFiles,
+        Lint::NonSnakeCase,
         Lint::SelfNamedModuleFiles,
         Lint::TooLongFirstDocParagraph,
     ];
@@ -72,6 +74,11 @@ pub(crate) fn check(krate: &Crate<'_>, config: &Config, texts: &Texts<'_>, root:
         if let Some(load) = loads.get(&i) {
             if let (Some(file), false) = (outer.file, load.by_path) {
                 holders.entry(file).or_default().push(i);
+            }
+            if let Some(at) = m.odd_name.filter(|_| on(Lint::NonSnakeCase)) {
+                let levels = levels_of(krate, config, Lint::NonSnakeCase, module, &Attrs::default());
+                let message = format!("module `{}` should have a snake case name", m.name);
+                add(krate.modules[parent].file, Lint::NonSnakeCase, at, &message, levels);
             }
             around[i] = Around { tests: outer.tests, by_path: load.by_path, file: Some(i) };
         } else {

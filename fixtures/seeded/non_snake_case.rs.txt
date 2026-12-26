@@ -1,0 +1,152 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all, non_camel_case_types)]
+#![warn(non_snake_case)]
+
+fn Upper() {} //~ non_snake_case
+fn camelCase() {} //~ non_snake_case
+fn two__words() {} //~ non_snake_case
+fn __fine__() {}
+fn good_1_name() {}
+fn été() {}
+fn É() {} //~ non_snake_case
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ExportedByName() {}
+#[unsafe(no_mangle)]
+pub fn OfRust() {} //~ non_snake_case
+extern "C" fn OnlyForeign() {} //~ non_snake_case
+#[unsafe(no_mangle)]
+pub extern "Rust" fn OfRustToo() {} //~ non_snake_case
+
+unsafe extern "C" {
+    fn ForeignOne(ParameterOfIt: u8);
+}
+
+mod Module { //~ non_snake_case
+    mod inner_One {} //~ non_snake_case
+}
+mod AllowsItself {
+    #![allow(non_snake_case)]
+}
+
+struct Fields {
+    oneField: u8, //~ non_snake_case
+    good: u8,
+}
+enum Variants {
+    A { oneField: u8 }, //~ non_snake_case
+}
+
+trait Trait {
+    fn Required(oneParameter: u8); //~ non_snake_case
+    fn Provided(&self, twoParameters: u8) {} //~ non_snake_case
+}
+impl Trait for Fields {
+    fn Required(oneParameter: u8) {} //~ non_snake_case
+}
+impl Fields {
+    fn Method(&self) {} //~ non_snake_case
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ExportedMethod() {}
+}
+
+struct Lifetimes<'Long, 'fine>(&'Long u8, &'fine u8); //~ non_snake_case
+fn lifetimes<'aB>(a: &'aB u8, f: impl for<'Bound> Fn(&'Bound u8)) {} //~ non_snake_case
+
+type Pointer = fn(paramOne: u8, good: u8); //~ non_snake_case
+
+struct Unit;
+static STATIC: u8 = 1;
+const CONSTANT: u8 = 1;
+struct Tuple(u8);
+
+fn bindings(Param: u8, mut Mutable: u8, (A, b): (u8, u8)) { //~ non_snake_case
+    let Local = 1; //~ non_snake_case
+    let X = 1; //~ non_snake_case
+    let (N, m) = (1, 2); //~ non_snake_case
+    let Unit = Unit;
+    for I in 0..1 {} //~ non_snake_case
+    let c = |Closure: u8| Closure; //~ non_snake_case
+    let Fields { oneField, good } = Fields { oneField: 1, good: 2 };
+    let Fields { oneField: Renamed, good } = Fields { oneField: 1, good: 2 }; //~ non_snake_case
+    let Fields { ref oneField, .. } = Fields { oneField: 1, good: 2 };
+    if let Some(Inner) = Some(1) {} //~ non_snake_case
+    if let Some(CONSTANT) = Some(1) {}
+    if let Some(ref ByRef) = Some(1) {} //~ non_snake_case
+    if let whole @ Some(_) = Some(1) {}
+    if let Whole @ Some(_) = Some(1) {} //~ non_snake_case
+    let Some(E) = Some(1) else { return }; //~ non_snake_case
+    match Some(1) {
+        Some(camelOne) => {} //~ non_snake_case
+        None => {}
+    }
+    match 1 {
+        CONSTANT => {}
+        Other => {} //~ non_snake_case
+    }
+}
+
+async fn asynchronous(oneParameter: u8) {} //~ non_snake_case
+
+fn constant_of_a_macro(a: u8) {
+    macro_rules! limit {
+        ($n:ident, $v:expr) => {
+            const $n: u8 = $v;
+        };
+    }
+    limit!(LIMIT, 3);
+    match a {
+        LIMIT => {}
+        _ => {}
+    }
+}
+fn constant_in_a_macro(a: u8) {
+    macro_rules! k {
+        () => {
+            const FOO: u8 = 1;
+        };
+    }
+    k!();
+    match a {
+        FOO => {}
+        _ => {}
+    }
+}
+fn beside_a_macro_of_std(a: u8) {
+    println!();
+    match a {
+        Aaa => {} //~ non_snake_case
+    }
+}
+
+mod globs {
+    use super::*;
+    use std::sync::atomic::Ordering::Relaxed;
+    fn given(a: u8, o: std::sync::atomic::Ordering) {
+        match a {
+            CONSTANT => {}
+            _ => {}
+        }
+        match o {
+            Relaxed => {}
+            _ => {}
+        }
+        let T = 1; //~ non_snake_case
+        let Some(K) = Some(1) else { return }; //~ non_snake_case
+        if let Some(oneName) = Some(1) {} //~ non_snake_case
+    }
+}
+
+#[allow(non_snake_case)]
+fn Allowed(X: u8) {}
+
+fn in_arguments(a: Option<u8>) {
+    println!("{}", {
+        let Local = 1; //~ non_snake_case
+        Local
+    });
+    assert!(a.is_none_or(|oneValue| oneValue == 1)); //~ non_snake_case
+    let x = matches!(a, Some(CONSTANT));
+    let x = matches!(a, Some(oneValue) if oneValue == 1); //~ non_snake_case
+    let x = matches!(a, Some(Value) if Value == 1); //~ non_snake_case
+}

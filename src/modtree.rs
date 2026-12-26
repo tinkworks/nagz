@@ -1439,8 +1439,9 @@ mod tests {
 
     #[test]
     fn only_what_nagz_reads_makes_a_way_of_its_own() {
-        let got =
-            attrs_of("#![allow(dead_code)]\n#![cfg_attr(docsrs, feature(a))]\n#![cfg_attr(test, warn(unused))]\n#![cfg(not(miri))]\n");
+        let got = attrs_of(
+            "#![allow(dead_code)]\n#![cfg_attr(docsrs, feature(a))]\n#![cfg_attr(test, warn(let_underscore))]\n#![cfg(not(miri))]\n",
+        );
         assert!(got.is_empty(), "{got:?}");
         // A `cfg` that some build lacks does: a level under a `cfg_attr` may not be there with it.
         let got = attrs_of("#![cfg(unix)]\n#![cfg(feature = \"a\")]\n#![cfg(miri)]\n#![cfg(all(test, unix))]\n#![deny(warnings)]\n");
