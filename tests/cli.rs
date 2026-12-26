@@ -3008,6 +3008,10 @@ fn a_method_that_a_crate_may_hand_on_is_named_as_unchecked() {
         Some("pub type Instant = std::time::Instant;\n"),
         Some("#[cfg(feature = \"std\")]\npub use std::time::Instant;\n"),
         Some("cfg! { pub use std::time::Instant; }\n"),
+        // Its own in one build, and std's by a glob or a macro in another.
+        Some("#[cfg(feature = \"mock\")]\npub struct Instant;\n#[cfg(not(feature = \"mock\"))]\npub use std::time::*;\n"),
+        Some("#[cfg(windows)]\npub struct Instant;\n#[cfg(not(windows))]\npub use std::time::*;\n"),
+        Some("#[cfg(feature = \"mock\")]\npub struct Instant;\nreal! { pub use std::time::Instant; }\n"),
         None,
     ] {
         let (code, err) = told(lib, now);

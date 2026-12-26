@@ -194,7 +194,11 @@ impl<'a> Dependencies<'a> {
         // One that is asked for on its own way, by dependencies of tests that lead back, adds nothing.
         self.may.insert(library.clone(), Arc::default());
         let (doc, given) = match library {
-            Library::Tree(dir) => (manifests.of(dir).clone(), self.given(dir, self.tree, text)),
+            Library::Tree(dir) => {
+                let doc = manifests.of(dir).clone();
+                let given = self.given(dir, &doc, self.tree, text);
+                (doc, given)
+            }
             Library::Outside(package) => {
                 let Some(source) = self.source(*package) else { return Arc::default() };
                 let Some(files) = source.files() else {
@@ -202,7 +206,7 @@ impl<'a> Dependencies<'a> {
                     self.may.insert(library.clone(), Arc::clone(&all));
                     return all;
                 };
-                (source.doc.clone(), self.given(&source.dir, files, &|path| files.text(path).map(Cow::Owned)))
+                (source.doc.clone(), self.given(&source.dir, &source.doc, files, &|path| files.text(path).map(Cow::Owned)))
             }
         };
         let mut out = Maybe::default();
@@ -243,14 +247,18 @@ impl<'a> Dependencies<'a> {
         self.items.iter().flat_map(|item| (1..=item.len() - least(item)).map(|n| (item[n..].to_vec(), item.clone()))).collect()
     }
 
-    /// What each file of the library of the package in `dir` gives, those that give nothing left out.
+    /// What each file of the library of the package in `dir`, with the manifest `doc`, gives, those that give nothing left out.
     fn given<'t>(
         &self,
         dir: &Path,
+        doc: &Table,
         files: &dyn Files,
         text: &(dyn Fn(&Path) -> Option<Cow<'t, str>> + Sync),
     ) -> Vec<(PathBuf, Vec<Given>)> {
-        let names = names(&self.items);
+        // What another library gives may have any name.
+        let keys: Vec<String> = dependency_tables(doc).map(|(_, key, _)| key.replace('-', "_")).collect();
+        let mut names = names(&self.items);
+        names.extend(keys.iter().map(String::as_str));
         let of_library = library(dir, files).map_or_default(|dir| rust_files_in(&dir, files));
         let one = |path: &PathBuf| text(path).map_or_default(|text| given_by(&text, &names));
         let found = on_threads(&of_library, self.threads, one);
@@ -330,7 +338,7 @@ fn head(before: &str) -> Option<&str> {
     None
 }
 
-/// The names on the way to `items`, for [`given_by`].
+/// The names on the way to `items`, for [`given_by`], which those of the library's dependencies go with.
 pub(crate) fn names(items: &BTreeSet<Vec<String>>) -> BTreeSet<&str> {
     items.iter().flat_map(|item| &item[1..]).map(String::as_str).collect()
 }
@@ -509,6 +517,14 @@ mod tests {
         };
         assert_eq!(with("pub use std::time::Instant;"), ["Clock::now = std::time::Instant::now"]);
         assert_eq!(with("pub struct Instant;"), [""; 0]);
+        // By the name that the other gives it.
+        let near = [
+            ("lib/Cargo.toml", LIB),
+            ("lib/src/lib.rs", "pub use near::Clock;"),
+            ("near/Cargo.toml", "[package]\nname = \"near\"\nedition = \"2021\"\n"),
+            ("near/src/lib.rs", "pub use std::time::Instant as Clock;"),
+        ];
+        assert_eq!(ends(&near), ["Clock::now = std::time::Instant::now"]);
     }
 
     #[test]

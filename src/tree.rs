@@ -888,6 +888,8 @@ struct Libraries<'a> {
     manifests: reexports::Manifests<'a>,
     may: HashMap<PathBuf, MayHandOn>,
     found: HashMap<PathBuf, Exports>,
+    /// The same of those that may hand on more, with the items of their own that are asked for.
+    walked: HashMap<PathBuf, Arc<Exports>>,
     dependencies: Dependencies<'a>,
 }
 
@@ -909,6 +911,7 @@ impl<'a> Libraries<'a> {
             manifests: reexports::Manifests::new(files),
             may: HashMap::new(),
             found: HashMap::new(),
+            walked: HashMap::new(),
             dependencies: Dependencies::new(files, files.cargo_home.clone(), items),
         }
     }
@@ -982,8 +985,10 @@ impl<'a> Libraries<'a> {
                 }
                 each.push(match library {
                     Library::Tree(dir) => {
-                        let found = self.read(dir, &may.suspects());
-                        Some((found.under(&name, items.iter()), found.own))
+                        let found = self.walked.get(dir).cloned();
+                        let found = found.unwrap_or_else(|| Arc::new(self.read(dir, &may.suspects())));
+                        self.walked.insert(dir.clone(), Arc::clone(&found));
+                        Some((found.under(&name, items.iter()), found.own.clone()))
                     }
                     Library::Outside(package) => {
                         let found = self.dependencies.exports(*package, &may.suspects());
@@ -1151,9 +1156,12 @@ pub(crate) fn by_reexports(
         if other.contains(dir) {
             continue;
         }
+        let keys: BTreeSet<String> = may.iter_mut().flat_map(|side| side.manifests.names(dir)).collect();
+        let mut names = maybe_std::names(&items);
+        names.extend(keys.iter().map(String::as_str));
         let gives = |text: &&String| {
             let of_file = nesting::watch(|| outline(text, 2024)).0;
-            (reexports::given(&of_file.items), of_file.attrs, maybe_std::given_by(text, &maybe_std::names(&items)))
+            (reexports::given(&of_file.items), of_file.attrs, maybe_std::given_by(text, &names))
         };
         let given = on_threads(&[&was, &now], threads, gives);
         if given[0] != given[1] || MayHandOn::of(&was, &modules) != MayHandOn::of(&now, &modules) || was.is_empty() || now.is_empty() {

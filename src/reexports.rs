@@ -536,10 +536,13 @@ impl Names<'_, '_> {
             return Some(if self.suspects.files.contains(file) { Meaning::Other } else { Meaning::Own });
         }
         let mut found: Vec<Meaning> = Vec::new();
+        // An item that only some builds have hides nothing in the others.
+        let mut is_sure = true;
         for &i in self.tables[m].items.get(name).into_iter().flatten() {
             let (vis, meanings) = self.meanings(m, i, depth);
             for (holds, meaning) in meanings {
                 let is_seen = !public || vis == Vis::Public;
+                is_sure &= holds.is_some();
                 match holds {
                     Some(false) => {}
                     Some(true) if is_seen => found.push(meaning()),
@@ -548,7 +551,7 @@ impl Names<'_, '_> {
                 }
             }
         }
-        if found.is_empty() {
+        if found.is_empty() || !is_sure {
             for glob in &self.tables[m].globs {
                 match self.holds(&glob.cfg) {
                     Some(false) => continue,
@@ -558,8 +561,8 @@ impl Names<'_, '_> {
                 match self.resolve(m, &glob.path, depth + 1) {
                     Meaning::Module(t) => found.extend(self.lookup(t, name, true, depth + 1)),
                     // Whether std has the name isn't known here, only when it is asked for ([`Exports::globs`]).
-                    Meaning::Std(_) => {}
-                    Meaning::Own | Meaning::Other => found.push(Meaning::Other),
+                    Meaning::Std(_) if is_sure => {}
+                    Meaning::Std(_) | Meaning::Own | Meaning::Other => found.push(Meaning::Other),
                 }
                 if public && glob.vis != Vis::Public && !found.is_empty() {
                     return Some(Meaning::Other);
