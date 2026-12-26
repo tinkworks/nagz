@@ -144,6 +144,7 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                         within: None,
                         constant: false,
                         attrs,
+                        of_crate: false,
                         paths: super::disallowed::Paths::default(),
                     },
                 ));

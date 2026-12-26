@@ -641,7 +641,7 @@ times are from before that change.
 
 ### Types
 
-`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_methods`, `clippy::disallowed_types`, `clippy::modulo_one`,
+`--types` answers `clippy::unwrap_used`, `clippy::expect_used`, `clippy::disallowed_macros`, `clippy::disallowed_methods`, `clippy::disallowed_types`, `clippy::modulo_one`,
 `clippy::chars_next_cmp`, `clippy::chars_last_cmp`, `clippy::manual_map`, `clippy::unneeded_struct_pattern`, `clippy::erasing_op`,
 `clippy::identity_op`, `clippy::iterator_step_by_zero`, `clippy::reversed_empty_ranges`, `clippy::out_of_bounds_indexing`,
 `clippy::absurd_extreme_comparisons`, `clippy::bad_bit_mask`, `clippy::ineffective_bit_mask`, `clippy::manual_range_contains`,
@@ -658,7 +658,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 `clippy::needless_parens_on_range_literals`, `clippy::print_literal`, `clippy::print_with_newline`, `clippy::println_empty_string`,
 `clippy::useless_concat`, `clippy::write_literal`, `clippy::write_with_newline`, `clippy::writeln_empty_string` and `clippy::zero_ptr`.
 
-- **It turns no lint on.** All 34 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
+- **It turns no lint on.** All 35 lints are in preview, and the levels, `clippy.toml` and `#[allow]`s are those of a run without
   the flag. With none of them on, it says so and loads nothing.
 - **Thirteen have an answer here alone:** `manual_map` asks for the types of both sides and for what a closure would capture,
   `unneeded_struct_pattern` for what a path names in any crate, and `erasing_op`, `identity_op`, `iterator_step_by_zero` and
@@ -689,6 +689,11 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 - **`disallowed_types`:** a type, a bound, a `use` of one item and the type in `Vec::new` count by the item that they name, so by an alias
   of a `use` in any file or crate too; a `type` is an item of its own. As in clippy, nothing is said of a `use` in a `{ .. }`, of the trait of an `impl`, of an
   `Enum::Variant`, of `T::Item` (`<T as Iterator>::Item` counts) or of `Self`, and an attribute on a parameter has no say. It infers no types.
+- **`disallowed_macros`:** a call, a `derive` or an attribute counts by the macro that it names, of any crate, by an alias or a `pub use` too. Clippy looks at
+  what the calls leave, so one that leaves nothing of what its macro wrote has no finding: `same!(1)` of a macro that gives its arguments back, an empty
+  `thread_local! {}`, a `line!()`, or a `concat!` in an `env!`. One that another macro's definition has is reported there. The levels are those of the call, but for a
+  macro that writes an attribute, such as `matches!`, `thread_local!` and all of std's derives: clippy has the crate's own for those, so only an
+  `#![allow]` at the crate's root silences one, or clippy.toml. Syntax alone knows only std's macros, and goes by an `#[allow]` around the call.
 - **What a future keeps:** clippy asks rustc, and rust-analyzer lowers no `.await`. So nagz follows the guards in an `async` body by
   rustc's rules: how long each temporary lives, in the edition of the code that has it, and what moves or borrows a guard. A guard that was
   borrowed and then given to `drop` is a finding, as for clippy: rustc keeps its place. The levels are those of the `async` body, so an
@@ -717,9 +722,10 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that
   can't be loaded, or a file that nests too deep, gives that error and no findings.
 - **Not seen**, with nothing said and whatever `check-cfg-off` says: code behind a feature that is off or for another target than those of the run, as with `cargo clippy
-  --all-targets`. And five that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
+  --all-targets`. And these that clippy reports: a call of a disallowed method that one of std's own macros writes (`std::io::_print` of a `println!`)
   or that a `derive` of std's does (`Clone::clone` of a `#[derive(Clone)]`), and so a disallowed type that one of these writes (the `Vec` of a `vec![]`; `fmt::Formatter`,
-  `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; an `explicit_write` whose result a block names
+  `fmt::Result`, `bool` or `Option`) and the `Future` that an `async fn` gives; a disallowed macro that one of std's calls (the `cfg!` of a `debug_assert!`, which
+  clippy reports in std's source), and `#[test]` itself, listed as `core::prelude::v1::test`; an `explicit_write` whose result a block names
   (`{ let r = writeln!(stderr(), "a"); r }.unwrap()`), which nagz misses without the flag too; an `expect` that a proc
   macro writes at a place of the code it is given, as `#[tokio::test]` does at the test's last statement; and a call in a file that a build script
   writes to `OUT_DIR`, which nagz doesn't lint without the flag either.
@@ -756,6 +762,14 @@ clippy only where nothing is built, and it isn't the check for every edit: each 
 `disallowed_types` with 35 common types listed (`String`, `Option`, `bool`, `fmt::Formatter`, ..), on a cloud VM with 4 cores (x86_64 Linux), 2026-12-25, against
 `cargo clippy --all-targets --workspace -- -W clippy::disallowed_types`: on nagz at 4a422a3 it has 13,081 of clippy's 13,562 findings, and on tinkworks/waaagh at d0ff878
 3,600 of 4,048, with none that clippy doesn't have. The others are the kinds under "Not seen".
+
+`disallowed_macros` with 44 common macros listed (`println!`, `format!`, `matches!`, `Clone`, `serde::Serialize`, `tokio::test`, ..), on the same kind of VM,
+2026-12-26, against `cargo clippy --all-targets --workspace -- -W clippy::disallowed_macros`, by file, line, column and message:
+
+| | clippy | of these in std's source | `nagz --types` | nagz only | clippy only, not in std's |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nagz at 54e24b9 | 8,198 | 7 | 8,191 | 0 | 0 |
+| tinkworks/waaagh at 6e3e202 | 2,417 | 9 | 2,408 | 0 | 0 |
 
 ### Which engine answers a lint
 

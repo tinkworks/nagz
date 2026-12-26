@@ -11,6 +11,7 @@
 //! - `consts`: the value of a divisor, as clippy computes it;
 //! - `disallowed`: what the paths of clippy.toml's `disallowed-methods` name, and what calls it;
 //! - `listed_types`: what names a type or a trait of its `disallowed-types`;
+//! - `listed_macros`: what calls a macro of its `disallowed-macros`;
 //! - `made`: the lints on what macros make;
 //! - `calls`: those of these that look at calls, as `print!` in a macro's arguments;
 //! - `awaits`, `bounds`, `comparisons`, `constants`, `manual_map` and `struct_pattern`: the lints that nothing but types answers ([`Lint::needs_types`]), which the syntax tier has none of;
@@ -29,6 +30,7 @@ mod comparisons;
 mod constants;
 mod consts;
 pub(crate) mod disallowed;
+mod listed_macros;
 mod listed_types;
 pub(crate) mod load;
 pub(crate) mod made;
@@ -71,6 +73,7 @@ pub const TYPED: &[Lint] = &[
     Lint::BadBitMask,
     Lint::CharsLastCmp,
     Lint::CharsNextCmp,
+    Lint::DisallowedMacros,
     Lint::DisallowedMethods,
     Lint::DisallowedTypes,
     Lint::ErasingOp,

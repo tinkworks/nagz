@@ -13,9 +13,9 @@
 //! What the configured paths name is in [`super::disallowed`], and so is where a finding in what a macro makes is.
 
 use super::bodies::{Found, Verdict};
-use super::disallowed::{Items, Paths, Said, Wanted, place, with_dollar, written};
+use super::disallowed::{Items, Paths, Said, Wanted, place, written};
 use super::made::Of;
-use super::spans::{At, Expansion, Spans, tokens};
+use super::spans::{At, Expansion, Spans, ends, tokens};
 use super::{cfgs_on, one_item};
 use crate::modtree::attr_text;
 use crate::syntax::is_trait_of;
@@ -161,7 +161,7 @@ impl Reader<'_> {
             Some(made) => made.named_type(&node.value, token, is_before).map(|at| (at, true)),
             None => place(db, spans, &node, token, true),
         };
-        Said { lint: LINT, node, place, key, verdict, within, paths }.put(db, out);
+        Said { lint: LINT, node, place, key, verdict, within, of_crate: false, paths }.put(db, out);
     }
 
     /// What a path has that names a type.
@@ -315,7 +315,7 @@ pub(super) fn uses(db: &RootDatabase, map: &DefMap, items: &Items, wanted: &Want
             let node = InFile::new(file_id, node.syntax().clone());
             let key = written(db, spans, &node, &token).0.1.start();
             let place = place_of_use(db, spans, &node);
-            Said { lint: LINT, node, place, key, verdict, within: None, paths }.put(db, out);
+            Said { lint: LINT, node, place, key, verdict, within: None, of_crate: false, paths }.put(db, out);
         }
     }
 }
@@ -359,15 +359,5 @@ fn place_of_use(db: &RootDatabase, spans: &Spans, node: &InFile<SyntaxNode>) -> 
     let item = ast::Use::cast(node.value.clone())?;
     let visibility = item.visibility().and_then(|v| tokens(v.syntax()).next());
     let (first, last) = (visibility.or_else(|| item.use_token())?, tokens(&node.value).last()?);
-    let Some(call) = node.file_id.macro_file() else {
-        let range = TextRange::new(first.text_range().start(), last.text_range().end());
-        return Some(((node.file_id.original_file(db).file_id(db), range), false));
-    };
-    let within = Expansion { db, spans, call };
-    if let Some(from) = within.by_proc_macro(&first) {
-        let to = within.by_proc_macro(&last).unwrap_or_else(|| within.written(&last));
-        let at = if from.0 == to.0 && from.1.start() <= to.1.end() { (from.0, from.1.cover(to.1)) } else { from };
-        return Some((with_dollar(db, at), true));
-    }
-    within.between(&first, &last)
+    ends(db, spans, node.file_id, &first, &last)
 }

@@ -16,7 +16,7 @@ use super::disallowed::{self, Items, Paths, Wanted};
 use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
-use super::{awaits, bounds, comparisons, constants, listed_types, manual_map, stores, struct_pattern};
+use super::{awaits, bounds, comparisons, constants, listed_macros, listed_types, manual_map, stores, struct_pattern};
 use crate::config::Aside;
 use crate::modtree::attr_text;
 use crate::syntax::{ENDS_WITH, MODULO_MINUS_ONE, MODULO_ONE, STARTS_WITH};
@@ -33,7 +33,7 @@ use ra_ap_hir_def::{
     AdtId, AssocItemId, CallableDefId, DefWithBodyId, EnumId, ExpressionStoreOwnerId as Owner, GenericDefId, HasModule, Lookup,
     ModuleDefId, VariantId,
 };
-use ra_ap_hir_expand::{HirFileId, InFile};
+use ra_ap_hir_expand::{HirFileId, InFile, MacroCallKind};
 use ra_ap_hir_ty::InferenceResult;
 
 use ra_ap_hir_ty::method_resolution::CandidateId;
@@ -75,9 +75,11 @@ pub(crate) struct Site {
     pub(crate) within: Option<TextRange>,
     /// It runs only when a constant is computed.
     pub(crate) constant: bool,
+    /// The levels are those of the crate itself, whatever is around this.
+    pub(crate) of_crate: bool,
     /// The attributes above it in the code that macros made of what is around it, outermost first, as [`attr_text`] gives them.
     pub(crate) attrs: Vec<String>,
-    /// The configured paths that name what is here: of `disallowed_methods` and `disallowed_types`.
+    /// The configured paths that name what is here: of `disallowed_methods`, `disallowed_types` and `disallowed_macros`.
     pub(crate) paths: Paths,
 }
 
@@ -272,6 +274,7 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
     let uses = |db: &RootDatabase, krate: &Crate| {
         let mut found = Found::default();
         listed_types::uses(db, crate_def_map(db, *krate), &items, lints, &spans, &mut found);
+        listed_macros::of_items(db, crate_def_map(db, *krate), &items, lints, &spans, &mut found);
         found
     };
     for (krate, found) in crates.iter().zip(each(db, crates, threads, uses)) {
@@ -280,7 +283,7 @@ pub(super) fn read(db: &RootDatabase, crates: &[Crate], run: &Run, lints: &Wante
                 out.take(found);
             }
             Err(why) => {
-                let why = format!("rust-analyzer panicked on the `use`s of the crate: {why}");
+                let why = format!("rust-analyzer panicked on the `use`s and macros of the crate: {why}");
                 out.gaps.push((krate.data(db).root_file_id, TextRange::default(), why));
             }
         }
@@ -430,8 +433,22 @@ pub(super) fn in_file(db: &RootDatabase, file: HirFileId, range: TextRange) -> (
     (at.file_id.file_id(db), at.range)
 }
 
+/// What has the levels of what is at `range` of `file`, where it is written: [`in_file`], but for what a `derive` made what is around the type, as
+/// its items are beside that.
+pub(super) fn leveled(db: &RootDatabase, file: HirFileId, range: TextRange) -> (FileId, TextRange) {
+    let mut calls = std::iter::successors(file.macro_file(), |call| call.loc(db).kind.file_id().macro_file());
+    let beside = calls.find_map(|call| match &call.loc(db).kind {
+        MacroCallKind::Derive { ast_id, .. } => Some(InFile::new(ast_id.file_id, ast_id.to_node(db).syntax().parent()?)),
+        _ => None,
+    });
+    match beside {
+        Some(around) => in_file(db, around.file_id, around.value.text_range()),
+        None => in_file(db, file, range),
+    }
+}
+
 /// The item that has the code of `def`, where rust-analyzer has it.
-fn place(db: &RootDatabase, def: Owner) -> (HirFileId, TextRange) {
+pub(super) fn place(db: &RootDatabase, def: Owner) -> (HirFileId, TextRange) {
     macro_rules! of {
         ($id:expr) => {{
             let id = $id.lookup(db).id;
@@ -464,7 +481,7 @@ pub(super) fn written(db: &RootDatabase, def: Owner) -> (FileId, TextRange) {
 }
 
 /// What has code in the modules of a crate, or in those of a block: the bodies, and the types of each item's head and fields.
-fn bodies_of(db: &RootDatabase, map: &DefMap, out: &mut Vec<Owner>) {
+pub(super) fn bodies_of(db: &RootDatabase, map: &DefMap, out: &mut Vec<Owner>) {
     // The head of an item, and its body when it has one.
     let both = |head: GenericDefId, body: DefWithBodyId| [Owner::Signature(head), Owner::Body(body)];
     let assoc = |item: &AssocItemId, out: &mut Vec<Owner>| match *item {
@@ -518,10 +535,18 @@ fn unexpanded_in(db: &RootDatabase, map: &ExpressionStoreSourceMap, lints: &Want
     });
     let unknown = unknown.filter(|call| {
         let node = call.value.to_node(&call.file_id.parse_or_expand(db));
+        let name = node.path().and_then(|path| path.segment()?.name_ref());
         lints.is_type_named_in(&node.syntax().text().to_string())
+            || name.is_some_and(|name| lints.is_a_macro_s(name.text().trim_start_matches("r#")))
     });
     let gap = |(file, range): (FileId, TextRange)| (file, range, "rust-analyzer can't expand this macro call".to_owned());
     failed.map(|(call, _)| call).chain(unknown).map(|call| gap(in_file(db, call.file_id, call.value.text_range()))).collect()
+}
+
+/// Puts what `of` calls and names of the lists that ask for no expression in `out`.
+fn listed(of: &made::Of<'_>, items: &Items, lints: &Wanted, out: &mut Found) {
+    listed_types::read(of, items, lints, out);
+    listed_macros::read(of, items, lints, out);
 }
 
 /// Reads one body, or the constants in the types of one item.
@@ -529,7 +554,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     let (body, map) = ExpressionStore::with_source_map(db, def);
     let mut out = Found::default();
     let of = made::Of { db, def, body, map, spans };
-    listed_types::read(&of, items, lints, &mut out);
+    listed(&of, items, lints, &mut out);
     out.gaps.extend(unexpanded_in(db, map, lints));
     // Most types have no constant.
     if body.expr_roots().next().is_none() {
@@ -596,7 +621,8 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     for made::Seen { lint, expr, node, message, since, place } in seen {
         let (file, call) = in_file(db, node.file_id, node.value.text_range());
         let constant = expr.is_some_and(|expr| !(if asks_for_both(lint) { &*runs_after } else { &runs }).contains(&expr));
-        out.made.push((file, Made { lint, at: place, message, since, call, constant, attrs: attrs(db, node), paths: Paths::default() }));
+        let (attrs, paths) = (attrs(db, node), Paths::default());
+        out.made.push((file, Made { lint, at: place, message, since, call, constant, of_crate: false, attrs, paths }));
     }
     // A remainder by a literal has its answer without types, and one by what can't be a constant.
     for Asked { id, lint, ask, file, range, key, attrs } in asked {
@@ -625,10 +651,8 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
                 }
             }
         };
-        out.sites.push((
-            file,
-            Site { lint, range, key, verdict, allowing: None, within: None, constant: !runs.contains(&id), attrs, paths: Paths::default() },
-        ));
+        let (constant, paths) = (!runs.contains(&id), Paths::default());
+        out.sites.push((file, Site { lint, range, key, verdict, allowing: None, within: None, constant, of_crate: false, attrs, paths }));
     }
     out
 }
@@ -666,6 +690,7 @@ fn bare_patterns(db: &RootDatabase, def: Owner, (body, map): (&ExpressionStore, 
                 within: None,
                 constant: false,
                 attrs: attrs(db, node),
+                of_crate: false,
                 paths: Paths::default(),
             },
         ));
@@ -702,6 +727,7 @@ fn maps_by_hand(
             within: None,
             constant: !runs.contains(&id),
             attrs: attrs(db, node),
+            of_crate: false,
             paths: Paths::default(),
         };
         if spared || !is_one || site.constant || !candidate.may_fire(body) {

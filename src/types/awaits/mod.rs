@@ -115,7 +115,18 @@ fn of_body(of: &Of<'_>, lints: &[Lint], (coroutine, root, source): (ExprId, Expr
                     let (key, within) = (range.end(), Some(within.1));
                     out.sites.push((
                         file,
-                        Site { lint, range, key, verdict, allowing: None, within, constant: false, attrs, paths: Paths::default() },
+                        Site {
+                            lint,
+                            range,
+                            key,
+                            verdict,
+                            allowing: None,
+                            within,
+                            constant: false,
+                            attrs,
+                            of_crate: false,
+                            paths: Paths::default(),
+                        },
                     ));
                 }
                 _ => out.made.push((
@@ -128,6 +139,7 @@ fn of_body(of: &Of<'_>, lints: &[Lint], (coroutine, root, source): (ExprId, Expr
                         call: within.1,
                         constant: false,
                         attrs: attrs.clone(),
+                        of_crate: false,
                         paths: Paths::default(),
                     },
                 )),

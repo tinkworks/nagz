@@ -9,7 +9,7 @@
 //! The levels, and which of the paths a crate lists, are said later, by [`crate::source::lint_typed`]: here a site has every configured path of the
 //! run that names its item.
 
-use super::bodies::{Found, Site, Verdict, attrs, in_file, is_unknown, last_name};
+use super::bodies::{Found, Site, Verdict, attrs, is_unknown, last_name, leveled};
 use super::made::{Made, Of};
 use super::spans::{At, Expansion, Spans, expression, tokens};
 use super::stores;
@@ -21,18 +21,20 @@ use ra_ap_hir_def::hir::{Expr, ExprId};
 use ra_ap_hir_def::item_scope::{ImportOrExternCrate, ImportOrGlob};
 use ra_ap_hir_def::item_tree::FieldsShape;
 use ra_ap_hir_def::nameres::crate_def_map;
+use ra_ap_hir_def::per_ns::Item;
 use ra_ap_hir_def::resolver::{HasResolver, ResolveValueResult, TypeNs, ValueNs};
 use ra_ap_hir_def::signatures::FunctionSignature;
 use ra_ap_hir_def::visibility::Visibility;
 use ra_ap_hir_def::{AdtId, AssocItemId, CallableDefId, HasModule, ImplId, Lookup as _, MacroId, ModuleDefId, ModuleId, VariantId};
-use ra_ap_hir_expand::InFile;
 use ra_ap_hir_expand::name::Name;
 use ra_ap_hir_expand::proc_macro::ProcMacroKind;
+use ra_ap_hir_expand::{InFile, MacroDefId, MacroDefKind};
 use ra_ap_hir_ty::method_resolution::{CandidateId, InherentImpls, with_incoherent_inherent_impls};
 use ra_ap_hir_ty::next_solver::{Mutability, SimplifiedType, TyKind};
 use ra_ap_hir_ty::primitive::{FloatTy, IntTy, UintTy};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::{Crate, CrateOrigin, LangCrateOrigin, SourceDatabase, all_crates};
+use ra_ap_syntax::ast::HasName;
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
@@ -72,6 +74,7 @@ pub(crate) struct Wanted {
     lints: Vec<Lint>,
     methods: List,
     pub(super) types: List,
+    pub(super) macros: List,
     /// The names of the proc macros that are called with a `!`, and of what macros define: what one writes is in no text.
     calls: HashSet<String>,
     /// Those of the ones in an attribute or a `derive`.
@@ -93,26 +96,31 @@ impl Wanted {
         };
         let methods = list(Lint::DisallowedMethods, |config| &config.disallowed_methods);
         let types = list(Lint::DisallowedTypes, |config| &config.disallowed_types);
-        Wanted { lints, methods, types, ..Wanted::default() }
+        let macros = list(Lint::DisallowedMacros, |config| &config.disallowed_macros);
+        Wanted { lints, methods, types, macros, ..Wanted::default() }
     }
 
-    /// Counts the names that the `use .. as`s of a file with `text` give to listed types: one may be of something that rust-analyzer doesn't find.
+    /// Counts the names that the `use .. as`s of a file with `text` give to listed types and macros: one may be of something that rust-analyzer
+    /// doesn't find.
     pub(super) fn add_renamed(&mut self, text: &str) {
-        let is_listed = |word: &str| self.types.paths.iter().any(|path| last(path) == word);
-        if self.types.paths.is_empty() || !words(text).any(|word| word == "as") || !words(text).any(is_listed) {
+        let lists = [&mut self.types, &mut self.macros];
+        let is_listed = |list: &List| words(text).any(|word| list.paths.iter().any(|path| last(path) == word));
+        if lists.iter().all(|list| list.paths.is_empty()) || !words(text).any(|word| word == "as") || !lists.iter().any(|l| is_listed(l)) {
             return;
         }
         let Some(file) = crate::nesting::tree(text) else { return };
-        let names: HashSet<&str> = self.types.paths.iter().map(|path| last(path)).collect();
-        for (name, of) in crate::source::renamed(&file, &names) {
-            self.types.names.insert(name.clone());
-            self.types.renamed.entry(name).or_default().extend(of);
+        for list in lists {
+            let names: HashSet<&str> = list.paths.iter().map(|path| last(path)).collect();
+            for (name, of) in crate::source::renamed(&file, &names) {
+                list.names.insert(name.clone());
+                list.renamed.entry(name).or_default().extend(of);
+            }
         }
     }
 
     /// Whether `other` looks for the same, before a workspace was read for it.
     pub(super) fn is_as(&self, other: &Wanted) -> bool {
-        self.lints == other.lints && self.methods == other.methods && self.types == other.types
+        self.lints == other.lints && self.methods == other.methods && self.types == other.types && self.macros == other.macros
     }
 
     /// These for the lints that `keep` takes.
@@ -124,7 +132,11 @@ impl Wanted {
     pub(crate) fn is_named_in(&self, text: &str) -> bool {
         let has = |names: &HashSet<String>| !names.is_empty() && words(text).any(|word| names.contains(word));
         // Those of attributes and derives are common words.
-        has(&self.methods.names) || has(&self.types.names) || has(&self.calls) || (text.contains('#') && has(&self.attributes))
+        has(&self.methods.names)
+            || has(&self.types.names)
+            || has(&self.macros.names)
+            || has(&self.calls)
+            || (text.contains('#') && has(&self.attributes))
     }
 
     /// Whether `text` has the name of a listed type as a word.
@@ -132,9 +144,14 @@ impl Wanted {
         !self.types.names.is_empty() && words(text).any(|word| self.types.names.contains(word))
     }
 
+    /// Whether `name` is that of a listed macro.
+    pub(super) fn is_a_macro_s(&self, name: &str) -> bool {
+        self.macros.names.contains(name)
+    }
+
     /// Whether nothing is listed.
     fn has_no_list(&self) -> bool {
-        self.methods.paths.is_empty() && self.types.paths.is_empty()
+        [&self.methods, &self.types, &self.macros].iter().all(|list| list.paths.is_empty())
     }
 }
 
@@ -161,12 +178,26 @@ struct Known {
     names: HashMap<String, HashSet<Option<AdtId>>>,
     /// The types and traits that `disallowed-types` names.
     types: HashMap<ModuleDefId, Paths>,
+    /// The macros that `disallowed-macros` names.
+    macros: HashMap<MacroDefId, Paths>,
+    /// Those of std's derives, by the names of their traits.
+    derives: HashMap<String, Paths>,
 }
 
 impl Items {
     /// The configured paths that name the type or trait `item` for `krate`.
     pub(super) fn of_type(&self, krate: Crate, item: ModuleDefId) -> Option<Paths> {
         self.0.get(&krate)?.types.get(&item).cloned()
+    }
+
+    /// Those that name the macro `item` for `krate`.
+    pub(super) fn of_macro(&self, krate: Crate, item: MacroDefId) -> Option<Paths> {
+        self.0.get(&krate)?.macros.get(&item).cloned()
+    }
+
+    /// Those that name the macro with which std derives `name`.
+    pub(super) fn of_derive(&self, krate: Crate, name: &str) -> Option<Paths> {
+        self.0.get(&krate)?.derives.get(name).cloned()
     }
 
     /// Looks up the paths of `wanted` for `crates`, and puts the other names of their items in it, and those of the proc macros.
@@ -197,7 +228,19 @@ impl Items {
             }
             let items = items.into_iter().map(|(item, paths)| (item, Paths::from(paths))).collect();
             let types = types.into_iter().map(|(item, paths)| (item, Paths::from(paths))).collect();
-            out.0.insert(krate, Known { items, names, types });
+            let mut macros: HashMap<MacroDefId, Vec<Arc<str>>> = HashMap::new();
+            for path in &wanted.macros.paths {
+                for item in lookup.macros(path) {
+                    macros.entry(item).or_default().push(Arc::clone(path));
+                }
+            }
+            let macros: HashMap<MacroDefId, Paths> = macros.into_iter().map(|(item, paths)| (item, Paths::from(paths))).collect();
+            let derived = |(item, paths): (&MacroDefId, &Paths)| match item.kind {
+                MacroDefKind::BuiltInDerive(of, _) => Some((of.to_node(db).name()?.text().to_string(), Arc::clone(paths))),
+                _ => None,
+            };
+            let derives = macros.iter().filter_map(derived).collect();
+            out.0.insert(krate, Known { items, names, types, macros, derives });
         }
         // Only what a module has can be imported by another name.
         let is_importable = |item: &CallableDefId| match item {
@@ -207,6 +250,7 @@ impl Items {
         let importable: HashSet<CallableDefId> =
             out.0.values().flat_map(|known| known.items.keys()).copied().filter(is_importable).collect();
         let types: HashSet<ModuleDefId> = out.0.values().flat_map(|known| known.types.keys()).copied().collect();
+        let macros: HashSet<MacroDefId> = out.0.values().flat_map(|known| known.macros.keys()).copied().collect();
         for krate in all_crates(db).iter().filter(|k| !k.data(db).origin.is_lang()) {
             for (_, module) in crate_def_map(db, *krate).modules() {
                 if !importable.is_empty() {
@@ -217,9 +261,12 @@ impl Items {
                     let named = module.scope.types().filter(|(_, item)| types.contains(&item.def));
                     wanted.types.names.extend(named.map(|(name, _)| name.as_str().to_owned()));
                 }
-                let macros = module.scope.macros().map(|(name, item)| (name, item.def));
+                let called = module.scope.macros().map(|(name, item)| (name, item.def));
                 let legacy = module.scope.legacy_macros().flat_map(|(name, all)| all.iter().map(move |of| (name, *of)));
-                for (name, of) in macros.chain(legacy) {
+                for (name, of) in called.chain(legacy) {
+                    if !macros.is_empty() && macros.contains(&of.definition(db)) {
+                        wanted.macros.names.insert(name.as_str().to_owned());
+                    }
                     let to = match of {
                         MacroId::ProcMacroId(of) if of.lookup(db).kind != ProcMacroKind::Bang => &mut wanted.attributes,
                         MacroId::ProcMacroId(_) => &mut wanted.calls,
@@ -358,6 +405,40 @@ impl Lookup<'_> {
             }
         }
         out
+    }
+
+    /// The macros that `path` names.
+    fn macros(&self, path: &str) -> Vec<MacroDefId> {
+        let mut out: Vec<MacroDefId> = Vec::new();
+        let Some((root, rest)) = path.split_once("::") else { return out };
+        let is_root = |k: &&Crate| k.extra_data(self.db).display_name.as_ref().is_some_and(|name| name.crate_name().as_str() == root);
+        for krate in self.loaded.iter().filter(is_root) {
+            let (mut base, mut path) = (Some(crate_def_map(self.db, *krate).root_module_id().into()), rest);
+            while let Some((segment, more)) = path.split_once("::") {
+                (base, path) = (base.and_then(|base| self.child(base, segment)), more);
+            }
+            let Some(ModuleDefId::ModuleId(module)) = base else { continue };
+            let item = self.macro_in(module, path).map(|item| item.definition(self.db));
+            out.extend(item.filter(|item| !out.contains(item)));
+        }
+        out
+    }
+
+    /// `item_child_by_name` among the macros.
+    fn macro_in(&self, module: ModuleId, name: &str) -> Option<MacroId> {
+        let (scope, name) = (self.scope(module), Name::new_root(name));
+        let is_own = self.is_own(module);
+        let is_seen = |item: &Item<MacroId, ImportOrExternCrate>| match item.import {
+            // A `macro_rules!` of its own is in the module that has it, whatever `#[macro_export]` says.
+            None => !is_own || !matches!(item.def, MacroId::MacroRulesId(_)),
+            Some(ImportOrExternCrate::ExternCrate(_)) => !is_own,
+            Some(ImportOrExternCrate::Glob(_)) => !is_own && item.vis == Visibility::Public,
+            Some(ImportOrExternCrate::Import(_)) => is_own || item.vis == Visibility::Public,
+        };
+        let item = scope.get(&name).macros.filter(is_seen).map(|item| item.def);
+        let is_here = |of: &&MacroId| matches!(of, MacroId::MacroRulesId(of) if of.lookup(self.db).container == module);
+        let mut rules = scope.legacy_macros().filter(|(of, _)| is_own && **of == name).flat_map(|(_, all)| all);
+        rules.find(is_here).copied().or(item)
     }
 
     /// `lookup_with_base`.
@@ -515,7 +596,8 @@ pub(super) fn read(of: &Of<'_>, items: &Items, wanted: &Wanted, out: &mut Found)
         };
         let key = written(of.db, of.spans, &node, &token).0.1.start();
         let place = place(of.db, of.spans, &node, &token, is_path);
-        Said { lint: Lint::DisallowedMethods, node, place, key, verdict, within: None, paths: paths.unwrap_or_default() }.put(of.db, out);
+        Said { lint: Lint::DisallowedMethods, node, place, key, verdict, within: None, of_crate: false, paths: paths.unwrap_or_default() }
+            .put(of.db, out);
     }
 }
 
@@ -530,17 +612,20 @@ pub(super) struct Said {
     pub(super) verdict: Verdict,
     /// See [`Site::within`].
     pub(super) within: Option<TextRange>,
+    /// See [`Site::of_crate`].
+    pub(super) of_crate: bool,
     pub(super) paths: Paths,
 }
 
 impl Said {
     pub(super) fn put(self, db: &RootDatabase, out: &mut Found) {
-        let Said { lint, node, place, key, verdict, within, paths } = self;
+        let Said { lint, node, place, key, verdict, within, of_crate, paths } = self;
         if let Some((at, false)) = place {
             let attrs = attrs(db, node);
-            out.sites.push((at.0, Site { lint, range: at.1, key, verdict, allowing: None, within, constant: false, attrs, paths }));
+            out.sites
+                .push((at.0, Site { lint, range: at.1, key, verdict, allowing: None, within, constant: false, of_crate, attrs, paths }));
         } else if verdict != Verdict::Quiet {
-            let (file, call) = in_file(db, node.file_id, node.value.text_range());
+            let (file, call) = leveled(db, node.file_id, node.value.text_range());
             let made = Made {
                 lint,
                 at: place.map(|(at, _)| at),
@@ -548,6 +633,7 @@ impl Said {
                 since: 0,
                 call,
                 constant: false,
+                of_crate,
                 attrs: attrs(db, node),
                 paths,
             };

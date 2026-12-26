@@ -1,0 +1,18 @@
+//! A module that the crate's root allows the lint in, but for what is at the crate's own levels.
+fn f(x: u8) {
+    println!("a");
+    matches!(x, 1);
+    crate::inner::kept!();
+}
+thread_local! {
+    static X: u8 = const { 1 };
+}
+#[derive(Clone)]
+struct A;
+#[derive(m::Loud)]
+struct B;
+#[warn(clippy::disallowed_macros)]
+fn g(x: u8) {
+    println!("a");
+    matches!(x, 1);
+}
