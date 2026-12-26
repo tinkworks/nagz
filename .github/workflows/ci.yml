@@ -149,6 +149,18 @@ jobs:
       - run: rustup component add rust-src
       - run: cargo clippy --locked --all-targets --features types --profile ci -- -D warnings
       - run: cargo nextest run --locked --features types --cargo-profile ci --profile ci -E 'binary(doclinks) + binary(types) + test(doclinks::) + test(types::)'
+      # nagz on its own source with types, by the binary that the tests above ran, in a target directory that the cache doesn't
+      # have. It fails as the step of the same name in `fixtures` does, and when it had no lint on types to answer.
+      - name: nagz --types on its own source
+        run: |
+          code=0
+          target/ci/nagz . --types -D warnings 2>"$RUNNER_TEMP/nagz.txt" || code=$?
+          cat "$RUNNER_TEMP/nagz.txt"
+          types=$(grep '^types: ' "$RUNNER_TEMP/nagz.txt") || { echo "::error::nagz loaded no types"; exit 1; }
+          printf 'nagz --types on its own source: exit code %s, `%s`\n' "$code" "$types" >>"$GITHUB_STEP_SUMMARY"
+          exit "$code"
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/types
       # What tests left behind (ci-setup refuses an entry with a symlink that leads out of `target`), and the crates that
       # the job's builds no longer use: the builds above, named again, compile nothing.
       - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'

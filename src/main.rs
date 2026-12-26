@@ -73,6 +73,11 @@ use nagz::{
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+/// musl's own allocator has one lock for all threads, and the releases for Linux are musl builds.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The command line.
 #[derive(Default)]
 struct Args {

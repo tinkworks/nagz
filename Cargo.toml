@@ -59,6 +59,11 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 # What `unicode_not_nfc` compares a string with: clippy's own crate for it, with no feature (it needs only `alloc`).
 unicode-normalization = { version = "0.1", default-features = false }
 
+# The releases for Linux are musl builds, and musl's allocator has one lock for all threads: with it nagz took up to 20 times
+# as long on 4 cores (README, "Speed"). `ring` compiles C with `cc` already. `no_thp`: huge pages doubled the memory of a small run.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "3.7.3", default-features = false, features = ["no_thp"] }
+
 [dev-dependencies]
 # Counts the allocations of a lint for the speed record (src/speed.rs): the allocator around it is `unsafe`, which nagz has
 # none of. In the tests only.
