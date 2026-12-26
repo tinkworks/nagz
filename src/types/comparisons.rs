@@ -404,7 +404,7 @@ fn within<'a>(of: &Of<'a>, node: &InFile<SyntaxNode>) -> Option<Expansion<'a>> {
 }
 
 /// See [`Reader::context`].
-fn context(of: &Of<'_>, node: &InFile<SyntaxNode>) -> Option<MacroCallId> {
+pub(super) fn context(of: &Of<'_>, node: &InFile<SyntaxNode>) -> Option<MacroCallId> {
     within(of, node)?.context(&node.value)
 }
 

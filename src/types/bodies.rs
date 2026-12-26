@@ -17,7 +17,7 @@ use super::made::{self, Made};
 use super::shapes::{has_cfg, may_have, shapes};
 use super::spans::{Spans, expression, has_parens};
 use super::{
-    awaits, bounds, calls, comparisons, constants, listed_macros, listed_types, manual_map, map_unwrap_or, stores, struct_pattern,
+    awaits, bounds, calls, comparisons, constants, listed_macros, listed_types, manual_map, map_unwrap_or, results, stores, struct_pattern,
 };
 use crate::config::Aside;
 use crate::modtree::attr_text;
@@ -137,6 +137,7 @@ pub(crate) fn may_find(text: &str, lints: &Wanted) -> bool {
         || (lints.contains(&Lint::MapUnwrapOr) && map_unwrap_or::may_have(text))
         || lints.iter().any(|lint| may_have(text, *lint))
         || lints.is_named_in(text)
+        || lints.renames_an_end_in(text)
         || text.contains("include!")
 }
 
@@ -399,7 +400,12 @@ fn macros_may_write(db: &RootDatabase, krate: Crate, lints: &Wanted) -> bool {
         let text = root.text();
         // Most files define none.
         text.to_string().contains("macro")
-            && root.descendants().filter(is_definition).any(|n| made::may_write(&n, lints) || lints.is_named_in(&n.text().to_string()))
+            && root.descendants().filter(is_definition).any(|n| {
+                made::may_write(&n, lints) || {
+                    let text = n.text().to_string();
+                    lints.is_named_in(&text) || lints.renames_an_end_in(&text)
+                }
+            })
     })
 }
 
@@ -593,7 +599,7 @@ fn body(db: &RootDatabase, def: Owner, lints: &Wanted, items: &Items, spans: &Sp
     }
     let (mut seen, looked_at) = of.read(lints);
     out.looked_at = looked_at;
-    for values in [constants::read(&of, lints), bounds::read(&of, lints), comparisons::read(&of, lints)] {
+    for values in [constants::read(&of, lints), bounds::read(&of, lints), comparisons::read(&of, lints), results::read(&of, lints)] {
         seen.extend(out.add_values(values));
     }
     disallowed::read(&of, items, lints, &mut out);

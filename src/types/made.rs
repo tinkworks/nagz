@@ -463,6 +463,7 @@ pub(super) fn may_write(definition: &SyntaxNode, lints: &[Lint]) -> bool {
         || (has(Lint::ModuloOne) && text.contains('%'))
         || (has(super::bounds::LINT) && text.contains('['))
         || super::shapes::may_write_a_comparison(&text, &lints)
+        || super::shapes::may_write_a_result(&text, &lints)
         || ((has(Lint::NeedlessParensOnRangeLiterals) || has(Lint::ReversedEmptyRanges)) && text.contains(".."))
 }
 
