@@ -940,7 +940,7 @@
     "clippy_only": 0
   },
   "clippy::print_stdout": {
-    "both": 422,
+    "both": 423,
     "nagz_only": 0,
     "clippy_only": 5
   },
@@ -1420,7 +1420,7 @@
     "clippy_only": 0
   },
   "non_snake_case": {
-    "both": 43,
+    "both": 44,
     "nagz_only": 0,
     "clippy_only": 0
   },

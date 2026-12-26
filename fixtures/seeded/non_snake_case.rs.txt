@@ -88,6 +88,37 @@ fn bindings(Param: u8, mut Mutable: u8, (A, b): (u8, u8)) { //~ non_snake_case
 
 async fn asynchronous(oneParameter: u8) {} //~ non_snake_case
 
+fn constant_of_a_macro(a: u8) {
+    macro_rules! limit {
+        ($n:ident, $v:expr) => {
+            const $n: u8 = $v;
+        };
+    }
+    limit!(LIMIT, 3);
+    match a {
+        LIMIT => {}
+        _ => {}
+    }
+}
+fn constant_in_a_macro(a: u8) {
+    macro_rules! k {
+        () => {
+            const FOO: u8 = 1;
+        };
+    }
+    k!();
+    match a {
+        FOO => {}
+        _ => {}
+    }
+}
+fn beside_a_macro_of_std(a: u8) {
+    println!();
+    match a {
+        Aaa => {} //~ non_snake_case
+    }
+}
+
 mod globs {
     use super::*;
     use std::sync::atomic::Ordering::Relaxed;

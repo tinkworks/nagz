@@ -4,7 +4,7 @@
 //! Ported from rustc 1.100.1: `compiler/rustc_lint/src/builtin.rs` and `redundant_semicolon.rs`, and for `unused_labels`
 //! `compiler/rustc_resolve/src/late.rs`. What is written decides all of them.
 
-use super::{Place, Sink, any_token, arguments};
+use super::{Sink, any_token};
 use crate::modtree::attr_text;
 use crate::source::head_start;
 use crate::work::counted;
@@ -22,14 +22,14 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints of this module on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     let on = |lint| config.on.has(lint);
     match node.kind() {
         K::ATTR | K::DOC_COMMENT if on(Lint::UnusedDocComments) => doc(node, sink),
         K::LABEL if on(Lint::UnusedLabels) => label(node, sink),
         K::RANGE_PAT if on(Lint::EllipsisInclusiveRangePatterns) && config.edition < 2021 => ellipsis(node, sink),
-        K::STMT_LIST if on(Lint::RedundantSemicolons) && !arguments::is_wrapper(node, outside) => semicolons(node, sink),
+        K::STMT_LIST if on(Lint::RedundantSemicolons) => semicolons(node, sink),
         K::WHILE_EXPR if on(Lint::WhileTrue) => while_true(node, sink),
         _ => {}
     }
@@ -68,8 +68,6 @@ fn label(node: &SyntaxNode, sink: &mut Sink<'_>) {
 /// Does something in the loop or block `whole` jump to its label `name`? A name in the arguments of a macro is taken for one that does.
 fn is_used(whole: &SyntaxNode, name: &str) -> bool {
     use SyntaxKind as K;
-    // The value that a `for` goes over is before its label.
-    let of_for = ast::ForExpr::cast(whole.clone()).and_then(|f| f.iterable());
     let has = |n: &SyntaxNode, kind| n.children().any(|c| c.kind() == kind && c.first_token().is_some_and(|t| t.text() == name));
     let uses = |token: &SyntaxToken| {
         let Some(jump) = token.parent_ancestors().find(|n| matches!(n.kind(), K::BREAK_EXPR | K::CONTINUE_EXPR | K::LABEL | K::TOKEN_TREE))
@@ -79,11 +77,13 @@ fn is_used(whole: &SyntaxNode, name: &str) -> bool {
         if jump.kind() == K::LABEL || (jump.kind() != K::TOKEN_TREE && !has(&jump, K::LIFETIME)) {
             return false;
         }
-        if of_for.as_ref().is_some_and(|v| v.syntax().text_range().contains_range(jump.text_range())) {
-            return false;
-        }
+        // The value that a `for` goes over is before its label.
+        let is_before = |n: &SyntaxNode| {
+            let value = ast::ForExpr::cast(n.clone()).and_then(|f| f.iterable());
+            value.is_some_and(|v| v.syntax().text_range().contains_range(jump.text_range()))
+        };
         // The innermost label of that name has it.
-        counted(jump.ancestors()).find(|n| has(n, K::LABEL)).is_some_and(|n| n == *whole)
+        counted(jump.ancestors()).find(|n| has(n, K::LABEL) && !is_before(n)).is_some_and(|n| n == *whole)
     };
     let tokens = counted(whole.descendants_with_tokens()).filter_map(NodeOrToken::into_token);
     tokens.filter(|t| t.kind() == K::LIFETIME_IDENT && t.text() == name).any(|t| uses(&t))
@@ -198,7 +198,7 @@ pub(crate) fn gap(lint: Lint) -> &'static str {
         }
         Lint::UnusedDocComments => {
             "a comment that a macro writes or that is in another macro's arguments; one on an expression that a `cfg` that nagz can't tell to be off here \
-             removes, which is reported"
+             removes, which is reported; `//!` at the top of a block that is no function's, or in an `extern` block; a `doc` in a `cfg_attr`"
         }
         Lint::UnusedLabels => {
             "a label that a macro writes or that is in another macro's arguments; a label that the arguments of a macro in its loop name, which counts as \
@@ -244,6 +244,9 @@ mod tests {
         // The inner one has the jump.
         assert_eq!(of("fn f() { 'a: loop { let x = || 'a: loop { continue 'a }; } }"), [(1, 10)]);
         assert_eq!(of("fn f() { 'a: while { break 'a } {} }"), []);
+        // What a `for` goes over is outside its label.
+        assert_eq!(of("fn f() { 'b: loop { 'b: for _ in { break 'b; 0..1 } {} } }"), [(1, 21)]);
+        assert_eq!(of("fn f() { 'b: for _ in { 'b: loop { break 'b; } 0..1 } {} }"), [(1, 10)]);
         // A lifetime of that name is none.
         assert_eq!(of("fn f() { 'a: loop { fn g<'a>(x: &'a u8) {} } }"), [(1, 10)]);
     }

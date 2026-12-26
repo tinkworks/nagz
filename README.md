@@ -1706,7 +1706,7 @@ thread (+0.45%, `valgrind --tool=cachegrind --cache-sim=no`): the outline of a f
 `while_true`, ported from the source of rustc 1.100.1, in `src/syntax/cases.rs` (names) and `src/syntax/leftovers.rs` (the others). They are at warn as in rustc, and in preview.
 They have no suggestion yet, though rustc gives one for most.
 
-- A name alone in a pattern may be a constant's, which `non_snake_case` leaves alone. nagz looks in the module for one. Where a glob, a macro or an `include!` may give the name, it reports
+- A name alone in a pattern may be a constant's, which `non_snake_case` leaves alone. nagz looks in the module for one. Where a glob, a macro (in a body too, but for std's) or an `include!` may give the name, it reports
   only what can't be a constant (after `let`, a parameter) or isn't written like one.
 - A module in a file of its own has the levels of that file too, so its name waits for the crate's pass.
 
@@ -1716,7 +1716,7 @@ Fixtures, `python3 -I scripts/scoreboard.py fixtures --check` (2026-12-26, Linux
 |---|--:|--:|--:|
 | `ellipsis_inclusive_range_patterns` | 6 | 0 | 0 |
 | `non_camel_case_types` | 38 | 0 | 0 |
-| `non_snake_case` | 43 | 0 | 0 |
+| `non_snake_case` | 44 | 0 | 0 |
 | `non_upper_case_globals` | 18 | 0 | 0 |
 | `redundant_semicolons` | 12 | 0 | 0 |
 | `unused_doc_comments` | 23 | 0 | 0 |

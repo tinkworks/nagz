@@ -133,6 +133,12 @@ pub(super) fn is_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
     !own.defines(call) || (own.year < 2018 && is_try())
 }
 
+/// Is `call` of a macro of std's that nagz knows by name and that writes no item? `thread_local!` writes constants.
+pub(super) fn is_known_std(call: &ast::MacroCall, own: &OwnMacros<'_>) -> bool {
+    let name = call.path().and_then(|p| p.segment()?.name_ref());
+    name.is_some_and(|n| bare(n.text()) != "thread_local" && is_std_name(bare(n.text()))) && is_std(call, own)
+}
+
 /// Crates with macros that have the names of some of std's and take the same arguments, beside std's own.
 const LIKE_STD: &[&str] = &["alloc", "assert_matches", "core", "pretty_assertions", "std"];
 

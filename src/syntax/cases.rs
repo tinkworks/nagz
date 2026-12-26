@@ -4,6 +4,7 @@
 //! which ask of a name in a pattern whether it is new: [`reading`] says what this goes by. A module in a file of its own has the levels of
 //! that file too, so [`crate::module_files`] looks at its name.
 
+use super::arguments::{self, OwnMacros};
 use super::scan::{file_number, names};
 use super::{Place, Sink, bare};
 use crate::source::{cfg_attr, in_extern_block, in_trait_impl, own_attrs};
@@ -29,7 +30,7 @@ pub(super) fn wants(kind: SyntaxKind) -> bool {
 }
 
 /// Run the lints of this module on `node`.
-pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
+pub(super) fn check(node: &SyntaxNode, config: &Config, own: &OwnMacros<'_>, outside: Option<&Place<'_>>, sink: &mut Sink<'_>) {
     use SyntaxKind as K;
     if !wants(node.kind()) {
         return;
@@ -53,7 +54,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
             if is_snake_case(text) && !(names().odd_constant && odd_constants(outside.map_or(node, |p| p.outermost())).contains(text)) {
                 return;
             }
-            pattern(node, text, outside)
+            pattern(node, text, own, outside)
         }
         _ => {
             if is_snake_case(text) {
@@ -179,10 +180,10 @@ fn snake_sort(node: &SyntaxNode) -> Option<&'static str> {
 }
 
 /// What rustc says of the pattern `node`, one name: a new variable or a constant.
-fn pattern(node: &SyntaxNode, name: &str, outside: Option<&Place<'_>>) -> Option<(Lint, &'static str)> {
+fn pattern(node: &SyntaxNode, name: &str, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> Option<(Lint, &'static str)> {
     let pat = ast::IdentPat::cast(node.clone())?;
     let is_new = pat.ref_token().is_some() || pat.mut_token().is_some() || pat.at_token().is_some();
-    let reading = if is_new { Reading::New } else { reading(node, name, outside) };
+    let reading = if is_new { Reading::New } else { reading(node, name, own, outside) };
     match reading {
         // `S { a }`: the field has the finding.
         Reading::New if is_snake_case(name) || is_shorthand(node) || !is_a_variable(node) => None,
@@ -233,7 +234,7 @@ type Scopes = (SyntaxNode, HashMap<SyntaxNode, Rc<Scope>>);
 /// What the name `name` alone in the pattern `node` is. A name that nothing in its module gives is new. Where a glob or a macro may give it, it is
 /// taken for new where a constant wouldn't compile, as after `let`, and where it is written `likeThis`, but for `kLikeThis`, which is how
 /// constants of C libraries are written.
-fn reading(node: &SyntaxNode, name: &str, outside: Option<&Place<'_>>) -> Reading {
+fn reading(node: &SyntaxNode, name: &str, own: &OwnMacros<'_>, outside: Option<&Place<'_>>) -> Reading {
     let mut any = false;
     // What is in a macro's arguments is in a tree of its own, and then where the call is.
     let calls = std::iter::successors(outside, |p| p.outside).map(|p| p.call);
@@ -243,7 +244,7 @@ fn reading(node: &SyntaxNode, name: &str, outside: Option<&Place<'_>>) -> Readin
             if !matches!(around.kind(), SyntaxKind::STMT_LIST | SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST) {
                 continue;
             }
-            let scope = scope_of(&around);
+            let scope = scope_of(&around, own);
             if scope.constants.contains(name) {
                 return Reading::Constant;
             }
@@ -283,7 +284,7 @@ fn is_part_of_a_pattern(kind: SyntaxKind) -> bool {
     matches!(kind, SyntaxKind::RECORD_PAT_FIELD | SyntaxKind::RECORD_PAT_FIELD_LIST)
 }
 
-fn scope_of(node: &SyntaxNode) -> Rc<Scope> {
+fn scope_of(node: &SyntaxNode, own: &OwnMacros<'_>) -> Rc<Scope> {
     thread_local! {
         static LAST: RefCell<Option<Scopes>> = const { RefCell::new(None) };
     }
@@ -294,15 +295,18 @@ fn scope_of(node: &SyntaxNode) -> Rc<Scope> {
             *last = Some((root, HashMap::new()));
         }
         let Some((_, scopes)) = last.as_mut() else { return Rc::default() };
-        scopes.entry(node.clone()).or_insert_with(|| Rc::new(read(node))).clone()
+        scopes.entry(node.clone()).or_insert_with(|| Rc::new(read(node, own))).clone()
     })
 }
 
-fn read(node: &SyntaxNode) -> Scope {
+fn read(node: &SyntaxNode, own: &OwnMacros<'_>) -> Scope {
     use SyntaxKind as K;
     let mut out = Scope::default();
     let name = |n: &SyntaxNode| Some(bare(ast::AnyHasName::cast(n.clone())?.name()?.text()).to_string());
-    let is_item = |kind| matches!(kind, K::CONST | K::EXTERN_BLOCK | K::MACRO_CALL | K::STATIC | K::STRUCT | K::USE);
+    let is_item = |kind| {
+        let is_call = matches!(kind, K::EXPR_STMT | K::MACRO_CALL | K::MACRO_EXPR);
+        is_call || matches!(kind, K::CONST | K::EXTERN_BLOCK | K::STATIC | K::STRUCT | K::USE)
+    };
     for child in counted(node.children()).filter(|n| is_item(n.kind())) {
         match child.kind() {
             K::CONST => out.constants.extend(name(&child)),
@@ -326,11 +330,21 @@ fn read(node: &SyntaxNode) -> Scope {
                 out.others
                     .extend(items.iter().flat_map(|l| l.syntax().children()).filter(|n| n.kind() == K::STATIC).filter_map(|n| name(&n)));
             }
-            // One in a function's body may write an item too, but a name there that it gives is its own.
-            _ => out.any |= node.kind() != K::STMT_LIST,
+            // An item that a macro writes has the name that is written, in a function's body too: only a variable's is the macro's own.
+            _ => out.any = out.any || may_write_an_item(&child, own),
         }
     }
     out
+}
+
+/// Is `node`, an item or a statement, the call of a macro that may write an item? Most of std's don't.
+fn may_write_an_item(node: &SyntaxNode, own: &OwnMacros<'_>) -> bool {
+    use SyntaxKind as K;
+    let inside = |node: SyntaxNode, kind| {
+        if node.kind() == kind { node.children().find(|n| !matches!(n.kind(), K::ATTR | K::DOC_COMMENT)) } else { Some(node) }
+    };
+    let call = inside(node.clone(), K::EXPR_STMT).and_then(|n| inside(n, K::MACRO_EXPR)).and_then(ast::MacroCall::cast);
+    call.is_some_and(|call| !arguments::is_known_std(&call, own))
 }
 
 /// Does `node` have an attribute that `is` one, also in a `cfg_attr`, whatever its predicate?
@@ -465,6 +479,21 @@ mod tests {
         // What is around a module isn't in it, but for one that asks for it.
         assert_eq!(of("const A: u8 = 1;\nmod m { fn f(a: u8) { match a { A => {} } } }"), [(2, 33)]);
         assert_eq!(of("const A: u8 = 1;\nmod m { use super::*; fn f(a: u8) { match a { A | B => {} } } }"), [(2, 51)]);
+    }
+
+    #[test]
+    fn a_macro_in_a_body_may_write_the_constant_that_a_pattern_names() {
+        let of = |text: &str| places(Lint::NonSnakeCase, text);
+        for call in ["k!();", "k! {}", "k!(A, 3);", "#[allow(unused)] k!();", "m::k!();", "thread_local! { static A: u8 = 1; }"] {
+            assert_eq!(of(&format!("fn f(a: u8) {{ {call} match a {{ A => {{}} _ => {{}} }} }}")), [], "{call}");
+            assert_eq!(of(&format!("fn f(a: u8) {{ match a {{ A => {{}} _ => {{}} }} {call} }}")), [], "{call}");
+        }
+        // An item of another block isn't in sight, std's macros write none, and a macro in an expression can't.
+        for call in ["{ k!(); }", "println!();", "std::assert!(a == 1);", "let b = k!();", "k!().b();"] {
+            assert_eq!(of(&format!("fn f(a: u8) {{ {call}\nmatch a {{ A => {{}} _ => {{}} }} }}")), [(2, 11)], "{call}");
+        }
+        assert_eq!(of("macro_rules! println { () => { const A: u8 = 1; } }\nfn f(a: u8) { println!(); match a { A => {} _ => {} } }"), []);
+        assert_eq!(of("fn f(a: u8) { k!(); let A = a; match a { aB => {} } }"), [(1, 25), (1, 42)]);
     }
 
     #[test]
