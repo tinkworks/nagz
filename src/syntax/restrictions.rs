@@ -95,7 +95,7 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
 
 /// Is `node` in a build with the package's features, whatever its target is, with the macro calls that it is in the arguments of?
 /// Not when a `cfg_attr` on it or around it gives a `cfg`: whether that one is on isn't asked.
-fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
+pub(super) fn is_built(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> bool {
     let calls = std::iter::successors(outside, |p| p.outside).map(|p| p.call);
     std::iter::once(node).chain(calls).all(|n| {
         let mut predicates = Vec::new();
@@ -173,7 +173,7 @@ fn number(node: &SyntaxNode, sink: &mut Sink<'_>) {
 }
 
 /// Is a field of `node` always there when `node` is? A `cfg_attr` may give it a `cfg`.
-fn is_kept(field: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
+pub(super) fn is_kept(field: &SyntaxNode, node: &SyntaxNode, config: &Config) -> bool {
     let mut has_cfg = false;
     for attribute in own_attrs(field) {
         if gives_a_cfg(&attribute) {

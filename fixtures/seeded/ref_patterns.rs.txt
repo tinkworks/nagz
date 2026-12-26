@@ -1,0 +1,50 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::ref_patterns)]
+
+struct S {
+    a: u8,
+    b: u8,
+}
+
+fn parameters(ref a: u8, (b, ref c): (u8, u8)) {} //~ clippy::ref_patterns
+async fn async_ref_patterns(ref a: u8) {} //~ clippy::ref_patterns
+
+fn patterns(s: S, x: Option<u8>) {
+    let ref a = 1; //~ clippy::ref_patterns
+    let ref mut b = 1;
+    let Some(ref c) = x else { return }; //~ clippy::ref_patterns
+}
+
+fn fields(s: S) {
+    let S { ref a, b: ref e } = s; //~ clippy::ref_patterns
+    let S {
+        ref a, //~ clippy::ref_patterns
+        b: _,
+    } = s;
+}
+
+fn arms(x: Option<u8>) {
+    match x {
+        Some(ref n @ 1) => {} //~ clippy::ref_patterns
+        Some(ref n) => {} //~ clippy::ref_patterns
+        None => {}
+    }
+    if let Some(ref n) = x {} //~ clippy::ref_patterns
+}
+
+fn others(x: Option<u8>) {
+    let f = |ref a: u8| {}; //~ clippy::ref_patterns
+    let g = matches!(x, Some(ref n) if *n == 1); //~ clippy::ref_patterns
+    let &h = &1;
+}
+
+#[allow(clippy::ref_patterns)]
+fn allowed(x: Option<u8>) {
+    let ref a = x;
+}
+
+#[cfg(any())]
+fn gone(x: Option<u8>) {
+    let ref a = x;
+}

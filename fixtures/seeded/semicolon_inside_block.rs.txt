@@ -1,0 +1,80 @@
+// A line ending in a mark is where real clippy fires (README, "The parity scoreboard").
+#![allow(dead_code, unused, clippy::all)]
+#![warn(clippy::semicolon_inside_block)]
+
+fn g() {}
+const fn k() {}
+
+fn plain() {
+    { g() }; //~ clippy::semicolon_inside_block
+    { g(); }
+    unsafe { g() }; //~ clippy::semicolon_inside_block
+    g()
+}
+
+fn empty() {
+    {};
+    { g(); fn h() {} };
+    ({ g() });
+    g()
+}
+
+fn comments() {
+    { g() } /* a */ ; //~ clippy::semicolon_inside_block
+    { g() } /* ) */ ;
+    g()
+}
+
+fn lines() {
+    { //~ clippy::semicolon_inside_block
+        g()
+    };
+    { //~ clippy::semicolon_inside_block
+        g() };
+    g()
+}
+
+fn labels() {
+    'b: { g() };
+    'c: { if true { break 'c; } g() };
+    g()
+}
+
+fn kinds() {
+    const { k() };
+    let a = { g() };
+    if true { g() };
+    loop { { g() }; break; } //~ clippy::semicolon_inside_block
+}
+
+fn ends_in_a_block() {
+    { g(); if true {} }; //~ clippy::semicolon_inside_block
+    { if true {}; };
+    g()
+}
+
+fn macros() {
+    { println!("a") }; //~ clippy::semicolon_inside_block
+    { println!{"a"} }; //~ clippy::semicolon_inside_block
+    println!("{:?}", { { g() }; 1 }); //~ clippy::semicolon_inside_block
+}
+
+fn attributes() {
+    #[allow(unused)]
+    { g() };
+    { #[cfg(any())] g() };
+    { #[cfg(not(any()))] g() }; //~ clippy::semicolon_inside_block
+    g()
+}
+
+#[allow(clippy::semicolon_inside_block)]
+fn allowed() {
+    { g() };
+    g()
+}
+
+#[cfg(any())]
+fn gone() {
+    { g() };
+    g()
+}

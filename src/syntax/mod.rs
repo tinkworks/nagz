@@ -49,6 +49,7 @@ mod test_module;
 mod trait_impls;
 mod underscores;
 mod unicode;
+pub(crate) mod usages;
 pub(crate) mod uses;
 pub(crate) mod walk;
 
@@ -348,6 +349,7 @@ static FAMILIES: &[Family] = {
         ]),
         declared("restrictions", restrictions::wants, |node, at, sink| restrictions::check(node, at.config, at.outside, sink))
             .of(restrictions::LINTS),
+        declared("usages", usages::wants, |node, at, sink| usages::check(node, at.config, at.outside, sink)).of(usages::LINTS),
         declared("exports", crate::gated::wants, |node, at, sink| {
             if at.outside.is_none() {
                 crate::gated::direct(node, at.config, &mut |lint, at, start, message| sink(lint, at, start, message.into()));

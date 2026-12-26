@@ -431,6 +431,22 @@ fn is_here(line: &str) -> bool {
         && has(&format!("target_endian=\"{endian}\""))
 }
 
+/// Is a `not` around a `test` in the predicate, as `contains_not_test` in clippy's `cfg_not_test.rs` has it? A second `not` takes the first away.
+pub(crate) fn excludes_tests(text: &str) -> bool {
+    // A walk with a list and not a recursion: how deep a predicate is, its text decides.
+    let text = read(text);
+    let mut left = vec![(parse(&text), false)];
+    while let Some((cfg, not)) = left.pop() {
+        match cfg {
+            Cfg::All(of) | Cfg::Any(of) => left.extend(of.into_iter().map(|c| (c, not))),
+            Cfg::Not(of) => left.push((*of, !not)),
+            Cfg::Atom("test") if not => return true,
+            Cfg::Atom(_) => {}
+        }
+    }
+    false
+}
+
 /// Whether a build with the features `on`, for tests or not, has what is under all of `predicates`, whatever its target is.
 pub(crate) fn surely_built<'a>(predicates: impl Iterator<Item = &'a String> + Clone, on: &BTreeSet<String>) -> bool {
     [false, true].iter().any(|&test| predicates.clone().all(|p| holds_with(p, test, on) == Some(true)))

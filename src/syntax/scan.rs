@@ -46,10 +46,16 @@ pub(crate) struct Names {
 /// Lints that are off unless something turns them on and that look at much that most files have, such as every index: they
 /// don't look where nothing does ([`wanted`]).
 pub(crate) const ON_DEMAND: &[Lint] = &[
+    Lint::AsConversions,
+    Lint::AsUnderscore,
+    Lint::CfgNotTest,
+    Lint::DecimalLiteralRepresentation,
     Lint::ElseIfWithoutElse,
     Lint::ExpectUsed,
     Lint::FieldScopedVisibilityModifiers,
+    Lint::ImplTraitInParams,
     Lint::IndexingSlicing,
+    Lint::InlineTraitBounds,
     Lint::Panic,
     Lint::PanicInResultFn,
     Lint::PartialPubFields,
@@ -57,6 +63,10 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::PubUse,
     Lint::PubWithShorthand,
     Lint::PubWithoutShorthand,
+    Lint::QuestionMarkUsed,
+    Lint::RefPatterns,
+    Lint::SemicolonInsideBlock,
+    Lint::SemicolonOutsideBlock,
     Lint::SeparatedLiteralSuffix,
     Lint::SingleCharLifetimeNames,
     Lint::StringSlice,
@@ -65,6 +75,7 @@ pub(crate) const ON_DEMAND: &[Lint] = &[
     Lint::UnneededFieldPattern,
     Lint::Unreachable,
     Lint::UnseparatedLiteralSuffix,
+    Lint::UnusedRounding,
 ];
 
 /// All of [`ON_DEMAND`].
@@ -130,7 +141,8 @@ pub(crate) fn wanted(lint: Lint) -> bool {
 
 /// Which of [`ON_DEMAND`] `word` names after `clippy::`.
 fn named_on_demand(word: &str) -> u32 {
-    if word == "restriction" {
+    // The groups that they are in.
+    if matches!(word, "nursery" | "restriction") {
         return ALL_ON_DEMAND;
     }
     let word = crate::old_names::bare(word);
@@ -215,8 +227,9 @@ mod tests {
     fn each_lint_on_demand_has_its_bit() {
         for (i, lint) in ON_DEMAND.iter().enumerate() {
             assert_eq!(named_on_demand(lint.name().trim_start_matches("clippy::")), 1 << i, "{}", lint.name());
-            // A name for the group turns every one of them on.
-            assert_eq!(lint.groups(), ["clippy::restriction"], "{}", lint.name());
+            // A name for its group turns every one of them on.
+            let [group] = lint.groups() else { panic!("{} is in one group", lint.name()) };
+            assert_eq!(named_on_demand(group.trim_start_matches("clippy::")), ALL_ON_DEMAND, "{}", lint.name());
         }
         assert_eq!(ALL_ON_DEMAND, (1 << ON_DEMAND.len()) - 1);
     }
