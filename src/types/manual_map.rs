@@ -8,6 +8,8 @@
 
 use super::bodies::{Verdict, is_unknown};
 use crate::config::Aside;
+use crate::suggest::Told;
+use ra_ap_hir::Safety;
 use ra_ap_hir_def::expr_store::path::Path;
 use ra_ap_hir_def::expr_store::{Body, ExpressionStore, HygieneId, StoreVisitor};
 use ra_ap_hir_def::hir::{Array, BinaryOp, BindingAnnotation, BindingId, Expr, ExprId, LabelId, MatchArm, Pat, PatId, Statement, UnaryOp};
@@ -142,12 +144,12 @@ impl<'db> Reader<'db> {
 
     /// Clippy's `check_with`. `written` says of a pattern or a call whether it is in the file and not made by a macro.
     /// The finding waits for the [`Aside`], if there is one, to be allowed.
-    pub(super) fn verdict(&self, of: &Candidate, written: &dyn Fn(Result<ExprId, PatId>) -> bool) -> (Verdict, Option<Aside>) {
-        self.check(of, written).unwrap_or((Verdict::Quiet, None))
+    pub(super) fn verdict(&self, of: &Candidate, written: &dyn Fn(Result<ExprId, PatId>) -> bool) -> (Verdict, Option<Aside>, Told) {
+        self.check(of, written).unwrap_or((Verdict::Quiet, None, Told::Nothing))
     }
 
-    fn check(&self, of: &Candidate, written: &dyn Fn(Result<ExprId, PatId>) -> bool) -> Option<(Verdict, Option<Aside>)> {
-        const UNKNOWN: Option<(Verdict, Option<Aside>)> = Some((Verdict::Unknown, None));
+    fn check(&self, of: &Candidate, written: &dyn Fn(Result<ExprId, PatId>) -> bool) -> Option<(Verdict, Option<Aside>, Told)> {
+        const UNKNOWN: Option<(Verdict, Option<Aside>, Told)> = Some((Verdict::Unknown, None, Told::Nothing));
         let then = self.option_pattern(of.then.0, of.then.1, written)?;
         let other = of.other.0.map_or(Some(OptionPat::Wild), |p| self.option_pattern(p, of.other.1, written))?;
         let ((inner, refs), some, none, wild) = match (then, other) {
@@ -197,7 +199,21 @@ impl<'db> Reader<'db> {
         } else if wild || explicit.is_some() {
             return None;
         }
-        Some((Verdict::Fires(MESSAGE), aside))
+        let is_a_function_s = matches!(self.body[inner], Pat::Bind { id, subpat: None } if self.passes_alone(mapped, id));
+        let told = Told::Mapped { by_ref: by_ref.map(Mutability::is_mut), is_a_function_s };
+        Some((Verdict::Fires(MESSAGE), aside, told))
+    }
+
+    /// Clippy's `can_pass_as_func`: whether `e` calls something on the variable `binding` alone, as it is.
+    fn passes_alone(&self, e: ExprId, binding: BindingId) -> bool {
+        let Expr::Call { callee, args } = &self.body[e] else { return false };
+        let [arg] = **args else { return false };
+        let safety = || match kind(self.infer.expr_ty(*callee).strip_references()) {
+            TyKind::FnDef(def, _) => self.db.callable_item_signature(def.0).skip_binder().skip_binder().safety(),
+            TyKind::FnPtr(_, header) => header.safety(),
+            _ => Safety::Safe,
+        };
+        self.local(arg) == Some(binding) && self.infer.expr_adjustment(arg).is_none_or(<[_]>::is_empty) && matches!(safety(), Safety::Safe)
     }
 
     /// Clippy's `try_parse_pattern`, of the pattern of the arm that gives `value`.

@@ -14,6 +14,7 @@ use super::made::{Made, Of};
 use super::spans::{At, Expansion, Spans, expression, tokens};
 use super::stores;
 use crate::config::DisallowedPath;
+use crate::suggest::Told;
 use crate::{Config, Lint};
 use ra_ap_hir_def::builtin_type::BuiltinType;
 use ra_ap_hir_def::expr_store::path::Path as HirPath;
@@ -649,6 +650,7 @@ impl Said {
                 of_crate,
                 attrs: attrs(db, node),
                 paths,
+                told: Told::Nothing,
             };
             out.made.push((file, made));
         }

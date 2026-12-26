@@ -54,7 +54,7 @@ use crate::files::Files;
 use crate::modtree::View;
 use crate::needed::Whole;
 use crate::source::{Crates, LineIndex, Sites, lint_syntax, lint_typed, predicate};
-use crate::suggest::Suggestion;
+use crate::suggest::{Suggestion, Told, typed};
 use crate::syntax::arguments::StdNames;
 use crate::tree::{InCrates, Open, Spot, lint_builds_then, lint_files, on_threads, place_of, with_crates};
 use crate::units::{Built, Part, Units};
@@ -70,7 +70,7 @@ use ra_ap_hir as hir;
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::salsa::Setter;
 use ra_ap_ide_db::base_db::{Crate, SourceDatabase, all_crates};
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, ast};
+use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize, ast};
 use ra_ap_vfs::{FileId, Vfs};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -407,8 +407,11 @@ pub(crate) fn one_item(of: &ast::Use) -> Option<ast::Path> {
     tree.path().filter(|_| !has_more)
 }
 
-/// Findings by their file, their start and end, their lint, their level and what they say.
-type ByPlace = BTreeSet<(FileId, TextSize, TextSize, Lint, Level, Cow<'static, str>)>;
+/// Findings by their file, their start and end, their lint, their level and what they say, with what the types say of them.
+type ByPlace = BTreeSet<(FileId, TextSize, TextSize, Lint, Level, Cow<'static, str>, Told)>;
+
+/// What was suggested for each of those, without what the types say.
+type Suggested = BTreeMap<(FileId, TextSize, TextSize, Lint, Level, Cow<'static, str>), Vec<Option<Suggestion>>>;
 
 /// What the types of a workspace say, without its databases: those hold most of the memory.
 struct Tier {
@@ -675,8 +678,6 @@ impl Tier {
                     // The syntax tier read all others.
                     let more = lint_syntax(text, &tree, &file.crates, &StdNames::default());
                     typed.findings.extend(more.into_iter().filter(|f| ADDED.contains(&f.lint) && lints.contains(&f.lint)));
-                    // An edit there is gone with the next build.
-                    typed.findings.iter_mut().for_each(|f| f.suggestion = None);
                 }
                 let normal = Normal::of(file.text);
                 typed.findings.iter_mut().filter_map(|f| f.suggestion.as_mut()).for_each(|s| normal.put_back(s));
@@ -699,7 +700,11 @@ impl Tier {
             };
             findings.extend(found.into_iter().map(|f| (path.clone(), f)));
             // Each once, however many calls make it. Two that end apart are two.
-            made.extend(in_macros.into_iter().map(|((file, at), lint, level, message)| (file, at.start(), at.end(), lint, level, message)));
+            made.extend(
+                in_macros
+                    .into_iter()
+                    .map(|((file, at), lint, level, message, told)| (file, at.start(), at.end(), lint, level, message, told)),
+            );
             for (lint, line) in unknown {
                 untyped.insert((path.clone(), line, format!("rust-analyzer has no type or no value for what `{}` is about", lint.name())));
             }
@@ -711,7 +716,12 @@ impl Tier {
         }
         let mut paths: HashMap<FileId, &Path> = self.files.iter().map(|(path, id)| (*id, path.as_path())).collect();
         paths.extend(written.iter().map(|(path, (id, _))| (*id, *path)));
-        findings.extend(self.in_macros(made, &paths, &findings));
+        findings.extend(self.in_macros(made, &paths, &findings, &files));
+        // An edit of what a build script wrote is gone with the next build. The help stays.
+        let written: HashSet<String> = written.keys().map(|path| path.to_string_lossy().into_owned()).collect();
+        for (_, finding) in findings.iter_mut().filter(|(path, _)| written.contains(path)) {
+            finding.suggestion = finding.suggestion.take().and_then(Suggestion::without_edits);
+        }
         for (file, range, why) in &self.answers.gaps {
             // One in a file outside of the root is for that file's own workspace.
             if let Some(path) = paths.get(file) {
@@ -726,19 +736,48 @@ impl Tier {
     }
 
     /// The findings `made` in what macros make, but those that the syntax tier has in `known` and those in std.
-    fn in_macros(&self, made: ByPlace, paths: &HashMap<FileId, &Path>, known: &[(String, Finding)]) -> Vec<(String, Finding)> {
+    fn in_macros(
+        &self,
+        made: ByPlace,
+        paths: &HashMap<FileId, &Path>,
+        known: &[(String, Finding)],
+        files: &[&InCrates<'_>],
+    ) -> Vec<(String, Finding)> {
         let place = |path: &str, f: &Finding| (path.to_owned(), f.line, f.column, f.lint, f.level);
         let known: BTreeSet<_> = known.iter().filter(|(_, f)| ADDED.contains(&f.lint)).map(|(path, f)| place(path, f)).collect();
         let mut lines: HashMap<FileId, LineIndex> = HashMap::new();
+        let mut trees: HashMap<FileId, Option<SourceFile>> = HashMap::new();
+        let files: HashMap<&Path, &InCrates<'_>> = files.iter().map(|f| (f.path, *f)).collect();
+        // What was told apart may suggest the same, or nothing: that is one finding.
+        let mut said = Suggested::new();
         let mut out = Vec::new();
-        for (file, start, _, lint, level, message) in made {
+        for (file, start, end, lint, level, message, told) in made {
             let Some(path) = paths.get(&file).copied().or_else(|| self.outside.get(&file).map(PathBuf::as_path)) else { continue };
             let Some(text) = self.texts.get(&file) else { continue };
             let (line, column) = lines.entry(file).or_insert_with(|| LineIndex::new(text)).position(text, start);
-            let finding = (
-                path.to_string_lossy().into_owned(),
-                Finding { lint, level, line, column, message: message.into_owned(), suggestion: None },
-            );
+            // An edit is only for a file of the run, and needs what is written there.
+            let of_run = files.get(path).filter(|_| matches!(told, Told::Contains(_)));
+            let config = of_run.and_then(|f| f.crates.first()).map(|c| c.config);
+            let suggestion = match (&told, of_run, config) {
+                (Told::Contains(_), Some(of), Some(config)) => {
+                    let tree = trees.entry(file).or_insert_with(|| nesting::watch(|| nesting::tree_in(text, config.edition)).0);
+                    let node = tree.as_ref().and_then(|tree| crate::source::node_at(tree, TextRange::new(start, end)));
+                    let mut suggestion = node.and_then(|n| typed(lint, text, (&n, TextRange::new(start, end)), &message, &told, config));
+                    if let Some(suggestion) = &mut suggestion {
+                        Normal::of(of.text).put_back(suggestion);
+                    }
+                    suggestion
+                }
+                (Told::Help(help), ..) => Suggestion::said(vec![help.clone().into()]),
+                _ => crate::suggest::always_of(lint),
+            };
+            let before = said.entry((file, start, end, lint, level, message.clone())).or_default();
+            if before.contains(&suggestion) {
+                continue;
+            }
+            before.push(suggestion.clone());
+            let finding =
+                (path.to_string_lossy().into_owned(), Finding { lint, level, line, column, message: message.into_owned(), suggestion });
             if !known.contains(&place(&finding.0, &finding.1)) {
                 out.push(finding);
             }

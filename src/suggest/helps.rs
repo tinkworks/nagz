@@ -122,6 +122,10 @@ fn always(lint: Lint) -> &'static [&'static str] {
     match lint {
         Lint::AllowAttributesWithoutReason => &["try adding a reason at the end with `, reason = \"..\"`"],
         Lint::ApproxConstant => &["consider using the constant directly"],
+        Lint::AwaitHoldingLock => {
+            &["consider using an async-aware `Mutex` type or ensuring the `MutexGuard` is dropped before calling `await`"]
+        }
+        Lint::AwaitHoldingRefcellRef => &["ensure the reference is dropped before calling `await`"],
         Lint::BlanketClippyRestrictionLints => &["enable the restriction lints you need individually"],
         Lint::CognitiveComplexity => &["you could split it up into multiple smaller functions"],
         Lint::DocCommentDoubleSpaceLinebreaks => &["replace this double space with a backslash: `\\`"],

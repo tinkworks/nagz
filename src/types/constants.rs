@@ -13,10 +13,11 @@ use super::made::{Of, Seen};
 use super::spans::{expression, has_parens, without_parens};
 use super::stores;
 use crate::Lint;
+use crate::suggest::Told;
 use ra_ap_hir_def::expr_store::Body;
 use ra_ap_hir_def::expr_store::ExpressionStore;
 use ra_ap_hir_def::expr_store::path::Path;
-use ra_ap_hir_def::hir::type_ref::TypeRef;
+use ra_ap_hir_def::hir::type_ref::{Rawness, TypeRef};
 use ra_ap_hir_def::hir::{ArithOp, Array, BinaryOp, Expr, ExprId, Literal, Statement};
 use ra_ap_hir_def::lang_item::lang_items;
 use ra_ap_hir_def::resolver::{HasResolver, TypeNs};
@@ -175,7 +176,7 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
             continue;
         }
         let asker = Asker { of, id };
-        for (lint, verdict) in asker.ask(look, lints, &mut out.inferred) {
+        for (lint, verdict, told) in asker.ask(look, lints, &mut out.inferred) {
             if verdict == Verdict::Quiet {
                 continue;
             }
@@ -195,7 +196,7 @@ pub(super) fn read(of: &Of<'_>, lints: &[Lint]) -> Found {
                 };
                 // `char::is_ascii_digit` is of 1.24.
                 let since = if lint == Lint::IsDigitAsciiRadix { 24 } else { 0 };
-                out.sites.push((*file, Site { attrs, since, ..Site::of(lint, range, key, verdict) }));
+                out.sites.push((*file, Site { attrs, since, told, ..Site::of(lint, range, key, verdict) }));
             }
         }
     }
@@ -216,7 +217,7 @@ fn seen(of: &Of<'_>, id: ExprId, lint: Lint, verdict: Verdict) -> Option<Seen> {
     let message = if let Verdict::Fires(message) = verdict { Some(message.into()) } else { None };
     let node = InFile::new(source.file_id, source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(of.db)));
     let place = without_parens(of.db, of.spans, &node).map(|(at, _)| at);
-    Some(Seen { lint, expr: Some(id), node, message, since: 0, place })
+    Some(Seen { lint, expr: Some(id), node, message, since: 0, place, told: Told::Nothing })
 }
 
 /// What a lint finds, or why it can't tell.
@@ -239,7 +240,7 @@ struct Asker<'a> {
 impl<'a> Asker<'a> {
     /// What the lints of `look` among `lints` say, and whether the types were `inferred` for it: most operands are seen to have no value
     /// that matters without them.
-    fn ask(&self, look: Look, lints: &[Lint], inferred: &mut bool) -> Vec<(Lint, Verdict)> {
+    fn ask(&self, look: Look, lints: &[Lint], inferred: &mut bool) -> Vec<(Lint, Verdict, Told)> {
         let body = self.of.body;
         let mut consts = || {
             let infer = self.of.infer(self.id)?;
@@ -258,10 +259,12 @@ impl<'a> Asker<'a> {
                 let consts = consts();
                 let of = |answer: &dyn Fn(&Consts<'a>) -> Answer| consts.as_ref().map_or(Err(No::Answer), answer);
                 if erases {
-                    out.push((Lint::ErasingOp, verdict(of(&|consts| self.erases(consts, op, left, right)), ERASING)));
+                    out.push((Lint::ErasingOp, verdict(of(&|consts| self.erases(consts, op, left, right)), ERASING), Told::Nothing));
                 }
                 if is_identity {
-                    out.push((Lint::IdentityOp, verdict(of(&|consts| self.is_identity(consts, op, left, right)), IDENTITY)));
+                    let found = of(&|consts| self.is_identity(consts, op, left, right));
+                    let told = consts.as_ref().filter(|_| found == Ok(true)).and_then(|consts| self.kept(consts, op, left, right));
+                    out.push((Lint::IdentityOp, verdict(found, IDENTITY), told.unwrap_or_default()));
                 }
             }
             Look::Step { lint, receiver, by, more } => {
@@ -287,7 +290,7 @@ impl<'a> Asker<'a> {
                         Ok(None) | Err(No::Constant) => Verdict::Quiet,
                         Err(No::Answer) => Verdict::Unknown,
                     };
-                    out.push((lint, verdict));
+                    out.push((lint, verdict, Told::Nothing));
                 }
             }
             Look::Range { start, end } => {
@@ -301,7 +304,9 @@ impl<'a> Asker<'a> {
                         _ => Err(No::Answer),
                     }),
                 };
-                out.push((Lint::ReversedEmptyRanges, self.is_empty(ordering)));
+                let verdict = self.is_empty(ordering);
+                let is_reversed = ordering == Ok(Ordering::Greater) && verdict == Verdict::Fires(EMPTY);
+                out.push((Lint::ReversedEmptyRanges, verdict, if is_reversed { Told::Reversed } else { Told::Nothing }));
             }
         }
         out
@@ -326,16 +331,7 @@ impl<'a> Asker<'a> {
     /// Clippy's `identity_op`.
     fn is_identity(&self, consts: &Consts<'a>, op: ArithOp, left: ExprId, right: ExprId) -> Answer {
         let ty = |e: ExprId| consts.infer.expr_ty(e).strip_references();
-        let is = |e: ExprId, neutral: Neutral| {
-            let bits = consts.local(e)?.bits;
-            // One of another type has no value that counts.
-            consts.number(bits, ty(e))?;
-            match neutral {
-                Neutral::Zero => Ok(bits == 0),
-                Neutral::One => Ok(bits == 1),
-                Neutral::Ones => consts.is_all_ones(bits, ty(e)),
-            }
-        };
+        let is = |e: ExprId, neutral: Neutral| is_neutral(consts, e, neutral);
         let found = match sides(op) {
             Some((neutral, true)) => either(is(left, neutral), || is(right, neutral)),
             Some((neutral, false)) => is(right, neutral),
@@ -369,6 +365,25 @@ impl<'a> Asker<'a> {
         }
         let is_told_by_this = [left, right].into_iter().any(|side| self.gives_any_self(side));
         Ok(!is_told_by_this || self.has_a_written_type())
+    }
+
+    /// Which operand clippy leaves of one that [`Asker::is_identity`] is right for: the left one counts first.
+    fn kept(&self, consts: &Consts<'a>, op: ArithOp, left: ExprId, right: ExprId) -> Option<Told> {
+        let is_left = match sides(op) {
+            Some((neutral, true)) => match is_neutral(consts, left, neutral) {
+                Err(No::Answer) => return None,
+                found => found != Ok(true),
+            },
+            // What is left of a `%` stays as it is written.
+            None => return Some(Told::Kept { is_left: true, is_reference: false }),
+            Some((_, false)) => true,
+        };
+        let mut kept = if is_left { left } else { right };
+        while let Expr::Ref { expr, rawness: Rawness::Ref, .. } = self.of.body[kept] {
+            kept = expr;
+        }
+        let is_reference = matches!(consts.infer.expr_ty(kept).inner().internee, TyKind::Ref(..));
+        Some(Told::Kept { is_left, is_reference })
     }
 
     /// Whether `expr` calls a trait's function without a type, as `Default::default()`, that gives a `Self`: the other operand may be all
@@ -587,6 +602,19 @@ impl<'a> Asker<'a> {
             _ if ordering == Ordering::Equal => Verdict::Quiet,
             _ => Verdict::Fires(EMPTY),
         }
+    }
+}
+
+/// Whether `expr` has the value that changes nothing, `neutral`, in its own type.
+fn is_neutral(consts: &Consts<'_>, expr: ExprId, neutral: Neutral) -> Answer {
+    let ty = consts.infer.expr_ty(expr).strip_references();
+    let bits = consts.local(expr)?.bits;
+    // One of another type has no value that counts.
+    consts.number(bits, ty)?;
+    match neutral {
+        Neutral::Zero => Ok(bits == 0),
+        Neutral::One => Ok(bits == 1),
+        Neutral::Ones => consts.is_all_ones(bits, ty),
     }
 }
 

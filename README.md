@@ -173,14 +173,21 @@ It fixes what the run with the same options finds, and goes with all of them but
   such run: when a function has more of a lint than at the base, all that it has are the change's, the old ones too, and all are fixed. A change that isn't committed needs
   `--allow-dirty`. nagz commits nothing. What the base had isn't known where nagz couldn't check it, so there it fixes nothing, and exits with 1 or 4.
 - With cargo's flags or `--config-set` it is what those configurations compile. Code that they leave out stays as it is, as with `cargo clippy --fix`.
-- With `--types` it is what types answer too. Of what they alone find, `map_unwrap_or` has an edit. Each round loads the workspace again, which is most of what
-  such a run takes.
+- With `--types` it is what types answer too. Each round loads the workspace again, which is most of what such a run takes.
+
+Of the lints that only `--types` answers, `identity_op`, `is_digit_ascii_radix`, `iter_nth_zero`, `manual_map`, `manual_range_contains`, `repeat_once` and
+`unneeded_struct_pattern` have edits that `--fix` applies, `iter_skip_zero` and `reversed_empty_ranges` ones that it leaves alone, and
+`absurd_extreme_comparisons`, `await_holding_lock`, `await_holding_refcell_ref` and `zero_divided_by_zero` help without an edit (`src/suggest/typed.rs`). The others have
+notes in clippy, or nothing. The syntax tier's lints have the same suggestions with `--types` as without.
 
 A finding has no suggestion here, though clippy has one, where that turns on what the file doesn't say:
 
 - in the arguments of a macro, but for a token such as a literal: nagz has only tokens there;
 - where clippy's edit takes away parentheses, or a macro's, that the code around needs. It writes `!(a == b || a < b)` as `!a <= b` and
   `dbg!(a + b) * 2` as `a + b * 2`, which may compile and mean something else;
+- where a part of the code that clippy copies is a macro's call, as in `x + same!(0)`, for the lints that only `--types` answers, and of what a `macro_rules!` writes;
+- `identity_op`: where a method is called on what is left and clippy writes no parentheses, as `-x.abs()` for `(-x + 0).abs()`; `manual_range_contains` on
+  `(x < 1 || x > 9).then_some(1)`, for the same reason;
 - `blocks_in_conditions`: when the block around has the name `res` already, which clippy's `let` takes;
 - `byte_char_slices` on the receiver of a method or an index: whether it needs a `*` is up to the types;
 - `checked_conversions` before edition 2021, whose prelude has no `TryFrom`;
@@ -244,7 +251,7 @@ There is no help without an edit where clippy has one:
 - `empty_loop` in a package with `no_std` in its `src/lib.rs`, its `src/main.rs` or the file: clippy says something else in a crate that has it;
 - `unneeded_field_pattern` in a macro's arguments, and where a field has an attribute;
 - `must_use_unit` beside an attribute that may be a macro;
-- what `--types` alone finds, as `await_holding_lock`.
+- `absurd_extreme_comparisons` with an operand that is a macro's call: clippy has the text of the macro's definition there.
 
 The help of those three lints names a type by its path in the crate, `m::S`. For a file that two `mod`s load by different paths, or that no crate is seen to load, it is the path in
 the file.
@@ -807,7 +814,7 @@ For fourteen more it adds what macros make to what the syntax gives: `clippy::ap
 - **What a build script writes** to `OUT_DIR` is linted for these 45 lints, as clippy does: a file that an `include!` loads, by a macro such as
   `tonic::include_proto!` too, and one that a `mod` in such a file does. It has the levels, the `cfg`s and the `clippy.toml` of the place that loads
   it. A finding there is by its path from the directory (`target/debug/build/<package>/<hash>/out/made.rs`), or by its whole path when cargo's `target` is
-  elsewhere, and has no suggestion: the next build writes the file again. A lint that only an attribute in such a file turns on isn't checked.
+  elsewhere, and has help but no edit: the next build writes the file again. A lint that only an attribute in such a file turns on isn't checked.
 - **What has no answer is an error** (exit code 4, with the file and line): a receiver, an operand or an `Option` without a type, a divisor or a bound whose
   constant rust-analyzer can't compute, a macro that can't be expanded and has one of the names in its arguments, a place in a macro's
   definition that nagz can't tell. That goes for calls that nagz misses without types too. A workspace that

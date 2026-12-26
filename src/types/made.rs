@@ -12,6 +12,7 @@ use super::bodies::Verdict;
 use super::spans::{At, Expansion, Spans, expression, tokens};
 use super::{calls, consts, stores};
 use crate::Lint;
+use crate::suggest::Told;
 use crate::syntax::{
     CMP_NULL, PARENS, is_parenthesized_bound, is_zero_cast, known_constants, may_lose_parens, parenthesized, peel_parens, zero_to,
 };
@@ -71,6 +72,8 @@ pub(crate) struct Made {
     pub(crate) attrs: Vec<String>,
     /// See [`super::bodies::Site::paths`].
     pub(crate) paths: super::disallowed::Paths,
+    /// See [`super::bodies::Site::told`].
+    pub(crate) told: Told,
 }
 
 /// What is known of a body before a lint is asked.
@@ -92,6 +95,8 @@ pub(super) struct Seen {
     pub(super) message: Option<Cow<'static, str>>,
     pub(super) since: u32,
     pub(super) place: Option<At>,
+    /// See [`super::bodies::Site::told`].
+    pub(super) told: Told,
 }
 
 impl Of<'_> {
@@ -125,6 +130,7 @@ impl Of<'_> {
                 message,
                 since,
                 place,
+                told: Told::Nothing,
             };
             let place = || expression(self.db, self.spans, &InFile::new(source.file_id, node.clone()));
             match node.kind() {
@@ -211,7 +217,7 @@ impl Of<'_> {
         };
         let node = InFile::new(source.file_id, node);
         let place = expression(self.db, self.spans, &node).map(|(at, _)| at);
-        Some(Seen { lint, expr: Some(expr), node, message: message.map(Cow::from), since, place })
+        Some(Seen { lint, expr: Some(expr), node, message: message.map(Cow::from), since, place, told: Told::Nothing })
     }
 
     /// The bounds that macros make of a range that is written in a file: `five!()..9`.
@@ -228,6 +234,7 @@ impl Of<'_> {
             message: Some(PARENS.into()),
             since: 0,
             place: Some(at),
+            told: Told::Nothing,
         };
         self.called_bounds(&InFile::new(source.file_id, range)).map(seen).collect()
     }
@@ -491,7 +498,7 @@ pub(super) fn remainder(of: &Of<'_>, expr: ExprId, right: ExprId) -> Option<Seen
     };
     let node = InFile::new(source.file_id, source.value.syntax_node_ptr().to_node(&source.file_id.parse_or_expand(of.db)));
     let place = expression(of.db, of.spans, &node).map(|(at, _)| at);
-    Some(Seen { lint: Lint::ModuloOne, expr: Some(expr), node, message, since: 0, place })
+    Some(Seen { lint: Lint::ModuloOne, expr: Some(expr), node, message, since: 0, place, told: Told::Nothing })
 }
 
 #[cfg(test)]
