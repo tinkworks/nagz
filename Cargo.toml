@@ -37,21 +37,21 @@ types = [
 [dependencies]
 # The markdown parser of the pinned rustc, the version in its lockfile: rustdoc parses docs with it, and clippy finds a
 # `# Safety` heading with it, so what is a link and what is a heading are the same.
-pulldown-cmark = { version = "=0.11.3", default-features = false }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 # The lexer that clippy tokenizes a doctest with (`needless_doctest_main`, `test_attr_in_doctest`); `ra_ap_syntax` has it
 # already, so no crate is added.
-ra-ap-rustc_lexer = { version = "0.180.0", default-features = false }
-ra_ap_cfg = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_hir = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_hir_def = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_hir_expand = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_hir_ty = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_ide_db = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_load-cargo = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_paths = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_project_model = { version = "=0.0.372", default-features = false, optional = true }
-ra_ap_syntax = { version = "=0.0.372", default-features = false }
-ra_ap_vfs = { version = "=0.0.372", default-features = false, optional = true }
+ra-ap-rustc_lexer = { version = "0.192.0", default-features = false }
+ra_ap_cfg = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_hir = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_hir_def = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_hir_expand = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_hir_ty = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_ide_db = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_load-cargo = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_paths = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_project_model = { version = "=0.0.373", default-features = false, optional = true }
+ra_ap_syntax = { version = "=0.0.373", default-features = false }
+ra_ap_vfs = { version = "=0.0.373", default-features = false, optional = true }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
