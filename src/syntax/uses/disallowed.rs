@@ -2,13 +2,14 @@
 //!
 //! clippy resolves each path of an expression, and each method call, to the item it names, and looks that up among the
 //! items of the configured paths. This resolves a path as far as the file's `use`s say and as a library of the tree
-//! hands it on ([`mod@crate::reexports`]), and a method call when the type of the receiver is on the page; both are compared with the configured path, written in its one form ([`super::paths`]).
+//! or one that the tree depends on hands it on ([`mod@crate::reexports`]; where that can't be told, the run says so and there is no finding), and a method call when the type of the receiver is on the page; both are compared with the configured path, written in its one form ([`super::paths`]).
 
 use super::super::idioms::resolve::{Mode, Ns, hides_a_crate, resolve};
 use super::super::{Place, Sink, bare};
 use super::around;
 use super::paths::canonical;
 use crate::config::DisallowedPath;
+use crate::reexports::UNDECIDED;
 use crate::tokens::expr_start;
 use crate::{Config, Lint};
 use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericParams, HasName, RangeItem};
@@ -20,12 +21,12 @@ pub(super) fn check(node: &SyntaxNode, config: &Config, outside: Option<&Place<'
         return;
     }
     let found = match node.kind() {
-        SyntaxKind::PATH_EXPR => path(node, config, outside).map(|d| (d, expr_start(node))),
-        SyntaxKind::METHOD_CALL_EXPR => method(node, config, outside),
+        SyntaxKind::PATH_EXPR => path(node, config, outside).map(|said| (said, expr_start(node))),
+        SyntaxKind::METHOD_CALL_EXPR => method(node, config, outside).map(|(entry, start)| (say("method", entry), start)),
         _ => None,
     };
-    if let Some((entry, start)) = found {
-        sink(Lint::DisallowedMethods, node, start, say("method", entry).into());
+    if let Some((said, start)) = found {
+        sink(Lint::DisallowedMethods, node, start, said.into());
     }
 }
 
@@ -64,8 +65,8 @@ pub(super) fn find<'a>(list: &'a [DisallowedPath], config: &Config, path: &[Stri
         .find(|d| canonical(&d.path.split("::").collect::<Vec<_>>()).as_ref() == Some(&path))
 }
 
-/// A path of an expression that names a configured function.
-fn path<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) -> Option<&'a DisallowedPath> {
+/// What is said of a path of an expression that names a configured function, or that may.
+fn path(node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> Option<String> {
     let path = ast::PathExpr::cast(node.clone())?.path()?;
     let name = bare(path.segment()?.name_ref()?.text()).to_string();
     // A path of several names is read before it is resolved. A single name may be one that `use .. as` gives.
@@ -78,9 +79,23 @@ fn path<'a>(node: &SyntaxNode, config: &'a Config, outside: Option<&Place<'_>>) 
     let wanted = |p: &[String]| entry(config, p).is_some();
     let mode = Mode { prelude: true, crates: &crates };
     let found = resolve(&path, Ns::Value, node, outside, &wanted, &mode)?;
-    let entry = entry(config, &found).or_else(|| handed_on(&found, node, config, outside))?;
+    let entry = entry(config, &found).or_else(|| handed_on(&found, node, config, outside));
+    let said = entry.map(|entry| say("method", entry)).or_else(|| undecided(&found, node, config, outside))?;
     // Asked last: nearly no path is a listed one.
-    (!starts_with_generic(&path, node, outside)).then_some(entry)
+    (!starts_with_generic(&path, node, outside)).then_some(said)
+}
+
+/// What the run says of `path` when the crate that it starts in may hand on a configured function by it, and nagz can't tell
+/// ([`crate::reexports::UNDECIDED`]).
+fn undecided(path: &[String], node: &SyntaxNode, config: &Config, outside: Option<&Place<'_>>) -> Option<String> {
+    let (mut items, is_missing) = config.reexports.may_be(path)?;
+    let entry = items.find_map(|item| entry(config, item)).filter(|_| !hides_a_crate(node, outside, &path[0]))?;
+    let why = if is_missing {
+        "whose source isn't where cargo puts it for the root's `Cargo.lock`, as after `cargo fetch`"
+    } else {
+        "which may hand it on by a `pub use` or another name for its type that nagz can't follow"
+    };
+    Some(format!("{UNDECIDED}`{}` is the disallowed method `{}` hangs on the crate `{}`, {why}", path.join("::"), entry.path, path[0]))
 }
 
 /// The entry that `path` is by a `pub use` of the crate that it starts in ([`crate::reexports`]).

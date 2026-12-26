@@ -96,6 +96,10 @@ not as clippy would have, or `--fix` left something: stderr names it and says wh
   a directory with no `Cargo.toml` that a pattern in `members` matches (any `crates/**` matches
   `crates/` itself), a key that clippy doesn't have. `src/manifest.rs` has the list. The files are linted at the levels
   that could be read;
+- a call that may be of a method in `disallowed-methods` by what another crate hands on, such as `clock::Instant::now()` where `clock` may have
+  `pub use std::time::Instant;`. nagz reads that crate in the tree, or where cargo unpacked what the root's `Cargo.lock` picks (`registry/src` and
+  `git/checkouts` in `CARGO_HOME`), and says so when the source isn't there or a feature, a macro or a type alias decides it. Without a
+  source it asks this of each path that ends in the listed function's name, with its type's for a method, so run `cargo fetch` first. `--types` answers it;
 - a lint that a manifest or the command line names, at deny, and that nagz didn't check, and a run with no lint on at all: both
   in "Proven and preview".
 

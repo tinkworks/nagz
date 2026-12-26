@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 /// Bumped when a lint's answer changes without its name or the configuration changing.
-const ALGORITHM: u32 = 89;
+const ALGORITHM: u32 = 90;
 
 /// SHA-256 of `head` then `bytes`, in hex.
 fn hex(head: &[u8], bytes: &[u8]) -> String {
@@ -613,7 +613,7 @@ mod tests {
         let text =
             "#![cfg(unix)]\n#[cfg_attr(unix, path = \"v\")]\nmod a {\n    #[cfg(test)]\n    mod b;\n}\n#[path = \"c.rs\"]\npub mod c;\n";
         let summary = serde_json::to_string(&summarize(text)).expect("a summary serializes");
-        assert_eq!((ALGORITHM, summary.as_str()), (89, PINNED), "raise ALGORITHM, then pin the new summary");
+        assert_eq!((ALGORITHM, summary.as_str()), (90, PINNED), "raise ALGORITHM, then pin the new summary");
     }
 
     /// As [`a_summary_of_another_shape_has_another_algorithm`], for what the crate's pass reads: #254 added the place of a module's odd name
@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn an_outline_of_another_shape_has_another_algorithm() {
         let outline = serde_json::to_string(&outline("mod oddName;\n", 2024)).expect("an outline serializes");
-        assert_eq!((ALGORITHM, outline.as_str()), (89, PINNED_OUTLINE), "raise ALGORITHM, then pin the new outline");
+        assert_eq!((ALGORITHM, outline.as_str()), (90, PINNED_OUTLINE), "raise ALGORITHM, then pin the new outline");
     }
 
     /// The day `n` of the tests' clock.
