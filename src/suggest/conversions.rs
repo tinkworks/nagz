@@ -85,8 +85,8 @@ fn edits(at: &At<'_>, imp: &ast::Impl, segment: &ast::PathSegment, (target, self
         // `m::Into` is `m::From` after it, which is there in std alone.
         let has_from = if segment.parent_path().qualifier().is_some() { bare(name.text()) == "Into" } else { gives_from(imp) };
         // What stands for the type in a bound would be the other type.
-        let wheres = [imp.where_clause(), function.where_clause()].into_iter().flatten().map(|w| w.syntax().clone());
-        let mut bounds = wheres.chain(imp.generic_param_list().map(|l| l.syntax().clone()));
+        let clauses = [imp.where_clause(), function.where_clause()].into_iter().flatten().map(|w| w.syntax().clone());
+        let mut bounds = clauses.chain(imp.generic_param_list().map(|l| l.syntax().clone()));
         let bounds_self = bounds.any(|b| tokens(&b).any(|t| t.kind() == SyntaxKind::SELF_TYPE_KW));
         let is_plain = own_attrs(function.syntax()).all(|a| is_builtin(&a) && !a.starts_with("cfg"));
         // `impl<T> From<S> for T` is no `impl` that a crate may have.
