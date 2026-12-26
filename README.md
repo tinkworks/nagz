@@ -2160,7 +2160,9 @@ Both give 294 with the same line, column and message.
   script may set.
 - clippy alone gives 115: 101 in three packages whose build scripts nagz can't read whole (`crossbeam-utils`, `memoffset`, `portable-atomic`), and 14 in what other macros write or are given.
 
-@@TIME@@
+**Time**, against main at bdcfbd2 with the lint off (2026-12-26, 4 vCPU Intel Xeon @ 2.30GHz, 16 GB, Linux 6.18): waaagh's 89 files with no cache take 1,906 M instructions on one thread with either
+build, and 1,918 M with the lint on (`valgrind --tool=cachegrind --cache-sim=no`). `scripts/speed.py table --reps 7 --threads 4 --default` on this repository's 709 files and on those 89 finds no real
+difference in 8 of its 16 metrics and can't tell for 6. Two are slower, both peak memory on the 89 files: 14.6 to 15.5 MB cached, 20.7 to 21.5 MB with one file changed.
 
 ### Batch 1 of #61: 23 lints
 
